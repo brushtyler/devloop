@@ -48,7 +48,7 @@ UNSAFE_COMMAND_CHARS = frozenset('*?()[]{};&|<>$`\\\'"\n\r\t#~')
 AGY_FORBIDDEN_ARGS = ('--dangerously-skip-permissions', '--settings')
 # An argument that would replace the settings devloop passes to every claude turn
 # (``agents.CLAUDE_TURN_SETTINGS``, #438): the last ``--settings`` counts.
-CLAUDE_FORBIDDEN_ARGS = ('--settings',)
+CLAUDE_FORBIDDEN_ARGS = ('--settings', '--setting-sources')
 
 
 class ConfigError(ValueError):
@@ -60,7 +60,11 @@ class ConfigError(ValueError):
 # hold a merge).
 MERGE_MODES = ('off', 'strict', 'auto')
 DEFAULT_OPERATOR_ONLY = ('docs/adr/', 'AGENTS.md', 'CLAUDE.md')
-DEFAULT_PROTECTED = ('.github/',)
+# A workflow or a local action runs in CI before any review; the configuration of the agent
+# CLIs (``agents.WORKTREE_CLI_CONFIG``) runs in the turns of the branch: devloop never pushes
+# either.
+DEFAULT_PROTECTED = ('.github/', '.claude/', '.mcp.json', 'CLAUDE.local.md', '.codex/', '.gemini/',
+                     '.agents/', '.agent/', '_agents/', '_agent/')
 DEFAULT_BLOCKED = ('bloccata',)
 # At most this many review rounds of a PR that answer a ``/devloop fix`` of a trusted user on a
 # head the quorum approved do not count against ``max_review_rounds`` (#536): beyond them they
@@ -709,7 +713,7 @@ class Config:
     agent_stall_action: str = 'warn'
     blocked_labels: tuple = ('bloccata',)
     priority_labels: tuple = ('prerequisito',)
-    protected_paths: tuple = ('.github/',)
+    protected_paths: tuple = DEFAULT_PROTECTED
     apps: dict = field(default_factory=dict)
     app_key_dir: str = '~/.ghapps'
     labels: Labels = field(default_factory=Labels)
@@ -950,8 +954,9 @@ def _agy_commands(table, where, kind, test_cmd):
             for arg in _str_list(table, key, where):
                 if arg.split('=', 1)[0] in CLAUDE_FORBIDDEN_ARGS:
                     raise ConfigError(f'{where}.{key}: {arg.split("=", 1)[0]} is not allowed: '
-                                      'devloop passes the settings of each claude turn itself, '
-                                      'with the auto memory off (#438)')
+                                      'devloop passes the settings of each claude turn and their '
+                                      'sources itself: the auto memory off (#438), never the '
+                                      "settings of the project")
     if kind != 'agy':
         for key in keys:
             if key in table:

@@ -258,7 +258,8 @@ local_tests = "full"
 # The language of the text the agents write for GitHub, and of the dispatcher's texts that
 # devloop translates (Italian or English, English for any other language).
 language = "English"
-# Never pushed by devloop: a workflow pushed to a branch would run before any review.
+# Never pushed by devloop: a workflow pushed to a branch would run before any review. The
+# configuration of the agent CLIs (.claude/, .agents/, ...) is in the default already.
 protected_paths = [".github/"]
 
 # The project's data in the prompts (docs/devloop/reference.md, "Project data in the prompts").

@@ -148,7 +148,10 @@ such as `".codex/memories_1.sqlite*"`) that they may not hold on this host: the 
 only shortens the list, so an entry that is not in it stops devloop at startup, and a new one
 goes through a pull request. Every claude turn, with or without an agent user, gets
 `--settings` with the auto memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`,
-`autoMemoryEnabled: false`), over the settings of the project in the worktree; a `--settings` in
+`autoMemoryEnabled: false`), and `--setting-sources user`: the settings of the project in the
+worktree (`.claude/settings.json`, `.claude/settings.local.json`), whose hooks would run commands
+in the later turns, are never loaded, nor is the project's `CLAUDE.md`, the instructions the
+prompt names in its place (`[prompts] instructions`); a `--settings` or a `--setting-sources` in
 the `write_args` or `review_args` of a claude agent stops devloop at startup. A `name` that is
 not a system user name, a `check`
 that is not a boolean, a `cli_denied` that is not a list of entries of the list of the code, or
@@ -1916,9 +1919,11 @@ repositories of the installation: that needs a token not limited to the project'
 which devloop never mints; the installation's settings on GitHub list them.
 
 The apps have no `Workflows` permission, and devloop never pushes changes under
-`protected_paths` (default `.github/`): a workflow or a local action pushed to a branch of this
-repository would run in CI before any review. Such a change goes to `agent:needs-operator` and is
-applied by a person.
+`protected_paths` (default `.github/`, and the configuration of the agent CLIs: `.claude/`,
+`.mcp.json`, `CLAUDE.local.md`, `.codex/`, `.gemini/`, `.agents/`, `.agent/`, `_agents/`,
+`_agent/`): a workflow or a local action pushed to a branch of this repository would run in CI
+before any review, and the configuration of the CLIs in the turns of the branch. Such a change
+goes to `agent:needs-operator` and is applied by a person.
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2271,6 +2276,18 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
   `SETENV`, and sudo 1.9 refuses `-E` without it: either way devloop exits before taking the
   lock and says which, with the fix of sudo-rs (`update-alternatives --set sudo
   /usr/bin/sudo.ws`, as root).
+- **Configuration of the CLIs in the worktree.** The CLIs also load configuration from their
+  working directory, which a turn can write: the hooks and the environment of claude's
+  `.claude/settings.json`, the MCP servers of agy's `.agents/` customization root and plugins.
+  Before every turn, with or without an agent user, devloop lists the root of the turn's working
+  directory (the worktree, or the copy of a review) as the dispatcher's user, and refuses the
+  turn before its CLI starts when it holds any of `.claude`, `.mcp.json`, `CLAUDE.local.md`,
+  `.codex`, `.gemini`, `.agents`, `.agent`, `_agents`, `_agent` (`agents.WORKTREE_CLI_CONFIG`),
+  whatever its type, or when the root cannot be listed (`agents.WorktreeConfigRefused`, an
+  escalation of class `configuration` that names the entries): a turn before it may have written
+  them, or the repository carries them. No CLI creates them in its own turn. The instruction
+  files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are text for the model and are not refused; the
+  same paths are in the default of `protected_paths`, so a turn cannot push them either.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no

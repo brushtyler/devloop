@@ -152,6 +152,23 @@ class AgyConfigTests(unittest.TestCase):
                          {'autoMemoryEnabled': False,
                           'env': {'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}})
 
+    def test_claude_turns_never_load_the_settings_of_the_project(self):
+        # The hooks of the project's .claude/settings.json, which a turn writes in the
+        # worktree, would run in the later turns: only the user's settings count, in every
+        # mode, and the arguments of the configuration cannot change it.
+        for mode, name in (('write', 'implement'), ('review', 'review')):
+            argv, _ = agents.build_command(
+                config.parse_config(DATA).agent('claude'), mode, 'p',
+                schema_file=schema.schema_path(name), out_file='out.json')
+            with self.subTest(mode=mode):
+                self.assertEqual(argv.count('--setting-sources'), 1)
+                self.assertEqual(argv[argv.index('--setting-sources') + 1], 'user')
+        for key in ('write_args', 'review_args'):
+            for arg in ('--setting-sources', '--setting-sources=user,project,local'):
+                with self.subTest(key=key, arg=arg), \
+                        self.assertRaisesRegex(config.ConfigError, 'settings of the project'):
+                    config.parse_config(with_agent('claude', **{key: [arg]}))
+
 
 def with_pool(*keys, **agy):
     """The default configuration with the reviewer pool ``keys`` and ``[agents.agy]`` updated."""

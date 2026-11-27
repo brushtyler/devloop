@@ -47,9 +47,12 @@ def identity():
 
 
 def by_role():
-    """ssdlc's raw configuration as one file: ``config.toml`` with the project file's keys and
-    the overlay's identity keys. Since #499 its agents have keys by role (ADR 0005, P5-3)."""
-    return config._merge(config.read_toml(config.DEFAULT_CONFIG), {**identity(), **project()})
+    """ssdlc's raw configuration as one file: ``config.toml`` with the overlay's identity keys
+    and the project file composed over it as devloop composes it (its facts set, its
+    restrictions added to the defaults). Since #499 its agents have keys by role (ADR 0005,
+    P5-3)."""
+    return config.compose(config._merge(config.read_toml(config.DEFAULT_CONFIG), identity()),
+                          project())
 
 
 # The keys by role of config.toml since #499, each with the key it had before; the third
@@ -116,10 +119,10 @@ def _value(value):
 
 
 def text():
-    """``data`` as the text of one ``config.toml``: the installation's file with the project
-    file's keys and the overlay's identity keys written in it, for the copies of the
-    installation the tests pin. Only the shapes those keys have: values, lists and tables of
-    them."""
+    """``by_role`` as the text of one ``config.toml``: the installation's file with the project
+    file's keys and the overlay's identity keys written in it, with their composed values (the
+    project file's restrictions added to the defaults), for the copies of the installation the
+    tests pin. Only the shapes those keys have: values, lists and tables of them."""
     lines = config.DEFAULT_CONFIG.read_text(encoding='utf-8').split('\n')
 
     def put(path, table):
@@ -138,7 +141,11 @@ def text():
             if isinstance(value, dict):
                 put(path + (key,), value)
 
-    put((), {**identity(), **project()})
+    def composed(table, raw):
+        return {k: composed(v, raw[k]) if isinstance(v, dict) else raw[k]
+                for k, v in table.items()}
+
+    put((), composed({**identity(), **project()}, by_role()))
     return '\n'.join(lines)
 
 

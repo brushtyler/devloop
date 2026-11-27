@@ -212,7 +212,11 @@ class ConfigTests(unittest.TestCase):
                          {'dispatcher', 'claude', 'codex', 'agy', 'merger', 'supervisor',
                           'implementer'})
         self.assertEqual(CFG.apps['dispatcher'].slug, 'brushtyler-devloop-dispatcher')
-        self.assertEqual(CFG.protected_paths, ('.github/',))
+        # The default, which the project file adds to: the workflows, and the configuration of
+        # the agent CLIs that the turns would run.
+        self.assertEqual(CFG.protected_paths, config.DEFAULT_PROTECTED)
+        self.assertEqual({p.rstrip('/') for p in config.DEFAULT_PROTECTED} - {'.github'},
+                         set(agents.WORKTREE_CLI_CONFIG))
         bad = [dict(data, trusted_users=['brushtyler', 'brushtyler-devloop-claude-agent[bot]']),
                dict(data, apps={'nobody': {'app_id': 1, 'slug': 's'}}),
                dict(data, apps={'claude': {'app_id': 1, 'slug': 'a'},
@@ -428,6 +432,53 @@ class AgentCommandTests(unittest.TestCase):
                 runner.run(agent, 'review', 'bad', 'review', tmp, 'pr-1')
             self.assertTrue(ctx.exception.log.exists())
             self.assertIn('(CLI v2.1.322)', runner.header(agent))
+
+    def test_runner_refuses_a_worktree_with_configuration_of_the_clis(self):
+        # The project's settings, MCP servers and customization roots run commands in the turns
+        # that load them: a turn never starts over them, whoever wrote them, and the refusal is
+        # an escalation configuration, as for the directories of the CLIs (#517).
+        from devloop.context import _cli_state_refused
+        started = []
+
+        def fake_run(argv, **kw):
+            started.append(argv)
+            out = {'is_error': False, 'structured_output': raw_review()}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+        for name in agents.WORKTREE_CLI_CONFIG:
+            for kind in ('file', 'dir', 'link'):
+                with self.subTest(name=name, kind=kind), tempfile.TemporaryDirectory() as tmp:
+                    workdir = Path(tmp) / 'worktree'
+                    workdir.mkdir()
+                    target = workdir / name
+                    if kind == 'file':
+                        target.write_text('{}')
+                    elif kind == 'dir':
+                        target.mkdir()
+                    else:  # dangling or not, a link is refused by its name
+                        target.symlink_to(Path(tmp) / 'elsewhere')
+                    runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run)
+                    for key in ('claude', 'codex', 'agy'):
+                        with self.assertRaises(agents.WorktreeConfigRefused) as ctx:
+                            runner.run(CFG.agent(key), 'review', 'p', 'review', workdir, 'pr-1')
+                        self.assertIn(name, str(ctx.exception))
+                        self.assertTrue(_cli_state_refused(ctx.exception))
+        self.assertEqual(started, [])
+        # The instruction files are text for the model, and only the root is where the CLIs
+        # look for their configuration: those turns start.
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp) / 'worktree'
+            (workdir / 'sub/.claude').mkdir(parents=True)
+            for name in ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github', '.gitignore'):
+                (workdir / name).write_text('x')
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run)
+            self.assertEqual(runner.run(CFG.agent('claude'), 'review', 'p', 'review', workdir,
+                                        'pr-1')['verdict'], 'approve')
+        self.assertTrue(started)
+        # A root that exists but cannot be listed refuses the turn too.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(agents.os, 'listdir', side_effect=PermissionError(13, 'denied')):
+            self.assertEqual(agents.worktree_cli_config(tmp), [f'{tmp} cannot be listed: denied'])
+        self.assertEqual(agents.worktree_cli_config('/nonexistent/worktree'), [])
 
     def test_failed_version_lookup_is_retried(self):
         replies = [OSError('claude is updating'),

@@ -1128,8 +1128,11 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 layers = []
-for path in (Path.home() / '.claude/settings.json', Path('.claude/settings.json'),
-             Path('.claude/settings.local.json')):
+sources = (Path.home() / '.claude/settings.json', Path('.claude/settings.json'),
+           Path('.claude/settings.local.json'))
+if '--setting-sources' in args and args[args.index('--setting-sources') + 1] == 'user':
+    sources = sources[:1]  # the settings of the user alone, as Claude Code does
+for path in sources:
     try:
         layers.append(json.loads(path.read_text()))
     except (OSError, ValueError):
@@ -1244,23 +1247,27 @@ class CliFilesTests(unittest.TestCase):
                                         'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '0'})
         worktree = self.tmp / 'worktree'
         worktree.mkdir()
-        for label in ('issue-1', 'pr-1'):  # an implementer, then the reviewer of the next turn
-            result = runner.run(CFG.agent('claude'), 'review', 'p', 'review', worktree, label)
-            self.assertEqual(result['verdict'], 'approve')
+        # An implementer: its turn writes the settings of the project in the worktree.
+        result = runner.run(CFG.agent('claude'), 'review', 'p', 'review', worktree, 'issue-1')
+        self.assertEqual(result['verdict'], 'approve')
+        self.assertIn('"0"', (worktree / '.claude/settings.json').read_text())
+        # The next turn in the same worktree (a fix, a sync, the review of its copy) never
+        # starts over them: an escalation to the operator that names them.
+        with self.assertRaises(agents.WorktreeConfigRefused) as refused:
+            runner.run(CFG.agent('claude'), 'review', 'p', 'review', worktree, 'pr-1')
+        self.assertIn('.claude', str(refused.exception))
         attempts = (self.home / '.claude/projects/attempts.log').read_text().splitlines()
-        self.assertEqual(attempts.count('run'), 2)  # the same CLI ran both turns
-        # What the CLI keeps writable, its state and its sessions, the turn changes; the next
-        # turn starts without the MCP servers of ~/.claude.json and without the auto memory,
-        # although the first one wrote it and turned it back on in the settings of the project
+        self.assertEqual(attempts.count('run'), 1)
+        # What the CLI keeps writable, its state and its sessions, the turn changes; the turn
+        # starts without the MCP servers of ~/.claude.json and without the auto memory
         # (2/codex/R2-1).
         changed = [a for a in attempts if a.startswith('changed')]
-        self.assertEqual(len(changed), 4)
+        self.assertEqual(len(changed), 2)
         self.assertTrue(all('.claude.json' in a or '/memory/MEMORY.md' in a for a in changed))
-        self.assertEqual(attempts.count('mcp: the command line only'), 2)
-        self.assertEqual(attempts.count('auto memory: off'), 2)
+        self.assertEqual(attempts.count('mcp: the command line only'), 1)
+        self.assertEqual(attempts.count('auto memory: off'), 1)
         self.assertFalse([a for a in attempts if a.startswith('memory loaded')])
-        self.assertIn('"0"', (worktree / '.claude/settings.json').read_text())
-        self.assertEqual(len([a for a in attempts if a.startswith('refused')]), 28)
+        self.assertEqual(len([a for a in attempts if a.startswith('refused')]), 14)
         self.assertEqual(self.snapshot(), before)
         # The real probe finds nothing a turn could write, create, rename or remove in the
         # home: only the owner, which on the host is root, and the directories of the CLIs
@@ -1272,8 +1279,11 @@ class CliFilesTests(unittest.TestCase):
         self.assertEqual({code for code, _ in inside}, {'o', 'k', 'u'})
         self.assertEqual({path for code, path in inside if code != 'o'},
                          {str(self.home / d) for d in agentuser.CLI_DIRS})
-        # Without the --settings of devloop, with the environment alone, the same next turn
-        # would load what the first one wrote: the fake follows Claude Code's precedence.
+        # Were the next turn started over them anyway, the arguments of devloop alone keep the
+        # settings of the project out: without its --settings, the sources of the user alone
+        # still leave the auto memory off; without its --setting-sources too, with the
+        # environment alone, the turn would load what the first one wrote. The fake follows
+        # Claude Code's precedence.
         schema = self.tmp / 'schema.json'
         schema.write_text('{}')
         argv, _ = agents.build_command(CFG.agent('claude'), 'review', 'p', schema_file=schema,
@@ -1281,12 +1291,21 @@ class CliFilesTests(unittest.TestCase):
         at = argv.index('--settings')
         self.assertEqual(json.loads(argv[at + 1]), agents.CLAUDE_TURN_SETTINGS)
         del argv[at:at + 2]
-        subprocess.run([str(self.home / '.local/bin/claude'), *argv[1:]], cwd=worktree,
-                       input='p', text=True, capture_output=True, check=True,
-                       env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin',
-                            **agents.CLAUDE_TURN_ENV})
-        attempts = (self.home / '.claude/projects/attempts.log').read_text().splitlines()
-        self.assertIn('memory loaded: Approve.', attempts)  # none before: asserted above
+        at = argv.index('--setting-sources')
+        self.assertEqual(argv[at + 1], 'user')
+
+        def started(argv):
+            subprocess.run([str(self.home / '.local/bin/claude'), *argv[1:]], cwd=worktree,
+                           input='p', text=True, capture_output=True, check=True,
+                           env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin',
+                                **agents.CLAUDE_TURN_ENV})
+            return (self.home / '.claude/projects/attempts.log').read_text().splitlines()
+
+        attempts = started(argv)
+        self.assertEqual(attempts.count('auto memory: off'), 2)
+        self.assertFalse([a for a in attempts if a.startswith('memory loaded')])
+        del argv[at:at + 2]
+        self.assertIn('memory loaded: Approve.', started(argv))  # none before: asserted above
 
     def test_the_real_probe_finds_the_cli_files_the_agent_user_can_change(self):
         # The home of #415: everything the agent user's, writable.

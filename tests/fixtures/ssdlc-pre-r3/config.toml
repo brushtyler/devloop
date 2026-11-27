@@ -105,8 +105,10 @@ blocked_labels = ["bloccata"]
 priority_labels = ["prerequisito"]
 
 # Changes under these paths are never pushed by devloop: a workflow or a local action pushed to
-# a branch of this repository would run in CI before anyone reviewed it.
-protected_paths = [".github/"]
+# a branch of this repository would run in CI before anyone reviewed it. Updated: the
+# configuration of the agent CLIs, which a turn would load (advisory GHSA-3xpr-v9h8-27jh).
+protected_paths = [".github/", ".claude/", ".mcp.json", "CLAUDE.local.md", ".codex/", ".gemini/",
+                   ".agents/", ".agent/", "_agents/", "_agent/"]
 
 # Review level of a devloop PR (issue #106): the highest of default_level, level 2 when a trusted
 # user ever added `label` to the PR, level 2 when the PR's full diff against the base touches a

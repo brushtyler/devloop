@@ -39,6 +39,22 @@ CLAUDE_DENIED_TOOLS = ('Agent', 'Task', 'Workflow')
 # value, and ``config`` refuses another ``--settings`` in the arguments of a claude agent.
 CLAUDE_TURN_ENV = {'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}
 CLAUDE_TURN_SETTINGS = {'autoMemoryEnabled': False, 'env': dict(CLAUDE_TURN_ENV)}
+# The settings of the project in the working directory are code the turn can write: their hooks
+# run commands outside the turn's allowed tools, with their own ``env``, in every later turn of
+# the same worktree and in the review of its copy. Only the user's settings, which are root's
+# (#517), and those of the command line count; the project's ``CLAUDE.md`` goes with them, and
+# the prompt names the instructions to read instead (``[prompts] instructions``). ``config``
+# refuses another ``--setting-sources`` in the arguments of a claude agent.
+CLAUDE_SETTING_SOURCES = 'user'
+# What the CLIs load from the root of their working directory as configuration that runs
+# commands or changes the session (hooks, MCP servers, environment, permissions, plugins):
+# claude's settings, MCP servers and local instructions, codex's project configuration, the
+# settings of Gemini and the customization roots of agy. No turn of a CLI creates one by
+# itself; a turn that finds one refuses to start (``WorktreeConfigRefused``), whether a turn
+# before it wrote it or the repository carries it. The instruction files (``AGENTS.md``,
+# ``CLAUDE.md``, ``GEMINI.md``) are not here: they are text for the model, never run.
+WORKTREE_CLI_CONFIG = ('.claude', '.mcp.json', 'CLAUDE.local.md', '.codex', '.gemini', '.agents',
+                       '.agent', '_agents', '_agent')
 # A blocked turn whose reason says that background work was still running (issue #219): the
 # turn ended before its own work, a failure of the tool rather than of the change. Both
 # patterns must match the same sentence. "Before" counts only with a verb of completion
@@ -460,6 +476,7 @@ def build_command(agent, mode, prompt, *, schema_file, out_file):
         argv = ['claude', '-p', '--model', agent.model, '--effort', agent.effort,
                 '--output-format', 'json', '--json-schema', schema,
                 '--disallowedTools', *CLAUDE_DENIED_TOOLS, '--strict-mcp-config',
+                '--setting-sources', CLAUDE_SETTING_SOURCES,
                 '--settings', json.dumps(CLAUDE_TURN_SETTINGS), *extra]
         return argv, prompt
     if agent.kind == 'codex':
@@ -853,6 +870,25 @@ class CliStateRefused(AgentError):
     escalation is a ``configuration``, to the operator, and names the entry."""
 
 
+class WorktreeConfigRefused(CliStateRefused):
+    """A turn refused before it started: the root of its working directory holds configuration
+    a CLI would load and run (``WORKTREE_CLI_CONFIG``). As ``CliStateRefused``, an escalation
+    ``configuration`` to the operator that names the entry."""
+
+
+def worktree_cli_config(workdir):
+    """The entries of ``WORKTREE_CLI_CONFIG`` at the root of ``workdir``, whatever their type (a
+    link, a file, a directory), sorted. A root that exists but cannot be listed is a problem
+    too; a missing one holds nothing, and the CLI cannot start there."""
+    try:
+        names = set(os.listdir(workdir))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [f'{workdir} cannot be listed: {exc.strerror or exc}']
+    return sorted(name for name in WORKTREE_CLI_CONFIG if name in names)
+
+
 class ToolChanged(StartFailure):
     """An agy turn refused before it started (#494): the agent user's ``bin`` of agy's shell
     tool holds something other than the wrapper agy writes there, which a turn may have left
@@ -987,6 +1023,7 @@ class AgentRunner:
         cancel = getattr(self._local, 'cancel', None)
         if cancel is not None and cancel.is_set():  # no longer needed (#521): never started
             raise TurnCancelled(f'{agent.key}: turn cancelled before it started')
+        self._check_worktree(agent, workdir)
         if self.agent_user is None:
             return self._started(agent, mode, prompt, schema_name, workdir, label)
         self._check_cli_state(agent)
@@ -996,6 +1033,18 @@ class AgentRunner:
             with self._cli_idle:
                 self._running[agent.kind] -= 1
                 self._cli_idle.notify_all()
+
+    def _check_worktree(self, agent, workdir):
+        """Refuse the turn (``WorktreeConfigRefused``) when the root of ``workdir`` holds
+        configuration a CLI would load and run (``WORKTREE_CLI_CONFIG``): a turn before it in
+        the same worktree may have written it, or the repository carries it."""
+        found = worktree_cli_config(workdir)
+        if found:
+            raise WorktreeConfigRefused(
+                f'{agent.key}: turn refused before it started, the working directory holds '
+                f'configuration of the agent CLIs that a turn would load: {", ".join(found)}. '
+                'devloop runs no turn over it: remove it from the branch (and from the worktree, '
+                'with the loop stopped), and find which turn or commit added it')
 
     def _check_cli_state(self, agent):
         """Before a turn of ``agent`` (#517): when its CLI keeps memories to clear
