@@ -128,7 +128,8 @@ class MergeConfigTests(unittest.TestCase):
         cfg = ssdlc_project.load()
         self.assertEqual(cfg.merge, MergePolicy(mode='off'))
         self.assertFalse(cfg.merge.enabled())
-        self.assertEqual(cfg.merge.operator_only_paths, ('docs/adr/', 'AGENTS.md', 'CLAUDE.md'))
+        self.assertEqual(cfg.merge.operator_only_paths,
+                         ('docs/adr/', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md'))
         self.assertEqual(cfg.supervisor, '')
         self.assertEqual(DATA['merge']['mode'], 'off')
         # Without a [merge] table, too.

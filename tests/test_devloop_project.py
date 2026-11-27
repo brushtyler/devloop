@@ -136,7 +136,7 @@ class PrecedenceTests(FilesCase):
         self.assertEqual(cfg.review_policy.sensitive_paths, ('devloop/', 'src/auth/'))
         # Without the key below, the project adds to the default of the code.
         data = config.compose({}, {'protected_paths': ['infra/']})
-        self.assertEqual(data['protected_paths'], [*config.DEFAULT_PROTECTED, 'infra/'])
+        self.assertEqual(data['protected_paths'], ['.github/', 'infra/'])
 
     def test_checks_of_level_zero_are_added_never_turned_on(self):
         on = ('[review_policy.zero]\nallowlist = ["docs/"]\n'

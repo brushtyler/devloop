@@ -334,7 +334,41 @@ def _identity_env(author):
 
 # git commands that update state shared by every worktree of the repository (remote-tracking
 # refs, the list of worktrees): parallel actions (#176) run them one at a time.
-_SHARED_GIT = ('fetch', 'worktree')
+# What the agent CLIs load from the root of their working directory as configuration that runs
+# commands or changes the session (advisory GHSA-3xpr-v9h8-27jh): claude's settings, MCP
+# servers and local instructions, codex's project configuration, the settings of Gemini and the
+# customization roots of agy. A worktree of devloop never has them on disk: it is created as a
+# sparse checkout that leaves them out (``SPARSE_PATTERNS``), so that the files stay in the
+# repository and in its commits, unchanged, and no CLI can read them. What a turn writes there
+# is moved out of the worktree before the next turn (``Workspace.seal``), and never pushed
+# (``Dispatcher._protected_changes``). The instruction files (``AGENTS.md``, ``CLAUDE.md``,
+# ``GEMINI.md``) are not here: they are text for the model, never run, and their changes are the
+# operator's to merge (``config.DEFAULT_OPERATOR_ONLY``).
+CLI_CONFIG = ('.claude', '.mcp.json', 'CLAUDE.local.md', '.codex', '.gemini', '.agents', '.agent',
+              '_agents', '_agent')
+# The patterns of the sparse checkout of every worktree (``git sparse-checkout set --no-cone``):
+# everything but ``CLI_CONFIG`` at the root, whatever its type (no trailing slash: a file and a
+# link are left out too).
+SPARSE_PATTERNS = ('/*', *(f'!/{name}' for name in CLI_CONFIG))
+# ``git add -A`` of the dispatcher, without ``CLI_CONFIG``: in a sparse checkout git refuses, with
+# an error, to stage a new file a turn wrote there, and never commits one.
+ADD_ALL = ('add', '-A', '--', ':(top)', *(f':(exclude,top){name}' for name in CLI_CONFIG))
+# Where ``Workspace.seal`` moves what it finds, in the dispatcher's logs.
+CLI_CONFIG_EVIDENCE = 'cli-config'
+
+
+def cli_config_in(root):
+    """The entries of ``CLI_CONFIG`` at the root of ``root``, whatever their type (a link, a
+    file, a directory), sorted. A missing root holds none."""
+    try:
+        names = set(os.listdir(root))
+    except FileNotFoundError:
+        return []
+    return sorted(name for name in CLI_CONFIG if name in names)
+
+
+# ``sparse-checkout`` writes ``extensions.worktreeConfig`` to the configuration of the repository.
+_SHARED_GIT = ('fetch', 'worktree', 'sparse-checkout')
 # git commands that only read the repository: the only ones a read-only workspace runs (#260),
 # ``merge-tree`` included because the objects it writes go out of the repository.
 _READ_GIT = ('rev-parse', 'rev-list', 'diff', 'diff-tree', 'cat-file', 'merge-base', 'log',
@@ -616,13 +650,65 @@ class Workspace:
         self._git('worktree', 'prune')
         path.parent.mkdir(parents=True, exist_ok=True)
 
+    def _add(self, path, *how):
+        """Create the worktree ``path`` with ``git worktree add --force <how...>`` (its branch or
+        ``--detach``, then the commit), as a sparse checkout without ``CLI_CONFIG``: the files of
+        the commit are written to disk only after the patterns are set, so that those paths are
+        never there, not even for a moment."""
+        *opts, commit = how
+        self._git('worktree', 'add', '--force', '--no-checkout', *opts, str(path), commit)
+        self._sparse(path)
+        self._git('checkout', '--quiet', cwd=path)
+
+    def _sparse(self, path):
+        """Set the sparse checkout of the worktree ``path`` (``SPARSE_PATTERNS``), in its own
+        configuration (``extensions.worktreeConfig``, which ``git sparse-checkout`` turns on in
+        the repository): the other worktrees and the checkout of the repository are untouched.
+        A tracked file under ``CLI_CONFIG`` that is on disk and unchanged is removed from it;
+        one that is changed stays, for :meth:`seal`."""
+        self._git('sparse-checkout', 'set', '--no-cone', '--', *SPARSE_PATTERNS, cwd=path)
+
+    def seal(self, path):
+        """Before a turn in ``path``: nothing of ``CLI_CONFIG`` at its root. In a worktree of
+        devloop the sparse checkout is set again first (:meth:`_sparse`; it also covers a
+        worktree created before it); what is still there, which a turn before wrote or changed,
+        is moved, without following links, to a new directory
+        ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` as evidence. Returns the evidence directory and the names moved, or None when nothing
+        was there. Raises WorkspaceError when an entry cannot be moved, or when one is still
+        there afterwards: the turn is then refused."""
+        path = Path(path)
+        inside = self._worktree_env(path) is not None
+        if inside and path.is_dir():
+            self._sparse(path)
+        found = cli_config_in(path)
+        if not found:
+            return None
+        stamp = time.strftime('%Y%m%dT%H%M%S')
+        evidence = self.root.parent / 'logs' / CLI_CONFIG_EVIDENCE
+        try:
+            evidence.mkdir(parents=True, exist_ok=True)
+            evidence = Path(tempfile.mkdtemp(prefix=f'{path.name}-{stamp}-', dir=evidence))
+            for name in found:
+                os.rename(path / name, evidence / name)  # the entry itself, never its target
+        except OSError as exc:
+            raise WorkspaceError(f'the configuration of the agent CLIs in {path} could not be '
+                                 f'moved to {evidence}: {exc}') from exc
+        if inside:
+            # A tracked file a turn wrote again lost its skip-worktree bit: set it back, so
+            # that the move is no deletion for git.
+            self._sparse(path)
+        left = cli_config_in(path)
+        if left:
+            raise WorkspaceError(f'the configuration of the agent CLIs is still in {path} after '
+                                 f'it was moved: {", ".join(left)}')
+        return evidence, found
+
     def new_branch(self, name, branch):
         """A worktree on ``branch`` reset to the latest remote base branch."""
         self._fetch()
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '-B', branch, str(path),
-                  f'origin/{self.base_branch}')
+        self._add(path, '-B', branch, f'origin/{self.base_branch}')
         return path
 
     def existing_branch(self, name, branch):
@@ -630,7 +716,7 @@ class Workspace:
         self._fetch(f'+refs/heads/{branch}:refs/remotes/origin/{branch}')
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '-B', branch, str(path), f'origin/{branch}')
+        self._add(path, '-B', branch, f'origin/{branch}')
         return path
 
     def base_copy(self, name):
@@ -639,8 +725,7 @@ class Workspace:
         self._fetch()
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '--detach', str(path),
-                  f'origin/{self.base_branch}')
+        self._add(path, '--detach', f'origin/{self.base_branch}')
         return path
 
     def base_head(self):
@@ -657,7 +742,7 @@ class Workspace:
         self._fetch(*refs)
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '--detach', str(path), commit)
+        self._add(path, '--detach', commit)
         return path
 
     def pending_diff(self, name, commit):
@@ -783,7 +868,7 @@ class Workspace:
         name = f'{Path(path).name}-review' + (f'-{reviewer}' if reviewer else '')
         copy = self.path(name)
         self._fresh(copy)
-        self._git('worktree', 'add', '--force', '--detach', str(copy), self.head(path))
+        self._add(copy, '--detach', self.head(path))
         return name, copy
 
     def pristine(self, path, head, outputs=()):
@@ -1071,7 +1156,7 @@ class Workspace:
         progress, otherwise the paths still unmerged after it."""
         if self.merge_head(path) is None:
             return None
-        self._git('add', '-A', cwd=path)
+        self._git(*ADD_ALL, cwd=path)
         return self._unmerged(path)
 
     def restored_files(self, path, since):
@@ -1122,7 +1207,7 @@ class Workspace:
             env = {'GIT_INDEX_FILE': str(copy)}
             if not index.exists():
                 self._git('read-tree', 'HEAD', cwd=path, env=env)
-            self._git('add', '-A', cwd=path, env=env)
+            self._git(*ADD_ALL, cwd=path, env=env)
             return self._git('write-tree', cwd=path, env=env).strip()
 
     def commit_tree(self, path, commit):
@@ -1138,7 +1223,7 @@ class Workspace:
 
     def commit_all(self, path, message, author=None):
         """Commit everything; ``author`` (``{name, email}``) is both author and committer."""
-        self._git('add', '-A', cwd=path)
+        self._git(*ADD_ALL, cwd=path)
         self._git('commit', '-F', '-', cwd=path, stdin=message, env=_identity_env(author))
         return self.head(path)
 
@@ -1299,5 +1384,5 @@ class Workspace:
         name = f'{Path(path).name}-base'
         copy = self.path(name)
         self._fresh(copy)
-        self._git('worktree', 'add', '--force', '--detach', str(copy), commit)
+        self._add(copy, '--detach', commit)
         return name, copy, commit

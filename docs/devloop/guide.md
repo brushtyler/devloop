@@ -153,7 +153,8 @@ merges the PR like any other of its level. Without the citation the PR needs the
 before; every deviation found needs the operator, with its reason and the decision it departs
 from. The prompts give an example of each case: a conforming implementation of an ADR, a class
 of `NON_CRITICAL` an ADR names, a deviation, a weakening without a decision, a change of the
-rule. Unchanged: `operator_only_paths` (`docs/adr/`, `AGENTS.md`, `CLAUDE.md`) keeps the merge
+rule. Unchanged: `operator_only_paths` (`docs/adr/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+`AGENTS.override.md`) keeps the merge
 with the operator whatever the reviewers say, the activations of ADR 0005 (D10) are not PRs and
 stay with the operator, and a `needs_operator` for a `decision` works as below.
 

@@ -517,7 +517,9 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
 
 - **Operator-only paths.** A PR whose full diff (the paths the review level reads: deletions and
   both sides of a rename included) touches `operator_only_paths` behaves as `"off"`, whatever the
-  mode. The default is `docs/adr/`, `AGENTS.md` and `CLAUDE.md`; an entry is a directory prefix
+  mode. The default is `docs/adr/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `AGENTS.override.md`
+  (the instruction files of the agent CLIs, which reach the model of every turn: advisory
+  GHSA-3xpr-v9h8-27jh); an entry is a directory prefix
   or a file relative to the root, as for `sensitive_paths`.
 - **Merge directives.** The same in `"strict"` and `"auto"`. A tick plans a merge only for a
   ready PR that meets them in its snapshot, and the merge reads them all again just before it

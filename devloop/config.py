@@ -45,10 +45,15 @@ BARE_COMMANDS = re.compile(r'(python[0-9.]*|bash|sh|dash|zsh|ksh|fish|env|node|p
 # Shell syntax, quotes and pattern characters have no place in a token-prefix rule.
 UNSAFE_COMMAND_CHARS = frozenset('*?()[]{};&|<>$`\\\'"\n\r\t#~')
 # Arguments that would replace or bypass the per-turn permissions devloop passes to agy.
-AGY_FORBIDDEN_ARGS = ('--dangerously-skip-permissions', '--settings')
+# ``--add-dir``: agy looks for the configuration of a workspace folder in it and in its parents
+# up to the root of its git repository (advisory GHSA-3xpr-v9h8-27jh).
+AGY_FORBIDDEN_ARGS = ('--dangerously-skip-permissions', '--settings', '--add-dir')
 # An argument that would replace the settings devloop passes to every claude turn
-# (``agents.CLAUDE_TURN_SETTINGS``, #438): the last ``--settings`` counts.
-CLAUDE_FORBIDDEN_ARGS = ('--settings', '--setting-sources')
+# (``agents.CLAUDE_TURN_SETTINGS``, #438): the last ``--settings`` counts; or that would load
+# settings, MCP servers or plugins from elsewhere than the user's settings (advisory
+# GHSA-3xpr-v9h8-27jh).
+CLAUDE_FORBIDDEN_ARGS = ('--settings', '--setting-sources', '--mcp-config', '--plugin-dir',
+                         '--add-dir')
 
 
 class ConfigError(ValueError):
@@ -59,12 +64,13 @@ class ConfigError(ValueError):
 # merges a ready PR that meets the merge directives), ``auto`` (as strict, and the supervisor may
 # hold a merge).
 MERGE_MODES = ('off', 'strict', 'auto')
-DEFAULT_OPERATOR_ONLY = ('docs/adr/', 'AGENTS.md', 'CLAUDE.md')
-# A workflow or a local action runs in CI before any review; the configuration of the agent
-# CLIs (``agents.WORKTREE_CLI_CONFIG``) runs in the turns of the branch: devloop never pushes
-# either.
-DEFAULT_PROTECTED = ('.github/', '.claude/', '.mcp.json', 'CLAUDE.local.md', '.codex/', '.gemini/',
-                     '.agents/', '.agent/', '_agents/', '_agent/')
+# The instruction files of the agent CLIs reach the model of every turn (advisory
+# GHSA-3xpr-v9h8-27jh): a change to them is the operator's to merge.
+DEFAULT_OPERATOR_ONLY = ('docs/adr/', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md')
+# A workflow or a local action runs in CI before any review. The configuration of the agent
+# CLIs (``workspace.CLI_CONFIG``) is never pushed either, whatever this list says: the
+# dispatcher refuses it by itself (``Dispatcher._protected_changes``).
+DEFAULT_PROTECTED = ('.github/',)
 DEFAULT_BLOCKED = ('bloccata',)
 # At most this many review rounds of a PR that answer a ``/devloop fix`` of a trusted user on a
 # head the quorum approved do not count against ``max_review_rounds`` (#536): beyond them they
@@ -947,16 +953,18 @@ def _agy_commands(table, where, kind, test_cmd):
     """``(write_commands, review_commands)`` of an agent (issue #122). Only agy has them: by
     default the tokens of ``test_cmd`` (none when it is empty) followed by
     ``AGY_DEFAULT_COMMANDS``, for both modes. ``write_args`` and ``review_args`` may not bypass
-    or replace them, and those of a claude agent may not replace its ``--settings`` (#438)."""
+    or replace them, nor add a workspace folder, and those of a claude agent may not replace its
+    ``--settings`` (#438) nor load settings, MCP servers or plugins of their own."""
     keys = ('write_commands', 'review_commands')
     if kind == 'claude':
         for key in ('write_args', 'review_args'):
             for arg in _str_list(table, key, where):
                 if arg.split('=', 1)[0] in CLAUDE_FORBIDDEN_ARGS:
                     raise ConfigError(f'{where}.{key}: {arg.split("=", 1)[0]} is not allowed: '
-                                      'devloop passes the settings of each claude turn and their '
-                                      'sources itself: the auto memory off (#438), never the '
-                                      "settings of the project")
+                                      'devloop passes the settings of each claude turn and '
+                                      'where they come from itself: the auto memory off (#438), '
+                                      'nothing loaded from the working directory or another '
+                                      'directory (advisory GHSA-3xpr-v9h8-27jh)')
     if kind != 'agy':
         for key in keys:
             if key in table:
@@ -966,7 +974,8 @@ def _agy_commands(table, where, kind, test_cmd):
         for arg in _str_list(table, key, where):
             if arg.split('=', 1)[0] in AGY_FORBIDDEN_ARGS:
                 raise ConfigError(f'{where}.{key}: {arg.split("=", 1)[0]} is not allowed: '
-                                  'devloop passes the permissions of each turn itself')
+                                  'devloop passes the permissions and the workspace of each '
+                                  'turn itself')
     lists = []
     for key in keys:
         configured = key in table

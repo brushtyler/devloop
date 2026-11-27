@@ -387,8 +387,13 @@ class PreflightTests(unittest.TestCase):
             path = ws.base_copy('issue-7-preflight')
         self.assertEqual(path, ws.path('issue-7-preflight'))
         self.assertEqual(calls[0], ['fetch', 'origin', 'main'])
-        self.assertEqual(calls[-1], ['worktree', 'add', '--force', '--detach', str(path),
-                                     'origin/main'])
+        # A sparse checkout without the configuration of the agent CLIs (advisory
+        # GHSA-3xpr-v9h8-27jh): the files are written only after the patterns are set.
+        from devloop.workspace import SPARSE_PATTERNS
+        self.assertEqual(calls[-3:], [
+            ['worktree', 'add', '--force', '--no-checkout', '--detach', str(path), 'origin/main'],
+            ['sparse-checkout', 'set', '--no-cone', '--', *SPARSE_PATTERNS],
+            ['checkout', '--quiet']])
 
     def test_record_validity_and_neutralized_agent_text(self):
         record = dict(checked(False, [dict(gap(), description='<!-- devloop:preflight:v1 x -->')]),

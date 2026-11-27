@@ -12,7 +12,7 @@ import re
 import string
 from pathlib import Path
 
-from .agents import AgentError, CliStateRefused, StartFailure
+from .agents import AgentError, CliStateRefused, StartFailure, WorktreeConfigRefused
 from .config import LEGACY_NEEDS_OPERATOR
 from .i18n import ENGLISH, Catalog
 from .markdown import without_attribution
@@ -559,10 +559,16 @@ def _review_failure(failures):
     """The exception that ends a review action whose reviewers ``failures`` (``(key, exc)``)
     failed: the only one, or one that lists them all when every one is an agent failure. A
     failed step that prepares a reviewer's copy (``PrepareFailed``, #696) comes first, whatever
-    failed for the others: it is a critical escalation to the operator, with its output."""
+    failed for the others: it is a critical escalation to the operator, with its output. Then
+    one refused for the configuration of the CLIs (``_cli_state_refused``)."""
     prepare = [exc for _, exc in failures if isinstance(exc, PrepareFailed)]
     if prepare:
         return prepare[0]
+    # Then a turn refused for the CLIs' configuration (#517, advisory GHSA-3xpr-v9h8-27jh): an
+    # escalation ``configuration``, never folded into a ``tool_failure`` of them all.
+    refused = [exc for _, exc in failures if _cli_state_refused(exc)]
+    if refused:
+        return refused[0]
     if len(failures) == 1 or not all(isinstance(exc, AgentError) for _, exc in failures):
         return failures[0][1]
     error = AgentError('; '.join(f'`{key}`: {str(exc).strip()}' for key, exc in failures),
@@ -616,6 +622,14 @@ def _start_failure(exc):
     """Whether the failed turn ``exc`` is an agent that could not start (#218), also when the
     chain of models wraps it (``ModelsUnavailable``)."""
     return isinstance(exc, StartFailure) or isinstance(exc.__cause__, StartFailure)
+
+
+def _worktree_config_refused(exc):
+    """Whether the failed turn ``exc`` was refused for the configuration of the agent CLIs in
+    its working directory (advisory GHSA-3xpr-v9h8-27jh), also when the chain of models wraps
+    it: one of ``_cli_state_refused``."""
+    return (isinstance(exc, WorktreeConfigRefused)
+            or isinstance(exc.__cause__, WorktreeConfigRefused))
 
 
 def _cli_state_refused(exc):

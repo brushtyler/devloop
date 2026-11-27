@@ -15,7 +15,8 @@ from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
 from .markdown import agent_bot, devloop_version, header, parse_version
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
 from .unavailability import delimited, reset_seconds
-from .workspace import Cancelled, git_config_env, partial_text, run_in_group
+from .workspace import (Cancelled, WorkspaceError, cli_config_in, git_config_env,
+                        partial_text, run_in_group)
 
 MODES = ('write', 'review')
 # With an agent user (#415): the file codex writes its final message to, in the directory of
@@ -46,15 +47,6 @@ CLAUDE_TURN_SETTINGS = {'autoMemoryEnabled': False, 'env': dict(CLAUDE_TURN_ENV)
 # the prompt names the instructions to read instead (``[prompts] instructions``). ``config``
 # refuses another ``--setting-sources`` in the arguments of a claude agent.
 CLAUDE_SETTING_SOURCES = 'user'
-# What the CLIs load from the root of their working directory as configuration that runs
-# commands or changes the session (hooks, MCP servers, environment, permissions, plugins):
-# claude's settings, MCP servers and local instructions, codex's project configuration, the
-# settings of Gemini and the customization roots of agy. No turn of a CLI creates one by
-# itself; a turn that finds one refuses to start (``WorktreeConfigRefused``), whether a turn
-# before it wrote it or the repository carries it. The instruction files (``AGENTS.md``,
-# ``CLAUDE.md``, ``GEMINI.md``) are not here: they are text for the model, never run.
-WORKTREE_CLI_CONFIG = ('.claude', '.mcp.json', 'CLAUDE.local.md', '.codex', '.gemini', '.agents',
-                       '.agent', '_agents', '_agent')
 # A blocked turn whose reason says that background work was still running (issue #219): the
 # turn ended before its own work, a failure of the tool rather than of the change. Both
 # patterns must match the same sentence. "Before" counts only with a verb of completion
@@ -871,22 +863,10 @@ class CliStateRefused(AgentError):
 
 
 class WorktreeConfigRefused(CliStateRefused):
-    """A turn refused before it started: the root of its working directory holds configuration
-    a CLI would load and run (``WORKTREE_CLI_CONFIG``). As ``CliStateRefused``, an escalation
-    ``configuration`` to the operator that names the entry."""
-
-
-def worktree_cli_config(workdir):
-    """The entries of ``WORKTREE_CLI_CONFIG`` at the root of ``workdir``, whatever their type (a
-    link, a file, a directory), sorted. A root that exists but cannot be listed is a problem
-    too; a missing one holds nothing, and the CLI cannot start there."""
-    try:
-        names = set(os.listdir(workdir))
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
-        return [f'{workdir} cannot be listed: {exc.strerror or exc}']
-    return sorted(name for name in WORKTREE_CLI_CONFIG if name in names)
+    """A turn refused before it started: the configuration of the agent CLIs at the root of its
+    working directory (``CLI_CONFIG``) could not be moved out of it (``Workspace.seal``), or,
+    without a seal, was there. As ``CliStateRefused``, an escalation ``configuration`` to the
+    operator that names the entries."""
 
 
 class ToolChanged(StartFailure):
@@ -933,13 +913,22 @@ class AgentRunner:
     memories (agy) run one at a time: a turn waits for the one of the same CLI that runs,
     which could leave it memories while both run, and is cancelled while it waits (#521). The
     turns of different CLIs, and those of claude and codex, whose memories are off, still run
-    together."""
+    together.
+
+    ``seal`` (``Workspace.seal``), if given, is called with the working directory just before
+    each start of a CLI and after each turn (advisory GHSA-3xpr-v9h8-27jh): the configuration of
+    the agent CLIs (``workspace.CLI_CONFIG``) found at its root is moved out of it, with an
+    ``ALERT:`` line on ``log``; what it cannot move before a start refuses the turn
+    (``WorktreeConfigRefused``). Without a seal, such an entry refuses the turn."""
 
     def __init__(self, log_dir, timeout, run=subprocess.run, env=None, on_turn=None, stall=None,
-                 clock=time.time, sleep=time.sleep, agent_user=None, shared_dir=None):
+                 clock=time.time, sleep=time.sleep, agent_user=None, shared_dir=None, seal=None,
+                 log=None):
         if agent_user is not None and shared_dir is None:
             raise ValueError('an agent user needs a shared directory')
         self.agent_user = agent_user
+        self._seal = seal
+        self._log = log
         # The turns of each CLI running now (#517): parallel actions share the runner. A turn
         # of a CLI with memories to clear waits on ``_cli_idle`` until none of its CLI runs.
         self._running = {}
@@ -1023,28 +1012,66 @@ class AgentRunner:
         cancel = getattr(self._local, 'cancel', None)
         if cancel is not None and cancel.is_set():  # no longer needed (#521): never started
             raise TurnCancelled(f'{agent.key}: turn cancelled before it started')
-        self._check_worktree(agent, workdir)
-        if self.agent_user is None:
-            return self._started(agent, mode, prompt, schema_name, workdir, label)
-        self._check_cli_state(agent)
         try:
-            return self._started(agent, mode, prompt, schema_name, workdir, label)
+            if self.agent_user is None:
+                return self._started(agent, mode, prompt, schema_name, workdir, label)
+            self._check_cli_state(agent)
+            try:
+                return self._started(agent, mode, prompt, schema_name, workdir, label)
+            finally:
+                with self._cli_idle:
+                    self._running[agent.kind] -= 1
+                    self._cli_idle.notify_all()
         finally:
-            with self._cli_idle:
-                self._running[agent.kind] -= 1
-                self._cli_idle.notify_all()
+            self._seal_after(agent, workdir)
+
+    def _seal_after(self, agent, workdir):
+        """After a turn, whatever its end: what it left of the configuration of the agent CLIs
+        is moved out of ``workdir`` at once (``seal``), with its ``ALERT:``, so that the evidence
+        stays even when the worktree is removed. Never raises: the next start refuses what
+        cannot be moved."""
+        if self._seal is None:
+            return
+        try:
+            self._sealed(agent, workdir, self._seal(workdir), 'after the turn')
+        except (WorkspaceError, OSError) as exc:
+            if self._log is not None:
+                self._log(f'ALERT: {agent.key}: the configuration of the agent CLIs in {workdir} '
+                          f'could not be moved after the turn: {exc}')
+
+    def _sealed(self, agent, workdir, moved, when):
+        if moved and self._log is not None:
+            evidence, names = moved
+            self._log(f'ALERT: {agent.key}: the configuration of the agent CLIs was in '
+                      f'{workdir} {when}, written by a turn or by a change in it: '
+                      f'{", ".join(names)}; moved to {evidence} as evidence, never loaded nor '
+                      'pushed (advisory GHSA-3xpr-v9h8-27jh)')
 
     def _check_worktree(self, agent, workdir):
-        """Refuse the turn (``WorktreeConfigRefused``) when the root of ``workdir`` holds
-        configuration a CLI would load and run (``WORKTREE_CLI_CONFIG``): a turn before it in
-        the same worktree may have written it, or the repository carries it."""
-        found = worktree_cli_config(workdir)
-        if found:
+        """Just before each start of the CLI of ``agent`` in ``workdir``, its retry included and
+        after any wait (advisory GHSA-3xpr-v9h8-27jh): nothing of ``CLI_CONFIG`` at its root.
+        With ``seal`` (``Workspace.seal``) what a turn before left there is moved out as
+        evidence, and an ``ALERT:`` line in the log says so; the turn then runs. Refused
+        (``WorktreeConfigRefused``) when it cannot be moved, or, without a seal, when it is
+        there."""
+        if self._seal is None:
+            try:
+                found = cli_config_in(workdir)
+            except OSError as exc:  # listed: never taken for a CLI that could not start
+                found = [f'{workdir} cannot be listed: {exc.strerror or exc}']
+            if found:
+                raise WorktreeConfigRefused(
+                    f'{agent.key}: turn refused before it started, the working directory holds '
+                    f'configuration of the agent CLIs that a turn would load: {", ".join(found)}')
+            return
+        try:
+            moved = self._seal(workdir)
+        except (WorkspaceError, OSError) as exc:
             raise WorktreeConfigRefused(
-                f'{agent.key}: turn refused before it started, the working directory holds '
-                f'configuration of the agent CLIs that a turn would load: {", ".join(found)}. '
-                'devloop runs no turn over it: remove it from the branch (and from the worktree, '
-                'with the loop stopped), and find which turn or commit added it')
+                f'{agent.key}: turn refused before it started: {exc}. devloop runs no turn over '
+                'the configuration of the agent CLIs: remove it from the working directory with '
+                'the loop stopped, and find which turn or commit left it') from exc
+        self._sealed(agent, workdir, moved, 'before the turn')
 
     def _check_cli_state(self, agent):
         """Before a turn of ``agent`` (#517): when its CLI keeps memories to clear
@@ -1181,6 +1208,7 @@ class AgentRunner:
             run = run_in_group
 
         def launch():
+            self._check_worktree(agent, workdir)  # each start, after any wait
             extra = dict(kwargs)
             if watched:  # each start its own watch: a pause before it is no inactivity
                 extra.update(watch=self._stall.turn(agent.key, workdir),

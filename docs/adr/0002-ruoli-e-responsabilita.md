@@ -67,7 +67,7 @@ Si configurano con `[merge].mode`, con un override facoltativo per livello in `[
 
 **Critico: sempre all'operatore, anche in `auto`.**
 - Le decisioni riservate dell'ADR 0001, compresi round e budget oltre i limiti.
-- Le PR che toccano `docs/adr/`, `AGENTS.md` o `CLAUDE.md` (`operator_only_paths`).
+- Le PR che toccano `docs/adr/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` o `AGENTS.override.md` (`operator_only_paths`; i file di istruzioni delle CLI degli agent dall'advisory GHSA-3xpr-v9h8-27jh).
 - Le decisioni `operator_decision` del preflight.
 - Contenuti di autori non fidati, o testo modificato dopo `agent:ready`.
 - Ogni caso non classificato.

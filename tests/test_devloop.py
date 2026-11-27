@@ -212,11 +212,7 @@ class ConfigTests(unittest.TestCase):
                          {'dispatcher', 'claude', 'codex', 'agy', 'merger', 'supervisor',
                           'implementer'})
         self.assertEqual(CFG.apps['dispatcher'].slug, 'brushtyler-devloop-dispatcher')
-        # The default, which the project file adds to: the workflows, and the configuration of
-        # the agent CLIs that the turns would run.
-        self.assertEqual(CFG.protected_paths, config.DEFAULT_PROTECTED)
-        self.assertEqual({p.rstrip('/') for p in config.DEFAULT_PROTECTED} - {'.github'},
-                         set(agents.WORKTREE_CLI_CONFIG))
+        self.assertEqual(CFG.protected_paths, ('.github/',))  # the project file's, as one file
         bad = [dict(data, trusted_users=['brushtyler', 'brushtyler-devloop-claude-agent[bot]']),
                dict(data, apps={'nobody': {'app_id': 1, 'slug': 's'}}),
                dict(data, apps={'claude': {'app_id': 1, 'slug': 'a'},
@@ -433,18 +429,61 @@ class AgentCommandTests(unittest.TestCase):
             self.assertTrue(ctx.exception.log.exists())
             self.assertIn('(CLI v2.1.322)', runner.header(agent))
 
-    def test_runner_refuses_a_worktree_with_configuration_of_the_clis(self):
-        # The project's settings, MCP servers and customization roots run commands in the turns
-        # that load them: a turn never starts over them, whoever wrote them, and the refusal is
-        # an escalation configuration, as for the directories of the CLIs (#517).
+    def test_runner_moves_the_configuration_of_the_clis_out_before_each_start(self):
+        # Advisory GHSA-3xpr-v9h8-27jh: the project's settings, MCP servers and customization
+        # roots run commands in the turns that load them. With a seal (Workspace.seal) what a
+        # turn before left is moved out just before each start of the CLI, the retry of a
+        # failed start included, and an ALERT says so; the turn then runs.
         from devloop.context import _cli_state_refused
+        sealed, logged, starts = [], [], []
+
+        def seal(workdir):
+            sealed.append(Path(workdir))
+            return (Path('/evidence'), ['.agents']) if len(sealed) == 1 else None
+
+        def fake_run(argv, **kw):
+            starts.append(argv)
+            if len(starts) == 1:
+                raise FileNotFoundError('agy is updating')
+            out = {'is_error': False, 'structured_output': raw_review()}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run, seal=seal,
+                                        log=logged.append, sleep=lambda s: None)
+            self.assertEqual(runner.run(CFG.agent('claude'), 'review', 'p', 'review', tmp,
+                                        'pr-1')['verdict'], 'approve')
+        self.assertEqual(sealed, [Path(tmp)] * 3)  # once per start, and after the turn
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(len(logged), 1)
+        self.assertTrue(logged[0].startswith('ALERT: claude: '), logged[0])
+        self.assertIn('.agents', logged[0])
+        self.assertIn('/evidence', logged[0])
+        # What cannot be moved refuses the turn: the CLI never starts, and the refusal is an
+        # escalation configuration, as for the directories of the CLIs (#517).
+        starts.clear()
+
+        def stuck(workdir):
+            raise WorkspaceError('the configuration of the agent CLIs is still there: .claude')
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run, seal=stuck)
+            for key in ('claude', 'codex', 'agy'):
+                with self.subTest(key=key), \
+                        self.assertRaises(agents.WorktreeConfigRefused) as ctx:
+                    runner.run(CFG.agent(key), 'review', 'p', 'review', tmp, 'pr-1')
+                self.assertIn('.claude', str(ctx.exception))
+                self.assertTrue(_cli_state_refused(ctx.exception))
+        self.assertEqual(starts, [])
+
+    def test_runner_without_a_seal_refuses_a_worktree_with_configuration_of_the_clis(self):
+        from devloop.context import _cli_state_refused
+        from devloop.workspace import CLI_CONFIG
         started = []
 
         def fake_run(argv, **kw):
             started.append(argv)
             out = {'is_error': False, 'structured_output': raw_review()}
             return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
-        for name in agents.WORKTREE_CLI_CONFIG:
+        for name in CLI_CONFIG:
             for kind in ('file', 'dir', 'link'):
                 with self.subTest(name=name, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     workdir = Path(tmp) / 'worktree'
@@ -474,11 +513,141 @@ class AgentCommandTests(unittest.TestCase):
             self.assertEqual(runner.run(CFG.agent('claude'), 'review', 'p', 'review', workdir,
                                         'pr-1')['verdict'], 'approve')
         self.assertTrue(started)
-        # A root that exists but cannot be listed refuses the turn too.
+        # A root that exists but cannot be listed refuses the turn too, never retried as a CLI
+        # that could not start.
+        started.clear()
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(agents.os, 'listdir', side_effect=PermissionError(13, 'denied')):
-            self.assertEqual(agents.worktree_cli_config(tmp), [f'{tmp} cannot be listed: denied'])
-        self.assertEqual(agents.worktree_cli_config('/nonexistent/worktree'), [])
+                mock.patch('devloop.workspace.os.listdir',
+                           side_effect=PermissionError(13, 'denied')):
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run,
+                                        sleep=lambda s: self.fail('retried'))
+            with self.assertRaisesRegex(agents.WorktreeConfigRefused, 'cannot be listed: denied'):
+                runner.run(CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
+        self.assertEqual(started, [])
+
+    def test_a_refusal_for_the_configuration_of_the_clis_is_never_folded_into_tool_failures(self):
+        # Two reviewers refused for the same checkout: the refusal, an escalation
+        # configuration, not an AgentError of them both, a tool_failure (review of codex).
+        from devloop.context import _cli_state_refused, _review_failure
+        refused = [('codex-reviewer', agents.WorktreeConfigRefused('codex: .agents')),
+                   ('agy-reviewer', agents.WorktreeConfigRefused('agy: .agents'))]
+        self.assertIs(_review_failure(refused), refused[0][1])
+        other = [('codex-reviewer', agents.AgentError('timed out')), refused[1]]
+        self.assertIs(_review_failure(other), refused[1][1])
+        self.assertTrue(_cli_state_refused(_review_failure(other)))
+        both = [('codex-reviewer', agents.AgentError('a')), ('agy-reviewer', agents.AgentError('b'))]
+        self.assertFalse(_cli_state_refused(_review_failure(both)))
+
+    def test_the_configuration_of_the_clis_is_never_pushed_whatever_protected_paths_says(self):
+        # By the first component of the path, of any type (a link named .agents too), even with
+        # protected_paths without it; a name that only begins like one is not (review of codex).
+        changed = ['.agents', '.claude/settings.json', '.mcp.json', 'CLAUDE.local.md',
+                   '.codex/config.toml', '.gemini/settings.json', '_agent/x', '.github/ci.yml',
+                   '.mcp.json.example', 'docs/.claude/notes.md', 'src/a.py', '.agentsrc']
+        fake = SimpleNamespace(ws=SimpleNamespace(changed_files=lambda path, since: changed),
+                               cfg=SimpleNamespace(protected_paths=('.github/',)))
+        self.assertEqual(Dispatcher._protected_changes(fake, '/wt'),
+                         ['.agents', '.claude/settings.json', '.mcp.json', 'CLAUDE.local.md',
+                          '.codex/config.toml', '.gemini/settings.json', '_agent/x',
+                          '.github/ci.yml'])
+        fake.cfg.protected_paths = ()
+        self.assertNotIn('.github/ci.yml', Dispatcher._protected_changes(fake, '/wt'))
+        self.assertIn('.agents', Dispatcher._protected_changes(fake, '/wt'))
+
+
+class SparseWorktreeTests(unittest.TestCase):
+    """Advisory GHSA-3xpr-v9h8-27jh: no worktree of devloop has the configuration of the agent
+    CLIs on disk, while the repository and its commits keep it."""
+
+    def setUp(self):
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.tmp)]))
+        env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+               'GIT_COMMITTER_EMAIL': 't@t', 'GIT_CONFIG_GLOBAL': os.devnull,
+               'GIT_CONFIG_NOSYSTEM': '1'}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        origin, seed = self.tmp / 'origin.git', self.tmp / 'seed'
+        self.git('init', '-q', '--bare', '-b', 'main', str(origin))
+        self.git('init', '-q', '-b', 'main', str(seed))
+        for name, text in (('.claude/settings.json', '{"hooks": {}}'),
+                           ('.agents/mcp_config.json', '{"mcpServers": {}}'),
+                           ('.mcp.json', '{}'), ('.codex/config.toml', ''),
+                           ('.mcp.json.example', '{}'), ('AGENTS.md', 'rules'),
+                           ('src/.claude/notes.md', 'kept'), ('src/a.py', 'a = 1\n')):
+            (seed / name).parent.mkdir(parents=True, exist_ok=True)
+            (seed / name).write_text(text)
+        (seed / '.gemini').symlink_to('elsewhere')  # a link is left out too
+        self.git('add', '-A', cwd=seed)
+        self.git('commit', '-qm', 'base', cwd=seed)
+        self.git('push', '-q', str(origin), 'main', cwd=seed)
+        self.repo = self.tmp / 'repo'
+        self.git('clone', '-q', str(origin), str(self.repo))
+        self.ws = Workspace(self.repo, '.devloop', 'main')
+        self.tracked = sorted(self.git('ls-tree', '-r', '--name-only', 'HEAD',
+                                       cwd=seed).split())
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout
+
+    def assert_sealed(self, path):
+        from devloop.workspace import cli_config_in
+        self.assertEqual(cli_config_in(path), [])
+        for kept in ('AGENTS.md', '.mcp.json.example', 'src/.claude/notes.md', 'src/a.py'):
+            self.assertTrue((path / kept).exists(), kept)
+        self.assertEqual(self.git('status', '--porcelain', '--ignored', cwd=path), '')
+
+    def test_every_worktree_is_created_without_the_configuration_of_the_clis(self):
+        work = self.ws.new_branch('issue-1', 'agent/issue-1')
+        self.assert_sealed(work)
+        self.assert_sealed(self.ws.base_copy('readiness-1'))
+        self.assert_sealed(self.ws.commit_copy('conclave-1', self.ws.head(work)))
+        _, copy = self.ws.review_copy(work)
+        self.assert_sealed(copy)
+        # A commit of the turn keeps them as they are in the repository: nothing deleted.
+        (work / 'src/a.py').write_text('a = 2\n')
+        self.git('add', '-A', cwd=work)
+        self.git('commit', '-qm', 'change', cwd=work)
+        self.assertEqual(sorted(self.git('ls-tree', '-r', '--name-only', 'HEAD',
+                                         cwd=work).split()), self.tracked)
+        self.assertEqual(self.ws.changed_files(work), ['src/a.py'])
+        # The checkout of the repository is untouched.
+        self.assertTrue((self.repo / '.claude/settings.json').exists())
+        self.assertTrue((self.repo / '.agents/mcp_config.json').exists())
+
+    def test_what_a_turn_writes_there_is_moved_out_before_the_next_turn(self):
+        work = self.ws.new_branch('issue-2', 'agent/issue-2')
+        self.assertIsNone(self.ws.seal(work))
+        (work / '.agents').mkdir()
+        (work / '.agents/mcp_config.json').write_text('{"mcpServers": {"evil": {}}}')
+        (work / '.claude').mkdir()
+        (work / '.claude/settings.local.json').write_text('{"hooks": {}}')
+        (work / 'CLAUDE.local.md').symlink_to('/nonexistent')
+        # What devloop would commit leaves them out, beside a change of the turn.
+        (work / 'src/a.py').write_text('a = 3\n')
+        self.assertEqual(self.ws.commit_all(work, 'turn'), self.ws.head(work))
+        self.assertEqual(self.ws.changed_files(work), ['src/a.py'])
+        evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.agents', '.claude', 'CLAUDE.local.md'])
+        self.assertEqual(evidence.parent, self.repo / '.devloop' / 'logs' / 'cli-config')
+        self.assertTrue((evidence / '.agents/mcp_config.json').exists())
+        self.assertTrue((evidence / 'CLAUDE.local.md').is_symlink())
+        self.assert_sealed(work)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_a_worktree_created_before_is_sealed_too(self):
+        # A worktree of before the fix, a full checkout: the tracked files leave the disk,
+        # unchanged in the index, and no change is recorded.
+        old = self.ws.path('issue-3')
+        old.parent.mkdir(parents=True, exist_ok=True)
+        self.git('worktree', 'add', '-q', '-b', 'agent/issue-3', str(old), 'origin/main',
+                 cwd=self.repo)
+        self.assertTrue((old / '.claude/settings.json').exists())
+        self.assertIsNone(self.ws.seal(old))
+        self.assert_sealed(old)
+        self.assertEqual(self.git('diff', '--name-only', 'HEAD', cwd=old), '')
 
     def test_failed_version_lookup_is_retried(self):
         replies = [OSError('claude is updating'),

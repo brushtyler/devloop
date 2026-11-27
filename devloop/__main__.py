@@ -505,7 +505,8 @@ def build(args):
                          on_turn=lambda agent, prompt: current.turn(
                              agent.key, prompt, agent.model if agent.fallback_for else None),
                          stall=stall, agent_user=agent_user,
-                         shared_dir=shared if agent_user else None)
+                         shared_dir=shared if agent_user else None,
+                         seal=ws.seal, log=tick_log)
     # Merges (#172) run with the merger's app (#201), the only one that gets contents=write,
     # or without it with the local gh login devloop runs with.
     # Without the dispatcher lock, status and a dry run read the journal of the turns and never

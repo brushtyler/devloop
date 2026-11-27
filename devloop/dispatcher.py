@@ -228,7 +228,7 @@ from .budget import reserve as budget_reserve
 from .budget import status_lines as budget_status_lines
 from .config import INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
 from .context import (_cli_state_refused, _describe_bases, _failure_text, label_styles,
-                      _open_findings_reason,
+                      _open_findings_reason, _worktree_config_refused,
                       _render_issue_comments, both_labels_warning, issue_decisions,
                       label_transition, refused_approvals, transition_labels)
 from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approval, rerun_of
@@ -272,7 +272,7 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, COORDINATOR_DELEGAT
                           PREPARE_FAILED, PREREQUISITE_DROPPED, PUSH_FAILED, RETRY,
                           ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN,
                           operator_rounds_text, supervisor_command)
-from .workspace import PrepareFailed, TransientPushError, WorkspaceError
+from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
 # descriptions, in the project's ``language`` (#635), are ``label_*`` of ``TEXTS``.
@@ -377,6 +377,11 @@ TEXTS = Catalog(
                       'the agent user and looks for the turn or the tests that wrote it, or adds '
                       'it to the list with a PR, as in `ops/host/migrate.md`, section "Directory '
                       'delle CLI con lo sticky bit (#517)".'),
+        'worktree_config': ('\n\nThe working directory of the turn holds configuration of the '
+                            'agent CLIs that devloop could not move out of it (advisory '
+                            'GHSA-3xpr-v9h8-27jh). With the loop stopped, the operator removes '
+                            'it from the worktree and looks for the turn or the commit that '
+                            'wrote it; the earlier entries are in the logs, under `cli-config/`.'),
         'drop_line': '\n- `{pub}`: {what}, by `{actor}`: {reason}',
         'drops_more': '\n- … and {more} more, listed in the local log',
         'drops_title': 'Dropped publications',
@@ -564,6 +569,11 @@ TEXTS = Catalog(
                       'utente degli agent e cerca il turno o i test che l\'hanno scritta, oppure '
                       'la aggiunge alla lista con una PR, come in `ops/host/migrate.md`, sezione '
                       '"Directory delle CLI con lo sticky bit (#517)".'),
+        'worktree_config': ('\n\nLa directory di lavoro del turno contiene configurazione delle '
+                            'CLI degli agent che devloop non è riuscito a spostare (advisory '
+                            'GHSA-3xpr-v9h8-27jh). A loop fermo, l\'operatore la rimuove dal '
+                            'worktree e cerca il turno o il commit che l\'ha scritta; quelle '
+                            'trovate prima sono nei log, sotto `cli-config/`.'),
         'drop_line': '\n- `{pub}`: {what}, di `{actor}`: {reason}',
         'drops_more': '\n- … e altre {more}, elencate nel log locale',
         'drops_title': 'Pubblicazioni abbandonate',
@@ -2920,7 +2930,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             reason += kept_work_text(exc.kept_work, self.cfg.state_dir, self.cfg.language)
         if action.kind == 'advisory' and isinstance(exc, BudgetRefused) and pr is not None:
             reason += t('advisory_held', head=pr.head_sha[:12])
-        if _cli_state_refused(exc):
+        if _worktree_config_refused(exc):  # advisory GHSA-3xpr-v9h8-27jh
+            reason += t('worktree_config')
+        elif _cli_state_refused(exc):
             reason += t('cli_state')
         if getattr(exc, 'kept_push', None):  # the commits a retry pushes again (#645)
             reason += t('push_kept', commit=exc.kept_push[:12])
@@ -4220,9 +4232,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self.gh.edit_labels(number, add=[self.cfg.labels.needs_operator], remove=remove)
 
     def _protected_changes(self, path, since=None):
-        """Changed files under ``protected_paths``, which devloop never pushes."""
+        """Changed files under ``protected_paths``, which devloop never pushes, and those of the
+        configuration of the agent CLIs (``CLI_CONFIG``: the first component of the path, of any
+        type, a link too), whatever ``protected_paths`` says (advisory GHSA-3xpr-v9h8-27jh)."""
         return [f for f in self.ws.changed_files(path, since)
-                if any(f.startswith(prefix) for prefix in self.cfg.protected_paths)]
+                if f.split('/', 1)[0] in CLI_CONFIG
+                or any(f.startswith(prefix) for prefix in self.cfg.protected_paths)]
 
     def _escalate_protected(self, number, files, remove):
         listed = '\n'.join(f'- `{f}`' for f in files[:20])

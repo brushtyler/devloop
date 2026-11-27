@@ -128,8 +128,11 @@ class AgyConfigTests(unittest.TestCase):
 
     def test_bypass_arguments_and_other_agents_are_refused(self):
         for key in ('write_args', 'review_args'):
+            # --add-dir: agy reads the configuration of a workspace folder and of its parents
+            # (advisory GHSA-3xpr-v9h8-27jh).
             for arg in ('--dangerously-skip-permissions', '--settings',
-                        '--settings={"permissions": {"allow": ["command(*)"]}}'):
+                        '--settings={"permissions": {"allow": ["command(*)"]}}', '--add-dir',
+                        '--add-dir=../other'):
                 with self.subTest(key=key, arg=arg), self.assertRaises(config.ConfigError):
                     config.parse_config(with_agent('agy', **{key: [arg]}))
         for key in ('claude', 'codex'):
@@ -163,10 +166,13 @@ class AgyConfigTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(argv.count('--setting-sources'), 1)
                 self.assertEqual(argv[argv.index('--setting-sources') + 1], 'user')
+        # Nor load settings, MCP servers or plugins from a directory of the checkout.
         for key in ('write_args', 'review_args'):
-            for arg in ('--setting-sources', '--setting-sources=user,project,local'):
+            for arg in ('--setting-sources', '--setting-sources=user,project,local',
+                        '--mcp-config', '--mcp-config=.mcp.json', '--plugin-dir',
+                        '--plugin-dir=plugins', '--add-dir', '--add-dir=../other'):
                 with self.subTest(key=key, arg=arg), \
-                        self.assertRaisesRegex(config.ConfigError, 'settings of the project'):
+                        self.assertRaisesRegex(config.ConfigError, 'working directory'):
                     config.parse_config(with_agent('claude', **{key: [arg]}))
 
 
