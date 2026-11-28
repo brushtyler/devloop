@@ -4357,11 +4357,16 @@ priva del marker con `host_step`.
   del merge dell'advisory o un suo discendente. Da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`, eseguire
   `git merge-base --is-ancestor <commit del merge> <sha>`. Proseguire solo se il controllo esce
   con codice 0. Dallo stesso clone e con lo stesso utente, eseguire
+  `git merge-base --is-ancestor <sha> origin/main`. Se il controllo non esce con codice 0,
+  fermarsi. Dallo stesso clone e con lo stesso utente, eseguire
   `git merge-base --is-ancestor <sha> <sha12 in uso>`.
-  Se il controllo restituisce 0, saltare il pin. `devloop --project <progetto> status` mostra
-  solo i trattenimenti registrati con `[pin] auto = true`. L'operatore verifica direttamente
-  nelle PR se fra `<sha12 di prima>` e lo SHA che resta in uso (`<sha>` o `<sha12 in uso>` se si
-  salta il pin) è stata mergiata un'altra PR con un passo sull'host. Se c'è un'altra PR con un
+  Se il controllo restituisce 0, saltare il pin. Prima di proseguire senza pin, anche per
+  chiudere la manutenzione sulla copia in uso, eseguire dallo stesso clone e con lo stesso utente
+  `git merge-base --is-ancestor <sha12 in uso> origin/main`. Se il controllo non esce con
+  codice 0, fermarsi. `devloop --project <progetto> status` mostra solo i trattenimenti registrati
+  con `[pin] auto = true`. L'operatore verifica direttamente nelle PR se fra `<sha12 di prima>`
+  e lo SHA che resta in uso (`<sha>` o `<sha12 in uso>` se si salta il pin) è stata mergiata
+  un'altra PR con un passo sull'host. Se c'è un'altra PR con un
   passo sull'host nell'intervallo, fermarsi e lasciare aperta la manutenzione. L'operatore
   può pianificare un'unica manutenzione combinata e proseguirla in quella già aperta, aggiungendo
   le altre sezioni secondo la [regola generale](#ogni-cambio-con-un-passo-sullhost), con l'ordine
@@ -4411,10 +4416,11 @@ che decide se correggere la causa e ripetere il passo o fare il rollback.
 
    Se esegue il passo, per l'overlay l'agent dell'host si limita a eseguire l'intera pipeline
    (i due `grep`) e ne riporta l'output. Il secondo `grep` lascia solo il numero di riga e il nome
-   del flag. In assenza di errori, nessun output (codice di uscita 1) è normale e il passo
-   prosegue perché non ci sono argomenti da togliere. Un messaggio di errore di `grep` su stderr,
-   per esempio se il file non si può leggere, va riferito all'operatore.
-   L'operatore esamina l'overlay e toglie da `write_args` e `review_args` di Claude
+   del flag. In assenza di errori, nessun output (codice di uscita 1) è normale e indica solo
+   l'assenza di corrispondenze letterali. I flag scritti con escape TOML sfuggono alla ricerca.
+   Un messaggio di errore di `grep` su stderr fa fallire il passo. Riferirlo all'operatore,
+   che decide come procedere.
+   L'operatore esamina comunque l'overlay e toglie da `write_args` e `review_args` di Claude
    `--setting-sources`, `--mcp-config`, `--plugin-dir`, `--plugin-url` e `--add-dir`. Da quelli
    di agy toglie `--add-dir`. Toglie anche gli eventuali valori associati. `--settings` era
    già rifiutato. Controlla anche `prompts.adr.dir` nell'overlay e nel file di progetto. Se è

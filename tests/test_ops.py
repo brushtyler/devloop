@@ -1623,6 +1623,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             r'|(?:Se il controllo (?:non esce con codice 0|esce con un codice diverso da 0)'
             r'|Con un codice diverso da 0), fermarsi)\.',
             'Continue only on exit code 0 from the chosen SHA ancestry check')
+        self.assertRegex(
+            before_current_check, r'`git merge-base --is-ancestor <sha> origin/main`\. '
+            r'Se il controllo non esce con codice 0, fermarsi\.',
+            'Require the chosen SHA to be reachable from origin/main before pinning')
 
     def test_pinning_origin_main_is_explicitly_prohibited(self):
         moving_pin = r'\bpin\s+origin/main\b'
@@ -1656,6 +1660,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(decision, rf'{outcome}0\b[,:]?\s+'
                          r'(?:il pin (?:si salta|va saltato)|si salta il pin|saltare il pin)\b',
                          'Exit code 0 must skip the pin')
+        self.assertRegex(
+            decision, r'prima di proseguire senza pin[^.!?]*'
+            r'`git merge-base --is-ancestor <sha12 in uso> origin/main`\. '
+            r'se il controllo non esce con codice 0, fermarsi\.',
+            'Require the current SHA to be reachable from origin/main when skipping the pin')
         self.assertRegex(decision, rf'{outcome}1\b[,:]?\s+(?:eseguire|si esegue) '
                          rf'`{re.escape(self.PIN)}`',
                          'Exit code 1 must pin the chosen SHA with the host command')
@@ -1908,6 +1917,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'(?i)\bnessun output\b[^.!?]*\bcodice di uscita 1\b[^.!?]*'
                          r'(?<!non )\bè normale\b',
                          'Empty output with exit status 1 must be described as normal')
+        self.assertRegex(step,
+                         r"(?i)\berrore di `grep` su stderr\b[^.!?]*\bfa fallire il passo\. "
+                         r"Riferirlo all['’]operatore\b",
+                         'Report grep errors on stderr to the operator as a failed step')
         self.assertRegex(step,
                          r"(?i)\bl['’]operatore\b[^.!?]*\b(?:esamina|ispeziona|controlla)\b"
                          r"[^.!?]*\boverlay\b[^.!?]*\b(?:modifica|aggiorna|toglie|rimuove)\b",
