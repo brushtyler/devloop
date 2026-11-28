@@ -1077,9 +1077,9 @@ class AgentRunner:
         """Just before each start of the CLI of ``agent`` in ``workdir``, its retry included and
         after any wait (advisory GHSA-3xpr-v9h8-27jh): nothing of ``CLI_CONFIG`` at its root.
         With ``seal`` (``Workspace.seal``) what a turn before left there is moved out as
-        evidence, and an ``ALERT:`` line in the log says so; the turn then runs. Refused
-        (``WorktreeConfigRefused``) when it cannot be moved, or, without a seal, when it is
-        there."""
+        evidence, and an ``ALERT:`` line in the log says so. The turn is refused
+        (``WorktreeConfigRefused``) if the move fails. For callers that omit ``seal``, the safe
+        default is to refuse the turn whenever CLI configuration is present."""
         if self._seal is None:
             try:
                 found = cli_config_in(workdir)

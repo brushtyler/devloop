@@ -337,8 +337,6 @@ def _identity_env(author):
             'GIT_COMMITTER_NAME': author['name'], 'GIT_COMMITTER_EMAIL': author['email']}
 
 
-# git commands that update state shared by every worktree of the repository (remote-tracking
-# refs, the list of worktrees): parallel actions (#176) run them one at a time.
 # What the agent CLIs load from the root of their working directory as configuration that runs
 # commands or changes the session (advisory GHSA-3xpr-v9h8-27jh): claude's settings, MCP
 # servers and local instructions, codex's project configuration, the settings of Gemini and the
@@ -398,6 +396,8 @@ def cli_config_in(root):
     return sorted(name for name in CLI_CONFIG if name in names)
 
 
+# git commands that update state shared by every worktree of the repository (remote-tracking
+# refs, the list of worktrees): parallel actions (#176) run them one at a time.
 # ``sparse-checkout`` writes ``extensions.worktreeConfig`` to the configuration of the repository.
 _SHARED_GIT = ('fetch', 'worktree', 'sparse-checkout')
 # git commands that only read the repository: the only ones a read-only workspace runs (#260),
@@ -649,6 +649,16 @@ class Workspace:
     def path(self, name):
         return self.root / name
 
+    @staticmethod
+    def _open_owned_directory(path, info):
+        """Add owner permissions to a dispatcher-owned directory, using its lstat result."""
+        mode = stat.S_IMODE(info.st_mode)
+        if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                and mode & stat.S_IRWXU != stat.S_IRWXU):
+            os.chmod(path, mode | stat.S_IRWXU)
+            return True
+        return False
+
     def _rmtree(self, path, ignore_errors=False):
         """Remove ``path``, opening restrictive permissions when removal fails.
 
@@ -658,13 +668,7 @@ class Workspace:
         retried = set()
 
         def open_directory(candidate):
-            info = candidate.lstat()
-            mode = stat.S_IMODE(info.st_mode)
-            if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
-                    and mode & stat.S_IRWXU != stat.S_IRWXU):
-                os.chmod(candidate, mode | stat.S_IRWXU)
-                return True
-            return False
+            return self._open_owned_directory(candidate, candidate.lstat())
 
         def retry(func, name, exc):
             entry = Path(name)
@@ -749,6 +753,16 @@ class Workspace:
         evidence.mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix=f'{Path(path).name}-{stamp}-', dir=evidence))
 
+    def _move_evidence(self, source, target):
+        """Open permissions for evidence collection, then move the entry itself."""
+        info = source.lstat()
+        if not stat.S_ISLNK(info.st_mode):
+            if self.agent_user is not None:
+                self.agent_user.release(source)
+            else:
+                self._open_owned_directory(source, info)
+        _move_entry(source, target)
+
     def _keep_evidence(self, path, what):
         """Keep configuration on disk and an altered ``.git`` before removing or replacing
         ``path`` (advisory GHSA-3xpr-v9h8-27jh). If collection is incomplete or the identity of
@@ -788,7 +802,7 @@ class Workspace:
                 moved = []
                 for name in found:
                     try:
-                        _move_entry(path / name, evidence / name)
+                        self._move_evidence(path / name, evidence / name)
                     except OSError as exc:
                         errors.append(f'{name}: {exc}')
                     else:
@@ -893,7 +907,7 @@ class Workspace:
                 if changed:
                     # Moved before the new one is written: an error leaves it as ``.git``,
                     # where the next seal finds it again.
-                    _move_entry(gitfile, evidence / '.git')
+                    self._move_evidence(gitfile, evidence / '.git')
                     taken = True
                 self._restore_gitfile(path, env['GIT_DIR'])
             except OSError as exc:
@@ -913,7 +927,7 @@ class Workspace:
             if evidence is None:
                 evidence = self._evidence_dir(path)
             for name in found:
-                _move_entry(path / name, evidence / name)  # the entry itself, never its target
+                self._move_evidence(path / name, evidence / name)
                 moved.append(name)
         except OSError as exc:
             left = [name for name in found if name not in moved]
@@ -1220,7 +1234,8 @@ class Workspace:
         return self._git('rev-parse', 'HEAD', cwd=path).strip()
 
     def has_changes(self, path):
-        return bool(self._git('status', '--porcelain', cwd=path).strip())
+        """Whether ``commit_all`` would commit a different tree, leaving the real index alone."""
+        return self.tree(path) != self.commit_tree(path, 'HEAD')
 
     def diff_stat(self, path):
         return self._git('diff', '--stat', f'origin/{self.base_branch}...HEAD', cwd=path)

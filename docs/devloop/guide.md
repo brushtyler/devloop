@@ -2715,6 +2715,12 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   or PR. The state and the labels of each issue or PR are read fresh, one at a time, not from a
   list of the escalations that a limit of GitHub could cut short. When an issue or PR cannot be
   read its files stay, and when the ledger cannot be read every file of an issue or PR stays.
+  `gc` leaves `<state_dir>/logs/cli-config/` in place until the operator removes that evidence.
+
+An `ALERT:` about CLI configuration can also come from Git writing a reserved path during a
+sync conflict. In a project that tracks reserved paths, the first seal of a worktree created
+before the pin can also report entries from the original checkout that remain after Git
+applies the sparse patterns.
 
 ```toml
 # .devloop/config.local.toml

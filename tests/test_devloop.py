@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from devloop import agents, apps, config, markdown, policy, review, schema
+from devloop import agents, apps, config, markdown, policy, review, schema, workspace
 from devloop.dispatch_supervision import UntrustedChange
 from devloop.dispatcher import Dispatcher, untrusted_change
 from devloop.github import GitHub, GitHubError, author_login, normalize_checks, summarize_checks
@@ -811,6 +811,107 @@ class SparseWorktreeTests(unittest.TestCase):
         self.assertEqual((evidence / '.git').stat().st_uid, 65534)
         self.assertEqual((evidence / '.git').read_bytes(), before)
         self.assertIsNone(self.ws.seal(work))
+
+    def test_a_valid_gitfile_is_rewritten_when_its_owner_is_not_the_effective_uid(self):
+        work = self.ws.base_copy('issue-42')
+        dot = work / '.git'
+        before = dot.read_bytes()
+        with mock.patch('devloop.workspace.os.geteuid', return_value=dot.stat().st_uid + 1):
+            evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.git (changed, written again)'])
+        self.assertEqual((evidence / '.git').read_bytes(), before)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_evidence_moves_release_agent_entries_without_opening_a_link(self):
+        outside = self.tmp / 'outside'
+        outside.write_text('keep mode\n')
+        outside.chmod(0o444)
+        move = workspace._move_entry
+
+        def move_with_permissions(source, target):
+            if not source.is_symlink() and not source.stat().st_mode & 0o020:
+                raise PermissionError(errno.EACCES, 'entry needs group write permission')
+            move(source, target)
+
+        def release(path):
+            self.assertFalse(path.is_symlink())
+            path.chmod(path.stat().st_mode | 0o070)
+
+        for name, operation in (('issue-43', 'seal'), ('issue-44', 'remove')):
+            with self.subTest(operation=operation):
+                work = self.ws.base_copy(name)
+                dot, custom, link = (work / entry for entry in ('.git', '.agents', '.mcp.json'))
+                dot.unlink()
+                dot.mkdir(mode=0o700)
+                custom.mkdir(mode=0o700)
+                link.symlink_to(outside)
+                opened = mock.Mock(side_effect=release)
+                self.ws.agent_user = SimpleNamespace(release=opened)
+                alerts = []
+                self.ws.alert = alerts.append
+                with mock.patch.object(workspace, '_move_entry', side_effect=move_with_permissions):
+                    if operation == 'seal':
+                        evidence, names = self.ws.seal(work)
+                        self.assertEqual(names, ['.git (changed, written again)', '.agents',
+                                                 '.mcp.json'])
+                        self.assert_sealed(work)
+                    else:
+                        self.assertIsNone(self.ws.remove(name))
+                        self.assertFalse(work.exists())
+                        (alert,) = alerts
+                        self.assertIn('held .agents, .mcp.json, .git', alert)
+                        (evidence,) = (work.parent.parent / 'logs/cli-config').glob(f'{name}-*')
+                self.assertCountEqual(opened.call_args_list, [mock.call(dot), mock.call(custom)])
+                self.assertTrue((evidence / '.git').is_dir())
+                self.assertTrue((evidence / '.agents').is_dir())
+                self.assertEqual((evidence / '.mcp.json').readlink(), outside)
+                self.assertEqual(outside.stat().st_mode & 0o777, 0o444)
+
+    @unittest.skipIf(os.geteuid() == 0, 'requires an unprivileged dispatcher')
+    def test_evidence_move_opens_a_dispatcher_owned_read_only_directory(self):
+        work = self.ws.base_copy('issue-45')
+        custom = work / '.agents'
+        custom.mkdir(mode=0o555)
+        (work / '.mcp.json').touch(mode=0o444)
+        evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.agents', '.mcp.json'])
+        self.assertEqual((evidence / '.agents').stat().st_mode & 0o777, 0o755)
+        self.assertEqual((evidence / '.mcp.json').stat().st_mode & 0o777, 0o444)
+        self.assert_sealed(work)
+
+    def test_seal_refuses_configuration_still_on_disk_after_a_move(self):
+        work = self.ws.base_copy('issue-46')
+        entry = work / '.mcp.json'
+        entry.write_text('{}\n')
+        move = workspace._move_entry
+
+        def move_and_reappear(source, target):
+            move(source, target)
+            source.write_text('{}\n')
+
+        with mock.patch.object(workspace, '_move_entry', side_effect=move_and_reappear), \
+                self.assertRaisesRegex(WorkspaceError,
+                                       r'is still in .* after it was moved to .*: \.mcp\.json'):
+            self.ws.seal(work)
+
+    def test_fix_records_the_same_head_when_only_reserved_entries_are_untracked(self):
+        work = self.ws.new_branch('pr-100', 'agent/issue-7')
+        before = self.ws.head(work)
+        (work / '.agent').mkdir()
+        (work / '.agent/local').write_text('test output\n')
+        (work / 'src/.agent').write_text('ordinary change\n')
+        self.assertTrue(self.ws.has_changes(work))
+        (work / 'src/.agent').unlink()
+        gh = FakeGH()
+        d = Dispatcher(CFG, gh, self.ws, FakeRunner(), log=lambda m: None)
+        target = pr(head=before, labels=['agent:changes'])
+        agent = CFG.agent(IMPL)
+        d._publish_fix(target, agent, work.name, work, (fixed(), None, agent, None, None),
+                       since=before, round_no=1, remove=[CFG.labels.changes])
+        (comment,) = [record for _, body in gh.comments
+                      if (record := markdown.read_marker(body, 'fix'))]
+        self.assertEqual(comment['head_sha'], before)
+        self.assertEqual(gh.labels[100], {CFG.labels.review})
 
     def test_what_a_turn_writes_there_is_moved_out_before_the_next_turn(self):
         work = self.ws.new_branch('issue-2', 'agent/issue-2')
@@ -2242,6 +2343,17 @@ class DispatcherTests(unittest.TestCase):
     def make(self, runner, ws=None):
         self.gh, self.ws = FakeGH(), ws or FakeWS()
         return Dispatcher(CFG, self.gh, self.ws, runner, log=lambda m: None)
+
+    def test_worktree_configuration_escalation_names_the_recovery_and_evidence(self):
+        from devloop.dispatcher import TEXTS
+        d = self.make(FakeRunner())
+        d._escalate_failure(Action('review', 100), pr(),
+                            agents.WorktreeConfigRefused('cannot move .agents'))
+        number, body = self.gh.comments[-1]
+        self.assertEqual(number, 100)
+        self.assertIn(TEXTS.texts(CFG.language)('worktree_config').strip(), body)
+        self.assertIn('`cli-config/`', body)
+        self.assertEqual(markdown.read_marker(body, 'notice')['class'], 'configuration')
 
     def test_model_chain_keeps_a_refusal_when_the_next_model_is_skipped_or_fails(self):
         from devloop.context import _worktree_left

@@ -403,8 +403,9 @@ class AgentUser:
         """Give the group class of every file the agent user created under ``path`` read,
         write and search: with the default ACLs of the shared directory and of the worktrees,
         the dispatcher's user can then remove them, also those created with a mode such as
-        ``0700``. Never raises."""
-        script = 'chmod -R g+rwX -- "$1" 2>/dev/null; true'
+        ``0700``. Skip symlinks, including a symlink passed as ``path``. Never raises."""
+        # Recursive chmod skips links it encounters, but can dereference a command-line link.
+        script = 'if [[ ! -L "$1" ]]; then chmod -R g+rwX -- "$1" 2>/dev/null; fi; true'
         try:
             self._run(self.command([BASH, '-c', script, 'release', str(path)]),
                       capture_output=True, text=True, timeout=300)

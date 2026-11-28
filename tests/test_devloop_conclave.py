@@ -345,6 +345,17 @@ class OutcomeTests(Base):
         self.assertTrue(any('conclave copy pr-100-conclave is kept' in m for m in self.logs))
         self.assertEqual(self.record()['proposal']['state'], 'missing')
 
+    def test_conclave_keeps_the_copy_when_an_unexpected_error_carries_a_seal_refusal(self):
+        failure = RuntimeError('unexpected turn failure')
+        failure.worktree_refused = agents.WorktreeConfigRefused('cannot move .agents')
+        self.make(failure)
+        self.block_pr()
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_conclave(times=1)
+        self.assertIs(caught.exception, failure)
+        self.assertNotIn('pr-100-conclave', self.ws.removed)
+        self.assertTrue(any('conclave copy pr-100-conclave is kept' in m for m in self.logs))
+
     def test_one_block_vote_is_blocked_and_the_other_vote_is_still_collected(self):
         self.make(proposal(), vote('BLOCCA', 'Allarga il perimetro.'), vote())
         self.block_pr()

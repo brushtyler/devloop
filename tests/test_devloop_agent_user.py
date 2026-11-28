@@ -118,6 +118,22 @@ class LaunchTests(unittest.TestCase):
         self.user.kill_group(4242)
         self.assertEqual(self.calls[0][0], SUDO + ['/usr/bin/kill', '-KILL', '--', '-4242'])
 
+    def test_release_skips_symlinks_at_the_root_and_inside_a_directory(self):
+        user = LocalUser(self.tmp)
+        outside = self.tmp / 'outside'
+        outside.mkdir(mode=0o700)
+        (outside / 'file').touch(mode=0o600)
+        directory = self.tmp / 'entry'
+        directory.mkdir(mode=0o700)
+        (directory / 'link').symlink_to(outside, target_is_directory=True)
+        link = self.tmp / 'link'
+        link.symlink_to(outside, target_is_directory=True)
+        user.release(directory)
+        user.release(link)
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o770)
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((outside / 'file').stat().st_mode & 0o777, 0o600)
+
     def test_an_unknown_user_is_a_config_error(self):
         cfg = dataclasses.replace(CFG, agent_user=config.AgentUserPolicy(name='nosuchuser415x'))
         with self.assertRaisesRegex(config.ConfigError, 'no system user'):
@@ -1251,8 +1267,8 @@ class CliFilesTests(unittest.TestCase):
         result = runner.run(CFG.agent('claude'), 'review', 'p', 'review', worktree, 'issue-1')
         self.assertEqual(result['verdict'], 'approve')
         self.assertIn('"0"', (worktree / '.claude/settings.json').read_text())
-        # The next turn in the same worktree (a fix, a sync, the review of its copy) never
-        # starts over them: an escalation to the operator that names them.
+        # This runner has no seal callback, so its safe default is to refuse the next turn
+        # and name the settings it found. The dispatcher supplies Workspace.seal.
         with self.assertRaises(agents.WorktreeConfigRefused) as refused:
             runner.run(CFG.agent('claude'), 'review', 'p', 'review', worktree, 'pr-1')
         self.assertIn('.claude', str(refused.exception))

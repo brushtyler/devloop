@@ -4281,6 +4281,45 @@ checkout della versione di prima; poi, come root, `rm <SYSTEMD_DIR>/devloop-fail
 pin della copia di prima, che li rifiuta (`unknown key`). Il bot si revoca con `@BotFather`
 (`/revoke` o `/deletebot`), e il file del token si rimuove.
 
+## Worktree senza configurazione delle CLI (GHSA-3xpr-v9h8-27jh)
+
+Per ogni progetto, usare i valori effettivi di `ops/params.env.example` per
+`DEVLOOP_CLONE`, `DEVLOOP_USER`, `DEVLOOP_PATH`, `STATE_DIR` e `SERVICE_NAME`.
+`STATE_DIR` si risolve a partire da `DEVLOOP_CLONE` se è un percorso relativo.
+
+### Comandi
+
+1. **Prima del pin**, fermare il loop e cercare gli argomenti nell'overlay dal clone del progetto.
+
+   ```bash
+   sudo systemctl stop "$SERVICE_NAME"
+   cd "$DEVLOOP_CLONE"
+   grep -nE -- '--(setting-sources|mcp-config|plugin-dir|plugin-url|add-dir)([^[:alnum:]_-]|$)' \
+       "$STATE_DIR/config.local.toml"
+   ```
+
+   Togliere da `write_args` e `review_args` di Claude `--setting-sources`, `--mcp-config`,
+   `--plugin-dir`, `--plugin-url` e `--add-dir`. Da quelli di agy togliere `--add-dir`.
+   Togliere anche gli eventuali valori associati. `--settings` era già rifiutato.
+
+2. **A loop fermo, dopo il pin e prima del primo tick**, eseguire `python3 -m devloop cleanup`
+   con la copia appena fissata, come utente del dispatcher. Per un progetto su tag, eseguire
+   questo passo tra il pin e l'avvio del servizio della procedura qui sotto.
+
+   ```bash
+   cd "$DEVLOOP_CLONE"
+   sudo -u "$DEVLOOP_USER" -H env "PATH=$DEVLOOP_PATH" \
+       "PYTHONPATH=$STATE_DIR/current" PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
+       python3 -m devloop --project-config "$STATE_DIR/project.toml" \
+       --local-config "$STATE_DIR/config.local.toml" cleanup
+   ```
+
+   Se il progetto è senza overlay, omettere `--local-config` e il suo valore. Il comando
+   rimuove i worktree gestiti, compresi quelli creati prima del pin. Il lavoro locale
+   che non è stato pubblicato con un push va perso. L'operatore ispeziona e rimuove a mano
+   le directory `.kept-*` segnalate. Il comando esce con codice diverso da zero se una
+   rimozione fallisce o se rimangono directory conservate.
+
 ## Un progetto con la sorgente a un tag nuovo (#666)
 
 La procedura per portare un progetto con la sorgente a parte (`SOURCE_REPO` e `SOURCE_REF`,

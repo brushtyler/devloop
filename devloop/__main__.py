@@ -6,6 +6,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,7 @@ LOCK_FD = 'DEVLOOP_LOCK_FD'
 REPO_LOCK_FD = 'DEVLOOP_REPO_LOCK_FD'
 # The state_dir given to the launcher (``scripts/devloop-pinned --state-dir``, ADR 0006, R1).
 STATE_ENV = 'DEVLOOP_STATE_DIR'
+MIN_GIT_VERSION = (2, 35)
 # The tables of the project file whose absence was last reported on alert_issue (#462).
 TABLES_ALERTED = 'project-tables-alerted.json'
 # The record that the agents running as the dispatcher's user were reported on alert_issue (#490).
@@ -1330,6 +1332,21 @@ def run_notify(parser, args):
     return 1 if notifier.notify(message, key=key) == notify.FAILED else 0
 
 
+def check_git_version():
+    """Require Git's per-worktree ``sparse-checkout set --no-cone`` before a tick."""
+    minimum = '.'.join(map(str, MIN_GIT_VERSION))
+    requirement = f'devloop requires Git {minimum} or newer for sparse worktrees'
+    try:
+        version = subprocess.check_output(['git', '--version'], text=True).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f'{requirement}: git --version failed: {exc}')
+    match = re.match(r'git version (\d+)\.(\d+)', version)
+    if match is None:
+        sys.exit(f'{requirement}: cannot determine the installed Git version')
+    if tuple(map(int, match.groups())) < MIN_GIT_VERSION:
+        sys.exit(f'{requirement} (found {version})')
+
+
 def _command(parser, args, argv, command, timeout):
     if args.command == 'notify':
         sys.exit(run_notify(parser, args))
@@ -1369,6 +1386,8 @@ def _command(parser, args, argv, command, timeout):
         except KeyboardInterrupt:
             sys.exit(0)
 
+    if args.command in ('tick', 'run'):
+        check_git_version()
     try:
         cfg, state, dispatcher = build(args)
     except ConfigError as exc:

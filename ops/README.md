@@ -290,6 +290,9 @@ ops/
 **Ubuntu 26.04 LTS su aarch64**, con `apt`, `systemd` e il Python 3 di sistema (3.14). Su altre
 distribuzioni con `apt` e `systemd` gli script dovrebbero funzionare, ma non sono stati provati.
 
+**Git 2.35 o successivo.** Devloop usa `git sparse-checkout set --no-cone` e
+`extensions.worktreeConfig` per configurare ogni worktree.
+
 **`sudo` deve essere sudo 1.9, non sudo-rs** (#496). Ubuntu usa per default sudo-rs, che non
 supporta `sudo -E`: stampa `sudo: preserving the entire environment is not supported, '-E' is
 ignored` e avvia il comando con l'ambiente minimo, anche con il tag `SETENV` nel sudoers. Gli
@@ -687,6 +690,7 @@ configurazione o i binari delle CLI per i turni dopo, per esempio aggiungendo a
   `--setting-sources user`, Claude ignora le impostazioni del progetto e il suo `CLAUDE.md`.
   Devloop rifiuta all'avvio `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir`,
   `--plugin-url` e `--add-dir` nei `write_args` e nei `review_args` di un agent Claude.
+  Rifiuta anche `--add-dir` nei `write_args` e nei `review_args` di agy.
 
 **Installare, aggiornare, fare un login.** A loop fermo, `--unseal` rende a `devloop-agent` le
 directory delle CLI e `~/.local`; dopo l'installazione, il login o l'aggiornamento (e un avvio di

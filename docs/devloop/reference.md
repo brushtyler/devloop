@@ -6,6 +6,10 @@ markers and records; the [index](../devloop.md) lists the three pages.
 
 ## Configuration
 
+Starting `devloop run` or `devloop tick` requires Git 2.35 or newer. In Git 2.35,
+`git sparse-checkout set --no-cone` can set up the patterns and enable
+`extensions.worktreeConfig` for per-worktree sparse settings in one command.
+
 [`devloop/config.toml`](../../devloop/config.toml) sets the defaults of the installation: limits,
 the `implementer` and the `reviewers` pool (none of them a key that implements, none listed twice;
 `reviewer = "<agent>"`, the form before #111, is a pool of one, and setting both is an error),
@@ -514,8 +518,9 @@ A key that is missing drops, whole, the sentence that names it: no instruction t
 command for one module (the agent is still told not to run the full suite), no rule on the ADRs
 (the preflight is then stricter: a decision in an ADR does not settle a gap). Every value is one
 line of text, not empty and without spaces around it; a value that is not, an unknown key, an
-incomplete `[prompts.adr]` or a `dir` outside `operator_only_paths` stops devloop at startup. A
-value is put in the prompt as it is, never read as a template. The installation's
+incomplete `[prompts.adr]` or a `dir` outside `operator_only_paths` stops devloop at startup.
+`prompts.adr.dir` is also refused under the reserved CLI configuration paths.
+A value is put in the prompt as it is, never read as a template. The installation's
 `devloop/config.toml` has no `[prompts]`.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the
@@ -1300,7 +1305,8 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
 - **Never.** devloop refuses at startup a prefix that is a bare interpreter, shell or `git`
   (`python3`, `bash`, `sh`, …), also when given by path (`/usr/bin/python3`, `/bin/sh`,
   `venv/bin/python`), one with wildcards, quotes or shell syntax (`*`, `;`, `&&`, `|`,
-  `$`, …), and `--dangerously-skip-permissions` or `--settings` in `write_args` or `review_args`.
+  `$`, …), and `--dangerously-skip-permissions`, `--settings` or `--add-dir` in `write_args` or
+  `review_args`.
   A `test_cmd` that cannot be a prefix, such as `make test && lint`, needs explicit lists.
   The two lists are accepted only for agy agents.
 - **Bound to approvals.** The commands are part of the agent's profile that markers and
@@ -2315,6 +2321,8 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     umask or default ACL. Then it reapplies sparse checkout, including in worktrees created
     before the fix, and moves remaining CLI configuration to a new evidence directory under
     `<state_dir>/logs/cli-config/` without following links. It logs an `ALERT:`.
+    To move an entry, devloop opens its permissions as the agent user. Without an agent user,
+    it adds owner permissions to dispatcher-owned directories only.
     If an entry cannot be moved, devloop refuses to start the turn or discards its result
     after the turn (`agents.WorktreeConfigRefused`). The entry stays in place for the next
     check. Review, preflight, advisory and conclave copies stay as evidence when the turn
@@ -2356,7 +2364,8 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     effective UID before modifying state. `cleanup` reports removals, directories moved
     aside, and failures, and lists any `.kept-*` directories already present. It exits non-zero
     if a worktree could not be removed or any retained directories remain. The operator
-    inspects and removes those directories by hand.
+    inspects and removes those directories by hand. `gc` leaves `<state_dir>/logs/cli-config/`
+    in place until the operator removes the evidence.
   - **Commit, push and merge.** The `git add` of devloop leaves these paths out, and a push that
     changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`).
     The check is on the difference of the trees of the commit the push sends and of fixed

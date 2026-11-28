@@ -4160,7 +4160,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     raise AgentError(f'{used.key} stopped while background work was still '
                                      f'running: {result["blocked_reason"].strip()}')
                 return result, None, used, None, None
-            if not self.ws.has_changes(path) and schema == 'implement':
+            if schema == 'implement' and not self.ws.has_changes(path):
                 return result, ('Implementazione senza modifiche ai file.', ''), used, None, None
             # A merge in progress (a sync): the agent's resolution enters the index before the
             # local tests (#662), so that a file it deleted and the tests create again stays
