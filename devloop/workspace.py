@@ -376,6 +376,13 @@ def _move_entry(source, target):
         os.unlink(source)
 
 
+def cli_config_path(path):
+    """Whether ``path``, relative to the root, is under ``CLI_CONFIG``: its first component, of
+    any type. A ``~<side>`` suffix git gives a path in a file/directory conflict
+    (``.agents~HEAD``) counts as the path itself."""
+    return path.strip('/').split('/', 1)[0].split('~', 1)[0] in CLI_CONFIG
+
+
 def cli_config_in(root):
     """The entries of ``CLI_CONFIG`` at the root of ``root``, whatever their type (a link, a
     file, a directory), sorted. A missing root holds none."""
@@ -660,14 +667,46 @@ class Workspace:
             except OSError:
                 pass
 
+    # Called with each ``ALERT:`` line of :meth:`_fresh` (advisory GHSA-3xpr-v9h8-27jh): the log
+    # of the tick, set by ``devloop``.
+    alert = None
+
     def _fresh(self, path):
         self._prepared.pop(str(path), None)
         if path.exists():
+            self._keep_evidence(path)
             self._git('worktree', 'remove', '--force', str(path), check=False)
             if path.exists():
                 self._rmtree(path)
         self._git('worktree', 'prune')
         path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _keep_evidence(self, path):
+        """Before a worktree ``path`` is replaced (advisory GHSA-3xpr-v9h8-27jh): what it holds
+        of ``CLI_CONFIG``, which a turn before wrote, a turn of a version of devloop before the
+        fix included, is moved out as evidence (:meth:`seal`), with an ``ALERT:``. What cannot
+        be moved is an ``ALERT:`` too, and the worktree is replaced all the same: no turn runs
+        in it."""
+        try:
+            moved = self.seal(path)
+        except (WorkspaceError, OSError) as exc:
+            try:
+                left = cli_config_in(path)
+            except OSError:
+                left = ['(the worktree cannot be listed)']
+            if not left:  # a worktree git no longer knows, with nothing to keep
+                return
+            line = (f'ALERT: the worktree {path} is replaced, and the configuration of the agent '
+                    f'CLIs in it ({", ".join(left)}) could not be kept as evidence: {exc}')
+        else:
+            if not moved:
+                return
+            evidence, names = moved
+            line = (f'ALERT: the worktree {path} held configuration of the agent CLIs, written '
+                    f'by a turn: {", ".join(names)}; moved to {evidence} as evidence before it '
+                    'is replaced (advisory GHSA-3xpr-v9h8-27jh)')
+        if self.alert is not None:
+            self.alert(line)
 
     def _add(self, path, *how):
         """Create the worktree ``path`` with ``git worktree add --force <how...>`` (its branch or
@@ -726,7 +765,7 @@ class Workspace:
             if gitfile == 'missing':
                 moved.append('.git (missing, written again)')
             elif gitfile:
-                os.rename(gitfile, evidence / '.git')
+                _move_entry(gitfile, evidence / '.git')
                 moved.append('.git (changed, written again)')
             for name in found:
                 _move_entry(path / name, evidence / name)  # the entry itself, never its target
@@ -749,8 +788,9 @@ class Workspace:
     @staticmethod
     def _gitfile_altered(path, git_dir):
         """``False`` when the ``.git`` of the worktree ``path`` is a regular file, not a link,
-        that leads to its metadata ``git_dir``; ``'missing'`` when there is none; otherwise the
-        path of the altered entry, whatever its type."""
+        that git reads (``gitdir: <path>``, then only line ends, as ``read_gitfile_gently`` of
+        git takes it), and that leads to its metadata ``git_dir``; ``'missing'`` when there is
+        none; otherwise the path of the altered entry, whatever its type."""
         dot = path / '.git'
         try:
             fd = os.open(dot, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
@@ -759,15 +799,17 @@ class Workspace:
         except OSError:  # a link, or something that cannot be read
             return dot
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
                 return dot
-            text = os.read(fd, 4096).decode('utf-8', errors='replace').strip()
+            text = os.read(fd, 4096).decode('utf-8', errors='replace')
         finally:
             os.close(fd)
-        if text.startswith('gitdir:'):
-            target = path / text[len('gitdir:'):].strip()
-            if os.path.realpath(target) == os.path.realpath(git_dir):
-                return False
+        prefix = 'gitdir: '
+        target = text[len(prefix):].rstrip('\r\n')
+        if (text.startswith(prefix) and target and '\n' not in target
+                and os.path.realpath(path / target) == os.path.realpath(git_dir)):
+            return False
         return dot
 
     @staticmethod
@@ -778,7 +820,10 @@ class Workspace:
             hidden = path / f'.git.altered-{os.getpid()}-{threading.get_ident()}'
             os.rename(altered, hidden)
             altered = hidden
-        fd, tmp = tempfile.mkstemp(prefix='.git.', dir=path)
+        # As git writes it: mode 0666 less the umask, or as the default ACL of the worktrees
+        # says, so that the agent user reads it (``mkstemp`` would give 0600).
+        tmp = path / f'.git.new-{os.getpid()}-{threading.get_ident()}'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             out.write(f'gitdir: {git_dir}\n')
         os.replace(tmp, path / '.git')
@@ -1308,8 +1353,10 @@ class Workspace:
         self._git('commit', '-F', '-', cwd=path, stdin=message, env=_identity_env(author))
         return self.head(path)
 
-    def push(self, path, branch, *, replace=False, auth=None):
-        """Push HEAD; ``replace`` overwrites a stale devloop branch left by an earlier attempt.
+    def push(self, path, branch, *, replace=False, auth=None, commit=None):
+        """Push ``commit``, by default HEAD; ``replace`` overwrites a stale devloop branch left
+        by an earlier attempt. The dispatcher passes the commit its checks verified (advisory
+        GHSA-3xpr-v9h8-27jh), so that what it pushes is that commit whatever HEAD is.
 
         With ``auth`` (``{url, token}``) the push goes over HTTPS with that token only, and the
         token travels in the environment of this one command, never in a config file or on the
@@ -1326,7 +1373,8 @@ class Workspace:
             env, unset = app_auth_env(remote, auth['token']), APP_AUTH_UNSET
         try:
             self._git('push', *(['--force'] if replace else []), remote,
-                      f'HEAD:refs/heads/{branch}', cwd=path, env=env, unset=unset)
+                      f'{commit or "HEAD"}:refs/heads/{branch}', cwd=path, env=env,
+                      unset=unset)
         except WorkspaceError as exc:
             if transient_push(exc):
                 raise TransientPushError(str(exc)) from exc

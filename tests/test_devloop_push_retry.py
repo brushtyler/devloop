@@ -48,8 +48,8 @@ class PushWS(SupWS):
         self.errors = [git_error(e) if isinstance(e, str) else e for e in errors]
         self.copies = []
 
-    def push(self, path, branch, replace=False, auth=None):
-        super().push(path, branch, replace, auth)
+    def push(self, path, branch, replace=False, auth=None, commit=None):
+        super().push(path, branch, replace, auth, commit)
         if self.errors:
             error = self.errors.pop(0)
             if error is not None:
@@ -266,6 +266,8 @@ class ImplementTests(Restart, Case):
         d = self.start(AUTO, FIVE_XX, FIVE_XX, None)
         self.tick(d)
         self.assertEqual(self.kept().get(7).data['checked'], [None])
+        # The commit the checks verified is pushed, not whatever HEAD is.
+        self.assertEqual(self.ws.pushed_commits, [SHA2, SHA2])
         self.ws.files = ['src/x.py', '.agents/mcp_config.json']
         self.gh.command(7, '/devloop retry')
         self.tick(d)
@@ -463,8 +465,8 @@ class VetoTests(ResumeBase):
         cid = self.unanimous_issue(implemented(), diff=DIFF)
         errors, push = [git_error(FIVE_XX)], self.ws.push
 
-        def failing(path, branch, replace=False, auth=None):
-            push(path, branch, replace, auth)
+        def failing(path, branch, replace=False, auth=None, commit=None):
+            push(path, branch, replace, auth, commit)
             if errors:
                 raise errors.pop(0)
 
@@ -495,8 +497,8 @@ class VetoTests(ResumeBase):
         self.d._do_conclave(self.target())
         errors, push = [git_error(LOST), git_error(LOST)], self.ws.push
 
-        def failing(path, branch, replace=False, auth=None):
-            push(path, branch, replace, auth)
+        def failing(path, branch, replace=False, auth=None, commit=None):
+            push(path, branch, replace, auth, commit)
             if errors:
                 raise errors.pop(0)
 

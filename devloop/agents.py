@@ -1056,10 +1056,14 @@ class AgentRunner:
     def _sealed(self, agent, workdir, moved, when):
         if moved and self._log is not None:
             evidence, names = moved
+            # Before a start the CLI of this turn does not load it; after a turn, the turn may
+            # have written it and loaded it already.
+            what = ('the CLI of the turn does not load it' if when == 'before the turn'
+                    else 'the turn may have written it and loaded it')
             self._log(f'ALERT: {agent.key}: the configuration of the agent CLIs was in '
-                      f'{workdir} {when}, written by a turn or by a change in it: '
-                      f'{", ".join(names)}; moved to {evidence} as evidence, never loaded nor '
-                      'pushed (advisory GHSA-3xpr-v9h8-27jh)')
+                      f'{workdir} {when}: {", ".join(names)}; moved to {evidence} as '
+                      f'evidence; {what}, and devloop does not push it (advisory '
+                      'GHSA-3xpr-v9h8-27jh)')
 
     def _check_worktree(self, agent, workdir):
         """Just before each start of the CLI of ``agent`` in ``workdir``, its retry included and

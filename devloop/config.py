@@ -103,6 +103,11 @@ class MergePolicy:
         path = path.strip('/')
         if path in INSTRUCTION_FILES or path.split('/', 1)[0] in CLI_CONFIG:
             return True
+        return self.listed(path)
+
+    def listed(self, path):
+        """Whether ``path`` is, or is under, an entry of ``operator_only_paths`` itself."""
+        path = path.strip('/')
         for entry in (e.strip().strip('/') for e in self.operator_only_paths):
             if entry and (path == entry or path.startswith(entry + '/')):
                 return True
@@ -1735,10 +1740,14 @@ def parse_prompts(table, merge):
         _docs_path(directory, 'prompts.adr.dir', document=False)
         if not directory.endswith('/'):
             raise ConfigError(f'prompts.adr.dir: {directory!r} is not a directory (ending in "/")')
-        if not merge.operator_only(directory):
+        if not merge.listed(directory):
             raise ConfigError(f'prompts.adr.dir: {directory!r} is not in [merge] '
                               'operator_only_paths: the preflight takes the decisions of its '
                               'ADRs as the operator\'s only when the operator alone merges them')
+        if directory.strip('/').split('/', 1)[0] in CLI_CONFIG:
+            raise ConfigError(f'prompts.adr.dir: {directory!r} is under the configuration of the '
+                              'agent CLIs, which the worktrees of devloop leave out (advisory '
+                              'GHSA-3xpr-v9h8-27jh): the preflight would not find its ADRs')
     return PromptFacts(**values)
 
 

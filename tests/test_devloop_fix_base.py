@@ -33,9 +33,9 @@ class FixBaseTests(Quorum):
             self.seen.append((schema, list(self.ws.commits), self.ws.merging))
             return run(agent, mode, prompt, schema, workdir, label)
 
-        def spy_push(path, branch, replace=False, auth=None):
+        def spy_push(path, branch, replace=False, auth=None, commit=None):
             self.pushed.append(list(self.ws.commits))
-            return push(path, branch, replace=replace, auth=auth)
+            return push(path, branch, replace=replace, auth=auth, commit=commit)
         self.runner.run, self.ws.push = spy_run, spy_push
         self.d._ledger_event = lambda number, event, register=None, **fields: (
             self.events.append((number, event, fields)))

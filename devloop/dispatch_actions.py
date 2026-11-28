@@ -54,7 +54,7 @@ from .review import (FINDINGS_ONLY, ci_failure_review, current_round, findings_o
                      round_verdict)
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
-from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
+from .workspace import PrepareFailed, TransientPushError, WorkspaceError, cli_config_path
 
 
 # The texts of the actions the dispatcher composes itself (implementation, CI rerun, full suite
@@ -449,8 +449,9 @@ class ActionsMixin:
 
     push_retry_pause = PUSH_RETRY_PAUSE
 
-    def _push(self, path, branch, *, replace=False, auth=None, check=None):
-        """Push the HEAD of worktree ``path`` to ``branch`` (``Workspace.push``) and record it
+    def _push(self, path, branch, *, replace=False, auth=None, check=None, commit=None):
+        """Push ``commit`` of worktree ``path``, by default its HEAD, to ``branch``
+        (``Workspace.push``) and record it
         (``_pushed``); True when pushed. A push that fails for a transient error of the remote
         (#645, ``TransientPushError``: a 5xx answer, a connection lost) is tried once more after
         ``push_retry_pause`` seconds, and the log records both attempts; a second transient error
@@ -458,7 +459,7 @@ class ActionsMixin:
         attempt: when true it stopped the step (a veto of the conclave written during the pause,
         which it handled), and nothing is pushed (False)."""
         try:
-            self.ws.push(path, branch, replace=replace, auth=auth)
+            self.ws.push(path, branch, replace=replace, auth=auth, commit=commit)
         except TransientPushError as exc:
             self.log(f'  push of {branch} failed with a transient error of the remote ({exc}); '
                      f'second attempt in {self.push_retry_pause}s')
@@ -467,7 +468,7 @@ class ActionsMixin:
                 self.log(f'  second attempt of the push of {branch} not made: the step stopped')
                 return False
             try:
-                self.ws.push(path, branch, replace=replace, auth=auth)
+                self.ws.push(path, branch, replace=replace, auth=auth, commit=commit)
             except TransientPushError as again:
                 self.log(f'  second attempt of the push of {branch} failed too: {again}')
                 raise
@@ -490,8 +491,9 @@ class ActionsMixin:
             auth = self._git_auth(pending.agent, IMPLEMENT)
         try:
             pushed = self._push(Path(pending.path), pending.branch, replace=pending.replace,
-                                auth=auth, check=lambda: (self._push_vetoed(pending)
-                                                          or self._push_protected(pending)))
+                                auth=auth, commit=pending.commit,
+                                check=lambda: (self._push_vetoed(pending)
+                                               or self._push_protected(pending)))
         except TransientPushError as exc:
             pending.armed = False
             if not self.pending_pushes.put(pending):
@@ -1350,6 +1352,7 @@ class ActionsMixin:
             # The findings-only reviewer (#416) reads its role, and its turns are recorded as
             # findings-only in the round's register.
             extra = {'role': FINDINGS_ONLY} if key in findings else {}
+            keep = False
             try:
                 # Every turn of the round goes to the round's register (#325).
                 with (self._cancellable(stop) if stop is not None and key != first
@@ -1369,9 +1372,16 @@ class ActionsMixin:
                     reserved.pop(key, None)
                 if isinstance(exc, AgentError):
                     exc.reviewer = key  # part of the key of the supervisor's retries (#182)
+                # What could not be moved out of the copy is evidence (advisory
+                # GHSA-3xpr-v9h8-27jh): the copy stays for the operator.
+                keep = _worktree_config_refused(exc)
                 raise
             finally:
-                self.ws.remove(copy_name)
+                if keep:
+                    self.log(f'  the review copy {copy_name} is kept: it holds configuration of '
+                             'the agent CLIs that could not be moved out of it')
+                else:
+                    self.ws.remove(copy_name)
 
         if len(keys) == 1:
             turns = [(keys[0], review_turn(keys[0]), None)]
@@ -1915,11 +1925,13 @@ class ActionsMixin:
                                             reason=reason, listed=listed),
                                detail, remove=remove, cls=cls, supervised=supervised, why=why,
                                retry=None if supervised else self._retry_payload('sync', pr))
-            reserved = [f for f in files if f.split('/', 1)[0] in CLI_CONFIG]
+            reserved = [f for f in files if cli_config_path(f)]
             if reserved:
                 # Outside the sparse checkout (advisory GHSA-3xpr-v9h8-27jh): no file on disk
-                # for the agent, and the dispatcher never stages one.
-                return fail(t('sync_cli_config', files=', '.join(f'`{f}`' for f in reserved)))
+                # for the agent, and the dispatcher never stages one. A conflict of a file with
+                # a directory (``.agents~HEAD``) too.
+                return fail(t('sync_cli_config', files=', '.join(f'`{f}`' for f in reserved)),
+                            cls='sync_sensitive')
             prompt = _template('sync', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
                                issue_number=pr.issue,
                                issue_title=issue['title'], issue_body=issue.get('body') or '',

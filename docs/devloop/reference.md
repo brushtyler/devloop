@@ -2297,22 +2297,29 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     of a merge on one of them, a patch applied, a reset that leaves an untracked file.
   - **Before each start and after each turn.** Just before each start of a CLI (its retry
     included) and after each turn, devloop sets the sparse checkout again (a worktree created
-    before is fixed the same way), checks that the worktree's `.git` file leads to its metadata
-    (one a turn removed or changed would let a CLI look for the root of the project in a
-    directory above, up to the checkout of the repository, and is written again), and moves
+    before is fixed the same way), checks that the worktree's `.git` file is a regular file git
+    reads (`gitdir: <path>`) and leads to its metadata (one a turn removed or changed would let
+    a CLI look for the root of the project in a directory above, up to the checkout of the
+    repository: it is written again, with the mode git gives it), and moves
     what is still there, written by a turn or by git, out of the worktree without following
     links, to a new directory under `<state_dir>/logs/cli-config/`, as evidence, with an
     `ALERT:` line in the log. The turn then runs. An entry that cannot be moved refuses the
     turn before the start, and fails it after the turn, so that its result is not used
     (`agents.WorktreeConfigRefused`, an escalation of class `configuration` that names what was
-    moved and what was left). The check is on the directory as it is at that moment: what a
+    moved and what was left); the copy of a review that holds what was left stays, as evidence.
+    Before a worktree is replaced, what it holds is moved out as evidence the same way, with an
+    `ALERT:`. The check is on the directory as it is at that moment: what a
     process left alive by a turn could still write between the check and the start of the CLI
     is the boundary between the turns, not covered here.
   - **Commit, push and merge.** The `git add` of devloop leaves these paths out, a push that
     changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`,
-    checked again before the push a retry repeats), and a PR that changes them is merged by the
-    operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`). A sync whose
-    conflicts touch them goes to the operator, without a turn.
+    checked again before the second attempt and before the push a retry repeats, and the commit
+    pushed is the one checked), and a PR that changes them is merged by the operator, whatever
+    `operator_only_paths` says (`MergePolicy.operator_only`), never by the coordinator's merge.
+    A sync whose conflicts touch them, a conflict of a file with a directory too, goes to the
+    operator, without a turn. The check is on the tree of the commit against the base, as for
+    `protected_paths`: a commit in between that adds such a path and a later one that removes
+    it are not seen.
   - **What it means for a project.** A project that versions these files can still be served,
     but its agents do not see them on disk, and do not change them: an issue that asks to change
     them is the operator's, and a `[prepare]` step or a test that needs them as data fails in

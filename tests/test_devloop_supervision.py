@@ -326,7 +326,7 @@ class RoutingTests(Case):
         for cfg in (AUTO, STRICT):
             with self.subTest(mode=cfg.merge.mode):
                 d = self.make(cfg, crash())
-                self.ws.conflicts = ('src/x.py', '.agents/mcp_config.json')
+                self.ws.conflicts = ('src/x.py', '.agents/mcp_config.json', '.claude~HEAD')
                 p = pr(merge='conflict')
                 self.gh.labels[100] = set(p.labels)
                 d._do_sync(p)
@@ -335,6 +335,7 @@ class RoutingTests(Case):
                 self.assertEqual((record['class'], record['to']), ('sync_sensitive', 'operator'))
                 body = self.gh.threads[100][-1]['body']
                 self.assertIn('`.agents/mcp_config.json`', body)
+                self.assertIn('`.claude~HEAD`', body)  # a file/directory conflict
                 self.assertIn('GHSA-3xpr-v9h8-27jh', body)
                 self.assertEqual(self.ws.pushes, [])
                 self.assertEqual(self.gh.labels[100], {HUMAN})

@@ -1285,13 +1285,18 @@ Which modes exist, and that choosing one is the operator's decision, is set by
   The most restrictive of that mode and `mode` applies: `off`, then `strict`, then `auto`. An
   override never relaxes `mode`.
 - **Operator-only paths.** A PR whose diff touches `operator_only_paths` (default `docs/adr/`,
-  `AGENTS.md` and `CLAUDE.md`) is merged by a person, whatever the mode.
+  `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `AGENTS.override.md`) is merged by a person,
+  whatever the mode. The instruction files of the agent CLIs and the configuration of the CLIs
+  (`.claude`, `.mcp.json`, `.agents`, ...) count as operator-only whatever the list says
+  (advisory GHSA-3xpr-v9h8-27jh).
 - **The coordinator's exception.** With `[roles.coordinator]`, a PR whose merge is the
   operator's for any of these reasons (mode `"off"`, a level `"off"`, an operator-only path) may
   also be merged by devloop with the merger app on a `/devloop merge` of the coordinator, under
   the conditions and the daily cap of
   [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) (#529),
-  without a decision of the operator on the PR itself (#624). The same holds for a PR whose
+  without a decision of the operator on the PR itself (#624). A PR that touches the
+  configuration of the agent CLIs is the exception: not even the coordinator's merge takes it
+  (advisory GHSA-3xpr-v9h8-27jh). The same holds for a PR whose
   work restarted after a unanimous [conclave](#after-a-unanimous-decision) decision, which
   devloop never merges by itself. The merge mode decides only what devloop merges by itself;
   without the coordinator, or without its command, the PR stays a person's.

@@ -507,6 +507,7 @@ def build(args):
                          stall=stall, agent_user=agent_user,
                          shared_dir=shared if agent_user else None,
                          seal=ws.seal, log=tick_log)
+    ws.alert = tick_log  # the evidence kept before a worktree is replaced
     # Merges (#172) run with the merger's app (#201), the only one that gets contents=write,
     # or without it with the local gh login devloop runs with.
     # Without the dispatcher lock, status and a dry run read the journal of the turns and never

@@ -267,6 +267,9 @@ class ParallelCancelTests(Quorum):
         self.assertEqual([(r['class'], r['to']) for r in escalations],
                          [('configuration', 'operator')])
         self.assertFalse(any('the failures above do not escalate' in line for line in self.logs))
+        # The copy holds what could not be moved: it stays, as evidence.
+        self.assertNotIn(f'pr-100-review-{SECOND}', self.ws.removed)
+        self.assertIn(f'pr-100-review-{FIRST}', self.ws.removed)
 
     def test_a_failed_step_that_prepares_the_second_in_a_closed_round_escalates(self):
         # #696: the round is closed by the first, but the failed [prepare] cmd of the second's

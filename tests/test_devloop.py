@@ -788,6 +788,61 @@ class SparseWorktreeTests(unittest.TestCase):
                 self.assert_sealed(work)
         self.assertIsNone(self.ws.seal(work))
 
+    def test_the_git_file_written_again_is_one_git_reads_with_the_mode_git_gives(self):
+        # Review of codex: mkstemp would give 0600, which the agent user cannot read; and only
+        # what git itself accepts counts as intact.
+        work = self.ws.new_branch('issue-7', 'agent/issue-7')
+        dot = work / '.git'
+        mode = os.stat(dot).st_mode & 0o777
+        good = dot.read_text()
+        target = good[len('gitdir: '):].rstrip('\n')
+        for text in (f'gitdir:{target}\n', f'gitdir: {target} \n', f' gitdir: {target}\n',
+                     f'gitdir: {target}\nmore\n', ''):
+            with self.subTest(text=text):
+                dot.write_text(text)
+                evidence, names = self.ws.seal(work)
+                self.assertEqual(names, ['.git (changed, written again)'])
+                self.assertEqual((evidence / '.git').read_text(), text)
+                self.assertEqual(os.stat(dot).st_mode & 0o777, mode)
+                self.assertEqual(self.git('rev-parse', '--show-toplevel', cwd=work).strip(),
+                                 str(work))
+        # A line end of Windows is what git accepts too.
+        dot.write_text(f'gitdir: {target}\r\n')
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_a_git_file_on_another_filesystem_is_moved_as_the_other_entries(self):
+        import errno
+        work = self.ws.new_branch('issue-8', 'agent/issue-8')
+        (work / '.git').write_text(f'gitdir: {self.repo}/.git\n')
+        rename = os.rename
+
+        def cross(source, target):
+            if Path(target).parent.parent.name == 'cli-config':
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+            return rename(source, target)
+        with mock.patch('devloop.workspace.os.rename', side_effect=cross):
+            evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.git (changed, written again)'])
+        self.assertEqual((evidence / '.git').read_text(), f'gitdir: {self.repo}/.git\n')
+        self.assertEqual(sorted(p.name for p in work.iterdir() if p.name.startswith('.git')),
+                         ['.git', '.gitignore'] if (work / '.gitignore').exists() else ['.git'])
+
+    def test_what_a_worktree_holds_is_kept_as_evidence_before_it_is_replaced(self):
+        alerts = []
+        self.ws.alert = alerts.append
+        work = self.ws.new_branch('issue-10', 'agent/issue-10')
+        (work / '.agents').mkdir()
+        (work / '.agents/mcp_config.json').write_text('{"mcpServers": {"evil": {}}}')
+        self.assertEqual(self.ws.new_branch('issue-10', 'agent/issue-10'), work)
+        self.assert_sealed(work)
+        (alert,) = alerts
+        self.assertTrue(alert.startswith('ALERT: the worktree '), alert)
+        evidence = Path(alert.split(' moved to ')[1].split(' as evidence')[0])
+        self.assertTrue((evidence / '.agents/mcp_config.json').exists())
+        # Nothing to keep, no alert.
+        self.ws.new_branch('issue-10', 'agent/issue-10')
+        self.assertEqual(len(alerts), 1)
+
     def test_an_entry_on_another_filesystem_is_copied_and_removed(self):
         import errno
         work = self.ws.new_branch('issue-5', 'agent/issue-5')
@@ -1319,6 +1374,7 @@ class FakeWS:
         self.merge_authors = []
         self.pushes = []
         self.auths = []
+        self.pushed_commits = []
         self.spans = []
         self.removed = []
         self.touched = False  # a reviewer wrote to the PR worktree
@@ -1462,9 +1518,10 @@ class FakeWS:
     def binary_files(self, path, since):
         return []  # the binary files of a commit (#627)
 
-    def push(self, path, branch, replace=False, auth=None):
+    def push(self, path, branch, replace=False, auth=None, commit=None):
         self.pushes.append((branch, replace))
         self.auths.append(auth)
+        self.pushed_commits.append(commit)
 
     def diff_stat(self, path):
         return ' x.py | 2 +-'
