@@ -4286,13 +4286,17 @@ pin della copia di prima, che li rifiuta (`unknown key`). Il bot si revoca con `
 ### Comandi
 
 Per ogni progetto dell'host, usare il suo file di parametri `<parametri>` per ricavare
-`<SERVICE_NAME>`, `<STATE_DIR>`, `<DEVLOOP_USER>` e `<DEVLOOP_CLONE>`. Se `STATE_DIR` è relativo,
-ricavare `<STATE_DIR>` come percorso assoluto a partire da `DEVLOOP_CLONE`.
+`<SERVICE_NAME>`, `<STATE_DIR>`, `<DEVLOOP_USER>`, `<DEVLOOP_CLONE>` e `<COORDINATION_DIR>`.
+Se `STATE_DIR` è relativo, ricavare `<STATE_DIR>` come percorso assoluto a partire da
+`DEVLOOP_CLONE`.
 Leggere `<DEVLOOP_PATH>` dalla riga `DEVLOOP_PATH=` di
 `$DEVLOOP_PROJECTS_DIR/params-<progetto>.env`, il file che legge il comando dell'host
 (`ops/host/devloop-command`). In `params.env` la riga è di solito commentata e il valore
 predefinito viene da `ops/lib.sh`. I comandi `devloop` qui sotto sono quelli dell'host e si
 eseguono come root.
+
+Per i progetti che seguono `main`, leggere il controllo dei passi sull'host al passo 1 anche
+prima di aprire la manutenzione, per stabilire quali titoli dare a `maintenance start`.
 
 **Dopo il merge, per un progetto con `SOURCE_REF`.** Il progetto prende la correzione con un tag
 nuovo, seguendo [Un progetto con la sorgente a un tag
@@ -4321,17 +4325,21 @@ devloop --project <progetto> maintenance start \
 Il comando ferma `<SERVICE_NAME>`. Aprire la manutenzione anche se il pin automatico è spento.
 Con `[pin] auto = true`, devloop chiederebbe il pin automatico al tick successivo al merge
 perché la PR dell'advisory è priva del marker con `host_step`.
-Dopo il passo 1 l'operatore fa il merge. Fare il pin con
-`devloop --project <progetto> pin origin/main`, eseguire il passo 2 con
-`devloop --project <progetto> cleanup` e chiudere con
+Dopo il passo 1 l'operatore fa il merge. Prima del pin, seguire il controllo dei passi
+sull'host al passo 1. Fare il pin con `devloop --project <progetto> pin origin/main`,
+eseguire il passo 2 con `devloop --project <progetto> cleanup` e chiudere con
 `devloop --project <progetto> maintenance end`.
 
 La sezione arriva su `main` con il merge. Da allora anche l'[agent
 dell'host](../../docs/devloop/roles/host.md#before-any-step) può proseguire dal checkout di
-`main`, su richiesta dell'operatore. Verifica che il testo della manutenzione già aperta,
-in `<COORDINATION_DIR>/rest/maintenance`, riporti il titolo di questa sezione. Se lo riporta,
-salta `maintenance start`, riprende dal pin, esegue il passo 2 e chiude con `maintenance end`.
-Altrimenti si ferma e chiede all'operatore, come da runbook.
+`main`, su richiesta dell'operatore. Può riprendere solo se la manutenzione è stata aperta per
+questa procedura, `<COORDINATION_DIR>/rest/maintenance` riporta il titolo di questa sezione,
+`maintenance start` è riuscito (uscita 0, da verificare con l'operatore) e
+`systemctl is-active <SERVICE_NAME>` conferma che il servizio è fermo (`inactive`).
+`maintenance start` scrive il file prima di fermare il servizio e può lasciarlo presente
+anche se fallisce. Se tutte le condizioni sono soddisfatte, l'agent salta
+`maintenance start`, riprende dal controllo dei passi sull'host al passo 1, fa il pin, esegue il
+passo 2 e chiude con `maintenance end`. Altrimenti si ferma e riferisce all'operatore.
 
 **Se il pin automatico è già riuscito**, aprire la manutenzione.
 
@@ -4340,7 +4348,10 @@ devloop --project <progetto> maintenance start \
     "Worktree senza configurazione delle CLI (GHSA-3xpr-v9h8-27jh)"
 ```
 
-Eseguire il passo 2 con `devloop --project <progetto> cleanup`, poi chiudere con
+Prima del passo 2, annotare per il rollback lo SHA della copia in uso prima del pin automatico.
+Usare lo SHA annotato con `readlink <STATE_DIR>/current` prima del pin oppure identificarlo nel
+log dei pin, dalla riga `pinned … at <sha12>` immediatamente precedente al pin che ha introdotto
+la correzione. Eseguire il passo 2 con `devloop --project <progetto> cleanup`, poi chiudere con
 `devloop --project <progetto> maintenance end`.
 
 **Se il pin automatico è fallito** (`<STATE_DIR>/pin-failed.json`) per un argomento rifiutato
@@ -4353,27 +4364,36 @@ devloop --project <progetto> maintenance start \
     "Worktree senza configurazione delle CLI (GHSA-3xpr-v9h8-27jh)"
 ```
 
-Eseguire il passo 1, fare il pin con `devloop --project <progetto> pin origin/main`, eseguire
-il passo 2 con `devloop --project <progetto> cleanup` e chiudere con
+Eseguire il passo 1, incluso il controllo dei passi sull'host, poi fare il pin con
+`devloop --project <progetto> pin origin/main`, eseguire il passo 2 con
+`devloop --project <progetto> cleanup` e chiudere con
 `devloop --project <progetto> maintenance end`.
 
 **Se il progetto è ancora sulla copia di prima.** Dopo il merge, per un progetto che segue
 `main` il pin automatico può essere spento (`[pin] auto = false`, il default), in attesa o
-trattenuto. Aprire la manutenzione se è chiusa.
+trattenuto. Se la manutenzione è chiusa, aprirla per questa procedura. Se è già aperta, valgono
+le stesse condizioni del passaggio all'agent dell'host. Se è aperta solo per un altro intervento
+o una delle condizioni manca, fermarsi e chiedere all'operatore.
 
 ```bash
 devloop --project <progetto> maintenance start \
     "Worktree senza configurazione delle CLI (GHSA-3xpr-v9h8-27jh)"
 ```
 
-Con il servizio fermo, verificare con `readlink <STATE_DIR>/current` quale copia è fissata.
-Il link nello `state_dir` punta a `pinned-<sha12>`. Se la copia non contiene la correzione,
-anche in assenza di `pin-failed.json`, eseguire il passo 1 e fare il pin manuale con
-`devloop --project <progetto> pin origin/main`. Eseguire il passo 2 con
-`devloop --project <progetto> cleanup` e chiudere con
+Con il servizio fermo, leggere `pinned-<sha12>` con `readlink <STATE_DIR>/current`. Dal clone
+`<DEVLOOP_CLONE>`, come `DEVLOOP_USER`, eseguire
+`git merge-base --is-ancestor <commit del merge> <sha12>` con il commit del merge dell'advisory
+su `main`. Se il comando esce con codice 0, la copia contiene la correzione.
+Se la copia non contiene la correzione, o nel dubbio, eseguire il passo 1, incluso
+il controllo dei passi sull'host, e fare il pin manuale con
+`devloop --project <progetto> pin origin/main`, anche in assenza di `pin-failed.json`. Se la
+copia è già quella di `origin/main`, il pin la riusa. Se il controllo trova la correzione,
+annotare lo SHA per il rollback come nel ramo del pin già riuscito. In ogni caso, eseguire il
+passo 2 con `devloop --project <progetto> cleanup` prima di chiudere con
 `devloop --project <progetto> maintenance end`.
 
 1. **Prima del pin**, a loop fermo, annotare lo SHA della copia in uso per un eventuale rollback.
+   `readlink <STATE_DIR>/current` stampa `pinned-<sha12>`.
    Controllare come root che il servizio usi git 2.38 o successivo. Il servizio e il comando
    dell'host partono da `<DEVLOOP_CLONE>`, da cui si risolvono anche i componenti relativi di
    `DEVLOOP_PATH`.
@@ -4401,6 +4421,15 @@ anche in assenza di `pin-failed.json`, eseguire il passo 1 e fare il pin manuale
    nuova. Prima del pin, l'operatore indica una directory fuori da quei percorsi e verifica che
    sia in `[merge] operator_only_paths`.
 
+   **Passi sull'host pendenti.** Prima di fissare `origin/main`, controllare con
+   `devloop --project <progetto> status` se il pin automatico è trattenuto. Sotto `auto-pin held`
+   il comando elenca le PR che trattengono il pin, il commit di merge (se noto) e i passi sull'host
+   registrati. Verificare anche se `origin/main` contiene il merge di un'altra PR con un passo
+   sull'host pendente. Se il pin è trattenuto o ci sono passi pendenti, eseguire prima le loro
+   sezioni nella stessa manutenzione, con tutti i titoli in `maintenance start`, oppure usare
+   al posto di `origin/main` uno SHA verificato che contenga la correzione e preceda quei merge.
+   Se nessuna delle due opzioni è praticabile, fermarsi e chiedere all'operatore.
+
 2. **Dopo il pin e prima dell'avvio**, eseguire come root `devloop --project <progetto> cleanup`.
    Il comando dell'host usa la copia fissata e gira come `DEVLOOP_USER` nel clone del progetto.
    Rimuove tutti i worktree gestiti, compresi quelli creati dopo un pin automatico già riuscito.
@@ -4410,8 +4439,8 @@ anche in assenza di `pin-failed.json`, eseguire il passo 1 e fare il pin manuale
    per ogni worktree da cui sposta voci di configurazione delle CLI ancora su disco o un `.git`
    alterato. In ogni ramo, se il progetto versiona quei percorsi, è attesa la raccolta dei
    file tracciati invariati dai worktree creati dalla copia di prima. La stessa riga `ALERT:`
-   elenca tutte le voci spostate da un worktree. Prima di archiviare le evidenze, leggere la
-   riga ed esaminarle per individuare un `.git` alterato, file aggiunti o contenuti che
+   elenca tutte le voci spostate da un worktree. Leggere la riga ed esaminare le evidenze prima
+   di archiviarle, per individuare un `.git` alterato, file aggiunti o contenuti che
    differiscono dal commit. Una rimozione fallita scrive un `ALERT:` proprio, anche se non
    c'erano voci da raccogliere.
 
