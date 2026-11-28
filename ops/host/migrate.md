@@ -4428,13 +4428,15 @@ che decide se correggere la causa e ripetere il passo o fare il rollback.
    per ogni worktree da cui sposta voci di configurazione delle CLI ancora su disco o un `.git`
    alterato. In ogni caso, se il progetto versiona quei percorsi, è attesa la raccolta dei
    file tracciati invariati dai worktree creati dalla copia di prima. La stessa riga `ALERT:`
-   elenca tutte le voci spostate da un worktree. Leggere la riga ed esaminare le evidenze prima
-   di archiviarle, per individuare un `.git` alterato, file aggiunti o contenuti che
+   elenca tutte le voci spostate da un worktree. L'operatore legge la riga ed esamina le evidenze
+   prima di archiviarle, per individuare un `.git` alterato, file aggiunti o contenuti che
    differiscono dal commit. Una rimozione fallita scrive un `ALERT:` proprio, anche se non
    c'erano voci da raccogliere.
 
    Nel `cleanup` a mano, le righe `ALERT:` escono solo sul terminale. La sveglia legge `run.log`.
-   Chi esegue il passo le riporta all'operatore insieme alle eventuali directory di evidenza.
+   Se l'agent dell'host esegue il passo, riporta all'operatore solo il codice di uscita del
+   comando, le righe `ALERT:` e i percorsi delle evidenze, senza aprire i file perché sono output
+   dei turni degli agent, fuori dai suoi [input](../../docs/devloop/roles/host.md#inputs).
 
    L'operatore ispeziona e rimuove a mano le directory `.kept-*` segnalate. Il comando esce con
    codice diverso da zero se una rimozione fallisce o se rimangono directory conservate.

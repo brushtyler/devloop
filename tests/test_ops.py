@@ -1828,13 +1828,15 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         after_start = upgrade.split(start, 1)[1]
         self.assertRegex(after_start,
                          r'(?:^|[.!?]\s+)(?:Eseguire il passo 1|Il passo 1 qui sotto si esegue)\b'
-                         r"[^.!?]*\bdopo l['’]ultimo `setup-project\.sh` o `setup-devloop\.sh` "
+                         r"[^.!?]*\bdopo l['’](?:ultimo|ultima esecuzione di) "
+                         r'`setup-project\.sh` o `setup-devloop\.sh` '
                          r'del passo 3 della procedura del tag\b'
                          r'(?![^.!?]*\bdopo il pin del passo 5\b)'
+                         r'(?=[^.!?]*\ba servizio fermo\b)'
                          r'(?=[^.!?]*\bprima del pin del passo 5\b)'
-                         r'(?=[^.!?]*\brileggendo `<DEVLOOP_PATH>`)',
-                         'Run advisory step 1 after the last setup in tag step 3 and before '
-                         'the pin in step 5, re-reading DEVLOOP_PATH')
+                         r'[^.!?]*\brileggendo `<DEVLOOP_PATH>` a quel punto\b',
+                         'Run advisory step 1 and re-read DEVLOOP_PATH after the last setup '
+                         'in tag step 3, with the service stopped and before the pin in step 5')
         self.assertRegex(after_start, r'(?:^|[.!?]\s+)Eseguire il passo 2\b[^.!?]*'
                          r'\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
@@ -1885,6 +1887,18 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')
         self.assert_in_order('\n'.join(commands), 'cd <DEVLOOP_CLONE>', git_version)
+
+    def test_cleanup_evidence_is_examined_by_the_operator(self):
+        cleanup = self.prose.rsplit(f'`{self.CLEANUP}`', 1)[-1].split('**Rollback.**', 1)[0]
+        self.assertRegex(cleanup,
+                         r"(?i)\bl['’]operatore legge la riga ed esamina le evidenze\b",
+                         'The operator must read the alert and examine the evidence')
+        self.assertRegex(cleanup,
+                         r"(?i)\bse l['’]agent dell['’]host esegue il passo, "
+                         r"riporta all['’]operatore solo il codice di uscita del comando, "
+                         r'le righe `ALERT:` e i percorsi delle evidenze, senza aprire i file\b',
+                         'The host agent must only report the status, alerts and evidence paths '
+                         'without opening the files')
 
     def test_move_adrs_before_pinning(self):
         self.assertRegex(
