@@ -2334,15 +2334,16 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     If Git leaves an unlocked worktree on disk, devloop falls back to removing the directory,
     then prunes the Git registration. It opens restrictive permissions through the agent
     user when needed. Without an agent user, the dispatcher opens its own read-only,
-    unreadable and unsearchable directories as needed. The fallback also opens the directory
-    that holds the worktree, if the dispatcher owns it, only when it lacks the owner's write
-    bit. It adds only the owner's permission bits and leaves the holding directory with those
-    bits set. If the holding directory lacks the owner's search permission, the initial
-    `lstat` of the worktree, during evidence collection, fails before the fallback: `remove`
-    logs an `ALERT:`, and a replacement fails its step. If it lacks the owner's write bit and
-    the evidence collection is incomplete, the worktree cannot be moved aside either: it stays
-    in place with its content, and `remove` logs an `ALERT:`. The fallback never changes the
-    mode of a file. Before changing a mode, it uses `lstat` to check that the entry
+    unreadable and unsearchable directories as needed. Without an agent user, the fallback
+    also opens the directory that holds the worktree, if the dispatcher owns it, only when it
+    lacks the owner's write bit. It adds only the owner's permission bits and leaves the
+    holding directory with those bits set. If the holding directory lacks the owner's search
+    permission, the initial `lstat` of the worktree, during evidence collection, fails before
+    the fallback: `remove` logs an `ALERT:`, and a replacement fails its step. If it lacks the
+    owner's write bit and the evidence collection is incomplete (or the identity of `.git` is
+    uncertain), the worktree cannot be moved aside either: it stays in place with what was not
+    collected, `remove` logs an `ALERT:`, and a replacement fails its step. The fallback never
+    changes the mode of a file. Before changing a mode, it uses `lstat` to check that the entry
     itself is a directory, which excludes symbolic links. Only a process with the dispatcher's
     UID could replace the entry between the check and the mode change. Processes with that UID
     already share the same filesystem privileges. On filesystems that omit directory entry
