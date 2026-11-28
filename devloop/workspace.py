@@ -9,6 +9,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -688,20 +689,26 @@ class Workspace:
                 retried.add(entry.parent)
                 # A failed lstat leaves no pending rmdir for this entry in the outer walk.
                 if stat.S_ISDIR(entry.lstat().st_mode):
-                    shutil.rmtree(entry, onexc=retry)
+                    shutil.rmtree(entry, **rmtree_options)
                 else:
                     os.unlink(entry)
                 return
             if (func in (os.open, os.scandir) and entry not in retried
                     and open_directory(entry)):
                 retried.add(entry)
-                shutil.rmtree(entry, onexc=retry)
+                shutil.rmtree(entry, **rmtree_options)
                 return
             raise exc
 
         try:
             if self.agent_user is None:
-                shutil.rmtree(path, onexc=retry)
+                if sys.version_info >= (3, 12):
+                    rmtree_options = {'onexc': retry}
+                else:
+                    rmtree_options = {
+                        'onerror': lambda func, name, exc_info: retry(func, name, exc_info[1]),
+                    }
+                shutil.rmtree(path, **rmtree_options)
             else:
                 shutil.rmtree(path)
             return

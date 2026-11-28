@@ -1484,6 +1484,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
     PREVIOUS_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha12 di prima>'
     FIX_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha>'
     CURRENT_FIX_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha12 in uso>'
+    FIRST_PARENT = 'git rev-list --first-parent origin/main | grep -Fx "$(git rev-parse {})"'
+    MISSING_SHA_STOP = (r'(?i)(?:^|[.!?]\s+)(?=[^.!?]*\bSHA\b)'
+                        r'(?=[^.!?]*(?<!non )\bferm\w*\b)'
+                        r'[^.!?]*\b(?:non (?:stamp|compar)\w*|in assenza)\b')
     PIN_CHECK = 'git merge-base --is-ancestor <sha> <sha12 in uso>'
     PIN = f'{HOST} pin <sha>'
     CLEANUP = f'{HOST} cleanup'
@@ -1617,16 +1621,19 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          rf'`<DEVLOOP_CLONE>`[^.!?]*come `DEVLOOP_USER`[^.!?]*'
                          rf'`{re.escape(self.FIX_CHECK)}`',
                          'Check that the chosen SHA contains the advisory merge from the clone')
-        self.assertRegex(
-            before_current_check, rf'(?i)`{re.escape(self.FIX_CHECK)}`\. '
-            r'(?:Proseguire solo se il controllo esce con codice 0'
-            r'|(?:Se il controllo (?:non esce con codice 0|esce con un codice diverso da 0)'
-            r'|Con un codice diverso da 0), fermarsi)\.',
-            'Continue only on exit code 0 from the chosen SHA ancestry check')
-        self.assertRegex(
-            before_current_check, r'`git merge-base --is-ancestor <sha> origin/main`\. '
-            r'Se il controllo non esce con codice 0, fermarsi\.',
-            'Require the chosen SHA to be reachable from origin/main before pinning')
+        first_parent = self.FIRST_PARENT.format('<sha>')
+        self.assert_in_order(pin_step, self.FIX_CHECK, first_parent, self.PIN_CHECK, self.PIN)
+        after_fix = before_current_check.split(f'`{self.FIX_CHECK}`', 1)[1]
+        fix_outcome, parent_outcome = after_fix.split(f'`{first_parent}`', 1)
+        self.assertRegex(fix_outcome, r'(?i)\bprosegu\w*\b[^.!?]*\bsolo se\b'
+                         r'(?:(?!\bnon\b)[^.!?])*\bcodice 0\b'
+                         r'|\b(?:non\b[^.!?]*\bcodice 0|codice diverso da 0)\b'
+                         r'[^.!?]*(?<!non )\bferm\w*\b',
+                         'Continue only on exit code 0 from the chosen SHA ancestry check')
+        self.assertRegex(fix_outcome, r'(?i)dallo stesso clone e con lo stesso utente[^.!?]*$',
+                         'Check first-parent history from the same clone as DEVLOOP_USER')
+        self.assertRegex(parent_outcome, self.MISSING_SHA_STOP,
+                         'Stop if the chosen SHA is absent from the first-parent history')
 
     def test_pinning_origin_main_is_explicitly_prohibited(self):
         moving_pin = r'\bpin\s+origin/main\b'
@@ -1654,17 +1661,19 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          rf'`{re.escape(self.PIN_CHECK)}`',
                          'Check the current SHA as DEVLOOP_USER from the clone before pinning')
         decision = pin_step.split(self.PIN_CHECK, 1)[1]
-        outcome = (r'\b(?:con codice|se (?:il (?:controllo|comando) )?'
+        outcome = (r'(?i)\b(?:con codice|se (?:il (?:controllo|comando) )?'
                    r'(?:restituisce|esce con(?: codice)?)) ')
-        decision = decision.lower()
         self.assertRegex(decision, rf'{outcome}0\b[,:]?\s+'
                          r'(?:il pin (?:si salta|va saltato)|si salta il pin|saltare il pin)\b',
                          'Exit code 0 must skip the pin')
-        self.assertRegex(
-            decision, r'prima di proseguire senza pin[^.!?]*'
-            r'`git merge-base --is-ancestor <sha12 in uso> origin/main`\. '
-            r'se il controllo non esce con codice 0, fermarsi\.',
-            'Require the current SHA to be reachable from origin/main when skipping the pin')
+        skip_pin = decision.split(f'{self.HOST} status', 1)[0]
+        first_parent = self.FIRST_PARENT.format('<sha12 in uso>')
+        self.assertRegex(skip_pin, r'[Pp]rima di proseguire senza pin[^.!?]*'
+                         r'dallo stesso clone e con lo stesso utente[^.!?]*'
+                         rf'`{re.escape(first_parent)}`',
+                         'Check the current SHA on the first-parent history before skipping pin')
+        self.assertRegex(skip_pin.split(f'`{first_parent}`', 1)[1], self.MISSING_SHA_STOP,
+                         'Stop if the current SHA is absent from the first-parent history')
         self.assertRegex(decision, rf'{outcome}1\b[,:]?\s+(?:eseguire|si esegue) '
                          rf'`{re.escape(self.PIN)}`',
                          'Exit code 1 must pin the chosen SHA with the host command')
@@ -1701,15 +1710,23 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'with the other host steps')
         self.assertEqual(before_pin.count('maintenance end'), 1,
                          'Document exactly one conditional maintenance end after the other-PR stop')
+        first_parent = self.FIRST_PARENT.format('<sha12 in uso>')
+        _, found, alternative = before_pin.partition(self.CURRENT_FIX_CHECK)
+        self.assertTrue(found, 'Check for the advisory merge before the alternative close')
+        self.assert_in_order(alternative, first_parent, self.END)
         self.assertRegex(
             before_pin, rf'`<DEVLOOP_CLONE>` come `DEVLOOP_USER`[^.!?]*'
-            rf'`{re.escape(self.CURRENT_FIX_CHECK)}`\. '
-            rf'Chiudere con `{re.escape(self.END)}` solo se il controllo esce con codice 0 '
-            r"e l['’]operatore conferma che tutti i passi sull['’]host richiesti "
-            r'dalla copia in uso sono completati, dopo aver eseguito il passo 2 di questa '
-            r'sezione\.',
-            'After the other-PR stop, close only with exit 0 from the current copy check and '
-            'operator confirmation of all required host steps after running step 2')
+            rf'`{re.escape(self.CURRENT_FIX_CHECK)}`[^.!?]*`{re.escape(first_parent)}`',
+            'Run both alternative close checks from the clone as DEVLOOP_USER')
+        close = alternative.split(f'`{self.END}`', 1)[1]
+        self.assertRegex(close, r"(?i)\bsolo se\b[^.!?]*\bprimo controllo\b[^.!?]*\bcodice 0\b"
+                         r'[^.!?]*\bsecondo\b[^.!?]*(?<!non )\bstampa\b[^.!?]*\bSHA\b'
+                         r"[^.!?]*\bl['’]operatore conferma\b[^.!?]*\bpassi sull['’]host\b"
+                         r'[^.!?]*\bcompletati\b[^.!?]*\bdopo\b[^.!?]*\bpasso 2\b',
+                         'Close only with both checks passing and required host steps completed '
+                         'and confirmed after running step 2')
+        self.assertRegex(close, r'(?i)\baltrimenti\b[^.!?]*\baperta la manutenzione\b',
+                         'Keep maintenance open if the alternative close conditions fail')
         self.assertRegex(before_pin, r'(?i)\briavvia il servizio sulla copia in uso\b[^.!?]*'
                          rf'{re.escape(self.AUTO_OFF)}[^.!?]*\bargomenti già tolti\b',
                          'The alternative close restarts with auto-pin off and arguments removed')
@@ -1914,17 +1931,24 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertNotRegex(step,
                             r"(?i)\bagent dell['’]host\b[^.!?]*(?<!non )\blegge l['’]overlay\b")
         self.assertRegex(step,
-                         r'(?i)\bnessun output\b[^.!?]*\bcodice di uscita 1\b[^.!?]*'
-                         r'(?<!non )\bè normale\b',
-                         'Empty output with exit status 1 must be described as normal')
-        self.assertRegex(step,
-                         r"(?i)\berrore di `grep` su stderr\b[^.!?]*\bfa fallire il passo\. "
-                         r"Riferirlo all['’]operatore\b",
-                         'Report grep errors on stderr to the operator as a failed step')
-        self.assertRegex(step,
-                         r"(?i)\bl['’]operatore\b[^.!?]*\b(?:esamina|ispeziona|controlla)\b"
+                         r"(?i)\bnessun output\b[^.!?]*\bcodice di uscita 1\b[^.!?]*"
+                         r"(?<!non )\bè normale\b[^.!?]*\b(?:solo|soltanto)\b[^.!?]*"
+                         r"\bassenza di corrispondenze letterali\b",
+                         'Empty output with exit 1 only indicates a lack of literal matches')
+        self.assertNotRegex(step, r"(?i)(?<!non )\bdimostra l['’]assenza\b")
+        error = re.search(r'(?i)(?:^|[.!?]\s+)(?=[^.!?]*\berror\w*\b)'
+                          r'(?=[^.!?]*`grep`)(?=[^.!?]*\bstderr\b)[^.!?]*'
+                          r'(?<!non )\b(?:fa(?:nno)? fallire il passo|il passo fallisce)\b', step)
+        self.assertIsNotNone(error, 'A grep error on stderr must fail the step')
+        after_error = step[error.end():]
+        report = re.search(r"(?i)(?<!non )\b(?:rifer\w*|segnal\w*|riport\w*)\b"
+                           r"[^.!?]*\ball['’]operatore\b", after_error)
+        self.assertIsNotNone(report, 'Report the failed grep step to the operator')
+        self.assertRegex(after_error[report.end():],
+                         r"(?i)\bl['’]operatore\b[^.!?]*(?<!non )"
+                         r"\b(?:esamina|ispeziona|controlla)\b[^.!?]*\b(?:comunque|sempre)\b"
                          r"[^.!?]*\boverlay\b[^.!?]*\b(?:modifica|aggiorna|toglie|rimuove)\b",
-                         'The operator must inspect and change the overlay before the pin')
+                         'The operator must inspect and change the overlay even with no matches')
 
     def test_cleanup_evidence_is_examined_by_the_operator(self):
         normalized = '\n\n'.join(' '.join(part.split()) for part in self.section.split('\n\n'))

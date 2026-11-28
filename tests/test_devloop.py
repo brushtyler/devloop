@@ -1227,6 +1227,36 @@ class SparseWorktreeTests(unittest.TestCase):
             if cache.exists():
                 cache.chmod(0o755)
 
+    def test_removal_retries_with_the_python_311_rmtree_callback(self):
+        work = self.ws.path('issue-45')
+        cache = work / 'cache'
+        cache.mkdir(parents=True)
+        (cache / 'entry').write_text('cached\n')
+        cache.chmod(0o000)
+        rmtree = shutil.rmtree
+
+        def remove_tree(path, *, onerror):
+            if path == work:
+                # Simulate the failed open even when the tests run as root.
+                try:
+                    raise PermissionError(errno.EACCES, 'unreadable cache', str(cache))
+                except PermissionError:
+                    onerror(os.open, str(cache), sys.exc_info())
+            else:
+                self.assertEqual(path, cache)
+                self.assertEqual(cache.stat().st_mode & 0o700, 0o700)
+            rmtree(path)
+
+        try:
+            with mock.patch.object(workspace.sys, 'version_info', (3, 11)), \
+                    mock.patch.object(workspace.shutil, 'rmtree', side_effect=remove_tree) as rm:
+                self.ws._rmtree(work)
+            self.assertEqual([call.args[0] for call in rm.call_args_list], [work, cache])
+            self.assertFalse(work.exists())
+        finally:
+            if cache.exists():
+                cache.chmod(0o700)
+
     @unittest.skipIf(os.geteuid() == 0, 'root can read directories without read permission')
     def test_unreadable_directories_are_removed_without_an_agent_user(self):
         work = self.ws.base_copy('issue-38')
