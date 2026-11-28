@@ -1483,6 +1483,7 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             ('pre-merge', r'\*\*Prima del merge\.\*\*'),
             ('auto-pin succeeded', r'\*\*Se il pin automatico è già [^*\n]+\*\*'),
             ('auto-pin failed', r'\*\*Se il pin automatico è fallito\*\*'),
+            ('old copy', r'\*\*Se il progetto è ancora sulla copia di prima\.\*\*'),
             ('shared steps', r'1\. \*\*Prima del pin\*\*'),
             ('pin or cleanup failure', r'\*\*Se un pin o `cleanup` fallisce\*\*'),
             ('rollback', r'\*\*Rollback\.\*\*'),
@@ -1495,55 +1496,91 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             branches[branch] = section[marker.end():]
             section = section[:marker.start()]
 
-        pre_merge = ' '.join(branches['pre-merge'].split())
-        self.assertRegex(pre_merge,
-                         r"^Per ogni progetto che segue `main`, l'operatore apre come root\b",
-                         'The operator must open pre-merge maintenance for projects on main')
-        self.assertRegex(branches['pin or cleanup failure'],
-                         r'^,\s*lasciare aperta la manutenzione\b',
-                         'A failed pin or cleanup must leave maintenance open')
-
+        prose = {branch: ' '.join(content.replace('\\\n', '').split())
+                 for branch, content in branches.items()}
         host = 'devloop --project <progetto>'
         start = f'{host} maintenance start "{title}"'
         pin = f'{host} pin origin/main'
         cleanup = f'{host} cleanup'
         end = f'{host} maintenance end'
+        current = 'readlink <STATE_DIR>/current'
         rollback_pin = f'{host} pin <sha12>'
         for branch, commands in (
                 ('pre-merge', (start, pin, cleanup, end)),
                 ('auto-pin succeeded', (start, cleanup, end)),
                 ('auto-pin failed', (start, pin, cleanup, end)),
+                ('old copy', (start, current, pin, cleanup, end)),
                 ('rollback', (start, rollback_pin, '[pin] auto = false', end))):
             with self.subTest(branch=branch):
-                content = branches[branch]
-                documented = RootStepsGuideTests.commands(content)
-                prose = ' '.join(content.replace('\\\n', '').split())
+                documented = RootStepsGuideTests.commands(branches[branch])
                 for command in commands:
                     self.assertIn(command, documented)
                 for first, second in zip(commands, commands[1:]):
-                    self.assertLess(prose.index(first), prose.index(second),
+                    self.assertLess(prose[branch].index(first), prose[branch].index(second),
                                     f'{first} must come before {second}')
 
-        rollback = ' '.join(branches['rollback'].split())
-        restore = re.search(r"\brimette nell'overlay dopo il pin\b", rollback)
+        pre_merge, _, handoff = prose['pre-merge'].partition(
+            '](../../docs/devloop/roles/host.md#before-any-step)')
+        self.assertIn('`main`', pre_merge)
+        self.assertRegex(pre_merge,
+                         r'\boperatore\b[^.!?]{0,70}\b(?:apre|maintenance start)\b|'
+                         r'\b(?:apre|maintenance start)\b[^.!?]{0,70}\boperatore\b',
+                         'The operator must open pre-merge maintenance for projects on main')
+        self.assertRegex(pre_merge.split(pin, 1)[0],
+                         r'(?i)\bdopo (?:aver eseguito )?il passo 1\b[^.]*\bmerge\b|'
+                         r'\bpasso 1\b[^.]*\bprima (?:del|di fare il) merge\b|'
+                         r'\bprima del merge\b[^.]*\bpasso 1\b',
+                         'Step 1 must precede the merge')
+        self.assertRegex(handoff, r'\b(?:salta|evita|omette|non (?:esegue|lancia)) '
+                         r'`maintenance start`',
+                         'The host agent must skip maintenance start in the handoff')
+
+        old_copy = prose['old copy']
+        for marker in ('`main`', '[pin] auto = false', 'in attesa', 'trattenuto',
+                       'pinned-<sha12>'):
+            self.assertIn(marker, old_copy)
+        self.assertRegex(old_copy, r'\b(?:in assenza di|senza) `pin-failed\.json`[^.]*'
+                         rf'\bpasso 1\b[^.]*`{re.escape(pin)}`[.;,]? [^.]*\bpasso 2\b',
+                         'The old-copy branch must run both steps around a manual pin')
+        self.assertRegex(prose['pin or cleanup failure'].split('.', 1)[0],
+                         r'\blasci\w* (?:aperta la manutenzione|la manutenzione aperta)\b|'
+                         r'\bla manutenzione (?:resta|rimane) aperta\b',
+                         'A failed pin or cleanup must leave maintenance open')
+
+        rollback = prose['rollback']
+        restore = re.search(r'\b(?:rimette|ripristina)\b[^.]*\bdopo il pin\b', rollback)
         self.assertIsNotNone(restore, 'Rollback must restore the arguments after the pin')
         self.assertLess(rollback.index(rollback_pin), restore.start(),
                         'Rollback must document the pin before restoring the arguments')
         self.assertLess(restore.end(), rollback.index(end),
                         'Rollback must restore the arguments before closing maintenance')
 
-        tag = branches['tag project']
+        tag = prose['tag project']
+        tag_pin = f'{host} pin <tag nuovo>'
+        tag_rollback_pin = f'{host} pin <tag di prima>'
         steps = branches['shared steps']
         self.assertIn('](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)', tag)
-        self.assertIn(f'{host} pin <tag nuovo>', RootStepsGuideTests.commands(tag))
+        self.assertIn('](#la-manutenzione-dellhost-705)', tag)
+        self.assertRegex(tag, r'\btag di partenza\b[^.]*\b(?:non contiene|è privo di) #705\b')
+        self.assertIn(tag_pin, RootStepsGuideTests.commands(branches['tag project']))
+        before_tag_pin, after_tag_pin = tag.split(tag_pin, 1)
+        self.assertRegex(before_tag_pin,
+                         r"\bpasso 1\b[^.]*\b(?:durante il|nel|al|all['’]interno del) passo 3\b")
+        self.assertRegex(after_tag_pin,
+                         r'\bpasso 5\b[^.]*\bpasso 2\b[^.]*\b(?:fra|tra) i passi 5 e 6\b')
+        self.assertRegex(after_tag_pin, r'\b(?:rimettere|ripristinare)\b[^.]*\bargomenti\b[^.]*'
+                         rf"\bdopo `{re.escape(tag_rollback_pin)}`[^.]*\bprima dell'avvio\b",
+                         'Tag rollback must restore the arguments after the pin and before startup')
         self.assertNotIn('pin origin/main', ' '.join((tag + steps).split()),
                          'Projects on a tag must follow the tag pin procedure')
 
         step_commands = RootStepsGuideTests.commands(steps)
         self.assertIn(cleanup, step_commands)
-        self.assertIn('sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version',
-                      step_commands)
-        self.assertIn('git 2.38', ' '.join(steps.split()))
+        git_check = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
+        self.assertIn('cd <DEVLOOP_CLONE>', step_commands)
+        self.assertIn(git_check, step_commands)
+        self.assertLess(step_commands.index('cd <DEVLOOP_CLONE>'), step_commands.index(git_check))
+        self.assertIn('git 2.38', prose['shared steps'])
 
 
 class TagUpgradeGuideTests(unittest.TestCase):
