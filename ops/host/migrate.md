@@ -4295,35 +4295,24 @@ con un passo sull'host. Gli comunica lo SHA completo del commit del merge dell'a
 basa solo su questa consegna per riprendere.
 
 Dal file di parametri del progetto `<parametri>` ricavare `<SERVICE_NAME>`, `<STATE_DIR>`,
-`<DEVLOOP_CLONE>`, `<DEVLOOP_USER>` e `<COORDINATION_DIR>`. Se `STATE_DIR` è relativo,
-risolverlo da `DEVLOOP_CLONE`.
+`<DEVLOOP_CLONE>` e `<DEVLOOP_USER>`. Se `STATE_DIR` è relativo, risolverlo da `DEVLOOP_CLONE`.
 Leggere `<DEVLOOP_PATH>` dalla riga `DEVLOOP_PATH=` di
 `$DEVLOOP_PROJECTS_DIR/params-<progetto>.env`, il file che legge il comando dell'host
 (`ops/host/devloop-command`).
 
-**Progetti con `SOURCE_REF`.** Prendere la correzione con [Un progetto con la sorgente a un tag
-nuovo (#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666). Eseguire il passo 1 qui sotto
-durante il passo 3 della procedura del tag, a servizio fermo, secondo la [regola
-generale](#ogni-cambio-con-un-passo-sullhost). Per un tag di partenza senza #705, vale
-[l'eccezione per la manutenzione](#la-manutenzione-dellhost-705).
-Se il tag di partenza dell'aggiornamento o il tag di prima del rollback è senza #705,
-l'operatore concorda con il supervisore, prima di `systemctl stop <SERVICE_NAME>`, che questi
-non avvii il servizio né esegua `pin` prima del passo 6 della procedura del tag.
-In questi casi, prima del pin e prima di `cleanup`, verificare con
-`systemctl is-active <SERVICE_NAME>` che il servizio sia fermo e, se è attivo, fermarlo con
-`systemctl stop <SERVICE_NAME>`. Eseguire il passo 2 qui sotto tra i passi 5 e 6 e, se la
-manutenzione è aperta, chiuderla dopo le modifiche all'overlay del passo 6.
-Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), se il tag
-di prima è senza #705, fermare il servizio e togliere come root l'eventuale file con
-`rm <COORDINATION_DIR>/rest/maintenance` come nel [rollback di #705](#la-manutenzione-dellhost-705),
-subito prima di `pin <tag di prima>`.
+**Progetti con `SOURCE_REF`.** Questa sezione richiede un tag di partenza con #705 (`v0.5.0` o
+successivo). Nel checkout del tag, verificare che `ops/host/migrate.md` contenga il titolo
+«La manutenzione dell'host (#705)». Da un tag precedente, passare prima a un tag con #705,
+per esempio `v0.5.0`, con [Un progetto con la sorgente a un tag nuovo
+(#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666). Da quel tag, applicare questa sezione
+con la stessa procedura e secondo la [regola generale](#ogni-cambio-con-un-passo-sullhost).
+Eseguire il passo 1 qui sotto durante il passo 3 della procedura del tag, a servizio fermo.
+Eseguire il passo 2 qui sotto tra i passi 5 e 6.
+Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), rimettere nell'overlay
+gli argomenti, se servono, dopo `devloop --project <progetto> pin <tag di prima>` e prima
+dell'avvio del servizio.
+In entrambi i casi, chiudere la manutenzione, se aperta, dopo le modifiche all'overlay del passo 6.
 Non eseguire `maintenance end` né `systemctl start` prima del passo 6.
-In ogni rollback del tag, rimettere nell'overlay gli argomenti, se servono, dopo
-`devloop --project <progetto> pin <tag di prima>` e prima dell'avvio del servizio.
-Al passo 6 della procedura del tag, se il tag di partenza dell'aggiornamento o il tag di prima
-del rollback è senza #705, verificare con `systemctl is-active <SERVICE_NAME>` che il servizio
-sia ancora fermo e, se è attivo, fermarlo con `systemctl stop <SERVICE_NAME>`.
-Avviarlo quindi con `systemctl start <SERVICE_NAME>` per caricare la copia fissata e l'overlay.
 
 **Progetti che seguono `main`.** Iniziare prima del merge, se possibile, o appena possibile
 dopo. Il pin automatico può partire al tick successivo al merge perché la PR dell'advisory è
@@ -4384,12 +4373,11 @@ L'operatore può riattivare il pin automatico più avanti, in una manutenzione a
 verificato i passi sull'host dei merge fino alla testa di `main` secondo la
 [regola generale](#ogni-cambio-con-un-passo-sullhost).
 
-Se un passo fallisce prima della chiusura, lasciare aperta la manutenzione o, per un tag senza
-#705, lasciare il servizio fermo. Se `maintenance end` fallisce con il messaggio «la manutenzione
-è tolta, il servizio no», riaprire la manutenzione prima di intervenire. `maintenance start`
-ferma comunque il servizio e si rifiuta se la manutenzione è ancora aperta. Riferire l'errore e
-le eventuali directory segnalate all'operatore, che decide se correggere la causa e ripetere il
-passo o fare il rollback.
+Se un passo fallisce prima della chiusura, lasciare aperta la manutenzione. Se `maintenance end`
+fallisce con il messaggio «la manutenzione è tolta, il servizio no», riaprire la manutenzione
+prima di intervenire. `maintenance start` ferma comunque il servizio e si rifiuta se la
+manutenzione è ancora aperta. Riferire l'errore e le eventuali directory segnalate all'operatore,
+che decide se correggere la causa e ripetere il passo o fare il rollback.
 
 1. **Prima del pin**, controllare come root che il servizio usi git 2.38 o successivo. Il
    servizio e il comando dell'host partono da `<DEVLOOP_CLONE>`, da cui si risolvono anche i

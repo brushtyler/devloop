@@ -1790,8 +1790,13 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         tag = tag.split('`SOURCE_REF`', 1)[-1]
         self.assertIn('](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)', tag,
                       'Projects on SOURCE_REF must follow the tag procedure in #666')
-        self.assertIn('](#la-manutenzione-dellhost-705)', tag,
-                      'Link the maintenance exception for a starting tag without #705')
+        self.assertIn('richiede un tag di partenza con #705', tag)
+        self.assertRegex(tag, r'\bDa un tag precedente, passare prima a un tag con #705'
+                         r'[^\[]*\[[^\]]+\]\(#un-progetto-con-la-sorgente-a-un-tag-nuovo-666\)',
+                         'Upgrade earlier tags using #666 before following this section')
+        self.assertNotIn('rm <COORDINATION_DIR>/rest/maintenance', self.prose)
+        self.assertNotRegex(self.prose, r'(?i)(?=[^.!?]*\bsupervisore\b)'
+                            r'[^.!?]*\b(?:concord\w*|accord\w*)\b')
         self.assertRegex(tag, r"\bpasso 1\b[^.!?]*"
                          r"\b(?:durante il|nel|al|all['’]interno del) passo 3\b",
                          'Run advisory step 1 during step 3 of the tag procedure')
@@ -1799,30 +1804,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
         rollback = tag.split('[rollback del tag]', 1)[-1]
-        self.assertRegex(
-            rollback, r'\bse il tag di prima è senza #705, fermare il servizio '
-            r'e togliere come root [^.!?]*'
-            r'`rm <COORDINATION_DIR>/rest/maintenance`[^.!?]*'
-            r'\]\(#la-manutenzione-dellhost-705\), subito prima di `pin <tag di prima>`',
-            'Remove the marker as root with the service stopped just before the rollback pin')
-        self.assertIn('Non eseguire `maintenance end` né `systemctl start` prima del passo 6.',
-                      rollback)
-        steps = re.split(r'(?i)\bal passo 6\b', tag, maxsplit=1)
-        self.assertEqual(len(steps), 2, 'Document when step 6 of the tag procedure begins')
-        before_step_six, step_six = steps
-        before_pin_or_rm = re.split(r'\b(?:pin <|rm <COORDINATION_DIR>/rest/maintenance\b)',
-                                    before_step_six, maxsplit=1)[0]
-        self.assertRegex(before_pin_or_rm,
-                         r'(?i)\boperatore\b[^.!?]*\bconcord\w*\b[^.!?]*\bsupervisore\b',
-                         'Agree with the supervisor before pinning or removing maintenance')
+        no_early_restart = 'Non eseguire `maintenance end` né `systemctl start` prima del passo 6.'
+        self.assertIn(no_early_restart, rollback)
         restart = r'\b(?:maintenance\s+end|systemctl\s+(?:-\S+\s+)*(?:re)?start)\b'
-        prohibited = rf'`(?:{re.escape(self.HOST)} )?{restart}(?: <SERVICE_NAME>)?`'
-        instructions = re.sub(rf'(?i)\b(?:non|senza) eseguire {prohibited}'
-                              rf'(?: né {prohibited})?', '', before_step_six)
-        self.assertNotRegex(instructions, restart,
+        self.assertNotRegex(tag.replace(no_early_restart, ''), restart,
                             'Do not restart the service before tag rollback step 6')
-        self.assert_in_order(step_six, 'systemctl is-active <SERVICE_NAME>',
-                             'systemctl stop <SERVICE_NAME>', 'systemctl start <SERVICE_NAME>')
         self.assertNotRegex(self.prose, r'(?i)\bresume\b|#685\b')
         tag_pin = f'{self.HOST} pin <tag di prima>'
         self.assertRegex(
