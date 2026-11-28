@@ -1804,13 +1804,18 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assert_in_order(upgrade, tag_check, start)
         before_start = upgrade.split(start, 1)[0]
         self.assertRegex(before_start,
-                         r'(?i)(?:^|\. )ricavare i titoli prima del passo 1 con il comando '
-                         r'del passo 3 della procedura del tag\.',
+                         r'(?i)(?:^|[.!?] )(?![^.!?]*\b(?:dopo|non ricavare)\b)'
+                         r'(?=[^.!?]*\bricavare i titoli\b)'
+                         r'(?=[^.!?]*\bprima del passo 1\b)'
+                         r'(?=[^.!?]*\bprocedura del tag\b)'
+                         r'[^.!?]*\bcomando del (?:suo )?passo 3\b',
                          'Get the section titles from the step 3 command before tag step 1')
         self.assertRegex(before_start,
-                         r'(?i)per `<sezioni>`, prendere i titoli senza il prefisso `## `, '
-                         r'unirli su una sola riga (?:\([^)]*\) )?e passarli in un unico '
-                         r'argomento di al massimo 300 caratteri\.',
+                         r'(?i)(?:^|[.!?] )(?=[^.!?]*\btitoli\b)'
+                         r'(?=[^.!?]*\bsenza (?:il prefisso )?`## `)'
+                         r'(?=[^.!?]*\buna sola riga\b)'
+                         r'[^.!?]*\bun (?:unico|solo) argomento[ ,]+(?:di )?'
+                         r'(?:al massimo|al più|non più di) 300 caratteri\b',
                          'Pass the titles without heading markers on one line in one argument '
                          'of at most 300 characters')
         self.assertRegex(upgrade, r'(?i)\bcome root, aprire la manutenzione con '
@@ -1820,10 +1825,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertNotIn('rm <COORDINATION_DIR>/rest/maintenance', self.prose)
         self.assertNotRegex(self.prose, r'(?i)(?=[^.!?]*\bsupervisore\b)'
                             r'[^.!?]*\b(?:concord\w*|accord\w*)\b')
-        self.assertRegex(tag, r"\bpasso 1\b[^.!?]*"
+        self.assertRegex(tag, r"(?i)(?<!non )\beseguire il passo 1\b[^.!?]*"
                          r"\b(?:durante il|nel|al|all['’]interno del) passo 3\b",
                          'Run advisory step 1 during step 3 of the tag procedure')
-        self.assertRegex(tag, r'\bpasso 2\b[^.!?]*\b(?:(?:fra|tra) i passi 5 e 6|'
+        self.assertRegex(tag, r'(?i)(?<!non )\beseguire il passo 2\b[^.!?]*'
+                         r'\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
         overlay_change = (r"(?:(?:la modifica|le modifiche|aver completato le modifiche) "
