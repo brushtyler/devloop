@@ -4301,18 +4301,24 @@ Leggere `<DEVLOOP_PATH>` dalla riga `DEVLOOP_PATH=` di
 (`ops/host/devloop-command`).
 
 **Progetti con `SOURCE_REF`.** Questa sezione richiede un tag di partenza con #705 (`v0.5.0` o
-successivo). Nel checkout del tag, verificare che `ops/host/migrate.md` contenga il titolo
-«La manutenzione dell'host (#705)». Da un tag precedente, passare prima a un tag con #705,
-per esempio `v0.5.0`, con [Un progetto con la sorgente a un tag nuovo
-(#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666). Da quel tag, applicare questa sezione
-con la stessa procedura e secondo la [regola generale](#ogni-cambio-con-un-passo-sullhost).
+successivo). Prima del passo 1 della [procedura del tag
+(#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), dal checkout dell'operatore eseguire
+`git -C <checkout> show '<tag di prima>:ops/host/migrate.md' |
+grep -xF "## La manutenzione dell'host (#705)"`. Il comando deve stampare il titolo. Se non
+stampa nulla, fermarsi e passare prima a un tag con #705 (per esempio `v0.5.0`) con la procedura
+del tag. Da quel tag, applicare questa sezione.
+Come root, aprire la manutenzione con `devloop --project <progetto> maintenance start "<sezioni>"`
+prima del passo 1 della procedura del tag e tenerla aperta fino al passo 6, come da
+[regola generale](#ogni-cambio-con-un-passo-sullhost).
 Eseguire il passo 1 qui sotto durante il passo 3 della procedura del tag, a servizio fermo.
 Eseguire il passo 2 qui sotto tra i passi 5 e 6.
-Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), rimettere nell'overlay
-gli argomenti, se servono, dopo `devloop --project <progetto> pin <tag di prima>` e prima
-dell'avvio del servizio.
-In entrambi i casi, chiudere la manutenzione, se aperta, dopo le modifiche all'overlay del passo 6.
-Non eseguire `maintenance end` né `systemctl start` prima del passo 6.
+Al passo 6, dopo le modifiche all'overlay, chiudere con `devloop --project <progetto>
+maintenance end` al posto di `systemctl start <SERVICE_NAME>`.
+Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), riaprire la manutenzione
+prima di iniziare se è già stata chiusa. Rimettere nell'overlay gli argomenti, se servono, dopo
+`devloop --project <progetto> pin <tag di prima>` e prima dell'avvio del servizio.
+Al passo 6 del rollback, dopo il ripristino degli argomenti, chiudere con `maintenance end`.
+Prima del passo 6, non eseguire `maintenance end` né `systemctl start`.
 
 **Progetti che seguono `main`.** Iniziare prima del merge, se possibile, o appena possibile
 dopo. Il pin automatico può partire al tick successivo al merge perché la PR dell'advisory è

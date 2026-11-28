@@ -1787,13 +1787,25 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
 
     def test_tag_upgrade_and_rollback_follow_666(self):
         tag = self.prose.split('**Progetti che seguono `main`.**', 1)[0]
-        tag = tag.split('`SOURCE_REF`', 1)[-1]
-        self.assertIn('](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)', tag,
-                      'Projects on SOURCE_REF must follow the tag procedure in #666')
-        self.assertIn('richiede un tag di partenza con #705', tag)
-        self.assertRegex(tag, r'\bDa un tag precedente, passare prima a un tag con #705'
-                         r'[^\[]*\[[^\]]+\]\(#un-progetto-con-la-sorgente-a-un-tag-nuovo-666\)',
-                         'Upgrade earlier tags using #666 before following this section')
+        tag = tag.split('**Progetti con `SOURCE_REF`.**', 1)[-1]
+        upgrade, _, rollback = tag.partition('[rollback del tag]')
+        self.assertRegex(upgrade, r'(?i)(?<!non )\brichiede un tag di partenza con #705\b')
+        tag_check = ("git -C <checkout> show '<tag di prima>:ops/host/migrate.md' | "
+                     "grep -xF \"## La manutenzione dell'host (#705)\"")
+        self.assertRegex(
+            upgrade, r'(?i)\bprima del passo 1 della \[procedura del tag[^\]]*\]'
+            r'\(#un-progetto-con-la-sorgente-a-un-tag-nuovo-666\)[^.!?]*'
+            rf'`{re.escape(tag_check)}`',
+            'Check #705 on the starting tag from the operator checkout before tag step 1')
+        self.assertRegex(upgrade, r'(?i)\bse non stampa nulla, fermarsi e passare prima '
+                         r'a un tag con #705\b.*?\bcon la procedura del tag\b',
+                         'Upgrade to a tag with #705 before following this section')
+        start = f'{self.HOST} maintenance start'
+        self.assert_in_order(upgrade, tag_check, start)
+        self.assertRegex(upgrade, r'(?i)\bcome root, aprire la manutenzione con '
+                         rf'`{re.escape(start)} "[^"]+"` '
+                         r'prima del passo 1 della procedura del tag\b',
+                         'Open maintenance as root before step 1 of the tag procedure')
         self.assertNotIn('rm <COORDINATION_DIR>/rest/maintenance', self.prose)
         self.assertNotRegex(self.prose, r'(?i)(?=[^.!?]*\bsupervisore\b)'
                             r'[^.!?]*\b(?:concord\w*|accord\w*)\b')
@@ -1803,16 +1815,29 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(tag, r'\bpasso 2\b[^.!?]*\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
-        rollback = tag.split('[rollback del tag]', 1)[-1]
-        no_early_restart = 'Non eseguire `maintenance end` né `systemctl start` prima del passo 6.'
-        self.assertIn(no_early_restart, rollback)
+        close_upgrade = (r"(?i)\bal passo 6, dopo le modifiche all['’]overlay, chiudere con "
+                         rf'`{re.escape(self.END)}`')
+        self.assertRegex(upgrade, close_upgrade,
+                         'Close maintenance after the overlay changes in tag step 6')
+        self.assertRegex(rollback, r'(?i)\briaprire la manutenzione prima di iniziare\b',
+                         'Reopen maintenance before starting the rollback if it was closed')
+        close_rollback = (r'(?i)\bal passo 6 del rollback, dopo il ripristino degli argomenti, '
+                          r'chiudere con `maintenance end`')
+        self.assertRegex(rollback, close_rollback,
+                         'Close maintenance after restoring the overlay arguments in rollback')
+        allowed_start = (r'(?i)\b(?:al posto di |non eseguire (?:`maintenance end` né )?)'
+                         r'`systemctl start(?: <SERVICE_NAME>)?`')
+        other_commands = re.sub(close_upgrade, '', upgrade, count=1) + re.sub(
+            close_rollback, '', rollback, count=1)
+        other_commands = re.sub(allowed_start, '', other_commands)
         restart = r'\b(?:maintenance\s+end|systemctl\s+(?:-\S+\s+)*(?:re)?start)\b'
-        self.assertNotRegex(tag.replace(no_early_restart, ''), restart,
-                            'Do not restart the service before tag rollback step 6')
+        self.assertNotRegex(other_commands, restart,
+                            'Restart the service only by closing maintenance at tag step 6')
         self.assertNotRegex(self.prose, r'(?i)\bresume\b|#685\b')
         tag_pin = f'{self.HOST} pin <tag di prima>'
         self.assertRegex(
-            rollback, r"(?i)(?<!non )\b(?:rimet\w*|ripristin\w*|reinser\w*)\b"
+            re.split(close_rollback, rollback, maxsplit=1)[0],
+            r"(?i)(?<!non )\b(?:rimet\w*|ripristin\w*|reinser\w*)\b"
             r"[^.!?]*\bargomenti\b[^.!?]*"
             rf"\bdopo `{re.escape(tag_pin)}`[^.!?]*\bprima (?:dell['’]avvio|di (?:ri)?avviare)\b",
             'Restore arguments after pinning the previous tag and before starting the service')
