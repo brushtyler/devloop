@@ -1826,10 +1826,15 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertNotRegex(self.prose, r'(?i)(?=[^.!?]*\bsupervisore\b)'
                             r'[^.!?]*\b(?:concord\w*|accord\w*)\b')
         after_start = upgrade.split(start, 1)[1]
-        self.assertRegex(after_start, r'(?:^|[.!?]\s+)Eseguire il passo 1\b[^.!?]*'
-                         r"\bdopo l['’]ultimo `setup-project\.sh` del passo 3 "
-                         r'della procedura del tag\b',
-                         'Run advisory step 1 after the last setup-project.sh of tag step 3')
+        self.assertRegex(after_start,
+                         r'(?:^|[.!?]\s+)(?:Eseguire il passo 1|Il passo 1 qui sotto si esegue)\b'
+                         r"[^.!?]*\bdopo l['’]ultimo `setup-project\.sh` o `setup-devloop\.sh` "
+                         r'del passo 3 della procedura del tag\b'
+                         r'(?![^.!?]*\bdopo il pin del passo 5\b)'
+                         r'(?=[^.!?]*\bprima del pin del passo 5\b)'
+                         r'(?=[^.!?]*\brileggendo `<DEVLOOP_PATH>`)',
+                         'Run advisory step 1 after the last setup in tag step 3 and before '
+                         'the pin in step 5, re-reading DEVLOOP_PATH')
         self.assertRegex(after_start, r'(?:^|[.!?]\s+)Eseguire il passo 2\b[^.!?]*'
                          r'\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
