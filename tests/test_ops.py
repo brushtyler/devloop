@@ -1815,7 +1815,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(tag, r'\bpasso 2\b[^.!?]*\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
-        step_and_overlay = r'\bal passo 6\b,? dopo\b[^,.!?]*\boverlay\b,?'
+        overlay_change = (r"(?:la modifica (?:all|dell)['’]overlay|le modifiche all['’]overlay|"
+                          r"l['’]aggiornamento dell['’]overlay|"
+                          r"aver (?:modificato|aggiornato) l['’]overlay)")
+        step_and_overlay = rf'\bal passo 6\b,? dopo {overlay_change}\b,?'
         close = r'(?<!non )\bchiudere\b'
         close_upgrade = (rf'(?i)({step_and_overlay} {close}|{close} {step_and_overlay})'
                          rf' con `{re.escape(self.END)}`')
@@ -1829,8 +1832,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                           r'chiudere con `maintenance end`')
         self.assertRegex(rollback, close_rollback,
                          'Close maintenance after restoring the overlay arguments in rollback')
-        self.assertRegex(tag, r'(?i)\bprima del passo 6, non eseguire\b'
-                         r'|\bnon eseguire\b[^.!?]*\bprima del passo 6\b')
+        prohibition = r'\bnon eseguire `maintenance end` né `systemctl start`'
+        self.assertRegex(tag, rf'(?i)\bprima del passo 6,? {prohibition}'
+                         rf'|{prohibition},? prima del passo 6\b',
+                         'Do not restart before tag step 6')
         allowed_start = (r'(?i)\b(?:al posto di |non eseguire (?:`maintenance end` né )?)'
                          r'`systemctl start(?: <SERVICE_NAME>)?`')
         other_commands = re.sub(close_upgrade, r'\1', upgrade, count=1) + re.sub(
