@@ -1063,6 +1063,18 @@ class SparseWorktreeTests(unittest.TestCase):
                         links.chmod(0o755)
 
     @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
+    def test_removal_opens_the_read_only_worktrees_directory_without_an_agent_user(self):
+        work = self.ws.base_copy('issue-41')
+        holding = work.parent
+        holding.chmod(0o550)
+        try:
+            self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+            self.assertEqual(holding.stat().st_mode & 0o777, 0o750)
+        finally:
+            holding.chmod(0o750)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
     def test_removing_a_read_only_directory_preserves_a_hard_linked_files_mode(self):
         work = self.ws.path('issue-36')
         cache = work / 'cache'

@@ -2334,14 +2334,18 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     If Git leaves an unlocked worktree on disk, devloop falls back to removing the directory,
     then prunes the Git registration. It opens restrictive permissions through the agent
     user when needed. Without an agent user, the dispatcher opens its own read-only,
-    unreadable and unsearchable directories as needed, the directory that holds the worktree
-    too when its owner bits block the removal; it adds only the owner's bits, and never changes
-    the mode of a file. Before changing a mode, it uses `lstat` to check that the entry itself
-    is a directory, which excludes symbolic links. Only a process with the dispatcher's UID
-    could replace the entry between the check and the mode change. Processes with that UID
-    already share the same filesystem privileges. On a filesystem that does not report the
-    type of directory entries, a subdirectory of an unsearchable directory can still make the
-    removal fail, with its `ALERT:`.
+    unreadable and unsearchable directories as needed. The fallback also opens the directory
+    that holds the worktree only if it lacks the owner's write bit. It adds only the owner's
+    permission bits and leaves the holding directory with those bits set. If the holding
+    directory lacks the owner's search permission, the initial `lstat` in `_keep_evidence` or
+    `_discard` fails before the fallback, and `remove` logs an `ALERT:`. The fallback never
+    changes the mode of a file. Before changing a mode, it uses `lstat` to check that the entry
+    itself is a directory, which excludes symbolic links. Only a process with the dispatcher's
+    UID could replace the entry between the check and the mode change. Processes with that UID
+    already share the same filesystem privileges. On filesystems that omit directory entry
+    types, such as XFS made with `ftype=0` (`ftype=1` is the `mkfs.xfs` default), a subdirectory
+    of an unsearchable directory can still make removal fail (with its `ALERT:`) or cause the
+    step replacing the worktree to fail.
     Evidence collection reads the files on disk. A removal failure logs an
     `ALERT:` without changing the outcome of the step that used the worktree.
     `cleanup` and `gc` must run as the owner of `<state_dir>/worktrees/`. Both refuse another

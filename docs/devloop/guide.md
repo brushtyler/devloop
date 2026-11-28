@@ -2700,11 +2700,12 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   open in the ledger (`state_dir/ledger-open-turns.json`), nor one whose state cannot be read;
   when the ledger cannot be read, no worktree is removed. A worktree with another name is left
   to `devloop cleanup`. Without an agent user, devloop grants itself owner permissions on its
-  own read-only, unreadable and unsearchable directories as needed to remove a worktree, never
-  on files. Before changing a
-  mode, it uses `lstat` to check that the entry itself is a directory, which excludes symbolic
-  links. Only a process with the dispatcher's UID could replace the entry between the check
-  and the mode change. Processes with that UID already share the same filesystem privileges.
+  own read-only, unreadable and unsearchable directories as needed for removal, never on files.
+  Before changing a mode, it uses `lstat` to check that the entry itself is a directory, which
+  excludes symbolic links. Only a process with the dispatcher's UID could replace the entry
+  between the check and the mode change. Processes with that UID already share the same filesystem
+  privileges. See [Agent user](reference.md#agent-user) for how removal handles the directory
+  that holds the worktree and filesystems without directory entry types.
 - **Logs** (`logs`, off by default: turn it on in the
   [local overlay](#local-config-as-an-overlay)). The files directly in `state_dir/logs` not
   modified for `log_days` days (default 14) are removed, except every file of an open issue or
