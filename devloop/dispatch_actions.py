@@ -756,7 +756,7 @@ class ActionsMixin:
         protected = self._protected_changes(path, since=branch_base, until=commit)
         if protected:
             return self._escalate_protected(number, protected, remove=[lb.working])
-        generated = self._generated(path, start, tested)
+        generated = self._generated(path, start, commit, tested)
         # The PR is prepared before the push, and kept with the commit when the push fails
         # twice for a transient error of the remote: a retry pushes it again and opens the PR,
         # without a new turn, after a restart too (#645).
@@ -1746,7 +1746,7 @@ class ActionsMixin:
         if self._push_protected(candidate):
             return
         if changes:
-            generated = self._generated(path, before, tested)
+            generated = self._generated(path, before, commit, tested)
         # A push that fails twice for a transient error of the remote keeps the commits for a
         # retry that pushes them again, without a new turn (#645).
         candidate.data['record'] = record(commit)

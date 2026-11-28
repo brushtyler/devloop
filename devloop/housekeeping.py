@@ -31,7 +31,6 @@ from pathlib import Path
 from . import pin
 from .github import GitHubError
 from .ledger import LedgerError
-from .workspace import WorkspaceError
 
 STATE = 'gc-state.json'
 LOGS = 'logs'
@@ -148,13 +147,9 @@ class Housekeeping:
             if state is None:
                 continue
             for name in names:
-                try:
-                    self.ws.remove(name)
-                except (WorkspaceError, OSError) as exc:
-                    self.log(f'gc: the worktree {name} could not be removed: {exc}')
-                    continue
-                if self.ws.path(name).exists():
-                    self.log(f'gc: the worktree {name} could not be removed')
+                result = self.ws.remove(name)
+                if result is not None:
+                    self.log(f'gc: the worktree {name} {result}')
                     continue
                 removed.append(name)
                 self.log(f'gc: removed the worktree {name} ({kind} #{number} {state})')

@@ -238,7 +238,7 @@ class CommitNotBoundTests(unittest.TestCase):
         self.assertIn('**File modificati dal test**', body)
         self.assertIn(f'- `{PYC}`', body)
         # What the PR or the fix record points out of that commit.
-        self.assertEqual(self.d._generated(self.root, 'HEAD~1', self.tested),
+        self.assertEqual(self.d._generated(self.root, 'HEAD~1', commit, self.tested),
                          [{'path': PYC, 'reasons': ['generated', 'tests']}])
 
     def test_a_new_untracked_cache_changes_the_tree_too(self):
@@ -276,7 +276,7 @@ class CommitNotBoundTests(unittest.TestCase):
         check, commit = self.run_and_commit('true')
         self.assertNotIn('changed_by_tests', check)
         self.assertEqual(check['commit'], commit)
-        self.assertEqual(self.d._generated(self.root, 'HEAD~1', self.tested),
+        self.assertEqual(self.d._generated(self.root, 'HEAD~1', commit, self.tested),
                          [{'path': 'data.bin', 'reasons': ['binary']}])
 
     def test_the_binary_files_of_a_commit(self):

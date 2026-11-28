@@ -3632,12 +3632,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         except GitHubError as exc:
             self.log(f'  verification record on #{tested.number} not updated: {exc}')
 
-    def _generated(self, path, since, tested):
-        """The files of the commit just made in ``path`` after commit ``since`` to point out
+    def _generated(self, path, since, commit, tested):
+        """The files of ``commit`` in ``path`` after commit ``since`` to point out
         (#627, ``generated_files``): those that look generated, the binary ones, and those the
         passing test ``tested`` changed. They stay in the commit; the log names how many."""
-        files = generated_files(self.ws.changed_files(path, since=since),
-                                changed_by_tests(tested), self.ws.binary_files(path, since))
+        files = generated_files(self.ws.changed_files(path, since=since, until=commit),
+                                changed_by_tests(tested),
+                                self.ws.binary_files(path, since, until=commit))
         if files:
             self.log(f'  {len(files)} generated files or files changed by the tests in the '
                      'commit, pointed out')

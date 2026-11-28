@@ -361,6 +361,7 @@ SPARSE_PATTERNS = ('/*', *(f'!/{name}' for name in CLI_CONFIG))
 ADD_ALL = ('add', '-A', '--', ':(top)', *(f':(exclude,top){name}' for name in CLI_CONFIG))
 # Where ``Workspace.seal`` moves what it finds, in the dispatcher's logs.
 CLI_CONFIG_EVIDENCE = 'cli-config'
+KEPT_WORKTREE = '*.kept-*'
 
 
 def _move_entry(source, target):
@@ -684,8 +685,8 @@ class Workspace:
             except OSError:
                 pass
 
-    # Called with each ``ALERT:`` line of :meth:`_keep_evidence` (advisory GHSA-3xpr-v9h8-27jh):
-    # the log of the tick, set by ``devloop``.
+    # Called with each evidence or removal ``ALERT:`` (advisory GHSA-3xpr-v9h8-27jh): the log
+    # of the tick, set by ``devloop``.
     alert = None
 
     def _fresh(self, path):
@@ -706,14 +707,14 @@ class Workspace:
         """Keep configuration on disk and an altered ``.git`` before removing or replacing
         ``path`` (advisory GHSA-3xpr-v9h8-27jh). If collection is incomplete or the identity of
         the worktree is uncertain, move the directory aside in its own parent. Return the
-        metadata path if it is registered and the directory is still in place."""
+        verified metadata path and the path moved aside, either of which can be None."""
         try:
             mode = os.lstat(path).st_mode
         except FileNotFoundError:
-            return
+            return None, None
         if not stat.S_ISDIR(mode):
             # A link at the worktree position is removed as a link by _discard.
-            return
+            return None, None
         found, errors, git_dir = [], [], None
         try:
             found = cli_config_in(path)
@@ -758,14 +759,22 @@ class Workspace:
             except OSError:
                 kept.rmdir()
                 raise
+            try:
+                # Clear the ACL mask so the agent user cannot enter the retained directory.
+                os.chmod(kept, 0o700, follow_symlinks=False)
+            except OSError as exc:
+                errors.append(f'cannot set mode 0700 on {kept}: {exc}')
             self._alert(f'ALERT: incomplete evidence collection for {path}: {"; ".join(errors)}. '
                         f'The worktree directory is kept at {kept} (advisory GHSA-3xpr-v9h8-27jh)')
-            return None
-        return git_dir
+            return None, kept
+        return git_dir, None
 
     def _discard(self, path, what):
-        """Collect evidence, then remove the worktree entry without following a root link."""
-        git_dir = self._keep_evidence(path, what)
+        """Collect evidence, then remove the worktree entry without following a root link.
+        Return the retained path if the directory was moved aside."""
+        git_dir, kept = self._keep_evidence(path, what)
+        if kept is not None:
+            return kept
         try:
             mode = os.lstat(path).st_mode
         except FileNotFoundError:
@@ -780,7 +789,12 @@ class Workspace:
                 # Git validates the link even for a forced removal. Restore the trusted pointer
                 # after collecting the original, so Git can remove its own registration.
                 self._restore_gitfile(path, git_dir)
-            self._git('worktree', 'remove', '--force', str(path))
+            done = self._git_run('worktree', 'remove', '--force', str(path), check=False)
+            if os.path.lexists(path):
+                # A single --force deliberately leaves locked worktrees in place.
+                if done.returncode != 0 and (git_dir / 'locked').exists():
+                    raise WorkspaceError(f'git worktree remove: {done.stderr.strip()[:500]}')
+                self._rmtree(path)
 
     def _alert(self, line):
         if self.alert is not None:
@@ -1125,22 +1139,36 @@ class Workspace:
                    for entry in out.split('\0') if entry)
 
     def remove(self, name):
-        """Remove worktree ``name`` after collecting evidence. Return True once its original path
-        is gone, including when it was moved aside, and raise on failure."""
+        """Remove worktree ``name`` after collecting evidence. Return None on removal, or a
+        short description if moved aside or cleanup fails. A failure must not fail a step."""
         path = self.path(name)
-        self._prepared.pop(str(path), None)
-        self._discard(path, 'removed')
-        self._git('worktree', 'prune', check=False)
-        if os.path.lexists(path):
-            raise WorkspaceError(f'worktree {path} is still on disk')
-        return True
+        kept = None
+        try:
+            if self._read_only is not None:
+                raise WorkspaceError('the workspace is read-only')
+            self._prepared.pop(str(path), None)
+            kept = self._discard(path, 'removed')
+            self._git('worktree', 'prune', check=False)
+            if os.path.lexists(path):
+                raise WorkspaceError('it is still on disk')
+        except (OSError, WorkspaceError, UnicodeError) as exc:
+            result = (f'moved aside to {kept} (cleanup failed: {exc})' if kept is not None else
+                      f'could not be removed: {exc}')
+            self._alert(f'ALERT: worktree {path} {result}')
+            return result
+        return f'moved aside to {kept}' if kept is not None else None
 
     def names(self):
         if not self.root.exists():
             return []
         # The moved directories are evidence and must survive another cleanup.
         return sorted(p.name for p in self.root.iterdir()
-                      if not re.search(r'\.kept-\d{8}T\d{6}-[^/]+$', p.name))
+                      if not p.match(KEPT_WORKTREE))
+
+    def kept_paths(self):
+        """The retained worktree directories that need the operator's inspection."""
+        return sorted(path for path in self.root.glob(KEPT_WORKTREE)
+                      if stat.S_ISDIR(path.lstat().st_mode))
 
     def head(self, path):
         return self._git('rev-parse', 'HEAD', cwd=path).strip()
@@ -1166,11 +1194,11 @@ class Workspace:
         kept for a retry (advisory GHSA-3xpr-v9h8-27jh), so the checks compare the same trees."""
         return self._git('merge-base', commit, f'origin/{self.base_branch}', cwd=path).strip()
 
-    def binary_files(self, path, since):
-        """The paths added or changed since commit ``since`` whose content git sees as binary
-        (#627): ``-`` for the lines of ``--numstat``. Deleted files are not among them."""
+    def binary_files(self, path, since, until='HEAD'):
+        """The paths added or changed from ``since`` to ``until`` whose content git sees as
+        binary (#627): ``-`` for the lines of ``--numstat``. Deleted files are excluded."""
         out = self._git('diff', '--numstat', '-z', '--no-renames', '--diff-filter=d',
-                        f'{since}..HEAD', cwd=path)
+                        f'{since}..{until}', cwd=path)
         found = []
         for line in out.split('\0'):
             added, _, rest = line.partition('\t')
@@ -1401,7 +1429,7 @@ class Workspace:
         """Whether merge conflict ``name`` touches CLI configuration (GHSA-3xpr-v9h8-27jh)."""
         if cli_config_path(name):
             return True
-        stem, sep, side = name.partition('~')
+        stem, sep, side = name.rpartition('~')
         if stem not in CLI_CONFIG or not sep or not side or '/' in side:
             return False
         # Git renames one side of a file/directory conflict. A literal name from either tree

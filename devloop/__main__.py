@@ -468,6 +468,20 @@ def build(args):
     root = main_checkout()
     cfg, sources = load_sources(args, root)
     state = state_path(cfg, root)
+    command = getattr(args, 'command', None)
+    if command == 'cleanup':
+        worktrees = state / 'worktrees'
+        try:
+            owner = worktrees.stat().st_uid
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            sys.exit(f'devloop cleanup: cannot read the owner of {worktrees}: {exc}')
+        else:
+            uid = os.geteuid()
+            if uid != owner:
+                sys.exit(f'devloop cleanup: run as the owner of {worktrees} '
+                         f'(UID {owner}, current effective UID {uid})')
     try:
         # Every `gh` of the dispatcher with a temporary directory of its own (#545).
         identities = Identities.from_config(cfg, tmp_dir=state / GH_TMP_DIR)
@@ -512,7 +526,6 @@ def build(args):
     # or without it with the local gh login devloop runs with.
     # Without the dispatcher lock, status and a dry run read the journal of the turns and never
     # write it (#362): the running dispatcher keeps its chain in memory.
-    command = getattr(args, 'command', None)
     read_only = command == 'status' or (command == 'tick' and getattr(args, 'dry_run', False))
     # The records written before a rename of the repository stay its own (#540).
     ledger = Ledger(None, state_dir=state, read_only=read_only,
@@ -1507,19 +1520,18 @@ def _command(parser, args, argv, command, timeout):
                                language=cfg.language,
                                notifier=getattr(dispatcher, 'notifier', None))
         if args.command == 'cleanup':
-            failed = False
-            for name in dispatcher.ws.names():
-                try:
-                    removed = dispatcher.ws.remove(name)
-                except (OSError, WorkspaceError) as exc:
-                    log(f'could not remove worktree {name}: {exc}')
+            ws = dispatcher.ws
+            kept = ws.kept_paths()
+            failed = bool(kept)
+            for path in kept:
+                log(f'kept worktree {path} needs operator inspection')
+            for name in ws.names():
+                result = ws.remove(name)
+                if result is not None:
+                    log(f'worktree {name} {result}')
                     failed = True
                 else:
-                    if removed:
-                        log(f'removed worktree {name}')
-                    else:
-                        log(f'could not remove worktree {name}: it is still on disk')
-                        failed = True
+                    log(f'removed worktree {name}')
             if failed:
                 sys.exit(1)
             return

@@ -2630,7 +2630,7 @@ $devloop apps             # check the GitHub App of each actor, on the project's
 $devloop tick --dry-run   # print the ready issues in start order and the plan, change nothing (no lock: it runs beside a dispatcher)
 $devloop tick             # run one round
 $devloop run --idle-timeout 900  # tick continuously (see Continuous loop)
-$devloop cleanup          # remove worktrees left by failed steps
+$devloop cleanup          # remove worktrees, report failures and retained evidence
 $devloop gc               # clean up state_dir now: old pinned copies, worktrees of closed issues and PRs, old logs (see Cleanup of the state directory)
 $devloop follow issue-52  # follow live the implementer of issue #52 (pr-<N>: reviewer or fixer)
 $devloop watch --timeout 3600  # wait for the next change on GitHub, for the supervising agent
@@ -2646,7 +2646,13 @@ $devloop notify --key host:disk "disk almost full"  # a notice to the operator o
 
 Run it from any checkout of this repository. Worktrees, agent prompts and logs, and the lock that
 prevents two dispatchers from running at once live under `state_dir` (default `.devloop`)
-in the main checkout. `tick --dry-run` writes nothing and does not take that lock, so the
+in the main checkout. Run `cleanup` as the owner of `state_dir/worktrees/`. It refuses any
+other effective UID before modifying state. It reports failed removals and `.kept-*`
+directories and exits non-zero while either remains. It sets directories it moves aside to
+mode `0700`. The operator inspects and removes them by hand. During a step, a removal failure
+logs an alert and the step keeps its outcome.
+
+`tick --dry-run` writes nothing and does not take that lock, so the
 [smoke test of a pin](#pin) runs it while `run` is active. Like `status`, it reads the
 [turn journal](protocol.md#turn-journal) without writing it: the running dispatcher alone does.
 For the same reason they never use the [publication outbox](protocol.md#publication-outbox).
@@ -3762,9 +3768,12 @@ overlay given with `--local-config`, or `.devloop/config.local.toml` when it exi
 the [project file](reference.md#project-file) of the `state_dir` when it exists: the lists it
 adds are extracted, and a copy that cannot read it is refused. A
 `run` already started keeps the code it started with: restart it after a pin by hand (a pin
-after a merge restarts it by itself, see below). `devloop cleanup` removes only the agent
-worktrees under `state_dir/worktrees`, never a pinned copy; `devloop gc` removes the pinned
-copies beyond `[gc] keep_pins`.
+after a merge restarts it by itself, see below). Run `devloop cleanup` as the owner of
+`state_dir/worktrees/` to remove agent worktrees. It refuses any other effective UID before
+modifying state. It reports failed removals and `.kept-*` directories and exits non-zero while
+either remains. It sets directories it moves aside to mode `0700`. The operator inspects and
+removes them by hand. During a step, a removal failure logs an alert and the step keeps its
+outcome. `devloop gc` removes the pinned copies beyond `[gc] keep_pins`.
 
 #### Launcher
 

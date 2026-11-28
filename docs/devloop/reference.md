@@ -2327,12 +2327,19 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     these paths found on disk and any altered `.git` it can identify. It moves the entries
     to a new directory under `<state_dir>/logs/cli-config/` and logs an `ALERT:`. If collection
     is incomplete or `.git` identity cannot be established, devloop moves the whole remaining
-    directory aside as `<worktree>.kept-<stamp>-<random>` in the same parent, logs its path,
-    and runs `git worktree prune`. A link in the worktree's place is removed as a link. For a
-    registered worktree, Git may need the trusted pointer restored after evidence collection
-    before it can remove the directory. A change staged in the index is not collected.
-    `cleanup` reports removal only after the original path is gone. It reports paths that it
-    could not remove and exits non-zero if any remain.
+    directory aside as `<worktree>.kept-<stamp>-<random>` under `<state_dir>/worktrees/`,
+    sets its mode to `0700` to clear the group-class ACL permissions, logs its path, and
+    runs `git worktree prune`. A link in the worktree's place is removed as a link. For a
+    registered worktree, Git may need the trusted pointer restored after evidence collection.
+    If Git leaves an unlocked worktree on disk, devloop falls back to removing the directory,
+    opening restrictive permissions through the agent user when needed, then prunes the Git
+    registration. Evidence collection reads the files on disk. A removal failure logs an
+    `ALERT:` without changing the outcome of the step that used the worktree.
+    `cleanup` must run as the owner of `<state_dir>/worktrees/`. It refuses another effective
+    UID before modifying state. It reports removals, directories moved aside, and failures,
+    and lists any `.kept-*` directories already present. It exits non-zero if a worktree could
+    not be removed or any retained directories remain. The operator inspects and removes those
+    directories by hand.
   - **Commit, push and merge.** The `git add` of devloop leaves these paths out, and a push that
     changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`).
     The check is on the difference of the trees of the commit the push sends and of fixed
@@ -2340,7 +2347,8 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     candidate with the base branch. For a fix it is the head the fix started from and, if
     applicable, the base commit merged before it. For sync it is the base commit merged. The
     second attempt and retry check and send the same candidate SHA even if HEAD or the base
-    branch moves. As for `protected_paths`, a change added and then removed inside the range is
+    branch moves. The generated-file report also reads the candidate commit. As for
+    `protected_paths`, a change added and then removed inside the range is
     absent from the endpoint diff. A PR that changes these paths is
     merged by the operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`),
     never by the coordinator's merge. A sync whose conflicts touch them, a conflict of a file

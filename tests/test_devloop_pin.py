@@ -1793,12 +1793,16 @@ class DryRunTests(GitCase):
             self.assertEqual(ws._git('cat-file', '-t', tree).strip(), 'tree')
             # The fetch is skipped: the base is the one last fetched.
             self.assertEqual(ws.base_head(), self.first)
-            for write in (lambda: ws.base_copy('copy'), lambda: ws.new_branch('w', 'b'),
-                          lambda: ws.remove('copy')):
+            for write in (lambda: ws.base_copy('copy'), lambda: ws.new_branch('w', 'b')):
                 with self.assertRaisesRegex(WorkspaceError, 'read-only'):
                     write()
+            self.assertEqual(ws.remove('copy'), 'could not be removed: the workspace is read-only')
         self.assertEqual(self.files(), before)
         self.assertFalse(ws.root.exists())
+        orphan = ws.path('orphan')
+        orphan.mkdir(parents=True)
+        self.assertEqual(ws.remove(orphan.name), 'could not be removed: the workspace is read-only')
+        self.assertTrue(orphan.is_dir())
 
 
 class DocsTests(unittest.TestCase):

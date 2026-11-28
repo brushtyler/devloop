@@ -327,7 +327,7 @@ class ImplementTests(Restart, Case):
         self.assertEqual(self.ws._head, moved)
         self.assertEqual(set(d._ci_since), {SHA2})
         # The two protected-path checks bracket the generated-file listing.
-        self.assertEqual(self.ws.ends, [SHA2, 'HEAD', SHA2])
+        self.assertEqual(self.ws.ends, [SHA2, SHA2, SHA2])
         self.assertEqual(self.ws.pushed_commits, [SHA2, SHA2])
         self.assertEqual(len(self.gh.created), 1)
 
