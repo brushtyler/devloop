@@ -4307,10 +4307,12 @@ successivo). Prima del passo 1 della [procedura del tag
 grep -xF "## La manutenzione dell'host (#705)"`. Il comando deve stampare il titolo. Se non
 stampa nulla, fermarsi e passare prima a un tag con #705 (per esempio `v0.5.0`) con la procedura
 del tag. Da quel tag, applicare questa sezione.
+Ricavare i titoli prima del passo 1 con il comando del passo 3 della procedura del tag.
+Per `<sezioni>`, prendere i titoli senza il prefisso `## `, unirli su una sola riga (per esempio
+separati da virgole) e passarli in un unico argomento di al massimo 300 caratteri.
 Come root, aprire la manutenzione con `devloop --project <progetto> maintenance start "<sezioni>"`
 prima del passo 1 della procedura del tag e tenerla aperta fino al passo 6, come da
-[regola generale](#ogni-cambio-con-un-passo-sullhost). Per `<sezioni>`, usare i titoli stampati
-dal comando del passo 3 della procedura del tag, che si può già eseguire a questo punto.
+[regola generale](#ogni-cambio-con-un-passo-sullhost).
 Eseguire il passo 1 qui sotto durante il passo 3 della procedura del tag, a servizio fermo.
 Eseguire il passo 2 qui sotto tra i passi 5 e 6.
 Al passo 6, dopo le modifiche all'overlay, chiudere con `devloop --project <progetto>

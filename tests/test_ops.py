@@ -1802,6 +1802,17 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Upgrade to a tag with #705 before following this section')
         start = f'{self.HOST} maintenance start'
         self.assert_in_order(upgrade, tag_check, start)
+        before_start = upgrade.split(start, 1)[0]
+        self.assertRegex(before_start,
+                         r'(?i)(?:^|\. )ricavare i titoli prima del passo 1 con il comando '
+                         r'del passo 3 della procedura del tag\.',
+                         'Get the section titles from the step 3 command before tag step 1')
+        self.assertRegex(before_start,
+                         r'(?i)per `<sezioni>`, prendere i titoli senza il prefisso `## `, '
+                         r'unirli su una sola riga (?:\([^)]*\) )?e passarli in un unico '
+                         r'argomento di al massimo 300 caratteri\.',
+                         'Pass the titles without heading markers on one line in one argument '
+                         'of at most 300 characters')
         self.assertRegex(upgrade, r'(?i)\bcome root, aprire la manutenzione con '
                          rf'`{re.escape(start)} "[^"]+"` '
                          r'prima del passo 1 della procedura del tag\b',
@@ -1815,7 +1826,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(tag, r'\bpasso 2\b[^.!?]*\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
-        overlay_change = (r"(?:la modifica (?:all|dell)['’]overlay|le modifiche all['’]overlay|"
+        overlay_change = (r"(?:(?:la modifica|le modifiche|aver completato le modifiche) "
+                          r"(?:all|dell)['’]overlay|"
                           r"l['’]aggiornamento dell['’]overlay|"
                           r"aver (?:modificato|aggiornato) l['’]overlay)")
         step_and_overlay = rf'\bal passo 6\b,? dopo {overlay_change}\b,?'
@@ -1832,14 +1844,14 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                           r'chiudere con `maintenance end`')
         self.assertRegex(rollback, close_rollback,
                          'Close maintenance after restoring the overlay arguments in rollback')
-        prohibition = r'\bnon eseguire `maintenance end` né `systemctl start`'
-        self.assertRegex(tag, rf'(?i)\bprima del passo 6,? {prohibition}'
-                         rf'|{prohibition},? prima del passo 6\b',
-                         'Do not restart before tag step 6')
-        allowed_start = (r'(?i)\b(?:al posto di |non eseguire (?:`maintenance end` né )?)'
-                         r'`systemctl start(?: <SERVICE_NAME>)?`')
+        no_restart = r'\bnon eseguire (?:né )?`maintenance end` né `systemctl start`'
+        prohibition = (rf'(?i)\bprima del passo 6,? {no_restart}'
+                       rf'|{no_restart},? prima del passo 6\b')
+        self.assertRegex(tag, prohibition, 'Do not restart before tag step 6')
+        allowed_start = r'(?i)\bal posto di `systemctl start(?: <SERVICE_NAME>)?`'
         other_commands = re.sub(close_upgrade, r'\1', upgrade, count=1) + re.sub(
             close_rollback, '', rollback, count=1)
+        other_commands = re.sub(prohibition, '', other_commands, count=1)
         other_commands = re.sub(allowed_start, '', other_commands)
         restart = r'\b(?:maintenance\s+end|systemctl\s+(?:-\S+\s+)*(?:re)?start)\b'
         self.assertNotRegex(other_commands, restart,
