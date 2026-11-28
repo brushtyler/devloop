@@ -4305,24 +4305,25 @@ Leggere `<DEVLOOP_PATH>` dalla riga `DEVLOOP_PATH=` di
 nuovo (#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666). Eseguire il passo 1 qui sotto
 durante il passo 3 della procedura del tag, a servizio fermo, secondo la [regola
 generale](#ogni-cambio-con-un-passo-sullhost). Per un tag di partenza senza #705, vale
-[l'eccezione per la manutenzione](#la-manutenzione-dellhost-705), con i passi fra
-`systemctl stop <SERVICE_NAME>` e `systemctl start <SERVICE_NAME>`. Eseguire il passo 2 qui
-sotto tra i passi 5 e 6 e, se la manutenzione è aperta, chiuderla dopo le modifiche all'overlay
-del passo 6. Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), se il tag
+[l'eccezione per la manutenzione](#la-manutenzione-dellhost-705).
+Se il tag di partenza dell'aggiornamento o il tag di prima del rollback è senza #705,
+l'operatore concorda con il supervisore, prima di `systemctl stop <SERVICE_NAME>`, che questi
+non avvii il servizio né esegua `pin` prima del passo 6 della procedura del tag.
+In questi casi, prima del pin e prima di `cleanup`, verificare con
+`systemctl is-active <SERVICE_NAME>` che il servizio sia fermo e, se è attivo, fermarlo con
+`systemctl stop <SERVICE_NAME>`. Eseguire il passo 2 qui sotto tra i passi 5 e 6 e, se la
+manutenzione è aperta, chiuderla dopo le modifiche all'overlay del passo 6.
+Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), se il tag
 di prima è senza #705, fermare il servizio e togliere come root l'eventuale file con
 `rm <COORDINATION_DIR>/rest/maintenance` come nel [rollback di #705](#la-manutenzione-dellhost-705),
 subito prima di `pin <tag di prima>`.
-Prima del pin e dell'eventuale rimozione del file, l'operatore concorda con il supervisore che
-il servizio resti fermo fino al completamento del pin del tag di prima e al ripristino
-dell'overlay, usando la [pausa dell'operatore (#685)](#la-pausa-delloperatore-685) se disponibile
-anche sul tag di prima.
 Non eseguire `maintenance end` né `systemctl start` prima del passo 6.
 In ogni rollback del tag, rimettere nell'overlay gli argomenti, se servono, dopo
 `devloop --project <progetto> pin <tag di prima>` e prima dell'avvio del servizio.
-Al passo 6 del rollback verso un tag senza #705, verificare con `systemctl is-active <SERVICE_NAME>`
-che il servizio sia ancora fermo e, se è attivo, fermarlo con `systemctl stop <SERVICE_NAME>`.
-Avviarlo quindi con `systemctl start <SERVICE_NAME>` o, se la pausa è stata aperta per il rollback,
-con `devloop --project <progetto> resume`, per caricare la copia e l'overlay ripristinati.
+Al passo 6 della procedura del tag, se il tag di partenza dell'aggiornamento o il tag di prima
+del rollback è senza #705, verificare con `systemctl is-active <SERVICE_NAME>` che il servizio
+sia ancora fermo e, se è attivo, fermarlo con `systemctl stop <SERVICE_NAME>`.
+Avviarlo quindi con `systemctl start <SERVICE_NAME>` per caricare la copia fissata e l'overlay.
 
 **Progetti che seguono `main`.** Iniziare prima del merge, se possibile, o appena possibile
 dopo. Il pin automatico può partire al tick successivo al merge perché la PR dell'advisory è

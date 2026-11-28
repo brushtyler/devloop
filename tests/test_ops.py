@@ -1807,14 +1807,23 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'Remove the marker as root with the service stopped just before the rollback pin')
         self.assertIn('Non eseguire `maintenance end` né `systemctl start` prima del passo 6.',
                       rollback)
-        before_step_six, step_six, _ = rollback.partition('Al passo 6 ')
-        self.assertTrue(step_six, 'Document when tag rollback step 6 begins')
+        steps = re.split(r'(?i)\bal passo 6\b', tag, maxsplit=1)
+        self.assertEqual(len(steps), 2, 'Document when step 6 of the tag procedure begins')
+        before_step_six, step_six = steps
+        before_pin_or_rm = re.split(r'\b(?:pin <|rm <COORDINATION_DIR>/rest/maintenance\b)',
+                                    before_step_six, maxsplit=1)[0]
+        self.assertRegex(before_pin_or_rm,
+                         r'(?i)\boperatore\b[^.!?]*\bconcord\w*\b[^.!?]*\bsupervisore\b',
+                         'Agree with the supervisor before pinning or removing maintenance')
         restart = r'\b(?:maintenance\s+end|systemctl\s+(?:-\S+\s+)*(?:re)?start)\b'
         prohibited = rf'`(?:{re.escape(self.HOST)} )?{restart}(?: <SERVICE_NAME>)?`'
         instructions = re.sub(rf'(?i)\b(?:non|senza) eseguire {prohibited}'
                               rf'(?: né {prohibited})?', '', before_step_six)
         self.assertNotRegex(instructions, restart,
                             'Do not restart the service before tag rollback step 6')
+        self.assert_in_order(step_six, 'systemctl is-active <SERVICE_NAME>',
+                             'systemctl stop <SERVICE_NAME>', 'systemctl start <SERVICE_NAME>')
+        self.assertNotRegex(self.prose, r'(?i)\bresume\b|#685\b')
         tag_pin = f'{self.HOST} pin <tag di prima>'
         self.assertRegex(
             rollback, r"(?i)(?<!non )\b(?:rimet\w*|ripristin\w*|reinser\w*)\b"
