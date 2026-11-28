@@ -1891,20 +1891,32 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
 
     def test_overlay_search_shows_flags_and_operator_handles_overlay(self):
         commands = RootStepsGuideTests.commands(self.section, inline=False)
+        flag_pattern = ("'--(setting-sources|mcp-config|plugin-dir|plugin-url|add-dir)"
+                        "([^[:alnum:]_-]|$)'")
         flags_only = "grep -oE '^[0-9]+:--[[:alnum:]_-]+'"
-        self.assertRegex('\n'.join(commands),
-                         r'(?m)^grep -noE -- [^\n]+ <STATE_DIR>/config\.local\.toml'
-                         rf' \| {re.escape(flags_only)}$',
-                         'Print only the overlay line numbers and flag names')
+        self.assertIn(f'grep -noE -- {flag_pattern} <STATE_DIR>/config.local.toml | {flags_only}',
+                      commands, 'Print only the overlay line numbers and the five flag names')
         step = self.prose.split('1. **Prima del pin**', 1)[-1].split('2. **Dopo il pin', 1)[0]
+        self.assertRegex(step,
+                         r"(?i)\bagent dell['’]host\b[^.!?]*(?<!non )\bsi limita\b"
+                         r'[^.!?]*\bpipeline\b[^.!?]*(?<!non )(?<!non ne )'
+                         r'\b(?:riporta|riferisce)\b[^.!?]*\boutput\b',
+                         'The host agent must run only the pipeline and report its output')
+        self.assertNotRegex(step,
+                            r"(?i)\bagent dell['’]host\b[^.!?]*(?<!non )\blegge l['’]overlay\b")
+        self.assertRegex(step,
+                         r'(?i)\bnessun output\b[^.!?]*\bcodice di uscita 1\b[^.!?]*'
+                         r'(?<!non )\bè normale\b',
+                         'Empty output with exit status 1 must be described as normal')
         self.assertRegex(step,
                          r"(?i)\bl['’]operatore\b[^.!?]*\b(?:esamina|ispeziona|controlla)\b"
                          r"[^.!?]*\boverlay\b[^.!?]*\b(?:modifica|aggiorna|toglie|rimuove)\b",
                          'The operator must inspect and change the overlay before the pin')
 
     def test_cleanup_evidence_is_examined_by_the_operator(self):
-        cleanup = self.section.rsplit(f'`{self.CLEANUP}`', 1)[-1].split('**Rollback.**', 1)[0]
-        paragraphs = [' '.join(paragraph.split()) for paragraph in cleanup.split('\n\n')]
+        normalized = '\n\n'.join(' '.join(part.split()) for part in self.section.split('\n\n'))
+        cleanup = normalized.rsplit(f'`{self.CLEANUP}`', 1)[-1].split('**Rollback.**', 1)[0]
+        paragraphs = cleanup.split('\n\n')
         self.assertRegex(' '.join(paragraphs),
                          r"(?i)\bl['’]operatore\b[^.!?]*\besamina le evidenze\b",
                          'The operator must examine the evidence')

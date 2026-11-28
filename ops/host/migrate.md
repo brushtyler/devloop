@@ -4409,8 +4409,11 @@ che decide se correggere la causa e ripetere il passo o fare il rollback.
        <STATE_DIR>/config.local.toml | grep -oE '^[0-9]+:--[[:alnum:]_-]+'
    ```
 
-   Se esegue il passo, per l'overlay l'agent dell'host si limita alla ricerca con `grep -noE`
-   e ne riporta l'output, che contiene solo i numeri di riga e i nomi dei flag.
+   Se esegue il passo, per l'overlay l'agent dell'host si limita a eseguire l'intera pipeline
+   (i due `grep`) e ne riporta l'output. Il secondo `grep` lascia solo il numero di riga e il nome
+   del flag. In assenza di errori, nessun output (codice di uscita 1) è normale e il passo
+   prosegue perché non ci sono argomenti da togliere. Un messaggio di errore di `grep` su stderr,
+   per esempio se il file non si può leggere, va riferito all'operatore.
    L'operatore esamina l'overlay e toglie da `write_args` e `review_args` di Claude
    `--setting-sources`, `--mcp-config`, `--plugin-dir`, `--plugin-url` e `--add-dir`. Da quelli
    di agy toglie `--add-dir`. Toglie anche gli eventuali valori associati. `--settings` era
