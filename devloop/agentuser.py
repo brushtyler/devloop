@@ -67,12 +67,12 @@ readable by the agent user. The probe runs only the system's tools, never those 
 user's PATH. What the CLIs create on their first use in their directories (``CLI_WRITABLE``,
 #494: the ``bin`` of agy's shell tool) stays the agent user's, and ``check`` wants it writable;
 before each agy turn the dispatcher reads it as the agent user and refuses the turn when it
-holds anything but the wrapper agy writes there (``AgentUser.agy_bin_problems``). In every
-claude turn, the auto memory, which ``~/.claude/projects`` keeps and
-shares among the worktrees of a repository, is off, also over the settings of the project that a
-turn writes in the worktree (``agents.CLAUDE_TURN_SETTINGS``, given with ``--settings``), and only
-the MCP servers of the command line count, never those of ``~/.claude.json``, which the agent
-user writes (``agents.CLAUDE_TURN_ENV``, ``agents.build_command``).
+holds anything but the wrapper agy writes there (``AgentUser.agy_bin_problems``). Every Claude
+turn disables auto memory in the environment and in ``--settings``. It passes
+``--setting-sources user``, so Claude skips the project's settings and ``CLAUDE.md``, and
+``--strict-mcp-config`` to ignore the MCP servers of ``~/.claude.json``. Devloop refuses
+``--settings``, ``--setting-sources``, ``--mcp-config``, ``--plugin-dir``, ``--plugin-url`` and
+``--add-dir`` in Claude's ``write_args`` and ``review_args`` at startup.
 """
 
 import base64

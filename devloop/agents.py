@@ -30,22 +30,17 @@ CLAUDE_DENIED_TOOLS = ('Agent', 'Task', 'Workflow')
 # One user runs every turn (#438): what a turn writes in the home must not reach the turns after
 # it. The auto memory of ``~/.claude/projects/<project>/memory``, shared by the worktrees of a
 # repository, is neither loaded nor written; the MCP servers of ``~/.claude.json``, which the
-# agent user writes, are ignored (``--strict-mcp-config``: only those of ``--mcp-config`` in the
-# operator's arguments count). The environment alone does not bind: the ``env`` of the settings
-# overrides it, and a turn writes the project's ``.claude/settings.json`` and
-# ``.claude/settings.local.json`` in the worktree, which a later turn of the same pull request
-# reads ({"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}} turns the memory back on). The
-# settings of the command line (``--settings``) come before those of the project and the local
-# ones, after the managed ones only, which are root's: ``CLAUDE_TURN_SETTINGS`` carries the same
-# value, and ``config`` refuses another ``--settings`` in the arguments of a claude agent.
+# agent user writes, are ignored by ``--strict-mcp-config``. The command-line settings
+# carry the same memory setting as the environment. Config refuses ``--settings``,
+# ``--setting-sources``, ``--mcp-config``, ``--plugin-dir``, ``--plugin-url`` and ``--add-dir``
+# in ``write_args`` and ``review_args`` for Claude at startup.
 CLAUDE_TURN_ENV = {'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}
 CLAUDE_TURN_SETTINGS = {'autoMemoryEnabled': False, 'env': dict(CLAUDE_TURN_ENV)}
 # The settings of the project in the working directory are code the turn can write: their hooks
 # run commands outside the turn's allowed tools, with their own ``env``, in every later turn of
-# the same worktree and in the review of its copy. Only the user's settings, which are root's
-# (#517), and those of the command line count; the project's ``CLAUDE.md`` goes with them, and
-# the prompt names the instructions to read instead (``[prompts] instructions``). ``config``
-# refuses another ``--setting-sources`` in the arguments of a claude agent.
+# the same worktree and in the review of its copy if the settings are loaded. With
+# ``--setting-sources user``, Claude skips the project's settings and ``CLAUDE.md``. The prompt
+# names the instructions to read (``[prompts] instructions``).
 CLAUDE_SETTING_SOURCES = 'user'
 # A blocked turn whose reason says that background work was still running (issue #219): the
 # turn ended before its own work, a failure of the tool rather than of the change. Both

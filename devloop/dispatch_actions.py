@@ -1992,7 +1992,7 @@ class ActionsMixin:
         # push fails twice for a transient error of the remote: a retry pushes it again and
         # records it, without a new turn, after a restart too (#645).
         # A file the base removed and the resolution keeps is pointed out (#662).
-        restored = self.ws.restored_files(path, pr.head_sha) if files else []
+        restored = self.ws.restored_files(path, pr.head_sha, head) if files else []
         record = self._sync_record(pr, agent, target, head, files, listed,
                                    (result, used) if files else (None, None), fix_remove,
                                    restored=restored)

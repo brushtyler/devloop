@@ -132,6 +132,31 @@ class SyncResolutionTests(unittest.TestCase):
         self.assertIn(f'- `{REGENERATED}` (tolto dal branch principale, mantenuto dal branch)',
                       body)
 
+    def test_the_restored_file_report_uses_the_merge_commit_when_head_moves(self):
+        d = self.dispatcher((keep, SYNCED))
+        p = pr(merge='conflict', head=self.branch_head)
+        self.gh.labels[100] = set(p.labels)
+        commit_all = self.ws.commit_all
+        commits = []
+
+        def commit_and_move_head(path, *args, **kwargs):
+            merged = commit_all(path, *args, **kwargs)
+            # The remote is this repository. Detach to move HEAD without updating its branch.
+            self.git('checkout', '-q', '--detach', merged, cwd=path)
+            delete(path)
+            later = commit_all(path, 'advance HEAD')
+            commits.extend((merged, later))
+            return merged
+
+        with mock.patch.object(self.ws, 'commit_all', side_effect=commit_and_move_head):
+            d._do_sync(p)
+        merged, later = commits
+        self.assertEqual(self.pushed(), merged)
+        self.assertNotIn(REGENERATED, self.files(later))
+        _, marker = self.sync_marker()
+        self.assertEqual(marker.get('generated_files'),
+                         [{'path': REGENERATED, 'reasons': ['restored']}])
+
     def test_a_fix_after_the_sync_leaves_the_regenerated_file_out(self):
         reviews = [norm(raw_review('request_changes', [finding()]), head=self.branch_head)]
         d = self.dispatcher((delete, SYNCED), (change, fixed()))
@@ -202,10 +227,10 @@ class StageMergeTests(unittest.TestCase):
         self.ws.start_merge(self.repo, author={'name': 't', 'email': 't@x'})
         (self.repo / 'a.py').write_text('pr\nmain\n')
         self.ws.stage_merge(self.repo)
-        self.ws.commit_all(self.repo, 'merge', author={'name': 't', 'email': 't@x'})
-        self.assertEqual(self.ws.restored_files(self.repo, self.head), ['gone.txt'])
+        merged = self.ws.commit_all(self.repo, 'merge', author={'name': 't', 'email': 't@x'})
+        self.assertEqual(self.ws.restored_files(self.repo, self.head, merged), ['gone.txt'])
         # Not since a commit that already holds the deletion.
-        self.assertEqual(self.ws.restored_files(self.repo, 'origin/main'), [])
+        self.assertEqual(self.ws.restored_files(self.repo, 'origin/main', merged), [])
 
 
 if __name__ == '__main__':

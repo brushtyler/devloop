@@ -650,10 +650,29 @@ class Workspace:
         return self.root / name
 
     def _rmtree(self, path, ignore_errors=False):
-        """Remove ``path``. With an agent user (#415), what it created with a restrictive mode
-        is opened to the group class first (``AgentUser.release``) when the removal fails."""
+        """Remove ``path``, opening restrictive permissions when removal fails.
+
+        With an agent user (#415), ``AgentUser.release`` opens the group class. Otherwise,
+        give the dispatcher owner permissions on entries that block deletion.
+        """
+        def retry(func, name, exc):
+            if not isinstance(exc, PermissionError) or func not in (os.unlink, os.rmdir):
+                raise exc
+            entry = Path(name)
+            uid = os.geteuid()
+            for candidate in (entry.parent, entry):
+                info = candidate.lstat()
+                mode = stat.S_IMODE(info.st_mode)
+                if (info.st_uid == uid and not stat.S_ISLNK(info.st_mode)
+                        and mode & stat.S_IRWXU != stat.S_IRWXU):
+                    os.chmod(candidate, mode | stat.S_IRWXU, follow_symlinks=False)
+            func(name)
+
         try:
-            shutil.rmtree(path)
+            if self.agent_user is None:
+                shutil.rmtree(path, onexc=retry)
+            else:
+                shutil.rmtree(path)
             return
         except OSError:
             if self.agent_user is None and not ignore_errors:
@@ -760,8 +779,8 @@ class Workspace:
                 kept.rmdir()
                 raise
             try:
-                # Clear the ACL mask so the agent user cannot enter the retained directory.
-                os.chmod(kept, 0o700, follow_symlinks=False)
+                # The worktrees root is read-only to the agent user. Clear the retained ACL mask.
+                os.chmod(kept, 0o700)
             except OSError as exc:
                 errors.append(f'cannot set mode 0700 on {kept}: {exc}')
             self._alert(f'ALERT: incomplete evidence collection for {path}: {"; ".join(errors)}. '
@@ -1455,9 +1474,9 @@ class Workspace:
         self._git(*ADD_ALL, cwd=path)
         return self._unmerged(path)
 
-    def restored_files(self, path, since):
+    def restored_files(self, path, since, until):
         """The paths that ``origin/<base>`` deleted in its commits not reachable from ``since``
-        and that HEAD of ``path`` still has, while the base does not (#662): files the base
+        and that commit ``until`` still has, while the base does not (#662): files the base
         removed and the branch puts back, for instance a conflict resolved by keeping the
         branch's version of a file the base took out of the index."""
         base = f'origin/{self.base_branch}'
@@ -1467,7 +1486,7 @@ class Workspace:
         if not deleted:
             return []
         out = self._git('diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', base,
-                        'HEAD', cwd=path)
+                        until, cwd=path)
         return sorted(deleted & {name for name in out.split('\0') if name})
 
     def base_commits(self, path, name, limit=5):

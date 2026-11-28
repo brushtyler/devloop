@@ -469,18 +469,18 @@ def build(args):
     cfg, sources = load_sources(args, root)
     state = state_path(cfg, root)
     command = getattr(args, 'command', None)
-    if command == 'cleanup':
+    if command in ('cleanup', 'gc'):
         worktrees = state / 'worktrees'
         try:
             owner = worktrees.stat().st_uid
         except FileNotFoundError:
             pass
         except OSError as exc:
-            sys.exit(f'devloop cleanup: cannot read the owner of {worktrees}: {exc}')
+            sys.exit(f'devloop {command}: cannot read the owner of {worktrees}: {exc}')
         else:
             uid = os.geteuid()
             if uid != owner:
-                sys.exit(f'devloop cleanup: run as the owner of {worktrees} '
+                sys.exit(f'devloop {command}: run as the owner of {worktrees} '
                          f'(UID {owner}, current effective UID {uid})')
     try:
         # Every `gh` of the dispatcher with a temporary directory of its own (#545).

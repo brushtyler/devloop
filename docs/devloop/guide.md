@@ -2646,8 +2646,8 @@ $devloop notify --key host:disk "disk almost full"  # a notice to the operator o
 
 Run it from any checkout of this repository. Worktrees, agent prompts and logs, and the lock that
 prevents two dispatchers from running at once live under `state_dir` (default `.devloop`)
-in the main checkout. Run `cleanup` as the owner of `state_dir/worktrees/`. It refuses any
-other effective UID before modifying state. It reports failed removals and `.kept-*`
+in the main checkout. Run `cleanup` and `gc` as the owner of `state_dir/worktrees/`. Both
+refuse another effective UID before modifying state. `cleanup` reports failed removals and `.kept-*`
 directories and exits non-zero while either remains. It sets directories it moves aside to
 mode `0700`. The operator inspects and removes them by hand. During a step, a removal failure
 logs an alert and the step keeps its outcome.
@@ -2677,7 +2677,8 @@ the worktrees of finished work stay in `worktrees/`. devloop cleans `state_dir` 
 planning, when no action is running (in the [continuous mode](#continuous-mode) only at a tick
 with none running), at most every `interval_minutes` (default 60; 0: at every such tick; the
 time of the last one is in `state_dir/gc-state.json`), and at once with `devloop gc`, which
-holds the dispatcher lock like a tick. `tick --dry-run` never cleans up. Each removal is a line
+holds the dispatcher lock like a tick. It refuses an effective UID other than the owner of
+`state_dir/worktrees/`. `tick --dry-run` never cleans up. Each removal is a line
 of the log that starts with `gc:`; a cleanup that fails is logged and never stops the tick.
 
 - **Pinned copies** (`pins`, on by default). After a successful pin, by hand or
@@ -2698,7 +2699,8 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   removed, their state read fresh from GitHub. Never one of an issue or PR with a turn still
   open in the ledger (`state_dir/ledger-open-turns.json`), nor one whose state cannot be read;
   when the ledger cannot be read, no worktree is removed. A worktree with another name is left
-  to `devloop cleanup`.
+  to `devloop cleanup`. Without an agent user, devloop grants itself owner permissions on its
+  own read-only directories as needed to remove a worktree, without following symbolic links.
 - **Logs** (`logs`, off by default: turn it on in the
   [local overlay](#local-config-as-an-overlay)). The files directly in `state_dir/logs` not
   modified for `log_days` days (default 14) are removed, except every file of an open issue or
@@ -3595,16 +3597,12 @@ a host already in service is in
 - What the CLIs keep writable must not carry instructions into the next turn either. Every
   claude turn runs with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, whatever the operator's
   environment says: the auto memory of `~/.claude/projects/<project>/memory`, shared by the
-  worktrees of a repository, is neither loaded nor written. The environment alone would not
-  bind: the `env` of the settings overrides it, and a turn writes `.claude/settings.json` and
-  `.claude/settings.local.json` in its worktree, which the next turns of the pull request read.
-  So the same value, with `autoMemoryEnabled: false`, also comes with `--settings`, whose
-  settings come before those of the project and the local ones (after the managed ones only,
-  which are root's); a `--settings` in the `write_args` or `review_args` of a claude agent, which
-  would replace it, stops devloop at startup. It runs with `--strict-mcp-config`:
-  the MCP servers of `~/.claude.json`, which `devloop-agent` writes, are ignored, and only those
-  of a `--mcp-config` in `write_args` or `review_args` count (`agents.CLAUDE_TURN_ENV`,
-  `agents.CLAUDE_TURN_SETTINGS`, `agents.build_command`).
+  worktrees of a repository, is neither loaded nor written. Devloop also passes the same
+  value and `autoMemoryEnabled: false` in `--settings`. With `--setting-sources user`, Claude
+  skips the project's `.claude/settings.json`, `.claude/settings.local.json` and `CLAUDE.md`.
+  With `--strict-mcp-config`, it ignores the MCP servers of `~/.claude.json`. Devloop refuses
+  `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir`, `--plugin-url` and
+  `--add-dir` in a Claude agent's `write_args` and `review_args` at startup.
 
 `ops/host/setup-agent-user.sh` creates the user, its directories, the ACLs and the sudoers rule,
 and makes the files of the CLIs root's; `ops/host/check-host.sh` verifies them
@@ -3773,7 +3771,8 @@ after a merge restarts it by itself, see below). Run `devloop cleanup` as the ow
 modifying state. It reports failed removals and `.kept-*` directories and exits non-zero while
 either remains. It sets directories it moves aside to mode `0700`. The operator inspects and
 removes them by hand. During a step, a removal failure logs an alert and the step keeps its
-outcome. `devloop gc` removes the pinned copies beyond `[gc] keep_pins`.
+outcome. `devloop gc` has the same owner requirement and removes the pinned copies beyond
+`[gc] keep_pins`.
 
 #### Launcher
 

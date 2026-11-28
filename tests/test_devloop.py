@@ -1032,6 +1032,37 @@ class SparseWorktreeTests(unittest.TestCase):
         self.assertEqual(aside.stat().st_mode & 0o777, 0o700)
 
     @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
+    def test_a_read_only_directory_is_removed_without_an_agent_user(self):
+        outside = self.tmp / 'outside-cache'
+        outside.mkdir(mode=0o555)
+        for n, operation in ((33, 'remove'), (34, 'replace')):
+            with self.subTest(operation=operation):
+                name, branch = f'issue-{n}', f'agent/issue-{n}'
+                work = self.ws.new_branch(name, branch)
+                cache = work / 'cache'
+                cache.mkdir()
+                (cache / 'entry').write_text('cached\n')
+                links = cache / 'links'
+                links.mkdir()
+                (links / 'link').symlink_to(outside, target_is_directory=True)
+                links.chmod(0o555)
+                cache.chmod(0o555)
+                try:
+                    if operation == 'remove':
+                        self.assertIsNone(self.ws.remove(name))
+                        self.assertFalse(work.exists())
+                    else:
+                        self.assertEqual(self.ws.new_branch(name, branch), work)
+                        self.assert_sealed(work)
+                    self.assertFalse(cache.exists())
+                    self.assertEqual(outside.stat().st_mode & 0o777, 0o555)
+                finally:
+                    if cache.exists():
+                        cache.chmod(0o755)
+                    if links.exists():
+                        links.chmod(0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
     def test_a_read_only_directory_does_not_prevent_replacement_or_removal(self):
         for n, operation in ((30, 'replace'), (31, 'remove')):
             with self.subTest(operation=operation):
@@ -1152,6 +1183,24 @@ class SparseWorktreeTests(unittest.TestCase):
         self.assertEqual(gitfile.read_text(), 'invalid\n')
         self.assertIsNone(removed)
 
+    def test_a_worktree_moved_aside_is_closed_when_chmod_has_no_nofollow_support(self):
+        work = self.ws.path('issue-35')
+        work.mkdir(parents=True)
+        work.chmod(0o770)
+        (work / '.git').write_text('uncertain identity\n')
+        chmod = os.chmod
+
+        def chmod_without_nofollow(path, mode, **kwargs):
+            if kwargs.get('follow_symlinks') is False:
+                raise NotImplementedError('chmod without following links is unavailable')
+            return chmod(path, mode, **kwargs)
+
+        with mock.patch('devloop.workspace.os.chmod', side_effect=chmod_without_nofollow):
+            result = self.ws.remove(work.name)
+        (kept,) = work.parent.glob('issue-35.kept-*')
+        self.assertEqual(result, f'moved aside to {kept}')
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o700)
+
     def test_removal_unlinks_the_worktree_position_without_collecting_from_its_target(self):
         external = self.tmp / 'outside'
         external.mkdir()
@@ -1218,24 +1267,27 @@ class SparseWorktreeTests(unittest.TestCase):
         self.assertEqual((kept / '.git').read_text(), 'uncertain identity\n')
         self.assertTrue(earlier.is_dir())
 
-    def test_cleanup_refuses_a_different_effective_uid_before_touching_state(self):
+    def test_cleanup_and_gc_refuse_a_different_effective_uid_before_touching_state(self):
         from devloop import __main__ as cli
         ws = Workspace(self.repo, CFG.state_dir, 'main')
         work = ws.base_copy('issue-28')
         gitfile = work / '.git'
         original = gitfile.read_bytes()
         state = ws.root.parent
-        with mock.patch.object(cli, 'main_checkout', return_value=self.repo), \
-                mock.patch.object(cli, 'load_sources', return_value=(CFG, None)), \
-                mock.patch.object(cli.os, 'geteuid', return_value=ws.root.stat().st_uid + 1), \
-                mock.patch.object(cli.Identities, 'from_config',
-                                  side_effect=OSError('unexpected setup')) as identities, \
-                self.assertRaises(SystemExit) as exit:
-            cli.main(['cleanup'])
-        self.assertIn('run as the owner of', exit.exception.code)
-        self.assertEqual(gitfile.read_bytes(), original)
-        self.assertEqual(sorted(p.name for p in state.iterdir()), ['worktrees'])
-        identities.assert_not_called()
+        for command in ('cleanup', 'gc'):
+            with self.subTest(command=command):
+                with mock.patch.object(cli, 'main_checkout', return_value=self.repo), \
+                        mock.patch.object(cli, 'load_sources', return_value=(CFG, None)), \
+                        mock.patch.object(cli.os, 'geteuid',
+                                          return_value=ws.root.stat().st_uid + 1), \
+                        mock.patch.object(cli.Identities, 'from_config',
+                                          side_effect=OSError('unexpected setup')) as identities, \
+                        self.assertRaises(SystemExit) as exit:
+                    cli.main([command])
+                self.assertIn(f'devloop {command}: run as the owner of', exit.exception.code)
+                self.assertEqual(gitfile.read_bytes(), original)
+                self.assertEqual(sorted(p.name for p in state.iterdir()), ['worktrees'])
+                identities.assert_not_called()
 
     def test_a_failed_removal_in_review_finally_does_not_replace_the_verdict(self):
         work = self.ws.new_branch('issue-7', 'agent/issue-7')
@@ -2008,7 +2060,7 @@ class FakeWS:
     # The files the base removed that the synced head keeps (#662): none by default.
     restored = ()
 
-    def restored_files(self, path, since):
+    def restored_files(self, path, since, until):
         return list(self.restored)
 
     def base_commits(self, path, name):

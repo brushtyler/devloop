@@ -2323,7 +2323,7 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     worktree at the moment they run. Isolation from processes that survive a turn is outside
     their scope.
   - **Before a worktree is replaced or removed.** Before devloop replaces a worktree, and before
-    it removes one, including in `python3 -m devloop cleanup`, it tries to collect each of
+    it removes one, including in `cleanup` and `gc`, it tries to collect each of
     these paths found on disk and any altered `.git` it can identify. It moves the entries
     to a new directory under `<state_dir>/logs/cli-config/` and logs an `ALERT:`. If collection
     is incomplete or `.git` identity cannot be established, devloop moves the whole remaining
@@ -2332,14 +2332,16 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     runs `git worktree prune`. A link in the worktree's place is removed as a link. For a
     registered worktree, Git may need the trusted pointer restored after evidence collection.
     If Git leaves an unlocked worktree on disk, devloop falls back to removing the directory,
-    opening restrictive permissions through the agent user when needed, then prunes the Git
-    registration. Evidence collection reads the files on disk. A removal failure logs an
+    then prunes the Git registration. It opens restrictive permissions through the agent
+    user when needed. Without an agent user, the dispatcher opens its own read-only
+    directories as needed, without following symbolic links.
+    Evidence collection reads the files on disk. A removal failure logs an
     `ALERT:` without changing the outcome of the step that used the worktree.
-    `cleanup` must run as the owner of `<state_dir>/worktrees/`. It refuses another effective
-    UID before modifying state. It reports removals, directories moved aside, and failures,
-    and lists any `.kept-*` directories already present. It exits non-zero if a worktree could
-    not be removed or any retained directories remain. The operator inspects and removes those
-    directories by hand.
+    `cleanup` and `gc` must run as the owner of `<state_dir>/worktrees/`. Both refuse another
+    effective UID before modifying state. `cleanup` reports removals, directories moved
+    aside, and failures, and lists any `.kept-*` directories already present. It exits non-zero
+    if a worktree could not be removed or any retained directories remain. The operator
+    inspects and removes those directories by hand.
   - **Commit, push and merge.** The `git add` of devloop leaves these paths out, and a push that
     changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`).
     The check is on the difference of the trees of the commit the push sends and of fixed
@@ -2347,9 +2349,9 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     candidate with the base branch. For a fix it is the head the fix started from and, if
     applicable, the base commit merged before it. For sync it is the base commit merged. The
     second attempt and retry check and send the same candidate SHA even if HEAD or the base
-    branch moves. The generated-file report also reads the candidate commit. As for
-    `protected_paths`, a change added and then removed inside the range is
-    absent from the endpoint diff. A PR that changes these paths is
+    branch moves. The generated-file report, including files restored by a sync, reads the
+    candidate commit. As for `protected_paths`, a change added and then removed inside the
+    range is absent from the endpoint diff. A PR that changes these paths is
     merged by the operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`),
     never by the coordinator's merge. A sync whose conflicts touch them, a conflict of a file
     with a directory too, goes to the operator without a turn. A conflict name such as
