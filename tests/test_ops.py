@@ -1829,7 +1829,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(after_start,
                          r'(?:^|[.!?]\s+)(?:Eseguire il passo 1|Il passo 1 qui sotto si esegue)\b'
                          r"[^.!?]*\bdopo l['’](?:ultimo|ultima esecuzione di) "
-                         r'`setup-project\.sh` o `setup-devloop\.sh` '
+                         r'(?:`setup-project\.sh` o `setup-devloop\.sh`|'
+                         r'`setup-devloop\.sh` o `setup-project\.sh`) '
                          r'del passo 3 della procedura del tag\b'
                          r'(?![^.!?]*\bdopo il pin del passo 5\b)'
                          r'(?=[^.!?]*\ba servizio fermo\b)'
@@ -1888,21 +1889,39 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')
         self.assert_in_order('\n'.join(commands), 'cd <DEVLOOP_CLONE>', git_version)
 
+    def test_overlay_search_shows_flags_and_operator_handles_overlay(self):
+        commands = RootStepsGuideTests.commands(self.section, inline=False)
+        flags_only = "grep -oE '^[0-9]+:--[[:alnum:]_-]+'"
+        self.assertRegex('\n'.join(commands),
+                         r'(?m)^grep -noE -- [^\n]+ <STATE_DIR>/config\.local\.toml'
+                         rf' \| {re.escape(flags_only)}$',
+                         'Print only the overlay line numbers and flag names')
+        step = self.prose.split('1. **Prima del pin**', 1)[-1].split('2. **Dopo il pin', 1)[0]
+        self.assertRegex(step,
+                         r"(?i)\bl['’]operatore\b[^.!?]*\b(?:esamina|ispeziona|controlla)\b"
+                         r"[^.!?]*\boverlay\b[^.!?]*\b(?:modifica|aggiorna|toglie|rimuove)\b",
+                         'The operator must inspect and change the overlay before the pin')
+
     def test_cleanup_evidence_is_examined_by_the_operator(self):
-        cleanup = self.prose.rsplit(f'`{self.CLEANUP}`', 1)[-1].split('**Rollback.**', 1)[0]
-        self.assertRegex(cleanup,
-                         r"(?i)\bl['’]operatore legge la riga ed esamina le evidenze\b",
-                         'The operator must read the alert and examine the evidence')
-        self.assertRegex(cleanup,
-                         r"(?i)\bse l['’]agent dell['’]host esegue il passo, "
-                         r"riporta all['’]operatore solo il codice di uscita del comando, "
-                         r'le righe `ALERT:` e i percorsi delle evidenze, senza aprire i file\b',
-                         'The host agent must only report the status, alerts and evidence paths '
-                         'without opening the files')
+        cleanup = self.section.rsplit(f'`{self.CLEANUP}`', 1)[-1].split('**Rollback.**', 1)[0]
+        paragraphs = [' '.join(paragraph.split()) for paragraph in cleanup.split('\n\n')]
+        self.assertRegex(' '.join(paragraphs),
+                         r"(?i)\bl['’]operatore\b[^.!?]*\besamina le evidenze\b",
+                         'The operator must examine the evidence')
+        report = next((paragraph for paragraph in paragraphs if re.search(
+            r"(?i)\bagent dell['’]host\b", paragraph)), '')
+        self.assertRegex(report,
+                         r"(?i)\bagent dell['’]host\b[^.!?]*\b(?:riporta|riferisce)\b"
+                         r'(?=.*\boutput del comando\b)'
+                         r'(?=.*\b(?:codice|stato) di uscita\b)',
+                         'The host agent must report cleanup output and exit status')
+        self.assertRegex(report, r'(?i)\bsenza aprire i file (?:delle|di) evidenz[ae]\b',
+                         'The host agent must leave the evidence files unopened')
 
     def test_move_adrs_before_pinning(self):
         self.assertRegex(
-            self.prose, r'(?i)\bprima del pin\b[^.!?]*`prompts\.adr\.dir`[^.!?]*'
+            self.prose, r"(?i)\bprima del pin\b[^.!?]*\bl['’]operatore\b"
+            r'[^.!?]*`prompts\.adr\.dir`[^.!?]*'
             r'\bdirectory fuori da quei percorsi\b[^.!?]*`\[merge\] operator_only_paths`',
             'Before pinning, set prompts.adr.dir outside the reserved CLI paths and allowlist it')
         self.assertRegex(

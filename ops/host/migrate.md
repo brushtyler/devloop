@@ -4401,18 +4401,20 @@ che decide se correggere la causa e ripetere il passo o fare il rollback.
 
    Se la versione è precedente, aggiornare git prima del pin. Lo smoke test del pin verifica
    una copia nuova e viene saltato quando il pin riusa una copia già presente.
-   Cercare poi come root gli argomenti nell'overlay (`config.local.toml`, mode `600`
-   dell'utente `DEVLOOP_USER`), se esiste.
+   Per cercare gli argomenti da rimuovere, eseguire come root questo comando se l'overlay
+   (`config.local.toml`, mode `600` dell'utente `DEVLOOP_USER`) esiste.
 
    ```bash
-   grep -nE -- '--(setting-sources|mcp-config|plugin-dir|plugin-url|add-dir)([^[:alnum:]_-]|$)' \
-       <STATE_DIR>/config.local.toml
+   grep -noE -- '--(setting-sources|mcp-config|plugin-dir|plugin-url|add-dir)([^[:alnum:]_-]|$)' \
+       <STATE_DIR>/config.local.toml | grep -oE '^[0-9]+:--[[:alnum:]_-]+'
    ```
 
-   L'operatore toglie da `write_args` e `review_args` di Claude nell'overlay
+   Se esegue il passo, per l'overlay l'agent dell'host si limita alla ricerca con `grep -noE`
+   e ne riporta l'output, che contiene solo i numeri di riga e i nomi dei flag.
+   L'operatore esamina l'overlay e toglie da `write_args` e `review_args` di Claude
    `--setting-sources`, `--mcp-config`, `--plugin-dir`, `--plugin-url` e `--add-dir`. Da quelli
    di agy toglie `--add-dir`. Toglie anche gli eventuali valori associati. `--settings` era
-   già rifiutato. Controllare anche `prompts.adr.dir` nell'overlay e nel file di progetto. Se è
+   già rifiutato. Controlla anche `prompts.adr.dir` nell'overlay e nel file di progetto. Se è
    sotto un percorso riservato alla configurazione delle CLI, impedisce l'avvio con la copia
    nuova. Prima del pin, l'operatore imposta `prompts.adr.dir` su una directory fuori da quei
    percorsi e verifica che sia in `[merge] operator_only_paths`. Gli ADR devono essere già
@@ -4434,9 +4436,10 @@ che decide se correggere la causa e ripetere il passo o fare il rollback.
    c'erano voci da raccogliere.
 
    Nel `cleanup` a mano, le righe `ALERT:` escono solo sul terminale. La sveglia legge `run.log`.
-   Se l'agent dell'host esegue il passo, riporta all'operatore solo il codice di uscita del
-   comando, le righe `ALERT:` e i percorsi delle evidenze, senza aprire i file perché sono output
-   dei turni degli agent, fuori dai suoi [input](../../docs/devloop/roles/host.md#inputs).
+   Se l'agent dell'host esegue il passo, riporta all'operatore l'output del comando (le righe
+   `ALERT:`, i percorsi delle evidenze e le directory `.kept-*` segnalate) e il codice di uscita,
+   senza aprire i file delle evidenze, che sono output dei turni degli agent, fuori dai suoi
+   [input](../../docs/devloop/roles/host.md#inputs).
 
    L'operatore ispeziona e rimuove a mano le directory `.kept-*` segnalate. Il comando esce con
    codice diverso da zero se una rimozione fallisce o se rimangono directory conservate.
