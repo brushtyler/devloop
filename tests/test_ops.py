@@ -1697,9 +1697,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             rf'`{re.escape(self.CURRENT_FIX_CHECK)}`\. '
             rf'Chiudere con `{re.escape(self.END)}` solo se il controllo esce con codice 0 '
             r"e l['’]operatore conferma che tutti i passi sull['’]host richiesti "
-            r'dalla copia in uso sono completati, incluso il passo 2\b',
+            r'dalla copia in uso sono completati, dopo aver eseguito il passo 2 di questa '
+            r'sezione\.',
             'After the other-PR stop, close only with exit 0 from the current copy check and '
-            'operator confirmation of all required host steps, including step 2')
+            'operator confirmation of all required host steps after running step 2')
         self.assertRegex(before_pin, r'(?i)\briavvia il servizio sulla copia in uso\b[^.!?]*'
                          rf'{re.escape(self.AUTO_OFF)}[^.!?]*\bargomenti già tolti\b',
                          'The alternative close restarts with auto-pin off and arguments removed')
@@ -1785,7 +1786,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Keep auto-pin off at rollback, and turn it off again if re-enabled')
 
     def test_tag_upgrade_and_rollback_follow_666(self):
-        tag = self.prose.split(self.START, 1)[0].split('`SOURCE_REF`', 1)[-1]
+        tag = self.prose.split('**Progetti che seguono `main`.**', 1)[0]
+        tag = tag.split('`SOURCE_REF`', 1)[-1]
         self.assertIn('](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)', tag,
                       'Projects on SOURCE_REF must follow the tag procedure in #666')
         self.assertIn('](#la-manutenzione-dellhost-705)', tag,
@@ -1801,16 +1803,19 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             rollback, r'\bse il tag di prima è senza #705, fermare il servizio '
             r'e togliere come root [^.!?]*'
             r'`rm <COORDINATION_DIR>/rest/maintenance`[^.!?]*'
-            r'\]\(#la-manutenzione-dellhost-705\), senza eseguire `maintenance end` '
-            r'né `systemctl start`',
-            'When rolling back to a tag without #705, remove the marker as root with the '
-            'service stopped and leave it stopped')
+            r'\]\(#la-manutenzione-dellhost-705\), subito prima di `pin <tag di prima>`',
+            'Remove the marker as root with the service stopped just before the rollback pin')
+        self.assertIn('Non eseguire `maintenance end` né `systemctl start` prima del passo 6.',
+                      rollback)
+        restart = r'\b(?:maintenance\s+end|systemctl\s+start)\b'
+        prohibited = rf'`(?:{re.escape(self.HOST)} )?{restart}(?: <SERVICE_NAME>)?`'
+        instructions = re.sub(rf'(?i)\b(?:non|senza) eseguire {prohibited}'
+                              rf'(?: né {prohibited})?', '', rollback)
+        self.assertNotRegex(instructions, restart,
+                            'Do not restart the service before tag rollback step 6')
         tag_pin = f'{self.HOST} pin <tag di prima>'
-        before_pin = rollback.split(tag_pin, 1)[0]
-        self.assertEqual(before_pin.count('systemctl start'), 1,
-                         'Do not add a start command before pinning the previous tag')
         self.assertRegex(
-            tag, r"(?i)(?<!non )\b(?:rimet\w*|ripristin\w*|reinser\w*)\b"
+            rollback, r"(?i)(?<!non )\b(?:rimet\w*|ripristin\w*|reinser\w*)\b"
             r"[^.!?]*\bargomenti\b[^.!?]*"
             rf"\bdopo `{re.escape(tag_pin)}`[^.!?]*\bprima (?:dell['’]avvio|di (?:ri)?avviare)\b",
             'Restore arguments after pinning the previous tag and before starting the service')

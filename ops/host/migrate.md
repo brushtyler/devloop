@@ -4311,7 +4311,8 @@ sotto tra i passi 5 e 6 e, se la manutenzione è aperta, chiuderla dopo le modif
 del passo 6. Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), se il tag
 di prima è senza #705, fermare il servizio e togliere come root l'eventuale file con
 `rm <COORDINATION_DIR>/rest/maintenance` come nel [rollback di #705](#la-manutenzione-dellhost-705),
-senza eseguire `maintenance end` né `systemctl start`. Il servizio resta fermo fino al passo 6.
+subito prima di `pin <tag di prima>`. Tolto il file, il supervisore può avviare il servizio.
+Non eseguire `maintenance end` né `systemctl start` prima del passo 6.
 In ogni rollback del tag, rimettere nell'overlay gli argomenti, se servono, dopo
 `devloop --project <progetto> pin <tag di prima>` e prima dell'avvio del servizio al passo 6.
 
@@ -4361,8 +4362,8 @@ priva del marker con `host_step`.
   eseguire `git merge-base --is-ancestor <commit del merge> <sha12 in uso>`.
   Chiudere con `devloop --project <progetto> maintenance end` solo se il controllo esce con
   codice 0 e l'operatore conferma che tutti i passi sull'host richiesti dalla copia in uso
-  sono completati, incluso il passo 2 di questa sezione. Altrimenti, lasciare aperta la
-  manutenzione per quella combinata. Il comando riavvia il servizio sulla copia in uso con
+  sono completati, dopo aver eseguito il passo 2 di questa sezione. Altrimenti, lasciare aperta
+  la manutenzione per quella combinata. Il comando riavvia il servizio sulla copia in uso con
   `[pin] auto = false` e gli argomenti già tolti. Senza altri passi sull'host, proseguire
   secondo l'esito del controllo fra `<sha>` e `<sha12 in uso>`.
   Con codice 1, eseguire `devloop --project <progetto> pin <sha>`. Mai `pin origin/main`.
