@@ -1480,8 +1480,9 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
     START = f'{HOST} maintenance start "{TITLE}"'
     CURRENT = 'readlink <STATE_DIR>/current'
     FETCH = f'{HOST} fetch'
-    PREVIOUS_CHECK = 'git merge-base --is-ancestor <sha del merge> <sha12 di prima>'
-    FIX_CHECK = 'git merge-base --is-ancestor <commit del merge> <sha>'
+    MERGE_COMMIT = '<commit del merge>'
+    PREVIOUS_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha12 di prima>'
+    FIX_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha>'
     PIN_CHECK = 'git merge-base --is-ancestor <sha> <sha12 in uso>'
     PIN = f'{HOST} pin <sha>'
     CLEANUP = f'{HOST} cleanup'
@@ -1522,15 +1523,20 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r"(?=[^.!?]*\bmanutenzione\b)(?=[^.!?]*\baperta\b)"
                          r"[^.!?]*\b(?:sezione|procedura)\b",
                          'The operator must confirm maintenance is open for this procedure')
-        self.assertRegex(opening, r'(?i)\bSHA completo\b',
+        self.assertRegex(opening, r'(?i)\bSHA completo da fissare\b',
                          'The handover must include the full target SHA')
+        self.assertRegex(opening,
+                         rf"(?i)\bcomunica lo SHA completo del commit del merge dell['’]advisory"
+                         rf" \(`{re.escape(self.MERGE_COMMIT)}`\)",
+                         'The operator must hand over the full advisory merge SHA')
         self.assertRegex(opening, r'(?i)\bSHA\b[^.!?]*\bcopia (?:di prima|precedente)\b',
                          'The handover must include the SHA of the previous copy')
         confirmation = r'(?i)\bconferm\w*\b[^.!?]*'
         self.assertRegex(opening, rf'{confirmation}\boverlay\b[^.!?]*{re.escape(self.AUTO_OFF)}',
                          'The operator must confirm [pin] auto = false in the overlay')
-        self.assertRegex(opening, rf"{confirmation}\bnell['’]intervallo non ci sono altre PR\b"
-                         r"[^.!?]*\bpasso sull['’]host\b",
+        self.assertRegex(opening, rf'{confirmation}\bfra la copia di prima e lo SHA che resta '
+                         r"in uso non (?:ci sono altre|c['’]è nessun['’]altra) PR "
+                         r"con un passo sull['’]host\b",
                          'The operator must confirm there are no other PRs with host steps')
         self.assertRegex(opening,
                          r"(?i)\bagent\b[^.!?]*\b(?:solo|soltanto|esclusivamente)\s+"
@@ -1571,11 +1577,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'[^.!?]*\bripiego\b[^.!?]*\bsopra\b',
                          'Fetch after the merge using the same fallback')
         self.assertRegex(
-            previous, r'(?i)\bcontrolli\b[^.!?]*'
-            r'\bcodice diverso da 0 e 1\b[^.!?]*\bnon dà una risposta\b'
-            r'[^.!?]*\. [^.!?]*\bfetch\b[^.!?]*\bripetere il controllo\b',
-            'For an ancestry status other than 0 or 1, fetch and repeat the check')
-        self.assertRegex(self.prose, r"(?i)\berrore persiste\b[^.!?]*\bfermarsi\b"
+            previous, r'(?i)\bcontrolli di ascendenza della copia di prima e della copia in uso, '
+            r'con un codice diverso da 0 e 1 aggiornare il clone con il fetch e ripetere il '
+            r'controllo\.',
+            'Fetch and retry on codes other than 0 or 1 for the previous and current copies')
+        self.assertRegex(previous, r"(?i)\berrore persiste\b[^.!?]*\bfermarsi\b"
                          r"[^.!?]*\bchiedere all['’]operatore\b",
                          'Stop and ask the operator if the ancestry check still errors')
 
@@ -1589,7 +1595,7 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             r"[^.!?]*\bcommit del merge dell['’]advisory\b",
             'Choose a copy from pin-times.json that does not contain the advisory merge')
         self.assertRegex(previous, r"`<DEVLOOP_CLONE>`[^.!?]*come `DEVLOOP_USER`[^.!?]*"
-                         r"git merge-base --is-ancestor <sha del merge> <sha12 di prima>"
+                         rf"`{re.escape(self.PREVIOUS_CHECK)}`"
                          r"[^.!?]*\bcodice 1\b",
                          'Verify the previous copy as DEVLOOP_USER from the clone with exit 1')
 
@@ -1602,16 +1608,20 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r"[^.!?]*\b(?:scegli\w*|scelt\w*|conferm\w*|indic\w*)\b",
                          'The operator must choose or confirm the full SHA to pin')
         before_current_check = pin_step.split(self.PIN_CHECK, 1)[0]
-        self.assertRegex(before_current_check, r"(?i)(?<!non )\bdeve essere il commit del merge "
-                         r"dell['’]advisory o un suo discendente\b",
+        self.assertRegex(before_current_check,
+                         r"(?i)(?<!non )\bdeve (?:essere il commit del merge dell['’]advisory "
+                         r"o un suo discendente|contenere il commit del merge dell['’]advisory)\.",
                          'Require the advisory merge commit or a descendant as the chosen SHA')
         self.assertRegex(before_current_check,
                          rf'`<DEVLOOP_CLONE>`[^.!?]*come `DEVLOOP_USER`[^.!?]*'
                          rf'`{re.escape(self.FIX_CHECK)}`',
                          'Check that the chosen SHA contains the advisory merge from the clone')
-        self.assertRegex(before_current_check, rf'(?i)`{re.escape(self.FIX_CHECK)}`\. '
-                         r'Se il controllo non esce con codice 0,\s*fermarsi\b',
-                         'Stop unless the advisory ancestry check exits with code 0')
+        self.assertRegex(
+            before_current_check, rf'(?i)`{re.escape(self.FIX_CHECK)}`\. '
+            r'(?:Proseguire solo se il controllo esce con codice 0'
+            r'|(?:Se il controllo (?:non esce con codice 0|esce con un codice diverso da 0)'
+            r'|Con un codice diverso da 0), fermarsi)\.',
+            'Continue only on exit code 0 from the chosen SHA ancestry check')
 
     def test_pinning_origin_main_is_explicitly_prohibited(self):
         moving_pin = r'\bpin\s+origin/main\b'
@@ -1634,7 +1644,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
 
     def test_ancestry_status_determines_whether_to_pin(self):
         pin_step = self.prose.split(self.CURRENT, 1)[1].split(self.CLEANUP, 1)[0]
-        self.assertRegex(pin_step, rf'(?i)\bdallo stesso clone e con lo stesso utente\b[^.!?]*'
+        self.assertRegex(pin_step, r'(?i)(?:\bdallo stesso clone e con lo stesso utente\b'
+                         r'|\bda `<DEVLOOP_CLONE>` come `DEVLOOP_USER`)[^.!?]*'
                          rf'`{re.escape(self.PIN_CHECK)}`',
                          'Check the current SHA as DEVLOOP_USER from the clone before pinning')
         decision = pin_step.split(self.PIN_CHECK, 1)[1]
@@ -1667,18 +1678,27 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Always stop and leave maintenance open for another PR with a host step '
                          'in the interval, regardless of status')
         self.assertRegex(before_pin,
-                         rf'(?i)\bpianific\w*\b[^.!?]*\bmanutenzione combinata\b'
+                         rf'(?i)\b(?:pianific\w*|proseguire con)\b[^.!?]*\bmanutenzione combinata\b'
                          rf'[^.!?]*\bin quella già aperta\b[^.!?]*\baltre sezioni\b'
                          rf'[^.!?]*{re.escape(self.GENERAL_RULE)}[^.!?]*'
                          r'\bprima e dopo il pin\b[^.!?]*\brollback\b',
                          'Add the other sections to the open maintenance under the general rule')
-        self.assertRegex(before_pin,
-                         rf"(?i)\bin alternativa\b[^.!?]*\bl['’]operatore\b[^.!?]*"
-                         rf'`{re.escape(self.END)}`'
-                         rf'[^.!?]*\briavvia il servizio sulla copia in uso\b[^.!?]*'
+        self.assertRegex(
+            before_pin, r"(?i)\bse la copia in uso è senza la correzione, la manutenzione resta "
+            r"aperta e l['’]operatore completa questa sezione \(pin e passo 2\) nella "
+            r"manutenzione combinata\.",
+            'On an unfixed copy, keep maintenance open and complete the pin and step 2 together '
+            'with the other host steps')
+        self.assertEqual(before_pin.count('maintenance end'), 1,
+                         'Document exactly one conditional maintenance end after the other-PR stop')
+        self.assertRegex(
+            before_pin, rf"(?i)\b(?:in alternativa,|oppure) l['’]operatore chiude con "
+            rf"`{re.escape(self.END)}` solo se la copia in uso contiene già il commit del merge "
+            r"dell['’]advisory e dopo aver eseguito il passo 2\.",
+            'After the other-PR stop, only close maintenance on a fixed copy after step 2')
+        self.assertRegex(before_pin, r'(?i)\briavvia il servizio sulla copia in uso\b[^.!?]*'
                          rf'{re.escape(self.AUTO_OFF)}[^.!?]*\bargomenti già tolti\b',
-                         'Only the operator may choose to close and restart on the current copy '
-                         'with auto-pin off and the arguments still removed')
+                         'The alternative close restarts with auto-pin off and arguments removed')
         self.assertRegex(before_pin, r"(?i)\bsenza altri passi sull['’]host\b"
                          r"[^.!?]*\bproseguire\b",
                          'Continue only when there are no other host steps in the interval')
@@ -1754,10 +1774,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Restore arguments in the overlay after the rollback pin and before end')
         auto_off = re.escape(self.AUTO_OFF)
         self.assertRegex(before_end,
-                         rf"(?i)(?<!non )\b(?:(?:lasciare|tenere|mantenere)\s+{auto_off}"
+                         rf"(?i)(?<!non )\b(?:(?:lasciare|tenere|mantenere)\s+{auto_off} "
+                         r"nell['’]overlay \(impostarlo,? se nel frattempo è stato riattivato\)"
                          rf"|verificare che nell['’]overlay ci sia {auto_off}, "
-                         r"impostarlo se manca\b)",
-                         'Keep auto-pin off when closing maintenance after rollback')
+                         r"impostarlo se manca)\.",
+                         'Keep auto-pin off at rollback, and turn it off again if re-enabled')
 
     def test_tag_upgrade_and_rollback_follow_666(self):
         tag = self.prose.split(self.START, 1)[0].split('`SOURCE_REF`', 1)[-1]
@@ -1771,9 +1792,15 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(tag, r'\bpasso 2\b[^.!?]*\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
+        self.assertRegex(
+            tag, r'\bse il tag di prima è senza #705, fermare il servizio[^.!?]*'
+            r'`rm <COORDINATION_DIR>/rest/maintenance`[^.!?]*'
+            r'\]\(#la-manutenzione-dellhost-705\), senza eseguire `maintenance end`',
+            'When rolling back to a tag without #705, stop the service and remove the marker '
+            'as in the #705 rollback without starting the service via maintenance end')
         tag_pin = f'{self.HOST} pin <tag di prima>'
         self.assertRegex(
-            tag, r"\b(?:rimet\w*|ripristin\w*|reinser\w*)\b[^.!?]*\bargomenti\b[^.!?]*"
+            tag, r"(?i)\b(?:rimet\w*|ripristin\w*|reinser\w*)\b[^.!?]*\bargomenti\b[^.!?]*"
             rf"\bdopo `{re.escape(tag_pin)}`[^.!?]*\bprima (?:dell['’]avvio|di (?:ri)?avviare)\b",
             'Restore arguments after pinning the previous tag and before starting the service')
 
