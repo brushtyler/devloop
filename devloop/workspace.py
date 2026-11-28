@@ -1,6 +1,7 @@
 """Git worktrees for agent work. The main checkout's working tree is never touched."""
 
 import base64
+import errno
 import hashlib
 import os
 import re
@@ -339,11 +340,12 @@ def _identity_env(author):
 # servers and local instructions, codex's project configuration, the settings of Gemini and the
 # customization roots of agy. A worktree of devloop never has them on disk: it is created as a
 # sparse checkout that leaves them out (``SPARSE_PATTERNS``), so that the files stay in the
-# repository and in its commits, unchanged, and no CLI can read them. What a turn writes there
-# is moved out of the worktree before the next turn (``Workspace.seal``), and never pushed
-# (``Dispatcher._protected_changes``). The instruction files (``AGENTS.md``, ``CLAUDE.md``,
-# ``GEMINI.md``) are not here: they are text for the model, never run, and their changes are the
-# operator's to merge (``config.DEFAULT_OPERATOR_ONLY``).
+# repository and in its commits, unchanged, and the checkout does not write them. What a turn
+# writes there is moved out of the worktree after the turn and before the next start
+# (``Workspace.seal``), never pushed (``Dispatcher._protected_changes``), and a PR that changes
+# them is merged by the operator (``config.MergePolicy.operator_only``). The instruction files
+# (``config.INSTRUCTION_FILES``) are not here: they are text for the model, never run, and their
+# changes are the operator's to merge too.
 CLI_CONFIG = ('.claude', '.mcp.json', 'CLAUDE.local.md', '.codex', '.gemini', '.agents', '.agent',
               '_agents', '_agent')
 # The patterns of the sparse checkout of every worktree (``git sparse-checkout set --no-cone``):
@@ -355,6 +357,23 @@ SPARSE_PATTERNS = ('/*', *(f'!/{name}' for name in CLI_CONFIG))
 ADD_ALL = ('add', '-A', '--', ':(top)', *(f':(exclude,top){name}' for name in CLI_CONFIG))
 # Where ``Workspace.seal`` moves what it finds, in the dispatcher's logs.
 CLI_CONFIG_EVIDENCE = 'cli-config'
+
+
+def _move_entry(source, target):
+    """Move ``source``, the entry itself whatever its type, never what a link leads to, to
+    ``target``: renamed, or, on another filesystem, copied (links as links) and removed."""
+    try:
+        os.rename(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    if os.path.isdir(source) and not os.path.islink(source):
+        shutil.copytree(source, target, symlinks=True)
+        shutil.rmtree(source)
+    else:
+        shutil.copy2(source, target, follow_symlinks=False)
+        os.unlink(source)
 
 
 def cli_config_in(root):
@@ -669,39 +688,101 @@ class Workspace:
         self._git('sparse-checkout', 'set', '--no-cone', '--', *SPARSE_PATTERNS, cwd=path)
 
     def seal(self, path):
-        """Before a turn in ``path``: nothing of ``CLI_CONFIG`` at its root. In a worktree of
-        devloop the sparse checkout is set again first (:meth:`_sparse`; it also covers a
-        worktree created before it); what is still there, which a turn before wrote or changed,
-        is moved, without following links, to a new directory
-        ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` as evidence. Returns the evidence directory and the names moved, or None when nothing
-        was there. Raises WorkspaceError when an entry cannot be moved, or when one is still
-        there afterwards: the turn is then refused."""
+        """Before a turn in ``path``, and after it: nothing of ``CLI_CONFIG`` at its root. In a
+        worktree of devloop the sparse checkout is set again first (:meth:`_sparse`; it also
+        covers a worktree created before it), and its ``.git`` file must lead to its metadata
+        (:meth:`_gitfile_altered`): one a turn removed or changed would let a CLI take a
+        directory above for the root of the project, the checkout of the repository among them.
+        What is still there, which a turn before wrote or changed, and an altered ``.git``, are
+        moved, without following links, to a new directory
+        ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` as evidence, and the
+        ``.git`` file is written again. An entry that cannot be moved (another filesystem, for
+        example) is copied there, links as links, and removed. Returns the evidence directory and
+        the names moved, or None when nothing was there. Raises WorkspaceError when an entry
+        cannot be moved nor copied, or when one is still there afterwards, with what was moved
+        and what was left: the turn is then refused."""
         path = Path(path)
-        inside = self._worktree_env(path) is not None
-        if inside and path.is_dir():
+        env = self._worktree_env(path)
+        root = (env is not None and path.is_dir()
+                and os.path.realpath(path) == os.path.realpath(env['GIT_WORK_TREE']))
+        gitfile = root and self._gitfile_altered(path, env['GIT_DIR'])
+        if gitfile:
+            try:
+                gitfile = self._restore_gitfile(path, env['GIT_DIR'], gitfile)
+            except OSError as exc:
+                raise WorkspaceError(f'the .git file of {path}, removed or changed, could not be '
+                                     f'written again: {exc}') from exc
+        if env is not None and path.is_dir():
             self._sparse(path)
         found = cli_config_in(path)
-        if not found:
+        if not found and not gitfile:
             return None
         stamp = time.strftime('%Y%m%dT%H%M%S')
         evidence = self.root.parent / 'logs' / CLI_CONFIG_EVIDENCE
+        moved = []
         try:
             evidence.mkdir(parents=True, exist_ok=True)
             evidence = Path(tempfile.mkdtemp(prefix=f'{path.name}-{stamp}-', dir=evidence))
+            if gitfile == 'missing':
+                moved.append('.git (missing, written again)')
+            elif gitfile:
+                os.rename(gitfile, evidence / '.git')
+                moved.append('.git (changed, written again)')
             for name in found:
-                os.rename(path / name, evidence / name)  # the entry itself, never its target
+                _move_entry(path / name, evidence / name)  # the entry itself, never its target
+                moved.append(name)
         except OSError as exc:
+            left = [name for name in found if name not in moved]
             raise WorkspaceError(f'the configuration of the agent CLIs in {path} could not be '
-                                 f'moved to {evidence}: {exc}') from exc
-        if inside:
+                                 f'moved to {evidence}: {exc}; moved: {", ".join(moved) or "none"}'
+                                 f'; left: {", ".join(left)}') from exc
+        if env is not None:
             # A tracked file a turn wrote again lost its skip-worktree bit: set it back, so
             # that the move is no deletion for git.
             self._sparse(path)
         left = cli_config_in(path)
         if left:
             raise WorkspaceError(f'the configuration of the agent CLIs is still in {path} after '
-                                 f'it was moved: {", ".join(left)}')
-        return evidence, found
+                                 f'it was moved to {evidence}: {", ".join(left)}')
+        return evidence, moved
+
+    @staticmethod
+    def _gitfile_altered(path, git_dir):
+        """``False`` when the ``.git`` of the worktree ``path`` is a regular file, not a link,
+        that leads to its metadata ``git_dir``; ``'missing'`` when there is none; otherwise the
+        path of the altered entry, whatever its type."""
+        dot = path / '.git'
+        try:
+            fd = os.open(dot, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+        except FileNotFoundError:
+            return 'missing'
+        except OSError:  # a link, or something that cannot be read
+            return dot
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return dot
+            text = os.read(fd, 4096).decode('utf-8', errors='replace').strip()
+        finally:
+            os.close(fd)
+        if text.startswith('gitdir:'):
+            target = path / text[len('gitdir:'):].strip()
+            if os.path.realpath(target) == os.path.realpath(git_dir):
+                return False
+        return dot
+
+    @staticmethod
+    def _restore_gitfile(path, git_dir, altered):
+        """Write again the ``.git`` file of the worktree ``path``, leading to ``git_dir``; an
+        ``altered`` entry stays for :meth:`seal`, which moves it as evidence."""
+        if altered != 'missing':
+            hidden = path / f'.git.altered-{os.getpid()}-{threading.get_ident()}'
+            os.rename(altered, hidden)
+            altered = hidden
+        fd, tmp = tempfile.mkstemp(prefix='.git.', dir=path)
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            out.write(f'gitdir: {git_dir}\n')
+        os.replace(tmp, path / '.git')
+        return altered
 
     def new_branch(self, name, branch):
         """A worktree on ``branch`` reset to the latest remote base branch."""

@@ -918,8 +918,9 @@ class AgentRunner:
     ``seal`` (``Workspace.seal``), if given, is called with the working directory just before
     each start of a CLI and after each turn (advisory GHSA-3xpr-v9h8-27jh): the configuration of
     the agent CLIs (``workspace.CLI_CONFIG``) found at its root is moved out of it, with an
-    ``ALERT:`` line on ``log``; what it cannot move before a start refuses the turn
-    (``WorktreeConfigRefused``). Without a seal, such an entry refuses the turn."""
+    ``ALERT:`` line on ``log``; what it cannot move before a start refuses the turn, and after
+    a turn fails it (``WorktreeConfigRefused``). Without a seal, such an entry refuses the
+    turn."""
 
     def __init__(self, log_dir, timeout, run=subprocess.run, env=None, on_turn=None, stall=None,
                  clock=time.time, sleep=time.sleep, agent_user=None, shared_dir=None, seal=None,
@@ -1014,30 +1015,43 @@ class AgentRunner:
             raise TurnCancelled(f'{agent.key}: turn cancelled before it started')
         try:
             if self.agent_user is None:
-                return self._started(agent, mode, prompt, schema_name, workdir, label)
-            self._check_cli_state(agent)
-            try:
-                return self._started(agent, mode, prompt, schema_name, workdir, label)
-            finally:
-                with self._cli_idle:
-                    self._running[agent.kind] -= 1
-                    self._cli_idle.notify_all()
+                result = self._started(agent, mode, prompt, schema_name, workdir, label)
+            else:
+                self._check_cli_state(agent)
+                try:
+                    result = self._started(agent, mode, prompt, schema_name, workdir, label)
+                finally:
+                    with self._cli_idle:
+                        self._running[agent.kind] -= 1
+                        self._cli_idle.notify_all()
         finally:
-            self._seal_after(agent, workdir)
+            refused = self._seal_after(agent, workdir)
+        if refused is not None:
+            raise refused
+        return result
 
     def _seal_after(self, agent, workdir):
         """After a turn, whatever its end: what it left of the configuration of the agent CLIs
         is moved out of ``workdir`` at once (``seal``), with its ``ALERT:``, so that the evidence
-        stays even when the worktree is removed. Never raises: the next start refuses what
-        cannot be moved."""
+        stays even when the worktree is removed. What cannot be moved is an ``ALERT:`` too, and
+        the ``WorktreeConfigRefused`` returned: the turn that ended fails with it, so that its
+        result is not published; a turn that failed keeps its own error."""
         if self._seal is None:
-            return
+            return None
         try:
             self._sealed(agent, workdir, self._seal(workdir), 'after the turn')
         except (WorkspaceError, OSError) as exc:
             if self._log is not None:
                 self._log(f'ALERT: {agent.key}: the configuration of the agent CLIs in {workdir} '
-                          f'could not be moved after the turn: {exc}')
+                          f'could not be moved after the turn: {exc} (advisory '
+                          'GHSA-3xpr-v9h8-27jh)')
+            refused = WorktreeConfigRefused(
+                f'{agent.key}: the turn left configuration of the agent CLIs in its working '
+                f'directory that could not be moved out of it: {exc}. Its result is not used: '
+                'find which turn wrote it, with the loop stopped')
+            refused.__cause__ = exc
+            return refused
+        return None
 
     def _sealed(self, agent, workdir, moved, when):
         if moved and self._log is not None:

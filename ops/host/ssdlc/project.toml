@@ -86,7 +86,9 @@ open_choice = "da decidere"
 [merge]
 # A PR touching one of these paths (directories ending in "/" or files from the root) is merged
 # by a person, whatever the mode. A ready PR that devloop does not merge, for these paths, the
-# mode or a level "off", gets agent:needs-operator and a dispatcher comment (issue #248).
+# mode or a level "off", gets agent:needs-operator and a dispatcher comment (issue #248). The
+# instruction files and the configuration of the agent CLIs are operator-only whatever this
+# list says (advisory GHSA-3xpr-v9h8-27jh).
 operator_only_paths = ["docs/adr/", "AGENTS.md", "CLAUDE.md"]
 
 # Documentation map (issue #203): code paths and the documents that describe them. A key is a

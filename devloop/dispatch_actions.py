@@ -27,6 +27,7 @@ from .budget import BudgetRefused
 from .dispatch_base import BaseBroken, HostTests
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
+                      _worktree_config_refused,
                       docs_diff_section, docs_map_section, docs_review_section, format_ci_summary,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
                       format_previous_rounds, owner_assessments, prompt_values)
@@ -53,7 +54,7 @@ from .review import (FINDINGS_ONLY, ci_failure_review, current_round, findings_o
                      round_verdict)
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
-from .workspace import PrepareFailed, TransientPushError, WorkspaceError
+from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 
 # The texts of the actions the dispatcher composes itself (implementation, CI rerun, full suite
@@ -125,6 +126,9 @@ TEXTS = Catalog(
         'sync_merge_moved': ('The merge in progress was concluded or aborted during the '
                              'resolution of the conflicts, so it is not published.'),
         'sync_markers': 'Conflict markers are left in {files}.',
+        'sync_cli_config': ('The conflicts touch the configuration of the agent CLIs ({files}), '
+                            'which the worktrees of devloop leave out (advisory '
+                            'GHSA-3xpr-v9h8-27jh): no agent resolves them, the operator does.'),
         'sync_review': 'The PR goes back to review on the new head',
         'sync_fix': 'The waiting correction starts from the new head at the next tick',
         'sync_title': 'Synchronisation with `{branch}`',
@@ -199,6 +203,10 @@ TEXTS = Catalog(
         'sync_merge_moved': ('Il merge in corso è stato concluso o annullato durante la '
                              'risoluzione dei conflitti, quindi non viene pubblicato.'),
         'sync_markers': 'Restano marcatori di conflitto in {files}.',
+        'sync_cli_config': ('I conflitti toccano la configurazione delle CLI degli agent '
+                            '({files}), che i worktree di devloop lasciano fuori (advisory '
+                            'GHSA-3xpr-v9h8-27jh): nessun agent li risolve, li risolve '
+                            'l\'operatore.'),
         'sync_review': 'La PR torna in review sul nuovo head',
         'sync_fix': 'La correzione in attesa parte dal nuovo head al prossimo tick',
         'sync_title': 'Sincronizzazione con `{branch}`',
@@ -482,7 +490,8 @@ class ActionsMixin:
             auth = self._git_auth(pending.agent, IMPLEMENT)
         try:
             pushed = self._push(Path(pending.path), pending.branch, replace=pending.replace,
-                                auth=auth, check=lambda: self._push_vetoed(pending))
+                                auth=auth, check=lambda: (self._push_vetoed(pending)
+                                                          or self._push_protected(pending)))
         except TransientPushError as exc:
             pending.armed = False
             if not self.pending_pushes.put(pending):
@@ -517,6 +526,24 @@ class ActionsMixin:
             self._veto_suspend(pending.number, decision, veto, labels,
                                TEXTS.texts(self.cfg.language)(what))
         return bool(veto)
+
+    def _push_protected(self, pending):
+        """Whether what the push of ``pending`` would send now touches protected paths, or the
+        configuration of the agent CLIs (``_protected_changes``), over the spans its step checked
+        before the first push (``data['checked']``): then nothing is pushed, and the step goes
+        to the operator (``protected_paths``). Checked again before the second attempt and
+        before the push a retry repeats (advisory GHSA-3xpr-v9h8-27jh), since the policy may
+        have changed in between: a retry after a new pin, for example."""
+        path, found = Path(pending.path), []
+        for since in pending.data.get('checked') or [None]:
+            found += [f for f in self._protected_changes(path, since=since) if f not in found]
+        if found:
+            lb = self.cfg.labels
+            remove = (pending.data.get('remove') or [lb.review, lb.ready_to_merge]
+                      if pending.pr else [lb.working])
+            self.log(f'  the push of {pending.commit[:12]} touches protected paths: not made')
+            self._escalate_protected(pending.number, found, remove=remove)
+        return bool(found)
 
     def _after_push(self, pending):
         """Publish what the step of ``pending`` prepared for after its push (#645): the PR of an
@@ -575,6 +602,14 @@ class ActionsMixin:
         if pending is None:
             return None
         self.pending_pushes.drop(number)
+        landed = pending.pr and head == pending.commit
+        if 'checked' not in pending.data and not landed:
+            # Kept by a version of devloop that did not record the spans its protected paths
+            # were checked over (advisory GHSA-3xpr-v9h8-27jh): the step runs again, with a new
+            # turn and every check of the current policy.
+            self.log(f'  the push of {pending.commit[:12]} kept after a transient error has no '
+                     'record of its checks: dropped, the step runs again')
+            return None
         if pending.armed and (head is None or head in (pending.key.get('head'), pending.commit)):
             return pending
         self.log(f'  the push of {pending.commit[:12]} kept after a transient error is dropped: '
@@ -594,7 +629,7 @@ class ActionsMixin:
             moved = True
         if moved:
             pending.path = str(self.ws.commit_copy(pending.name, pending.commit))
-        if self._push_vetoed(pending):
+        if self._push_vetoed(pending) or self._push_protected(pending):
             return None
         self.log(f'  retry of the push: {pending.commit[:12]} to {pending.branch}, the commits '
                  'of the turn already done')
@@ -718,7 +753,7 @@ class ActionsMixin:
         # without a new turn, after a restart too (#645).
         pending = PendingPush(
             'implement', number, key, name, str(path), commit, branch, agent.key,
-            {'conclave': decision,
+            {'conclave': decision, 'checked': [None],
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
                                     generated)},
             replace=True)
@@ -1419,8 +1454,11 @@ class ActionsMixin:
             # The first reviewer closed the round without approving (#521): it waits for no
             # other reviewer, and the failure of one it no longer waits for escalates nothing.
             # A failed step that prepares a copy (#696) still does: it is a fault of the
-            # project's step, a critical escalation to the operator, whatever the round.
-            prepare = [(key, exc) for key, exc in failures if isinstance(exc, PrepareFailed)]
+            # project's step, a critical escalation to the operator, whatever the round. So does
+            # the configuration of the agent CLIs that could not be moved out of a copy
+            # (advisory GHSA-3xpr-v9h8-27jh): a ``configuration`` with its ALERT.
+            prepare = [(key, exc) for key, exc in failures
+                       if isinstance(exc, PrepareFailed) or _worktree_config_refused(exc)]
             if prepare:
                 raise _review_failure(prepare)
             self.log('  the round is closed by its first reviewer: the failures above do not '
@@ -1655,9 +1693,12 @@ class ActionsMixin:
         def pending(record=None):
             # The fix's push (#645): what its veto check reads, and the record it publishes
             # after the push, prepared before it so that a retry needs no new turn.
+            # ``checked``: the spans of the checks of protected paths, the merge of the base
+            # (``_align_fix``) and the fix, done again before a push a retry repeats.
             return PendingPush('fix', pr.number, {'head': pr.head_sha}, name, str(path),
                                self.ws.head(path), pr.head_ref, agent.key,
                                {'conclave': conclave, 'issue': pr.issue, 'remove': list(remove),
+                                'checked': [*([merged['base']] if merged else []), since],
                                 'record': record})
 
         # Checked again before a second attempt of the push, and before the push a retry
@@ -1874,6 +1915,11 @@ class ActionsMixin:
                                             reason=reason, listed=listed),
                                detail, remove=remove, cls=cls, supervised=supervised, why=why,
                                retry=None if supervised else self._retry_payload('sync', pr))
+            reserved = [f for f in files if f.split('/', 1)[0] in CLI_CONFIG]
+            if reserved:
+                # Outside the sparse checkout (advisory GHSA-3xpr-v9h8-27jh): no file on disk
+                # for the agent, and the dispatcher never stages one.
+                return fail(t('sync_cli_config', files=', '.join(f'`{f}`' for f in reserved)))
             prompt = _template('sync', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
                                issue_number=pr.issue,
                                issue_title=issue['title'], issue_body=issue.get('body') or '',
@@ -1925,7 +1971,8 @@ class ActionsMixin:
                                    restored=restored)
         return self._push_step(PendingPush('sync', pr.number, {'head': pr.head_sha}, name,
                                            str(path), head, pr.head_ref, agent.key,
-                                           {'record': record}), auth=auth)
+                                           {'record': record, 'checked': [target],
+                                            'remove': list(remove)}), auth=auth)
 
     def _sync_record(self, pr, agent, target, head, files, listed, turn, fix_remove,
                      restored=()):

@@ -152,14 +152,13 @@ goes through a pull request. Every claude turn, with or without an agent user, g
 (`.claude/settings.json`, `.claude/settings.local.json`), whose hooks would run commands, are
 never loaded, and neither is the project's `CLAUDE.md`. The prompt gives no copy of it: it names
 the instructions to read only when `[prompts] instructions` lists them, and the agent reads them
-from its checkout. A `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir` or
-`--add-dir` in the `write_args` or `review_args` of a claude agent stops devloop at startup, as
-an `--add-dir` in those of agy, which looks for the configuration of a workspace folder in it and
-in its parents (advisory GHSA-3xpr-v9h8-27jh). A `name` that is
-not a system user name, a `check`
-that is not a boolean, a `cli_denied` that is not a list of entries of the list of the code, or
-an unknown key, stops devloop at startup, and so does a `name` the
-system does not know. `[claude_token]`, the long-lived token of the claude turns of #507, was
+from its checkout. A `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir`,
+`--plugin-url` or `--add-dir` in the `write_args` or `review_args` of a claude agent stops
+devloop at startup, as an `--add-dir` in those of agy, which looks for the configuration of a
+workspace folder in it and in its parents (advisory GHSA-3xpr-v9h8-27jh). A `name` that is not
+a system user name, a `check` that is not a boolean, a `cli_denied` that is not a list of
+entries of the list of the code, or an unknown key, stops devloop at startup, and so does a
+`name` the system does not know. `[claude_token]`, the long-lived token of the claude turns of #507, was
 removed (#517): a configuration file that names that table (`config.toml`, the project file or
 the overlay) stops devloop at startup with a message that says to remove it, delete the token
 file from `key_dir` and revoke the token.
@@ -1923,11 +1922,12 @@ which devloop never mints; the installation's settings on GitHub list them.
 
 The apps have no `Workflows` permission, and devloop never pushes changes under
 `protected_paths` (default `.github/`): a workflow or a local action pushed to a branch of this
-repository would run in CI before any review. Nor does it ever push a change to the
+repository would run in CI before any review. Nor does it push a change to the
 configuration of the agent CLIs (`workspace.CLI_CONFIG`: `.claude`, `.mcp.json`,
 `CLAUDE.local.md`, `.codex`, `.gemini`, `.agents`, `.agent`, `_agents`, `_agent` as the first
 component of the path, a link included), whatever `protected_paths` says, the overlay's
-included. Such a change goes to `agent:needs-operator` and is applied by a person.
+included, nor one that a retry pushes again after a transient error of GitHub: the check runs
+again before that push. Such a change goes to `agent:needs-operator` and is applied by a person.
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2283,28 +2283,45 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
 - **Configuration of the CLIs in the worktree** (advisory GHSA-3xpr-v9h8-27jh). The CLIs also
   load configuration from the root of their working directory: the hooks and the environment of
   claude's `.claude/settings.json`, the MCP servers of `.mcp.json`, of agy's `.agents/`
-  customization root and of its plugins, codex's `.codex/config.toml`. No worktree of devloop
-  has them on disk. Every worktree, the copies of a review, of the preflight, of the conclave
-  and of the base included, is created as a sparse checkout
-  (`git sparse-checkout set --no-cone`, in the worktree's own configuration:
-  `extensions.worktreeConfig`, which git turns on in the repository) that leaves out `.claude`,
-  `.mcp.json`, `CLAUDE.local.md`, `.codex`, `.gemini`, `.agents`, `.agent`, `_agents` and
-  `_agent` at the root, whatever their type (`workspace.CLI_CONFIG`). The files stay in the
-  repository and in the commits, unchanged: a commit of devloop never deletes them, and the
-  checkout of the repository is untouched. Just before each start of a CLI (its retry
-  included) and after each turn, devloop sets the sparse checkout again (a worktree created
-  before is sealed the same way) and moves what is still there, which a turn wrote or changed,
-  out of the worktree without following links, to a new directory under
-  `<state_dir>/logs/cli-config/`, as evidence, with an `ALERT:` line in the log. The turn then
-  runs; it is refused only when an entry cannot be moved (`agents.WorktreeConfigRefused`, an
-  escalation of class `configuration` that names it). What a turn writes there is never
-  committed nor pushed (`Dispatcher._protected_changes`). So a project that versions these
-  files works as before, but its agents neither read them nor change them: an issue that asks
-  to change them, or a test that needs them, is the operator's. The instruction files
-  (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) are text for the model, and stay;
-  their changes are the operator's to merge (`operator_only_paths`). What a process left alive
-  by a turn could still do between the move and the start of the CLI is the boundary between
-  the turns, not covered here.
+  customization root and of its plugins, codex's `.codex/config.toml`. What devloop does about
+  it, and where it stops:
+  - **Checkout.** Every worktree, the copies of a review, of the preflight, of the conclave and
+    of the base included, is created as a sparse checkout (`git sparse-checkout set --no-cone`,
+    in the worktree's own configuration: `extensions.worktreeConfig`, which git turns on in the
+    repository) that leaves out `.claude`, `.mcp.json`, `CLAUDE.local.md`, `.codex`, `.gemini`,
+    `.agents`, `.agent`, `_agents` and `_agent` at the root, whatever their type
+    (`workspace.CLI_CONFIG`). The files of the commit are written only after the patterns are
+    set, so the checkout never writes these paths. The files stay in the repository and in the
+    commits, unchanged: a commit of devloop does not delete them, and the checkout of the
+    repository is untouched. Git can still write them in a worktree in a few cases: a conflict
+    of a merge on one of them, a patch applied, a reset that leaves an untracked file.
+  - **Before each start and after each turn.** Just before each start of a CLI (its retry
+    included) and after each turn, devloop sets the sparse checkout again (a worktree created
+    before is fixed the same way), checks that the worktree's `.git` file leads to its metadata
+    (one a turn removed or changed would let a CLI look for the root of the project in a
+    directory above, up to the checkout of the repository, and is written again), and moves
+    what is still there, written by a turn or by git, out of the worktree without following
+    links, to a new directory under `<state_dir>/logs/cli-config/`, as evidence, with an
+    `ALERT:` line in the log. The turn then runs. An entry that cannot be moved refuses the
+    turn before the start, and fails it after the turn, so that its result is not used
+    (`agents.WorktreeConfigRefused`, an escalation of class `configuration` that names what was
+    moved and what was left). The check is on the directory as it is at that moment: what a
+    process left alive by a turn could still write between the check and the start of the CLI
+    is the boundary between the turns, not covered here.
+  - **Commit, push and merge.** The `git add` of devloop leaves these paths out, a push that
+    changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`,
+    checked again before the push a retry repeats), and a PR that changes them is merged by the
+    operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`). A sync whose
+    conflicts touch them goes to the operator, without a turn.
+  - **What it means for a project.** A project that versions these files can still be served,
+    but its agents do not see them on disk, and do not change them: an issue that asks to change
+    them is the operator's, and a `[prepare]` step or a test that needs them as data fails in
+    the worktrees of devloop. An agent can still read their content from the objects of the
+    repository (`git show`): what it reads is text, never configuration a CLI loads. The
+    instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) are text for
+    the model and stay in the worktree: whether they reach a turn depends on the CLI and on
+    `[prompts] instructions` (see the settings of claude above), and a PR that changes them is
+    merged by the operator, whatever `operator_only_paths` says.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no

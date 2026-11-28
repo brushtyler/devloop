@@ -420,8 +420,10 @@ TEXTS = Catalog(
         'blocked_title': 'Work blocked',
         'protected': ('The change touches protected paths (`protected_paths`), which devloop '
                       'does not publish: a workflow or a local action on a branch of this '
-                      'repository would be run by the CI before any review. The commit stays in '
-                      'the local worktree; the change must be applied by hand.'),
+                      'repository would be run by the CI before any review, and the '
+                      'configuration of the agent CLIs (`.claude`, `.agents`, `.mcp.json`, ...) '
+                      'by the turns that load it. The commit stays in the local worktree; the '
+                      'change must be applied by hand.'),
         'stale_no_receipt': 'the approval has no policy receipt',
         'stale_changed': 'changed: {fields}',
         'stale_missing': 'the approval of {keys} is missing',
@@ -612,8 +614,10 @@ TEXTS = Catalog(
         'blocked_title': 'Lavoro bloccato',
         'protected': ('La modifica tocca percorsi protetti (`protected_paths`), che devloop non '
                       'pubblica: un workflow o una action locale su un branch di questo '
-                      'repository verrebbe eseguito dalla CI prima di qualsiasi review. Il '
-                      'commit resta nel worktree locale; la modifica va applicata a mano.'),
+                      'repository verrebbe eseguito dalla CI prima di qualsiasi review, e la '
+                      'configurazione delle CLI degli agent (`.claude`, `.agents`, `.mcp.json`, '
+                      '...) dai turni che la caricano. Il commit resta nel worktree locale; la '
+                      'modifica va applicata a mano.'),
         'stale_no_receipt': 'l\'approvazione non ha una ricevuta di policy',
         'stale_changed': 'cambiati: {fields}',
         'stale_missing': 'manca l\'approvazione di {keys}',

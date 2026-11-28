@@ -260,6 +260,46 @@ class ImplementTests(Restart, Case):
         self.assertEqual(d.pending_pushes.numbers(), [])
         self.assertIn('kept after a transient error is dropped', '\n'.join(self.logs))
 
+    def test_the_retry_checks_the_protected_paths_again_before_its_push(self):
+        # Advisory GHSA-3xpr-v9h8-27jh: the policy may have changed since the first push (a
+        # new pin), and the commit kept is checked again over the same spans.
+        d = self.start(AUTO, FIVE_XX, FIVE_XX, None)
+        self.tick(d)
+        self.assertEqual(self.kept().get(7).data['checked'], [None])
+        self.ws.files = ['src/x.py', '.agents/mcp_config.json']
+        self.gh.command(7, '/devloop retry')
+        self.tick(d)
+        self.assertEqual(len(self.ws.pushes), 2)  # no third push
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+        self.assertIn('`.agents/mcp_config.json`', self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_the_second_attempt_checks_the_protected_paths_again(self):
+        d = self.start(AUTO, FIVE_XX, None)
+        # The commit changes during the pause of the transient error.
+        self.ws.changed_files = (lambda path, since=None:
+                                 ['.claude/settings.json'] if self.ws.pushes else [])
+        self.tick(d)
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+
+    def test_a_push_kept_without_the_record_of_its_checks_runs_the_step_again(self):
+        # Kept by a version of devloop before the advisory: the step runs again, with a turn
+        # and every check of the current policy.
+        d = self.start(AUTO, FIVE_XX, FIVE_XX, None)
+        self.runner.outputs.append(implemented())
+        self.tick(d)
+        kept = self.kept().get(7)
+        del kept.data['checked']
+        self.kept().put(kept)
+        self.gh.command(7, '/devloop retry')
+        self.tick(d)
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertIn('has no record of its checks', '\n'.join(self.logs))
+        self.assertEqual(len(self.gh.created), 1)
+
 
 class SyncTests(Restart, Case):
     """The push of a PR's step: a sync without conflicts, which runs no agent, and its retry."""

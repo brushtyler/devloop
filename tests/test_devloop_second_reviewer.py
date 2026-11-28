@@ -255,6 +255,19 @@ class ParallelCancelTests(Quorum):
         self.assertEqual(self.gh.labels[100], {'agent:changes'})
         self.assertFalse([r for r in self.records('notice') if r.get('event') == 'escalation'])
 
+    def test_a_copy_whose_configuration_of_the_clis_cannot_be_moved_escalates_too(self):
+        # Advisory GHSA-3xpr-v9h8-27jh: a fault of the copy, not of the reviewer, whatever the
+        # round: an escalation configuration, as before the round was closed.
+        refused = agents.WorktreeConfigRefused(f'{SECOND}: turn refused before it started: '
+                                               '.agents could not be moved')
+        self.make_cancel({FIRST: [changes()], SECOND: [refused]})
+        self.runner.slow = None
+        self.d.tick()
+        escalations = [r for r in self.records('notice') if r.get('event') == 'escalation']
+        self.assertEqual([(r['class'], r['to']) for r in escalations],
+                         [('configuration', 'operator')])
+        self.assertFalse(any('the failures above do not escalate' in line for line in self.logs))
+
     def test_a_failed_step_that_prepares_the_second_in_a_closed_round_escalates(self):
         # #696: the round is closed by the first, but the failed [prepare] cmd of the second's
         # copy is still the critical escalation to the operator, with its output.

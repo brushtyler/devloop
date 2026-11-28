@@ -170,7 +170,8 @@ class AgyConfigTests(unittest.TestCase):
         for key in ('write_args', 'review_args'):
             for arg in ('--setting-sources', '--setting-sources=user,project,local',
                         '--mcp-config', '--mcp-config=.mcp.json', '--plugin-dir',
-                        '--plugin-dir=plugins', '--add-dir', '--add-dir=../other'):
+                        '--plugin-dir=plugins', '--plugin-url', '--plugin-url=https://x/p.zip',
+                        '--add-dir', '--add-dir=../other'):
                 with self.subTest(key=key, arg=arg), \
                         self.assertRaisesRegex(config.ConfigError, 'working directory'):
                     config.parse_config(with_agent('claude', **{key: [arg]}))
