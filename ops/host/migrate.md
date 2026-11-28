@@ -4290,39 +4290,67 @@ Per ogni progetto dell'host, usare il suo file di parametri `<parametri>` per ri
 Per un progetto con `SOURCE_REF`, seguire anche [la procedura del
 tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
 
-1. **Prima del pin**, come root, fermare il loop e cercare gli argomenti nell'overlay
+**Prima del merge.** Per i progetti che seguono `main` con `[pin] auto = true`, devloop
+chiederebbe il pin automatico al tick successivo al merge perché la PR dell'advisory è priva
+del marker di devloop con `host_step`. Prima del merge, aprire come root la [manutenzione
+dell'host](#ogni-cambio-con-un-passo-sullhost) con
+`devloop --project <progetto> maintenance start "<sezione>"`, usando il titolo di questa sezione.
+Il comando ferma `<SERVICE_NAME>`. Eseguire il passo 1, poi l'operatore fa il merge. Fare il
+pin a mano, eseguire il passo 2 e chiudere la manutenzione. Per un progetto che segue `main`
+con il pin automatico spento, aprire la manutenzione prima del passo 1.
+
+**Se il pin automatico è già riuscito**, aprire la manutenzione come sopra, eseguire il passo 2
+e chiuderla.
+
+**Se il pin automatico è fallito** per un argomento rifiutato nell'overlay
+(`<STATE_DIR>/pin-failed.json`), il loop resta sulla copia di prima. Aprire la manutenzione,
+eseguire il passo 1, fare il pin a mano, eseguire il passo 2 e chiuderla.
+
+1. **Prima del pin**, a loop fermo, come root cercare gli argomenti nell'overlay
    (`config.local.toml`, mode `600` dell'utente `DEVLOOP_USER`), se esiste.
 
    ```bash
-   systemctl stop <SERVICE_NAME>
    grep -nE -- '--(setting-sources|mcp-config|plugin-dir|plugin-url|add-dir)([^[:alnum:]_-]|$)' \
        <STATE_DIR>/config.local.toml
    ```
 
-   Togliere da `write_args` e `review_args` di Claude `--setting-sources`, `--mcp-config`,
-   `--plugin-dir`, `--plugin-url` e `--add-dir`. Da quelli di agy togliere `--add-dir`.
-   Togliere anche gli eventuali valori associati. `--settings` era già rifiutato.
+   Come l'operatore (l'overlay è suo), togliere da `write_args` e `review_args` di Claude
+   `--setting-sources`, `--mcp-config`, `--plugin-dir`, `--plugin-url` e `--add-dir`. Da quelli
+   di agy togliere `--add-dir`. Togliere anche gli eventuali valori associati. `--settings` era
+   già rifiutato. Controllare anche `prompts.adr.dir` nell'overlay e nel file di progetto. Se è
+   sotto un percorso riservato alla configurazione delle CLI, impedisce l'avvio con la copia
+   nuova. Prima del pin, l'operatore indica una directory fuori da quei percorsi e verifica che
+   sia in `[merge] operator_only_paths`.
 
-**Il pin a mano**, a loop fermo, si fa come root con `devloop pin origin/main` (con più progetti
-`devloop --project <progetto> pin origin/main`). Per un progetto su tag si fa al passo 5
-della sua procedura.
+**Il pin a mano**, a loop fermo, si fa come root con `devloop --project <progetto> pin
+origin/main` (con un solo progetto `devloop pin origin/main`). Per un progetto su tag si fa al
+passo 5 della sua procedura.
 
 2. **Dopo il pin e prima dell'avvio**, come root, eseguire `devloop cleanup` (con più progetti
    `devloop --project <progetto> cleanup`). Il comando dell'host usa la copia appena fissata
    e gira come `DEVLOOP_USER` nel clone del progetto. Rimuove i worktree gestiti e si perdono
-   le modifiche locali presenti solo nei worktree rimossi.
+   le modifiche locali presenti solo nei worktree rimossi. Per un progetto su tag, eseguire
+   questo passo fra i passi 5 e 6 della sua procedura.
 
    In un progetto che versiona i percorsi riservati alla configurazione delle CLI, `cleanup`
    scrive un `ALERT:` e crea una directory di evidenza sotto `<STATE_DIR>/logs/cli-config/`
-   per ogni worktree creato prima del pin. Le righe `ALERT:` sono un segnale di sveglia per i
-   ruoli. Il primo `seal` di un worktree vecchio e pulito toglie i file con lo sparse checkout
-   senza produrre avvisi o evidenza.
+   per ogni worktree creato prima del pin. Nel `cleanup` a mano, le righe `ALERT:` escono
+   sull'output del comando. La sveglia legge `run.log`, quindi queste righe non svegliano i ruoli.
+   Chi esegue il passo le riporta all'operatore insieme alle directory di evidenza. Il primo
+   `seal` di un worktree vecchio e pulito toglie i file con lo sparse checkout senza produrre
+   avvisi o evidenza.
 
    L'operatore ispeziona e rimuove a mano le directory `.kept-*` segnalate. Il comando esce con
    codice diverso da zero se una rimozione fallisce o se rimangono directory conservate.
 
-Come root, chiudere la [manutenzione dell'host](#ogni-cambio-con-un-passo-sullhost) per riavviare
-il servizio. Per un progetto su tag, l'avvio segue il passo 6 della sua procedura.
+Come root, chiudere la manutenzione con `devloop --project <progetto> maintenance end` per
+riavviare il servizio. Per un progetto su tag, l'avvio segue il passo 6 della sua procedura.
+
+**Rollback.** Durante la manutenzione, fare come root il pin della copia di prima con
+`devloop --project <progetto> pin <sha12>`. Il comando legge l'overlay con la copia in uso.
+Se servono, l'operatore rimette nell'overlay gli argomenti tolti prima del pin quando la copia
+in uso li accetta ancora. Se la copia in uso li rifiuta, l'operatore li rimette dopo il pin,
+prima di chiudere la manutenzione. Per un progetto su tag vale il rollback della sua procedura.
 
 ## Un progetto con la sorgente a un tag nuovo (#666)
 
