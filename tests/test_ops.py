@@ -1807,10 +1807,12 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'Remove the marker as root with the service stopped just before the rollback pin')
         self.assertIn('Non eseguire `maintenance end` né `systemctl start` prima del passo 6.',
                       rollback)
-        restart = r'\b(?:maintenance\s+end|systemctl\s+start)\b'
+        before_step_six, step_six, _ = rollback.partition('Al passo 6 ')
+        self.assertTrue(step_six, 'Document when tag rollback step 6 begins')
+        restart = r'\b(?:maintenance\s+end|systemctl\s+(?:-\S+\s+)*(?:re)?start)\b'
         prohibited = rf'`(?:{re.escape(self.HOST)} )?{restart}(?: <SERVICE_NAME>)?`'
         instructions = re.sub(rf'(?i)\b(?:non|senza) eseguire {prohibited}'
-                              rf'(?: né {prohibited})?', '', rollback)
+                              rf'(?: né {prohibited})?', '', before_step_six)
         self.assertNotRegex(instructions, restart,
                             'Do not restart the service before tag rollback step 6')
         tag_pin = f'{self.HOST} pin <tag di prima>'
