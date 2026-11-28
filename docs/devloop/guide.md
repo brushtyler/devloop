@@ -2677,8 +2677,8 @@ the worktrees of finished work stay in `worktrees/`. devloop cleans `state_dir` 
 planning, when no action is running (in the [continuous mode](#continuous-mode) only at a tick
 with none running), at most every `interval_minutes` (default 60; 0: at every such tick; the
 time of the last one is in `state_dir/gc-state.json`), and at once with `devloop gc`, which
-holds the dispatcher lock like a tick. It refuses an effective UID other than the owner of
-`state_dir/worktrees/`. `tick --dry-run` never cleans up. Each removal is a line
+holds the dispatcher lock like a tick. `devloop gc` refuses an effective UID other than the
+owner of `state_dir/worktrees/`. `tick --dry-run` never cleans up. Each removal is a line
 of the log that starts with `gc:`; a cleanup that fails is logged and never stops the tick.
 
 - **Pinned copies** (`pins`, on by default). After a successful pin, by hand or
@@ -2700,7 +2700,8 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   open in the ledger (`state_dir/ledger-open-turns.json`), nor one whose state cannot be read;
   when the ledger cannot be read, no worktree is removed. A worktree with another name is left
   to `devloop cleanup`. Without an agent user, devloop grants itself owner permissions on its
-  own read-only directories as needed to remove a worktree, without following symbolic links.
+  own read-only and unreadable directories as needed to remove a worktree. It never changes
+  file modes or follows symbolic links during this fallback.
 - **Logs** (`logs`, off by default: turn it on in the
   [local overlay](#local-config-as-an-overlay)). The files directly in `state_dir/logs` not
   modified for `log_days` days (default 14) are removed, except every file of an open issue or

@@ -653,20 +653,38 @@ class Workspace:
         """Remove ``path``, opening restrictive permissions when removal fails.
 
         With an agent user (#415), ``AgentUser.release`` opens the group class. Otherwise,
-        give the dispatcher owner permissions on entries that block deletion.
+        give the dispatcher owner permissions on directories that block deletion.
         """
+        retried = set()
+
+        def open_directory(candidate):
+            info = candidate.lstat()
+            mode = stat.S_IMODE(info.st_mode)
+            if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                    and mode & stat.S_IRWXU != stat.S_IRWXU):
+                os.chmod(candidate, mode | stat.S_IRWXU)
+                return True
+            return False
+
         def retry(func, name, exc):
-            if not isinstance(exc, PermissionError) or func not in (os.unlink, os.rmdir):
-                raise exc
             entry = Path(name)
-            uid = os.geteuid()
-            for candidate in (entry.parent, entry):
-                info = candidate.lstat()
-                mode = stat.S_IMODE(info.st_mode)
-                if (info.st_uid == uid and not stat.S_ISLNK(info.st_mode)
-                        and mode & stat.S_IRWXU != stat.S_IRWXU):
-                    os.chmod(candidate, mode | stat.S_IRWXU, follow_symlinks=False)
-            func(name)
+            if func is os.rmdir and isinstance(exc, FileNotFoundError) and entry in retried:
+                # The outer walk can still have an rmdir pending for this subtree.
+                return
+            if not isinstance(exc, PermissionError):
+                raise exc
+            if func in (os.unlink, os.rmdir):
+                open_directory(entry.parent)
+                if func is os.rmdir:
+                    open_directory(entry)
+                func(name)
+                return
+            if (func in (os.open, os.scandir, os.lstat) and entry not in retried
+                    and open_directory(entry)):
+                retried.add(entry)
+                shutil.rmtree(entry, onexc=retry)
+                return
+            raise exc
 
         try:
             if self.agent_user is None:

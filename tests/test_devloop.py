@@ -1063,6 +1063,70 @@ class SparseWorktreeTests(unittest.TestCase):
                         links.chmod(0o755)
 
     @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
+    def test_removing_a_read_only_directory_preserves_a_hard_linked_files_mode(self):
+        work = self.ws.path('issue-36')
+        cache = work / 'cache'
+        cache.mkdir(parents=True)
+        outside = self.tmp / 'outside-file'
+        outside.write_text('cached\n')
+        outside.chmod(0o444)
+        os.link(outside, cache / 'entry')
+        cache.chmod(0o555)
+        try:
+            self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+            self.assertEqual(outside.stat().st_mode & 0o777, 0o444)
+        finally:
+            if cache.exists():
+                cache.chmod(0o755)
+
+    def test_removal_retries_when_chmod_has_no_nofollow_support(self):
+        work = self.ws.path('issue-37')
+        cache = work / 'cache'
+        cache.mkdir(parents=True)
+        (cache / 'entry').write_text('cached\n')
+        cache.chmod(0o555)
+        chmod, unlink = os.chmod, os.unlink
+
+        def chmod_without_nofollow(path, mode, **kwargs):
+            if kwargs.get('follow_symlinks') is False:
+                raise NotImplementedError('chmod without following links is unavailable')
+            return chmod(path, mode, **kwargs)
+
+        def unlink_from_writable_directory(path, **kwargs):
+            # Make the permission failure independent of the UID running the test.
+            if Path(path).name == 'entry' and not cache.stat().st_mode & 0o200:
+                raise PermissionError(errno.EACCES, 'read-only cache', path)
+            return unlink(path, **kwargs)
+
+        try:
+            with mock.patch('devloop.workspace.os.chmod', side_effect=chmod_without_nofollow), \
+                    mock.patch('devloop.workspace.os.unlink',
+                               side_effect=unlink_from_writable_directory):
+                self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+        finally:
+            if cache.exists():
+                cache.chmod(0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read directories without read permission')
+    def test_unreadable_directories_are_removed_without_an_agent_user(self):
+        work = self.ws.base_copy('issue-38')
+        closed, write_only = work / 'closed', work / 'write-only'
+        closed.mkdir()
+        write_only.mkdir()
+        (closed / 'entry').write_text('cached\n')
+        closed.chmod(0o000)
+        write_only.chmod(0o333)
+        try:
+            self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+        finally:
+            for directory in (closed, write_only):
+                if directory.exists():
+                    directory.chmod(0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
     def test_a_read_only_directory_does_not_prevent_replacement_or_removal(self):
         for n, operation in ((30, 'replace'), (31, 'remove')):
             with self.subTest(operation=operation):

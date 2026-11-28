@@ -2333,8 +2333,9 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     registered worktree, Git may need the trusted pointer restored after evidence collection.
     If Git leaves an unlocked worktree on disk, devloop falls back to removing the directory,
     then prunes the Git registration. It opens restrictive permissions through the agent
-    user when needed. Without an agent user, the dispatcher opens its own read-only
-    directories as needed, without following symbolic links.
+    user when needed. Without an agent user, the dispatcher opens its own read-only and
+    unreadable directories as needed. It never changes file modes or follows symbolic links
+    during this fallback.
     Evidence collection reads the files on disk. A removal failure logs an
     `ALERT:` without changing the outcome of the step that used the worktree.
     `cleanup` and `gc` must run as the owner of `<state_dir>/worktrees/`. Both refuse another
