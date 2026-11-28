@@ -1926,10 +1926,12 @@ repository would run in CI before any review. Nor does it push a commit whose tr
 the configuration of the agent CLIs (`workspace.CLI_CONFIG`: `.claude`, `.mcp.json`,
 `CLAUDE.local.md`, `.codex`, `.gemini`, `.agents`, `.agent`, `_agents`, `_agent` as the first
 component of the path, a link included) against the start its step checked, whatever
-`protected_paths` says, the overlay's included. The check compares the trees of the commit the
-push sends and of starts saved as commits, and runs again on the same commits before the
-second attempt and before the push a retry repeats after a transient error of GitHub; the
-commits in between are not checked one by one. Such a change goes to `agent:needs-operator`
+`protected_paths` says, the overlay's included. Before the first push, devloop fixes the
+candidate SHA and compares its tree against the applicable starting commits. The first push,
+the second attempt, and a retry after a transient GitHub error all use the checked SHA. The
+second attempt and retry repeat the checks against the same starting commits. The CI waiting
+window is recorded for the SHA sent. The checks compare trees at the ends of each range.
+Such a change goes to `agent:needs-operator`
 and is applied by a person. The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
 like any other file: a PR that changes them is operator-only, in the delegation of the
 coordinator's reserved merge.
@@ -2300,45 +2302,51 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     commits, unchanged: a commit of devloop does not delete them, and the checkout of the
     repository is untouched. Git can still write them in a worktree in a few cases: a conflict
     of a merge on one of them, a patch applied, a reset that leaves an untracked file.
+    Devloop requires exactly one shared metadata entry whose `gitdir` points back to the
+    worktree's `.git`. It resolves relative pointers from the metadata entry's directory.
+    A missing or ambiguous match prevents sealing and devloop's Git commands in that worktree.
   - **Before each start and after each turn.** Just before each start of a CLI (its retry
     included) and after each turn, devloop checks that the worktree's `.git` file is a regular
-    file of at most 64 KiB that git reads (`gitdir: <path>`, all of it UTF-8, no NUL) and whose
-    path, as written, exists and leads to the worktree's metadata (one a turn removed or changed
-    would let a CLI look for the root of the project in a directory above, up to the checkout of
-    the repository): an altered one is moved straight to the evidence below, never kept in the
-    worktree under another name, and the file is written again, with the mode git gives it. Then
-    it sets the sparse checkout again (a worktree created before is fixed the same way), and
-    moves what is still there, written by a turn or by git, out of the worktree without
-    following links, to a new directory under `<state_dir>/logs/cli-config/`, as evidence, with
-    an `ALERT:` line in the log. The turn then runs. An entry that cannot be moved, the altered
-    `.git` included, refuses the turn before the start, and fails it after the turn, so that
-    its result is not used (`agents.WorktreeConfigRefused`, an escalation of class
-    `configuration` that names what was moved and what was left); what was left stays where it
-    was, and the next check finds it again. The copy of a review that holds what was left stays,
-    as evidence, also when its turn failed or was cancelled for another reason. The check is on
-    the directory as it is at that moment: what a process left alive by a turn could still write
-    between the check and the start of the CLI is the boundary between the turns, not covered
-    here.
+    file of at most 64 KiB owned by the dispatcher's effective UID. It must contain a valid
+    UTF-8 `gitdir: <path>` pointer without NUL bytes. The path as written must exist and lead
+    to the worktree's metadata. A missing or altered pointer can cause a CLI to look for the
+    project root in a parent directory. Devloop moves an altered file to the evidence directory
+    and writes the missing or altered pointer again using Git's creation mode and the applicable
+    umask or default ACL. Then it reapplies sparse checkout, including in worktrees created
+    before the fix, and moves remaining CLI configuration to a new evidence directory under
+    `<state_dir>/logs/cli-config/` without following links. It logs an `ALERT:`.
+    If an entry cannot be moved, devloop refuses to start the turn or discards its result
+    after the turn (`agents.WorktreeConfigRefused`). The entry stays in place for the next
+    check. Review, preflight, advisory and conclave copies stay as evidence when the turn
+    reports that files could not be moved, including when the turn also failed for another
+    reason. The review's refusal is a `configuration` escalation. The checks apply to the
+    worktree at the moment they run. Isolation from processes that survive a turn is outside
+    their scope.
   - **Before a worktree is replaced or removed.** Before devloop replaces a worktree, and before
-    it removes one, `python3 -m devloop cleanup` included, what the directory holds of these
-    paths on disk is moved to a new directory under `<state_dir>/logs/cli-config/`, with an
-    `ALERT:`. Only the disk: no git command runs first, its `.git` is not repaired and its
-    metadata are not looked up, since a directory git no longer knows may share its name with
-    another worktree. What cannot be moved is named in the `ALERT:`, and the worktree is replaced
-    or removed all the same. A change already staged in its index is not kept apart.
+    it removes one, including in `python3 -m devloop cleanup`, it tries to collect each of
+    these paths found on disk and any altered `.git` it can identify. It moves the entries
+    to a new directory under `<state_dir>/logs/cli-config/` and logs an `ALERT:`. If collection
+    is incomplete or `.git` identity cannot be established, devloop moves the whole remaining
+    directory aside as `<worktree>.kept-<stamp>-<random>` in the same parent, logs its path,
+    and runs `git worktree prune`. A link in the worktree's place is removed as a link. For a
+    registered worktree, Git may need the trusted pointer restored after evidence collection
+    before it can remove the directory. A change staged in the index is not collected.
+    `cleanup` reports removal only after the original path is gone. It reports paths that it
+    could not remove and exits non-zero if any remain.
   - **Commit, push and merge.** The `git add` of devloop leaves these paths out, and a push that
     changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`).
     The check is on the difference of the trees of the commit the push sends and of fixed
-    starts, saved as commits when the step checked them: the merge base with the base branch for
-    an implementation, the head the fix started from and the base commit merged before it, the
-    base commit a sync merged. It runs again on the same commits before the second attempt and
-    before the push a retry repeats, whatever the base branch or HEAD of the worktree did since,
-    and the commit pushed is the one checked. As for `protected_paths`, a commit in between that
-    adds such a path and a later one that removes it are not seen. A PR that changes them is
+    starts, fixed before the first push. For implementation the start is the merge base of the
+    candidate with the base branch. For a fix it is the head the fix started from and, if
+    applicable, the base commit merged before it. For sync it is the base commit merged. The
+    second attempt and retry check and send the same candidate SHA even if HEAD or the base
+    branch moves. As for `protected_paths`, a change added and then removed inside the range is
+    absent from the endpoint diff. A PR that changes these paths is
     merged by the operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`),
     never by the coordinator's merge. A sync whose conflicts touch them, a conflict of a file
-    with a directory too (`.agents~HEAD`), goes to the operator, without a turn; in the diff of a
-    PR only the first component of the path counts, so `.agents~examples/` is an ordinary path.
+    with a directory too, goes to the operator without a turn. A conflict name such as
+    `.agents~HEAD` counts when Git generated it and the name is absent from both merge sides.
+    A tracked path such as `.agents~examples` is an ordinary path in both diffs and conflicts.
   - **What it means for a project.** A project that versions these files can still be served,
     but its agents do not see them on disk, and do not change them: an issue that asks to change
     them is the operator's, and a `[prepare]` step or a test that needs them as data fails in

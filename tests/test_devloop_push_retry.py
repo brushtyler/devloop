@@ -59,6 +59,18 @@ class PushWS(SupWS):
         self.copies.append((name, commit))
         return Path('/wt') / name
 
+    def move_after_commit(self, paths=()):
+        """Leave HEAD at a clean commit right after producing the candidate with ``paths``."""
+        commit_all = self.commit_all
+
+        def commit_then_move(*args, **kwargs):
+            commit = commit_all(*args, **kwargs)
+            self._head = 'e' * 40
+            return commit
+
+        self.commit_all = commit_then_move
+        self.changed_files = lambda path, since=None, until='HEAD': paths if until == SHA2 else ()
+
 
 class Restart:
     """A ``state_dir`` for the pushes kept, and a new dispatcher on it, with the same GitHub,
@@ -146,6 +158,15 @@ class ImplementTests(Restart, Case):
         self.assertEqual(self.gh.labels[100], {REVIEW})
         self.assertEqual(self.gh.labels[7], set())
         self.assertEqual(self.kept().numbers(), [])
+
+    def test_the_first_implementation_push_checks_the_candidate_before_sending_it(self):
+        d = self.start(AUTO)
+        self.ws.move_after_commit(('.agents/example',))
+        self.ws.branch_base = mock.Mock(wraps=self.ws.branch_base)
+        self.tick(d)
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+        self.assertEqual(self.ws.branch_base.call_args.args[1], SHA2)
 
     def test_one_5xx_then_a_push_opens_the_pr_without_an_escalation(self):
         # Criterion 1 of #645.
@@ -296,13 +317,17 @@ class ImplementTests(Restart, Case):
         push = self.ws.push
 
         def push_then_move(*args, **kwargs):
-            push(*args, **kwargs)
-            self.ws._head = moved  # HEAD moves during the pause
+            try:
+                return push(*args, **kwargs)
+            except TransientPushError:
+                self.ws._head = moved  # HEAD moves before the retry's check and push
+                raise
         self.ws.push = push_then_move
         self.tick(d)
-        # The checks of the step read HEAD, the commit it made; the second attempt, the commit.
-        self.assertEqual(self.ws.ends[-1], SHA2)
-        self.assertEqual(set(self.ws.ends[:-1]), {'HEAD'})
+        self.assertEqual(self.ws._head, moved)
+        self.assertEqual(set(d._ci_since), {SHA2})
+        # The two protected-path checks bracket the generated-file listing.
+        self.assertEqual(self.ws.ends, [SHA2, 'HEAD', SHA2])
         self.assertEqual(self.ws.pushed_commits, [SHA2, SHA2])
         self.assertEqual(len(self.gh.created), 1)
 
@@ -345,6 +370,15 @@ class SyncTests(Restart, Case):
             self.ws._head = SHA1  # the branch on GitHub did not move: the push failed
         d._escalate_failure(Action('sync', 100), p, ctx.exception)
         return d, p
+
+    def test_the_first_sync_push_checks_the_merge_commit_before_sending_it(self):
+        d = self.make(AUTO)
+        self.ws = d.ws = PushWS()
+        self.ws.conflicts = ()
+        self.ws.move_after_commit(('.agents/example',))
+        d._do_sync(pr(merge='conflict'))
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.escalations(100)[-1]['class'], 'protected_paths')
 
     def test_a_retry_after_a_restart_pushes_the_merge_already_made(self):
         self.failed(FIVE_XX, FIVE_XX, None)
@@ -410,6 +444,27 @@ def changes():
 
 
 class FixTests(Restart, Case):
+    def test_the_first_fix_push_and_record_keep_the_checked_candidate(self):
+        d = self.make(STRICT, fixed())
+        self.ws = d.ws = PushWS()
+        self.ws.move_after_commit()
+        p = changes()
+        self.gh.labels[100] = set(p.labels)
+        d._do_fix(p)
+        self.assertEqual(self.ws.pushed_commits, [SHA2])
+        (record,) = self.gh.records(100, 'fix')
+        self.assertEqual(record['head_sha'], SHA2)
+
+    def test_the_first_fix_push_checks_the_candidate_before_sending_it(self):
+        d = self.make(STRICT, fixed())
+        self.ws = d.ws = PushWS()
+        self.ws.move_after_commit(('.agents/example',))
+        p = changes()
+        self.gh.labels[100] = set(p.labels)
+        d._do_fix(p)
+        self.assertEqual(self.ws.pushed_commits, [])
+        self.assertEqual(self.escalations(100)[-1]['class'], 'protected_paths')
+
     def failed(self, *errors, landed=False):
         """The fix of PR #100 whose push failed twice for ``errors``, escalated to the operator
         (``STRICT``). ``landed``: the push reached the branch anyway, whose head on GitHub is

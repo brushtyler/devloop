@@ -16,7 +16,7 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 from devloop import config, markdown, receipt  # noqa: E402
-from devloop.agents import AgentError, AgentRunner  # noqa: E402
+from devloop.agents import AgentError, AgentRunner, WorktreeConfigRefused  # noqa: E402
 from devloop.dispatch_advisory import (MAX_ATTEMPTS, RETRY_SECONDS,  # noqa: E402
                                        TEXTS, AdvisoryFailures, AdvisoryResults,
                                        normalize_advisory)
@@ -171,6 +171,14 @@ class OffTests(Base):
 
 
 class AdvisoryTests(Base):
+    def test_a_refused_advisory_copy_is_kept(self):
+        self.make(WorktreeConfigRefused('cannot move .agents'))
+        self.tick()
+        self.assertNotIn('pr-100-advisory', self.ws.removed)
+        self.assertTrue(any('advisory copy pr-100-advisory is kept' in m for m in self.logs))
+        ((_, record),) = records(self.gh, 'advisory')
+        self.assertEqual(record['outcome'], 'failed')
+
     def test_one_comment_review_per_head_with_the_agents_identity(self):
         self.make(answer(), answer('ok'))
         snap, actions = self.tick()

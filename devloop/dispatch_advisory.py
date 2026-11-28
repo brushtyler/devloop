@@ -41,7 +41,8 @@ from pathlib import Path
 from .agents import AgentError
 from .apps import REVIEW
 from .budget import BUDGET, BudgetRefused
-from .context import _template, format_operator_decisions, format_previous_rounds, prompt_values
+from .context import (_template, _worktree_left, format_operator_decisions,
+                      format_previous_rounds, prompt_values)
 from .dispatch_actions import Models
 from .i18n import ENGLISH, Catalog
 from .journal import JournalError, TurnBlocked
@@ -587,6 +588,7 @@ class AdvisoryMixin:
         name = f'pr-{pr.number}-advisory'
         path = self.ws.commit_copy(name, head, branch=pr.head_ref)
         advisory, error, header = None, '', ''
+        keep = False
         try:
             prompt = _template('advisory', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number, head=head,
                                base_branch=cfg.base_branch, why=why,
@@ -606,11 +608,18 @@ class AdvisoryMixin:
                                    name, where=(pr.number, 'advisory'))
             advisory = normalize_advisory(raw)
             header = self.runner.header(used)
-        except AgentError as exc:
+        except BaseException as exc:
+            keep = _worktree_left(exc)
+            if not isinstance(exc, AgentError):
+                raise
             error = _short(exc)
             self.log(f'  advisory review by {key} failed: {error}')
         finally:
-            self.ws.remove(name)
+            if keep:
+                self.log(f'  the advisory copy {name} is kept: its CLI configuration could '
+                         'not be moved out of it')
+            else:
+                self.ws.remove(name)
         self.log(f'  advisory review of {key}: ' + (advisory['opinion'] if advisory else 'failed'))
         kept = {'head': head, 'reviewer': key, 'advisory': advisory, 'error': error,
                 'header': header}

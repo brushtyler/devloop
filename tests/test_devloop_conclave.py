@@ -337,6 +337,14 @@ class UnanimousTests(Base):
 
 
 class OutcomeTests(Base):
+    def test_a_refused_conclave_copy_is_kept(self):
+        self.make(agents.WorktreeConfigRefused('cannot move .agents'))
+        self.block_pr()
+        self.run_conclave(times=1)
+        self.assertNotIn('pr-100-conclave', self.ws.removed)
+        self.assertTrue(any('conclave copy pr-100-conclave is kept' in m for m in self.logs))
+        self.assertEqual(self.record()['proposal']['state'], 'missing')
+
     def test_one_block_vote_is_blocked_and_the_other_vote_is_still_collected(self):
         self.make(proposal(), vote('BLOCCA', 'Allarga il perimetro.'), vote())
         self.block_pr()

@@ -457,8 +457,12 @@ class SharedStateTests(unittest.TestCase):
             ws = Workspace(repo, '.state', 'main',
                            run=lambda argv, **kw: SimpleNamespace(returncode=0,
                                                                   stdout='a' * 40, stderr=''))
-            self.assertEqual(ws.review_copy('/wt/pr-5')[0], 'pr-5-review')
-            self.assertEqual(ws.review_copy('/wt/pr-5', 'agy')[0], 'pr-5-review-agy')
+            # Exercise naming here. SparseWorktreeTests exercises real Git registration.
+            with mock.patch.object(ws, '_add') as add:
+                self.assertEqual(ws.review_copy('/wt/pr-5')[0], 'pr-5-review')
+                self.assertEqual(ws.review_copy('/wt/pr-5', 'agy')[0], 'pr-5-review-agy')
+            self.assertEqual([call.args[0].name for call in add.call_args_list],
+                             ['pr-5-review', 'pr-5-review-agy'])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ('pr-5-review-agy', 'pr-5-review-codex', 'pr-50-review-agy'):

@@ -93,6 +93,13 @@ class PreflightTests(unittest.TestCase):
     def planned(self, d, cfg=PCFG):
         return [(a.kind, a.number) for a in plan(d.snapshot(), cfg)]
 
+    def test_a_refused_preflight_copy_is_kept(self):
+        d = self.make(agents.WorktreeConfigRefused('cannot move .agents'))
+        self.assertEqual([a.kind for a in d.tick()], ['preflight'])
+        self.assertNotIn('issue-7-preflight', self.ws.removed)
+        self.assertTrue(any('preflight copy issue-7-preflight is kept' in m for m in self.logs))
+        self.assertIn(NEEDS_OPERATOR, self.gh.labels[7])
+
     def records(self):
         return [r for c in self.gh.thread if (r := markdown.read_marker(c['body'], 'preflight'))]
 
@@ -381,6 +388,11 @@ class PreflightTests(unittest.TestCase):
 
         def git(argv, **kw):
             calls.append(argv[1:])
+            if argv[1:3] == ['worktree', 'add']:
+                meta = ws.common_dir() / 'worktrees/issue-7-preflight'
+                meta.mkdir(parents=True)
+                (meta / 'gitdir').write_text(str(ws.path('issue-7-preflight') / '.git') + '\n')
+                (meta / 'commondir').write_text('../..\n')
             return SimpleNamespace(returncode=0, stdout='', stderr='')
         with tempfile.TemporaryDirectory() as tmp:
             ws = Workspace(Path(tmp), CFG.state_dir, 'main', run=git)

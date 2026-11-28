@@ -638,9 +638,21 @@ def _worktree_left(exc):
     (``_worktree_config_refused``), or failed for another reason, a cancellation included, with
     the refusal of the seal after the turn attached (``worktree_refused``,
     ``AgentRunner.run``), also when the chain of models wraps it. The directory is evidence."""
-    return (_worktree_config_refused(exc)
-            or getattr(exc, 'worktree_refused', None) is not None
-            or getattr(exc.__cause__, 'worktree_refused', None) is not None)
+    return _worktree_refusal(exc) is not None
+
+
+def _worktree_refusal(exc):
+    """The refusal itself, including through wrappers that preserve an explicit cause."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, WorktreeConfigRefused):
+            return exc
+        refused = getattr(exc, 'worktree_refused', None)
+        if refused is not None:
+            return refused
+        exc = exc.__cause__
+    return None
 
 
 def _cli_state_refused(exc):

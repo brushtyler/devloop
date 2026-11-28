@@ -1507,9 +1507,21 @@ def _command(parser, args, argv, command, timeout):
                                language=cfg.language,
                                notifier=getattr(dispatcher, 'notifier', None))
         if args.command == 'cleanup':
+            failed = False
             for name in dispatcher.ws.names():
-                dispatcher.ws.remove(name)
-                log(f'removed worktree {name}')
+                try:
+                    removed = dispatcher.ws.remove(name)
+                except (OSError, WorkspaceError) as exc:
+                    log(f'could not remove worktree {name}: {exc}')
+                    failed = True
+                else:
+                    if removed:
+                        log(f'removed worktree {name}')
+                    else:
+                        log(f'could not remove worktree {name}: it is still on disk')
+                        failed = True
+            if failed:
+                sys.exit(1)
             return
         if args.command == 'gc':
             # Under the dispatcher lock: no action runs (#380).

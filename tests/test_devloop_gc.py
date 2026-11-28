@@ -217,6 +217,7 @@ class GCWS:
 
     def remove(self, name):
         (self.root / name).rmdir()
+        return True
 
 
 class GCGH:

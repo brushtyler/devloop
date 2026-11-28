@@ -228,7 +228,7 @@ from .budget import reserve as budget_reserve
 from .budget import status_lines as budget_status_lines
 from .config import INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
 from .context import (_cli_state_refused, _describe_bases, _failure_text, label_styles,
-                      _open_findings_reason, _worktree_config_refused,
+                      _open_findings_reason, _worktree_config_refused, _worktree_refusal,
                       _render_issue_comments, both_labels_warning, issue_decisions,
                       label_transition, refused_approvals, transition_labels)
 from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approval, rerun_of
@@ -2013,10 +2013,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         conclaves=self._conclave_items(prs),
                         advisories=self._advisory_items(prs))
 
-    def _pushed(self, path):
-        """Record that the head of worktree ``path`` was pushed now (#263): the wait for its CI
-        counts from here."""
-        self._ci_since[self.ws.head(path)] = self.clock()
+    def _pushed(self, commit):
+        """Record the push time of ``commit`` for the CI waiting window (#263)."""
+        self._ci_since[commit] = self.clock()
 
     def _ci_wait(self, pr):
         """``(why, missing)`` for a PR in agent:review whose head has no CI, with ``local_tests``
@@ -3949,6 +3948,23 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         gets its dependencies before its first turn, whatever the step, and an invocation that
         changed one of ``[prepare] inputs`` has them repaired before the next one."""
         failed = None
+        refused = None
+
+        @contextmanager
+        def keep_refusal():
+            # A later model failure can replace the turn error but the copy is still evidence
+            # if any attempt could not move its configuration (GHSA-3xpr-v9h8-27jh).
+            nonlocal refused
+            try:
+                yield
+            except BaseException as exc:
+                found = _worktree_refusal(exc)
+                if found is not None:
+                    refused = found
+                elif refused is not None:
+                    exc.worktree_refused = refused
+                raise
+
         retried = {}  # the models already denied a permission in this call: their denial
         emptied = set()  # the last models of the chain already rerun after no output (#222)
         while models.left:
@@ -3976,10 +3992,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             suffix += '-retry' * ((candidate.model in retried) + (candidate.model in emptied))
             # Before every invocation (#696): a previous one, without a result, may have
             # changed one of ``[prepare] inputs``.
-            self._prepare(path, where, attempt)
-            entry = self._open_turn(where, candidate, mode, label + suffix, role)
+            with keep_refusal():
+                self._prepare(path, where, attempt)
+                entry = self._open_turn(where, candidate, mode, label + suffix, role)
             try:
-                output = self.runner.run(candidate, mode, text, schema, path, label + suffix)
+                with keep_refusal():
+                    output = self.runner.run(candidate, mode, text, schema, path, label + suffix)
             except TurnCancelled as exc:
                 # No longer needed (#521): no other model runs, and the turn is not a failure.
                 self._close_turn(entry, 'cancelled', exc)
@@ -4061,7 +4079,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return output, candidate
         if failed is not None and not models.agent.fallback_models:
             raise failed  # an agent without fallback models: as before #121
-        raise ModelsUnavailable(models.agent.key, models.tried, getattr(failed, 'log', None))
+        error = ModelsUnavailable(models.agent.key, models.tried, getattr(failed, 'log', None))
+        if refused is not None:
+            error.worktree_refused = refused
+        raise error
 
     def _mapped_docs(self, path):
         """``{document: [paths]}`` of ``[docs] map`` for the diff of the worktree ``path``
