@@ -1815,19 +1815,25 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(tag, r'\bpasso 2\b[^.!?]*\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
-        close_upgrade = (r"(?i)\bal passo 6, dopo le modifiche all['’]overlay, chiudere con "
-                         rf'`{re.escape(self.END)}`')
+        step_and_overlay = r'\bal passo 6\b,? dopo\b[^,.!?]*\boverlay\b,?'
+        close = r'(?<!non )\bchiudere\b'
+        close_upgrade = (rf'(?i)({step_and_overlay} {close}|{close} {step_and_overlay})'
+                         rf' con `{re.escape(self.END)}`')
         self.assertRegex(upgrade, close_upgrade,
                          'Close maintenance after the overlay changes in tag step 6')
-        self.assertRegex(rollback, r'(?i)\briaprire la manutenzione prima di iniziare\b',
+        self.assertRegex(rollback,
+                         r'(?i)(?<!non )\briaprire la manutenzione prima di iniziare\b'
+                         r',? (?:solo )?se è già stata chiusa\b',
                          'Reopen maintenance before starting the rollback if it was closed')
         close_rollback = (r'(?i)\bal passo 6 del rollback, dopo il ripristino degli argomenti, '
                           r'chiudere con `maintenance end`')
         self.assertRegex(rollback, close_rollback,
                          'Close maintenance after restoring the overlay arguments in rollback')
+        self.assertRegex(tag, r'(?i)\bprima del passo 6, non eseguire\b'
+                         r'|\bnon eseguire\b[^.!?]*\bprima del passo 6\b')
         allowed_start = (r'(?i)\b(?:al posto di |non eseguire (?:`maintenance end` né )?)'
                          r'`systemctl start(?: <SERVICE_NAME>)?`')
-        other_commands = re.sub(close_upgrade, '', upgrade, count=1) + re.sub(
+        other_commands = re.sub(close_upgrade, r'\1', upgrade, count=1) + re.sub(
             close_rollback, '', rollback, count=1)
         other_commands = re.sub(allowed_start, '', other_commands)
         restart = r'\b(?:maintenance\s+end|systemctl\s+(?:-\S+\s+)*(?:re)?start)\b'
