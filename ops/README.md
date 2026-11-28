@@ -290,8 +290,9 @@ ops/
 **Ubuntu 26.04 LTS su aarch64**, con `apt`, `systemd` e il Python 3 di sistema (3.14). Su altre
 distribuzioni con `apt` e `systemd` gli script dovrebbero funzionare, ma non sono stati provati.
 
-**Git 2.35 o successivo.** Devloop usa `git sparse-checkout set --no-cone` e
-`extensions.worktreeConfig` per configurare ogni worktree.
+**Git 2.38 o successivo.** Devloop usa `git merge-tree --write-tree` per verificare i merge
+e `git sparse-checkout set --no-cone` con `extensions.worktreeConfig` per configurare ogni
+worktree.
 
 **`sudo` deve essere sudo 1.9, non sudo-rs** (#496). Ubuntu usa per default sudo-rs, che non
 supporta `sudo -E`: stampa `sudo: preserving the entire environment is not supported, '-E' is

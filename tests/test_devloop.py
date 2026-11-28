@@ -842,8 +842,10 @@ class SparseWorktreeTests(unittest.TestCase):
                 work = self.ws.base_copy(name)
                 dot, custom, link = (work / entry for entry in ('.git', '.agents', '.mcp.json'))
                 dot.unlink()
-                dot.mkdir(mode=0o700)
-                custom.mkdir(mode=0o700)
+                dot.mkdir()
+                dot.chmod(0o700)
+                custom.mkdir()
+                custom.chmod(0o700)
                 link.symlink_to(outside)
                 opened = mock.Mock(side_effect=release)
                 self.ws.agent_user = SimpleNamespace(release=opened)
@@ -870,9 +872,11 @@ class SparseWorktreeTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, 'requires an unprivileged dispatcher')
     def test_evidence_move_opens_a_dispatcher_owned_read_only_directory(self):
         work = self.ws.base_copy('issue-45')
-        custom = work / '.agents'
-        custom.mkdir(mode=0o555)
-        (work / '.mcp.json').touch(mode=0o444)
+        custom, config = work / '.agents', work / '.mcp.json'
+        custom.mkdir()
+        custom.chmod(0o555)
+        config.touch()
+        config.chmod(0o444)
         evidence, names = self.ws.seal(work)
         self.assertEqual(names, ['.agents', '.mcp.json'])
         self.assertEqual((evidence / '.agents').stat().st_mode & 0o777, 0o755)
@@ -1135,7 +1139,8 @@ class SparseWorktreeTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
     def test_a_read_only_directory_is_removed_without_an_agent_user(self):
         outside = self.tmp / 'outside-cache'
-        outside.mkdir(mode=0o555)
+        outside.mkdir()
+        outside.chmod(0o555)
         for n, operation in ((33, 'remove'), (34, 'replace')):
             with self.subTest(operation=operation):
                 name, branch = f'issue-{n}', f'agent/issue-{n}'

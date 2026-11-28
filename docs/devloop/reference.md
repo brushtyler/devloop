@@ -6,7 +6,8 @@ markers and records; the [index](../devloop.md) lists the three pages.
 
 ## Configuration
 
-Starting `devloop run` or `devloop tick` requires Git 2.35 or newer. In Git 2.35,
+Starting `devloop run` or `devloop tick` requires Git 2.38 or newer for
+`git merge-tree --write-tree`, which checks merges. Since Git 2.35,
 `git sparse-checkout set --no-cone` can set up the patterns and enable
 `extensions.worktreeConfig` for per-worktree sparse settings in one command.
 

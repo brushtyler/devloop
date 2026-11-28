@@ -47,7 +47,9 @@ LOCK_FD = 'DEVLOOP_LOCK_FD'
 REPO_LOCK_FD = 'DEVLOOP_REPO_LOCK_FD'
 # The state_dir given to the launcher (``scripts/devloop-pinned --state-dir``, ADR 0006, R1).
 STATE_ENV = 'DEVLOOP_STATE_DIR'
-MIN_GIT_VERSION = (2, 35)
+# Per-worktree sparse checkout with --no-cone requires Git 2.35.
+# Git merge-tree --write-tree requires 2.38.
+MIN_GIT_VERSION = (2, 38)
 # The tables of the project file whose absence was last reported on alert_issue (#462).
 TABLES_ALERTED = 'project-tables-alerted.json'
 # The record that the agents running as the dispatcher's user were reported on alert_issue (#490).
@@ -1333,9 +1335,9 @@ def run_notify(parser, args):
 
 
 def check_git_version():
-    """Require Git's per-worktree ``sparse-checkout set --no-cone`` before a tick."""
+    """Require the Git version needed for sparse worktrees and merge checks before a tick."""
     minimum = '.'.join(map(str, MIN_GIT_VERSION))
-    requirement = f'devloop requires Git {minimum} or newer for sparse worktrees'
+    requirement = f'devloop requires Git {minimum} or newer for sparse worktrees and merge checks'
     try:
         version = subprocess.check_output(['git', '--version'], text=True).strip()
     except (OSError, subprocess.SubprocessError) as exc:

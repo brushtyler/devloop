@@ -121,10 +121,14 @@ class LaunchTests(unittest.TestCase):
     def test_release_skips_symlinks_at_the_root_and_inside_a_directory(self):
         user = LocalUser(self.tmp)
         outside = self.tmp / 'outside'
-        outside.mkdir(mode=0o700)
-        (outside / 'file').touch(mode=0o600)
+        outside.mkdir()
+        outside.chmod(0o700)
+        outside_file = outside / 'file'
+        outside_file.touch()
+        outside_file.chmod(0o600)
         directory = self.tmp / 'entry'
-        directory.mkdir(mode=0o700)
+        directory.mkdir()
+        directory.chmod(0o700)
         (directory / 'link').symlink_to(outside, target_is_directory=True)
         link = self.tmp / 'link'
         link.symlink_to(outside, target_is_directory=True)
@@ -132,7 +136,7 @@ class LaunchTests(unittest.TestCase):
         user.release(link)
         self.assertEqual(directory.stat().st_mode & 0o777, 0o770)
         self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
-        self.assertEqual((outside / 'file').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(outside_file.stat().st_mode & 0o777, 0o600)
 
     def test_an_unknown_user_is_a_config_error(self):
         cfg = dataclasses.replace(CFG, agent_user=config.AgentUserPolicy(name='nosuchuser415x'))

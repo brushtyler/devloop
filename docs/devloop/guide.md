@@ -2652,6 +2652,11 @@ directories and exits non-zero while either remains. It sets directories it move
 mode `0700`. The operator inspects and removes them by hand. During a step, a removal failure
 logs an alert and the step keeps its outcome.
 
+Devloop logs an `ALERT:` when it collects CLI configuration as evidence. Git can write a
+reserved path during a sync conflict. In a project that tracks reserved paths, the first seal
+of a worktree created before the pin can also report entries from the original checkout that
+remain after Git applies the sparse patterns.
+
 `tick --dry-run` writes nothing and does not take that lock, so the
 [smoke test of a pin](#pin) runs it while `run` is active. Like `status`, it reads the
 [turn journal](protocol.md#turn-journal) without writing it: the running dispatcher alone does.
@@ -2716,11 +2721,6 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   list of the escalations that a limit of GitHub could cut short. When an issue or PR cannot be
   read its files stay, and when the ledger cannot be read every file of an issue or PR stays.
   `gc` leaves `<state_dir>/logs/cli-config/` in place until the operator removes that evidence.
-
-An `ALERT:` about CLI configuration can also come from Git writing a reserved path during a
-sync conflict. In a project that tracks reserved paths, the first seal of a worktree created
-before the pin can also report entries from the original checkout that remain after Git
-applies the sparse patterns.
 
 ```toml
 # .devloop/config.local.toml

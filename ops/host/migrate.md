@@ -4283,42 +4283,46 @@ pin della copia di prima, che li rifiuta (`unknown key`). Il bot si revoca con `
 
 ## Worktree senza configurazione delle CLI (GHSA-3xpr-v9h8-27jh)
 
-Per ogni progetto, usare i valori effettivi di `ops/params.env.example` per
-`DEVLOOP_CLONE`, `DEVLOOP_USER`, `DEVLOOP_PATH`, `STATE_DIR` e `SERVICE_NAME`.
-`STATE_DIR` si risolve a partire da `DEVLOOP_CLONE` se è un percorso relativo.
-
 ### Comandi
 
-1. **Prima del pin**, fermare il loop e cercare gli argomenti nell'overlay dal clone del progetto.
+Per ogni progetto dell'host, usare il suo file di parametri `<parametri>` per ricavare
+`<SERVICE_NAME>` e `<STATE_DIR>`. Se `STATE_DIR` è relativo, il percorso parte da `DEVLOOP_CLONE`.
+Per un progetto con `SOURCE_REF`, seguire anche [la procedura del
+tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
+
+1. **Prima del pin**, come root, fermare il loop e cercare gli argomenti nell'overlay
+   (`config.local.toml`, mode `600` dell'utente `DEVLOOP_USER`), se esiste.
 
    ```bash
-   sudo systemctl stop "$SERVICE_NAME"
-   cd "$DEVLOOP_CLONE"
+   systemctl stop <SERVICE_NAME>
    grep -nE -- '--(setting-sources|mcp-config|plugin-dir|plugin-url|add-dir)([^[:alnum:]_-]|$)' \
-       "$STATE_DIR/config.local.toml"
+       <STATE_DIR>/config.local.toml
    ```
 
    Togliere da `write_args` e `review_args` di Claude `--setting-sources`, `--mcp-config`,
    `--plugin-dir`, `--plugin-url` e `--add-dir`. Da quelli di agy togliere `--add-dir`.
    Togliere anche gli eventuali valori associati. `--settings` era già rifiutato.
 
-2. **A loop fermo, dopo il pin e prima del primo tick**, eseguire `python3 -m devloop cleanup`
-   con la copia appena fissata, come utente del dispatcher. Per un progetto su tag, eseguire
-   questo passo tra il pin e l'avvio del servizio della procedura qui sotto.
+**Il pin a mano**, a loop fermo, si fa come root con `devloop pin origin/main` (con più progetti
+`devloop --project <progetto> pin origin/main`). Per un progetto su tag si fa al passo 5
+della sua procedura.
 
-   ```bash
-   cd "$DEVLOOP_CLONE"
-   sudo -u "$DEVLOOP_USER" -H env "PATH=$DEVLOOP_PATH" \
-       "PYTHONPATH=$STATE_DIR/current" PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
-       python3 -m devloop --project-config "$STATE_DIR/project.toml" \
-       --local-config "$STATE_DIR/config.local.toml" cleanup
-   ```
+2. **Dopo il pin e prima dell'avvio**, come root, eseguire `devloop cleanup` (con più progetti
+   `devloop --project <progetto> cleanup`). Il comando dell'host usa la copia appena fissata
+   e gira come `DEVLOOP_USER` nel clone del progetto. Rimuove i worktree gestiti e si perdono
+   le modifiche locali presenti solo nei worktree rimossi.
 
-   Se il progetto è senza overlay, omettere `--local-config` e il suo valore. Il comando
-   rimuove i worktree gestiti, compresi quelli creati prima del pin. Il lavoro locale
-   che non è stato pubblicato con un push va perso. L'operatore ispeziona e rimuove a mano
-   le directory `.kept-*` segnalate. Il comando esce con codice diverso da zero se una
-   rimozione fallisce o se rimangono directory conservate.
+   In un progetto che versiona i percorsi riservati alla configurazione delle CLI, `cleanup`
+   scrive un `ALERT:` e crea una directory di evidenza sotto `<STATE_DIR>/logs/cli-config/`
+   per ogni worktree creato prima del pin. Le righe `ALERT:` sono un segnale di sveglia per i
+   ruoli. Il primo `seal` di un worktree vecchio e pulito toglie i file con lo sparse checkout
+   senza produrre avvisi o evidenza.
+
+   L'operatore ispeziona e rimuove a mano le directory `.kept-*` segnalate. Il comando esce con
+   codice diverso da zero se una rimozione fallisce o se rimangono directory conservate.
+
+Come root, chiudere la [manutenzione dell'host](#ogni-cambio-con-un-passo-sullhost) per riavviare
+il servizio. Per un progetto su tag, l'avvio segue il passo 6 della sua procedura.
 
 ## Un progetto con la sorgente a un tag nuovo (#666)
 

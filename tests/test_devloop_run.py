@@ -324,16 +324,16 @@ class CommandTests(unittest.TestCase):
                         'the dispatcher started with old Git')) as build, \
                         mock.patch.object(cli, 'notify_refused'), \
                         mock.patch.object(cli.subprocess, 'check_output',
-                                          return_value='git version 2.34.9\n') as version, \
+                                          return_value='git version 2.37.9\n') as version, \
                         self.assertRaisesRegex(SystemExit,
-                                               r'Git 2\.35 or newer .*git version 2\.34\.9'):
+                                               r'Git 2\.38 or newer .*git version 2\.37\.9'):
                     cli.main(argv)
                 version.assert_called_once_with(['git', '--version'], text=True)
                 build.assert_not_called()
 
     def test_minimum_git_version_with_a_vendor_suffix_is_accepted(self):
         with mock.patch.object(cli.subprocess, 'check_output',
-                               return_value='git version 2.35.0.vendor.1\n') as version:
+                               return_value='git version 2.38.0.vendor.1\n') as version:
             self.assertEqual(self.timeout(), 900)
         version.assert_called_once_with(['git', '--version'], text=True)
 
