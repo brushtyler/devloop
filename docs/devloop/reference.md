@@ -2334,8 +2334,10 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     If Git leaves an unlocked worktree on disk, devloop falls back to removing the directory,
     then prunes the Git registration. It opens restrictive permissions through the agent
     user when needed. Without an agent user, the dispatcher opens its own read-only and
-    unreadable directories as needed. It never changes file modes or follows symbolic links
-    during this fallback.
+    unreadable directories as needed. Before changing a mode, it uses `lstat` to check that the
+    entry itself is a directory, which excludes symbolic links. Only a process with the
+    dispatcher's UID could replace the entry between the check and the mode change. Processes
+    with that UID already share the same filesystem privileges.
     Evidence collection reads the files on disk. A removal failure logs an
     `ALERT:` without changing the outcome of the step that used the worktree.
     `cleanup` and `gc` must run as the owner of `<state_dir>/worktrees/`. Both refuse another

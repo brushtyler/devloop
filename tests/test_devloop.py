@@ -1126,6 +1126,25 @@ class SparseWorktreeTests(unittest.TestCase):
                 if directory.exists():
                     directory.chmod(0o755)
 
+    @unittest.skipIf(os.geteuid() == 0, 'root can traverse directories without search permission')
+    def test_directories_without_search_permission_are_removed_without_an_agent_user(self):
+        for name, files in (('issue-39', ()), ('issue-40', ('first', 'second'))):
+            with self.subTest(files=files):
+                work = self.ws.base_copy(name)
+                directory = work / 'no-search'
+                child = directory / 'child'
+                child.mkdir(parents=True)
+                (child / 'entry').write_text('cached\n')
+                for filename in files:
+                    (directory / filename).write_text('cached\n')
+                directory.chmod(0o444)
+                try:
+                    self.assertIsNone(self.ws.remove(name))
+                    self.assertFalse(work.exists())
+                finally:
+                    if directory.exists():
+                        directory.chmod(0o755)
+
     @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
     def test_a_read_only_directory_does_not_prevent_replacement_or_removal(self):
         for n, operation in ((30, 'replace'), (31, 'remove')):

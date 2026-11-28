@@ -679,7 +679,16 @@ class Workspace:
                     open_directory(entry)
                 func(name)
                 return
-            if (func in (os.open, os.scandir, os.lstat) and entry not in retried
+            if (func is os.lstat and entry.parent not in retried
+                    and open_directory(entry.parent)):
+                retried.add(entry.parent)
+                # A failed lstat leaves no pending rmdir for this entry in the outer walk.
+                if stat.S_ISDIR(entry.lstat().st_mode):
+                    shutil.rmtree(entry, onexc=retry)
+                else:
+                    os.unlink(entry)
+                return
+            if (func in (os.open, os.scandir) and entry not in retried
                     and open_directory(entry)):
                 retried.add(entry)
                 shutil.rmtree(entry, onexc=retry)
