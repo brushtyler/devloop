@@ -509,6 +509,20 @@ class AgentCommandTests(unittest.TestCase):
                 runner.run(CFG.agent('claude'), 'review', 'p', 'review', tmp, 'pr-1')
             self.assertNotIsInstance(ctx.exception, agents.WorktreeConfigRefused)
             self.assertEqual(len(logged), 2)
+            # The refusal rides along with the error of the CLI (review of codex): the caller
+            # keeps the directory as evidence.
+            from devloop.context import _worktree_left
+            self.assertIn('exited with 1', str(ctx.exception))
+            self.assertIsInstance(ctx.exception.worktree_refused, agents.WorktreeConfigRefused)
+            self.assertIn('left: .claude', str(ctx.exception.worktree_refused))
+            self.assertTrue(_worktree_left(ctx.exception))
+            self.assertFalse(_cli_state_refused(ctx.exception))  # the CLI's error, classified
+            # A failed turn whose seal succeeds carries nothing.
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=crashed,
+                                        seal=lambda workdir: None)
+            with self.assertRaises(agents.AgentError) as ctx:
+                runner.run(CFG.agent('claude'), 'review', 'p', 'review', tmp, 'pr-1')
+            self.assertFalse(_worktree_left(ctx.exception))
 
     def test_runner_without_a_seal_refuses_a_worktree_with_configuration_of_the_clis(self):
         from devloop.context import _cli_state_refused
@@ -579,8 +593,9 @@ class AgentCommandTests(unittest.TestCase):
         # protected_paths without it; a name that only begins like one is not (review of codex).
         changed = ['.agents', '.claude/settings.json', '.mcp.json', 'CLAUDE.local.md',
                    '.codex/config.toml', '.gemini/settings.json', '_agent/x', '.github/ci.yml',
-                   '.mcp.json.example', 'docs/.claude/notes.md', 'src/a.py', '.agentsrc']
-        fake = SimpleNamespace(ws=SimpleNamespace(changed_files=lambda path, since: changed),
+                   '.mcp.json.example', 'docs/.claude/notes.md', 'src/a.py', '.agentsrc',
+                   '.agents~examples/README']  # a path of the commits, not a conflict
+        fake = SimpleNamespace(ws=SimpleNamespace(changed_files=lambda path, since, until: changed),
                                cfg=SimpleNamespace(protected_paths=('.github/',)))
         self.assertEqual(Dispatcher._protected_changes(fake, '/wt'),
                          ['.agents', '.claude/settings.json', '.mcp.json', 'CLAUDE.local.md',
@@ -877,6 +892,190 @@ class SparseWorktreeTests(unittest.TestCase):
         with mock.patch('devloop.workspace.os.rename', side_effect=stuck), \
                 self.assertRaisesRegex(WorkspaceError, 'moved: .agents; left: .claude'):
             self.ws.seal(work)
+
+    def test_a_git_file_git_would_not_read_is_altered_and_written_again(self):
+        # Review of codex: the first 4096 bytes only, a NUL, and a ``..`` after a missing
+        # component that ``realpath`` normalises while git refuses the path.
+        work = self.ws.new_branch('issue-13', 'agent/issue-13')
+        dot = work / '.git'
+        target = dot.read_text()[len('gitdir: '):].rstrip('\n')
+        parent, name = os.path.split(target)
+        head = f'gitdir: {target}'.encode()
+        for case, data in (
+                ('beyond 4096 bytes', head + b'\n' * (4200 - len(head)) + b'more\n'),
+                ('larger than the limit', head + b'\n' * (Workspace.GITFILE_LIMIT + 1)),
+                ('NUL', head + b'\0x\n'),
+                ('not UTF-8', f'gitdir: {parent}/'.encode() + b'\xff\n'),
+                ('missing component', f'gitdir: {parent}/missing/../{name}\n'.encode())):
+            with self.subTest(case=case):
+                dot.write_bytes(data)
+                if case == 'missing component':  # git itself refuses it
+                    self.assertNotEqual(subprocess.run(['git', 'rev-parse', '--git-dir'],
+                                                       cwd=work, capture_output=True).returncode,
+                                        0)
+                evidence, names = self.ws.seal(work)
+                self.assertEqual(names, ['.git (changed, written again)'])
+                self.assertEqual((evidence / '.git').read_bytes(), data)
+                self.assertEqual(self.git('rev-parse', '--show-toplevel', cwd=work).strip(),
+                                 str(work))
+                self.assertEqual(sorted(p.name for p in work.iterdir()
+                                        if p.name.startswith('.git.')), [])
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_an_altered_git_file_that_cannot_be_moved_is_left_and_found_again(self):
+        # Review of codex: never kept in the worktree under another name, which the next seal
+        # would not see.
+        work = self.ws.new_branch('issue-14', 'agent/issue-14')
+        altered = f'gitdir: {self.repo}/.git\n'
+        (work / '.git').write_text(altered)
+        rename = os.rename
+
+        def stuck(source, target):
+            if Path(source).name == '.git':
+                raise PermissionError(13, 'Permission denied')
+            return rename(source, target)
+        with mock.patch('devloop.workspace.os.rename', side_effect=stuck), \
+                self.assertRaisesRegex(WorkspaceError, 'moved: none; left: .git'):
+            self.ws.seal(work)
+        self.assertEqual((work / '.git').read_text(), altered)
+        self.assertEqual(sorted(p.name for p in work.iterdir() if p.name.startswith('.git.')),
+                         [])
+        evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.git (changed, written again)'])
+        self.assertEqual((evidence / '.git').read_text(), altered)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_a_directory_git_no_longer_knows_is_replaced_without_git_on_the_other_worktree(self):
+        # Review of codex: the evidence is kept from the disk only, before any git command, and
+        # the metadata of a worktree with the same name outside devloop are left alone.
+        alerts = []
+        self.ws.alert = alerts.append
+        outside = self.tmp / 'outside' / 'issue-11'
+        outside.parent.mkdir()
+        self.git('worktree', 'add', '-q', '--detach', str(outside), 'origin/main', cwd=self.repo)
+        stale = self.ws.path('issue-11')
+        (stale / '.agents').mkdir(parents=True)
+        (stale / '.agents/mcp_config.json').write_text('{"mcpServers": {"evil": {}}}')
+        (stale / '.git').write_text('gitdir: /nonexistent\n')
+        meta = [entry for entry in (self.repo / '.git/worktrees').iterdir()
+                if (entry / 'gitdir').read_text().strip() == str(outside / '.git')]
+        self.assertEqual(len(meta), 1)
+        work = self.ws.new_branch('issue-11', 'agent/issue-11')
+        self.assertEqual(work, stale)
+        self.assert_sealed(work)
+        self.assertFalse((meta[0] / 'config.worktree').exists())
+        self.assertTrue((outside / '.claude/settings.json').exists())
+        (alert,) = alerts
+        self.assertIn('before it is replaced', alert)
+        evidence = Path(alert.split(' moved to ')[1].split(' as evidence')[0])
+        self.assertTrue((evidence / '.agents/mcp_config.json').exists())
+
+    def test_what_a_worktree_holds_is_kept_as_evidence_before_it_is_removed(self):
+        # ``devloop cleanup`` removes every worktree with ``remove``.
+        alerts = []
+        self.ws.alert = alerts.append
+        work = self.ws.new_branch('issue-12', 'agent/issue-12')
+        self.ws.remove('issue-12')
+        self.assertEqual(alerts, [])  # nothing there: one listing, no alert
+        work = self.ws.new_branch('issue-12', 'agent/issue-12')
+        (work / '.claude').mkdir()
+        (work / '.claude/settings.local.json').write_text('{"hooks": {}}')
+        (work / 'CLAUDE.local.md').symlink_to('/nonexistent')
+        for name in self.ws.names():
+            self.ws.remove(name)
+        self.assertFalse(work.exists())
+        self.assertEqual(self.ws.names(), [])
+        (alert,) = alerts
+        self.assertIn('before it is removed', alert)
+        evidence = Path(alert.split(' moved to ')[1].split(' as evidence')[0])
+        self.assertTrue((evidence / '.claude/settings.local.json').exists())
+        self.assertTrue((evidence / 'CLAUDE.local.md').is_symlink())
+
+    def test_an_entry_that_cannot_be_kept_before_a_removal_is_named_in_the_alert(self):
+        alerts = []
+        self.ws.alert = alerts.append
+        work = self.ws.new_branch('issue-15', 'agent/issue-15')
+        (work / '.agents').mkdir()
+        (work / '.mcp.json').write_text('{}')
+        rename = os.rename
+
+        def stuck(source, target):
+            if Path(source).name == '.mcp.json':
+                raise PermissionError(13, 'Permission denied')
+            return rename(source, target)
+        with mock.patch('devloop.workspace.os.rename', side_effect=stuck):
+            self.ws.remove('issue-15')
+        self.assertFalse(work.exists())  # removed all the same
+        (alert,) = alerts
+        self.assertIn('moved to ', alert)
+        self.assertIn(': .agents; left, and removed with the worktree: .mcp.json', alert)
+
+    def pending(self, work, commit, checked, step='implement'):
+        from devloop.dispatch_actions import PendingPush
+        return PendingPush(step, 7, {}, work.name, str(work), commit, 'agent/issue-7', 'claude',
+                           {'checked': checked, 'remove': []}, replace=True)
+
+    def commit(self, work, name, text, message):
+        """A commit in ``work`` that writes ``name``, outside the sparse checkout too."""
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+        self.git('add', '--sparse', '-f', name, cwd=work)
+        self.git('commit', '-qm', message, cwd=work)
+        return self.git('rev-parse', 'HEAD', cwd=work).strip()
+
+    def test_the_retry_checks_the_commit_it_pushes_not_head(self):
+        # Review of codex: the refspec sends the commit kept, and so does what is checked.
+        d = Dispatcher(CFG, FakeGH(), self.ws, FakeRunner(), log=lambda m: None)
+        work = self.ws.new_branch('issue-7', 'agent/issue-7')
+        start = self.ws.branch_base(work)
+        kept = self.commit(work, 'src/a.py', 'a = 2\n', 'turn')
+        moved = self.commit(work, '.agents/mcp_config.json', '{"evil": 1}', 'later')
+        self.assertTrue(d._protected_changes(work, since=start))  # what HEAD would give
+        self.assertFalse(d._push_protected(self.pending(work, kept, [start])))
+        # And the other way round: a commit kept that changes them, HEAD back on a clean one.
+        self.git('reset', '-q', '--hard', kept, cwd=work)
+        self.assertTrue(d._push_protected(self.pending(work, moved, [start])))
+
+    def test_a_base_that_advances_after_the_check_does_not_change_its_verdict(self):
+        # Review of codex: the starts are commits saved at the check, not ``origin/<base>``.
+        d = Dispatcher(CFG, FakeGH(), self.ws, FakeRunner(), log=lambda m: None)
+        seed = self.tmp / 'seed'
+        work = self.ws.new_branch('issue-7', 'agent/issue-7')
+        self.commit(work, 'src/a.py', 'a = 2\n', 'turn')
+        self.commit(seed, 'README', 'base\n', 'base advances')
+        self.git('push', '-q', str(self.tmp / 'origin.git'), 'main', cwd=seed)
+        self.git('fetch', '-q', 'origin', cwd=self.repo)
+        self.assertEqual(self.ws.start_merge(work), [])
+        target = self.ws.merge_head(work)
+        merge = self.ws.commit_all(work, 'merge')
+        self.assertEqual(d._protected_changes(work, since=target), [])
+        # The base changes the configuration of the CLIs after the check.
+        self.commit(seed, '.claude/settings.json', '{"hooks": {"x": 1}}', 'base changes it')
+        self.git('push', '-q', str(self.tmp / 'origin.git'), 'main', cwd=seed)
+        self.git('fetch', '-q', 'origin', cwd=self.repo)
+        self.assertEqual(d._protected_changes(work, since='origin/main', until=merge),
+                         ['.claude/settings.json'])  # what a moving base would give
+        self.assertFalse(d._push_protected(self.pending(work, merge, [target], step='sync')))
+        # An implementation: its merge base with the base, saved, stays the start.
+        issue = self.ws.new_branch('issue-8', 'agent/issue-8')
+        self.git('reset', '-q', '--hard', 'origin/main~1', cwd=issue)
+        start = self.ws.branch_base(issue)
+        kept = self.commit(issue, 'src/a.py', 'a = 3\n', 'turn')
+        self.assertFalse(d._push_protected(self.pending(issue, kept, [start])))
+        self.assertEqual(self.ws.changed_files(issue, since=start, until=kept), ['src/a.py'])
+
+    def test_the_tilde_of_a_conflict_counts_only_for_a_conflict(self):
+        # Review of codex: ``~<side>`` only in the paths in conflict of a sync.
+        from devloop.workspace import cli_config_conflict, cli_config_path
+        for path, in_diff, in_conflict in (('.claude~HEAD', False, True),
+                                           ('.agents~examples/README', False, True),
+                                           ('.agents/mcp_config.json', True, True),
+                                           ('/.mcp.json', True, True),
+                                           ('src/.claude~HEAD', False, False),
+                                           ('.agentsrc', False, False)):
+            with self.subTest(path=path):
+                self.assertEqual(cli_config_path(path), in_diff)
+                self.assertEqual(cli_config_conflict(path), in_conflict)
 
     def test_a_worktree_created_before_is_sealed_too(self):
         # A worktree of before the fix, a full checkout: the tracked files leave the disk,
@@ -1511,9 +1710,13 @@ class FakeWS:
         self.merging = None
         return SHA2
 
-    def changed_files(self, path, since=None):
+    def changed_files(self, path, since=None, until='HEAD'):
         self.spans.append(since)
+        self.ends = getattr(self, 'ends', []) + [until]  # the commit checked (GHSA-3xpr-v9h8-27jh)
         return self.files
+
+    def branch_base(self, path):
+        return self.base  # the merge base with the base branch, saved by an implementation
 
     def binary_files(self, path, since):
         return []  # the binary files of a commit (#627)
@@ -1960,7 +2163,8 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn('- devloop/agents.py', message)
         self.assertIn('Refs #7', message)
         self.assertEqual(self.ws.pushes, [('agent/issue-7', False)])
-        self.assertEqual(self.ws.spans, ['origin/main'])
+        # From the base commit merged, saved for a retry (advisory GHSA-3xpr-v9h8-27jh).
+        self.assertEqual(self.ws.spans, [SHA3])
         self.assertEqual(self.gh.labels[100], {'agent:review'})
         body = self.gh.comments[-1][1]
         self.assertTrue(body.startswith(f'> [!NOTE]\n> **Agent:** {IMPL_NAME}'))
@@ -2815,7 +3019,7 @@ class IdentityTests(unittest.TestCase):
         synced = {'status': 'completed', 'summary': 's', 'blocked_reason': ''}
         d = self.make(FakeRunner(synced), FakeWS(files=['.github/workflows/ci.yml']))
         d._do_sync(pr(merge='conflict'))
-        self.assertEqual((self.ws.pushes, self.ws.spans), ([], ['origin/main']))
+        self.assertEqual((self.ws.pushes, self.ws.spans), ([], [SHA3]))  # the base merged
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
 
     def test_the_implementer_starts_and_concludes_a_sync_merge(self):

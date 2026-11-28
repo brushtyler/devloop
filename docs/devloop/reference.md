@@ -1922,12 +1922,17 @@ which devloop never mints; the installation's settings on GitHub list them.
 
 The apps have no `Workflows` permission, and devloop never pushes changes under
 `protected_paths` (default `.github/`): a workflow or a local action pushed to a branch of this
-repository would run in CI before any review. Nor does it push a change to the
-configuration of the agent CLIs (`workspace.CLI_CONFIG`: `.claude`, `.mcp.json`,
+repository would run in CI before any review. Nor does it push a commit whose tree changes
+the configuration of the agent CLIs (`workspace.CLI_CONFIG`: `.claude`, `.mcp.json`,
 `CLAUDE.local.md`, `.codex`, `.gemini`, `.agents`, `.agent`, `_agents`, `_agent` as the first
-component of the path, a link included), whatever `protected_paths` says, the overlay's
-included, nor one that a retry pushes again after a transient error of GitHub: the check runs
-again before that push. Such a change goes to `agent:needs-operator` and is applied by a person.
+component of the path, a link included) against the start its step checked, whatever
+`protected_paths` says, the overlay's included. The check compares the trees of the commit the
+push sends and of starts saved as commits, and runs again on the same commits before the
+second attempt and before the push a retry repeats after a transient error of GitHub; the
+commits in between are not checked one by one. Such a change goes to `agent:needs-operator`
+and is applied by a person. The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
+like any other file: a PR that changes them is operator-only, in the delegation of the
+coordinator's reserved merge.
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2296,30 +2301,44 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     repository is untouched. Git can still write them in a worktree in a few cases: a conflict
     of a merge on one of them, a patch applied, a reset that leaves an untracked file.
   - **Before each start and after each turn.** Just before each start of a CLI (its retry
-    included) and after each turn, devloop sets the sparse checkout again (a worktree created
-    before is fixed the same way), checks that the worktree's `.git` file is a regular file git
-    reads (`gitdir: <path>`) and leads to its metadata (one a turn removed or changed would let
-    a CLI look for the root of the project in a directory above, up to the checkout of the
-    repository: it is written again, with the mode git gives it), and moves
-    what is still there, written by a turn or by git, out of the worktree without following
-    links, to a new directory under `<state_dir>/logs/cli-config/`, as evidence, with an
-    `ALERT:` line in the log. The turn then runs. An entry that cannot be moved refuses the
-    turn before the start, and fails it after the turn, so that its result is not used
-    (`agents.WorktreeConfigRefused`, an escalation of class `configuration` that names what was
-    moved and what was left); the copy of a review that holds what was left stays, as evidence.
-    Before a worktree is replaced, what it holds is moved out as evidence the same way, with an
-    `ALERT:`. The check is on the directory as it is at that moment: what a
-    process left alive by a turn could still write between the check and the start of the CLI
-    is the boundary between the turns, not covered here.
-  - **Commit, push and merge.** The `git add` of devloop leaves these paths out, a push that
-    changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`,
-    checked again before the second attempt and before the push a retry repeats, and the commit
-    pushed is the one checked), and a PR that changes them is merged by the operator, whatever
-    `operator_only_paths` says (`MergePolicy.operator_only`), never by the coordinator's merge.
-    A sync whose conflicts touch them, a conflict of a file with a directory too, goes to the
-    operator, without a turn. The check is on the tree of the commit against the base, as for
-    `protected_paths`: a commit in between that adds such a path and a later one that removes
-    it are not seen.
+    included) and after each turn, devloop checks that the worktree's `.git` file is a regular
+    file of at most 64 KiB that git reads (`gitdir: <path>`, all of it UTF-8, no NUL) and whose
+    path, as written, exists and leads to the worktree's metadata (one a turn removed or changed
+    would let a CLI look for the root of the project in a directory above, up to the checkout of
+    the repository): an altered one is moved straight to the evidence below, never kept in the
+    worktree under another name, and the file is written again, with the mode git gives it. Then
+    it sets the sparse checkout again (a worktree created before is fixed the same way), and
+    moves what is still there, written by a turn or by git, out of the worktree without
+    following links, to a new directory under `<state_dir>/logs/cli-config/`, as evidence, with
+    an `ALERT:` line in the log. The turn then runs. An entry that cannot be moved, the altered
+    `.git` included, refuses the turn before the start, and fails it after the turn, so that
+    its result is not used (`agents.WorktreeConfigRefused`, an escalation of class
+    `configuration` that names what was moved and what was left); what was left stays where it
+    was, and the next check finds it again. The copy of a review that holds what was left stays,
+    as evidence, also when its turn failed or was cancelled for another reason. The check is on
+    the directory as it is at that moment: what a process left alive by a turn could still write
+    between the check and the start of the CLI is the boundary between the turns, not covered
+    here.
+  - **Before a worktree is replaced or removed.** Before devloop replaces a worktree, and before
+    it removes one, `python3 -m devloop cleanup` included, what the directory holds of these
+    paths on disk is moved to a new directory under `<state_dir>/logs/cli-config/`, with an
+    `ALERT:`. Only the disk: no git command runs first, its `.git` is not repaired and its
+    metadata are not looked up, since a directory git no longer knows may share its name with
+    another worktree. What cannot be moved is named in the `ALERT:`, and the worktree is replaced
+    or removed all the same. A change already staged in its index is not kept apart.
+  - **Commit, push and merge.** The `git add` of devloop leaves these paths out, and a push that
+    changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`).
+    The check is on the difference of the trees of the commit the push sends and of fixed
+    starts, saved as commits when the step checked them: the merge base with the base branch for
+    an implementation, the head the fix started from and the base commit merged before it, the
+    base commit a sync merged. It runs again on the same commits before the second attempt and
+    before the push a retry repeats, whatever the base branch or HEAD of the worktree did since,
+    and the commit pushed is the one checked. As for `protected_paths`, a commit in between that
+    adds such a path and a later one that removes it are not seen. A PR that changes them is
+    merged by the operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`),
+    never by the coordinator's merge. A sync whose conflicts touch them, a conflict of a file
+    with a directory too (`.agents~HEAD`), goes to the operator, without a turn; in the diff of a
+    PR only the first component of the path counts, so `.agents~examples/` is an ordinary path.
   - **What it means for a project.** A project that versions these files can still be served,
     but its agents do not see them on disk, and do not change them: an issue that asks to change
     them is the operator's, and a `[prepare]` step or a test that needs them as data fails in
@@ -2327,8 +2346,10 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     repository (`git show`): what it reads is text, never configuration a CLI loads. The
     instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) are text for
     the model and stay in the worktree: whether they reach a turn depends on the CLI and on
-    `[prompts] instructions` (see the settings of claude above), and a PR that changes them is
-    merged by the operator, whatever `operator_only_paths` says.
+    `[prompts] instructions` (see the settings of claude above). devloop pushes changes to
+    them like any other file, and a PR that changes them is operator-only, whatever
+    `operator_only_paths` says: devloop never merges it by itself, and it stays in the
+    delegation of the coordinator's reserved merge, unlike the configuration of the CLIs.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no

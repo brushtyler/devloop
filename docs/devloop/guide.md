@@ -1294,12 +1294,13 @@ Which modes exist, and that choosing one is the operator's decision, is set by
   also be merged by devloop with the merger app on a `/devloop merge` of the coordinator, under
   the conditions and the daily cap of
   [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) (#529),
-  without a decision of the operator on the PR itself (#624). A PR that touches the
-  configuration of the agent CLIs is the exception: not even the coordinator's merge takes it
-  (advisory GHSA-3xpr-v9h8-27jh). The same holds for a PR whose
-  work restarted after a unanimous [conclave](#after-a-unanimous-decision) decision, which
-  devloop never merges by itself. The merge mode decides only what devloop merges by itself;
-  without the coordinator, or without its command, the PR stays a person's.
+  without a decision of the operator on the PR itself (#624). The coordinator's merge is
+  allowed, under the same conditions, also for a PR whose work restarted after a unanimous
+  [conclave](#after-a-unanimous-decision) decision, which devloop never merges by itself. In
+  both cases a PR that touches the configuration of the agent CLIs is the exception: not even
+  the coordinator's merge takes it (advisory GHSA-3xpr-v9h8-27jh). The merge mode decides only
+  what devloop merges by itself; without the coordinator, or without its command, the PR stays a
+  person's.
 - **The merge mode of a PR** is therefore `mode`, made more restrictive by the override of the
   PR's review level, and `"off"` when its diff touches an operator-only path. Elsewhere in this
   guide, "the merge mode of a PR" means this one.

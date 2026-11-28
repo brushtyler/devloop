@@ -271,6 +271,23 @@ class ParallelCancelTests(Quorum):
         self.assertNotIn(f'pr-100-review-{SECOND}', self.ws.removed)
         self.assertIn(f'pr-100-review-{FIRST}', self.ws.removed)
 
+    def test_a_copy_left_unsealed_by_a_failed_or_cancelled_turn_is_kept(self):
+        # Review of codex: the CLI failed, or its turn was cancelled, and the seal after the
+        # turn could not move what it left (``worktree_refused``, ``AgentRunner.run``): the
+        # turn keeps its own error, and the copy stays, as evidence.
+        for error in (agents.AgentError(f'{SECOND} crashed'),
+                      agents.TurnCancelled(f'{SECOND} cancelled')):
+            with self.subTest(error=type(error).__name__):
+                error.worktree_refused = agents.WorktreeConfigRefused(
+                    f'{SECOND}: moved: .agents; left: .claude')
+                self.make_cancel({FIRST: [changes()], SECOND: [error]})
+                self.runner.slow = None
+                self.d.tick()
+                self.assertNotIn(f'pr-100-review-{SECOND}', self.ws.removed)
+                self.assertIn(f'pr-100-review-{FIRST}', self.ws.removed)
+                self.assertTrue(any(f'review copy pr-100-review-{SECOND} is kept' in line
+                                    for line in self.logs))
+
     def test_a_failed_step_that_prepares_the_second_in_a_closed_round_escalates(self):
         # #696: the round is closed by the first, but the failed [prepare] cmd of the second's
         # copy is still the critical escalation to the operator, with its output.

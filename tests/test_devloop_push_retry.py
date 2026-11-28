@@ -17,7 +17,7 @@ from devloop.dispatch_actions import PendingPush, PendingPushes
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action
 from devloop.workspace import TransientPushError, Workspace, WorkspaceError, transient_push
-from test_devloop import SHA1, SHA2, finding, fixed, implemented, norm, pr, raw_review
+from test_devloop import BASE, SHA1, SHA2, finding, fixed, implemented, norm, pr, raw_review
 from test_devloop_conclave import NEEDS_OPERATOR, proposal, vote
 from test_devloop_conclave_resume import DIFF, ResumeBase
 from test_devloop_supervision import (AUTO, HUMAN, READY, REVIEW, STRICT, SUPER, Case,
@@ -265,7 +265,8 @@ class ImplementTests(Restart, Case):
         # new pin), and the commit kept is checked again over the same spans.
         d = self.start(AUTO, FIVE_XX, FIVE_XX, None)
         self.tick(d)
-        self.assertEqual(self.kept().get(7).data['checked'], [None])
+        # The merge base with the base branch, saved as a commit when it was checked.
+        self.assertEqual(self.kept().get(7).data['checked'], [BASE])
         # The commit the checks verified is pushed, not whatever HEAD is.
         self.assertEqual(self.ws.pushed_commits, [SHA2, SHA2])
         self.ws.files = ['src/x.py', '.agents/mcp_config.json']
@@ -280,12 +281,30 @@ class ImplementTests(Restart, Case):
     def test_the_second_attempt_checks_the_protected_paths_again(self):
         d = self.start(AUTO, FIVE_XX, None)
         # The commit changes during the pause of the transient error.
-        self.ws.changed_files = (lambda path, since=None:
+        self.ws.changed_files = (lambda path, since=None, until='HEAD':
                                  ['.claude/settings.json'] if self.ws.pushes else [])
         self.tick(d)
         self.assertEqual(len(self.ws.pushes), 1)
         self.assertEqual(self.gh.created, [])
         self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+
+    def test_the_second_attempt_checks_the_commit_it_pushes_whatever_head_is(self):
+        # Review of codex: the refspec sends the commit kept, and the check reads that one, not
+        # HEAD of the worktree; a real repository in ``SparseWorktreeTests`` too.
+        d = self.start(AUTO, FIVE_XX, None)
+        moved = 'e' * 40
+        push = self.ws.push
+
+        def push_then_move(*args, **kwargs):
+            push(*args, **kwargs)
+            self.ws._head = moved  # HEAD moves during the pause
+        self.ws.push = push_then_move
+        self.tick(d)
+        # The checks of the step read HEAD, the commit it made; the second attempt, the commit.
+        self.assertEqual(self.ws.ends[-1], SHA2)
+        self.assertEqual(set(self.ws.ends[:-1]), {'HEAD'})
+        self.assertEqual(self.ws.pushed_commits, [SHA2, SHA2])
+        self.assertEqual(len(self.gh.created), 1)
 
     def test_a_push_kept_without_the_record_of_its_checks_runs_the_step_again(self):
         # Kept by a version of devloop before the advisory: the step runs again, with a turn

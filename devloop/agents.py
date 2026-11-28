@@ -1024,8 +1024,18 @@ class AgentRunner:
                     with self._cli_idle:
                         self._running[agent.kind] -= 1
                         self._cli_idle.notify_all()
-        finally:
+        except BaseException as exc:
             refused = self._seal_after(agent, workdir)
+            if refused is not None:
+                # The turn keeps its own error, a cancellation too; what could not be moved out
+                # of the working directory rides along (advisory GHSA-3xpr-v9h8-27jh), so that
+                # the caller keeps the directory as evidence (``context._worktree_left``).
+                try:
+                    exc.worktree_refused = refused
+                except AttributeError:
+                    pass
+            raise
+        refused = self._seal_after(agent, workdir)
         if refused is not None:
             raise refused
         return result
@@ -1035,7 +1045,8 @@ class AgentRunner:
         is moved out of ``workdir`` at once (``seal``), with its ``ALERT:``, so that the evidence
         stays even when the worktree is removed. What cannot be moved is an ``ALERT:`` too, and
         the ``WorktreeConfigRefused`` returned: the turn that ended fails with it, so that its
-        result is not published; a turn that failed keeps its own error."""
+        result is not published; a turn that failed keeps its own error, with the refusal in
+        its ``worktree_refused``."""
         if self._seal is None:
             return None
         try:
@@ -1060,10 +1071,12 @@ class AgentRunner:
             # have written it and loaded it already.
             what = ('the CLI of the turn does not load it' if when == 'before the turn'
                     else 'the turn may have written it and loaded it')
+            # No claim on what a push sends beyond its check: a push whose commit changes these
+            # paths against the starts its step checked is refused (``_push_protected``).
             self._log(f'ALERT: {agent.key}: the configuration of the agent CLIs was in '
                       f'{workdir} {when}: {", ".join(names)}; moved to {evidence} as '
-                      f'evidence; {what}, and devloop does not push it (advisory '
-                      'GHSA-3xpr-v9h8-27jh)')
+                      f'evidence; {what}; devloop refuses a push whose commit changes it '
+                      '(advisory GHSA-3xpr-v9h8-27jh)')
 
     def _check_worktree(self, agent, workdir):
         """Just before each start of the CLI of ``agent`` in ``workdir``, its retry included and

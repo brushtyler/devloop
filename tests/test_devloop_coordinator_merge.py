@@ -202,6 +202,13 @@ class MergeTests(Case):
                 self.assert_refused(d, f'`{path}`')
                 self.assertIn('GHSA-3xpr-v9h8-27jh', self.text())
 
+    def test_a_name_with_a_tilde_is_an_ordinary_path_for_its_merge(self):
+        # Review of codex: ``~<side>`` is a name git gives a conflict, never a path of a diff:
+        # ``.agents~examples/`` is not the configuration of the agent CLIs.
+        d = self.make(diff=('x.py', '.agents~examples/README'))
+        self.merge()
+        self.assert_merged(d)
+
     def test_a_host_step(self):
         # The PR is merged; the step on the host holds the auto-pin, as for every merge.
         d = self.make()

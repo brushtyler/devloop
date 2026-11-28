@@ -632,6 +632,17 @@ def _worktree_config_refused(exc):
             or isinstance(exc.__cause__, WorktreeConfigRefused))
 
 
+def _worktree_left(exc):
+    """Whether the failed turn ``exc`` left in its working directory configuration of the agent
+    CLIs that could not be moved out of it (advisory GHSA-3xpr-v9h8-27jh): refused for it
+    (``_worktree_config_refused``), or failed for another reason, a cancellation included, with
+    the refusal of the seal after the turn attached (``worktree_refused``,
+    ``AgentRunner.run``), also when the chain of models wraps it. The directory is evidence."""
+    return (_worktree_config_refused(exc)
+            or getattr(exc, 'worktree_refused', None) is not None
+            or getattr(exc.__cause__, 'worktree_refused', None) is not None)
+
+
 def _cli_state_refused(exc):
     """Whether the failed turn ``exc`` was refused for what the directories of the agent user's
     CLIs hold (#517), also when the chain of models wraps it: an escalation ``configuration``,

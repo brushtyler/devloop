@@ -378,8 +378,16 @@ def _move_entry(source, target):
 
 def cli_config_path(path):
     """Whether ``path``, relative to the root, is under ``CLI_CONFIG``: its first component, of
-    any type. A ``~<side>`` suffix git gives a path in a file/directory conflict
-    (``.agents~HEAD``) counts as the path itself."""
+    any type, exactly. A name such as ``.agents~examples`` is not: it is a path of the
+    repository like any other (a diff of a PR, the merge of the coordinator)."""
+    return path.strip('/').split('/', 1)[0] in CLI_CONFIG
+
+
+def cli_config_conflict(path):
+    """Whether ``path``, a path in conflict of a merge (the sync), is under ``CLI_CONFIG``
+    (:func:`cli_config_path`) or is one git names with the ``~<side>`` suffix of a conflict of a
+    file with a directory (``.agents~HEAD``): such a name is never a path of the commits, and
+    only the classification of a conflict reads it (advisory GHSA-3xpr-v9h8-27jh)."""
     return path.strip('/').split('/', 1)[0].split('~', 1)[0] in CLI_CONFIG
 
 
@@ -667,44 +675,72 @@ class Workspace:
             except OSError:
                 pass
 
-    # Called with each ``ALERT:`` line of :meth:`_fresh` (advisory GHSA-3xpr-v9h8-27jh): the log
-    # of the tick, set by ``devloop``.
+    # Called with each ``ALERT:`` line of :meth:`_keep_evidence` (advisory GHSA-3xpr-v9h8-27jh):
+    # the log of the tick, set by ``devloop``.
     alert = None
 
     def _fresh(self, path):
         self._prepared.pop(str(path), None)
         if path.exists():
-            self._keep_evidence(path)
+            self._keep_evidence(path, 'replaced')
             self._git('worktree', 'remove', '--force', str(path), check=False)
             if path.exists():
                 self._rmtree(path)
         self._git('worktree', 'prune')
         path.parent.mkdir(parents=True, exist_ok=True)
 
-    def _keep_evidence(self, path):
-        """Before a worktree ``path`` is replaced (advisory GHSA-3xpr-v9h8-27jh): what it holds
-        of ``CLI_CONFIG``, which a turn before wrote, a turn of a version of devloop before the
-        fix included, is moved out as evidence (:meth:`seal`), with an ``ALERT:``. What cannot
-        be moved is an ``ALERT:`` too, and the worktree is replaced all the same: no turn runs
-        in it."""
+    def _evidence_dir(self, path):
+        """A new directory ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` for what
+        is moved out of the worktree ``path`` as evidence. Raises OSError."""
+        stamp = time.strftime('%Y%m%dT%H%M%S')
+        evidence = self.root.parent / 'logs' / CLI_CONFIG_EVIDENCE
+        evidence.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=f'{Path(path).name}-{stamp}-', dir=evidence))
+
+    def _keep_evidence(self, path, what):
+        """Before the directory ``path`` of a worktree is removed or replaced (``what``), by any
+        git command (advisory GHSA-3xpr-v9h8-27jh): what it holds of ``CLI_CONFIG`` on disk,
+        which a turn before wrote, a turn of a version of devloop before the fix included, is
+        moved, without following links, to a new evidence directory (:meth:`_evidence_dir`),
+        with an ``ALERT:`` (:attr:`alert`). On disk only: no git command, no repair of its
+        ``.git`` and no lookup of its metadata, which may lead to another worktree for a
+        directory git no longer knows. What cannot be moved is named in the ``ALERT:``, and the
+        worktree is removed all the same: no turn runs in it. One listing when nothing is
+        there, and then no ``ALERT:``."""
         try:
-            moved = self.seal(path)
-        except (WorkspaceError, OSError) as exc:
-            try:
-                left = cli_config_in(path)
-            except OSError:
-                left = ['(the worktree cannot be listed)']
-            if not left:  # a worktree git no longer knows, with nothing to keep
-                return
-            line = (f'ALERT: the worktree {path} is replaced, and the configuration of the agent '
-                    f'CLIs in it ({", ".join(left)}) could not be kept as evidence: {exc}')
-        else:
-            if not moved:
-                return
-            evidence, names = moved
-            line = (f'ALERT: the worktree {path} held configuration of the agent CLIs, written '
-                    f'by a turn: {", ".join(names)}; moved to {evidence} as evidence before it '
-                    'is replaced (advisory GHSA-3xpr-v9h8-27jh)')
+            found = cli_config_in(path)
+        except NotADirectoryError:
+            return
+        except OSError as exc:
+            self._alert(f'ALERT: the worktree {path} is {what}, and it cannot be listed to keep '
+                        f'as evidence any configuration of the agent CLIs in it: {exc} '
+                        '(advisory GHSA-3xpr-v9h8-27jh)')
+            return
+        if not found:
+            return
+        moved, evidence, error = [], None, None
+        try:
+            evidence = self._evidence_dir(path)
+            for name in found:
+                _move_entry(Path(path) / name, evidence / name)  # never what a link leads to
+                moved.append(name)
+        except OSError as exc:
+            error = exc
+        if error is None:
+            # Who wrote it is not known here: a turn, or the checkout of a worktree that a
+            # version of devloop before the sparse checkout created.
+            self._alert(f'ALERT: the worktree {path} held configuration of the agent CLIs: '
+                        f'{", ".join(moved)}; moved to {evidence} as evidence before it is '
+                        f'{what} (advisory GHSA-3xpr-v9h8-27jh)')
+            return
+        left = [name for name in found if name not in moved]
+        self._alert(f'ALERT: the worktree {path} is {what}, and the configuration of the agent '
+                    f'CLIs in it could not all be kept as evidence: {error}; moved'
+                    f'{f" to {evidence}" if evidence else ""}: {", ".join(moved) or "none"}; '
+                    f'left, and removed with the worktree: {", ".join(left)} (advisory '
+                    'GHSA-3xpr-v9h8-27jh)')
+
+    def _alert(self, line):
         if self.alert is not None:
             self.alert(line)
 
@@ -728,54 +764,62 @@ class Workspace:
 
     def seal(self, path):
         """Before a turn in ``path``, and after it: nothing of ``CLI_CONFIG`` at its root. In a
-        worktree of devloop the sparse checkout is set again first (:meth:`_sparse`; it also
-        covers a worktree created before it), and its ``.git`` file must lead to its metadata
+        worktree of devloop its ``.git`` file must lead to its metadata
         (:meth:`_gitfile_altered`): one a turn removed or changed would let a CLI take a
         directory above for the root of the project, the checkout of the repository among them.
-        What is still there, which a turn before wrote or changed, and an altered ``.git``, are
-        moved, without following links, to a new directory
-        ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` as evidence, and the
-        ``.git`` file is written again. An entry that cannot be moved (another filesystem, for
-        example) is copied there, links as links, and removed. Returns the evidence directory and
-        the names moved, or None when nothing was there. Raises WorkspaceError when an entry
-        cannot be moved nor copied, or when one is still there afterwards, with what was moved
-        and what was left: the turn is then refused."""
+        An altered one is moved straight to a new directory
+        ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` as evidence, never kept in
+        the worktree under another name, and the ``.git`` file is written again. Then the sparse
+        checkout is set again (:meth:`_sparse`; it also covers a worktree created before it),
+        and what is still there of ``CLI_CONFIG``, which a turn before wrote or changed, is
+        moved there too, without following links. An entry that cannot be renamed (another
+        filesystem, for example) is copied there, links as links, and removed. Returns the
+        evidence directory and the names moved, or None when nothing was there. Raises
+        WorkspaceError when an entry cannot be moved, the altered ``.git`` included, which then
+        stays where it is for the next seal to find, or when one is still there afterwards,
+        with what was moved and what was left: the turn is then refused."""
         path = Path(path)
         env = self._worktree_env(path)
         root = (env is not None and path.is_dir()
                 and os.path.realpath(path) == os.path.realpath(env['GIT_WORK_TREE']))
         gitfile = root and self._gitfile_altered(path, env['GIT_DIR'])
+        evidence, moved = None, []
         if gitfile:
+            changed, taken = gitfile != 'missing', False
             try:
-                gitfile = self._restore_gitfile(path, env['GIT_DIR'], gitfile)
+                evidence = self._evidence_dir(path)
+                if changed:
+                    # Moved before the new one is written: an error leaves it as ``.git``,
+                    # where the next seal finds it again.
+                    _move_entry(gitfile, evidence / '.git')
+                    taken = True
+                self._restore_gitfile(path, env['GIT_DIR'])
             except OSError as exc:
-                raise WorkspaceError(f'the .git file of {path}, removed or changed, could not be '
-                                     f'written again: {exc}') from exc
+                where = f' to {evidence}' if evidence else ''
+                raise WorkspaceError(
+                    f'the .git file of {path}, removed or changed, could not be moved{where} and '
+                    f'written again: {exc}; moved: {".git (changed)" if taken else "none"}; '
+                    f'left: {".git" if changed and not taken else "none"}') from exc
+            moved.append('.git (changed, written again)' if changed
+                         else '.git (missing, written again)')
         if env is not None and path.is_dir():
             self._sparse(path)
         found = cli_config_in(path)
-        if not found and not gitfile:
+        if not found and not moved:
             return None
-        stamp = time.strftime('%Y%m%dT%H%M%S')
-        evidence = self.root.parent / 'logs' / CLI_CONFIG_EVIDENCE
-        moved = []
         try:
-            evidence.mkdir(parents=True, exist_ok=True)
-            evidence = Path(tempfile.mkdtemp(prefix=f'{path.name}-{stamp}-', dir=evidence))
-            if gitfile == 'missing':
-                moved.append('.git (missing, written again)')
-            elif gitfile:
-                _move_entry(gitfile, evidence / '.git')
-                moved.append('.git (changed, written again)')
+            if evidence is None:
+                evidence = self._evidence_dir(path)
             for name in found:
                 _move_entry(path / name, evidence / name)  # the entry itself, never its target
                 moved.append(name)
         except OSError as exc:
             left = [name for name in found if name not in moved]
+            where = f' to {evidence}' if evidence else ''
             raise WorkspaceError(f'the configuration of the agent CLIs in {path} could not be '
-                                 f'moved to {evidence}: {exc}; moved: {", ".join(moved) or "none"}'
-                                 f'; left: {", ".join(left)}') from exc
-        if env is not None:
+                                 f'moved{where}: {exc}; moved: {", ".join(moved) or "none"}; '
+                                 f'left: {", ".join(left)}') from exc
+        if env is not None and found:
             # A tracked file a turn wrote again lost its skip-worktree bit: set it back, so
             # that the move is no deletion for git.
             self._sparse(path)
@@ -785,12 +829,20 @@ class Workspace:
                                  f'it was moved to {evidence}: {", ".join(left)}')
         return evidence, moved
 
-    @staticmethod
-    def _gitfile_altered(path, git_dir):
-        """``False`` when the ``.git`` of the worktree ``path`` is a regular file, not a link,
-        that git reads (``gitdir: <path>``, then only line ends, as ``read_gitfile_gently`` of
-        git takes it), and that leads to its metadata ``git_dir``; ``'missing'`` when there is
-        none; otherwise the path of the altered entry, whatever its type."""
+    # The largest ``.git`` file :meth:`_gitfile_altered` reads: git writes one line; a larger
+    # one is altered, whatever it holds.
+    GITFILE_LIMIT = 64 * 1024
+
+    @classmethod
+    def _gitfile_altered(cls, path, git_dir):
+        """``False`` when the ``.git`` of the worktree ``path`` is a regular file, not a link, of
+        at most :attr:`GITFILE_LIMIT` bytes, all of it UTF-8, that git reads as a gitfile
+        (``gitdir: <path>``, then only line ends, as ``read_gitfile_gently`` of git takes it)
+        and whose path leads to its metadata ``git_dir`` as git resolves it: the path as written
+        must exist, every component of it, before its real path is compared, so that no
+        normalisation of a ``..`` after a missing component accepts what git refuses. A NUL, an
+        error of encoding or of format is an alteration. ``'missing'`` when there is none;
+        otherwise the path of the altered entry, whatever its type."""
         dot = path / '.git'
         try:
             fd = os.open(dot, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
@@ -799,35 +851,55 @@ class Workspace:
         except OSError:  # a link, or something that cannot be read
             return dot
         try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
                 return dot
-            text = os.read(fd, 4096).decode('utf-8', errors='replace')
+            data = b''
+            while len(data) <= cls.GITFILE_LIMIT:
+                chunk = os.read(fd, cls.GITFILE_LIMIT + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        except OSError:
+            return dot
         finally:
             os.close(fd)
+        if len(data) > cls.GITFILE_LIMIT:
+            return dot
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            return dot
         prefix = 'gitdir: '
         target = text[len(prefix):].rstrip('\r\n')
-        if (text.startswith(prefix) and target and '\n' not in target
-                and os.path.realpath(path / target) == os.path.realpath(git_dir)):
-            return False
+        if not text.startswith(prefix) or not target or any(c in target for c in '\0\r\n'):
+            return dot
+        # Relative to the directory of the file, as git takes it; joined, never normalised.
+        named = os.path.join(path, target)
+        try:
+            if os.path.isdir(named) and os.path.realpath(named) == os.path.realpath(git_dir):
+                return False
+        except (OSError, ValueError):
+            pass
         return dot
 
     @staticmethod
-    def _restore_gitfile(path, git_dir, altered):
-        """Write again the ``.git`` file of the worktree ``path``, leading to ``git_dir``; an
-        ``altered`` entry stays for :meth:`seal`, which moves it as evidence."""
-        if altered != 'missing':
-            hidden = path / f'.git.altered-{os.getpid()}-{threading.get_ident()}'
-            os.rename(altered, hidden)
-            altered = hidden
+    def _restore_gitfile(path, git_dir):
+        """Write again the ``.git`` file of the worktree ``path``, leading to ``git_dir``, over
+        none: :meth:`seal` moved an altered one out first. Raises OSError."""
         # As git writes it: mode 0666 less the umask, or as the default ACL of the worktrees
         # says, so that the agent user reads it (``mkstemp`` would give 0600).
         tmp = path / f'.git.new-{os.getpid()}-{threading.get_ident()}'
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            out.write(f'gitdir: {git_dir}\n')
-        os.replace(tmp, path / '.git')
-        return altered
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                out.write(f'gitdir: {git_dir}\n')
+            os.replace(tmp, path / '.git')
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def new_branch(self, name, branch):
         """A worktree on ``branch`` reset to the latest remote base branch."""
@@ -1010,9 +1082,12 @@ class Workspace:
                    for entry in out.split('\0') if entry)
 
     def remove(self, name):
+        """Remove the worktree ``name``; what it holds of ``CLI_CONFIG`` on disk is kept as
+        evidence first (:meth:`_keep_evidence`), ``devloop cleanup`` included."""
         path = self.path(name)
         self._prepared.pop(str(path), None)
         if path.exists():
+            self._keep_evidence(path, 'removed')
             self._git('worktree', 'remove', '--force', str(path), check=False)
         self._git('worktree', 'prune', check=False)
 
@@ -1028,14 +1103,22 @@ class Workspace:
     def diff_stat(self, path):
         return self._git('diff', '--stat', f'origin/{self.base_branch}...HEAD', cwd=path)
 
-    def changed_files(self, path, since=None):
-        """Paths added, changed or deleted since commit ``since``, or on the branch with respect
-        to the base branch."""
-        span = f'{since}..HEAD' if since else f'origin/{self.base_branch}...HEAD'
+    def changed_files(self, path, since=None, until='HEAD'):
+        """Paths added, changed or deleted from commit ``since`` to commit ``until`` (by default
+        HEAD), or, without ``since``, on the branch of ``until`` with respect to the base
+        branch: the difference of the two trees."""
+        span = f'{since}..{until}' if since else f'origin/{self.base_branch}...{until}'
         # -z: without it git quotes unusual names ("\303\251", tabs, newlines), which would hide
         # them from a prefix check.
         out = self._git('diff', '--name-only', '-z', '--no-renames', span, cwd=path)
         return [name for name in out.split('\0') if name]
+
+    def branch_base(self, path):
+        """The merge base of HEAD of ``path`` with ``origin/<base>`` as last fetched: the commit
+        :meth:`changed_files` without ``since`` compares with. Saved with a push kept for a
+        retry (advisory GHSA-3xpr-v9h8-27jh), so that its checks compare the same trees again,
+        whatever the base did meanwhile."""
+        return self._git('merge-base', 'HEAD', f'origin/{self.base_branch}', cwd=path).strip()
 
     def binary_files(self, path, since):
         """The paths added or changed since commit ``since`` whose content git sees as binary

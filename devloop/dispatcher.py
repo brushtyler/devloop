@@ -4235,11 +4235,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             + reason.strip() + '\n\n' + resume_text(language), 'notice', payload)))
         self.gh.edit_labels(number, add=[self.cfg.labels.needs_operator], remove=remove)
 
-    def _protected_changes(self, path, since=None):
+    def _protected_changes(self, path, since=None, until='HEAD'):
         """Changed files under ``protected_paths``, which devloop never pushes, and those of the
         configuration of the agent CLIs (``CLI_CONFIG``: the first component of the path, of any
-        type, a link too), whatever ``protected_paths`` says (advisory GHSA-3xpr-v9h8-27jh)."""
-        return [f for f in self.ws.changed_files(path, since)
+        type, a link too), whatever ``protected_paths`` says (advisory GHSA-3xpr-v9h8-27jh):
+        in the difference of the trees of ``since`` and of the commit ``until`` that a push
+        sends (``Workspace.changed_files``)."""
+        return [f for f in self.ws.changed_files(path, since, until)
                 if f.split('/', 1)[0] in CLI_CONFIG
                 or any(f.startswith(prefix) for prefix in self.cfg.protected_paths)]
 

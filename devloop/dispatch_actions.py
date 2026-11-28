@@ -27,7 +27,7 @@ from .budget import BudgetRefused
 from .dispatch_base import BaseBroken, HostTests
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
-                      _worktree_config_refused,
+                      _worktree_config_refused, _worktree_left,
                       docs_diff_section, docs_map_section, docs_review_section, format_ci_summary,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
                       format_previous_rounds, owner_assessments, prompt_values)
@@ -54,7 +54,7 @@ from .review import (FINDINGS_ONLY, ci_failure_review, current_round, findings_o
                      round_verdict)
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
-from .workspace import PrepareFailed, TransientPushError, WorkspaceError, cli_config_path
+from .workspace import PrepareFailed, TransientPushError, WorkspaceError, cli_config_conflict
 
 
 # The texts of the actions the dispatcher composes itself (implementation, CI rerun, full suite
@@ -537,8 +537,13 @@ class ActionsMixin:
         before the push a retry repeats (advisory GHSA-3xpr-v9h8-27jh), since the policy may
         have changed in between: a retry after a new pin, for example."""
         path, found = Path(pending.path), []
+        # The commit the refspec sends, never HEAD, which may have moved during the pause; and
+        # the starts saved as commits when the step checked them, so that a base advanced since
+        # changes nothing. A ``None`` start, which no step records any longer, is the branch
+        # against the current base.
         for since in pending.data.get('checked') or [None]:
-            found += [f for f in self._protected_changes(path, since=since) if f not in found]
+            found += [f for f in self._protected_changes(path, since=since, until=pending.commit)
+                      if f not in found]
         if found:
             lb = self.cfg.labels
             remove = (pending.data.get('remove') or [lb.review, lb.ready_to_merge]
@@ -746,7 +751,10 @@ class ActionsMixin:
         commit = self.ws.commit_all(
             path, self._commit_message(agent, result['commit_message'], number), author=auth)
         self._bind_tested(tested, path, commit)
-        protected = self._protected_changes(path)
+        # Against the merge base with the base as it is now, saved as a commit for the checks
+        # before a second attempt and a retry (advisory GHSA-3xpr-v9h8-27jh).
+        branch_base = self.ws.branch_base(path)
+        protected = self._protected_changes(path, since=branch_base)
         if protected:
             return self._escalate_protected(number, protected, remove=[lb.working])
         generated = self._generated(path, start, tested)
@@ -755,7 +763,7 @@ class ActionsMixin:
         # without a new turn, after a restart too (#645).
         pending = PendingPush(
             'implement', number, key, name, str(path), commit, branch, agent.key,
-            {'conclave': decision, 'checked': [None],
+            {'conclave': decision, 'checked': [branch_base],
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
                                     generated)},
             replace=True)
@@ -1373,8 +1381,9 @@ class ActionsMixin:
                 if isinstance(exc, AgentError):
                     exc.reviewer = key  # part of the key of the supervisor's retries (#182)
                 # What could not be moved out of the copy is evidence (advisory
-                # GHSA-3xpr-v9h8-27jh): the copy stays for the operator.
-                keep = _worktree_config_refused(exc)
+                # GHSA-3xpr-v9h8-27jh): the copy stays for the operator, also when the turn
+                # failed or was cancelled for another reason (``worktree_refused``).
+                keep = _worktree_left(exc)
                 raise
             finally:
                 if keep:
@@ -1662,8 +1671,10 @@ class ActionsMixin:
         target = self.ws.merge_head(path)
         head = self.ws.commit_all(path, f'Merge {base} into {pr.head_ref}\n\nRefs #{pr.issue}\n',
                                   author=auth)
-        # As for a sync, the merge never differs from the base under protected_paths.
-        protected = self._protected_changes(path, since=base)
+        # As for a sync, the merge never differs from the base under protected_paths: from the
+        # commit merged (``target``, ``merged['base']``), the one the push checks again
+        # (advisory GHSA-3xpr-v9h8-27jh), not ``origin/<base>``, which a fetch may move.
+        protected = self._protected_changes(path, since=target)
         if protected:
             self._escalate_protected(pr.number, protected, remove=remove)
             return None, None
@@ -1925,7 +1936,7 @@ class ActionsMixin:
                                             reason=reason, listed=listed),
                                detail, remove=remove, cls=cls, supervised=supervised, why=why,
                                retry=None if supervised else self._retry_payload('sync', pr))
-            reserved = [f for f in files if cli_config_path(f)]
+            reserved = [f for f in files if cli_config_conflict(f)]
             if reserved:
                 # Outside the sparse checkout (advisory GHSA-3xpr-v9h8-27jh): no file on disk
                 # for the agent, and the dispatcher never stages one. A conflict of a file with
@@ -1968,8 +1979,10 @@ class ActionsMixin:
         auth = self._git_auth(agent.key, IMPLEMENT)
         head = self.ws.commit_all(path, message, author=auth)
         self._bind_tested(tested, path, head)
-        # The branch never differs from the base under protected_paths, and neither may the merge.
-        protected = self._protected_changes(path, since=base)
+        # The branch never differs from the base under protected_paths, and neither may the merge:
+        # from the commit merged (``target``), the one the push checks again (advisory
+        # GHSA-3xpr-v9h8-27jh), not ``origin/<base>``, which a fetch may move.
+        protected = self._protected_changes(path, since=target)
         if protected:
             return self._escalate_protected(pr.number, protected, remove=remove)
 
