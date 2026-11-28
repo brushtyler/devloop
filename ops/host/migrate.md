@@ -4286,16 +4286,27 @@ pin della copia di prima, che li rifiuta (`unknown key`). Il bot si revoca con `
 ### Comandi
 
 Per ogni progetto dell'host, usare il suo file di parametri `<parametri>` per ricavare
-`<SERVICE_NAME>`, `<STATE_DIR>` e `<DEVLOOP_USER>`. Se `STATE_DIR` è relativo, il percorso parte
-da `DEVLOOP_CLONE`. I comandi `devloop` qui sotto sono quelli dell'host e si eseguono come root.
-Per un progetto con `SOURCE_REF`, seguire anche [la procedura del
-tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666). Per quel progetto usare
-`devloop --project <progetto> pin <tag nuovo>` al passo 5 della procedura del tag.
+`<SERVICE_NAME>`, `<STATE_DIR>`, `<DEVLOOP_USER>` e `<DEVLOOP_PATH>`. Se `STATE_DIR` è relativo,
+il percorso parte da `DEVLOOP_CLONE`. I comandi `devloop` qui sotto sono quelli dell'host e si
+eseguono come root.
 
-**Prima del merge.** L'operatore apre come root la [manutenzione
-dell'host](#ogni-cambio-con-un-passo-sullhost) ed esegue il passo 1. La sezione arriva su `main`
-con il merge. Da allora anche l'[agent dell'host](../../docs/devloop/roles/host.md#before-any-step)
-può eseguire i passi rimanenti dal checkout di `main`, su richiesta dell'operatore.
+**Dopo il merge, per un progetto con `SOURCE_REF`.** Il progetto prende la correzione con un tag
+nuovo, seguendo [Un progetto con la sorgente a un tag
+nuovo (#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666). Eseguire il passo 1 qui sotto a
+servizio fermo, durante il passo 3 della procedura del tag. Vale la [manutenzione
+dell'host](#ogni-cambio-con-un-passo-sullhost). Se il tag di partenza non contiene #705, vale
+[l'eccezione per i progetti su tag](#la-manutenzione-dellhost-705): `systemctl stop
+<SERVICE_NAME>`, i passi, `systemctl start <SERVICE_NAME>`, senza `maintenance`. Fissare il tag
+con `devloop --project <progetto> pin <tag nuovo>` al passo 5 della sua procedura ed eseguire il
+passo 2 qui sotto fra i passi 5 e 6. Se la manutenzione è aperta, completare le modifiche
+all'overlay previste dal passo 6 prima di chiuderla.
+
+Nel rollback del tag, rimettere nell'overlay gli argomenti tolti al passo 1, se servono, solo
+dopo `devloop --project <progetto> pin <tag di prima>` e prima dell'avvio del servizio. La copia
+nuova è ancora in uso quando si esegue il pin e rifiuta quegli argomenti.
+
+**Prima del merge.** Per ogni progetto che segue `main`, l'operatore apre come root la
+[manutenzione dell'host](#ogni-cambio-con-un-passo-sullhost) ed esegue il passo 1.
 
 ```bash
 devloop --project <progetto> maintenance start \
@@ -4303,12 +4314,17 @@ devloop --project <progetto> maintenance start \
 ```
 
 Il comando ferma `<SERVICE_NAME>`. Aprire la manutenzione anche se il pin automatico è spento.
-Per un progetto che segue `main` con `[pin] auto = true`, devloop chiederebbe il pin automatico
-al tick successivo al merge perché la PR dell'advisory è priva del marker con `host_step`.
+Con `[pin] auto = true`, devloop chiederebbe il pin automatico al tick successivo al merge
+perché la PR dell'advisory è priva del marker con `host_step`.
 Dopo il passo 1 l'operatore fa il merge. Fare il pin con
 `devloop --project <progetto> pin origin/main`, eseguire il passo 2 con
 `devloop --project <progetto> cleanup` e chiudere con
 `devloop --project <progetto> maintenance end`.
+
+La sezione arriva su `main` con il merge. Da allora anche l'[agent
+dell'host](../../docs/devloop/roles/host.md#before-any-step) può proseguire dal checkout di
+`main`, su richiesta dell'operatore. Trova la manutenzione già aperta dall'operatore: salta
+`maintenance start`, riprende dal pin, esegue il passo 2 e chiude con `maintenance end`.
 
 **Se il pin automatico è già riuscito**, aprire la manutenzione.
 
@@ -4335,9 +4351,11 @@ il passo 2 con `devloop --project <progetto> cleanup` e chiudere con
 `devloop --project <progetto> maintenance end`.
 
 1. **Prima del pin**, a loop fermo, controllare come root con
-   `sudo -u <DEVLOOP_USER> -H git --version` che il dispatcher usi git 2.38 o successivo.
-   Se la versione è precedente, aggiornare git prima del pin. Cercare poi come root gli argomenti
-   nell'overlay (`config.local.toml`, mode `600` dell'utente `DEVLOOP_USER`), se esiste.
+   `sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version` che il servizio usi
+   git 2.38 o successivo. Usare il `DEVLOOP_PATH` effettivo del progetto, lo stesso del servizio e
+   del comando dell'host. Se la versione è precedente, aggiornare git prima del pin. La verifica
+   finale resta lo smoke test del pin. Cercare poi come root gli argomenti nell'overlay
+   (`config.local.toml`, mode `600` dell'utente `DEVLOOP_USER`), se esiste.
 
    ```bash
    grep -nE -- '--(setting-sources|mcp-config|plugin-dir|plugin-url|add-dir)([^[:alnum:]_-]|$)' \
@@ -4355,25 +4373,27 @@ il passo 2 con `devloop --project <progetto> cleanup` e chiudere con
 2. **Dopo il pin e prima dell'avvio**, eseguire come root `devloop --project <progetto> cleanup`.
    Il comando dell'host usa la copia fissata e gira come `DEVLOOP_USER` nel clone del progetto.
    Rimuove tutti i worktree gestiti, compresi quelli creati dopo un pin automatico già riuscito.
-   Si perde il lavoro locale non pubblicato che esiste solo nei worktree rimossi. Per un progetto
-   su tag, eseguire questo passo fra i passi 5 e 6 della sua procedura.
+   Si perde il lavoro locale non pubblicato che esiste solo nei worktree rimossi.
 
-   `cleanup` raccoglie evidenza solo per i worktree in cui trova ancora su disco voci di
-   configurazione delle CLI o un `.git` alterato. Per le voci raccolte scrive un `ALERT:` e indica
-   la directory di evidenza sotto `<STATE_DIR>/logs/cli-config/`. Un worktree già ripulito da
-   `seal` viene rimosso senza quell'avviso né una directory di evidenza. Nel `cleanup` a mano,
-   le righe `ALERT:` escono sull'output del comando. La sveglia legge `run.log`, quindi queste
-   righe non svegliano i ruoli. Chi esegue il passo le riporta all'operatore insieme alle
-   directory di evidenza.
+   `cleanup` scrive un `ALERT:` con la directory di evidenza sotto `<STATE_DIR>/logs/cli-config/`
+   per ogni worktree da cui sposta voci di configurazione delle CLI ancora su disco o un `.git`
+   alterato. Se il progetto versiona quei percorsi, ogni worktree creato prima del pin li ha
+   ancora su disco come file tracciati. Nel ramo «Prima del merge», un `ALERT:` per ciascuno di
+   quei worktree è quindi atteso e non indica un incidente. Una rimozione fallita scrive un
+   `ALERT:` proprio, anche se non c'erano voci da raccogliere.
+
+   Nel `cleanup` a mano, le righe `ALERT:` escono sull'output del comando. La sveglia legge
+   `run.log`, quindi queste righe non svegliano i ruoli. Chi esegue il passo le riporta
+   all'operatore insieme alle eventuali directory di evidenza.
 
    L'operatore ispeziona e rimuove a mano le directory `.kept-*` segnalate. Il comando esce con
    codice diverso da zero se una rimozione fallisce o se rimangono directory conservate.
 
-**Se un pin o `cleanup` fallisce**, lasciare aperta la manutenzione e comunicare all'operatore
-l'errore e le eventuali directory segnalate. L'operatore decide se correggere la causa e riprendere
-dal passo fallito o fare il rollback. Chiudere la manutenzione solo dopo aver verificato l'esito
-della procedura o del rollback. Per un progetto su tag, prima di chiudere la manutenzione
-completare le modifiche all'overlay previste dal passo 6 della sua procedura.
+**Se un pin o `cleanup` fallisce**, lasciare aperta la manutenzione. Se vale l'eccezione per un
+tag senza #705, lasciare il servizio fermo. Comunicare all'operatore l'errore e le eventuali
+directory segnalate. L'operatore decide se correggere la causa e riprendere dal passo fallito o
+fare il rollback. Chiudere la manutenzione solo dopo aver verificato l'esito della procedura o
+del rollback.
 
 **Rollback.** Se la manutenzione è chiusa, aprirla come root.
 
@@ -4386,11 +4406,13 @@ A manutenzione aperta, fare come root il pin della copia di prima con
 `devloop --project <progetto> pin <sha12>`. La copia nuova esegue il pin e rifiuta gli argomenti
 tolti al passo 1. Se servono, l'operatore li rimette nell'overlay dopo il pin e prima di chiudere
 la manutenzione. Se il loop era fermo da prima del merge, al primo tick dopo il rollback può
-vedere il merge per la prima volta e chiedere di nuovo il pin appena annullato. Per restare sulla
-copia di prima, l'operatore imposta `[pin] auto = false` nell'overlay prima di chiudere con
-`devloop --project <progetto> maintenance end`. Per riattivare il pin automatico, quando si torna
-alla copia corretta impostare `[pin] auto = true` nell'overlay prima di riavviare il servizio.
-Per un progetto su tag vale il rollback della sua procedura.
+vedere il merge per la prima volta e chiedere di nuovo il pin appena annullato. Anche ogni merge
+successivo che tocca i file dell'installazione chiede di nuovo il pin di `main`: per i merge
+dell'operatore lo chiede `observe` al tick successivo, per quelli di devloop la richiesta parte
+al merge. Per restare sulla copia di prima, l'operatore imposta `[pin] auto = false` nell'overlay
+prima di chiudere con `devloop --project <progetto> maintenance end`. Per riattivare il pin
+automatico, quando si torna alla copia corretta impostare `[pin] auto = true` nell'overlay prima
+di riavviare il servizio.
 
 ## Un progetto con la sorgente a un tag nuovo (#666)
 
