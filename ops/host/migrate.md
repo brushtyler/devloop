@@ -4288,8 +4288,10 @@ pin della copia di prima, che li rifiuta (`unknown key`). Il bot si revoca con `
 Per i progetti che seguono `main`, l'operatore esegue questa procedura come root con il comando
 `devloop` dell'host. L'[agent dell'host](../../docs/devloop/roles/host.md#before-any-step) può
 proseguire dalla versione su `main` solo su consegna esplicita dell'operatore. L'operatore gli
-conferma che la manutenzione è aperta per questa sezione e gli comunica lo SHA completo da
-fissare e lo SHA della copia di prima. L'agent si basa solo su questa consegna per riprendere.
+conferma che la manutenzione è aperta per questa sezione, che nell'overlay c'è
+`[pin] auto = false` e che nell'intervallo non ci sono altre PR con un passo sull'host. Gli
+comunica lo SHA completo da fissare e lo SHA della copia di prima. L'agent si basa solo su
+questa consegna per riprendere.
 
 Dal file di parametri del progetto `<parametri>` ricavare `<SERVICE_NAME>`, `<STATE_DIR>`,
 `<DEVLOOP_CLONE>` e `<DEVLOOP_USER>`. Se `STATE_DIR` è relativo, risolverlo da `DEVLOOP_CLONE`.
@@ -4329,22 +4331,28 @@ priva del marker con `host_step`.
   Partire da `current` e scegliere la copia più recente in `<STATE_DIR>/pin-times.json` che non
   contiene il commit del merge dell'advisory, oppure la copia indicata dall'operatore. Per
   cercarla in `pin-times.json`, verificare da `<DEVLOOP_CLONE>` come `DEVLOOP_USER` che
-  `git merge-base --is-ancestor <sha del merge> <sha12 di prima>` esca con codice 1. Per entrambi
-  i controlli di ascendenza, un codice diverso da 0 e 1 non dà una risposta. Aggiornare il clone
-  con il fetch e ripetere il controllo. Se l'errore persiste, fermarsi e chiedere all'operatore.
+  `git merge-base --is-ancestor <sha del merge> <sha12 di prima>` esca con codice 1. Per i
+  controlli della copia di prima e della copia in uso, un codice diverso da 0 e 1 non dà una
+  risposta. Aggiornare il clone con il fetch e ripetere il controllo. Se l'errore persiste,
+  fermarsi e chiedere all'operatore.
 - Eseguire il passo 1 qui sotto, prima del merge se è ancora da fare.
 - Dopo il merge, aggiornare il clone con `devloop --project <progetto> fetch` (stesso ripiego
-  indicato sopra). L'operatore sceglie lo SHA completo `<sha>` da fissare, di norma quello del
-  merge dell'advisory. Da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`, eseguire
+  indicato sopra). L'operatore sceglie lo SHA completo `<sha>` da fissare. Deve essere il commit
+  del merge dell'advisory o un suo discendente. Da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`, eseguire
+  `git merge-base --is-ancestor <commit del merge> <sha>`. Se il controllo non esce con codice 0,
+  fermarsi. Dallo stesso clone e con lo stesso utente, eseguire
   `git merge-base --is-ancestor <sha> <sha12 in uso>`.
-  Se il controllo restituisce 0, saltare il pin. L'operatore controlla se fra `<sha12 di prima>`
-  e lo SHA che resta in uso (`<sha>` o `<sha12 in uso>` se si salta il pin) è stata mergiata
-  un'altra PR con un passo sull'host. `devloop --project <progetto> status` mostra solo i
-  trattenimenti registrati con `[pin] auto = true`. Verificare direttamente nelle PR gli altri
-  merge dell'intervallo. Se c'è un'altra PR con un passo sull'host nell'intervallo, fermarsi
-  e lasciare aperta la manutenzione. L'operatore pianifica un'unica manutenzione combinata
-  seguendo la [regola generale](#ogni-cambio-con-un-passo-sullhost), con l'ordine dei passi prima
-  e dopo il pin e il rollback di ogni sezione. Senza altri passi sull'host, proseguire.
+  Se il controllo restituisce 0, saltare il pin. `devloop --project <progetto> status` mostra
+  solo i trattenimenti registrati con `[pin] auto = true`. L'operatore verifica direttamente
+  nelle PR se fra `<sha12 di prima>` e lo SHA che resta in uso (`<sha>` o `<sha12 in uso>` se si
+  salta il pin) è stata mergiata un'altra PR con un passo sull'host. Se c'è un'altra PR con un
+  passo sull'host nell'intervallo, fermarsi e lasciare aperta la manutenzione. L'operatore
+  può pianificare un'unica manutenzione combinata e proseguirla in quella già aperta, aggiungendo
+  le altre sezioni secondo la [regola generale](#ogni-cambio-con-un-passo-sullhost), con l'ordine
+  dei passi prima e dopo il pin e il rollback di ogni sezione. In alternativa, l'operatore
+  chiude con `devloop --project <progetto> maintenance end`, che riavvia il servizio sulla copia
+  in uso con `[pin] auto = false` e gli argomenti già tolti. Senza altri passi sull'host,
+  proseguire.
   Con codice 1, eseguire `devloop --project <progetto> pin <sha>`. Mai `pin origin/main`.
 - Eseguire sempre il passo 2 con `devloop --project <progetto> cleanup`.
 - Verificare l'esito. Lasciare `[pin] auto = false` nell'overlay e chiudere con
@@ -4412,8 +4420,9 @@ passo o fare il rollback.
 
 **Rollback.** Per un progetto che segue `main`, a manutenzione aperta eseguire
 `devloop --project <progetto> pin <sha12 di prima>` con lo SHA annotato per il rollback. Dopo il
-pin, l'operatore rimette nell'overlay gli argomenti tolti al passo 1, se servono. Lasciare
-`[pin] auto = false` e chiudere con `devloop --project <progetto> maintenance end`.
+pin, l'operatore rimette nell'overlay gli argomenti tolti al passo 1, se servono. Tenere
+`[pin] auto = false` nell'overlay (impostarlo, se nel frattempo è stato riattivato). Chiudere con
+`devloop --project <progetto> maintenance end`.
 
 ## Un progetto con la sorgente a un tag nuovo (#666)
 
