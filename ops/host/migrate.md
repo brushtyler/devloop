@@ -4313,7 +4313,8 @@ separati da virgole) e passarli in un unico argomento di al massimo 300 caratter
 Come root, aprire la manutenzione con `devloop --project <progetto> maintenance start "<sezioni>"`
 prima del passo 1 della procedura del tag e tenerla aperta fino al passo 6, come da
 [regola generale](#ogni-cambio-con-un-passo-sullhost).
-Eseguire il passo 1 qui sotto durante il passo 3 della procedura del tag, a servizio fermo.
+Eseguire il passo 1 qui sotto dopo l'ultimo `setup-project.sh` del passo 3 della procedura del
+tag, a servizio fermo e prima del pin del passo 5, rileggendo `<DEVLOOP_PATH>` a quel punto.
 Eseguire il passo 2 qui sotto tra i passi 5 e 6.
 Al passo 6, dopo le modifiche all'overlay, chiudere con `devloop --project <progetto>
 maintenance end` al posto di `systemctl start <SERVICE_NAME>`.

@@ -1825,10 +1825,12 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertNotIn('rm <COORDINATION_DIR>/rest/maintenance', self.prose)
         self.assertNotRegex(self.prose, r'(?i)(?=[^.!?]*\bsupervisore\b)'
                             r'[^.!?]*\b(?:concord\w*|accord\w*)\b')
-        self.assertRegex(tag, r"(?i)(?<!non )\beseguire il passo 1\b[^.!?]*"
-                         r"\b(?:durante il|nel|al|all['’]interno del) passo 3\b",
-                         'Run advisory step 1 during step 3 of the tag procedure')
-        self.assertRegex(tag, r'(?i)(?<!non )\beseguire il passo 2\b[^.!?]*'
+        after_start = upgrade.split(start, 1)[1]
+        self.assertRegex(after_start, r'(?:^|[.!?]\s+)Eseguire il passo 1\b[^.!?]*'
+                         r"\bdopo l['’]ultimo `setup-project\.sh` del passo 3 "
+                         r'della procedura del tag\b',
+                         'Run advisory step 1 after the last setup-project.sh of tag step 3')
+        self.assertRegex(after_start, r'(?:^|[.!?]\s+)Eseguire il passo 2\b[^.!?]*'
                          r'\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
