@@ -4356,13 +4356,17 @@ priva del marker con `host_step`.
   indicato sopra). L'operatore sceglie lo SHA completo `<sha>` da fissare. Deve essere il commit
   del merge dell'advisory o un suo discendente. Da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`, eseguire
   `git merge-base --is-ancestor <commit del merge> <sha>`. Proseguire solo se il controllo esce
-  con codice 0. Dallo stesso clone e con lo stesso utente, eseguire
-  `git rev-list --first-parent origin/main | grep -Fx "$(git rev-parse <sha>)"`.
+  con codice 0. Eseguire il controllo `--first-parent`.
+
+  ```bash
+  sudo -u <DEVLOOP_USER> -H sh -c 'cd "<DEVLOOP_CLONE>" &&
+      git rev-list --first-parent origin/main | grep -Fx "$(git rev-parse <sha>)"'
+  ```
+
   Se il comando non stampa lo SHA, fermarsi. Dallo stesso clone e con lo stesso utente, eseguire
   `git merge-base --is-ancestor <sha> <sha12 in uso>`.
-  Se il controllo restituisce 0, saltare il pin. Prima di proseguire senza pin, dallo stesso
-  clone e con lo stesso utente eseguire
-  `git rev-list --first-parent origin/main | grep -Fx "$(git rev-parse <sha12 in uso>)"`.
+  Se il controllo restituisce 0, saltare il pin. Prima di proseguire senza pin, ripetere il
+  controllo `--first-parent` sostituendo `<sha>` con `<sha12 in uso>`.
   Se il comando non stampa lo SHA, fermarsi. `devloop --project <progetto> status` mostra solo
   i trattenimenti registrati con `[pin] auto = true`. L'operatore verifica direttamente nelle PR
   se fra `<sha12 di prima>` e lo SHA che resta in uso (`<sha>` o `<sha12 in uso>` se si salta il
@@ -4373,11 +4377,12 @@ priva del marker con `host_step`.
   dei passi prima e dopo il pin e il rollback di ogni sezione. Se la copia in uso è senza la
   correzione, la manutenzione resta aperta e l'operatore completa questa sezione (pin e passo 2)
   nella manutenzione combinata. In alternativa, da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`,
-  eseguire `git merge-base --is-ancestor <commit del merge> <sha12 in uso>` e
-  `git rev-list --first-parent origin/main | grep -Fx "$(git rev-parse <sha12 in uso>)"`.
-  Chiudere con `devloop --project <progetto> maintenance end` solo se il primo controllo esce con
-  codice 0, il secondo stampa lo SHA e l'operatore conferma che tutti i passi sull'host richiesti
-  dalla copia in uso sono completati, dopo aver eseguito il passo 2 di questa sezione.
+  eseguire `git merge-base --is-ancestor <commit del merge> <sha12 in uso>` e ripetere il
+  controllo `--first-parent` sostituendo `<sha>` con `<sha12 in uso>`.
+  Dopo aver eseguito il passo 2 di questa sezione, chiudere con
+  `devloop --project <progetto> maintenance end` solo se il primo controllo esce con codice 0,
+  il secondo stampa lo SHA e l'operatore conferma che tutti i passi sull'host richiesti dalla
+  copia in uso sono completati.
   Altrimenti, lasciare aperta la manutenzione per quella combinata. Il comando riavvia il
   servizio sulla copia in uso con `[pin] auto = false` e gli argomenti già tolti.
   Senza altri passi sull'host, proseguire secondo l'esito del controllo fra `<sha>` e

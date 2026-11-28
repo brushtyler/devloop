@@ -1484,10 +1484,14 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
     PREVIOUS_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha12 di prima>'
     FIX_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha>'
     CURRENT_FIX_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha12 in uso>'
-    FIRST_PARENT = 'git rev-list --first-parent origin/main | grep -Fx "$(git rev-parse {})"'
+    FIRST_PARENT = ("sudo -u <DEVLOOP_USER> -H sh -c 'cd \"<DEVLOOP_CLONE>\" && "
+                    "git rev-list --first-parent origin/main | "
+                    "grep -Fx \"$(git rev-parse <sha>)\"'")
+    REPEAT_FIRST_PARENT = (r'\bripetere il controllo `--first-parent` '
+                           r'sostituendo `<sha>` con `<sha12 in uso>`')
     MISSING_SHA_STOP = (r'(?i)(?:^|[.!?]\s+)(?=[^.!?]*\bSHA\b)'
                         r'(?=[^.!?]*(?<!non )\bferm\w*\b)'
-                        r'[^.!?]*\b(?:non (?:stamp|compar)\w*|in assenza)\b')
+                        r'[^.!?]*\b(?:non (?:stamp\w*|compar\w*|è stato stampato)|in assenza)\b')
     PIN_CHECK = 'git merge-base --is-ancestor <sha> <sha12 in uso>'
     PIN = f'{HOST} pin <sha>'
     CLEANUP = f'{HOST} cleanup'
@@ -1621,17 +1625,15 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          rf'`<DEVLOOP_CLONE>`[^.!?]*come `DEVLOOP_USER`[^.!?]*'
                          rf'`{re.escape(self.FIX_CHECK)}`',
                          'Check that the chosen SHA contains the advisory merge from the clone')
-        first_parent = self.FIRST_PARENT.format('<sha>')
+        first_parent = f'```bash {self.FIRST_PARENT} ```'
         self.assert_in_order(pin_step, self.FIX_CHECK, first_parent, self.PIN_CHECK, self.PIN)
         after_fix = before_current_check.split(f'`{self.FIX_CHECK}`', 1)[1]
-        fix_outcome, parent_outcome = after_fix.split(f'`{first_parent}`', 1)
+        fix_outcome, parent_outcome = after_fix.split(first_parent, 1)
         self.assertRegex(fix_outcome, r'(?i)\bprosegu\w*\b[^.!?]*\bsolo se\b'
                          r'(?:(?!\bnon\b)[^.!?])*\bcodice 0\b'
                          r'|\b(?:non\b[^.!?]*\bcodice 0|codice diverso da 0)\b'
                          r'[^.!?]*(?<!non )\bferm\w*\b',
                          'Continue only on exit code 0 from the chosen SHA ancestry check')
-        self.assertRegex(fix_outcome, r'(?i)dallo stesso clone e con lo stesso utente[^.!?]*$',
-                         'Check first-parent history from the same clone as DEVLOOP_USER')
         self.assertRegex(parent_outcome, self.MISSING_SHA_STOP,
                          'Stop if the chosen SHA is absent from the first-parent history')
 
@@ -1667,12 +1669,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'(?:il pin (?:si salta|va saltato)|si salta il pin|saltare il pin)\b',
                          'Exit code 0 must skip the pin')
         skip_pin = decision.split(f'{self.HOST} status', 1)[0]
-        first_parent = self.FIRST_PARENT.format('<sha12 in uso>')
-        self.assertRegex(skip_pin, r'[Pp]rima di proseguire senza pin[^.!?]*'
-                         r'dallo stesso clone e con lo stesso utente[^.!?]*'
-                         rf'`{re.escape(first_parent)}`',
-                         'Check the current SHA on the first-parent history before skipping pin')
-        self.assertRegex(skip_pin.split(f'`{first_parent}`', 1)[1], self.MISSING_SHA_STOP,
+        current_check = re.search(r'(?i)\bprima di proseguire senza pin[^.!?]*'
+                                  rf'{self.REPEAT_FIRST_PARENT}', skip_pin)
+        self.assertIsNotNone(current_check,
+                             'Check the current SHA on first-parent history before skipping pin')
+        self.assertRegex(skip_pin[current_check.end():], self.MISSING_SHA_STOP,
                          'Stop if the current SHA is absent from the first-parent history')
         self.assertRegex(decision, rf'{outcome}1\b[,:]?\s+(?:eseguire|si esegue) '
                          rf'`{re.escape(self.PIN)}`',
@@ -1710,22 +1711,21 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'with the other host steps')
         self.assertEqual(before_pin.count('maintenance end'), 1,
                          'Document exactly one conditional maintenance end after the other-PR stop')
-        first_parent = self.FIRST_PARENT.format('<sha12 in uso>')
-        _, found, alternative = before_pin.partition(self.CURRENT_FIX_CHECK)
-        self.assertTrue(found, 'Check for the advisory merge before the alternative close')
-        self.assert_in_order(alternative, first_parent, self.END)
-        self.assertRegex(
-            before_pin, rf'`<DEVLOOP_CLONE>` come `DEVLOOP_USER`[^.!?]*'
-            rf'`{re.escape(self.CURRENT_FIX_CHECK)}`[^.!?]*`{re.escape(first_parent)}`',
-            'Run both alternative close checks from the clone as DEVLOOP_USER')
-        close = alternative.split(f'`{self.END}`', 1)[1]
-        self.assertRegex(close, r"(?i)\bsolo se\b[^.!?]*\bprimo controllo\b[^.!?]*\bcodice 0\b"
+        alternative_checks = re.search(
+            rf'(?i)`<DEVLOOP_CLONE>` come `DEVLOOP_USER`[^.!?]*'
+            rf'`{re.escape(self.CURRENT_FIX_CHECK)}` e {self.REPEAT_FIRST_PARENT}\.', before_pin)
+        self.assertIsNotNone(alternative_checks,
+                             'Run both alternative close checks from the clone as DEVLOOP_USER')
+        alternative = before_pin[alternative_checks.end():]
+        self.assertRegex(alternative,
+                         r'(?i)^\s*dopo aver eseguito il passo 2 di questa sezione, chiudere con '
+                         rf'`{re.escape(self.END)}` solo se il primo controllo esce con codice 0\b'
                          r'[^.!?]*\bsecondo\b[^.!?]*(?<!non )\bstampa\b[^.!?]*\bSHA\b'
                          r"[^.!?]*\bl['’]operatore conferma\b[^.!?]*\bpassi sull['’]host\b"
-                         r'[^.!?]*\bcompletati\b[^.!?]*\bdopo\b[^.!?]*\bpasso 2\b',
+                         r'[^.!?]*\bcompletati\b',
                          'Close only with both checks passing and required host steps completed '
-                         'and confirmed after running step 2')
-        self.assertRegex(close, r'(?i)\baltrimenti\b[^.!?]*\baperta la manutenzione\b',
+                         'and confirmed, after running step 2')
+        self.assertRegex(alternative, r'(?i)\baltrimenti\b[^.!?]*\baperta la manutenzione\b',
                          'Keep maintenance open if the alternative close conditions fail')
         self.assertRegex(before_pin, r'(?i)\briavvia il servizio sulla copia in uso\b[^.!?]*'
                          rf'{re.escape(self.AUTO_OFF)}[^.!?]*\bargomenti già tolti\b',
@@ -1936,6 +1936,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r"\bassenza di corrispondenze letterali\b",
                          'Empty output with exit 1 only indicates a lack of literal matches')
         self.assertNotRegex(step, r"(?i)(?<!non )\bdimostra l['’]assenza\b")
+        self.assertRegex(step, r'(?i)\bi flag scritti con escape TOML sfuggono alla ricerca\b',
+                         'Mention that the literal search misses flags written with TOML escapes')
         error = re.search(r'(?i)(?:^|[.!?]\s+)(?=[^.!?]*\berror\w*\b)'
                           r'(?=[^.!?]*`grep`)(?=[^.!?]*\bstderr\b)[^.!?]*'
                           r'(?<!non )\b(?:fa(?:nno)? fallire il passo|il passo fallisce)\b', step)
