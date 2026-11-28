@@ -1483,6 +1483,7 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
     MERGE_COMMIT = '<commit del merge>'
     PREVIOUS_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha12 di prima>'
     FIX_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha>'
+    CURRENT_FIX_CHECK = f'git merge-base --is-ancestor {MERGE_COMMIT} <sha12 in uso>'
     PIN_CHECK = 'git merge-base --is-ancestor <sha> <sha12 in uso>'
     PIN = f'{HOST} pin <sha>'
     CLEANUP = f'{HOST} cleanup'
@@ -1578,8 +1579,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Fetch after the merge using the same fallback')
         self.assertRegex(
             previous, r'(?i)\bcontrolli di ascendenza della copia di prima e della copia in uso, '
-            r'con un codice diverso da 0 e 1 aggiornare il clone con il fetch e ripetere il '
-            r'controllo\.',
+            r'(?:con un codice diverso da 0 e 1,? aggiornare il clone con il fetch'
+            r'|se il codice non è né 0 né 1, fare fetch) e ripetere il controllo\.',
             'Fetch and retry on codes other than 0 or 1 for the previous and current copies')
         self.assertRegex(previous, r"(?i)\berrore persiste\b[^.!?]*\bfermarsi\b"
                          r"[^.!?]*\bchiedere all['’]operatore\b",
@@ -1692,10 +1693,13 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertEqual(before_pin.count('maintenance end'), 1,
                          'Document exactly one conditional maintenance end after the other-PR stop')
         self.assertRegex(
-            before_pin, rf"(?i)\b(?:in alternativa,|oppure) l['’]operatore chiude con "
-            rf"`{re.escape(self.END)}` solo se la copia in uso contiene già il commit del merge "
-            r"dell['’]advisory e dopo aver eseguito il passo 2\.",
-            'After the other-PR stop, only close maintenance on a fixed copy after step 2')
+            before_pin, rf'`<DEVLOOP_CLONE>` come `DEVLOOP_USER`[^.!?]*'
+            rf'`{re.escape(self.CURRENT_FIX_CHECK)}`\. '
+            rf'Chiudere con `{re.escape(self.END)}` solo se il controllo esce con codice 0 '
+            r"e l['’]operatore conferma che tutti i passi sull['’]host richiesti "
+            r'dalla copia in uso sono completati, incluso il passo 2\b',
+            'After the other-PR stop, close only with exit 0 from the current copy check and '
+            'operator confirmation of all required host steps, including step 2')
         self.assertRegex(before_pin, r'(?i)\briavvia il servizio sulla copia in uso\b[^.!?]*'
                          rf'{re.escape(self.AUTO_OFF)}[^.!?]*\bargomenti già tolti\b',
                          'The alternative close restarts with auto-pin off and arguments removed')
@@ -1792,15 +1796,22 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(tag, r'\bpasso 2\b[^.!?]*\b(?:(?:fra|tra) i passi 5 e 6|'
                          r'dopo il passo 5,? (?:e )?prima del passo 6)\b',
                          'Run advisory step 2 after tag step 5 and before tag step 6')
+        rollback = tag.split('[rollback del tag]', 1)[-1]
         self.assertRegex(
-            tag, r'\bse il tag di prima è senza #705, fermare il servizio[^.!?]*'
+            rollback, r'\bse il tag di prima è senza #705, fermare il servizio '
+            r'e togliere come root [^.!?]*'
             r'`rm <COORDINATION_DIR>/rest/maintenance`[^.!?]*'
-            r'\]\(#la-manutenzione-dellhost-705\), senza eseguire `maintenance end`',
-            'When rolling back to a tag without #705, stop the service and remove the marker '
-            'as in the #705 rollback without starting the service via maintenance end')
+            r'\]\(#la-manutenzione-dellhost-705\), senza eseguire `maintenance end` '
+            r'né `systemctl start`',
+            'When rolling back to a tag without #705, remove the marker as root with the '
+            'service stopped and leave it stopped')
         tag_pin = f'{self.HOST} pin <tag di prima>'
+        before_pin = rollback.split(tag_pin, 1)[0]
+        self.assertEqual(before_pin.count('systemctl start'), 1,
+                         'Do not add a start command before pinning the previous tag')
         self.assertRegex(
-            tag, r"(?i)\b(?:rimet\w*|ripristin\w*|reinser\w*)\b[^.!?]*\bargomenti\b[^.!?]*"
+            tag, r"(?i)(?<!non )\b(?:rimet\w*|ripristin\w*|reinser\w*)\b"
+            r"[^.!?]*\bargomenti\b[^.!?]*"
             rf"\bdopo `{re.escape(tag_pin)}`[^.!?]*\bprima (?:dell['’]avvio|di (?:ri)?avviare)\b",
             'Restore arguments after pinning the previous tag and before starting the service')
 

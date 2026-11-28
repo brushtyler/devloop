@@ -4295,7 +4295,8 @@ con un passo sull'host. Gli comunica lo SHA completo del commit del merge dell'a
 basa solo su questa consegna per riprendere.
 
 Dal file di parametri del progetto `<parametri>` ricavare `<SERVICE_NAME>`, `<STATE_DIR>`,
-`<DEVLOOP_CLONE>` e `<DEVLOOP_USER>`. Se `STATE_DIR` è relativo, risolverlo da `DEVLOOP_CLONE`.
+`<DEVLOOP_CLONE>`, `<DEVLOOP_USER>` e `<COORDINATION_DIR>`. Se `STATE_DIR` è relativo,
+risolverlo da `DEVLOOP_CLONE`.
 Leggere `<DEVLOOP_PATH>` dalla riga `DEVLOOP_PATH=` di
 `$DEVLOOP_PROJECTS_DIR/params-<progetto>.env`, il file che legge il comando dell'host
 (`ops/host/devloop-command`).
@@ -4310,9 +4311,9 @@ sotto tra i passi 5 e 6 e, se la manutenzione è aperta, chiuderla dopo le modif
 del passo 6. Nel [rollback del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666), se il tag
 di prima è senza #705, fermare il servizio e togliere come root l'eventuale file con
 `rm <COORDINATION_DIR>/rest/maintenance` come nel [rollback di #705](#la-manutenzione-dellhost-705),
-senza eseguire `maintenance end`, che avvierebbe il servizio. Rimettere nell'overlay gli
-argomenti, se servono, dopo `devloop --project <progetto> pin <tag di prima>` e prima dell'avvio
-del servizio al passo 6.
+senza eseguire `maintenance end` né `systemctl start`. Il servizio resta fermo fino al passo 6.
+In ogni rollback del tag, rimettere nell'overlay gli argomenti, se servono, dopo
+`devloop --project <progetto> pin <tag di prima>` e prima dell'avvio del servizio al passo 6.
 
 **Progetti che seguono `main`.** Iniziare prima del merge, se possibile, o appena possibile
 dopo. Il pin automatico può partire al tick successivo al merge perché la PR dell'advisory è
@@ -4356,11 +4357,14 @@ priva del marker con `host_step`.
   le altre sezioni secondo la [regola generale](#ogni-cambio-con-un-passo-sullhost), con l'ordine
   dei passi prima e dopo il pin e il rollback di ogni sezione. Se la copia in uso è senza la
   correzione, la manutenzione resta aperta e l'operatore completa questa sezione (pin e passo 2)
-  nella manutenzione combinata. In alternativa, l'operatore chiude con
-  `devloop --project <progetto> maintenance end` solo se la copia in uso contiene già il commit
-  del merge dell'advisory e dopo aver eseguito il passo 2. Il comando riavvia il servizio sulla
-  copia in uso con `[pin] auto = false` e gli argomenti già tolti. Senza altri passi sull'host,
-  proseguire.
+  nella manutenzione combinata. In alternativa, da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`,
+  eseguire `git merge-base --is-ancestor <commit del merge> <sha12 in uso>`.
+  Chiudere con `devloop --project <progetto> maintenance end` solo se il controllo esce con
+  codice 0 e l'operatore conferma che tutti i passi sull'host richiesti dalla copia in uso
+  sono completati, incluso il passo 2 di questa sezione. Altrimenti, lasciare aperta la
+  manutenzione per quella combinata. Il comando riavvia il servizio sulla copia in uso con
+  `[pin] auto = false` e gli argomenti già tolti. Senza altri passi sull'host, proseguire
+  secondo l'esito del controllo fra `<sha>` e `<sha12 in uso>`.
   Con codice 1, eseguire `devloop --project <progetto> pin <sha>`. Mai `pin origin/main`.
 - Eseguire sempre il passo 2 con `devloop --project <progetto> cleanup`.
 - Verificare l'esito. Lasciare `[pin] auto = false` nell'overlay e chiudere con
