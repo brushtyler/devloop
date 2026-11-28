@@ -1509,19 +1509,31 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             r"[^.!?]*\boperatore\b",
             'The host agent may act only on an explicit handover from the operator')
         self.assertRegex(opening,
-                         r"\boperatore\b[^.!?]*\bmanutenzione\b[^.!?]*\baperta\b"
+                         r"(?i)(?=[^.!?]*\boperatore\b)(?=[^.!?]*\bconferm\w*\b)"
+                         r"(?=[^.!?]*\bmanutenzione\b)(?=[^.!?]*\baperta\b)"
                          r"[^.!?]*\b(?:sezione|procedura)\b",
                          'The operator must confirm maintenance is open for this procedure')
         self.assertRegex(opening, r'(?i)\bSHA completo\b',
                          'The handover must include the full target SHA')
         self.assertRegex(opening, r'(?i)\bSHA\b[^.!?]*\bcopia (?:di prima|precedente)\b',
                          'The handover must include the SHA of the previous copy')
+        self.assertRegex(opening,
+                         r"(?i)\bagent\b[^.!?]*\b(?:solo|soltanto|esclusivamente)\s+"
+                         r"su\s+(?:questa|tale|quella) consegna\b",
+                         'The host agent must rely exclusively on the explicit handover')
+        self.assertNotRegex(opening, r"(?i)(?<!non )\bpuò\b[^.!?]*\b(?:dedur|infer|ricav)\w*"
+                            r"[^.!?]*\bdai (?:suoi )?file\b",
+                            'The host agent must not infer the handover details from files')
 
     def test_main_maintenance_order(self):
         self.assert_in_order(self.prose, self.START, self.CURRENT, self.PIN,
                              self.CLEANUP, self.END)
+        after_start = self.prose.split(self.START, 1)[1].split(self.CURRENT, 1)[0]
+        self.assertRegex(after_start,
+                         r"(?i)\bse\b[^.!?]*\bnon esce con codice 0,?\s+fermarsi\b",
+                         'Stop if maintenance start exits with a nonzero status')
         before_pin = self.prose.split(self.CURRENT, 1)[1].split(self.PIN, 1)[0]
-        self.assertRegex(before_pin, r'\b(?:passo|passaggio) 1\b',
+        self.assertRegex(before_pin, r' - (?:Eseguire|Fare|Completare) il (?:passo|passaggio) 1\b',
                          'Run step 1 after recording the previous copy and before pinning')
         after_pin = self.prose.split(self.PIN, 1)[1].split(self.END, 1)[0]
         cleanup = re.escape(self.CLEANUP)
@@ -1529,9 +1541,29 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(after_pin, rf'{always}[^.!?]*{cleanup}|{cleanup}[^.!?]*{always}',
                          'Run cleanup even when the pin is skipped')
 
+    def test_previous_copy_predates_the_advisory_merge(self):
+        previous = self.prose.split(self.CURRENT, 1)[-1].split(' - ', 1)[0]
+        self.assertRegex(previous, r"(?i)\bprima del merge\b[^.!?]*\bcopia di prima\b"
+                         r"[^.!?]*`current`",
+                         'Before the merge, record current as the previous copy')
+        self.assertRegex(
+            previous, r"(?i)`<STATE_DIR>/pin-times\.json`[^.!?]*\bnon\s+contien\w*\b"
+            r"[^.!?]*\bcommit del merge dell['’]advisory\b",
+            'Choose a copy from pin-times.json that does not contain the advisory merge')
+        self.assertRegex(previous, r"`<DEVLOOP_CLONE>`[^.!?]*come `DEVLOOP_USER`[^.!?]*"
+                         r"git merge-base --is-ancestor <sha del merge> <sha12 di prima>"
+                         r"[^.!?]*\bcodice 1\b",
+                         'Verify the previous copy as DEVLOOP_USER from the clone with exit 1')
+
     def test_main_pin_uses_the_operators_full_sha(self):
-        self.assertNotRegex(self.prose, r'\bpin\W+origin/main\b',
-                            'The advisory must never pin the moving origin/main ref')
+        moving_pin = rf'(?:{re.escape(self.HOST)} |devloop )?pin origin/main\b'
+        shell_commands = RootStepsGuideTests.commands(self.section, inline=False)
+        self.assertNotRegex('\n'.join(shell_commands), rf'(?m)^{moving_pin}',
+                            'Shell commands must never pin the moving origin/main ref')
+        self.assertNotRegex(self.prose,
+                            rf'(?i)(?:^|[.!?,]| - )\s*(?:poi )?'
+                            rf'(?:eseguire|usare|lanciare|fare il pin con)\s+`{moving_pin}',
+                            'Instructions must never prescribe pinning the moving origin/main ref')
         self.assertIn(self.PIN, RootStepsGuideTests.commands(self.section),
                       'Pin the full SHA with the host command')
         pin_step = self.prose.split(self.CURRENT, 1)[-1].split(self.CLEANUP, 1)[0]
@@ -1539,6 +1571,21 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r"(?i)\b(?=[^.!?]*\bSHA completo\b)(?=[^.!?]*\boperatore\b)"
                          r"[^.!?]*\b(?:scegli\w*|scelt\w*|conferm\w*|indic\w*)\b",
                          'The operator must choose or confirm the full SHA to pin')
+
+    def test_operator_confirms_other_host_steps_for_every_sha(self):
+        pin_step = self.prose.split(self.CURRENT, 1)[-1].split(self.CLEANUP, 1)[0]
+        self.assertRegex(
+            pin_step,
+            r"(?i)(?:^|[.!?])\s*per (?:ogni|qualunque|qualsiasi) SHA scelto,?\s+"
+            r"l['’]operatore conferma che ogni altra PR\b[^.!?]*\bpasso sull['’]host\b"
+            r"[^.!?]*\bha già avuto il suo passo\b",
+            'The operator must confirm other PRs had their host steps for every chosen SHA')
+        self.assertRegex(
+            pin_step, r"(?i)\bil pin si salta\b[^.!?]*\bstessa conferma\b[^.!?]*<sha12 in uso>",
+            'Skip the pin and require the same confirmation for the current SHA')
+        self.assertRegex(pin_step, r"`<DEVLOOP_CLONE>`[^.!?]*come `DEVLOOP_USER`[^.!?]*"
+                         r"git merge-base --is-ancestor <sha> <sha12 in uso>",
+                         'Check the current SHA as DEVLOOP_USER from the clone before pinning')
 
     def test_failed_step_leaves_maintenance_open(self):
         self.assertRegex(
@@ -1548,13 +1595,18 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'A failed step must leave maintenance open for the operator')
 
     def test_main_rollback_restores_arguments_before_closing_maintenance(self):
-        pin = f'{self.HOST} pin <sha12>'
-        _, found_pin, after_pin = self.prose.partition(pin)
-        self.assertTrue(found_pin, 'Rollback on main must pin the previous copy with <sha12>')
+        rollback = self.prose.split('**Rollback.**', 1)[-1]
+        pin = f'{self.HOST} pin <sha12 di prima>'
+        before_pin, found_pin, after_pin = rollback.partition(pin)
+        self.assertTrue(found_pin, 'Rollback on main must pin <sha12 di prima>')
         before_end, found_end, _ = after_pin.partition(self.END)
         self.assertTrue(found_end, 'Rollback on main must close maintenance after the rollback pin')
-        self.assertRegex(before_end, r"\b(?:rimet\w*|ripristin\w*|reinser\w*)\b"
-                         r"(?=[^.!?]*\boverlay\b)[^.!?]*\bargomenti\b",
+        restore = (r"(?=[^.!?]*\boverlay\b)(?=[^.!?]*\bargomenti\b)"
+                   r"[^.!?]*\b(?:rimet\w*|ripristin\w*|reinser\w*)\b")
+        self.assertNotRegex(before_pin, rf'(?i){restore}',
+                            'Do not restore arguments before pinning the previous copy')
+        self.assertRegex(before_end,
+                         rf'(?i)\bdopo (?:il pin|aver fissato la copia di prima)\b{restore}',
                          'Restore arguments in the overlay after the rollback pin and before end')
         self.assertIn('[pin] auto = false', before_end,
                       'Disable auto-pin after the rollback pin and before closing maintenance')
@@ -1581,8 +1633,9 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(self.prose, r'(?i)\bgit 2\.38\b',
                          'Step 1 must require git 2.38 or later')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
-        self.assert_in_order('\n'.join(commands), 'cd <DEVLOOP_CLONE>',
-                             'PATH=<DEVLOOP_PATH> git --version')
+        git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
+        self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')
+        self.assert_in_order('\n'.join(commands), 'cd <DEVLOOP_CLONE>', git_version)
 
 
 class TagUpgradeGuideTests(unittest.TestCase):
