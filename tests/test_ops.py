@@ -1474,6 +1474,39 @@ class RoleSetsMigrationGuideTests(unittest.TestCase):
             self.assertIn(phrase, section)
 
 
+class CliConfigMigrationGuideTests(unittest.TestCase):
+    def test_maintenance_commands_and_rollback(self):
+        title = 'Worktree senza configurazione delle CLI (GHSA-3xpr-v9h8-27jh)'
+        section = RootStepsGuideTests().section(f'## {title}')
+        upgrade, rollback = section.split('**Rollback.**', 1)
+        branches, steps = re.split(r'(?m)^1\. ', upgrade, maxsplit=1)
+        pre_merge, succeeded, failed = re.split(
+            r'(?m)^\*\*Se il pin automatico è (?:già riuscito|fallito)\*\*',
+            branches.split('**Prima del merge.**', 1)[1])
+        actor = ' '.join(pre_merge.split('\n\n', 1)[0].split())
+        self.assertRegex(actor, r'\boperatore\b[^.]*\broot\b|\broot\b[^.]*\boperatore\b')
+
+        host = 'devloop --project <progetto>'
+        start = f'{host} maintenance start "{title}"'
+        pin = f'{host} pin origin/main'
+        cleanup = f'{host} cleanup'
+        end = f'{host} maintenance end'
+        for branch, content, commands in (
+                ('pre-merge', pre_merge, (start, pin, cleanup, end)),
+                ('auto-pin succeeded', succeeded, (start, cleanup, end)),
+                ('auto-pin failed', failed, (start, pin, cleanup, end)),
+                ('rollback', rollback, (start, f'{host} pin <sha12>', end))):
+            with self.subTest(branch=branch):
+                documented = RootStepsGuideTests.commands(content)
+                for command in commands:
+                    self.assertIn(command, documented)
+
+        self.assertIn('sudo -u <DEVLOOP_USER> -H git --version',
+                      RootStepsGuideTests.commands(steps))
+        self.assertIn('git 2.38', ' '.join(steps.split()))
+        self.assertRegex(' '.join(rollback.split()), r'\[pin\]\s+auto\s*=\s*false\b')
+
+
 class TagUpgradeGuideTests(unittest.TestCase):
     """ops/host/migrate.md, "Un progetto con la sorgente a un tag nuovo (#666)", and the releases
     of devloop in the guide: the steps in their order, the links, and the command that lists the
