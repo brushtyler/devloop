@@ -18,6 +18,7 @@ from .policy import MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL, Rev
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_MERGES,
                           MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS)
 from .unavailability import delimited
+from .workspace import CLI_CONFIG
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent / 'config.toml'
 # The root of the running dispatcher's installation (a pinned checkout, see docs/devloop/guide.md):
@@ -45,10 +46,15 @@ BARE_COMMANDS = re.compile(r'(python[0-9.]*|bash|sh|dash|zsh|ksh|fish|env|node|p
 # Shell syntax, quotes and pattern characters have no place in a token-prefix rule.
 UNSAFE_COMMAND_CHARS = frozenset('*?()[]{};&|<>$`\\\'"\n\r\t#~')
 # Arguments that would replace or bypass the per-turn permissions devloop passes to agy.
-AGY_FORBIDDEN_ARGS = ('--dangerously-skip-permissions', '--settings')
+# ``--add-dir``: agy looks for the configuration of a workspace folder in it and in its parents
+# up to the root of its git repository (advisory GHSA-3xpr-v9h8-27jh).
+AGY_FORBIDDEN_ARGS = ('--dangerously-skip-permissions', '--settings', '--add-dir')
 # An argument that would replace the settings devloop passes to every claude turn
-# (``agents.CLAUDE_TURN_SETTINGS``, #438): the last ``--settings`` counts.
-CLAUDE_FORBIDDEN_ARGS = ('--settings',)
+# (``agents.CLAUDE_TURN_SETTINGS``, #438): the last ``--settings`` counts; or that would load
+# settings, MCP servers or plugins from elsewhere than the user's settings (advisory
+# GHSA-3xpr-v9h8-27jh).
+CLAUDE_FORBIDDEN_ARGS = ('--settings', '--setting-sources', '--mcp-config', '--plugin-dir',
+                         '--plugin-url', '--add-dir')
 
 
 class ConfigError(ValueError):
@@ -59,7 +65,15 @@ class ConfigError(ValueError):
 # merges a ready PR that meets the merge directives), ``auto`` (as strict, and the supervisor may
 # hold a merge).
 MERGE_MODES = ('off', 'strict', 'auto')
-DEFAULT_OPERATOR_ONLY = ('docs/adr/', 'AGENTS.md', 'CLAUDE.md')
+# The instruction files of the agent CLIs reach the model of the turns (advisory
+# GHSA-3xpr-v9h8-27jh), and the configuration of the CLIs (``workspace.CLI_CONFIG``) would run
+# with them: a PR that changes them is the operator's to merge, whatever ``operator_only_paths``
+# says (``MergePolicy.operator_only``). An explicit list, an older one too, cannot leave them out.
+INSTRUCTION_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md')
+DEFAULT_OPERATOR_ONLY = ('docs/adr/', *INSTRUCTION_FILES)
+# A workflow or a local action runs in CI before any review. The configuration of the agent
+# CLIs (``workspace.CLI_CONFIG``) is never pushed either, whatever this list says: the
+# dispatcher refuses it by itself (``Dispatcher._protected_changes``).
 DEFAULT_PROTECTED = ('.github/',)
 DEFAULT_BLOCKED = ('bloccata',)
 # At most this many review rounds of a PR that answer a ``/devloop fix`` of a trusted user on a
@@ -82,7 +96,17 @@ class MergePolicy:
         return self.mode != 'off'
 
     def operator_only(self, path):
-        """Whether ``path`` is, or is under, an entry of ``operator_only_paths``."""
+        """Whether ``path`` is, or is under, an entry of ``operator_only_paths``, is an
+        instruction file of the agent CLIs (``INSTRUCTION_FILES``) or is under the configuration
+        of the CLIs (``CLI_CONFIG``, the first component of the path, of any type): these two
+        whatever the list says (advisory GHSA-3xpr-v9h8-27jh)."""
+        path = path.strip('/')
+        if path in INSTRUCTION_FILES or path.split('/', 1)[0] in CLI_CONFIG:
+            return True
+        return self.listed(path)
+
+    def listed(self, path):
+        """Whether ``path`` is, or is under, an entry of ``operator_only_paths`` itself."""
         path = path.strip('/')
         for entry in (e.strip().strip('/') for e in self.operator_only_paths):
             if entry and (path == entry or path.startswith(entry + '/')):
@@ -709,7 +733,7 @@ class Config:
     agent_stall_action: str = 'warn'
     blocked_labels: tuple = ('bloccata',)
     priority_labels: tuple = ('prerequisito',)
-    protected_paths: tuple = ('.github/',)
+    protected_paths: tuple = DEFAULT_PROTECTED
     apps: dict = field(default_factory=dict)
     app_key_dir: str = '~/.ghapps'
     labels: Labels = field(default_factory=Labels)
@@ -943,15 +967,18 @@ def _agy_commands(table, where, kind, test_cmd):
     """``(write_commands, review_commands)`` of an agent (issue #122). Only agy has them: by
     default the tokens of ``test_cmd`` (none when it is empty) followed by
     ``AGY_DEFAULT_COMMANDS``, for both modes. ``write_args`` and ``review_args`` may not bypass
-    or replace them, and those of a claude agent may not replace its ``--settings`` (#438)."""
+    or replace them, nor add a workspace folder, and those of a claude agent may not replace its
+    ``--settings`` (#438) nor load settings, MCP servers or plugins of their own."""
     keys = ('write_commands', 'review_commands')
     if kind == 'claude':
         for key in ('write_args', 'review_args'):
             for arg in _str_list(table, key, where):
                 if arg.split('=', 1)[0] in CLAUDE_FORBIDDEN_ARGS:
                     raise ConfigError(f'{where}.{key}: {arg.split("=", 1)[0]} is not allowed: '
-                                      'devloop passes the settings of each claude turn itself, '
-                                      'with the auto memory off (#438)')
+                                      'devloop passes the settings of each claude turn and '
+                                      'where they come from itself: the auto memory off (#438), '
+                                      'nothing loaded from the working directory or another '
+                                      'directory (advisory GHSA-3xpr-v9h8-27jh)')
     if kind != 'agy':
         for key in keys:
             if key in table:
@@ -961,7 +988,8 @@ def _agy_commands(table, where, kind, test_cmd):
         for arg in _str_list(table, key, where):
             if arg.split('=', 1)[0] in AGY_FORBIDDEN_ARGS:
                 raise ConfigError(f'{where}.{key}: {arg.split("=", 1)[0]} is not allowed: '
-                                  'devloop passes the permissions of each turn itself')
+                                  'devloop passes the permissions and the workspace of each '
+                                  'turn itself')
     lists = []
     for key in keys:
         configured = key in table
@@ -1712,10 +1740,14 @@ def parse_prompts(table, merge):
         _docs_path(directory, 'prompts.adr.dir', document=False)
         if not directory.endswith('/'):
             raise ConfigError(f'prompts.adr.dir: {directory!r} is not a directory (ending in "/")')
-        if not merge.operator_only(directory):
+        if not merge.listed(directory):
             raise ConfigError(f'prompts.adr.dir: {directory!r} is not in [merge] '
                               'operator_only_paths: the preflight takes the decisions of its '
                               'ADRs as the operator\'s only when the operator alone merges them')
+        if directory.strip('/').split('/', 1)[0] in CLI_CONFIG:
+            raise ConfigError(f'prompts.adr.dir: {directory!r} is under the configuration of the '
+                              'agent CLIs, which the worktrees of devloop leave out (advisory '
+                              'GHSA-3xpr-v9h8-27jh): the preflight would not find its ADRs')
     return PromptFacts(**values)
 
 

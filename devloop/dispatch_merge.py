@@ -47,7 +47,7 @@ from .review import (DECISION, FINDING_COMMAND, current_round, open_findings, ow
 from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_MERGE_BUDGET, MERGE,
                           MERGE_BUDGET, MERGE_OPINIONS, MERGED_ISSUE, adr_paths, adr_problems,
                           merge_arguments, rule_paths)
-from .workspace import WorkspaceError
+from .workspace import WorkspaceError, cli_config_path
 
 # The texts of promotions, merges and their refusals (#634), in the project's ``language``
 # (``i18n``); English for a language without translation. Markers, commands, labels and the
@@ -261,6 +261,8 @@ TEXTS = Catalog(
         'receipt_unavailable': 'the policy receipt cannot be recomputed ({error})',
         'pushed_head': 'the pushed head is `{head}`',
         'trust_paths': 'the PR touches the trust rule or the delegations: {paths}',
+        'cli_config_paths': ('the PR touches the configuration of the agent CLIs, which the '
+                             'operator merges (advisory GHSA-3xpr-v9h8-27jh): {paths}'),
         'conclave_restart': ('the work of the PR restarted after the decision of the conclave '
                              '{decision}: the merge stays human'),
         'mode_outside_adr': ('the merge mode of the PR, outside `{adr}`, is `{mode}`, not '
@@ -529,6 +531,8 @@ TEXTS = Catalog(
         'receipt_unavailable': 'la ricevuta di policy non è ricalcolabile ({error})',
         'pushed_head': 'l\'head pubblicato è `{head}`',
         'trust_paths': 'la PR tocca la regola di fiducia o le deleghe: {paths}',
+        'cli_config_paths': ('la PR tocca la configurazione delle CLI degli agent, che mergia '
+                             'l\'operatore (advisory GHSA-3xpr-v9h8-27jh): {paths}'),
         'conclave_restart': ('il lavoro della PR è ripartito dopo la decisione del conclave '
                              '{decision}: il merge resta umano'),
         'mode_outside_adr': ('la modalità di merge della PR, fuori da `{adr}`, è `{mode}`, non '
@@ -1916,6 +1920,12 @@ class MergeMixin:
         if touched:
             return refuse(t('trust_paths', paths=', '.join(
                 f'`{p}`' for p in touched[:MAX_LISTED_PATHS])))
+        # Not even the coordinator's merge (advisory GHSA-3xpr-v9h8-27jh): a PR opened before
+        # the pin may still change them.
+        reserved = [p for p in paths if cli_config_path(p)]
+        if reserved:
+            return refuse(t('cli_config_paths', paths=', '.join(
+                f'`{p}`' for p in reserved[:MAX_LISTED_PATHS])))
         unblocked = self._human_merge(pr)
         if unblocked is not None and not coordinator:
             return refuse(t('conclave_restart', decision=unblocked))

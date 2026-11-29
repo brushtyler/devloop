@@ -1,6 +1,7 @@
 """Git worktrees for agent work. The main checkout's working tree is never touched."""
 
 import base64
+import errno
 import hashlib
 import os
 import re
@@ -8,6 +9,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,6 +26,10 @@ _CONFLICT_MARKER = re.compile(rb'^(?:<{7}|>{7})(?: |\r?$)', re.MULTILINE)
 
 class WorkspaceError(RuntimeError):
     pass
+
+
+class _WorktreeUnregistered(WorkspaceError):
+    """No metadata entry points to this worktree."""
 
 
 # What git reports of a push that failed for a transient error of the remote (#645): a 5xx answer
@@ -332,9 +338,69 @@ def _identity_env(author):
             'GIT_COMMITTER_NAME': author['name'], 'GIT_COMMITTER_EMAIL': author['email']}
 
 
+# What the agent CLIs load from the root of their working directory as configuration that runs
+# commands or changes the session (advisory GHSA-3xpr-v9h8-27jh): claude's settings, MCP
+# servers and local instructions, codex's project configuration, the settings of Gemini and the
+# customization roots of agy. A worktree of devloop never has them on disk: it is created as a
+# sparse checkout that leaves them out (``SPARSE_PATTERNS``), so that the files stay in the
+# repository and in its commits, unchanged, and the checkout does not write them. What a turn
+# writes there is moved out of the worktree after the turn and before the next start
+# (``Workspace.seal``), never pushed (``Dispatcher._protected_changes``), and a PR that changes
+# them is merged by the operator (``config.MergePolicy.operator_only``). The instruction files
+# (``config.INSTRUCTION_FILES``) are not here: they are text for the model, never run, and their
+# changes are the operator's to merge too.
+CLI_CONFIG = ('.claude', '.mcp.json', 'CLAUDE.local.md', '.codex', '.gemini', '.agents', '.agent',
+              '_agents', '_agent')
+# The patterns of the sparse checkout of every worktree (``git sparse-checkout set --no-cone``):
+# everything but ``CLI_CONFIG`` at the root, whatever its type (no trailing slash: a file and a
+# link are left out too).
+SPARSE_PATTERNS = ('/*', *(f'!/{name}' for name in CLI_CONFIG))
+# ``git add -A`` of the dispatcher, without ``CLI_CONFIG``: in a sparse checkout git refuses, with
+# an error, to stage a new file a turn wrote there, and never commits one.
+ADD_ALL = ('add', '-A', '--', ':(top)', *(f':(exclude,top){name}' for name in CLI_CONFIG))
+# Where ``Workspace.seal`` moves what it finds, in the dispatcher's logs.
+CLI_CONFIG_EVIDENCE = 'cli-config'
+KEPT_WORKTREE = '*.kept-*'
+
+
+def _move_entry(source, target):
+    """Move ``source``, the entry itself whatever its type, never what a link leads to, to
+    ``target``: renamed, or, on another filesystem, copied (links as links) and removed."""
+    try:
+        os.rename(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    if os.path.isdir(source) and not os.path.islink(source):
+        shutil.copytree(source, target, symlinks=True)
+        shutil.rmtree(source)
+    else:
+        shutil.copy2(source, target, follow_symlinks=False)
+        os.unlink(source)
+
+
+def cli_config_path(path):
+    """Whether ``path``, relative to the root, is under ``CLI_CONFIG``: its first component, of
+    any type, exactly. A name such as ``.agents~examples`` is not: it is a path of the
+    repository like any other (a diff of a PR, the merge of the coordinator)."""
+    return path.strip('/').split('/', 1)[0] in CLI_CONFIG
+
+
+def cli_config_in(root):
+    """The entries of ``CLI_CONFIG`` at the root of ``root``, whatever their type (a link, a
+    file, a directory), sorted. A missing root holds none."""
+    try:
+        names = set(os.listdir(root))
+    except FileNotFoundError:
+        return []
+    return sorted(name for name in CLI_CONFIG if name in names)
+
+
 # git commands that update state shared by every worktree of the repository (remote-tracking
 # refs, the list of worktrees): parallel actions (#176) run them one at a time.
-_SHARED_GIT = ('fetch', 'worktree')
+# ``sparse-checkout`` writes ``extensions.worktreeConfig`` to the configuration of the repository.
+_SHARED_GIT = ('fetch', 'worktree', 'sparse-checkout')
 # git commands that only read the repository: the only ones a read-only workspace runs (#260),
 # ``merge-tree`` included because the objects it writes go out of the repository.
 _READ_GIT = ('rev-parse', 'rev-list', 'diff', 'diff-tree', 'cat-file', 'merge-base', 'log',
@@ -432,33 +498,44 @@ class Workspace:
 
     def _worktree_git_dir(self, common, work):
         """The metadata of the worktree ``work`` in ``<common>/worktrees``: the entry whose
-        ``gitdir`` file, written by ``git worktree add``, names ``<work>/.git``; by default the
-        entry named as the worktree, as git names it. Raises WorkspaceError when its
-        ``commondir`` leads elsewhere than ``common``: git reads the refs from there whatever
-        ``GIT_COMMON_DIR`` says, and the agent user cannot write these metadata
-        (``agentuser.check``), so that only an alteration can do it."""
-        want = os.path.normpath(work / '.git')
+        ``gitdir`` file, written by ``git worktree add``, names ``<work>/.git`` by absolute path
+        or relative to that entry. An exact match is required (advisory GHSA-3xpr-v9h8-27jh).
+        Raises WorkspaceError unless exactly one entry matches and its ``commondir`` leads to
+        ``common``: git reads the refs from there whatever ``GIT_COMMON_DIR`` says."""
+        # Resolve the parent, leaving the .git entry itself independent of what a turn put there.
+        want = os.path.join(os.path.realpath(work), '.git')
         meta = common / 'worktrees'
         try:
-            entries = sorted(meta.iterdir())
-        except OSError:
-            entries = []
-        found = meta / work.name
-        for entry in entries:
-            try:
-                named = (entry / 'gitdir').read_text(encoding='utf-8').strip()
-            except OSError:
-                continue
-            if named and os.path.normpath(named) == want:
-                found = entry
-                break
-        try:
-            target = (found / 'commondir').read_text(encoding='utf-8').strip()
+            entries = list(meta.iterdir())
         except FileNotFoundError:
-            return found  # no such worktree: git fails on its own
+            entries = []
         except OSError as exc:
             raise WorkspaceError(f'the git metadata of {work}: {exc}') from exc
-        if Path(os.path.realpath(found / target)) != common:
+        matches = []
+        for entry in entries:
+            try:
+                named = (entry / 'gitdir').read_text(encoding='utf-8').rstrip('\r\n')
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (OSError, UnicodeError) as exc:
+                raise WorkspaceError(f'the git metadata of {work}: {exc}') from exc
+            if not named:
+                continue
+            if '\0' in named:
+                raise WorkspaceError(f'the git metadata of {work}: invalid gitdir in {entry}')
+            dot = entry / named
+            if os.path.normpath(os.path.join(os.path.realpath(dot.parent), dot.name)) == want:
+                matches.append(entry)
+        if not matches:
+            raise _WorktreeUnregistered(f'no git metadata entry points to {want}')
+        if len(matches) != 1:
+            raise WorkspaceError(f'multiple git metadata entries point to {want}')
+        found, = matches
+        try:
+            target = (found / 'commondir').read_text(encoding='utf-8').strip()
+        except (OSError, UnicodeError) as exc:
+            raise WorkspaceError(f'the git metadata of {work}: {exc}') from exc
+        if not target or '\0' in target or Path(os.path.realpath(found / target)) != common:
             raise WorkspaceError(f'the git metadata of {work} were altered: {found}/commondir '
                                  f'leads to {target!r}, not to {common}; refusing to run git')
         return found
@@ -475,6 +552,8 @@ class Workspace:
         if not rel.parts:
             return None
         work = Path(os.path.realpath(self.root)) / rel.parts[0]
+        if work.is_symlink():
+            raise WorkspaceError(f'the worktree path {work} is a symbolic link')
         common = self.common_dir()
         return {'GIT_DIR': str(self._worktree_git_dir(common, work)),
                 'GIT_COMMON_DIR': str(common), 'GIT_WORK_TREE': str(work)}
@@ -571,11 +650,67 @@ class Workspace:
     def path(self, name):
         return self.root / name
 
+    @staticmethod
+    def _open_owned_directory(path, info):
+        """Add owner permissions to a dispatcher-owned directory, using its lstat result."""
+        mode = stat.S_IMODE(info.st_mode)
+        if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                and mode & stat.S_IRWXU != stat.S_IRWXU):
+            os.chmod(path, mode | stat.S_IRWXU)
+            return True
+        return False
+
     def _rmtree(self, path, ignore_errors=False):
-        """Remove ``path``. With an agent user (#415), what it created with a restrictive mode
-        is opened to the group class first (``AgentUser.release``) when the removal fails."""
+        """Remove ``path``, opening restrictive permissions when removal fails.
+
+        With an agent user (#415), ``AgentUser.release`` opens the group class. Otherwise,
+        give the dispatcher owner permissions on directories that block deletion.
+        """
+        retried = set()
+
+        def open_directory(candidate):
+            return self._open_owned_directory(candidate, candidate.lstat())
+
+        def retry(func, name, exc):
+            entry = Path(name)
+            if func is os.rmdir and isinstance(exc, FileNotFoundError) and entry in retried:
+                # The outer walk can still have an rmdir pending for this subtree.
+                return
+            if not isinstance(exc, PermissionError):
+                raise exc
+            if func in (os.unlink, os.rmdir):
+                open_directory(entry.parent)
+                if func is os.rmdir:
+                    open_directory(entry)
+                func(name)
+                return
+            if (func is os.lstat and entry.parent not in retried
+                    and open_directory(entry.parent)):
+                retried.add(entry.parent)
+                # A failed lstat leaves no pending rmdir for this entry in the outer walk.
+                if stat.S_ISDIR(entry.lstat().st_mode):
+                    shutil.rmtree(entry, **rmtree_options)
+                else:
+                    os.unlink(entry)
+                return
+            if (func in (os.open, os.scandir) and entry not in retried
+                    and open_directory(entry)):
+                retried.add(entry)
+                shutil.rmtree(entry, **rmtree_options)
+                return
+            raise exc
+
         try:
-            shutil.rmtree(path)
+            if self.agent_user is None:
+                if sys.version_info >= (3, 12):
+                    rmtree_options = {'onexc': retry}
+                else:
+                    rmtree_options = {
+                        'onerror': lambda func, name, exc_info: retry(func, name, exc_info[1]),
+                    }
+                shutil.rmtree(path, **rmtree_options)
+            else:
+                shutil.rmtree(path)
             return
         except OSError:
             if self.agent_user is None and not ignore_errors:
@@ -607,22 +742,295 @@ class Workspace:
             except OSError:
                 pass
 
+    # Called with each evidence or removal ``ALERT:`` (advisory GHSA-3xpr-v9h8-27jh): the log
+    # of the tick, set by ``devloop``.
+    alert = None
+
     def _fresh(self, path):
         self._prepared.pop(str(path), None)
-        if path.exists():
-            self._git('worktree', 'remove', '--force', str(path), check=False)
-            if path.exists():
-                self._rmtree(path)
+        self._discard(path, 'replaced')
         self._git('worktree', 'prune')
         path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _evidence_dir(self, path):
+        """A new directory ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` for what
+        is moved out of the worktree ``path`` as evidence. Raises OSError."""
+        stamp = time.strftime('%Y%m%dT%H%M%S')
+        evidence = self.root.parent / 'logs' / CLI_CONFIG_EVIDENCE
+        evidence.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=f'{Path(path).name}-{stamp}-', dir=evidence))
+
+    def _move_evidence(self, source, target):
+        """Open permissions for evidence collection, then move the entry itself."""
+        info = source.lstat()
+        if not stat.S_ISLNK(info.st_mode):
+            if self.agent_user is not None:
+                self.agent_user.release(source)
+            else:
+                self._open_owned_directory(source, info)
+        _move_entry(source, target)
+
+    def _keep_evidence(self, path, what):
+        """Keep configuration on disk and an altered ``.git`` before removing or replacing
+        ``path`` (advisory GHSA-3xpr-v9h8-27jh). If collection is incomplete or the identity of
+        the worktree is uncertain, move the directory aside in its own parent. Return the
+        verified metadata path and the path moved aside, either of which can be None."""
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return None, None
+        if not stat.S_ISDIR(mode):
+            # A link at the worktree position is removed as a link by _discard.
+            return None, None
+        found, errors, git_dir = [], [], None
+        try:
+            found = cli_config_in(path)
+        except OSError as exc:
+            errors.append(f'cannot list the directory: {exc}')
+        try:
+            git_dir = self._worktree_git_dir(self.common_dir(), path)
+        except _WorktreeUnregistered as exc:
+            # An orphan with no .git entry has no identity to preserve.
+            if os.path.lexists(path / '.git'):
+                errors.append(f'uncertain .git identity: {exc}')
+        except WorkspaceError as exc:
+            errors.append(f'uncertain .git identity: {exc}')
+        else:
+            gitfile = self._gitfile_altered(path, git_dir)
+            if gitfile and gitfile != 'missing':
+                found.append('.git')
+        if found:
+            try:
+                evidence = self._evidence_dir(path)
+            except OSError as exc:
+                errors.append(f'cannot create the evidence directory for {", ".join(found)}: '
+                              f'{exc}')
+            else:
+                moved = []
+                for name in found:
+                    try:
+                        self._move_evidence(path / name, evidence / name)
+                    except OSError as exc:
+                        errors.append(f'{name}: {exc}')
+                    else:
+                        moved.append(name)
+                if moved:
+                    self._alert(f'ALERT: the worktree {path} held {", ".join(moved)}; moved to '
+                                f'{evidence} as evidence before it is {what} '
+                                '(advisory GHSA-3xpr-v9h8-27jh)')
+        if errors:
+            stamp = time.strftime('%Y%m%dT%H%M%S')
+            kept = Path(tempfile.mkdtemp(prefix=f'{path.name}.kept-{stamp}-', dir=path.parent))
+            try:
+                path.rename(kept)
+            except OSError:
+                kept.rmdir()
+                raise
+            try:
+                # The worktrees root is read-only to the agent user. Clear the retained ACL mask.
+                os.chmod(kept, 0o700)
+            except OSError as exc:
+                errors.append(f'cannot set mode 0700 on {kept}: {exc}')
+            self._alert(f'ALERT: incomplete evidence collection for {path}: {"; ".join(errors)}. '
+                        f'The worktree directory is kept at {kept} (advisory GHSA-3xpr-v9h8-27jh)')
+            return None, kept
+        return git_dir, None
+
+    def _discard(self, path, what):
+        """Collect evidence, then remove the worktree entry without following a root link.
+        Return the retained path if the directory was moved aside."""
+        git_dir, kept = self._keep_evidence(path, what)
+        if kept is not None:
+            return kept
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(mode):
+            path.unlink()
+            return
+        if git_dir is None:
+            self._rmtree(path)  # an orphan with no registration for git to remove
+        else:
+            if not os.path.lexists(path / '.git'):
+                # Git validates the link even for a forced removal. Restore the trusted pointer
+                # after collecting the original, so Git can remove its own registration.
+                self._restore_gitfile(path, git_dir)
+            done = self._git_run('worktree', 'remove', '--force', str(path), check=False)
+            if os.path.lexists(path):
+                # A single --force deliberately leaves locked worktrees in place.
+                if done.returncode != 0 and (git_dir / 'locked').exists():
+                    raise WorkspaceError(f'git worktree remove: {done.stderr.strip()[:500]}')
+                self._rmtree(path)
+
+    def _alert(self, line):
+        if self.alert is not None:
+            self.alert(line)
+
+    def _add(self, path, *how):
+        """Create the worktree ``path`` with ``git worktree add --force <how...>`` (its branch or
+        ``--detach``, then the commit), as a sparse checkout without ``CLI_CONFIG``: the files of
+        the commit are written to disk only after the patterns are set, so that those paths are
+        never there, not even for a moment."""
+        *opts, commit = how
+        self._git('worktree', 'add', '--force', '--no-checkout', *opts, str(path), commit)
+        self._sparse(path)
+        self._git('checkout', '--quiet', cwd=path)
+
+    def _sparse(self, path):
+        """Set the sparse checkout of the worktree ``path`` (``SPARSE_PATTERNS``), in its own
+        configuration (``extensions.worktreeConfig``, which ``git sparse-checkout`` turns on in
+        the repository): the other worktrees and the checkout of the repository are untouched.
+        A tracked file under ``CLI_CONFIG`` that is on disk and unchanged is removed from it;
+        one that is changed stays, for :meth:`seal`."""
+        self._git('sparse-checkout', 'set', '--no-cone', '--', *SPARSE_PATTERNS, cwd=path)
+
+    def seal(self, path):
+        """Before a turn in ``path``, and after it: nothing of ``CLI_CONFIG`` at its root. In a
+        worktree of devloop its ``.git`` file must lead to its metadata
+        (:meth:`_gitfile_altered`): one a turn removed or changed would let a CLI take a
+        directory above for the root of the project, the checkout of the repository among them.
+        An altered one is moved straight to a new directory
+        ``<state_dir>/logs/cli-config/<worktree>-<time>-<random>/`` as evidence, never kept in
+        the worktree under another name, and the ``.git`` file is written again. Then the sparse
+        checkout is set again (:meth:`_sparse`; it also covers a worktree created before it),
+        and what is still there of ``CLI_CONFIG``, which a turn before wrote or changed, is
+        moved there too, without following links. An entry that cannot be renamed (another
+        filesystem, for example) is copied there, links as links, and removed. Returns the
+        evidence directory and the names moved, or None when nothing was there. Raises
+        WorkspaceError when an entry cannot be moved, the altered ``.git`` included, which then
+        stays where it is for the next seal to find, or when one is still there afterwards,
+        with what was moved and what was left: the turn is then refused."""
+        path = Path(path)
+        env = self._worktree_env(path)
+        root = (env is not None and path.is_dir()
+                and os.path.realpath(path) == os.path.realpath(env['GIT_WORK_TREE']))
+        gitfile = root and self._gitfile_altered(path, env['GIT_DIR'])
+        evidence, moved = None, []
+        if gitfile:
+            changed, taken = gitfile != 'missing', False
+            try:
+                evidence = self._evidence_dir(path)
+                if changed:
+                    # Moved before the new one is written: an error leaves it as ``.git``,
+                    # where the next seal finds it again.
+                    self._move_evidence(gitfile, evidence / '.git')
+                    taken = True
+                self._restore_gitfile(path, env['GIT_DIR'])
+            except OSError as exc:
+                where = f' to {evidence}' if evidence else ''
+                raise WorkspaceError(
+                    f'the .git file of {path}, removed or changed, could not be moved{where} and '
+                    f'written again: {exc}; moved: {".git (changed)" if taken else "none"}; '
+                    f'left: {".git" if changed and not taken else "none"}') from exc
+            moved.append('.git (changed, written again)' if changed
+                         else '.git (missing, written again)')
+        if env is not None and path.is_dir():
+            self._sparse(path)
+        found = cli_config_in(path)
+        if not found and not moved:
+            return None
+        try:
+            if evidence is None:
+                evidence = self._evidence_dir(path)
+            for name in found:
+                self._move_evidence(path / name, evidence / name)
+                moved.append(name)
+        except OSError as exc:
+            left = [name for name in found if name not in moved]
+            where = f' to {evidence}' if evidence else ''
+            raise WorkspaceError(f'the configuration of the agent CLIs in {path} could not be '
+                                 f'moved{where}: {exc}; moved: {", ".join(moved) or "none"}; '
+                                 f'left: {", ".join(left)}') from exc
+        if env is not None and found:
+            # A tracked file a turn wrote again lost its skip-worktree bit: set it back, so
+            # that the move is no deletion for git.
+            self._sparse(path)
+        left = cli_config_in(path)
+        if left:
+            raise WorkspaceError(f'the configuration of the agent CLIs is still in {path} after '
+                                 f'it was moved to {evidence}: {", ".join(left)}')
+        return evidence, moved
+
+    # The largest ``.git`` file :meth:`_gitfile_altered` reads: git writes one line; a larger
+    # one is altered, whatever it holds.
+    GITFILE_LIMIT = 64 * 1024
+
+    @classmethod
+    def _gitfile_altered(cls, path, git_dir):
+        """``False`` when the dispatcher's UID owns the regular ``.git`` file of ``path``, of
+        at most :attr:`GITFILE_LIMIT` bytes, all of it UTF-8, that git reads as a gitfile
+        (``gitdir: <path>``, then only line ends, as ``read_gitfile_gently`` of git takes it)
+        and whose path leads to its metadata ``git_dir`` as git resolves it: the path as written
+        must exist, every component of it, before its real path is compared, so that no
+        normalisation of a ``..`` after a missing component accepts what git refuses. A NUL, an
+        error of encoding or of format is an alteration. ``'missing'`` when there is none;
+        otherwise the path of the altered entry, whatever its type."""
+        dot = path / '.git'
+        try:
+            fd = os.open(dot, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+        except FileNotFoundError:
+            return 'missing'
+        except OSError:  # a link, or something that cannot be read
+            return dot
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                return dot
+            data = b''
+            while len(data) <= cls.GITFILE_LIMIT:
+                chunk = os.read(fd, cls.GITFILE_LIMIT + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        except OSError:
+            return dot
+        finally:
+            os.close(fd)
+        if len(data) > cls.GITFILE_LIMIT:
+            return dot
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            return dot
+        prefix = 'gitdir: '
+        target = text[len(prefix):].rstrip('\r\n')
+        if not text.startswith(prefix) or not target or any(c in target for c in '\0\r\n'):
+            return dot
+        # Relative to the directory of the file, as git takes it; joined, never normalised.
+        named = os.path.join(path, target)
+        try:
+            if os.path.isdir(named) and os.path.realpath(named) == os.path.realpath(git_dir):
+                return False
+        except (OSError, ValueError):
+            pass
+        return dot
+
+    @staticmethod
+    def _restore_gitfile(path, git_dir):
+        """Write again the ``.git`` file of the worktree ``path``, leading to ``git_dir``, over
+        none: :meth:`seal` moved an altered one out first. Raises OSError."""
+        # As git writes it: mode 0666 less the umask, or as the default ACL of the worktrees
+        # says, so that the agent user reads it (``mkstemp`` would give 0600).
+        tmp = path / f'.git.new-{os.getpid()}-{threading.get_ident()}'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                out.write(f'gitdir: {git_dir}\n')
+            os.replace(tmp, path / '.git')
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def new_branch(self, name, branch):
         """A worktree on ``branch`` reset to the latest remote base branch."""
         self._fetch()
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '-B', branch, str(path),
-                  f'origin/{self.base_branch}')
+        self._add(path, '-B', branch, f'origin/{self.base_branch}')
         return path
 
     def existing_branch(self, name, branch):
@@ -630,7 +1038,7 @@ class Workspace:
         self._fetch(f'+refs/heads/{branch}:refs/remotes/origin/{branch}')
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '-B', branch, str(path), f'origin/{branch}')
+        self._add(path, '-B', branch, f'origin/{branch}')
         return path
 
     def base_copy(self, name):
@@ -639,8 +1047,7 @@ class Workspace:
         self._fetch()
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '--detach', str(path),
-                  f'origin/{self.base_branch}')
+        self._add(path, '--detach', f'origin/{self.base_branch}')
         return path
 
     def base_head(self):
@@ -657,7 +1064,7 @@ class Workspace:
         self._fetch(*refs)
         path = self.path(name)
         self._fresh(path)
-        self._git('worktree', 'add', '--force', '--detach', str(path), commit)
+        self._add(path, '--detach', commit)
         return path
 
     def pending_diff(self, name, commit):
@@ -783,7 +1190,7 @@ class Workspace:
         name = f'{Path(path).name}-review' + (f'-{reviewer}' if reviewer else '')
         copy = self.path(name)
         self._fresh(copy)
-        self._git('worktree', 'add', '--force', '--detach', str(copy), self.head(path))
+        self._add(copy, '--detach', self.head(path))
         return name, copy
 
     def pristine(self, path, head, outputs=()):
@@ -799,38 +1206,67 @@ class Workspace:
                    for entry in out.split('\0') if entry)
 
     def remove(self, name):
+        """Remove worktree ``name`` after collecting evidence. Return None on removal, or a
+        short description if moved aside or cleanup fails. A failure must not fail a step."""
         path = self.path(name)
-        self._prepared.pop(str(path), None)
-        if path.exists():
-            self._git('worktree', 'remove', '--force', str(path), check=False)
-        self._git('worktree', 'prune', check=False)
+        kept = None
+        try:
+            if self._read_only is not None:
+                raise WorkspaceError('the workspace is read-only')
+            self._prepared.pop(str(path), None)
+            kept = self._discard(path, 'removed')
+            self._git('worktree', 'prune', check=False)
+            if os.path.lexists(path):
+                raise WorkspaceError('it is still on disk')
+        except (OSError, WorkspaceError, UnicodeError) as exc:
+            result = (f'moved aside to {kept} (cleanup failed: {exc})' if kept is not None else
+                      f'could not be removed: {exc}')
+            self._alert(f'ALERT: worktree {path} {result}')
+            return result
+        return f'moved aside to {kept}' if kept is not None else None
 
     def names(self):
-        return sorted(p.name for p in self.root.iterdir()) if self.root.exists() else []
+        if not self.root.exists():
+            return []
+        # The moved directories are evidence and must survive another cleanup.
+        return sorted(p.name for p in self.root.iterdir()
+                      if not p.match(KEPT_WORKTREE))
+
+    def kept_paths(self):
+        """The retained worktree directories that need the operator's inspection."""
+        return sorted(path for path in self.root.glob(KEPT_WORKTREE)
+                      if stat.S_ISDIR(path.lstat().st_mode))
 
     def head(self, path):
         return self._git('rev-parse', 'HEAD', cwd=path).strip()
 
     def has_changes(self, path):
-        return bool(self._git('status', '--porcelain', cwd=path).strip())
+        """Whether ``commit_all`` would commit a different tree, leaving the real index alone."""
+        return self.tree(path) != self.commit_tree(path, 'HEAD')
 
     def diff_stat(self, path):
         return self._git('diff', '--stat', f'origin/{self.base_branch}...HEAD', cwd=path)
 
-    def changed_files(self, path, since=None):
-        """Paths added, changed or deleted since commit ``since``, or on the branch with respect
-        to the base branch."""
-        span = f'{since}..HEAD' if since else f'origin/{self.base_branch}...HEAD'
+    def changed_files(self, path, since=None, until='HEAD'):
+        """Paths added, changed or deleted from commit ``since`` to commit ``until`` (by default
+        HEAD), or, without ``since``, on the branch of ``until`` with respect to the base
+        branch: the difference of the two trees."""
+        span = f'{since}..{until}' if since else f'origin/{self.base_branch}...{until}'
         # -z: without it git quotes unusual names ("\303\251", tabs, newlines), which would hide
         # them from a prefix check.
         out = self._git('diff', '--name-only', '-z', '--no-renames', span, cwd=path)
         return [name for name in out.split('\0') if name]
 
-    def binary_files(self, path, since):
-        """The paths added or changed since commit ``since`` whose content git sees as binary
-        (#627): ``-`` for the lines of ``--numstat``. Deleted files are not among them."""
+    def branch_base(self, path, commit):
+        """The merge base of ``commit`` with ``origin/<base>`` as last fetched. Saved with a push
+        kept for a retry (advisory GHSA-3xpr-v9h8-27jh), so the checks compare the same trees."""
+        return self._git('merge-base', commit, f'origin/{self.base_branch}', cwd=path).strip()
+
+    def binary_files(self, path, since, until='HEAD'):
+        """The paths added or changed from ``since`` to ``until`` whose content git sees as
+        binary (#627): ``-`` for the lines of ``--numstat``. Deleted files are excluded."""
         out = self._git('diff', '--numstat', '-z', '--no-renames', '--diff-filter=d',
-                        f'{since}..HEAD', cwd=path)
+                        f'{since}..{until}', cwd=path)
         found = []
         for line in out.split('\0'):
             added, _, rest = line.partition('\t')
@@ -1057,6 +1493,19 @@ class Workspace:
         out = self._git('diff', '--name-only', '-z', '--diff-filter=U', cwd=path)
         return sorted({name for name in out.split('\0') if name})
 
+    def cli_config_conflict(self, path, name):
+        """Whether merge conflict ``name`` touches CLI configuration (GHSA-3xpr-v9h8-27jh)."""
+        if cli_config_path(name):
+            return True
+        stem, sep, side = name.rpartition('~')
+        if stem not in CLI_CONFIG or not sep or not side or '/' in side:
+            return False
+        # Git renames one side of a file/directory conflict. A literal name from either tree
+        # (such as .agents~examples) is an ordinary path. Resolve it in the tree so gitlinks
+        # count even when the linked commit is absent from this repository.
+        return all(self._git_run('rev-parse', '--verify', '--quiet', f'{rev}:{name}', cwd=path,
+                                 check=False).returncode != 0 for rev in ('HEAD', 'MERGE_HEAD'))
+
     def merge_head(self, path):
         """The commit being merged into ``path``, or None when no merge is in progress."""
         return self._git('rev-parse', '-q', '--verify', 'MERGE_HEAD', cwd=path,
@@ -1071,12 +1520,12 @@ class Workspace:
         progress, otherwise the paths still unmerged after it."""
         if self.merge_head(path) is None:
             return None
-        self._git('add', '-A', cwd=path)
+        self._git(*ADD_ALL, cwd=path)
         return self._unmerged(path)
 
-    def restored_files(self, path, since):
+    def restored_files(self, path, since, until):
         """The paths that ``origin/<base>`` deleted in its commits not reachable from ``since``
-        and that HEAD of ``path`` still has, while the base does not (#662): files the base
+        and that commit ``until`` still has, while the base does not (#662): files the base
         removed and the branch puts back, for instance a conflict resolved by keeping the
         branch's version of a file the base took out of the index."""
         base = f'origin/{self.base_branch}'
@@ -1086,7 +1535,7 @@ class Workspace:
         if not deleted:
             return []
         out = self._git('diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', base,
-                        'HEAD', cwd=path)
+                        until, cwd=path)
         return sorted(deleted & {name for name in out.split('\0') if name})
 
     def base_commits(self, path, name, limit=5):
@@ -1122,7 +1571,7 @@ class Workspace:
             env = {'GIT_INDEX_FILE': str(copy)}
             if not index.exists():
                 self._git('read-tree', 'HEAD', cwd=path, env=env)
-            self._git('add', '-A', cwd=path, env=env)
+            self._git(*ADD_ALL, cwd=path, env=env)
             return self._git('write-tree', cwd=path, env=env).strip()
 
     def commit_tree(self, path, commit):
@@ -1138,12 +1587,14 @@ class Workspace:
 
     def commit_all(self, path, message, author=None):
         """Commit everything; ``author`` (``{name, email}``) is both author and committer."""
-        self._git('add', '-A', cwd=path)
+        self._git(*ADD_ALL, cwd=path)
         self._git('commit', '-F', '-', cwd=path, stdin=message, env=_identity_env(author))
         return self.head(path)
 
-    def push(self, path, branch, *, replace=False, auth=None):
-        """Push HEAD; ``replace`` overwrites a stale devloop branch left by an earlier attempt.
+    def push(self, path, branch, *, replace=False, auth=None, commit=None):
+        """Push ``commit``, by default HEAD; ``replace`` overwrites a stale devloop branch left
+        by an earlier attempt. The dispatcher passes the commit its checks verified (advisory
+        GHSA-3xpr-v9h8-27jh), so that what it pushes is that commit whatever HEAD is.
 
         With ``auth`` (``{url, token}``) the push goes over HTTPS with that token only, and the
         token travels in the environment of this one command, never in a config file or on the
@@ -1160,7 +1611,8 @@ class Workspace:
             env, unset = app_auth_env(remote, auth['token']), APP_AUTH_UNSET
         try:
             self._git('push', *(['--force'] if replace else []), remote,
-                      f'HEAD:refs/heads/{branch}', cwd=path, env=env, unset=unset)
+                      f'{commit or "HEAD"}:refs/heads/{branch}', cwd=path, env=env,
+                      unset=unset)
         except WorkspaceError as exc:
             if transient_push(exc):
                 raise TransientPushError(str(exc)) from exc
@@ -1299,5 +1751,5 @@ class Workspace:
         name = f'{Path(path).name}-base'
         copy = self.path(name)
         self._fresh(copy)
-        self._git('worktree', 'add', '--force', '--detach', str(copy), commit)
+        self._add(copy, '--detach', commit)
         return name, copy, commit

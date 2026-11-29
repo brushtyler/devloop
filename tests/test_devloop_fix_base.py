@@ -33,9 +33,9 @@ class FixBaseTests(Quorum):
             self.seen.append((schema, list(self.ws.commits), self.ws.merging))
             return run(agent, mode, prompt, schema, workdir, label)
 
-        def spy_push(path, branch, replace=False, auth=None):
+        def spy_push(path, branch, replace=False, auth=None, commit=None):
             self.pushed.append(list(self.ws.commits))
-            return push(path, branch, replace=replace, auth=auth)
+            return push(path, branch, replace=replace, auth=auth, commit=commit)
         self.runner.run, self.ws.push = spy_run, spy_push
         self.d._ledger_event = lambda number, event, register=None, **fields: (
             self.events.append((number, event, fields)))
@@ -60,9 +60,10 @@ class FixBaseTests(Quorum):
         # The merge is the implementer's, as in a sync.
         self.assertEqual(self.ws.merge_authors, [self.ws.authors[0]])
         self.assertEqual(self.ws.authors[0], self.ws.authors[1])
-        # Protected paths: the merge against the base, the fix against the merge; then the
-        # files of the fix's own commit, for its generated files (#627).
-        self.assertEqual(self.ws.spans, ['origin/main', SHA2, SHA2])
+        # Protected paths: check the merge once, then the final candidate against both starts.
+        # The last comparison lists the fix's generated files (#627).
+        self.assertEqual(self.ws.spans, [SHA3, SHA3, SHA2, SHA2])
+        self.assertEqual(self.ws.ends[:3], [SHA2, SHA2, SHA2])
         prompt = self.runner.calls[-1][3]
         self.assertIn('The branch already contains the latest `origin/main`', prompt)
         self.assertIn('Do not fetch,\nmerge or rebase', prompt)
@@ -159,6 +160,16 @@ class FixBaseTests(Quorum):
         self.assertIn('fix: review', commit)
         self.assertEqual(self.events, [])
         self.assertNotIn('Prima della correzione', self.gh.comments[-1][1])
+
+    def test_alignment_checks_its_merge_before_starting_the_fix(self):
+        self.changes_requested(fixed())
+        self.ws.behind, self.ws.conflicts = True, ()
+        self.ws.changed_files = lambda path, since=None, until='HEAD': (
+            ['.agents/example'] if until == SHA2 else [])
+        self.d.tick()
+        self.assertEqual(self.seen, [])
+        self.assertEqual(self.ws.pushes, [])
+        self.assertIn('`.agents/example`', self.gh.comments[-1][1])
 
     def test_a_head_moved_by_someone_else_still_goes_back_to_review(self):
         self.changes_requested(fixed())

@@ -205,6 +205,7 @@ class RepoLockTests(unittest.TestCase):
             self.main(['tick', '--dry-run'], self.cfg(), 'state-a', dispatcher)
             dispatcher.tick.assert_called_once_with(dry_run=True)
             dispatcher.ws.names.return_value = []
+            dispatcher.ws.kept_paths.return_value = []
             self.main(['cleanup'], self.cfg(), 'state-a', dispatcher)
             gc = SimpleNamespace(repo='brushtyler/ssdlc', repo_lock_dir=str(self.locks),
                                  gc=SimpleNamespace(enabled=lambda: False))

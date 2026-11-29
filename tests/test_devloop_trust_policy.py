@@ -487,7 +487,8 @@ class TrustPolicyDocsTest(unittest.TestCase):
                       'every deviation found needs the operator',
                       'a conforming implementation of an ADR, a class of `NON_CRITICAL` an ADR '
                       'names, a deviation, a weakening without a decision, a change of the rule',
-                      '`operator_only_paths` (`docs/adr/`, `AGENTS.md`, `CLAUDE.md`)',
+                      ('`operator_only_paths` (`docs/adr/`, `AGENTS.md`, `CLAUDE.md`, '
+                       '`GEMINI.md`, `AGENTS.override.md`)'),
                       '(D10) are not PRs', 'a `needs_operator` for a `decision` works as below'):
             self.assertIn(words, body)
 

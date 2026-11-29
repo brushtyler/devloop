@@ -128,8 +128,11 @@ class AgyConfigTests(unittest.TestCase):
 
     def test_bypass_arguments_and_other_agents_are_refused(self):
         for key in ('write_args', 'review_args'):
+            # --add-dir: agy reads the configuration of a workspace folder and of its parents
+            # (advisory GHSA-3xpr-v9h8-27jh).
             for arg in ('--dangerously-skip-permissions', '--settings',
-                        '--settings={"permissions": {"allow": ["command(*)"]}}'):
+                        '--settings={"permissions": {"allow": ["command(*)"]}}', '--add-dir',
+                        '--add-dir=../other'):
                 with self.subTest(key=key, arg=arg), self.assertRaises(config.ConfigError):
                     config.parse_config(with_agent('agy', **{key: [arg]}))
         for key in ('claude', 'codex'):
@@ -151,6 +154,27 @@ class AgyConfigTests(unittest.TestCase):
         self.assertEqual(json.loads(argv[argv.index('--settings') + 1]),
                          {'autoMemoryEnabled': False,
                           'env': {'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}})
+
+    def test_claude_turns_never_load_the_settings_of_the_project(self):
+        # The hooks of the project's .claude/settings.json, which a turn writes in the
+        # worktree, would run in the later turns: only the user's settings count, in every
+        # mode, and the arguments of the configuration cannot change it.
+        for mode, name in (('write', 'implement'), ('review', 'review')):
+            argv, _ = agents.build_command(
+                config.parse_config(DATA).agent('claude'), mode, 'p',
+                schema_file=schema.schema_path(name), out_file='out.json')
+            with self.subTest(mode=mode):
+                self.assertEqual(argv.count('--setting-sources'), 1)
+                self.assertEqual(argv[argv.index('--setting-sources') + 1], 'user')
+        # Nor load settings, MCP servers or plugins from a directory of the checkout.
+        for key in ('write_args', 'review_args'):
+            for arg in ('--setting-sources', '--setting-sources=user,project,local',
+                        '--mcp-config', '--mcp-config=.mcp.json', '--plugin-dir',
+                        '--plugin-dir=plugins', '--plugin-url', '--plugin-url=https://x/p.zip',
+                        '--add-dir', '--add-dir=../other'):
+                with self.subTest(key=key, arg=arg), \
+                        self.assertRaisesRegex(config.ConfigError, 'working directory'):
+                    config.parse_config(with_agent('claude', **{key: [arg]}))
 
 
 def with_pool(*keys, **agy):

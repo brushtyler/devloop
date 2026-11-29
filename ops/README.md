@@ -290,6 +290,10 @@ ops/
 **Ubuntu 26.04 LTS su aarch64**, con `apt`, `systemd` e il Python 3 di sistema (3.14). Su altre
 distribuzioni con `apt` e `systemd` gli script dovrebbero funzionare, ma non sono stati provati.
 
+**Git 2.38 o successivo.** Devloop usa `git merge-tree --write-tree` per verificare i merge
+e `git sparse-checkout set --no-cone` con `extensions.worktreeConfig` per configurare ogni
+worktree.
+
 **`sudo` deve essere sudo 1.9, non sudo-rs** (#496). Ubuntu usa per default sudo-rs, che non
 supporta `sudo -E`: stampa `sudo: preserving the entire environment is not supported, '-E' is
 ignored` e avvia il comando con l'ambiente minimo, anche con il tag `SETENV` nel sudoers. Gli
@@ -682,10 +686,12 @@ configurazione o i binari delle CLI per i turni dopo, per esempio aggiungendo a
   (`[profiles.<nome>.features]`) che le riaccende. I turni di codex non svuotano nulla e girano
   in parallelo; `memories_1.sqlite*` resta fra le voci ammesse e `~/.codex/memories` è
   sigillata; devloop avvia ogni turno di Claude Code senza la memoria automatica di
-  `~/.claude/projects` (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` nell'ambiente e, perché i settings
-  del progetto nel worktree non la riaccendano, anche in `--settings`) e senza i server MCP di
-  `~/.claude.json` (`--strict-mcp-config`). Un `--settings` nei `write_args` o nei `review_args`
-  di un agent claude nell'overlay ferma devloop all'avvio.
+  `~/.claude/projects` (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` nell'ambiente e in `--settings`)
+  e senza i server MCP di `~/.claude.json` (`--strict-mcp-config`). Con
+  `--setting-sources user`, Claude ignora le impostazioni del progetto e il suo `CLAUDE.md`.
+  Devloop rifiuta all'avvio `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir`,
+  `--plugin-url` e `--add-dir` nei `write_args` e nei `review_args` di un agent Claude.
+  Rifiuta anche `--add-dir` nei `write_args` e nei `review_args` di agy.
 
 **Installare, aggiornare, fare un login.** A loop fermo, `--unseal` rende a `devloop-agent` le
 directory delle CLI e `~/.local`; dopo l'installazione, il login o l'aggiornamento (e un avvio di

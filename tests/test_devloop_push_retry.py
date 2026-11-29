@@ -17,7 +17,7 @@ from devloop.dispatch_actions import PendingPush, PendingPushes
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action
 from devloop.workspace import TransientPushError, Workspace, WorkspaceError, transient_push
-from test_devloop import SHA1, SHA2, finding, fixed, implemented, norm, pr, raw_review
+from test_devloop import BASE, SHA1, SHA2, finding, fixed, implemented, norm, pr, raw_review
 from test_devloop_conclave import NEEDS_OPERATOR, proposal, vote
 from test_devloop_conclave_resume import DIFF, ResumeBase
 from test_devloop_supervision import (AUTO, HUMAN, READY, REVIEW, STRICT, SUPER, Case,
@@ -48,8 +48,8 @@ class PushWS(SupWS):
         self.errors = [git_error(e) if isinstance(e, str) else e for e in errors]
         self.copies = []
 
-    def push(self, path, branch, replace=False, auth=None):
-        super().push(path, branch, replace, auth)
+    def push(self, path, branch, replace=False, auth=None, commit=None):
+        super().push(path, branch, replace, auth, commit)
         if self.errors:
             error = self.errors.pop(0)
             if error is not None:
@@ -58,6 +58,18 @@ class PushWS(SupWS):
     def commit_copy(self, name, commit, branch=None):
         self.copies.append((name, commit))
         return Path('/wt') / name
+
+    def move_after_commit(self, paths=()):
+        """Leave HEAD at a clean commit right after producing the candidate with ``paths``."""
+        commit_all = self.commit_all
+
+        def commit_then_move(*args, **kwargs):
+            commit = commit_all(*args, **kwargs)
+            self._head = 'e' * 40
+            return commit
+
+        self.commit_all = commit_then_move
+        self.changed_files = lambda path, since=None, until='HEAD': paths if until == SHA2 else ()
 
 
 class Restart:
@@ -146,6 +158,15 @@ class ImplementTests(Restart, Case):
         self.assertEqual(self.gh.labels[100], {REVIEW})
         self.assertEqual(self.gh.labels[7], set())
         self.assertEqual(self.kept().numbers(), [])
+
+    def test_the_first_implementation_push_checks_the_candidate_before_sending_it(self):
+        d = self.start(AUTO)
+        self.ws.move_after_commit(('.agents/example',))
+        self.ws.branch_base = mock.Mock(wraps=self.ws.branch_base)
+        self.tick(d)
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+        self.assertEqual(self.ws.branch_base.call_args.args[1], SHA2)
 
     def test_one_5xx_then_a_push_opens_the_pr_without_an_escalation(self):
         # Criterion 1 of #645.
@@ -260,6 +281,71 @@ class ImplementTests(Restart, Case):
         self.assertEqual(d.pending_pushes.numbers(), [])
         self.assertIn('kept after a transient error is dropped', '\n'.join(self.logs))
 
+    def test_the_retry_checks_the_protected_paths_again_before_its_push(self):
+        # Advisory GHSA-3xpr-v9h8-27jh: the policy may have changed since the first push (a
+        # new pin), and the commit kept is checked again over the same spans.
+        d = self.start(AUTO, FIVE_XX, FIVE_XX, None)
+        self.tick(d)
+        # The merge base with the base branch, saved as a commit when it was checked.
+        self.assertEqual(self.kept().get(7).data['checked'], [BASE])
+        # The commit the checks verified is pushed, not whatever HEAD is.
+        self.assertEqual(self.ws.pushed_commits, [SHA2, SHA2])
+        self.ws.files = ['src/x.py', '.agents/mcp_config.json']
+        self.gh.command(7, '/devloop retry')
+        self.tick(d)
+        self.assertEqual(len(self.ws.pushes), 2)  # no third push
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+        self.assertIn('`.agents/mcp_config.json`', self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_the_second_attempt_checks_the_protected_paths_again(self):
+        d = self.start(AUTO, FIVE_XX, None)
+        # The commit changes during the pause of the transient error.
+        self.ws.changed_files = (lambda path, since=None, until='HEAD':
+                                 ['.claude/settings.json'] if self.ws.pushes else [])
+        self.tick(d)
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+
+    def test_the_second_attempt_checks_the_commit_it_pushes_whatever_head_is(self):
+        # Review of codex: the refspec sends the commit kept, and the check reads that one, not
+        # HEAD of the worktree; a real repository in ``SparseWorktreeTests`` too.
+        d = self.start(AUTO, FIVE_XX, None)
+        moved = 'e' * 40
+        push = self.ws.push
+
+        def push_then_move(*args, **kwargs):
+            try:
+                return push(*args, **kwargs)
+            except TransientPushError:
+                self.ws._head = moved  # HEAD moves before the retry's check and push
+                raise
+        self.ws.push = push_then_move
+        self.tick(d)
+        self.assertEqual(self.ws._head, moved)
+        self.assertEqual(set(d._ci_since), {SHA2})
+        # The two protected-path checks bracket the generated-file listing.
+        self.assertEqual(self.ws.ends, [SHA2, SHA2, SHA2])
+        self.assertEqual(self.ws.pushed_commits, [SHA2, SHA2])
+        self.assertEqual(len(self.gh.created), 1)
+
+    def test_a_push_kept_without_the_record_of_its_checks_runs_the_step_again(self):
+        # Kept by a version of devloop before the advisory: the step runs again, with a turn
+        # and every check of the current policy.
+        d = self.start(AUTO, FIVE_XX, FIVE_XX, None)
+        self.runner.outputs.append(implemented())
+        self.tick(d)
+        kept = self.kept().get(7)
+        del kept.data['checked']
+        self.kept().put(kept)
+        self.gh.command(7, '/devloop retry')
+        self.tick(d)
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertIn('has no record of its checks', '\n'.join(self.logs))
+        self.assertEqual(len(self.gh.created), 1)
+
 
 class SyncTests(Restart, Case):
     """The push of a PR's step: a sync without conflicts, which runs no agent, and its retry."""
@@ -284,6 +370,15 @@ class SyncTests(Restart, Case):
             self.ws._head = SHA1  # the branch on GitHub did not move: the push failed
         d._escalate_failure(Action('sync', 100), p, ctx.exception)
         return d, p
+
+    def test_the_first_sync_push_checks_the_merge_commit_before_sending_it(self):
+        d = self.make(AUTO)
+        self.ws = d.ws = PushWS()
+        self.ws.conflicts = ()
+        self.ws.move_after_commit(('.agents/example',))
+        d._do_sync(pr(merge='conflict'))
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.escalations(100)[-1]['class'], 'protected_paths')
 
     def test_a_retry_after_a_restart_pushes_the_merge_already_made(self):
         self.failed(FIVE_XX, FIVE_XX, None)
@@ -349,6 +444,27 @@ def changes():
 
 
 class FixTests(Restart, Case):
+    def test_the_first_fix_push_and_record_keep_the_checked_candidate(self):
+        d = self.make(STRICT, fixed())
+        self.ws = d.ws = PushWS()
+        self.ws.move_after_commit()
+        p = changes()
+        self.gh.labels[100] = set(p.labels)
+        d._do_fix(p)
+        self.assertEqual(self.ws.pushed_commits, [SHA2])
+        (record,) = self.gh.records(100, 'fix')
+        self.assertEqual(record['head_sha'], SHA2)
+
+    def test_the_first_fix_push_checks_the_candidate_before_sending_it(self):
+        d = self.make(STRICT, fixed())
+        self.ws = d.ws = PushWS()
+        self.ws.move_after_commit(('.agents/example',))
+        p = changes()
+        self.gh.labels[100] = set(p.labels)
+        d._do_fix(p)
+        self.assertEqual(self.ws.pushed_commits, [])
+        self.assertEqual(self.escalations(100)[-1]['class'], 'protected_paths')
+
     def failed(self, *errors, landed=False):
         """The fix of PR #100 whose push failed twice for ``errors``, escalated to the operator
         (``STRICT``). ``landed``: the push reached the branch anyway, whose head on GitHub is
@@ -423,8 +539,8 @@ class VetoTests(ResumeBase):
         cid = self.unanimous_issue(implemented(), diff=DIFF)
         errors, push = [git_error(FIVE_XX)], self.ws.push
 
-        def failing(path, branch, replace=False, auth=None):
-            push(path, branch, replace, auth)
+        def failing(path, branch, replace=False, auth=None, commit=None):
+            push(path, branch, replace, auth, commit)
             if errors:
                 raise errors.pop(0)
 
@@ -455,8 +571,8 @@ class VetoTests(ResumeBase):
         self.d._do_conclave(self.target())
         errors, push = [git_error(LOST), git_error(LOST)], self.ws.push
 
-        def failing(path, branch, replace=False, auth=None):
-            push(path, branch, replace, auth)
+        def failing(path, branch, replace=False, auth=None, commit=None):
+            push(path, branch, replace, auth, commit)
             if errors:
                 raise errors.pop(0)
 

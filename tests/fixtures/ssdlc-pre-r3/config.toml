@@ -166,7 +166,9 @@ mode = "off"
 # A PR touching one of these paths (directories ending in "/" or files from the root) is merged
 # by a person, whatever the mode. A ready PR that devloop does not merge, for these paths, the
 # mode or a level "off", gets agent:needs-operator and a dispatcher comment (issue #248).
-operator_only_paths = ["docs/adr/", "AGENTS.md", "CLAUDE.md"]
+# Updated: the instruction files of Gemini and of codex, which reach the model of every turn
+# (advisory GHSA-3xpr-v9h8-27jh).
+operator_only_paths = ["docs/adr/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENTS.override.md"]
 # A mode per review level: the most restrictive of this and `mode` applies (off, then strict,
 # then auto).
 # [merge.levels]

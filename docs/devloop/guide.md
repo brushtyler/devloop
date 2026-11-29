@@ -153,7 +153,8 @@ merges the PR like any other of its level. Without the citation the PR needs the
 before; every deviation found needs the operator, with its reason and the decision it departs
 from. The prompts give an example of each case: a conforming implementation of an ADR, a class
 of `NON_CRITICAL` an ADR names, a deviation, a weakening without a decision, a change of the
-rule. Unchanged: `operator_only_paths` (`docs/adr/`, `AGENTS.md`, `CLAUDE.md`) keeps the merge
+rule. Unchanged: `operator_only_paths` (`docs/adr/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+`AGENTS.override.md`) keeps the merge
 with the operator whatever the reviewers say, the activations of ADR 0005 (D10) are not PRs and
 stay with the operator, and a `needs_operator` for a `decision` works as below.
 
@@ -1284,16 +1285,22 @@ Which modes exist, and that choosing one is the operator's decision, is set by
   The most restrictive of that mode and `mode` applies: `off`, then `strict`, then `auto`. An
   override never relaxes `mode`.
 - **Operator-only paths.** A PR whose diff touches `operator_only_paths` (default `docs/adr/`,
-  `AGENTS.md` and `CLAUDE.md`) is merged by a person, whatever the mode.
+  `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `AGENTS.override.md`) is merged by a person,
+  whatever the mode. The instruction files of the agent CLIs and the configuration of the CLIs
+  (`.claude`, `.mcp.json`, `.agents`, ...) count as operator-only whatever the list says
+  (advisory GHSA-3xpr-v9h8-27jh).
 - **The coordinator's exception.** With `[roles.coordinator]`, a PR whose merge is the
   operator's for any of these reasons (mode `"off"`, a level `"off"`, an operator-only path) may
   also be merged by devloop with the merger app on a `/devloop merge` of the coordinator, under
   the conditions and the daily cap of
   [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) (#529),
-  without a decision of the operator on the PR itself (#624). The same holds for a PR whose
-  work restarted after a unanimous [conclave](#after-a-unanimous-decision) decision, which
-  devloop never merges by itself. The merge mode decides only what devloop merges by itself;
-  without the coordinator, or without its command, the PR stays a person's.
+  without a decision of the operator on the PR itself (#624). The coordinator's merge is
+  allowed, under the same conditions, also for a PR whose work restarted after a unanimous
+  [conclave](#after-a-unanimous-decision) decision, which devloop never merges by itself. In
+  both cases a PR that touches the configuration of the agent CLIs is the exception: not even
+  the coordinator's merge takes it (advisory GHSA-3xpr-v9h8-27jh). The merge mode decides only
+  what devloop merges by itself; without the coordinator, or without its command, the PR stays a
+  person's.
 - **The merge mode of a PR** is therefore `mode`, made more restrictive by the override of the
   PR's review level, and `"off"` when its diff touches an operator-only path. Elsewhere in this
   guide, "the merge mode of a PR" means this one.
@@ -2623,7 +2630,7 @@ $devloop apps             # check the GitHub App of each actor, on the project's
 $devloop tick --dry-run   # print the ready issues in start order and the plan, change nothing (no lock: it runs beside a dispatcher)
 $devloop tick             # run one round
 $devloop run --idle-timeout 900  # tick continuously (see Continuous loop)
-$devloop cleanup          # remove worktrees left by failed steps
+$devloop cleanup          # remove worktrees, report failures and retained evidence
 $devloop gc               # clean up state_dir now: old pinned copies, worktrees of closed issues and PRs, old logs (see Cleanup of the state directory)
 $devloop follow issue-52  # follow live the implementer of issue #52 (pr-<N>: reviewer or fixer)
 $devloop watch --timeout 3600  # wait for the next change on GitHub, for the supervising agent
@@ -2639,7 +2646,18 @@ $devloop notify --key host:disk "disk almost full"  # a notice to the operator o
 
 Run it from any checkout of this repository. Worktrees, agent prompts and logs, and the lock that
 prevents two dispatchers from running at once live under `state_dir` (default `.devloop`)
-in the main checkout. `tick --dry-run` writes nothing and does not take that lock, so the
+in the main checkout. Run `cleanup` and `gc` as the owner of `state_dir/worktrees/`. Both
+refuse another effective UID before modifying state. `cleanup` reports failed removals and `.kept-*`
+directories and exits non-zero while either remains. It sets directories it moves aside to
+mode `0700`. The operator inspects and removes them by hand. During a step, a removal failure
+logs an alert and the step keeps its outcome.
+
+Devloop logs an `ALERT:` when it collects CLI configuration as evidence. Git can write a
+reserved path during a sync conflict. In a project that tracks reserved paths, the first seal
+of a worktree created before the pin can also report entries from the original checkout that
+remain after Git applies the sparse patterns.
+
+`tick --dry-run` writes nothing and does not take that lock, so the
 [smoke test of a pin](#pin) runs it while `run` is active. Like `status`, it reads the
 [turn journal](protocol.md#turn-journal) without writing it: the running dispatcher alone does.
 For the same reason they never use the [publication outbox](protocol.md#publication-outbox).
@@ -2664,7 +2682,8 @@ the worktrees of finished work stay in `worktrees/`. devloop cleans `state_dir` 
 planning, when no action is running (in the [continuous mode](#continuous-mode) only at a tick
 with none running), at most every `interval_minutes` (default 60; 0: at every such tick; the
 time of the last one is in `state_dir/gc-state.json`), and at once with `devloop gc`, which
-holds the dispatcher lock like a tick. `tick --dry-run` never cleans up. Each removal is a line
+holds the dispatcher lock like a tick. `devloop gc` refuses an effective UID other than the
+owner of `state_dir/worktrees/`. `tick --dry-run` never cleans up. Each removal is a line
 of the log that starts with `gc:`; a cleanup that fails is logged and never stops the tick.
 
 - **Pinned copies** (`pins`, on by default). After a successful pin, by hand or
@@ -2685,7 +2704,13 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   removed, their state read fresh from GitHub. Never one of an issue or PR with a turn still
   open in the ledger (`state_dir/ledger-open-turns.json`), nor one whose state cannot be read;
   when the ledger cannot be read, no worktree is removed. A worktree with another name is left
-  to `devloop cleanup`.
+  to `devloop cleanup`. Without an agent user, devloop grants itself owner permissions on its
+  own read-only, unreadable and unsearchable directories as needed for removal, never on files.
+  Before changing a mode, it uses `lstat` to check that the entry itself is a directory, which
+  excludes symbolic links. Only a process with the dispatcher's UID could replace the entry
+  between the check and the mode change. Processes with that UID already share the same filesystem
+  privileges. See [Agent user](reference.md#agent-user) for how removal handles the directory
+  that holds the worktree and filesystems without directory entry types.
 - **Logs** (`logs`, off by default: turn it on in the
   [local overlay](#local-config-as-an-overlay)). The files directly in `state_dir/logs` not
   modified for `log_days` days (default 14) are removed, except every file of an open issue or
@@ -2695,6 +2720,7 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   or PR. The state and the labels of each issue or PR are read fresh, one at a time, not from a
   list of the escalations that a limit of GitHub could cut short. When an issue or PR cannot be
   read its files stay, and when the ledger cannot be read every file of an issue or PR stays.
+  `gc` leaves `<state_dir>/logs/cli-config/` in place until the operator removes that evidence.
 
 ```toml
 # .devloop/config.local.toml
@@ -3582,16 +3608,12 @@ a host already in service is in
 - What the CLIs keep writable must not carry instructions into the next turn either. Every
   claude turn runs with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, whatever the operator's
   environment says: the auto memory of `~/.claude/projects/<project>/memory`, shared by the
-  worktrees of a repository, is neither loaded nor written. The environment alone would not
-  bind: the `env` of the settings overrides it, and a turn writes `.claude/settings.json` and
-  `.claude/settings.local.json` in its worktree, which the next turns of the pull request read.
-  So the same value, with `autoMemoryEnabled: false`, also comes with `--settings`, whose
-  settings come before those of the project and the local ones (after the managed ones only,
-  which are root's); a `--settings` in the `write_args` or `review_args` of a claude agent, which
-  would replace it, stops devloop at startup. It runs with `--strict-mcp-config`:
-  the MCP servers of `~/.claude.json`, which `devloop-agent` writes, are ignored, and only those
-  of a `--mcp-config` in `write_args` or `review_args` count (`agents.CLAUDE_TURN_ENV`,
-  `agents.CLAUDE_TURN_SETTINGS`, `agents.build_command`).
+  worktrees of a repository, is neither loaded nor written. Devloop also passes the same
+  value and `autoMemoryEnabled: false` in `--settings`. With `--setting-sources user`, Claude
+  skips the project's `.claude/settings.json`, `.claude/settings.local.json` and `CLAUDE.md`.
+  With `--strict-mcp-config`, it ignores the MCP servers of `~/.claude.json`. Devloop refuses
+  `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir`, `--plugin-url` and
+  `--add-dir` in a Claude agent's `write_args` and `review_args` at startup.
 
 `ops/host/setup-agent-user.sh` creates the user, its directories, the ACLs and the sudoers rule,
 and makes the files of the CLIs root's; `ops/host/check-host.sh` verifies them
@@ -3755,9 +3777,13 @@ overlay given with `--local-config`, or `.devloop/config.local.toml` when it exi
 the [project file](reference.md#project-file) of the `state_dir` when it exists: the lists it
 adds are extracted, and a copy that cannot read it is refused. A
 `run` already started keeps the code it started with: restart it after a pin by hand (a pin
-after a merge restarts it by itself, see below). `devloop cleanup` removes only the agent
-worktrees under `state_dir/worktrees`, never a pinned copy; `devloop gc` removes the pinned
-copies beyond `[gc] keep_pins`.
+after a merge restarts it by itself, see below). Run `devloop cleanup` as the owner of
+`state_dir/worktrees/` to remove agent worktrees. It refuses any other effective UID before
+modifying state. It reports failed removals and `.kept-*` directories and exits non-zero while
+either remains. It sets directories it moves aside to mode `0700`. The operator inspects and
+removes them by hand. During a step, a removal failure logs an alert and the step keeps its
+outcome. `devloop gc` has the same owner requirement and removes the pinned copies beyond
+`[gc] keep_pins`.
 
 #### Launcher
 

@@ -6,6 +6,11 @@ markers and records; the [index](../devloop.md) lists the three pages.
 
 ## Configuration
 
+Starting `devloop run` or `devloop tick` requires Git 2.38 or newer for
+`git merge-tree --write-tree`, which checks merges. Since Git 2.35,
+`git sparse-checkout set --no-cone` can set up the patterns and enable
+`extensions.worktreeConfig` for per-worktree sparse settings in one command.
+
 [`devloop/config.toml`](../../devloop/config.toml) sets the defaults of the installation: limits,
 the `implementer` and the `reviewers` pool (none of them a key that implements, none listed twice;
 `reviewer = "<agent>"`, the form before #111, is a pool of one, and setting both is an error),
@@ -148,12 +153,17 @@ such as `".codex/memories_1.sqlite*"`) that they may not hold on this host: the 
 only shortens the list, so an entry that is not in it stops devloop at startup, and a new one
 goes through a pull request. Every claude turn, with or without an agent user, gets
 `--settings` with the auto memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`,
-`autoMemoryEnabled: false`), over the settings of the project in the worktree; a `--settings` in
-the `write_args` or `review_args` of a claude agent stops devloop at startup. A `name` that is
-not a system user name, a `check`
-that is not a boolean, a `cli_denied` that is not a list of entries of the list of the code, or
-an unknown key, stops devloop at startup, and so does a `name` the
-system does not know. `[claude_token]`, the long-lived token of the claude turns of #507, was
+`autoMemoryEnabled: false`), and `--setting-sources user`: the settings of the project
+(`.claude/settings.json`, `.claude/settings.local.json`), whose hooks would run commands, are
+never loaded, and neither is the project's `CLAUDE.md`. The prompt gives no copy of it: it names
+the instructions to read only when `[prompts] instructions` lists them, and the agent reads them
+from its checkout. A `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir`,
+`--plugin-url` or `--add-dir` in the `write_args` or `review_args` of a claude agent stops
+devloop at startup, as an `--add-dir` in those of agy, which looks for the configuration of a
+workspace folder in it and in its parents (advisory GHSA-3xpr-v9h8-27jh). A `name` that is not
+a system user name, a `check` that is not a boolean, a `cli_denied` that is not a list of
+entries of the list of the code, or an unknown key, stops devloop at startup, and so does a
+`name` the system does not know. `[claude_token]`, the long-lived token of the claude turns of #507, was
 removed (#517): a configuration file that names that table (`config.toml`, the project file or
 the overlay) stops devloop at startup with a message that says to remove it, delete the token
 file from `key_dir` and revoke the token.
@@ -509,8 +519,9 @@ A key that is missing drops, whole, the sentence that names it: no instruction t
 command for one module (the agent is still told not to run the full suite), no rule on the ADRs
 (the preflight is then stricter: a decision in an ADR does not settle a gap). Every value is one
 line of text, not empty and without spaces around it; a value that is not, an unknown key, an
-incomplete `[prompts.adr]` or a `dir` outside `operator_only_paths` stops devloop at startup. A
-value is put in the prompt as it is, never read as a template. The installation's
+incomplete `[prompts.adr]` or a `dir` outside `operator_only_paths` stops devloop at startup.
+`prompts.adr.dir` is also refused under the reserved CLI configuration paths.
+A value is put in the prompt as it is, never read as a template. The installation's
 `devloop/config.toml` has no `[prompts]`.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the
@@ -1295,7 +1306,8 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
 - **Never.** devloop refuses at startup a prefix that is a bare interpreter, shell or `git`
   (`python3`, `bash`, `sh`, …), also when given by path (`/usr/bin/python3`, `/bin/sh`,
   `venv/bin/python`), one with wildcards, quotes or shell syntax (`*`, `;`, `&&`, `|`,
-  `$`, …), and `--dangerously-skip-permissions` or `--settings` in `write_args` or `review_args`.
+  `$`, …), and `--dangerously-skip-permissions`, `--settings` or `--add-dir` in `write_args` or
+  `review_args`.
   A `test_cmd` that cannot be a prefix, such as `make test && lint`, needs explicit lists.
   The two lists are accepted only for agy agents.
 - **Bound to approvals.** The commands are part of the agent's profile that markers and
@@ -1917,8 +1929,19 @@ which devloop never mints; the installation's settings on GitHub list them.
 
 The apps have no `Workflows` permission, and devloop never pushes changes under
 `protected_paths` (default `.github/`): a workflow or a local action pushed to a branch of this
-repository would run in CI before any review. Such a change goes to `agent:needs-operator` and is
-applied by a person.
+repository would run in CI before any review. Nor does it push a commit whose tree changes
+the configuration of the agent CLIs (`workspace.CLI_CONFIG`: `.claude`, `.mcp.json`,
+`CLAUDE.local.md`, `.codex`, `.gemini`, `.agents`, `.agent`, `_agents`, `_agent` as the first
+component of the path, a link included) against the start its step checked, whatever
+`protected_paths` says, the overlay's included. Before the first push, devloop fixes the
+candidate SHA and compares its tree against the applicable starting commits. The first push,
+the second attempt, and a retry after a transient GitHub error all use the checked SHA. The
+second attempt and retry repeat the checks against the same starting commits. The CI waiting
+window is recorded for the SHA sent. The checks compare trees at the ends of each range.
+Such a change goes to `agent:needs-operator`
+and is applied by a person. The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
+like any other file: a PR that changes them is operator-only, in the delegation of the
+coordinator's reserved merge.
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2271,6 +2294,105 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
   `SETENV`, and sudo 1.9 refuses `-E` without it: either way devloop exits before taking the
   lock and says which, with the fix of sudo-rs (`update-alternatives --set sudo
   /usr/bin/sudo.ws`, as root).
+- **Configuration of the CLIs in the worktree** (advisory GHSA-3xpr-v9h8-27jh). The CLIs also
+  load configuration from the root of their working directory: the hooks and the environment of
+  claude's `.claude/settings.json`, the MCP servers of `.mcp.json`, of agy's `.agents/`
+  customization root and of its plugins, codex's `.codex/config.toml`. What devloop does about
+  it, and where it stops:
+  - **Checkout.** Every worktree, the copies of a review, of the preflight, of the conclave and
+    of the base included, is created as a sparse checkout (`git sparse-checkout set --no-cone`,
+    in the worktree's own configuration: `extensions.worktreeConfig`, which git turns on in the
+    repository) that leaves out `.claude`, `.mcp.json`, `CLAUDE.local.md`, `.codex`, `.gemini`,
+    `.agents`, `.agent`, `_agents` and `_agent` at the root, whatever their type
+    (`workspace.CLI_CONFIG`). The files of the commit are written only after the patterns are
+    set, so the checkout never writes these paths. The files stay in the repository and in the
+    commits, unchanged: a commit of devloop does not delete them, and the checkout of the
+    repository is untouched. Git can still write them in a worktree in a few cases: a conflict
+    of a merge on one of them, a patch applied, a reset that leaves an untracked file.
+    Devloop requires exactly one shared metadata entry whose `gitdir` points back to the
+    worktree's `.git`. It resolves relative pointers from the metadata entry's directory.
+    A missing or ambiguous match prevents sealing and devloop's Git commands in that worktree.
+  - **Before each start and after each turn.** Just before each start of a CLI (its retry
+    included) and after each turn, devloop checks that the worktree's `.git` file is a regular
+    file of at most 64 KiB owned by the dispatcher's effective UID. It must contain a valid
+    UTF-8 `gitdir: <path>` pointer without NUL bytes. The path as written must exist and lead
+    to the worktree's metadata. A missing or altered pointer can cause a CLI to look for the
+    project root in a parent directory. Devloop moves an altered file to the evidence directory
+    and writes the missing or altered pointer again using Git's creation mode and the applicable
+    umask or default ACL. Then it reapplies sparse checkout, including in worktrees created
+    before the fix, and moves remaining CLI configuration to a new evidence directory under
+    `<state_dir>/logs/cli-config/` without following links. It logs an `ALERT:`.
+    To move an entry, devloop opens its permissions as the agent user. Without an agent user,
+    it adds owner permissions to dispatcher-owned directories only.
+    If an entry cannot be moved, devloop refuses to start the turn or discards its result
+    after the turn (`agents.WorktreeConfigRefused`). The entry stays in place for the next
+    check. Review, preflight, advisory and conclave copies stay as evidence when the turn
+    reports that files could not be moved, including when the turn also failed for another
+    reason. The review's refusal is a `configuration` escalation. The checks apply to the
+    worktree at the moment they run. Isolation from processes that survive a turn is outside
+    their scope.
+  - **Before a worktree is replaced or removed.** Before devloop replaces a worktree, and before
+    it removes one, including in `cleanup` and `gc`, it tries to collect each of
+    these paths found on disk and any altered `.git` it can identify. It moves the entries
+    to a new directory under `<state_dir>/logs/cli-config/` and logs an `ALERT:`. If collection
+    is incomplete or `.git` identity cannot be established, devloop moves the whole remaining
+    directory aside as `<worktree>.kept-<stamp>-<random>` under `<state_dir>/worktrees/`,
+    sets its mode to `0700` to clear the group-class ACL permissions, logs its path, and
+    runs `git worktree prune`. A link in the worktree's place is removed as a link. For a
+    registered worktree, Git may need the trusted pointer restored after evidence collection.
+    If Git leaves an unlocked worktree on disk, devloop falls back to removing the directory,
+    then prunes the Git registration. It opens restrictive permissions through the agent
+    user when needed. Without an agent user, the dispatcher opens its own read-only,
+    unreadable and unsearchable directories as needed. Without an agent user, the fallback
+    also opens the directory that holds the worktree, if the dispatcher owns it, only when it
+    lacks the owner's write bit. It adds only the owner's permission bits and leaves the
+    holding directory with those bits set. If the holding directory lacks the owner's search
+    permission, the initial `lstat` of the worktree, during evidence collection, fails before
+    the fallback: `remove` logs an `ALERT:`, and a replacement fails its step. If it lacks the
+    owner's write bit and the evidence collection is incomplete (or the identity of `.git` is
+    uncertain), the worktree cannot be moved aside either: it stays in place with what was not
+    collected, `remove` logs an `ALERT:`, and a replacement fails its step. The fallback never
+    changes the mode of a file. Before changing a mode, it uses `lstat` to check that the entry
+    itself is a directory, which excludes symbolic links. Only a process with the dispatcher's
+    UID could replace the entry between the check and the mode change. Processes with that UID
+    already share the same filesystem privileges. On filesystems that omit directory entry
+    types, such as XFS made with `ftype=0` (`ftype=1` is the `mkfs.xfs` default), a subdirectory
+    of an unsearchable directory can still make removal fail (with its `ALERT:`) or cause the
+    step replacing the worktree to fail.
+    Evidence collection reads the files on disk. A removal failure logs an
+    `ALERT:` without changing the outcome of the step that used the worktree.
+    `cleanup` and `gc` must run as the owner of `<state_dir>/worktrees/`. Both refuse another
+    effective UID before modifying state. `cleanup` reports removals, directories moved
+    aside, and failures, and lists any `.kept-*` directories already present. It exits non-zero
+    if a worktree could not be removed or any retained directories remain. The operator
+    inspects and removes those directories by hand. `gc` leaves `<state_dir>/logs/cli-config/`
+    in place until the operator removes the evidence.
+  - **Commit, push and merge.** The `git add` of devloop leaves these paths out, and a push that
+    changes them is refused, whatever `protected_paths` says (`Dispatcher._protected_changes`).
+    The check is on the difference of the trees of the commit the push sends and of fixed
+    starts, fixed before the first push. For implementation the start is the merge base of the
+    candidate with the base branch. For a fix it is the head the fix started from and, if
+    applicable, the base commit merged before it. For sync it is the base commit merged. The
+    second attempt and retry check and send the same candidate SHA even if HEAD or the base
+    branch moves. The generated-file report, including files restored by a sync, reads the
+    candidate commit. As for `protected_paths`, a change added and then removed inside the
+    range is absent from the endpoint diff. A PR that changes these paths is
+    merged by the operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`),
+    never by the coordinator's merge. A sync whose conflicts touch them, a conflict of a file
+    with a directory too, goes to the operator without a turn. A conflict name such as
+    `.agents~HEAD` counts when Git generated it and the name is absent from both merge sides.
+    A tracked path such as `.agents~examples` is an ordinary path in both diffs and conflicts.
+  - **What it means for a project.** A project that versions these files can still be served,
+    but its agents do not see them on disk, and do not change them: an issue that asks to change
+    them is the operator's, and a `[prepare]` step or a test that needs them as data fails in
+    the worktrees of devloop. An agent can still read their content from the objects of the
+    repository (`git show`): what it reads is text, never configuration a CLI loads. The
+    instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) are text for
+    the model and stay in the worktree: whether they reach a turn depends on the CLI and on
+    `[prompts] instructions` (see the settings of claude above). devloop pushes changes to
+    them like any other file, and a PR that changes them is operator-only, whatever
+    `operator_only_paths` says: devloop never merges it by itself, and it stays in the
+    delegation of the coordinator's reserved merge, unlike the configuration of the CLIs.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no

@@ -286,6 +286,20 @@ class WorktreeTests(HousekeepingCase):
         self.assertEqual(self.ws.names(), ['issue-66'])
         self.assertTrue(any('cannot be read, its worktrees stay' in line for line in self.logs))
 
+    def test_a_worktree_moved_aside_does_not_count_as_removed(self):
+        keeper = self.keeper(GCGH(issues={66: 'CLOSED'}), ['issue-66'])
+        work = self.ws.path('issue-66')
+        kept = work.with_name('issue-66.kept-20261128T010000-kept')
+
+        def move_aside(name):
+            self.ws.path(name).rename(kept)
+            return f'moved aside to {kept}'
+
+        with mock.patch.object(self.ws, 'remove', side_effect=move_aside):
+            self.assertEqual(keeper.run(gc_cfg())['worktrees'], [])
+        self.assertTrue(kept.is_dir())
+        self.assertIn(f'gc: the worktree issue-66 moved aside to {kept}', self.logs)
+
     def test_an_unreadable_ledger_keeps_every_worktree(self):
         keeper = self.keeper(GCGH(issues={66: 'CLOSED'}), ['issue-66'],
                              ledger=Ledger(error=LedgerError('not readable')))

@@ -27,6 +27,7 @@ from .budget import BudgetRefused
 from .dispatch_base import BaseBroken, HostTests
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
+                      _worktree_config_refused, _worktree_left,
                       docs_diff_section, docs_map_section, docs_review_section, format_ci_summary,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
                       format_previous_rounds, owner_assessments, prompt_values)
@@ -125,6 +126,9 @@ TEXTS = Catalog(
         'sync_merge_moved': ('The merge in progress was concluded or aborted during the '
                              'resolution of the conflicts, so it is not published.'),
         'sync_markers': 'Conflict markers are left in {files}.',
+        'sync_cli_config': ('The conflicts touch the configuration of the agent CLIs ({files}), '
+                            'which the worktrees of devloop leave out (advisory '
+                            'GHSA-3xpr-v9h8-27jh): no agent resolves them, the operator does.'),
         'sync_review': 'The PR goes back to review on the new head',
         'sync_fix': 'The waiting correction starts from the new head at the next tick',
         'sync_title': 'Synchronisation with `{branch}`',
@@ -199,6 +203,10 @@ TEXTS = Catalog(
         'sync_merge_moved': ('Il merge in corso è stato concluso o annullato durante la '
                              'risoluzione dei conflitti, quindi non viene pubblicato.'),
         'sync_markers': 'Restano marcatori di conflitto in {files}.',
+        'sync_cli_config': ('I conflitti toccano la configurazione delle CLI degli agent '
+                            '({files}), che i worktree di devloop lasciano fuori (advisory '
+                            'GHSA-3xpr-v9h8-27jh): nessun agent li risolve, li risolve '
+                            'l\'operatore.'),
         'sync_review': 'La PR torna in review sul nuovo head',
         'sync_fix': 'La correzione in attesa parte dal nuovo head al prossimo tick',
         'sync_title': 'Sincronizzazione con `{branch}`',
@@ -441,16 +449,16 @@ class ActionsMixin:
 
     push_retry_pause = PUSH_RETRY_PAUSE
 
-    def _push(self, path, branch, *, replace=False, auth=None, check=None):
-        """Push the HEAD of worktree ``path`` to ``branch`` (``Workspace.push``) and record it
-        (``_pushed``); True when pushed. A push that fails for a transient error of the remote
+    def _push(self, path, branch, *, commit, replace=False, auth=None, check=None):
+        """Push ``commit`` of worktree ``path`` to ``branch`` and record it (``_pushed``).
+        Return True when pushed. A push that fails for a transient error of the remote
         (#645, ``TransientPushError``: a 5xx answer, a connection lost) is tried once more after
         ``push_retry_pause`` seconds, and the log records both attempts; a second transient error
         propagates, as does any other failure at once. ``check``, run again before the second
         attempt: when true it stopped the step (a veto of the conclave written during the pause,
         which it handled), and nothing is pushed (False)."""
         try:
-            self.ws.push(path, branch, replace=replace, auth=auth)
+            self.ws.push(path, branch, replace=replace, auth=auth, commit=commit)
         except TransientPushError as exc:
             self.log(f'  push of {branch} failed with a transient error of the remote ({exc}); '
                      f'second attempt in {self.push_retry_pause}s')
@@ -459,12 +467,12 @@ class ActionsMixin:
                 self.log(f'  second attempt of the push of {branch} not made: the step stopped')
                 return False
             try:
-                self.ws.push(path, branch, replace=replace, auth=auth)
+                self.ws.push(path, branch, replace=replace, auth=auth, commit=commit)
             except TransientPushError as again:
                 self.log(f'  second attempt of the push of {branch} failed too: {again}')
                 raise
             self.log(f'  push of {branch} done at the second attempt')
-        self._pushed(path)
+        self._pushed(commit)
         return True
 
     def _push_step(self, pending, auth=None):
@@ -482,7 +490,9 @@ class ActionsMixin:
             auth = self._git_auth(pending.agent, IMPLEMENT)
         try:
             pushed = self._push(Path(pending.path), pending.branch, replace=pending.replace,
-                                auth=auth, check=lambda: self._push_vetoed(pending))
+                                auth=auth, commit=pending.commit,
+                                check=lambda: (self._push_vetoed(pending)
+                                               or self._push_protected(pending)))
         except TransientPushError as exc:
             pending.armed = False
             if not self.pending_pushes.put(pending):
@@ -517,6 +527,29 @@ class ActionsMixin:
             self._veto_suspend(pending.number, decision, veto, labels,
                                TEXTS.texts(self.cfg.language)(what))
         return bool(veto)
+
+    def _push_protected(self, pending):
+        """Whether what the push of ``pending`` would send now touches protected paths, or the
+        configuration of the agent CLIs (``_protected_changes``), over the spans its step checked
+        before the first push (``data['checked']``): then nothing is pushed, and the step goes
+        to the operator (``protected_paths``). Checked again before the second attempt and
+        before the push a retry repeats (advisory GHSA-3xpr-v9h8-27jh), since the policy may
+        have changed in between: a retry after a new pin, for example."""
+        path, found = Path(pending.path), []
+        # The commit the refspec sends, never HEAD, which may have moved during the pause; and
+        # the starts saved as commits when the step checked them, so that a base advanced since
+        # changes nothing. A ``None`` start, which no step records any longer, is the branch
+        # against the current base.
+        for since in pending.data.get('checked') or [None]:
+            found += [f for f in self._protected_changes(path, since=since, until=pending.commit)
+                      if f not in found]
+        if found:
+            lb = self.cfg.labels
+            remove = (pending.data.get('remove', [lb.review, lb.ready_to_merge])
+                      if pending.pr else [lb.working])
+            self.log(f'  the push of {pending.commit[:12]} touches protected paths: not made')
+            self._escalate_protected(pending.number, found, remove=remove)
+        return bool(found)
 
     def _after_push(self, pending):
         """Publish what the step of ``pending`` prepared for after its push (#645): the PR of an
@@ -575,6 +608,14 @@ class ActionsMixin:
         if pending is None:
             return None
         self.pending_pushes.drop(number)
+        landed = pending.pr and head == pending.commit
+        if 'checked' not in pending.data and not landed:
+            # Kept by a version of devloop that did not record the spans its protected paths
+            # were checked over (advisory GHSA-3xpr-v9h8-27jh): the step runs again, with a new
+            # turn and every check of the current policy.
+            self.log(f'  the push of {pending.commit[:12]} kept after a transient error has no '
+                     'record of its checks: dropped, the step runs again')
+            return None
         if pending.armed and (head is None or head in (pending.key.get('head'), pending.commit)):
             return pending
         self.log(f'  the push of {pending.commit[:12]} kept after a transient error is dropped: '
@@ -594,7 +635,7 @@ class ActionsMixin:
             moved = True
         if moved:
             pending.path = str(self.ws.commit_copy(pending.name, pending.commit))
-        if self._push_vetoed(pending):
+        if self._push_vetoed(pending) or self._push_protected(pending):
             return None
         self.log(f'  retry of the push: {pending.commit[:12]} to {pending.branch}, the commits '
                  'of the turn already done')
@@ -709,16 +750,19 @@ class ActionsMixin:
         commit = self.ws.commit_all(
             path, self._commit_message(agent, result['commit_message'], number), author=auth)
         self._bind_tested(tested, path, commit)
-        protected = self._protected_changes(path)
+        # Against the merge base with the base as it is now, saved as a commit for the checks
+        # before a second attempt and a retry (advisory GHSA-3xpr-v9h8-27jh).
+        branch_base = self.ws.branch_base(path, commit)
+        protected = self._protected_changes(path, since=branch_base, until=commit)
         if protected:
             return self._escalate_protected(number, protected, remove=[lb.working])
-        generated = self._generated(path, start, tested)
+        generated = self._generated(path, start, commit, tested)
         # The PR is prepared before the push, and kept with the commit when the push fails
         # twice for a transient error of the remote: a retry pushes it again and opens the PR,
         # without a new turn, after a restart too (#645).
         pending = PendingPush(
             'implement', number, key, name, str(path), commit, branch, agent.key,
-            {'conclave': decision,
+            {'conclave': decision, 'checked': [branch_base],
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
                                     generated)},
             replace=True)
@@ -1315,6 +1359,7 @@ class ActionsMixin:
             # The findings-only reviewer (#416) reads its role, and its turns are recorded as
             # findings-only in the round's register.
             extra = {'role': FINDINGS_ONLY} if key in findings else {}
+            keep = False
             try:
                 # Every turn of the round goes to the round's register (#325).
                 with (self._cancellable(stop) if stop is not None and key != first
@@ -1334,9 +1379,17 @@ class ActionsMixin:
                     reserved.pop(key, None)
                 if isinstance(exc, AgentError):
                     exc.reviewer = key  # part of the key of the supervisor's retries (#182)
+                # What could not be moved out of the copy is evidence (advisory
+                # GHSA-3xpr-v9h8-27jh): the copy stays for the operator, also when the turn
+                # failed or was cancelled for another reason (``worktree_refused``).
+                keep = _worktree_left(exc)
                 raise
             finally:
-                self.ws.remove(copy_name)
+                if keep:
+                    self.log(f'  the review copy {copy_name} is kept: it holds configuration of '
+                             'the agent CLIs that could not be moved out of it')
+                else:
+                    self.ws.remove(copy_name)
 
         if len(keys) == 1:
             turns = [(keys[0], review_turn(keys[0]), None)]
@@ -1419,8 +1472,11 @@ class ActionsMixin:
             # The first reviewer closed the round without approving (#521): it waits for no
             # other reviewer, and the failure of one it no longer waits for escalates nothing.
             # A failed step that prepares a copy (#696) still does: it is a fault of the
-            # project's step, a critical escalation to the operator, whatever the round.
-            prepare = [(key, exc) for key, exc in failures if isinstance(exc, PrepareFailed)]
+            # project's step, a critical escalation to the operator, whatever the round. So does
+            # the configuration of the agent CLIs that could not be moved out of a copy
+            # (advisory GHSA-3xpr-v9h8-27jh): a ``configuration`` with its ALERT.
+            prepare = [(key, exc) for key, exc in failures
+                       if isinstance(exc, PrepareFailed) or _worktree_config_refused(exc)]
             if prepare:
                 raise _review_failure(prepare)
             self.log('  the round is closed by its first reviewer: the failures above do not '
@@ -1614,8 +1670,10 @@ class ActionsMixin:
         target = self.ws.merge_head(path)
         head = self.ws.commit_all(path, f'Merge {base} into {pr.head_ref}\n\nRefs #{pr.issue}\n',
                                   author=auth)
-        # As for a sync, the merge never differs from the base under protected_paths.
-        protected = self._protected_changes(path, since=base)
+        # As for a sync, the merge never differs from the base under protected_paths: from the
+        # commit merged (``target``, ``merged['base']``), the one the push checks again
+        # (advisory GHSA-3xpr-v9h8-27jh), not ``origin/<base>``, which a fetch may move.
+        protected = self._protected_changes(path, since=target, until=head)
         if protected:
             self._escalate_protected(pr.number, protected, remove=remove)
             return None, None
@@ -1652,27 +1710,29 @@ class ActionsMixin:
             return self._escalate(pr.number, failure[0], failure[1], remove=remove,
                                   cls='tests_failed')
 
-        def pending(record=None):
+        def pending(commit):
             # The fix's push (#645): what its veto check reads, and the record it publishes
             # after the push, prepared before it so that a retry needs no new turn.
+            # ``checked``: the spans of the checks of protected paths, the merge of the base
+            # (``_align_fix``) and the fix, all checked against the candidate before sending it.
             return PendingPush('fix', pr.number, {'head': pr.head_sha}, name, str(path),
-                               self.ws.head(path), pr.head_ref, agent.key,
+                               commit, pr.head_ref, agent.key,
                                {'conclave': conclave, 'issue': pr.issue, 'remove': list(remove),
-                                'record': record})
+                                'checked': [*([merged['base']] if merged else []), since]})
 
         # Checked again before a second attempt of the push, and before the push a retry
         # repeats (#645).
-        if self._push_vetoed(pending()):
+        if self._push_vetoed(pending(since)):
             return None
         changes = self.ws.has_changes(path)
         generated = []
 
-        def record():
-            return self._fix_record(agent, path, result, used, local, round_no, extra, merged,
+        def record(commit):
+            return self._fix_record(agent, commit, result, used, local, round_no, extra, merged,
                                     conclave, where, generated)
 
         if not (changes or merged):
-            return self._publish_fix_record(pr.number, name, agent.key, record())
+            return self._publish_fix_record(pr.number, name, agent.key, record(self.ws.head(path)))
         auth = self._git_auth(agent.key, IMPLEMENT)
         if changes:
             before = self.ws.head(path)
@@ -1680,21 +1740,25 @@ class ActionsMixin:
                 path, self._commit_message(agent, result['commit_message'], pr.issue),
                 author=auth)
             self._bind_tested(tested, path, commit)
-            protected = self._protected_changes(path, since=since)
-            if protected:
-                return self._escalate_protected(pr.number, protected, remove=remove)
-            generated = self._generated(path, before, tested)
+        else:
+            commit = merged['head']
+        candidate = pending(commit)
+        if self._push_protected(candidate):
+            return
+        if changes:
+            generated = self._generated(path, before, commit, tested)
         # A push that fails twice for a transient error of the remote keeps the commits for a
         # retry that pushes them again, without a new turn (#645).
-        return self._push_step(pending(record()), auth=auth)
+        candidate.data['record'] = record(commit)
+        return self._push_step(candidate, auth=auth)
 
-    def _fix_record(self, agent, path, result, used, local, round_no, extra, merged, conclave,
+    def _fix_record(self, agent, commit, result, used, local, round_no, extra, merged, conclave,
                     where, generated):
-        """The record of the fix of round ``round_no`` in worktree ``path``, at its head: what
+        """The record of the fix of round ``round_no`` at ``commit``: what
         ``_publish_fix_record`` publishes, all JSON (#645): ``body``, the comment of the record;
         ``merged``, the merge of the base made before the turn, and ``register``, the fix
         register of ``where`` (#355) its ``sync`` event goes to."""
-        fix = dict(result, head_sha=self.ws.head(path),
+        fix = dict(result, head_sha=commit,
                    profile=self._profile(agent.key, 'write', used), local_tests=local,
                    **skipped_models(used), **(extra or {}))
         if merged:
@@ -1874,6 +1938,13 @@ class ActionsMixin:
                                             reason=reason, listed=listed),
                                detail, remove=remove, cls=cls, supervised=supervised, why=why,
                                retry=None if supervised else self._retry_payload('sync', pr))
+            reserved = [f for f in files if self.ws.cli_config_conflict(path, f)]
+            if reserved:
+                # Outside the sparse checkout (advisory GHSA-3xpr-v9h8-27jh): no file on disk
+                # for the agent, and the dispatcher never stages one. A conflict of a file with
+                # a directory (``.agents~HEAD``) too.
+                return fail(t('sync_cli_config', files=', '.join(f'`{f}`' for f in reserved)),
+                            cls='sync_sensitive')
             prompt = _template('sync', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
                                issue_number=pr.issue,
                                issue_title=issue['title'], issue_body=issue.get('body') or '',
@@ -1910,8 +1981,10 @@ class ActionsMixin:
         auth = self._git_auth(agent.key, IMPLEMENT)
         head = self.ws.commit_all(path, message, author=auth)
         self._bind_tested(tested, path, head)
-        # The branch never differs from the base under protected_paths, and neither may the merge.
-        protected = self._protected_changes(path, since=base)
+        # The branch never differs from the base under protected_paths, and neither may the merge:
+        # from the commit merged (``target``), the one the push checks again (advisory
+        # GHSA-3xpr-v9h8-27jh), not ``origin/<base>``, which a fetch may move.
+        protected = self._protected_changes(path, since=target, until=head)
         if protected:
             return self._escalate_protected(pr.number, protected, remove=remove)
 
@@ -1919,13 +1992,14 @@ class ActionsMixin:
         # push fails twice for a transient error of the remote: a retry pushes it again and
         # records it, without a new turn, after a restart too (#645).
         # A file the base removed and the resolution keeps is pointed out (#662).
-        restored = self.ws.restored_files(path, pr.head_sha) if files else []
+        restored = self.ws.restored_files(path, pr.head_sha, head) if files else []
         record = self._sync_record(pr, agent, target, head, files, listed,
                                    (result, used) if files else (None, None), fix_remove,
                                    restored=restored)
         return self._push_step(PendingPush('sync', pr.number, {'head': pr.head_sha}, name,
                                            str(path), head, pr.head_ref, agent.key,
-                                           {'record': record}), auth=auth)
+                                           {'record': record, 'checked': [target],
+                                            'remove': list(remove)}), auth=auth)
 
     def _sync_record(self, pr, agent, target, head, files, listed, turn, fix_remove,
                      restored=()):

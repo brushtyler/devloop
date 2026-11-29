@@ -320,6 +320,26 @@ class RoutingTests(Case):
                     if cfg is STRICT:
                         self.assertEqual(self.gh.labels[100], {HUMAN})
 
+    def test_conflicts_on_the_configuration_of_the_clis_go_to_the_operator_without_a_turn(self):
+        # Outside the sparse checkout of the worktrees (advisory GHSA-3xpr-v9h8-27jh): no file
+        # on disk for the agent, and the dispatcher never stages one.
+        for cfg in (AUTO, STRICT):
+            with self.subTest(mode=cfg.merge.mode):
+                d = self.make(cfg, crash())
+                self.ws.conflicts = ('src/x.py', '.agents/mcp_config.json', '.claude~HEAD')
+                p = pr(merge='conflict')
+                self.gh.labels[100] = set(p.labels)
+                d._do_sync(p)
+                self.assertEqual(self.runner.calls, [])
+                record = self.escalations(100)[-1]
+                self.assertEqual((record['class'], record['to']), ('sync_sensitive', 'operator'))
+                body = self.gh.threads[100][-1]['body']
+                self.assertIn('`.agents/mcp_config.json`', body)
+                self.assertIn('`.claude~HEAD`', body)  # a file/directory conflict
+                self.assertIn('GHSA-3xpr-v9h8-27jh', body)
+                self.assertEqual(self.ws.pushes, [])
+                self.assertEqual(self.gh.labels[100], {HUMAN})
+
     def test_a_pr_the_supervisor_implemented_goes_to_the_supervisor(self):
         # An escalation of process (#527, principle 4 of ADR 0002 as clarified on #524).
         d = self.make(dataclasses.replace(AUTO, supervisor=CFG.implementer), crash())

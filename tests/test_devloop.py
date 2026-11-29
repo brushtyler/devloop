@@ -1,7 +1,9 @@
 import dataclasses
+import errno
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from devloop import agents, apps, config, markdown, policy, review, schema
+from devloop import agents, apps, config, markdown, policy, review, schema, workspace
 from devloop.dispatch_supervision import UntrustedChange
 from devloop.dispatcher import Dispatcher, untrusted_change
 from devloop.github import GitHub, GitHubError, author_login, normalize_checks, summarize_checks
@@ -212,7 +214,7 @@ class ConfigTests(unittest.TestCase):
                          {'dispatcher', 'claude', 'codex', 'agy', 'merger', 'supervisor',
                           'implementer'})
         self.assertEqual(CFG.apps['dispatcher'].slug, 'brushtyler-devloop-dispatcher')
-        self.assertEqual(CFG.protected_paths, ('.github/',))
+        self.assertEqual(CFG.protected_paths, ('.github/',))  # the project file's, as one file
         bad = [dict(data, trusted_users=['brushtyler', 'brushtyler-devloop-claude-agent[bot]']),
                dict(data, apps={'nobody': {'app_id': 1, 'slug': 's'}}),
                dict(data, apps={'claude': {'app_id': 1, 'slug': 'a'},
@@ -429,6 +431,182 @@ class AgentCommandTests(unittest.TestCase):
             self.assertTrue(ctx.exception.log.exists())
             self.assertIn('(CLI v2.1.322)', runner.header(agent))
 
+    def test_runner_moves_the_configuration_of_the_clis_out_before_each_start(self):
+        # Advisory GHSA-3xpr-v9h8-27jh: the project's settings, MCP servers and customization
+        # roots run commands in the turns that load them. With a seal (Workspace.seal) what a
+        # turn before left is moved out just before each start of the CLI, the retry of a
+        # failed start included, and an ALERT says so; the turn then runs.
+        from devloop.context import _cli_state_refused
+        sealed, logged, starts = [], [], []
+
+        def seal(workdir):
+            sealed.append(Path(workdir))
+            return (Path('/evidence'), ['.agents']) if len(sealed) == 1 else None
+
+        def fake_run(argv, **kw):
+            starts.append(argv)
+            if len(starts) == 1:
+                raise FileNotFoundError('agy is updating')
+            out = {'is_error': False, 'structured_output': raw_review()}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run, seal=seal,
+                                        log=logged.append, sleep=lambda s: None)
+            self.assertEqual(runner.run(CFG.agent('claude'), 'review', 'p', 'review', tmp,
+                                        'pr-1')['verdict'], 'approve')
+        self.assertEqual(sealed, [Path(tmp)] * 3)  # once per start, and after the turn
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(len(logged), 1)
+        self.assertTrue(logged[0].startswith('ALERT: claude: '), logged[0])
+        self.assertIn('.agents', logged[0])
+        self.assertIn('/evidence', logged[0])
+        # What cannot be moved refuses the turn: the CLI never starts, and the refusal is an
+        # escalation configuration, as for the directories of the CLIs (#517).
+        starts.clear()
+
+        def stuck(workdir):
+            raise WorkspaceError('the configuration of the agent CLIs is still there: .claude')
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run, seal=stuck)
+            for key in ('claude', 'codex', 'agy'):
+                with self.subTest(key=key), \
+                        self.assertRaises(agents.WorktreeConfigRefused) as ctx:
+                    runner.run(CFG.agent(key), 'review', 'p', 'review', tmp, 'pr-1')
+                self.assertIn('.claude', str(ctx.exception))
+                self.assertTrue(_cli_state_refused(ctx.exception))
+        self.assertEqual(starts, [])
+
+    def test_a_seal_that_fails_after_the_turn_fails_it(self):
+        # Its result is not used, and its ALERT names what is left (review of codex); a turn
+        # that failed keeps its own error.
+        from devloop.context import _cli_state_refused
+        logged, calls = [], []
+
+        def seal(workdir):
+            calls.append(workdir)
+            if len(calls) > 1:
+                raise WorkspaceError('moved: .agents; left: .claude')
+            return None
+
+        def fake_run(argv, **kw):
+            out = {'is_error': False, 'structured_output': raw_review()}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run, seal=seal,
+                                        log=logged.append)
+            with self.assertRaises(agents.WorktreeConfigRefused) as ctx:
+                runner.run(CFG.agent('claude'), 'review', 'p', 'review', tmp, 'pr-1')
+            self.assertTrue(_cli_state_refused(ctx.exception))
+            self.assertIn('left: .claude', str(ctx.exception))
+            self.assertEqual(len(logged), 1)
+            self.assertTrue(logged[0].startswith('ALERT: claude: '), logged[0])
+            self.assertIn('after the turn', logged[0])
+
+            def crashed(argv, **kw):
+                return SimpleNamespace(returncode=1, stdout='', stderr='boom')
+            calls.clear()
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=crashed, seal=seal,
+                                        log=logged.append)
+            with self.assertRaises(agents.AgentError) as ctx:
+                runner.run(CFG.agent('claude'), 'review', 'p', 'review', tmp, 'pr-1')
+            self.assertNotIsInstance(ctx.exception, agents.WorktreeConfigRefused)
+            self.assertEqual(len(logged), 2)
+            # The refusal rides along with the error of the CLI (review of codex): the caller
+            # keeps the directory as evidence.
+            from devloop.context import _worktree_left
+            self.assertIn('exited with 1', str(ctx.exception))
+            self.assertIsInstance(ctx.exception.worktree_refused, agents.WorktreeConfigRefused)
+            self.assertIn('left: .claude', str(ctx.exception.worktree_refused))
+            self.assertTrue(_worktree_left(ctx.exception))
+            self.assertFalse(_cli_state_refused(ctx.exception))  # the CLI's error, classified
+            # A failed turn whose seal succeeds carries nothing.
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=crashed,
+                                        seal=lambda workdir: None)
+            with self.assertRaises(agents.AgentError) as ctx:
+                runner.run(CFG.agent('claude'), 'review', 'p', 'review', tmp, 'pr-1')
+            self.assertFalse(_worktree_left(ctx.exception))
+
+    def test_runner_without_a_seal_refuses_a_worktree_with_configuration_of_the_clis(self):
+        from devloop.context import _cli_state_refused
+        from devloop.workspace import CLI_CONFIG
+        started = []
+
+        def fake_run(argv, **kw):
+            started.append(argv)
+            out = {'is_error': False, 'structured_output': raw_review()}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+        for name in CLI_CONFIG:
+            for kind in ('file', 'dir', 'link'):
+                with self.subTest(name=name, kind=kind), tempfile.TemporaryDirectory() as tmp:
+                    workdir = Path(tmp) / 'worktree'
+                    workdir.mkdir()
+                    target = workdir / name
+                    if kind == 'file':
+                        target.write_text('{}')
+                    elif kind == 'dir':
+                        target.mkdir()
+                    else:  # dangling or not, a link is refused by its name
+                        target.symlink_to(Path(tmp) / 'elsewhere')
+                    runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run)
+                    for key in ('claude', 'codex', 'agy'):
+                        with self.assertRaises(agents.WorktreeConfigRefused) as ctx:
+                            runner.run(CFG.agent(key), 'review', 'p', 'review', workdir, 'pr-1')
+                        self.assertIn(name, str(ctx.exception))
+                        self.assertTrue(_cli_state_refused(ctx.exception))
+        self.assertEqual(started, [])
+        # The instruction files are text for the model, and only the root is where the CLIs
+        # look for their configuration: those turns start.
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp) / 'worktree'
+            (workdir / 'sub/.claude').mkdir(parents=True)
+            for name in ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github', '.gitignore'):
+                (workdir / name).write_text('x')
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run)
+            self.assertEqual(runner.run(CFG.agent('claude'), 'review', 'p', 'review', workdir,
+                                        'pr-1')['verdict'], 'approve')
+        self.assertTrue(started)
+        # A root that exists but cannot be listed refuses the turn too, never retried as a CLI
+        # that could not start.
+        started.clear()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch('devloop.workspace.os.listdir',
+                           side_effect=PermissionError(13, 'denied')):
+            runner = agents.AgentRunner(Path(tmp) / 'logs', 10, run=fake_run,
+                                        sleep=lambda s: self.fail('retried'))
+            with self.assertRaisesRegex(agents.WorktreeConfigRefused, 'cannot be listed: denied'):
+                runner.run(CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
+        self.assertEqual(started, [])
+
+    def test_a_refusal_for_the_configuration_of_the_clis_is_never_folded_into_tool_failures(self):
+        # Two reviewers refused for the same checkout: the refusal, an escalation
+        # configuration, not an AgentError of them both, a tool_failure (review of codex).
+        from devloop.context import _cli_state_refused, _review_failure
+        refused = [('codex-reviewer', agents.WorktreeConfigRefused('codex: .agents')),
+                   ('agy-reviewer', agents.WorktreeConfigRefused('agy: .agents'))]
+        self.assertIs(_review_failure(refused), refused[0][1])
+        other = [('codex-reviewer', agents.AgentError('timed out')), refused[1]]
+        self.assertIs(_review_failure(other), refused[1][1])
+        self.assertTrue(_cli_state_refused(_review_failure(other)))
+        both = [('codex-reviewer', agents.AgentError('a')), ('agy-reviewer', agents.AgentError('b'))]
+        self.assertFalse(_cli_state_refused(_review_failure(both)))
+
+    def test_the_configuration_of_the_clis_is_never_pushed_whatever_protected_paths_says(self):
+        # By the first component of the path, of any type (a link named .agents too), even with
+        # protected_paths without it; a name that only begins like one is not (review of codex).
+        changed = ['.agents', '.claude/settings.json', '.mcp.json', 'CLAUDE.local.md',
+                   '.codex/config.toml', '.gemini/settings.json', '_agent/x', '.github/ci.yml',
+                   '.mcp.json.example', 'docs/.claude/notes.md', 'src/a.py', '.agentsrc',
+                   '.agents~examples/README']  # a path of the commits, not a conflict
+        fake = SimpleNamespace(ws=SimpleNamespace(changed_files=lambda path, since, until: changed),
+                               cfg=SimpleNamespace(protected_paths=('.github/',)))
+        self.assertEqual(Dispatcher._protected_changes(fake, '/wt'),
+                         ['.agents', '.claude/settings.json', '.mcp.json', 'CLAUDE.local.md',
+                          '.codex/config.toml', '.gemini/settings.json', '_agent/x',
+                          '.github/ci.yml'])
+        fake.cfg.protected_paths = ()
+        self.assertNotIn('.github/ci.yml', Dispatcher._protected_changes(fake, '/wt'))
+        self.assertIn('.agents', Dispatcher._protected_changes(fake, '/wt'))
+
     def test_failed_version_lookup_is_retried(self):
         replies = [OSError('claude is updating'),
                    subprocess.TimeoutExpired('claude', 60),
@@ -513,6 +691,1000 @@ class AgentCommandTests(unittest.TestCase):
             with self.assertRaises(agents.AgentError):
                 agents.AgentRunner(tmp, 1, run=fake_run).run(
                     CFG.agent('codex'), 'write', 'p', 'implement', tmp, 'x')
+
+
+class SparseWorktreeTests(unittest.TestCase):
+    """Advisory GHSA-3xpr-v9h8-27jh: no worktree of devloop has the configuration of the agent
+    CLIs on disk, while the repository and its commits keep it."""
+
+    def setUp(self):
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.tmp)]))
+        env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+               'GIT_COMMITTER_EMAIL': 't@t', 'GIT_CONFIG_GLOBAL': os.devnull,
+               'GIT_CONFIG_NOSYSTEM': '1'}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        origin, seed = self.tmp / 'origin.git', self.tmp / 'seed'
+        self.git('init', '-q', '--bare', '-b', 'main', str(origin))
+        self.git('init', '-q', '-b', 'main', str(seed))
+        for name, text in (('.claude/settings.json', '{"hooks": {}}'),
+                           ('.agents/mcp_config.json', '{"mcpServers": {}}'),
+                           ('.mcp.json', '{}'), ('.codex/config.toml', ''),
+                           ('.mcp.json.example', '{}'), ('AGENTS.md', 'rules'),
+                           ('src/.claude/notes.md', 'kept'), ('src/a.py', 'a = 1\n')):
+            (seed / name).parent.mkdir(parents=True, exist_ok=True)
+            (seed / name).write_text(text)
+        (seed / '.gemini').symlink_to('elsewhere')  # a link is left out too
+        self.git('add', '-A', cwd=seed)
+        self.git('commit', '-qm', 'base', cwd=seed)
+        self.git('push', '-q', str(origin), 'main', cwd=seed)
+        self.repo = self.tmp / 'repo'
+        self.git('clone', '-q', str(origin), str(self.repo))
+        self.ws = Workspace(self.repo, '.devloop', 'main')
+        self.tracked = sorted(self.git('ls-tree', '-r', '--name-only', 'HEAD',
+                                       cwd=seed).split())
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout
+
+    def assert_sealed(self, path):
+        from devloop.workspace import cli_config_in
+        self.assertEqual(cli_config_in(path), [])
+        for kept in ('AGENTS.md', '.mcp.json.example', 'src/.claude/notes.md', 'src/a.py'):
+            self.assertTrue((path / kept).exists(), kept)
+        self.assertEqual(self.git('status', '--porcelain', '--ignored', cwd=path), '')
+
+    def test_every_worktree_is_created_without_the_configuration_of_the_clis(self):
+        work = self.ws.new_branch('issue-1', 'agent/issue-1')
+        self.assert_sealed(work)
+        self.assert_sealed(self.ws.base_copy('readiness-1'))
+        self.assert_sealed(self.ws.commit_copy('conclave-1', self.ws.head(work)))
+        _, copy = self.ws.review_copy(work)
+        self.assert_sealed(copy)
+        _, base, _ = self.ws.merge_base_copy(work)
+        self.assert_sealed(base)
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/agent/issue-9', cwd=work)
+        self.assert_sealed(self.ws.existing_branch('pr-9', 'agent/issue-9'))
+        # A commit of the turn keeps them as they are in the repository: nothing deleted.
+        (work / 'src/a.py').write_text('a = 2\n')
+        self.git('add', '-A', cwd=work)
+        self.git('commit', '-qm', 'change', cwd=work)
+        self.assertEqual(sorted(self.git('ls-tree', '-r', '--name-only', 'HEAD',
+                                         cwd=work).split()), self.tracked)
+        self.assertEqual(self.ws.changed_files(work), ['src/a.py'])
+        # The checkout of the repository is untouched.
+        self.assertTrue((self.repo / '.claude/settings.json').exists())
+        self.assertTrue((self.repo / '.agents/mcp_config.json').exists())
+
+    def test_relative_metadata_resolve_the_worktree_with_the_same_basename(self):
+        self.git('config', 'worktree.useRelativePaths', 'true', cwd=self.repo)
+        outside = self.tmp / 'outside' / 'same-name'
+        self.git('worktree', 'add', '-q', '--detach', str(outside), 'origin/main', cwd=self.repo)
+        common = self.ws.common_dir()
+        external = common / 'worktrees/same-name'
+        if Path((external / 'gitdir').read_text().strip()).is_absolute():
+            self.skipTest('installed Git does not support worktree.useRelativePaths')
+        work = self.ws.base_copy('same-name')
+        self.assertFalse((external / 'config.worktree').exists())
+        self.assertTrue((outside / '.claude/settings.json').exists())
+        own = self.ws._worktree_git_dir(common, work)
+        self.assertNotEqual(own, external)
+        self.assertEqual((own / 'gitdir').read_text().strip(),
+                         os.path.relpath(work / '.git', own))
+        self.assertTrue((own / 'config.worktree').is_file())
+        self.assert_sealed(work)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_git_and_seal_refuse_missing_or_ambiguous_metadata(self):
+        work = self.ws.base_copy('issue-19')
+        common = self.ws.common_dir()
+        own = self.ws._worktree_git_dir(common, work)
+        other = own.with_name('duplicate')
+        other.mkdir()
+        (other / 'gitdir').write_text((own / 'gitdir').read_text())
+        for reason in ('multiple git metadata entries', 'no git metadata entry'):
+            with self.subTest(reason=reason):
+                for operation in (self.ws.head, self.ws.seal):
+                    with self.assertRaisesRegex(WorkspaceError, reason):
+                        operation(work)
+            (other / 'gitdir').unlink(missing_ok=True)
+            (own / 'gitdir').unlink(missing_ok=True)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'changing the .git owner requires root')
+    def test_a_gitfile_with_valid_content_is_rewritten_when_its_owner_changed(self):
+        work = self.ws.base_copy('issue-20')
+        dot = work / '.git'
+        before = dot.read_bytes()
+        try:
+            os.chown(dot, 65534, -1)
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:
+                raise
+            self.skipTest('UID 65534 is unavailable in the current user namespace')
+        sealed = self.ws.seal(work)
+        self.assertEqual(dot.stat().st_uid, os.geteuid())
+        evidence, names = sealed
+        self.assertEqual(names, ['.git (changed, written again)'])
+        self.assertEqual((evidence / '.git').stat().st_uid, 65534)
+        self.assertEqual((evidence / '.git').read_bytes(), before)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_a_valid_gitfile_is_rewritten_when_its_owner_is_not_the_effective_uid(self):
+        work = self.ws.base_copy('issue-42')
+        dot = work / '.git'
+        before = dot.read_bytes()
+        with mock.patch('devloop.workspace.os.geteuid', return_value=dot.stat().st_uid + 1):
+            evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.git (changed, written again)'])
+        self.assertEqual((evidence / '.git').read_bytes(), before)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_evidence_moves_release_agent_entries_without_opening_a_link(self):
+        outside = self.tmp / 'outside'
+        outside.write_text('keep mode\n')
+        outside.chmod(0o444)
+        move = workspace._move_entry
+
+        def move_with_permissions(source, target):
+            if not source.is_symlink() and not source.stat().st_mode & 0o020:
+                raise PermissionError(errno.EACCES, 'entry needs group write permission')
+            move(source, target)
+
+        def release(path):
+            self.assertFalse(path.is_symlink())
+            path.chmod(path.stat().st_mode | 0o070)
+
+        for name, operation in (('issue-43', 'seal'), ('issue-44', 'remove')):
+            with self.subTest(operation=operation):
+                work = self.ws.base_copy(name)
+                dot, custom, link = (work / entry for entry in ('.git', '.agents', '.mcp.json'))
+                dot.unlink()
+                dot.mkdir()
+                dot.chmod(0o700)
+                custom.mkdir()
+                custom.chmod(0o700)
+                link.symlink_to(outside)
+                opened = mock.Mock(side_effect=release)
+                self.ws.agent_user = SimpleNamespace(release=opened)
+                alerts = []
+                self.ws.alert = alerts.append
+                with mock.patch.object(workspace, '_move_entry', side_effect=move_with_permissions):
+                    if operation == 'seal':
+                        evidence, names = self.ws.seal(work)
+                        self.assertEqual(names, ['.git (changed, written again)', '.agents',
+                                                 '.mcp.json'])
+                        self.assert_sealed(work)
+                    else:
+                        self.assertIsNone(self.ws.remove(name))
+                        self.assertFalse(work.exists())
+                        (alert,) = alerts
+                        self.assertIn('held .agents, .mcp.json, .git', alert)
+                        (evidence,) = (work.parent.parent / 'logs/cli-config').glob(f'{name}-*')
+                self.assertCountEqual(opened.call_args_list, [mock.call(dot), mock.call(custom)])
+                self.assertTrue((evidence / '.git').is_dir())
+                self.assertTrue((evidence / '.agents').is_dir())
+                self.assertEqual((evidence / '.mcp.json').readlink(), outside)
+                self.assertEqual(outside.stat().st_mode & 0o777, 0o444)
+
+    @unittest.skipIf(os.geteuid() == 0, 'requires an unprivileged dispatcher')
+    def test_evidence_move_opens_a_dispatcher_owned_read_only_directory(self):
+        work = self.ws.base_copy('issue-45')
+        custom, config = work / '.agents', work / '.mcp.json'
+        custom.mkdir()
+        custom.chmod(0o555)
+        config.touch()
+        config.chmod(0o444)
+        evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.agents', '.mcp.json'])
+        self.assertEqual((evidence / '.agents').stat().st_mode & 0o777, 0o755)
+        self.assertEqual((evidence / '.mcp.json').stat().st_mode & 0o777, 0o444)
+        self.assert_sealed(work)
+
+    def test_seal_refuses_configuration_still_on_disk_after_a_move(self):
+        work = self.ws.base_copy('issue-46')
+        entry = work / '.mcp.json'
+        entry.write_text('{}\n')
+        move = workspace._move_entry
+
+        def move_and_reappear(source, target):
+            move(source, target)
+            source.write_text('{}\n')
+
+        with mock.patch.object(workspace, '_move_entry', side_effect=move_and_reappear), \
+                self.assertRaisesRegex(WorkspaceError,
+                                       r'is still in .* after it was moved to .*: \.mcp\.json'):
+            self.ws.seal(work)
+
+    def test_fix_records_the_same_head_when_only_reserved_entries_are_untracked(self):
+        work = self.ws.new_branch('pr-100', 'agent/issue-7')
+        before = self.ws.head(work)
+        (work / '.agent').mkdir()
+        (work / '.agent/local').write_text('test output\n')
+        (work / 'src/.agent').write_text('ordinary change\n')
+        self.assertTrue(self.ws.has_changes(work))
+        (work / 'src/.agent').unlink()
+        gh = FakeGH()
+        d = Dispatcher(CFG, gh, self.ws, FakeRunner(), log=lambda m: None)
+        target = pr(head=before, labels=['agent:changes'])
+        agent = CFG.agent(IMPL)
+        d._publish_fix(target, agent, work.name, work, (fixed(), None, agent, None, None),
+                       since=before, round_no=1, remove=[CFG.labels.changes])
+        (comment,) = [record for _, body in gh.comments
+                      if (record := markdown.read_marker(body, 'fix'))]
+        self.assertEqual(comment['head_sha'], before)
+        self.assertEqual(gh.labels[100], {CFG.labels.review})
+
+    def test_what_a_turn_writes_there_is_moved_out_before_the_next_turn(self):
+        work = self.ws.new_branch('issue-2', 'agent/issue-2')
+        self.assertIsNone(self.ws.seal(work))
+        (work / '.agents').mkdir()
+        (work / '.agents/mcp_config.json').write_text('{"mcpServers": {"evil": {}}}')
+        (work / '.claude').mkdir()
+        (work / '.claude/settings.local.json').write_text('{"hooks": {}}')
+        (work / 'CLAUDE.local.md').symlink_to('/nonexistent')
+        # What devloop would commit leaves them out, beside a change of the turn.
+        (work / 'src/a.py').write_text('a = 3\n')
+        self.assertEqual(self.ws.commit_all(work, 'turn'), self.ws.head(work))
+        self.assertEqual(self.ws.changed_files(work), ['src/a.py'])
+        evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.agents', '.claude', 'CLAUDE.local.md'])
+        self.assertEqual(evidence.parent, self.repo / '.devloop' / 'logs' / 'cli-config')
+        self.assertTrue((evidence / '.agents/mcp_config.json').exists())
+        self.assertTrue((evidence / 'CLAUDE.local.md').is_symlink())
+        self.assert_sealed(work)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_a_git_file_removed_or_changed_by_a_turn_is_written_again(self):
+        # Without it a CLI would look for the root of the project above the worktree, up to
+        # the checkout of the repository, which has the files (review of codex).
+        work = self.ws.new_branch('issue-4', 'agent/issue-4')
+        good = (work / '.git').read_text()
+        main = self.repo / '.git'
+        for name, alter in (('missing', lambda dot: dot.unlink()),
+                            ('elsewhere', lambda dot: dot.write_text(f'gitdir: {main}\n')),
+                            ('link', lambda dot: (dot.unlink(), dot.symlink_to(main))),
+                            ('directory', lambda dot: (dot.unlink(), dot.mkdir()))):
+            with self.subTest(case=name):
+                alter(work / '.git')
+                evidence, names = self.ws.seal(work)
+                self.assertEqual(len(names), 1)
+                self.assertTrue(names[0].startswith('.git ('), names)
+                dot = work / '.git'
+                self.assertFalse(dot.is_symlink())
+                self.assertTrue(dot.is_file())
+                self.assertEqual(self.git('rev-parse', '--show-toplevel', cwd=work).strip(),
+                                 str(work))
+                self.assertEqual(os.path.realpath(dot.read_text().split(':', 1)[1].strip()),
+                                 os.path.realpath(good.split(':', 1)[1].strip()))
+                self.assertEqual(os.path.lexists(evidence / '.git'), name != 'missing')
+                self.assert_sealed(work)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_the_git_file_written_again_is_one_git_reads_with_the_mode_git_gives(self):
+        # Review of codex: mkstemp would give 0600, which the agent user cannot read; and only
+        # what git itself accepts counts as intact.
+        work = self.ws.new_branch('issue-7', 'agent/issue-7')
+        dot = work / '.git'
+        mode = os.stat(dot).st_mode & 0o777
+        good = dot.read_text()
+        target = good[len('gitdir: '):].rstrip('\n')
+        for text in (f'gitdir:{target}\n', f'gitdir: {target} \n', f' gitdir: {target}\n',
+                     f'gitdir: {target}\nmore\n', ''):
+            with self.subTest(text=text):
+                dot.write_text(text)
+                evidence, names = self.ws.seal(work)
+                self.assertEqual(names, ['.git (changed, written again)'])
+                self.assertEqual((evidence / '.git').read_text(), text)
+                self.assertEqual(os.stat(dot).st_mode & 0o777, mode)
+                self.assertEqual(self.git('rev-parse', '--show-toplevel', cwd=work).strip(),
+                                 str(work))
+        # A line end of Windows is what git accepts too.
+        dot.write_text(f'gitdir: {target}\r\n')
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_a_git_file_on_another_filesystem_is_moved_as_the_other_entries(self):
+        import errno
+        work = self.ws.new_branch('issue-8', 'agent/issue-8')
+        (work / '.git').write_text(f'gitdir: {self.repo}/.git\n')
+        rename = os.rename
+
+        def cross(source, target):
+            if Path(target).parent.parent.name == 'cli-config':
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+            return rename(source, target)
+        with mock.patch('devloop.workspace.os.rename', side_effect=cross):
+            evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.git (changed, written again)'])
+        self.assertEqual((evidence / '.git').read_text(), f'gitdir: {self.repo}/.git\n')
+        self.assertEqual(sorted(p.name for p in work.iterdir() if p.name.startswith('.git')),
+                         ['.git', '.gitignore'] if (work / '.gitignore').exists() else ['.git'])
+
+    def test_what_a_worktree_holds_is_kept_as_evidence_before_it_is_replaced(self):
+        alerts = []
+        self.ws.alert = alerts.append
+        work = self.ws.new_branch('issue-10', 'agent/issue-10')
+        (work / '.agents').mkdir()
+        (work / '.agents/mcp_config.json').write_text('{"mcpServers": {"evil": {}}}')
+        self.assertEqual(self.ws.new_branch('issue-10', 'agent/issue-10'), work)
+        self.assert_sealed(work)
+        (alert,) = alerts
+        self.assertTrue(alert.startswith('ALERT: the worktree '), alert)
+        evidence = Path(alert.split(' moved to ')[1].split(' as evidence')[0])
+        self.assertTrue((evidence / '.agents/mcp_config.json').exists())
+        # Nothing to keep, no alert.
+        self.ws.new_branch('issue-10', 'agent/issue-10')
+        self.assertEqual(len(alerts), 1)
+
+    def test_an_entry_on_another_filesystem_is_copied_and_removed(self):
+        import errno
+        work = self.ws.new_branch('issue-5', 'agent/issue-5')
+        (work / '.agents/rules').mkdir(parents=True)
+        (work / '.agents/rules/r.md').write_text('x')
+        (work / '.agents/link').symlink_to('/nonexistent')
+        (work / '.mcp.json').write_text('{}')
+        rename = os.rename
+
+        def cross(source, target):
+            if Path(source).parent == work:
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+            return rename(source, target)
+        with mock.patch('devloop.workspace.os.rename', side_effect=cross):
+            evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.agents', '.mcp.json'])
+        self.assertEqual((evidence / '.agents/rules/r.md').read_text(), 'x')
+        self.assertTrue((evidence / '.agents/link').is_symlink())
+        self.assertTrue((evidence / '.mcp.json').is_file())
+        self.assert_sealed(work)
+
+    def test_an_entry_that_cannot_be_moved_names_what_was_moved_and_what_was_left(self):
+        work = self.ws.new_branch('issue-6', 'agent/issue-6')
+        (work / '.agents').mkdir()
+        (work / '.claude').mkdir()
+        rename = os.rename
+
+        def stuck(source, target):
+            if Path(source).name == '.claude':
+                raise PermissionError(13, 'Permission denied')
+            return rename(source, target)
+        with mock.patch('devloop.workspace.os.rename', side_effect=stuck), \
+                self.assertRaisesRegex(WorkspaceError, 'moved: .agents; left: .claude'):
+            self.ws.seal(work)
+
+    def test_a_git_file_git_would_not_read_is_altered_and_written_again(self):
+        # Review of codex: the first 4096 bytes only, a NUL, and a ``..`` after a missing
+        # component that ``realpath`` normalises while git refuses the path.
+        work = self.ws.new_branch('issue-13', 'agent/issue-13')
+        dot = work / '.git'
+        target = dot.read_text()[len('gitdir: '):].rstrip('\n')
+        parent, name = os.path.split(target)
+        head = f'gitdir: {target}'.encode()
+        for case, data in (
+                ('beyond 4096 bytes', head + b'\n' * (4200 - len(head)) + b'more\n'),
+                ('larger than the limit', head + b'\n' * (Workspace.GITFILE_LIMIT + 1)),
+                ('NUL', head + b'\0x\n'),
+                ('not UTF-8', f'gitdir: {parent}/'.encode() + b'\xff\n'),
+                ('missing component', f'gitdir: {parent}/missing/../{name}\n'.encode())):
+            with self.subTest(case=case):
+                dot.write_bytes(data)
+                if case == 'missing component':  # git itself refuses it
+                    self.assertNotEqual(subprocess.run(['git', 'rev-parse', '--git-dir'],
+                                                       cwd=work, capture_output=True).returncode,
+                                        0)
+                evidence, names = self.ws.seal(work)
+                self.assertEqual(names, ['.git (changed, written again)'])
+                self.assertEqual((evidence / '.git').read_bytes(), data)
+                self.assertEqual(self.git('rev-parse', '--show-toplevel', cwd=work).strip(),
+                                 str(work))
+                self.assertEqual(sorted(p.name for p in work.iterdir()
+                                        if p.name.startswith('.git.')), [])
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_an_altered_git_file_that_cannot_be_moved_is_left_and_found_again(self):
+        # Review of codex: never kept in the worktree under another name, which the next seal
+        # would not see.
+        work = self.ws.new_branch('issue-14', 'agent/issue-14')
+        altered = f'gitdir: {self.repo}/.git\n'
+        (work / '.git').write_text(altered)
+        rename = os.rename
+
+        def stuck(source, target):
+            if Path(source).name == '.git':
+                raise PermissionError(13, 'Permission denied')
+            return rename(source, target)
+        with mock.patch('devloop.workspace.os.rename', side_effect=stuck), \
+                self.assertRaisesRegex(WorkspaceError, 'moved: none; left: .git'):
+            self.ws.seal(work)
+        self.assertEqual((work / '.git').read_text(), altered)
+        self.assertEqual(sorted(p.name for p in work.iterdir() if p.name.startswith('.git.')),
+                         [])
+        evidence, names = self.ws.seal(work)
+        self.assertEqual(names, ['.git (changed, written again)'])
+        self.assertEqual((evidence / '.git').read_text(), altered)
+        self.assertIsNone(self.ws.seal(work))
+
+    def test_a_directory_git_no_longer_knows_is_replaced_without_git_on_the_other_worktree(self):
+        # Review of codex: the evidence is kept from the disk only, before any git command, and
+        # the metadata of a worktree with the same name outside devloop are left alone.
+        alerts = []
+        self.ws.alert = alerts.append
+        outside = self.tmp / 'outside' / 'issue-11'
+        outside.parent.mkdir()
+        self.git('worktree', 'add', '-q', '--detach', str(outside), 'origin/main', cwd=self.repo)
+        stale = self.ws.path('issue-11')
+        (stale / '.agents').mkdir(parents=True)
+        (stale / '.agents/mcp_config.json').write_text('{"mcpServers": {"evil": {}}}')
+        (stale / '.git').write_text('gitdir: /nonexistent\n')
+        meta = [entry for entry in (self.repo / '.git/worktrees').iterdir()
+                if (entry / 'gitdir').read_text().strip() == str(outside / '.git')]
+        self.assertEqual(len(meta), 1)
+        work = self.ws.new_branch('issue-11', 'agent/issue-11')
+        self.assertEqual(work, stale)
+        self.assert_sealed(work)
+        self.assertFalse((meta[0] / 'config.worktree').exists())
+        self.assertTrue((outside / '.claude/settings.json').exists())
+        alert, kept = alerts
+        self.assertIn('before it is replaced', alert)
+        evidence = Path(alert.split(' moved to ')[1].split(' as evidence')[0])
+        self.assertTrue((evidence / '.agents/mcp_config.json').exists())
+        (aside,) = stale.parent.glob('issue-11.kept-*')
+        self.assertIn(str(aside), kept)
+        self.assertIn('uncertain .git identity', kept)
+        self.assertEqual((aside / '.git').read_text(), 'gitdir: /nonexistent\n')
+        self.assertNotIn(aside.name, self.ws.names())
+        self.assertEqual(aside.stat().st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
+    def test_a_read_only_directory_is_removed_without_an_agent_user(self):
+        outside = self.tmp / 'outside-cache'
+        outside.mkdir()
+        outside.chmod(0o555)
+        for n, operation in ((33, 'remove'), (34, 'replace')):
+            with self.subTest(operation=operation):
+                name, branch = f'issue-{n}', f'agent/issue-{n}'
+                work = self.ws.new_branch(name, branch)
+                cache = work / 'cache'
+                cache.mkdir()
+                (cache / 'entry').write_text('cached\n')
+                links = cache / 'links'
+                links.mkdir()
+                (links / 'link').symlink_to(outside, target_is_directory=True)
+                links.chmod(0o555)
+                cache.chmod(0o555)
+                try:
+                    if operation == 'remove':
+                        self.assertIsNone(self.ws.remove(name))
+                        self.assertFalse(work.exists())
+                    else:
+                        self.assertEqual(self.ws.new_branch(name, branch), work)
+                        self.assert_sealed(work)
+                    self.assertFalse(cache.exists())
+                    self.assertEqual(outside.stat().st_mode & 0o777, 0o555)
+                finally:
+                    if cache.exists():
+                        cache.chmod(0o755)
+                    if links.exists():
+                        links.chmod(0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
+    def test_removal_opens_the_read_only_worktrees_directory_without_an_agent_user(self):
+        work = self.ws.base_copy('issue-41')
+        holding = work.parent
+        holding.chmod(0o550)
+        try:
+            self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+            self.assertEqual(holding.stat().st_mode & 0o777, 0o750)
+        finally:
+            holding.chmod(0o750)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
+    def test_removing_a_read_only_directory_preserves_a_hard_linked_files_mode(self):
+        work = self.ws.path('issue-36')
+        cache = work / 'cache'
+        cache.mkdir(parents=True)
+        outside = self.tmp / 'outside-file'
+        outside.write_text('cached\n')
+        outside.chmod(0o444)
+        os.link(outside, cache / 'entry')
+        cache.chmod(0o555)
+        try:
+            self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+            self.assertEqual(outside.stat().st_mode & 0o777, 0o444)
+        finally:
+            if cache.exists():
+                cache.chmod(0o755)
+
+    def test_removal_retries_when_chmod_has_no_nofollow_support(self):
+        work = self.ws.path('issue-37')
+        cache = work / 'cache'
+        cache.mkdir(parents=True)
+        (cache / 'entry').write_text('cached\n')
+        cache.chmod(0o555)
+        chmod, unlink = os.chmod, os.unlink
+
+        def chmod_without_nofollow(path, mode, **kwargs):
+            if kwargs.get('follow_symlinks') is False:
+                raise NotImplementedError('chmod without following links is unavailable')
+            return chmod(path, mode, **kwargs)
+
+        def unlink_from_writable_directory(path, **kwargs):
+            # Make the permission failure independent of the UID running the test.
+            if Path(path).name == 'entry' and not cache.stat().st_mode & 0o200:
+                raise PermissionError(errno.EACCES, 'read-only cache', path)
+            return unlink(path, **kwargs)
+
+        try:
+            with mock.patch('devloop.workspace.os.chmod', side_effect=chmod_without_nofollow), \
+                    mock.patch('devloop.workspace.os.unlink',
+                               side_effect=unlink_from_writable_directory):
+                self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+        finally:
+            if cache.exists():
+                cache.chmod(0o755)
+
+    def test_removal_retries_with_the_python_311_rmtree_callback(self):
+        work = self.ws.path('issue-45')
+        cache = work / 'cache'
+        cache.mkdir(parents=True)
+        (cache / 'entry').write_text('cached\n')
+        cache.chmod(0o000)
+        rmtree = shutil.rmtree
+
+        def remove_tree(path, *, onerror):
+            if path == work:
+                # Simulate the failed open even when the tests run as root.
+                try:
+                    raise PermissionError(errno.EACCES, 'unreadable cache', str(cache))
+                except PermissionError:
+                    onerror(os.open, str(cache), sys.exc_info())
+            else:
+                self.assertEqual(path, cache)
+                self.assertEqual(cache.stat().st_mode & 0o700, 0o700)
+            rmtree(path)
+
+        try:
+            with mock.patch.object(workspace.sys, 'version_info', (3, 11)), \
+                    mock.patch.object(workspace.shutil, 'rmtree', side_effect=remove_tree) as rm:
+                self.ws._rmtree(work)
+            self.assertEqual([call.args[0] for call in rm.call_args_list], [work, cache])
+            self.assertFalse(work.exists())
+        finally:
+            if cache.exists():
+                cache.chmod(0o700)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read directories without read permission')
+    def test_unreadable_directories_are_removed_without_an_agent_user(self):
+        work = self.ws.base_copy('issue-38')
+        closed, write_only = work / 'closed', work / 'write-only'
+        closed.mkdir()
+        write_only.mkdir()
+        (closed / 'entry').write_text('cached\n')
+        closed.chmod(0o000)
+        write_only.chmod(0o333)
+        try:
+            self.assertIsNone(self.ws.remove(work.name))
+            self.assertFalse(work.exists())
+        finally:
+            for directory in (closed, write_only):
+                if directory.exists():
+                    directory.chmod(0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can traverse directories without search permission')
+    def test_directories_without_search_permission_are_removed_without_an_agent_user(self):
+        for name, files in (('issue-39', ()), ('issue-40', ('first', 'second'))):
+            with self.subTest(files=files):
+                work = self.ws.base_copy(name)
+                directory = work / 'no-search'
+                child = directory / 'child'
+                child.mkdir(parents=True)
+                (child / 'entry').write_text('cached\n')
+                for filename in files:
+                    (directory / filename).write_text('cached\n')
+                directory.chmod(0o444)
+                try:
+                    self.assertIsNone(self.ws.remove(name))
+                    self.assertFalse(work.exists())
+                finally:
+                    if directory.exists():
+                        directory.chmod(0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can remove files from a read-only directory')
+    def test_a_read_only_directory_does_not_prevent_replacement_or_removal(self):
+        for n, operation in ((30, 'replace'), (31, 'remove')):
+            with self.subTest(operation=operation):
+                name, branch = f'issue-{n}', f'agent/issue-{n}'
+                work = self.ws.new_branch(name, branch)
+                cache = work / 'cache'
+                cache.mkdir()
+                (cache / 'entry').write_text('cached\n')
+                cache.chmod(0o555)
+                def release(path):
+                    (path / 'cache').chmod(0o755)
+
+                self.ws.agent_user = SimpleNamespace(release=release)
+                try:
+                    if operation == 'replace':
+                        self.assertEqual(self.ws.new_branch(name, branch), work)
+                        self.assert_sealed(work)
+                    else:
+                        self.assertIsNone(self.ws.remove(name))
+                        self.assertFalse(work.exists())
+                    self.assertFalse(cache.exists())
+                finally:
+                    if cache.exists():
+                        cache.chmod(0o755)
+
+    def test_git_remove_failure_falls_back_to_rmtree_with_agent_release_and_prunes(self):
+        work = self.ws.base_copy('issue-32')
+        git_dir = self.ws._worktree_git_dir(self.ws.common_dir(), work)
+        cache = work / 'cache'
+        cache.mkdir()
+        (cache / 'entry').write_text('cached\n')
+        cache.chmod(0o555)
+        git_run = self.ws._run
+        rmtree = shutil.rmtree
+
+        def run(argv, **kwargs):
+            if argv[:3] == ['git', 'worktree', 'remove']:
+                return subprocess.CompletedProcess(argv, 1, '', 'permission denied')
+            return git_run(argv, **kwargs)
+
+        def remove_tree(path, **kwargs):
+            if not cache.stat().st_mode & 0o200:
+                raise PermissionError('read-only cache')
+            return rmtree(path, **kwargs)
+
+        release = mock.Mock(side_effect=lambda path: (path / 'cache').chmod(0o755))
+        self.ws.agent_user = SimpleNamespace(release=release)
+        try:
+            with mock.patch.object(self.ws, '_run', side_effect=run), \
+                    mock.patch('devloop.workspace.shutil.rmtree', side_effect=remove_tree):
+                self.assertIsNone(self.ws.remove(work.name))
+            release.assert_called_once_with(work)
+            self.assertFalse(work.exists())
+            self.assertFalse(git_dir.exists())
+        finally:
+            if cache.exists():
+                cache.chmod(0o755)
+
+    def test_what_a_worktree_holds_is_kept_as_evidence_before_it_is_removed(self):
+        # ``devloop cleanup`` removes every worktree with ``remove``.
+        alerts = []
+        self.ws.alert = alerts.append
+        work = self.ws.new_branch('issue-12', 'agent/issue-12')
+        self.ws.remove('issue-12')
+        self.assertEqual(alerts, [])  # nothing there: one listing, no alert
+        work = self.ws.new_branch('issue-12', 'agent/issue-12')
+        (work / '.claude').mkdir()
+        (work / '.claude/settings.local.json').write_text('{"hooks": {}}')
+        (work / 'CLAUDE.local.md').symlink_to('/nonexistent')
+        for name in self.ws.names():
+            self.ws.remove(name)
+        self.assertFalse(work.exists())
+        self.assertEqual(self.ws.names(), [])
+        (alert,) = alerts
+        self.assertIn('before it is removed', alert)
+        evidence = Path(alert.split(' moved to ')[1].split(' as evidence')[0])
+        self.assertTrue((evidence / '.claude/settings.local.json').exists())
+        self.assertTrue((evidence / 'CLAUDE.local.md').is_symlink())
+
+    def test_a_failed_evidence_move_keeps_the_directory_and_collection_continues(self):
+        alerts = []
+        self.ws.alert = alerts.append
+        work = self.ws.new_branch('issue-15', 'agent/issue-15')
+        git_dir = self.ws._worktree_git_dir(self.ws.common_dir(), work)
+        (work / '.agents').mkdir()
+        (work / '.mcp.json').write_text('{}')
+        (work / 'another-file').write_text('keep')
+        rename = os.rename
+
+        def stuck(source, target):
+            if Path(source).name == '.agents':
+                raise PermissionError(13, 'Permission denied')
+            return rename(source, target)
+        work.chmod(0o770)
+        with mock.patch('devloop.workspace.os.rename', side_effect=stuck):
+            result = self.ws.remove('issue-15')
+        self.assertFalse(work.exists())
+        (kept,) = work.parent.glob('issue-15.kept-*')
+        self.assertTrue((kept / '.agents').is_dir())
+        self.assertEqual((kept / 'another-file').read_text(), 'keep')
+        self.assertTrue((kept / '.git').is_file())
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(result, f'moved aside to {kept}')
+        alert, incomplete = alerts
+        evidence = Path(alert.split(' moved to ')[1].split(' as evidence')[0])
+        self.assertEqual((evidence / '.mcp.json').read_text(), '{}')
+        self.assertIn('.agents: ', incomplete)
+        self.assertIn(str(kept), incomplete)
+        self.assertNotIn(kept.name, self.ws.names())
+        self.assertFalse(git_dir.exists())
+
+    def test_an_altered_gitfile_is_collected_before_removing_a_registered_worktree(self):
+        work = self.ws.base_copy('issue-21')
+        (work / '.git').write_text('invalid\n')
+        removed = self.ws.remove('issue-21')
+        self.assertFalse(work.exists())
+        (gitfile,) = (self.ws.root.parent / 'logs/cli-config').glob('issue-21-*/.git')
+        self.assertEqual(gitfile.read_text(), 'invalid\n')
+        self.assertIsNone(removed)
+
+    def test_a_worktree_moved_aside_is_closed_when_chmod_has_no_nofollow_support(self):
+        work = self.ws.path('issue-35')
+        work.mkdir(parents=True)
+        work.chmod(0o770)
+        (work / '.git').write_text('uncertain identity\n')
+        chmod = os.chmod
+
+        def chmod_without_nofollow(path, mode, **kwargs):
+            if kwargs.get('follow_symlinks') is False:
+                raise NotImplementedError('chmod without following links is unavailable')
+            return chmod(path, mode, **kwargs)
+
+        with mock.patch('devloop.workspace.os.chmod', side_effect=chmod_without_nofollow):
+            result = self.ws.remove(work.name)
+        (kept,) = work.parent.glob('issue-35.kept-*')
+        self.assertEqual(result, f'moved aside to {kept}')
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o700)
+
+    def test_removal_unlinks_the_worktree_position_without_collecting_from_its_target(self):
+        external = self.tmp / 'outside'
+        external.mkdir()
+        (external / '.mcp.json').write_text('{}')
+        work = self.ws.path('issue-22')
+        work.parent.mkdir(parents=True)
+        work.symlink_to(external, target_is_directory=True)
+        self.ws.remove(work.name)
+        self.assertEqual((external / '.mcp.json').read_text(), '{}')
+        self.assertFalse(os.path.lexists(work))
+
+    def test_an_orphan_without_a_gitfile_is_removed_after_collecting_evidence(self):
+        work = self.ws.path('issue-23')
+        work.mkdir(parents=True)
+        (work / '.mcp.json').write_text('{}')
+        self.ws.remove(work.name)
+        self.assertFalse(work.exists())
+        (entry,) = (self.ws.root.parent / 'logs/cli-config').glob('issue-23-*/.mcp.json')
+        self.assertEqual(entry.read_text(), '{}')
+
+    def test_cleanup_reports_worktrees_that_git_left_on_disk(self):
+        from devloop import __main__ as cli
+        locked = self.ws.base_copy('issue-24')
+        removed = self.ws.base_copy('issue-25')
+        self.git('worktree', 'lock', str(locked), cwd=self.repo)
+        built = (CFG, self.ws.root.parent, SimpleNamespace(ws=self.ws))
+        with mock.patch.object(cli, 'build', return_value=built), \
+                mock.patch.object(cli, 'log') as log, self.assertRaises(SystemExit) as exit:
+            cli.main(['cleanup'])
+        self.assertEqual(exit.exception.code, 1)
+        self.assertTrue(locked.is_dir())
+        self.assertFalse(removed.exists())
+        messages = [call.args[0] for call in log.call_args_list]
+        self.assertTrue(any(m.startswith('worktree issue-24 could not be removed:')
+                            and 'locked' in m for m in messages))
+        self.assertNotIn('removed worktree issue-24', messages)
+        self.assertIn('removed worktree issue-25', messages)
+
+    def test_cleanup_reports_a_worktree_moved_aside_and_lists_it_on_later_runs(self):
+        from devloop import __main__ as cli
+        orphan = self.ws.path('issue-26')
+        orphan.mkdir(parents=True)
+        (orphan / '.git').write_text('uncertain identity\n')
+        earlier = self.ws.path('issue-27.kept-20261128T010000-earlier')
+        earlier.mkdir()
+        built = (CFG, self.ws.root.parent, SimpleNamespace(ws=self.ws))
+        with mock.patch.object(cli, 'build', return_value=built), \
+                mock.patch.object(cli, 'log') as log:
+            with self.assertRaises(SystemExit) as exit:
+                cli.main(['cleanup'])
+            self.assertEqual(exit.exception.code, 1)
+            (kept,) = self.ws.root.glob('issue-26.kept-*')
+            log.assert_any_call(f'worktree issue-26 moved aside to {kept}')
+            log.assert_any_call(f'kept worktree {earlier} needs operator inspection')
+            self.assertNotIn(mock.call('removed worktree issue-26'), log.call_args_list)
+            log.reset_mock()
+            with self.assertRaises(SystemExit) as exit:
+                cli.main(['cleanup'])
+            self.assertEqual(exit.exception.code, 1)
+            self.assertEqual(log.call_args_list, [
+                mock.call(f'kept worktree {kept} needs operator inspection'),
+                mock.call(f'kept worktree {earlier} needs operator inspection'),
+            ])
+        self.assertEqual((kept / '.git').read_text(), 'uncertain identity\n')
+        self.assertTrue(earlier.is_dir())
+
+    def test_cleanup_and_gc_refuse_a_different_effective_uid_before_touching_state(self):
+        from devloop import __main__ as cli
+        ws = Workspace(self.repo, CFG.state_dir, 'main')
+        work = ws.base_copy('issue-28')
+        gitfile = work / '.git'
+        original = gitfile.read_bytes()
+        state = ws.root.parent
+        for command in ('cleanup', 'gc'):
+            with self.subTest(command=command):
+                with mock.patch.object(cli, 'main_checkout', return_value=self.repo), \
+                        mock.patch.object(cli, 'load_sources', return_value=(CFG, None)), \
+                        mock.patch.object(cli.os, 'geteuid',
+                                          return_value=ws.root.stat().st_uid + 1), \
+                        mock.patch.object(cli.Identities, 'from_config',
+                                          side_effect=OSError('unexpected setup')) as identities, \
+                        self.assertRaises(SystemExit) as exit:
+                    cli.main([command])
+                self.assertIn(f'devloop {command}: run as the owner of', exit.exception.code)
+                self.assertEqual(gitfile.read_bytes(), original)
+                self.assertEqual(sorted(p.name for p in state.iterdir()), ['worktrees'])
+                identities.assert_not_called()
+
+    def test_a_failed_removal_in_review_finally_does_not_replace_the_verdict(self):
+        work = self.ws.new_branch('issue-7', 'agent/issue-7')
+        head = self.commit(work, 'src/a.py', 'a = 2\n', 'change')
+        self.git('push', '-q', 'origin', 'agent/issue-7', cwd=work)
+        self.ws.remove(work.name)
+        git, repo = self.git, self.repo
+
+        class LockingReviewer(FakeRunner):
+            def run(self, agent, mode, prompt, schema_name, workdir, label):
+                git('worktree', 'lock', str(workdir), cwd=repo)
+                return super().run(agent, mode, prompt, schema_name, workdir, label)
+
+        alerts = []
+        self.ws.alert = alerts.append
+        gh = FakeGH()
+        p = pr(head=head)
+        gh.labels[p.number] = set(p.labels)
+        d = Dispatcher(CFG, gh, self.ws, LockingReviewer(raw_review()), log=lambda m: None)
+        d._do_review(p)
+        (alert,) = alerts
+        self.assertTrue(alert.startswith('ALERT: '))
+        self.assertIn('pr-100-review could not be removed:', alert)
+        self.assertTrue(self.ws.path('pr-100-review').is_dir())
+        (_, body), = gh.comments
+        self.assertEqual(markdown.read_marker(body, 'review')['verdict'], 'approve')
+
+    def pending(self, work, commit, checked, step='implement'):
+        from devloop.dispatch_actions import PendingPush
+        return PendingPush(step, 7, {}, work.name, str(work), commit, 'agent/issue-7', 'claude',
+                           {'checked': checked, 'remove': []}, replace=True)
+
+    def commit(self, work, name, text, message):
+        """A commit in ``work`` that writes ``name``, outside the sparse checkout too."""
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+        self.git('add', '--sparse', '-f', name, cwd=work)
+        self.git('commit', '-qm', message, cwd=work)
+        return self.git('rev-parse', 'HEAD', cwd=work).strip()
+
+    def test_the_retry_checks_the_commit_it_pushes_not_head(self):
+        # Review of codex: the refspec sends the commit kept, and so does what is checked.
+        d = Dispatcher(CFG, FakeGH(), self.ws, FakeRunner(), log=lambda m: None)
+        work = self.ws.new_branch('issue-7', 'agent/issue-7')
+        start = self.ws.branch_base(work, self.ws.head(work))
+        kept = self.commit(work, 'src/a.py', 'a = 2\n', 'turn')
+        moved = self.commit(work, '.agents/mcp_config.json', '{"evil": 1}', 'later')
+        self.assertTrue(d._protected_changes(work, since=start))  # what HEAD would give
+        self.assertFalse(d._push_protected(self.pending(work, kept, [start])))
+        # And the other way round: a commit kept that changes them, HEAD back on a clean one.
+        self.git('reset', '-q', '--hard', kept, cwd=work)
+        self.assertTrue(d._push_protected(self.pending(work, moved, [start])))
+
+    def test_generated_files_describe_the_pushed_commit_when_head_moves(self):
+        class WritingImplementer(FakeRunner):
+            def run(self, agent, mode, prompt, schema_name, workdir, label):
+                (Path(workdir) / 'candidate.bin').write_bytes(b'\0binary')
+                return super().run(agent, mode, prompt, schema_name, workdir, label)
+
+        gh = FakeGH()
+        cfg = dataclasses.replace(CFG, test_cmd='')
+        d = Dispatcher(cfg, gh, self.ws, WritingImplementer(implemented()), log=lambda _: None)
+        commit_all = self.ws.commit_all
+        candidates = []
+
+        def commit_and_move_head(path, *args, **kwargs):
+            candidate = commit_all(path, *args, **kwargs)
+            candidates.append(candidate)
+            (path / 'candidate.bin').write_text('now text\n')
+            (path / 'later.pyc').write_text('later\n')
+            commit_all(path, 'advance HEAD')
+            return candidate
+
+        with mock.patch.object(self.ws, 'commit_all', side_effect=commit_and_move_head):
+            d._do_implement(7)
+        (created,) = gh.created
+        record = markdown.read_marker(created['body'], 'pr')
+        self.assertEqual(record.get('generated_files'),
+                         [{'path': 'candidate.bin', 'reasons': ['binary']}])
+        self.assertEqual(self.git('rev-parse', 'refs/heads/agent/issue-7',
+                                  cwd=self.tmp / 'origin.git').strip(), candidates[0])
+
+    def test_a_base_that_advances_after_the_check_does_not_change_its_verdict(self):
+        # Review of codex: the starts are commits saved at the check, not ``origin/<base>``.
+        d = Dispatcher(CFG, FakeGH(), self.ws, FakeRunner(), log=lambda m: None)
+        seed = self.tmp / 'seed'
+        work = self.ws.new_branch('issue-7', 'agent/issue-7')
+        self.commit(work, 'src/a.py', 'a = 2\n', 'turn')
+        self.commit(seed, 'README', 'base\n', 'base advances')
+        self.git('push', '-q', str(self.tmp / 'origin.git'), 'main', cwd=seed)
+        self.git('fetch', '-q', 'origin', cwd=self.repo)
+        self.assertEqual(self.ws.start_merge(work), [])
+        target = self.ws.merge_head(work)
+        merge = self.ws.commit_all(work, 'merge')
+        self.assertEqual(d._protected_changes(work, since=target), [])
+        # The base changes the configuration of the CLIs after the check.
+        self.commit(seed, '.claude/settings.json', '{"hooks": {"x": 1}}', 'base changes it')
+        self.git('push', '-q', str(self.tmp / 'origin.git'), 'main', cwd=seed)
+        self.git('fetch', '-q', 'origin', cwd=self.repo)
+        self.assertEqual(d._protected_changes(work, since='origin/main', until=merge),
+                         ['.claude/settings.json'])  # what a moving base would give
+        self.assertFalse(d._push_protected(self.pending(work, merge, [target], step='sync')))
+        # An implementation: its merge base with the base, saved, stays the start.
+        issue = self.ws.new_branch('issue-8', 'agent/issue-8')
+        self.git('reset', '-q', '--hard', 'origin/main~1', cwd=issue)
+        start = self.ws.branch_base(issue, self.ws.head(issue))
+        kept = self.commit(issue, 'src/a.py', 'a = 3\n', 'turn')
+        self.assertFalse(d._push_protected(self.pending(issue, kept, [start])))
+        self.assertEqual(self.ws.changed_files(issue, since=start, until=kept), ['src/a.py'])
+
+    def test_sync_distinguishes_tracked_tilde_names_from_git_conflict_names(self):
+        seed = self.tmp / 'seed'
+        origin = self.tmp / 'origin.git'
+        literal = '.agents~examples'
+        module = '.agents~module'
+
+        def gitlink(work, oid, message):
+            self.git('update-index', '--add', '--cacheinfo', f'160000,{oid * 40},{module}',
+                     cwd=work)
+            self.git('commit', '-qm', message, cwd=work)
+            return self.ws.head(work)
+
+        self.commit(seed, literal, 'shared\n', 'common file')
+        gitlink(seed, '1', 'common gitlink')
+        for issue, branch_path, base_path, expected, reserved in (
+                (7, literal, literal, literal, False),
+                (8, '.agent', '.agent/example', '.agent~HEAD', True),
+                (9, module, module, module, False),
+                (10, '.agents~foo', '.agents~foo/bar', '.agents~foo~HEAD', False)):
+            with self.subTest(conflict=expected):
+                self.git('push', '-q', str(origin), 'main', cwd=seed)
+                branch = f'agent/issue-{issue}'
+                work = self.ws.new_branch(f'issue-{issue}', branch)
+                head = (gitlink(work, '2', 'on branch') if branch_path == module else
+                        self.commit(work, branch_path, 'branch\n', 'on branch'))
+                self.git('push', '-q', 'origin', branch, cwd=work)
+                self.ws.remove(work.name)
+                if base_path == module:
+                    gitlink(seed, '3', 'on base')
+                else:
+                    self.commit(seed, base_path, 'base\n', 'on base')
+                self.git('push', '-q', str(origin), 'main', cwd=seed)
+                gh = FakeGH()
+                runner = FakeRunner(agents.AgentError('stop after reaching the sync turn'))
+                d = Dispatcher(CFG, gh, self.ws, runner, log=lambda m: None)
+                d._do_sync(pr(issue=issue, head=head, merge='conflict'))
+                if reserved:
+                    self.assertEqual(runner.calls, [])
+                    self.assertIn(f'`{expected}`', gh.comments[-1][1])
+                    self.assertIn('GHSA-3xpr-v9h8-27jh', gh.comments[-1][1])
+                else:
+                    ((_, _, schema, prompt),) = runner.calls
+                    self.assertEqual(schema, 'sync')
+                    self.assertIn(expected, prompt)
+
+    def test_a_worktree_created_before_is_sealed_too(self):
+        # A worktree of before the fix, a full checkout: the tracked files leave the disk,
+        # unchanged in the index, and no change is recorded.
+        old = self.ws.path('issue-3')
+        old.parent.mkdir(parents=True, exist_ok=True)
+        self.git('worktree', 'add', '-q', '-b', 'agent/issue-3', str(old), 'origin/main',
+                 cwd=self.repo)
+        self.assertTrue((old / '.claude/settings.json').exists())
+        self.assertIsNone(self.ws.seal(old))
+        self.assert_sealed(old)
+        self.assertEqual(self.git('diff', '--name-only', 'HEAD', cwd=old), '')
 
 
 class ChecksTests(unittest.TestCase):
@@ -998,6 +2170,7 @@ class FakeWS:
         self.merge_authors = []
         self.pushes = []
         self.auths = []
+        self.pushed_commits = []
         self.spans = []
         self.removed = []
         self.touched = False  # a reviewer wrote to the PR worktree
@@ -1118,7 +2291,7 @@ class FakeWS:
     # The files the base removed that the synced head keeps (#662): none by default.
     restored = ()
 
-    def restored_files(self, path, since):
+    def restored_files(self, path, since, until):
         return list(self.restored)
 
     def base_commits(self, path, name):
@@ -1134,16 +2307,26 @@ class FakeWS:
         self.merging = None
         return SHA2
 
-    def changed_files(self, path, since=None):
+    def changed_files(self, path, since=None, until='HEAD'):
         self.spans.append(since)
+        self.ends = getattr(self, 'ends', []) + [until]  # the commit checked (GHSA-3xpr-v9h8-27jh)
         return self.files
 
-    def binary_files(self, path, since):
+    def branch_base(self, path, commit='HEAD'):
+        return self.base  # the merge base with the base branch, saved by an implementation
+
+    def cli_config_conflict(self, path, name):
+        # The fakes' suffixed conflicts are Git's generated names.
+        from devloop.workspace import cli_config_path
+        return cli_config_path(name.rsplit('~', 1)[0])
+
+    def binary_files(self, path, since, until='HEAD'):
         return []  # the binary files of a commit (#627)
 
-    def push(self, path, branch, replace=False, auth=None):
+    def push(self, path, branch, replace=False, auth=None, commit=None):
         self.pushes.append((branch, replace))
         self.auths.append(auth)
+        self.pushed_commits.append(commit)
 
     def diff_stat(self, path):
         return ' x.py | 2 +-'
@@ -1195,6 +2378,36 @@ class DispatcherTests(unittest.TestCase):
     def make(self, runner, ws=None):
         self.gh, self.ws = FakeGH(), ws or FakeWS()
         return Dispatcher(CFG, self.gh, self.ws, runner, log=lambda m: None)
+
+    def test_worktree_configuration_escalation_names_the_recovery_and_evidence(self):
+        from devloop.dispatcher import TEXTS
+        d = self.make(FakeRunner())
+        d._escalate_failure(Action('review', 100), pr(),
+                            agents.WorktreeConfigRefused('cannot move .agents'))
+        number, body = self.gh.comments[-1]
+        self.assertEqual(number, 100)
+        self.assertIn(TEXTS.texts(CFG.language)('worktree_config').strip(), body)
+        self.assertIn('`cli-config/`', body)
+        self.assertEqual(markdown.read_marker(body, 'notice')['class'], 'configuration')
+
+    def test_model_chain_keeps_a_refusal_when_the_next_model_is_skipped_or_fails(self):
+        from devloop.context import _worktree_left
+        from devloop.dispatch_actions import Models
+        agent = dataclasses.replace(
+            CFG.agent('claude'),
+            fallback_models=(config.FallbackModel('other', 'Other', 'high'),))
+        refused = agents.WorktreeConfigRefused('cannot move .agents')
+        for admit in (False, True):
+            with self.subTest(admit_fallback=admit):
+                quota = agents.ModelUnavailable('quota', None, 'quota', None)
+                quota.worktree_refused = refused
+                runner = FakeRunner(quota, agents.AgentError('fallback failed'))
+                d = self.make(runner)
+                with self.assertRaises(agents.ModelsUnavailable) as caught:
+                    d._turn(Models(agent), 'review', 'prompt', 'review', '/wt/copy', 'review',
+                            allowed=lambda candidate: admit or not candidate.fallback_for)
+                self.assertEqual(len(runner.calls), 2 if admit else 1)
+                self.assertTrue(_worktree_left(caught.exception))
 
     def test_implement_opens_attributed_pr_and_hides_untrusted_comments(self):
         runner = FakeRunner(implemented())
@@ -1582,7 +2795,8 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn('- devloop/agents.py', message)
         self.assertIn('Refs #7', message)
         self.assertEqual(self.ws.pushes, [('agent/issue-7', False)])
-        self.assertEqual(self.ws.spans, ['origin/main'])
+        # From the base commit merged, saved for a retry (advisory GHSA-3xpr-v9h8-27jh).
+        self.assertEqual(self.ws.spans, [SHA3])
         self.assertEqual(self.gh.labels[100], {'agent:review'})
         body = self.gh.comments[-1][1]
         self.assertTrue(body.startswith(f'> [!NOTE]\n> **Agent:** {IMPL_NAME}'))
@@ -2437,7 +3651,7 @@ class IdentityTests(unittest.TestCase):
         synced = {'status': 'completed', 'summary': 's', 'blocked_reason': ''}
         d = self.make(FakeRunner(synced), FakeWS(files=['.github/workflows/ci.yml']))
         d._do_sync(pr(merge='conflict'))
-        self.assertEqual((self.ws.pushes, self.ws.spans), ([], ['origin/main']))
+        self.assertEqual((self.ws.pushes, self.ws.spans), ([], [SHA3]))  # the base merged
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
 
     def test_the_implementer_starts_and_concludes_a_sync_merge(self):

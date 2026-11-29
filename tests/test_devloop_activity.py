@@ -4,6 +4,7 @@ import fcntl
 import io
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -345,18 +346,17 @@ class FollowTranscriptTests(unittest.TestCase):
         import devloop.__main__ as cli
         from devloop.workspace import Workspace
         repo = Path(os.path.realpath(self.tmp.name)) / 'repo'
-
-        def git(argv, **kw):
-            return SimpleNamespace(returncode=0, stdout='0' * 40 + '\n', stderr='')
-        ws = Workspace(repo, CFG.state_dir, 'main', run=git)
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t',
+                        'commit', '--allow-empty', '-qm', 'base'], cwd=repo, check=True)
+        ws = Workspace(repo, CFG.state_dir, 'main')
         pr_wt = ws.path('pr-95')
-        pr_wt.mkdir(parents=True)
+        ws._add(pr_wt, '--detach', 'HEAD')
         self.codex('fixer.jsonl', pr_wt, [json.dumps(
             {'type': 'response_item', 'timestamp': '2026-11-15T09:00:00Z',
              'payload': {'type': 'message', 'role': 'assistant',
                          'content': [{'text': 'fixing'}]}})], 100)
         name, copy = ws.review_copy(pr_wt)  # where Dispatcher._do_review runs the reviewer
-        copy.mkdir()
         bin_dir = Path(self.tmp.name) / 'bin'
         bin_dir.mkdir()
         (bin_dir / 'codex').write_text(FAKE_CODEX)

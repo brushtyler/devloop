@@ -6,6 +6,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,9 @@ LOCK_FD = 'DEVLOOP_LOCK_FD'
 REPO_LOCK_FD = 'DEVLOOP_REPO_LOCK_FD'
 # The state_dir given to the launcher (``scripts/devloop-pinned --state-dir``, ADR 0006, R1).
 STATE_ENV = 'DEVLOOP_STATE_DIR'
+# Per-worktree sparse checkout with --no-cone requires Git 2.35.
+# Git merge-tree --write-tree requires 2.38.
+MIN_GIT_VERSION = (2, 38)
 # The tables of the project file whose absence was last reported on alert_issue (#462).
 TABLES_ALERTED = 'project-tables-alerted.json'
 # The record that the agents running as the dispatcher's user were reported on alert_issue (#490).
@@ -468,6 +472,20 @@ def build(args):
     root = main_checkout()
     cfg, sources = load_sources(args, root)
     state = state_path(cfg, root)
+    command = getattr(args, 'command', None)
+    if command in ('cleanup', 'gc'):
+        worktrees = state / 'worktrees'
+        try:
+            owner = worktrees.stat().st_uid
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            sys.exit(f'devloop {command}: cannot read the owner of {worktrees}: {exc}')
+        else:
+            uid = os.geteuid()
+            if uid != owner:
+                sys.exit(f'devloop {command}: run as the owner of {worktrees} '
+                         f'(UID {owner}, current effective UID {uid})')
     try:
         # Every `gh` of the dispatcher with a temporary directory of its own (#545).
         identities = Identities.from_config(cfg, tmp_dir=state / GH_TMP_DIR)
@@ -505,12 +523,13 @@ def build(args):
                          on_turn=lambda agent, prompt: current.turn(
                              agent.key, prompt, agent.model if agent.fallback_for else None),
                          stall=stall, agent_user=agent_user,
-                         shared_dir=shared if agent_user else None)
+                         shared_dir=shared if agent_user else None,
+                         seal=ws.seal, log=tick_log)
+    ws.alert = tick_log  # the evidence kept before a worktree is replaced
     # Merges (#172) run with the merger's app (#201), the only one that gets contents=write,
     # or without it with the local gh login devloop runs with.
     # Without the dispatcher lock, status and a dry run read the journal of the turns and never
     # write it (#362): the running dispatcher keeps its chain in memory.
-    command = getattr(args, 'command', None)
     read_only = command == 'status' or (command == 'tick' and getattr(args, 'dry_run', False))
     # The records written before a rename of the repository stay its own (#540).
     ledger = Ledger(None, state_dir=state, read_only=read_only,
@@ -1315,6 +1334,21 @@ def run_notify(parser, args):
     return 1 if notifier.notify(message, key=key) == notify.FAILED else 0
 
 
+def check_git_version():
+    """Require the Git version needed for sparse worktrees and merge checks before a tick."""
+    minimum = '.'.join(map(str, MIN_GIT_VERSION))
+    requirement = f'devloop requires Git {minimum} or newer for sparse worktrees and merge checks'
+    try:
+        version = subprocess.check_output(['git', '--version'], text=True).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f'{requirement}: git --version failed: {exc}')
+    match = re.match(r'git version (\d+)\.(\d+)', version)
+    if match is None:
+        sys.exit(f'{requirement}: cannot determine the installed Git version')
+    if tuple(map(int, match.groups())) < MIN_GIT_VERSION:
+        sys.exit(f'{requirement} (found {version})')
+
+
 def _command(parser, args, argv, command, timeout):
     if args.command == 'notify':
         sys.exit(run_notify(parser, args))
@@ -1354,6 +1388,8 @@ def _command(parser, args, argv, command, timeout):
         except KeyboardInterrupt:
             sys.exit(0)
 
+    if args.command in ('tick', 'run'):
+        check_git_version()
     try:
         cfg, state, dispatcher = build(args)
     except ConfigError as exc:
@@ -1505,9 +1541,20 @@ def _command(parser, args, argv, command, timeout):
                                language=cfg.language,
                                notifier=getattr(dispatcher, 'notifier', None))
         if args.command == 'cleanup':
-            for name in dispatcher.ws.names():
-                dispatcher.ws.remove(name)
-                log(f'removed worktree {name}')
+            ws = dispatcher.ws
+            kept = ws.kept_paths()
+            failed = bool(kept)
+            for path in kept:
+                log(f'kept worktree {path} needs operator inspection')
+            for name in ws.names():
+                result = ws.remove(name)
+                if result is not None:
+                    log(f'worktree {name} {result}')
+                    failed = True
+                else:
+                    log(f'removed worktree {name}')
+            if failed:
+                sys.exit(1)
             return
         if args.command == 'gc':
             # Under the dispatcher lock: no action runs (#380).

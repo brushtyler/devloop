@@ -15,7 +15,8 @@ from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
 from .markdown import agent_bot, devloop_version, header, parse_version
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
 from .unavailability import delimited, reset_seconds
-from .workspace import Cancelled, git_config_env, partial_text, run_in_group
+from .workspace import (Cancelled, WorkspaceError, cli_config_in, git_config_env,
+                        partial_text, run_in_group)
 
 MODES = ('write', 'review')
 # With an agent user (#415): the file codex writes its final message to, in the directory of
@@ -29,16 +30,18 @@ CLAUDE_DENIED_TOOLS = ('Agent', 'Task', 'Workflow')
 # One user runs every turn (#438): what a turn writes in the home must not reach the turns after
 # it. The auto memory of ``~/.claude/projects/<project>/memory``, shared by the worktrees of a
 # repository, is neither loaded nor written; the MCP servers of ``~/.claude.json``, which the
-# agent user writes, are ignored (``--strict-mcp-config``: only those of ``--mcp-config`` in the
-# operator's arguments count). The environment alone does not bind: the ``env`` of the settings
-# overrides it, and a turn writes the project's ``.claude/settings.json`` and
-# ``.claude/settings.local.json`` in the worktree, which a later turn of the same pull request
-# reads ({"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}} turns the memory back on). The
-# settings of the command line (``--settings``) come before those of the project and the local
-# ones, after the managed ones only, which are root's: ``CLAUDE_TURN_SETTINGS`` carries the same
-# value, and ``config`` refuses another ``--settings`` in the arguments of a claude agent.
+# agent user writes, are ignored by ``--strict-mcp-config``. The command-line settings
+# carry the same memory setting as the environment. Config refuses ``--settings``,
+# ``--setting-sources``, ``--mcp-config``, ``--plugin-dir``, ``--plugin-url`` and ``--add-dir``
+# in ``write_args`` and ``review_args`` for Claude at startup.
 CLAUDE_TURN_ENV = {'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}
 CLAUDE_TURN_SETTINGS = {'autoMemoryEnabled': False, 'env': dict(CLAUDE_TURN_ENV)}
+# The settings of the project in the working directory are code the turn can write: their hooks
+# run commands outside the turn's allowed tools, with their own ``env``, in every later turn of
+# the same worktree and in the review of its copy if the settings are loaded. With
+# ``--setting-sources user``, Claude skips the project's settings and ``CLAUDE.md``. The prompt
+# names the instructions to read (``[prompts] instructions``).
+CLAUDE_SETTING_SOURCES = 'user'
 # A blocked turn whose reason says that background work was still running (issue #219): the
 # turn ended before its own work, a failure of the tool rather than of the change. Both
 # patterns must match the same sentence. "Before" counts only with a verb of completion
@@ -460,6 +463,7 @@ def build_command(agent, mode, prompt, *, schema_file, out_file):
         argv = ['claude', '-p', '--model', agent.model, '--effort', agent.effort,
                 '--output-format', 'json', '--json-schema', schema,
                 '--disallowedTools', *CLAUDE_DENIED_TOOLS, '--strict-mcp-config',
+                '--setting-sources', CLAUDE_SETTING_SOURCES,
                 '--settings', json.dumps(CLAUDE_TURN_SETTINGS), *extra]
         return argv, prompt
     if agent.kind == 'codex':
@@ -853,6 +857,13 @@ class CliStateRefused(AgentError):
     escalation is a ``configuration``, to the operator, and names the entry."""
 
 
+class WorktreeConfigRefused(CliStateRefused):
+    """A turn refused before it started: the configuration of the agent CLIs at the root of its
+    working directory (``CLI_CONFIG``) could not be moved out of it (``Workspace.seal``), or,
+    without a seal, was there. As ``CliStateRefused``, an escalation ``configuration`` to the
+    operator that names the entries."""
+
+
 class ToolChanged(StartFailure):
     """An agy turn refused before it started (#494): the agent user's ``bin`` of agy's shell
     tool holds something other than the wrapper agy writes there, which a turn may have left
@@ -897,13 +908,23 @@ class AgentRunner:
     memories (agy) run one at a time: a turn waits for the one of the same CLI that runs,
     which could leave it memories while both run, and is cancelled while it waits (#521). The
     turns of different CLIs, and those of claude and codex, whose memories are off, still run
-    together."""
+    together.
+
+    ``seal`` (``Workspace.seal``), if given, is called with the working directory just before
+    each start of a CLI and after each turn (advisory GHSA-3xpr-v9h8-27jh): the configuration of
+    the agent CLIs (``workspace.CLI_CONFIG``) found at its root is moved out of it, with an
+    ``ALERT:`` line on ``log``; what it cannot move before a start refuses the turn, and after
+    a turn fails it (``WorktreeConfigRefused``). Without a seal, such an entry refuses the
+    turn."""
 
     def __init__(self, log_dir, timeout, run=subprocess.run, env=None, on_turn=None, stall=None,
-                 clock=time.time, sleep=time.sleep, agent_user=None, shared_dir=None):
+                 clock=time.time, sleep=time.sleep, agent_user=None, shared_dir=None, seal=None,
+                 log=None):
         if agent_user is not None and shared_dir is None:
             raise ValueError('an agent user needs a shared directory')
         self.agent_user = agent_user
+        self._seal = seal
+        self._log = log
         # The turns of each CLI running now (#517): parallel actions share the runner. A turn
         # of a CLI with memories to clear waits on ``_cli_idle`` until none of its CLI runs.
         self._running = {}
@@ -987,15 +1008,96 @@ class AgentRunner:
         cancel = getattr(self._local, 'cancel', None)
         if cancel is not None and cancel.is_set():  # no longer needed (#521): never started
             raise TurnCancelled(f'{agent.key}: turn cancelled before it started')
-        if self.agent_user is None:
-            return self._started(agent, mode, prompt, schema_name, workdir, label)
-        self._check_cli_state(agent)
         try:
-            return self._started(agent, mode, prompt, schema_name, workdir, label)
-        finally:
-            with self._cli_idle:
-                self._running[agent.kind] -= 1
-                self._cli_idle.notify_all()
+            if self.agent_user is None:
+                result = self._started(agent, mode, prompt, schema_name, workdir, label)
+            else:
+                self._check_cli_state(agent)
+                try:
+                    result = self._started(agent, mode, prompt, schema_name, workdir, label)
+                finally:
+                    with self._cli_idle:
+                        self._running[agent.kind] -= 1
+                        self._cli_idle.notify_all()
+        except BaseException as exc:
+            refused = self._seal_after(agent, workdir)
+            if refused is not None:
+                # The turn keeps its own error, a cancellation too; what could not be moved out
+                # of the working directory rides along (advisory GHSA-3xpr-v9h8-27jh), so that
+                # the caller keeps the directory as evidence (``context._worktree_left``).
+                try:
+                    exc.worktree_refused = refused
+                except AttributeError:
+                    pass
+            raise
+        refused = self._seal_after(agent, workdir)
+        if refused is not None:
+            raise refused
+        return result
+
+    def _seal_after(self, agent, workdir):
+        """After a turn, whatever its end: what it left of the configuration of the agent CLIs
+        is moved out of ``workdir`` at once (``seal``), with its ``ALERT:``, so that the evidence
+        stays even when the worktree is removed. What cannot be moved is an ``ALERT:`` too, and
+        the ``WorktreeConfigRefused`` returned: the turn that ended fails with it, so that its
+        result is not published; a turn that failed keeps its own error, with the refusal in
+        its ``worktree_refused``."""
+        if self._seal is None:
+            return None
+        try:
+            self._sealed(agent, workdir, self._seal(workdir), 'after the turn')
+        except (WorkspaceError, OSError) as exc:
+            if self._log is not None:
+                self._log(f'ALERT: {agent.key}: the configuration of the agent CLIs in {workdir} '
+                          f'could not be moved after the turn: {exc} (advisory '
+                          'GHSA-3xpr-v9h8-27jh)')
+            refused = WorktreeConfigRefused(
+                f'{agent.key}: the turn left configuration of the agent CLIs in its working '
+                f'directory that could not be moved out of it: {exc}. Its result is not used: '
+                'find which turn wrote it, with the loop stopped')
+            refused.__cause__ = exc
+            return refused
+        return None
+
+    def _sealed(self, agent, workdir, moved, when):
+        if moved and self._log is not None:
+            evidence, names = moved
+            # Before a start the CLI of this turn does not load it; after a turn, the turn may
+            # have written it and loaded it already.
+            what = ('the CLI of the turn does not load it' if when == 'before the turn'
+                    else 'the turn may have written it and loaded it')
+            # No claim on what a push sends beyond its check: a push whose commit changes these
+            # paths against the starts its step checked is refused (``_push_protected``).
+            self._log(f'ALERT: {agent.key}: the configuration of the agent CLIs was in '
+                      f'{workdir} {when}: {", ".join(names)}; moved to {evidence} as '
+                      f'evidence; {what}; devloop refuses a push whose commit changes it '
+                      '(advisory GHSA-3xpr-v9h8-27jh)')
+
+    def _check_worktree(self, agent, workdir):
+        """Just before each start of the CLI of ``agent`` in ``workdir``, its retry included and
+        after any wait (advisory GHSA-3xpr-v9h8-27jh): nothing of ``CLI_CONFIG`` at its root.
+        With ``seal`` (``Workspace.seal``) what a turn before left there is moved out as
+        evidence, and an ``ALERT:`` line in the log says so. The turn is refused
+        (``WorktreeConfigRefused``) if the move fails. For callers that omit ``seal``, the safe
+        default is to refuse the turn whenever CLI configuration is present."""
+        if self._seal is None:
+            try:
+                found = cli_config_in(workdir)
+            except OSError as exc:  # listed: never taken for a CLI that could not start
+                found = [f'{workdir} cannot be listed: {exc.strerror or exc}']
+            if found:
+                raise WorktreeConfigRefused(
+                    f'{agent.key}: turn refused before it started, the working directory holds '
+                    f'configuration of the agent CLIs that a turn would load: {", ".join(found)}')
+            return
+        try:
+            moved = self._seal(workdir)
+        except (WorkspaceError, OSError) as exc:
+            raise WorktreeConfigRefused(
+                f'{agent.key}: turn refused before it started: {exc}. devloop runs no turn over '
+                'the configuration of the agent CLIs: remove it from the working directory with '
+                'the loop stopped, and find which turn or commit left it') from exc
+        self._sealed(agent, workdir, moved, 'before the turn')
 
     def _check_cli_state(self, agent):
         """Before a turn of ``agent`` (#517): when its CLI keeps memories to clear
@@ -1132,6 +1234,7 @@ class AgentRunner:
             run = run_in_group
 
         def launch():
+            self._check_worktree(agent, workdir)  # each start, after any wait
             extra = dict(kwargs)
             if watched:  # each start its own watch: a pause before it is no inactivity
                 extra.update(watch=self._stall.turn(agent.key, workdir),

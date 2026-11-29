@@ -124,7 +124,7 @@ class CIWaitTests(unittest.TestCase):
         # A fix that pushed only an older merge commit: the commit date is old, the push new.
         d = self.make(committed=NOW - 3600)
         self.now = NOW - 30
-        d._pushed(Path('/wt/pr-100'))
+        d._pushed(SHA1)
         self.now = NOW
         self.assertEqual(self.step(d), ['review'])
         self.assertIn('pushed 30 s ago', self.waits()[-1])

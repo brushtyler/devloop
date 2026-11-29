@@ -54,6 +54,12 @@ class FakeGit:
 
     def __call__(self, argv, **kw):
         self.calls.append((argv, kw.get('env')))
+        if argv[1:3] == ['worktree', 'add']:
+            path = Path(argv[-2])
+            entry = Path(kw['cwd']) / '.git' / 'worktrees' / path.name
+            entry.mkdir(parents=True)
+            (entry / 'gitdir').write_text(str(path / '.git') + '\n')
+            (entry / 'commondir').write_text('../..\n')
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     def fetches(self, command='fetch'):

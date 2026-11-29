@@ -11,7 +11,7 @@ from here, not re-exported by ``devloop/dispatcher.py``.
 
 from .agents import AgentError
 from .apps import DISPATCHER, ISSUE_COMMENT
-from .context import (APPROVE_COMMAND, _render_issue_comments, _template,
+from .context import (APPROVE_COMMAND, _render_issue_comments, _template, _worktree_left,
                       format_operator_decisions, prompt_values, trust_policy_rule)
 from .dispatch_actions import Models, ready_approval
 from .dispatch_supervision import TEXTS as SUPERVISION_TEXTS
@@ -568,6 +568,7 @@ class PreflightMixin:
                            language=cfg.language)
         name = f'issue-{number}-preflight'
         path = self.ws.base_copy(name)
+        keep = False
         try:
             # The input the check runs on (#182), bound before it runs: the commit of its
             # checkout and the hash of the request its prompt gets.
@@ -582,8 +583,15 @@ class PreflightMixin:
             except AgentError as exc:
                 exc.key = key
                 raise
+        except BaseException as exc:
+            keep = _worktree_left(exc)
+            raise
         finally:
-            self.ws.remove(name)
+            if keep:
+                self.log(f'  the preflight copy {name} is kept: its CLI configuration could '
+                         'not be moved out of it')
+            else:
+                self.ws.remove(name)
         outcome = self._coordinator_gate(history,
                                          normalize_preflight(raw, language=self.cfg.language),
                                          comments)

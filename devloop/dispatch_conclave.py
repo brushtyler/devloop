@@ -39,7 +39,7 @@ from .conclave import (DONE, MAX_DIFF, MAX_OPTION, MAX_OPTIONS, MAX_RESOLUTION, 
                        settle_started, substitute_problem, substitute_vote, text_hash,
                        too_long, veto_command,
                        vote_command, waiting_substitute)
-from .context import _template, prompt_values
+from .context import _template, _worktree_left, prompt_values
 from .dispatch_actions import Models
 from .dispatch_supervision import UntrustedChange, _epoch
 from .github import GitHubError
@@ -491,6 +491,7 @@ class ConclaveMixin:
         name = f'{kind}-{number}-conclave'
         path = self.ws.commit_copy(name, record['commit'],
                                    branch=pr.head_ref if pr is not None else None)
+        keep = False
         try:
             member['state'] = 'started'
             comment = self._conclave_publish(number, comment, record, pr)
@@ -501,6 +502,7 @@ class ConclaveMixin:
                                        path, label, self._conclave_allowed(record, member),
                                        where=(number, 'conclave'), note='conclave')
             except AgentError as exc:
+                keep = _worktree_left(exc)
                 why = t('why_failed', error=_short(exc))
                 self.log(f'  conclave: {member["agent"]} failed: {_short(exc)}')
                 if proposal or cfg.coordinator is None:
@@ -521,8 +523,15 @@ class ConclaveMixin:
                     apply_proposal(record, self._redacted_proposal(raw), profile, language)
                 else:
                     apply_vote(record, which, raw, record['hash'], profile, language)
+        except BaseException as exc:
+            keep = keep or _worktree_left(exc)
+            raise
         finally:
-            self.ws.remove(name)
+            if keep:
+                self.log(f'  the conclave copy {name} is kept: its CLI configuration could '
+                         'not be moved out of it')
+            else:
+                self.ws.remove(name)
         return comment
 
     def _redacted_proposal(self, raw):

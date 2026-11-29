@@ -128,7 +128,8 @@ class MergeConfigTests(unittest.TestCase):
         cfg = ssdlc_project.load()
         self.assertEqual(cfg.merge, MergePolicy(mode='off'))
         self.assertFalse(cfg.merge.enabled())
-        self.assertEqual(cfg.merge.operator_only_paths, ('docs/adr/', 'AGENTS.md', 'CLAUDE.md'))
+        self.assertEqual(cfg.merge.operator_only_paths,
+                         ('docs/adr/', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md'))
         self.assertEqual(cfg.supervisor, '')
         self.assertEqual(DATA['merge']['mode'], 'off')
         # Without a [merge] table, too.
@@ -176,7 +177,19 @@ class MergeConfigTests(unittest.TestCase):
                 self.assertEqual(auto.mode_for(1, [path]), 'auto')
         custom = MergePolicy(mode='strict', operator_only_paths=('ssdlc_locks.py',))
         self.assertEqual(custom.mode_for(1, ['ssdlc_locks.py']), 'off')
-        self.assertEqual(custom.mode_for(1, ['AGENTS.md']), 'strict')
+        self.assertEqual(custom.mode_for(1, ['docs/adr/0002-ruoli.md']), 'strict')
+        # The instruction files and the configuration of the agent CLIs stay the operator's
+        # whatever the list says, an explicit one too (advisory GHSA-3xpr-v9h8-27jh).
+        for path in ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md',
+                     '.agents/mcp_config.json', '.claude/settings.json', '.mcp.json', '.codex',
+                     '_agent/x', 'CLAUDE.local.md'):
+            with self.subTest(path=path):
+                self.assertEqual(custom.mode_for(1, [path]), 'off')
+                self.assertEqual(MergePolicy(mode='auto', operator_only_paths=()).mode_for(
+                    1, ['x.py', path]), 'off')
+        for path in ('.mcp.json.example', 'docs/.agents/x', 'src/CLAUDE.md'):
+            with self.subTest(path=path):
+                self.assertEqual(custom.mode_for(1, [path]), 'strict')
 
     def test_setup_creates_the_hold_label(self):
         created = []

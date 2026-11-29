@@ -315,6 +315,17 @@ class ConfigTests(unittest.TestCase):
             config.parse_config(data)
         data['merge']['operator_only_paths'] = ['docs/']
         self.assertEqual(config.parse_config(data).prompts.adr_dir, 'docs/adr/')
+        # The fixed minimum of operator_only is not the list (advisory GHSA-3xpr-v9h8-27jh):
+        # an instruction file taken for a directory is not reserved, nor is a directory the
+        # worktrees leave out found by the preflight.
+        data['merge']['operator_only_paths'] = []
+        data['prompts']['adr'] = dict(data['prompts']['adr'], dir='GEMINI.md/')
+        with self.assertRaisesRegex(config.ConfigError, 'operator_only_paths'):
+            config.parse_config(data)
+        data['merge']['operator_only_paths'] = ['.agents/']
+        data['prompts']['adr']['dir'] = '.agents/decisions/'
+        with self.assertRaisesRegex(config.ConfigError, 'configuration of the agent CLIs'):
+            config.parse_config(data)
 
 
 if __name__ == '__main__':

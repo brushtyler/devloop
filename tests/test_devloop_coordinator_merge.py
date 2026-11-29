@@ -192,6 +192,23 @@ class MergeTests(Case):
         self.merge()
         self.assertEqual(self.assert_merged(d)['approval'], APPROVAL)
 
+    def test_the_configuration_of_the_agent_clis_is_never_its_merge(self):
+        # Advisory GHSA-3xpr-v9h8-27jh: a PR opened before the pin may still change it; not
+        # even the coordinator's merge takes it.
+        for path in ('.agents/mcp_config.json', '.claude/settings.json', '.mcp.json'):
+            with self.subTest(path=path):
+                d = self.make(diff=('x.py', path))
+                self.merge()
+                self.assert_refused(d, f'`{path}`')
+                self.assertIn('GHSA-3xpr-v9h8-27jh', self.text())
+
+    def test_a_name_with_a_tilde_is_an_ordinary_path_for_its_merge(self):
+        # Review of codex: ``~<side>`` is a name git gives a conflict, never a path of a diff:
+        # ``.agents~examples/`` is not the configuration of the agent CLIs.
+        d = self.make(diff=('x.py', '.agents~examples/README'))
+        self.merge()
+        self.assert_merged(d)
+
     def test_a_host_step(self):
         # The PR is merged; the step on the host holds the auto-pin, as for every merge.
         d = self.make()
