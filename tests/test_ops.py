@@ -1476,6 +1476,7 @@ class RoleSetsMigrationGuideTests(unittest.TestCase):
 
 class CliConfigMigrationGuideTests(unittest.TestCase):
     TITLE = 'Worktree senza configurazione delle CLI (GHSA-3xpr-v9h8-27jh)'
+    MAIN = '**Progetti che seguono `main`.**'
     HOST = 'devloop --project <progetto>'
     START = f'{HOST} maintenance start "{TITLE}"'
     CURRENT = 'readlink <STATE_DIR>/current'
@@ -1499,6 +1500,7 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
     END = f'{HOST} maintenance end'
     AUTO_OFF = '`[pin] auto = false`'
     AUTO_ON = '`[pin] auto = true`'
+    AUTO_PIN_SCOPE = f'Su ogni host in cui il progetto segue `main` con {AUTO_ON},'
     STATUS_HOLDS = (rf'(?i)`{re.escape(HOST)} status` mostra solo i trattenimenti registrati con '
                     rf'{re.escape(AUTO_ON)}(?=[.!?])')
     GENERAL_RULE = '](#ogni-cambio-con-un-passo-sullhost)'
@@ -1571,6 +1573,17 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         always = r'\b(?:sempre|in ogni caso|comunque)\b'
         self.assertRegex(after_pin, rf'{always}[^.!?]*{cleanup}|{cleanup}[^.!?]*{always}',
                          'Run cleanup even when the pin is skipped')
+
+    def test_auto_pin_requires_step_one_before_the_merge_on_every_host(self):
+        main = self.prose.split(self.MAIN, 1)[1]
+        before_merge = main.split(' - Dopo il merge,', 1)[0]
+        self.assert_in_order(
+            before_merge, self.AUTO_PIN_SCOPE, "prima del merge l'operatore apre la manutenzione",
+            f'imposta {self.AUTO_OFF}', 'completa il passo 1',
+            "La PR dell'advisory va mergiata solo dopo aver completato questi passaggi "
+            'su tutti gli host interessati.',
+        )
+        self.assertNotRegex(before_merge, r'(?i)\bse (?:è )?possibile\b')
 
     def test_fetch_precedes_ancestry_checks(self):
         previous = self.prose.split(self.CURRENT, 1)[-1].split(' - ', 1)[0]
@@ -1788,12 +1801,13 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertEqual(reenable_count, 1,
                          'Defer re-enabling to separate maintenance after checking host steps '
                          'through main’s head under the general rule')
+        before_cleanup = before_cleanup.replace(self.AUTO_PIN_SCOPE, '', 1)
         before_cleanup = re.sub(self.STATUS_HOLDS, '', before_cleanup, count=1)
         self.assertNotRegex(f'{before_cleanup} {before_end} {after_end}',
                             r'(?i)\[pin\]\s+auto\s*=\s*true\b'
                             r'|\briattiv\w* il pin automatico\b',
-                            'Only the status description and separate maintenance may mention '
-                            '[pin] auto = true')
+                            'Only the pre-merge rule, status description and separate '
+                            'maintenance may mention [pin] auto = true')
 
     def test_failed_step_leaves_maintenance_open(self):
         self.assertRegex(
@@ -1842,7 +1856,7 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Keep auto-pin off at rollback, and turn it off again if re-enabled')
 
     def test_tag_upgrade_and_rollback_follow_666(self):
-        tag = self.prose.split('**Progetti che seguono `main`.**', 1)[0]
+        tag = self.prose.split(self.MAIN, 1)[0]
         tag = tag.split('**Progetti con `SOURCE_REF`.**', 1)[-1]
         upgrade, _, rollback = tag.partition('[rollback del tag]')
         self.assertRegex(upgrade, r'(?i)(?<!non )\brichiede un tag di partenza con #705\b')

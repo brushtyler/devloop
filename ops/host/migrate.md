@@ -4325,9 +4325,16 @@ prima di iniziare se è già stata chiusa. Rimettere nell'overlay gli argomenti,
 Al passo 6 del rollback, dopo il ripristino degli argomenti, chiudere con `maintenance end`.
 Prima del passo 6, non eseguire `maintenance end` né `systemctl start`.
 
-**Progetti che seguono `main`.** Iniziare prima del merge, se possibile, o appena possibile
-dopo. Il pin automatico può partire al tick successivo al merge perché la PR dell'advisory è
-priva del marker con `host_step`.
+**Progetti che seguono `main`.** Su ogni host in cui il progetto segue `main` con
+`[pin] auto = true`, prima del merge l'operatore apre la manutenzione, imposta
+`[pin] auto = false` nell'overlay e completa il passo 1 (git 2.38 o successivo con
+`DEVLOOP_PATH` composto da directory assolute, rimozione degli argomenti dall'overlay e
+controllo di `prompts.adr.dir`). La PR dell'advisory va mergiata solo dopo aver completato
+questi passaggi su tutti gli host interessati. La PR è priva del marker `host_step`, quindi
+il pin automatico potrebbe partire al tick successivo al merge.
+Per i progetti senza pin automatico, il passo 1 va completato prima del pin manuale.
+Se il merge è già avvenuto e un host con pin automatico non è stato preparato, seguire subito
+la procedura qui sotto aprendo per prima cosa la manutenzione.
 
 - Aprire la [manutenzione dell'host](#ogni-cambio-con-un-passo-sullhost) per fermare
   `<SERVICE_NAME>`.
@@ -4351,7 +4358,7 @@ priva del marker con `host_step`.
   controlli di ascendenza della copia di prima e della copia in uso, con un codice diverso da
   0 e 1 aggiornare il clone con il fetch e ripetere il controllo. Se l'errore persiste, fermarsi
   e chiedere all'operatore.
-- Eseguire il passo 1 qui sotto, prima del merge se è ancora da fare.
+- Eseguire il passo 1 qui sotto.
 - Dopo il merge, aggiornare il clone con `devloop --project <progetto> fetch` (stesso ripiego
   indicato sopra). L'operatore sceglie lo SHA completo `<sha>` da fissare. Deve essere il commit
   del merge dell'advisory o un suo discendente. Da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`, eseguire
