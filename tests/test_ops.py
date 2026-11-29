@@ -2018,12 +2018,13 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         tag_check = re.search(r'(?i)(?:^|(?<=[.!?] ))(?:Ripetere|Eseguire di nuovo) il passo 4 '
                               r'della procedura del tag \(`check-host\.sh`\)\.', source)
         self.assertIsNotNone(tag_check, 'Repeat tag step 4 unconditionally after rerunning setup')
-        self.assertNotRegex(source,
-                            r'(?i)\b(?:solo|soltanto|esclusivamente) se il `--dry-run` '
-                            r'segnala modifiche\b', 'Tag step 4 cannot depend on the dry run')
         reread = re.search(r"(?i)\bl['’]operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato "
                            r'e (?:poi )?ripete (?:il controllo|la verifica)\b', source)
         self.assertIsNotNone(reread, 'Reread the regenerated PATH and repeat the check')
+        self.assertEqual(source[tag_check.end():reread.start()].strip(), '',
+                         'Reread the regenerated PATH immediately after repeating tag step 4')
+        self.assertEqual(source.count('--dry-run'), 1,
+                         'Mention --dry-run only in the tag setup instruction')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
         self.assert_in_order(step, main_stop[0], source_check, tag_checkout, tag_setup,
