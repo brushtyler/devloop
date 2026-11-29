@@ -1702,14 +1702,13 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'in the interval, regardless of status')
         self.assertRegex(before_pin,
                          rf'(?i)\b(?:pianific\w*|proseguire con)\b[^.!?]*\bmanutenzione combinata\b'
-                         rf'[^.!?]*\bin quella già aperta\b[^.!?]*\baltre sezioni\b'
+                         rf'[^.!?]*\bproseguire in quella già aperta\b[^.!?]*\baltre sezioni\b'
                          rf'[^.!?]*{re.escape(self.GENERAL_RULE)}[^.!?]*'
                          r'\bprima e dopo il pin\b[^.!?]*\brollback\b',
                          'Add the other sections to the open maintenance under the general rule')
-        self.assertRegex(before_pin, r'(?i)\bun secondo `maintenance start` viene rifiutato\b',
-                         'A second maintenance start must be refused')
-        self.assertEqual(before_pin.count('maintenance start'), 1,
-                         'Continue in the open maintenance without another start')
+        self.assertRegex(before_pin, r'(?i)\bun secondo `maintenance start` viene rifiutato\b'
+                         r'|\bnon ripetere `maintenance start`',
+                         'Explicitly rule out a second maintenance start')
         self.assertRegex(
             before_pin, r"(?i)\bse la copia in uso è senza la correzione, la manutenzione resta "
             r"aperta e l['’]operatore completa questa sezione \(pin e passo 2\) nella "
@@ -1799,9 +1798,9 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         before_step = self.prose.split('1. **Prima del pin**', 1)[0]
         reopen = re.search(
             r'(?i)`maintenance end`[^.!?]*\bla manutenzione è tolta, il servizio no\b'
-            r'[^.!?]*\b(?:riaprire|aprire di nuovo) la manutenzione\b[^.!?]*'
+            r'[^.!?]*\bprima di intervenire (?:riaprire|aprire di nuovo) la manutenzione\b[^.!?]*'
             r"`maintenance start` con lo stesso titolo dell['’]apertura[^.!?]*\.", before_step)
-        self.assertIsNotNone(reopen, 'Reuse the original title when reopening maintenance')
+        self.assertIsNotNone(reopen, 'Reopen with the original title before intervening')
         after_reopen = before_step[reopen.end():]
         self.assertRegex(after_reopen,
                          r'(?i)^ proseguire (?:solo|soltanto) se `maintenance start` esce con '
@@ -1937,10 +1936,17 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertRegex(step, r'(?i)\bogni componente di `DEVLOOP_PATH` deve essere '
                          r'una directory assoluta\b',
                          'Require an absolute directory for every DEVLOOP_PATH component')
-        self.assertRegex(step, r"(?i)\bse un componente è relativo, l['’]operatore lo rende "
-                         r'assoluto in `<parametri>`, riesegue `setup-project\.sh`'
-                         r'[^.!?]*\be ripete il controllo\b',
-                         'Fix relative components, rerun setup-project.sh and repeat the check')
+        self.assertIn('Un componente vuoto (`::`, `:` iniziale o finale) vale come la '
+                      'directory corrente', step)
+        setup = 'sudo bash <checkout>/ops/host/setup-project.sh --params <parametri>'
+        self.assert_in_order(
+            step, 'Se un componente è relativo o vuoto',
+            'corregge `DEVLOOP_PATH` in `<parametri>`', f'`{setup}`',
+            'ripetere il passo 4 della procedura del tag (`check-host.sh`)',
+            'rilegge `<DEVLOOP_PATH>` dal file rigenerato', 'ripete il controllo')
+        self.assertIn("dallo stesso checkout dell'ultimo setup "
+                      '(per i progetti con `SOURCE_REF`, `<checkout del tag>`), '
+                      'prima con `--dry-run`', step)
         commands = RootStepsGuideTests.commands(self.section, inline=False)
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')

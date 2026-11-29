@@ -4408,9 +4408,14 @@ L'operatore decide se correggere la causa e ripetere il passo o fare il rollback
 
 1. **Prima del pin**, controllare come root che il servizio usi git 2.38 o successivo.
    Ogni componente di `DEVLOOP_PATH` deve essere una directory assoluta, perché `sparse-checkout`
-   esegue git dal worktree. Se un componente è relativo, l'operatore lo rende assoluto in
-   `<parametri>`, riesegue `setup-project.sh` per rigenerare il file di progetto del comando
-   dell'host e l'unità, rilegge `<DEVLOOP_PATH>` dal file rigenerato e ripete il controllo.
+   esegue git dal worktree. Un componente vuoto (`::`, `:` iniziale o finale) vale come la
+   directory corrente. Se un componente è relativo o vuoto, l'operatore corregge `DEVLOOP_PATH`
+   in `<parametri>` e riesegue `sudo bash <checkout>/ops/host/setup-project.sh --params <parametri>`
+   dallo stesso checkout dell'ultimo setup (per i progetti con `SOURCE_REF`, `<checkout del tag>`),
+   prima con `--dry-run`, per rigenerare il file di progetto del comando dell'host e l'unità.
+   Senza `--params`, lo script legge `ops/params.env` e può riconfigurare un altro progetto.
+   Per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura del tag (`check-host.sh`).
+   L'operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato e ripete il controllo.
 
    ```bash
    cd <DEVLOOP_CLONE>
