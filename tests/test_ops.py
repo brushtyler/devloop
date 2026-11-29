@@ -2023,6 +2023,7 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertIsNotNone(reread, 'Reread the regenerated PATH and repeat the check')
         self.assertEqual(source[tag_check.end():reread.start()].strip(), '',
                          'Reread the regenerated PATH immediately after repeating tag step 4')
+        self.assertEqual(source[reread.end():].strip(), '.', 'End after repeating the PATH check')
         self.assertEqual(source.count('--dry-run'), 1,
                          'Mention --dry-run only in the tag setup instruction')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
