@@ -1964,6 +1964,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             rf"\bdopo `{re.escape(tag_pin)}`[^.!?]*\bprima (?:dell['’]avvio|di (?:ri)?avviare)\b",
             'Restore arguments after pinning the previous tag and before starting the service')
 
+    def test_default_project_parameters(self):
+        self.assertIn('Se `PROJECT` è vuoto, il file è `params-_default.env` e il comando '
+                      'prende `--project _default`.', self.prose)
+
     def test_check_git_version_with_service_path_from_clone(self):
         step = self.prose.split('1. **Prima del pin**', 1)[-1].split('2. **Dopo il pin', 1)[0]
         instructions = step.split('```bash', 1)[0]
@@ -1984,16 +1988,20 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             r'(?=[^.!?]*\bse un componente è relativo o vuoto\b)'
             r'[^.!?]*(?<!non )\bfermarsi\b[^.!?]*\.', before_source)
         self.assertIsNotNone(main_stop, 'Stop on main if a PATH component is relative or empty')
+        warning = ('`setup-project.sh` a una revisione sola. Gli script che esegue non '
+                   'girano sempre insieme, e il rilancio può riportare indietro o avanti i '
+                   "sudoers, le copie di root di `ops/` e il comando condiviso dell'host.")
+        main_warning = re.search(r'(?:^|(?<=[.!?] ))(?:Non rilanciare|Evitare di rilanciare) '
+                                 rf'{re.escape(warning)}', before_source)
+        self.assertIsNotNone(main_warning, 'Warn projects following main against rerunning setup')
         self.assert_in_order(
             before_source, main_stop[0],
             'La correzione di `DEVLOOP_PATH` è fuori da questa sezione.',
             "L'operatore lo corregge con la procedura che lo installa, poi riprende dal passo 1.",
-            'Non rilanciare `setup-project.sh` a una revisione sola. Gli script che esegue non '
-            'girano sempre insieme, e il rilancio può riportare indietro i sudoers, le copie '
-            "di root di `ops/` e il comando condiviso dell'host.")
-        self.assertNotRegex(before_source,
-                            r'(?i)(?<!non )\b(?:rilanci|riesegu|esegu)\w*\b[^.!?]*\bsetup\b',
-                            'Step 1 must not instruct projects following main to rerun setup')
+            main_warning[0])
+        self.assertNotRegex(before_source.replace(main_warning[0], '', 1),
+                            r'(?i)\bsetup-[\w-]+\.sh\b|\bsetup\b',
+                            'The warning is the only mention of setup for projects following main')
         self.assertTrue(source.startswith(
             ", se un componente è relativo o vuoto, l'operatore corregge `DEVLOOP_PATH` in "
             '`<parametri>` e usa `<checkout del tag>` come nella procedura del tag.'))
@@ -2007,16 +2015,19 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             r'(?i)(?:^|[.!?] )(?:per `<parametri>` usare un percorso assoluto|'
             r'usare un percorso assoluto per `<parametri>`)\.', source)
         self.assertIsNotNone(absolute_params, 'Require an absolute path for <parametri>')
-        tag_check = 'Ripetere il passo 4 della procedura del tag (`check-host.sh`)'
-        self.assertRegex(source, rf'(?i)(?:^|[.!?] ){re.escape(tag_check)}\.',
-                         'Repeat tag step 4 unconditionally after rerunning setup')
+        tag_check = re.search(r'(?i)(?:^|(?<=[.!?] ))(?:Ripetere|Eseguire di nuovo) il passo 4 '
+                              r'della procedura del tag \(`check-host\.sh`\)\.', source)
+        self.assertIsNotNone(tag_check, 'Repeat tag step 4 unconditionally after rerunning setup')
+        self.assertNotRegex(source,
+                            r'(?i)\b(?:solo|soltanto|esclusivamente) se il `--dry-run` '
+                            r'segnala modifiche\b', 'Tag step 4 cannot depend on the dry run')
         reread = re.search(r"(?i)\bl['’]operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato "
                            r'e (?:poi )?ripete (?:il controllo|la verifica)\b', source)
         self.assertIsNotNone(reread, 'Reread the regenerated PATH and repeat the check')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
         self.assert_in_order(step, main_stop[0], source_check, tag_checkout, tag_setup,
-                             absolute_params[0], tag_check, reread[0], git_version)
+                             absolute_params[0], tag_check[0], reread[0], git_version)
         self.assertEqual(step.count(setup), 1)
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')
         self.assert_in_order('\n'.join(commands), 'cd <DEVLOOP_CLONE>', git_version)

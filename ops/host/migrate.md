@@ -4426,8 +4426,8 @@ L'operatore decide se correggere la causa e ripetere il passo o fare il rollback
    La correzione di `DEVLOOP_PATH` è fuori da questa sezione. L'operatore lo corregge con la
    procedura che lo installa, poi riprende dal passo 1.
    Non rilanciare `setup-project.sh` a una revisione sola. Gli script che esegue non girano
-   sempre insieme, e il rilancio può riportare indietro i sudoers, le copie di root di `ops/`
-   e il comando condiviso dell'host.
+   sempre insieme, e il rilancio può riportare indietro o avanti i sudoers, le copie di root
+   di `ops/` e il comando condiviso dell'host.
 
    Per i progetti con `SOURCE_REF`, se un componente è relativo o vuoto, l'operatore corregge
    `DEVLOOP_PATH` in `<parametri>` e usa `<checkout del tag>` come nella procedura del tag.
