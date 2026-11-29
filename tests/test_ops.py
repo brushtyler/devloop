@@ -1706,6 +1706,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          rf'[^.!?]*{re.escape(self.GENERAL_RULE)}[^.!?]*'
                          r'\bprima e dopo il pin\b[^.!?]*\brollback\b',
                          'Add the other sections to the open maintenance under the general rule')
+        self.assertRegex(before_pin, r'(?i)\bun secondo `maintenance start` viene rifiutato\b',
+                         'A second maintenance start must be refused')
+        self.assertEqual(before_pin.count('maintenance start'), 1,
+                         'Continue in the open maintenance without another start')
         self.assertRegex(
             before_pin, r"(?i)\bse la copia in uso è senza la correzione, la manutenzione resta "
             r"aperta e l['’]operatore completa questa sezione \(pin e passo 2\) nella "
@@ -1792,12 +1796,21 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             r"[^.!?]*\bprima della chiusura\b[^.!?]*"
             r"(?:lascia\w* aperta la manutenzione|manutenzione (?:resta|rimane) aperta)",
             'A step that fails before closing must leave maintenance open for the operator')
-        self.assertRegex(
-            self.prose, r'(?i)`maintenance end`[^.!?]*\bla manutenzione è tolta, il servizio no\b'
-            r'[^.!?]*\b(?:riaprire|aprire di nuovo) la manutenzione prima di intervenire\. '
-            r'proseguire solo se `maintenance start` esce con codice 0(?=[.!?])',
-            'If maintenance end removes maintenance but fails to start the service, reopen '
-            'maintenance and proceed only if maintenance start exits with code 0')
+        before_step = self.prose.split('1. **Prima del pin**', 1)[0]
+        reopen = re.search(
+            r'(?i)`maintenance end`[^.!?]*\bla manutenzione è tolta, il servizio no\b'
+            r'[^.!?]*\b(?:riaprire|aprire di nuovo) la manutenzione\b[^.!?]*'
+            r"`maintenance start` con lo stesso titolo dell['’]apertura[^.!?]*\.", before_step)
+        self.assertIsNotNone(reopen, 'Reuse the original title when reopening maintenance')
+        after_reopen = before_step[reopen.end():]
+        self.assertRegex(after_reopen,
+                         r'(?i)^ proseguire (?:solo|soltanto) se `maintenance start` esce con '
+                         r'codice 0(?=[.!?:])',
+                         'Continue after reopening only if maintenance start exits with code 0')
+        self.assertRegex(after_reopen,
+                         r"(?i)(?:^|[.!?])\s+(?:riferire|segnalare|riportare) "
+                         r"all['’]operatore ogni altro esito\b",
+                         'Report every other maintenance start outcome to the operator')
 
     def test_main_rollback_restores_arguments_before_closing_maintenance(self):
         rollback = self.prose.split('**Rollback.**', 1)[-1]
@@ -1918,8 +1931,16 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'Restore arguments after pinning the previous tag and before starting the service')
 
     def test_check_git_version_with_service_path_from_clone(self):
-        self.assertRegex(self.prose, r'(?i)\bgit 2\.38\b',
+        step = self.prose.split('1. **Prima del pin**', 1)[-1].split('```bash', 1)[0]
+        self.assertRegex(step, r'(?i)\bgit 2\.38\b',
                          'Step 1 must require git 2.38 or later')
+        self.assertRegex(step, r'(?i)\bogni componente di `DEVLOOP_PATH` deve essere '
+                         r'una directory assoluta\b',
+                         'Require an absolute directory for every DEVLOOP_PATH component')
+        self.assertRegex(step, r"(?i)\bse un componente è relativo, l['’]operatore lo rende "
+                         r'assoluto in `<parametri>`, riesegue `setup-project\.sh`'
+                         r'[^.!?]*\be ripete il controllo\b',
+                         'Fix relative components, rerun setup-project.sh and repeat the check')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')

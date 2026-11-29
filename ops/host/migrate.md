@@ -4398,15 +4398,19 @@ verificato i passi sull'host dei merge fino alla testa di `main` secondo la
 [regola generale](#ogni-cambio-con-un-passo-sullhost).
 
 Se un passo fallisce prima della chiusura, lasciare aperta la manutenzione. Se `maintenance end`
-fallisce con il messaggio «la manutenzione è tolta, il servizio no», riaprire la manutenzione
-prima di intervenire. Proseguire solo se `maintenance start` esce con codice 0. Il comando può
-rifiutarsi prima di `systemctl stop`, per esempio se la manutenzione è già aperta. Riferire
-all'operatore ogni altro esito del comando, l'errore e le eventuali directory segnalate.
+fallisce con il messaggio «la manutenzione è tolta, il servizio no», prima di intervenire
+riaprire la manutenzione eseguendo `maintenance start` con lo stesso titolo dell'apertura
+(`"<sezioni>"` o il titolo di questa sezione). Proseguire solo se `maintenance start` esce con
+codice 0. Il comando può rifiutarsi prima di `systemctl stop`, per esempio se la manutenzione
+è già aperta. Riferire all'operatore ogni altro esito del comando, l'errore e le eventuali
+directory segnalate.
 L'operatore decide se correggere la causa e ripetere il passo o fare il rollback.
 
-1. **Prima del pin**, controllare come root che il servizio usi git 2.38 o successivo. Il
-   servizio e il comando dell'host partono da `<DEVLOOP_CLONE>`, da cui si risolvono anche i
-   componenti relativi di `DEVLOOP_PATH`.
+1. **Prima del pin**, controllare come root che il servizio usi git 2.38 o successivo.
+   Ogni componente di `DEVLOOP_PATH` deve essere una directory assoluta, perché `sparse-checkout`
+   esegue git dal worktree. Se un componente è relativo, l'operatore lo rende assoluto in
+   `<parametri>`, riesegue `setup-project.sh` per rigenerare il file di progetto del comando
+   dell'host e l'unità, rilegge `<DEVLOOP_PATH>` dal file rigenerato e ripete il controllo.
 
    ```bash
    cd <DEVLOOP_CLONE>
