@@ -4332,6 +4332,8 @@ Prima del passo 6, non eseguire `maintenance end` né `systemctl start`.
 controllo di `prompts.adr.dir`). La PR dell'advisory va mergiata solo dopo aver completato
 questi passaggi su tutti gli host interessati. La PR è priva del marker `host_step`, quindi
 il pin automatico potrebbe partire al tick successivo al merge.
+L'attesa del merge è prevista e può superare il timeout della manutenzione su ciascun host.
+Chiudere la manutenzione solo alla fine della procedura, anche se arriva l'avviso di scadenza.
 Per i progetti senza pin automatico, il passo 1 va completato prima del pin manuale.
 Se il merge è già avvenuto e un host con pin automatico non è stato preparato, seguire subito
 la procedura qui sotto aprendo per prima cosa la manutenzione.
@@ -4417,13 +4419,19 @@ L'operatore decide se correggere la causa e ripetere il passo o fare il rollback
    Ogni componente di `DEVLOOP_PATH` deve essere una directory assoluta, perché `sparse-checkout`
    esegue git dal worktree. Un componente vuoto (`::`, `:` iniziale o finale) vale come la
    directory corrente. Se un componente è relativo o vuoto, l'operatore corregge `DEVLOOP_PATH`
-   in `<parametri>` e riesegue `sudo bash <checkout>/ops/host/setup-project.sh --params <parametri>`
-   dallo stesso checkout e alla stessa revisione dell'ultimo setup (per `main`, la revisione
-   della copia in uso o dell'ultimo setup, per `SOURCE_REF`, `<checkout del tag>` a `<tag nuovo>`),
-   prima con `--dry-run`, per rigenerare il file di progetto del comando dell'host e l'unità.
-   Prima del rilancio, verificare con `git -C <checkout> rev-parse HEAD` che la revisione
-   coincida con quella attesa e, se non coincide o non è verificabile, fermarsi e chiedere
-   all'operatore.
+   in `<parametri>` e verifica il checkout prima di rilanciare il setup.
+
+   - Per i progetti che seguono `main`, l'operatore conferma la revisione effettivamente usata
+     per l'ultimo setup. Gli script di setup non la registrano. Se l'operatore non può
+     confermarla, fermarsi. Proseguire solo se `git -C <checkout> status --porcelain` riesce e
+     non stampa nulla e `git -C <checkout> rev-parse HEAD` stampa la revisione confermata.
+   - Per i progetti con `SOURCE_REF`, usare `<checkout del tag>` come nella procedura del tag.
+     Proseguire solo se `git -C <checkout del tag> describe --tags --exact-match HEAD` stampa
+     `<tag nuovo>` e `git -C <checkout del tag> status --porcelain` riesce e non stampa nulla.
+
+   Dalla radice del checkout verificato, rieseguire
+   `sudo bash ops/host/setup-project.sh --params <parametri>`, prima con `--dry-run`, per
+   rigenerare il file di progetto del comando dell'host e l'unità.
    Senza `--params`, lo script legge `ops/params.env` e può riconfigurare un altro progetto.
    Per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura del tag (`check-host.sh`).
    L'operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato e ripete il controllo.
