@@ -4379,10 +4379,9 @@ priva del marker con `host_step`.
   nella manutenzione combinata. In alternativa, da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`,
   eseguire `git merge-base --is-ancestor <commit del merge> <sha12 in uso>` e ripetere il
   controllo `--first-parent` sostituendo `<sha>` con `<sha12 in uso>`.
-  Dopo aver eseguito il passo 2 di questa sezione, chiudere con
-  `devloop --project <progetto> maintenance end` solo se il primo controllo esce con codice 0,
-  il secondo stampa lo SHA e l'operatore conferma che tutti i passi sull'host richiesti dalla
-  copia in uso sono completati.
+  Se il primo controllo esce con codice 0 e il secondo stampa lo SHA, eseguire il passo 2.
+  Poi chiudere con `devloop --project <progetto> maintenance end` solo se l'operatore conferma
+  che tutti i passi sull'host richiesti dalla copia in uso sono completati.
   Altrimenti, lasciare aperta la manutenzione per quella combinata. Il comando riavvia il
   servizio sulla copia in uso con `[pin] auto = false` e gli argomenti già tolti.
   Senza altri passi sull'host, proseguire secondo l'esito del controllo fra `<sha>` e

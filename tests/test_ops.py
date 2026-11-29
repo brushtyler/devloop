@@ -1487,8 +1487,9 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
     FIRST_PARENT = ("sudo -u <DEVLOOP_USER> -H sh -c 'cd \"<DEVLOOP_CLONE>\" && "
                     "git rev-list --first-parent origin/main | "
                     "grep -Fx \"$(git rev-parse <sha>)\"'")
-    REPEAT_FIRST_PARENT = (r'\bripetere il controllo `--first-parent` '
-                           r'sostituendo `<sha>` con `<sha12 in uso>`')
+    REPEAT_FIRST_PARENT = r'\bripetere il controllo `--first-parent`(?P<sha_clause>[^.!?]*)\.'
+    FIRST_PARENT_CURRENT_SHA = (r'(?i)^ (?:sostituendo `<sha>` con `<sha12 in uso>`'
+                                r'|usando `<sha12 in uso>` al posto di `<sha>`)$')
     MISSING_SHA_STOP = (r'(?i)(?:^|[.!?]\s+)(?=[^.!?]*\bSHA\b)'
                         r'(?=[^.!?]*(?<!non )\bferm\w*\b)'
                         r'[^.!?]*\b(?:non (?:stamp\w*|compar\w*|è stato stampato)|in assenza)\b')
@@ -1673,6 +1674,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                                   rf'{self.REPEAT_FIRST_PARENT}', skip_pin)
         self.assertIsNotNone(current_check,
                              'Check the current SHA on first-parent history before skipping pin')
+        self.assertRegex(current_check['sha_clause'], self.FIRST_PARENT_CURRENT_SHA,
+                         'Use the current SHA for the first-parent check before skipping pin')
         self.assertRegex(skip_pin[current_check.end():], self.MISSING_SHA_STOP,
                          'Stop if the current SHA is absent from the first-parent history')
         self.assertRegex(decision, rf'{outcome}1\b[,:]?\s+(?:eseguire|si esegue) '
@@ -1713,18 +1716,23 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Document exactly one conditional maintenance end after the other-PR stop')
         alternative_checks = re.search(
             rf'(?i)`<DEVLOOP_CLONE>` come `DEVLOOP_USER`[^.!?]*'
-            rf'`{re.escape(self.CURRENT_FIX_CHECK)}` e {self.REPEAT_FIRST_PARENT}\.', before_pin)
+            rf'`{re.escape(self.CURRENT_FIX_CHECK)}` e {self.REPEAT_FIRST_PARENT}', before_pin)
         self.assertIsNotNone(alternative_checks,
                              'Run both alternative close checks from the clone as DEVLOOP_USER')
+        self.assertRegex(alternative_checks['sha_clause'], self.FIRST_PARENT_CURRENT_SHA,
+                         'Use the current SHA for the alternative close first-parent check')
         alternative = before_pin[alternative_checks.end():]
-        self.assertRegex(alternative,
-                         r'(?i)^\s*dopo aver eseguito il passo 2 di questa sezione, chiudere con '
-                         rf'`{re.escape(self.END)}` solo se il primo controllo esce con codice 0\b'
-                         r'[^.!?]*\bsecondo\b[^.!?]*(?<!non )\bstampa\b[^.!?]*\bSHA\b'
-                         r"[^.!?]*\bl['’]operatore conferma\b[^.!?]*\bpassi sull['’]host\b"
-                         r'[^.!?]*\bcompletati\b',
-                         'Close only with both checks passing and required host steps completed '
-                         'and confirmed, after running step 2')
+        before_close, _, close_conditions = alternative.partition(f'`{self.END}`')
+        self.assertRegex(before_close,
+                         r'(?i)^\s*se il primo controllo esce con codice 0 e il secondo stampa '
+                         r'lo SHA, eseguire il passo 2(?: di questa sezione)?'
+                         r'(?:[;.] poi chiudere| prima di chiudere) con\s*$',
+                         'Run step 2 only after both checks pass and before the alternative close')
+        affirmative_clause = r'(?:(?!\bnon\b)[^.!?,;:])*'
+        self.assertRegex(close_conditions,
+                         rf"(?i)^ solo se l['’]operatore conferma che\b{affirmative_clause}"
+                         rf"\bpassi sull['’]host\b{affirmative_clause}\bsono completati(?=[.!?])",
+                         'Close only if the operator confirms the required host steps are complete')
         self.assertRegex(alternative, r'(?i)\baltrimenti\b[^.!?]*\baperta la manutenzione\b',
                          'Keep maintenance open if the alternative close conditions fail')
         self.assertRegex(before_pin, r'(?i)\briavvia il servizio sulla copia in uso\b[^.!?]*'
