@@ -4372,15 +4372,17 @@ priva del marker con `host_step`.
   se fra `<sha12 di prima>` e lo SHA che resta in uso (`<sha>` o `<sha12 in uso>` se si salta il
   pin) è stata mergiata un'altra PR con un passo sull'host. Se c'è un'altra PR con un
   passo sull'host nell'intervallo, fermarsi e lasciare aperta la manutenzione. L'operatore
-  può pianificare un'unica manutenzione combinata e proseguirla in quella già aperta, aggiungendo
-  le altre sezioni secondo la [regola generale](#ogni-cambio-con-un-passo-sullhost), con l'ordine
-  dei passi prima e dopo il pin e il rollback di ogni sezione. Se la copia in uso è senza la
-  correzione, la manutenzione resta aperta e l'operatore completa questa sezione (pin e passo 2)
-  nella manutenzione combinata. In alternativa, da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`,
+  può pianificare un'unica manutenzione combinata e proseguire in quella già aperta, aggiungendo
+  al proprio piano le altre sezioni secondo la
+  [regola generale](#ogni-cambio-con-un-passo-sullhost), con l'ordine dei passi prima e dopo il pin
+  e il rollback di ogni sezione. I titoli si registrano all'apertura e un secondo
+  `maintenance start` viene rifiutato. Se la copia in uso è senza la correzione, la manutenzione
+  resta aperta e l'operatore completa questa sezione (pin e passo 2) nella manutenzione combinata.
+  In alternativa, da `<DEVLOOP_CLONE>` come `DEVLOOP_USER`,
   eseguire `git merge-base --is-ancestor <commit del merge> <sha12 in uso>` e ripetere il
   controllo `--first-parent` sostituendo `<sha>` con `<sha12 in uso>`.
-  Se il primo controllo esce con codice 0 e il secondo stampa lo SHA, eseguire il passo 2.
-  Poi chiudere con `devloop --project <progetto> maintenance end` solo se l'operatore conferma
+  Se il primo controllo esce con codice 0 e il secondo stampa lo SHA, eseguire il passo 2;
+  poi chiudere con `devloop --project <progetto> maintenance end` solo se l'operatore conferma
   che tutti i passi sull'host richiesti dalla copia in uso sono completati.
   Altrimenti, lasciare aperta la manutenzione per quella combinata. Il comando riavvia il
   servizio sulla copia in uso con `[pin] auto = false` e gli argomenti già tolti.
@@ -4397,9 +4399,10 @@ verificato i passi sull'host dei merge fino alla testa di `main` secondo la
 
 Se un passo fallisce prima della chiusura, lasciare aperta la manutenzione. Se `maintenance end`
 fallisce con il messaggio «la manutenzione è tolta, il servizio no», riaprire la manutenzione
-prima di intervenire. `maintenance start` ferma comunque il servizio e si rifiuta se la
-manutenzione è ancora aperta. Riferire l'errore e le eventuali directory segnalate all'operatore,
-che decide se correggere la causa e ripetere il passo o fare il rollback.
+prima di intervenire. Proseguire solo se `maintenance start` esce con codice 0. Il comando può
+rifiutarsi prima di `systemctl stop`, per esempio se la manutenzione è già aperta. Riferire
+all'operatore ogni altro esito del comando, l'errore e le eventuali directory segnalate.
+L'operatore decide se correggere la causa e ripetere il passo o fare il rollback.
 
 1. **Prima del pin**, controllare come root che il servizio usi git 2.38 o successivo. Il
    servizio e il comando dell'host partono da `<DEVLOOP_CLONE>`, da cui si risolvono anche i

@@ -1730,10 +1730,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          'Run step 2 only after both checks pass and before the alternative close')
         affirmative_clause = r'(?:(?!\bnon\b)[^.!?,;:])*'
         self.assertRegex(close_conditions,
-                         rf"(?i)^ solo se l['’]operatore conferma che\b{affirmative_clause}"
-                         rf"\bpassi sull['’]host\b{affirmative_clause}\bsono completati(?=[.!?])",
-                         'Close only if the operator confirms the required host steps are complete')
-        self.assertRegex(alternative, r'(?i)\baltrimenti\b[^.!?]*\baperta la manutenzione\b',
+                         rf"(?i)^ solo se l['’]operatore conferma che tutti i passi sull['’]host\b"
+                         rf"{affirmative_clause}\bsono (?:stati )?completati(?=[.!?])",
+                         'Close only if the operator confirms all required host steps are complete')
+        self.assertRegex(close_conditions,
+                         r'(?i)\baltrimenti,?\s+lasciare aperta la manutenzione\b',
                          'Keep maintenance open if the alternative close conditions fail')
         self.assertRegex(before_pin, r'(?i)\briavvia il servizio sulla copia in uso\b[^.!?]*'
                          rf'{re.escape(self.AUTO_OFF)}[^.!?]*\bargomenti già tolti\b',
@@ -1793,9 +1794,10 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'A step that fails before closing must leave maintenance open for the operator')
         self.assertRegex(
             self.prose, r'(?i)`maintenance end`[^.!?]*\bla manutenzione è tolta, il servizio no\b'
-            r'[^.!?]*\b(?:riaprire|aprire di nuovo) la manutenzione prima di intervenire\b',
+            r'[^.!?]*\b(?:riaprire|aprire di nuovo) la manutenzione prima di intervenire\. '
+            r'proseguire solo se `maintenance start` esce con codice 0(?=[.!?])',
             'If maintenance end removes maintenance but fails to start the service, reopen '
-            'maintenance before intervening')
+            'maintenance and proceed only if maintenance start exits with code 0')
 
     def test_main_rollback_restores_arguments_before_closing_maintenance(self):
         rollback = self.prose.split('**Rollback.**', 1)[-1]
