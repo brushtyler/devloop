@@ -1587,8 +1587,9 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         )
         self.assertNotRegex(introduction, r'(?i)\bse (?:è )?possibile\b')
         self.assertRegex(introduction,
-                         r'(?i)(?<!non )\bchiudere la manutenzione solo alla fine '
-                         r'della procedura\b')
+                         r"(?i)(?:^|[.!?] )chiudere la manutenzione solo alla fine "
+                         r"della procedura, anche se arriva l['’]avviso di scadenza\.",
+                         'Keep maintenance open until the procedure ends, even at timeout')
         self.assertRegex(introduction,
                          r'(?i)\bPer i progetti senza pin automatico,? il passo 1 '
                          r'va completato prima del pin manuale[.!?]')
@@ -1974,45 +1975,38 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertIn('Un componente vuoto (`::`, `:` iniziale o finale) vale come la '
                       'directory corrente', instructions)
         setup = 'sudo bash ops/host/setup-project.sh --params <parametri>'
-        self.assertRegex(
-            instructions, r"(?i)\bse un componente è relativo o vuoto, l['’]operatore corregge "
-            r'`DEVLOOP_PATH` in `<parametri>` e verifica il checkout prima di rilanciare il setup',
-            'Correct DEVLOOP_PATH and check the checkout before rerunning setup')
-        main_check = 'Per i progetti che seguono `main`'
-        source_check = 'Per i progetti con `SOURCE_REF`, usare `<checkout del tag>`'
-        before_main, _, branches = instructions.partition(main_check)
+        main_stop = ('Per i progetti che seguono `main`, se un componente è relativo o vuoto, '
+                     'fermarsi.')
+        source_check = 'Per i progetti con `SOURCE_REF`'
+        before_source, _, source = instructions.partition(source_check)
         self.assertIn("Se l'agent dell'host trova un componente relativo o vuoto, si ferma e lo "
-                      "segnala all'operatore.", before_main)
-        main = branches.partition(source_check)[0]
-        self.assertNotIn('copia in uso', main)
-        self.assertIn("l'operatore conferma la revisione effettivamente usata per l'ultimo setup",
-                      main)
-        self.assertIn("Gli script di setup non la registrano. Se l'operatore non può confermarla, "
-                      'fermarsi.', main)
-        self.assertIn("L'operatore porta un worktree separato (`<worktree separato>`) a quella "
-                      'revisione e rilancia il setup da lì, lasciando `<checkout>` su '
-                      '`origin/main`.', main)
-        git_checks = main.partition('Proseguire solo se ')[2]
-        self.assertIn('`git -C <worktree separato> status --porcelain` riesce e non stampa nulla',
-                      git_checks)
-        self.assertIn('`git -C <worktree separato> rev-parse HEAD` stampa la revisione confermata',
-                      git_checks)
-        source = instructions.partition(source_check)[2].partition(setup)[0]
-        self.assertIn('Proseguire solo se `git -C <checkout del tag> describe --tags '
-                      '--exact-match HEAD` stampa `<tag nuovo>` e `git -C <checkout del tag> '
-                      'status --porcelain` riesce e non stampa nulla.', source)
-        self.assertIn(f"Dalla radice del checkout verificato, l'operatore riesegue `{setup}`, "
-                      'prima con `--dry-run`', instructions)
-        absolute_params = 'Usare un percorso assoluto per `<parametri>`.'
-        tag_check = ('Per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura '
-                     'del tag (`check-host.sh`)')
+                      "segnala all'operatore.", before_source)
+        self.assert_in_order(before_source, main_stop,
+                             'La correzione di `DEVLOOP_PATH` è fuori da questa sezione.',
+                             'procedura che lo installa, poi riprende dal passo 1.')
+        self.assertNotRegex(before_source, r'(?i)\bsetup\b',
+                            'Step 1 must not rerun setup for projects following main')
+        self.assertTrue(source.startswith(
+            ", se un componente è relativo o vuoto, l'operatore corregge `DEVLOOP_PATH` in "
+            '`<parametri>` e usa `<checkout del tag>` come nella procedura del tag.'))
+        tag_checkout = ('Proseguire solo se `git -C <checkout del tag> describe --tags '
+                        '--exact-match HEAD` stampa `<tag nuovo>` e `git -C <checkout del tag> '
+                        'status --porcelain` riesce e non stampa nulla.')
+        tag_setup = (f"Dalla radice del checkout verificato, l'operatore riesegue `{setup}`, "
+                     'prima con `--dry-run`')
+        absolute_params = re.search(
+            r'(?i)(?:^|[.!?] )(?:per `<parametri>` usare un percorso assoluto|'
+            r'usare un percorso assoluto per `<parametri>`)\.', source)
+        self.assertIsNotNone(absolute_params, 'Require an absolute path for <parametri>')
+        tag_check = 'Ripetere il passo 4 della procedura del tag (`check-host.sh`)'
         reread = re.search(r"(?i)\bl['’]operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato "
-                           r'e (?:poi )?ripete (?:il controllo|la verifica)\b', instructions)
+                           r'e (?:poi )?ripete (?:il controllo|la verifica)\b', source)
         self.assertIsNotNone(reread, 'Reread the regenerated PATH and repeat the check')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
-        self.assert_in_order(step, main_check, source_check, setup, absolute_params, tag_check,
-                             reread[0], git_version)
+        self.assert_in_order(step, main_stop, source_check, tag_checkout, tag_setup,
+                             absolute_params[0], tag_check, reread[0], git_version)
+        self.assertEqual(step.count(setup), 1)
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')
         self.assert_in_order('\n'.join(commands), 'cd <DEVLOOP_CLONE>', git_version)
         after_version = step.partition(f'{git_version} ```')[2]

@@ -4419,25 +4419,22 @@ L'operatore decide se correggere la causa e ripetere il passo o fare il rollback
    Ogni componente di `DEVLOOP_PATH` deve essere una directory assoluta, perché `sparse-checkout`
    esegue git dal worktree. Un componente vuoto (`::`, `:` iniziale o finale) vale come la
    directory corrente. Se l'agent dell'host trova un componente relativo o vuoto, si ferma e lo
-   segnala all'operatore. Se un componente è relativo o vuoto, l'operatore corregge `DEVLOOP_PATH`
-   in `<parametri>` e verifica il checkout prima di rilanciare il setup.
+   segnala all'operatore.
 
-   - Per i progetti che seguono `main`, l'operatore conferma la revisione effettivamente usata
-     per l'ultimo setup. Gli script di setup non la registrano. Se l'operatore non può
-     confermarla, fermarsi. L'operatore porta un worktree separato (`<worktree separato>`) a
-     quella revisione e rilancia il setup da lì, lasciando `<checkout>` su `origin/main`.
-     Proseguire solo se `git -C <worktree separato> status --porcelain` riesce e non stampa nulla
-     e `git -C <worktree separato> rev-parse HEAD` stampa la revisione confermata.
-   - Per i progetti con `SOURCE_REF`, usare `<checkout del tag>` come nella procedura del tag.
-     Proseguire solo se `git -C <checkout del tag> describe --tags --exact-match HEAD` stampa
-     `<tag nuovo>` e `git -C <checkout del tag> status --porcelain` riesce e non stampa nulla.
+   Per i progetti che seguono `main`, se un componente è relativo o vuoto, fermarsi.
+   La correzione di `DEVLOOP_PATH` è fuori da questa sezione. L'operatore lo corregge con la
+   procedura che lo installa, poi riprende dal passo 1.
 
+   Per i progetti con `SOURCE_REF`, se un componente è relativo o vuoto, l'operatore corregge
+   `DEVLOOP_PATH` in `<parametri>` e usa `<checkout del tag>` come nella procedura del tag.
+   Proseguire solo se `git -C <checkout del tag> describe --tags --exact-match HEAD` stampa
+   `<tag nuovo>` e `git -C <checkout del tag> status --porcelain` riesce e non stampa nulla.
    Dalla radice del checkout verificato, l'operatore riesegue
    `sudo bash ops/host/setup-project.sh --params <parametri>`, prima con `--dry-run`, per
-   rigenerare il file di progetto del comando dell'host e l'unità. Usare un percorso assoluto
-   per `<parametri>`.
+   rigenerare il file di progetto del comando dell'host e l'unità.
+   Per `<parametri>` usare un percorso assoluto.
    Senza `--params`, lo script legge `ops/params.env` e può riconfigurare un altro progetto.
-   Per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura del tag (`check-host.sh`).
+   Ripetere il passo 4 della procedura del tag (`check-host.sh`).
    L'operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato e ripete il controllo.
 
    ```bash
