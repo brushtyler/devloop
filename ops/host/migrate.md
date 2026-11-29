@@ -4411,8 +4411,12 @@ L'operatore decide se correggere la causa e ripetere il passo o fare il rollback
    esegue git dal worktree. Un componente vuoto (`::`, `:` iniziale o finale) vale come la
    directory corrente. Se un componente è relativo o vuoto, l'operatore corregge `DEVLOOP_PATH`
    in `<parametri>` e riesegue `sudo bash <checkout>/ops/host/setup-project.sh --params <parametri>`
-   dallo stesso checkout dell'ultimo setup (per i progetti con `SOURCE_REF`, `<checkout del tag>`),
+   dallo stesso checkout e alla stessa revisione dell'ultimo setup (per `main`, la revisione
+   della copia in uso o dell'ultimo setup, per `SOURCE_REF`, `<checkout del tag>` a `<tag nuovo>`),
    prima con `--dry-run`, per rigenerare il file di progetto del comando dell'host e l'unità.
+   Prima del rilancio, verificare con `git -C <checkout> rev-parse HEAD` che la revisione
+   coincida con quella attesa e, se non coincide o non è verificabile, fermarsi e chiedere
+   all'operatore.
    Senza `--params`, lo script legge `ops/params.env` e può riconfigurare un altro progetto.
    Per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura del tag (`check-host.sh`).
    L'operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato e ripete il controllo.

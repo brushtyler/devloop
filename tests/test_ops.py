@@ -1938,30 +1938,45 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'Restore arguments after pinning the previous tag and before starting the service')
 
     def test_check_git_version_with_service_path_from_clone(self):
-        step = self.prose.split('1. **Prima del pin**', 1)[-1].split('```bash', 1)[0]
-        self.assertRegex(step, r'(?i)\bgit 2\.38\b',
+        step = self.prose.split('1. **Prima del pin**', 1)[-1].split('2. **Dopo il pin', 1)[0]
+        instructions = step.split('```bash', 1)[0]
+        self.assertRegex(instructions, r'(?i)\bgit 2\.38\b',
                          'Step 1 must require git 2.38 or later')
-        self.assertRegex(step, r'(?i)\bogni componente di `DEVLOOP_PATH` deve essere '
+        self.assertRegex(instructions, r'(?i)\bogni componente di `DEVLOOP_PATH` deve essere '
                          r'una directory assoluta\b',
                          'Require an absolute directory for every DEVLOOP_PATH component')
         self.assertIn('Un componente vuoto (`::`, `:` iniziale o finale) vale come la '
-                      'directory corrente', step)
+                      'directory corrente', instructions)
         setup = 'sudo bash <checkout>/ops/host/setup-project.sh --params <parametri>'
         self.assertRegex(
-            step, rf"(?i)\bse un componente è relativo o vuoto, l['’]operatore corregge "
-            rf'`DEVLOOP_PATH` in `<parametri>` e riesegue `{re.escape(setup)}`'
-            r'.*?[.!?] per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura '
-            r"del tag \(`check-host\.sh`\)\. l['’]operatore rilegge `<DEVLOOP_PATH>` "
-            r'dal file rigenerato e (?:poi )?ripete (?:il controllo|la verifica)(?=[.!?])',
-            'Correct DEVLOOP_PATH, rerun setup and tag step 4 when applicable, then reread '
-            'the regenerated PATH and repeat the check')
-        self.assertIn("dallo stesso checkout dell'ultimo setup "
-                      '(per i progetti con `SOURCE_REF`, `<checkout del tag>`), '
-                      'prima con `--dry-run`', step)
+            instructions, r"(?i)\bse un componente è relativo o vuoto, l['’]operatore corregge "
+            rf'`DEVLOOP_PATH` in `<parametri>` e riesegue `{re.escape(setup)}`',
+            'Correct DEVLOOP_PATH and rerun setup for a relative or empty component')
+        revision = "dallo stesso checkout e alla stessa revisione dell'ultimo setup"
+        revision_check = 'git -C <checkout> rev-parse HEAD'
+        tag_check = ('Per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura '
+                     'del tag (`check-host.sh`)')
+        self.assertIn("per `main`, la revisione della copia in uso o dell'ultimo setup, "
+                      'per `SOURCE_REF`, `<checkout del tag>` a `<tag nuovo>`', instructions)
+        self.assertIn('prima con `--dry-run`', instructions)
+        self.assertRegex(instructions, rf'(?i)\bprima del rilancio, verificare con '
+                         rf'`{re.escape(revision_check)}` che la revisione coincida con quella '
+                         r"attesa e, se non coincide o non è verificabile, fermarsi e chiedere "
+                         r"all['’]operatore\b",
+                         'Verify the setup revision first and stop for an unconfirmed revision')
+        reread = re.search(r"(?i)\bl['’]operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato "
+                           r'e (?:poi )?ripete (?:il controllo|la verifica)\b', instructions)
+        self.assertIsNotNone(reread, 'Reread the regenerated PATH and repeat the check')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
+        self.assert_in_order(step, setup, revision, revision_check, tag_check, reread[0],
+                             git_version)
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')
         self.assert_in_order('\n'.join(commands), 'cd <DEVLOOP_CLONE>', git_version)
+        after_version = step.partition(f'{git_version} ```')[2]
+        self.assertRegex(after_version, r'(?i)^\s*se la versione è precedente, '
+                         r'aggiornare git prima del pin[.!?]',
+                         'Require a Git update before pinning if the version is older')
 
     def test_overlay_search_shows_flags_and_operator_handles_overlay(self):
         commands = RootStepsGuideTests.commands(self.section, inline=False)
