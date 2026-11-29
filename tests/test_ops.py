@@ -1694,23 +1694,29 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'The operator must check PRs from the previous copy to the SHA that will stay in use')
         self.assertRegex(before_pin, self.STATUS_HOLDS,
                          'Status only shows holds recorded with auto-pin enabled')
-        self.assertRegex(before_pin, r"(?i)(?:^|[.!?] )se (?:c['’]è un['’]altra|ci sono altre) PR "
+        stop = re.search(r"(?i)(?:^|[.!?] )se (?:c['’]è un['’]altra|ci sono altre) PR "
                          r"con (?:un passo|passi) sull['’]host nell['’]intervallo,\s*"
                          r"(?:fermarsi e lasciare|ci si ferma e si lascia) aperta la manutenzione"
-                         r"(?=[.!?])",
-                         'Always stop and leave maintenance open for another PR with a host step '
-                         'in the interval, regardless of status')
-        self.assertRegex(before_pin,
-                         rf'(?i)\b(?:pianific\w*|proseguire con)\b[^.!?]*\bmanutenzione combinata\b'
-                         rf'[^.!?]*\bproseguire in quella già aperta\b[^.!?]*\baltre sezioni\b'
-                         rf'[^.!?]*{re.escape(self.GENERAL_RULE)}[^.!?]*'
+                         r"[.!?]", before_pin)
+        self.assertIsNotNone(stop,
+                             'Always stop and leave maintenance open for another PR with a host '
+                             'step in the interval, regardless of status')
+        combined = before_pin[stop.end():].split(' In alternativa,', 1)[0]
+        self.assertRegex(combined,
+                         r"(?i)^ l['’]operatore può pianificare (?:un['’]unica|una) "
+                         r'manutenzione combinata e proseguire in quella già aperta, aggiungendo '
+                         rf'[^.!?]*\baltre sezioni\b[^.!?]*{re.escape(self.GENERAL_RULE)}[^.!?]*'
                          r'\bprima e dopo il pin\b[^.!?]*\brollback\b',
                          'Add the other sections to the open maintenance under the general rule')
-        self.assertRegex(before_pin, r'(?i)\bun secondo `maintenance start` viene rifiutato\b'
-                         r'|\bnon ripetere `maintenance start`',
-                         'Explicitly rule out a second maintenance start')
+        no_second_start = (r'(?i)(?:^\s*|[.!?,;:] | e )'
+                           r'(?:un secondo `maintenance start` viene rifiutato'
+                           r'|non ripetere `maintenance start`)(?=[.!?;]|$)')
+        remaining, prohibitions = re.subn(no_second_start, '', combined)
+        self.assertGreater(prohibitions, 0, 'Explicitly rule out a second maintenance start')
+        self.assertNotRegex(remaining, r'(?i)\bmaintenance\s+start\b',
+                            'Do not start maintenance again in the combined branch')
         self.assertRegex(
-            before_pin, r"(?i)\bse la copia in uso è senza la correzione, la manutenzione resta "
+            combined, r"(?i)\bse la copia in uso è senza la correzione, la manutenzione resta "
             r"aperta e l['’]operatore completa questa sezione \(pin e passo 2\) nella "
             r"manutenzione combinata\.",
             'On an unfixed copy, keep maintenance open and complete the pin and step 2 together '
@@ -1797,9 +1803,11 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
             'A step that fails before closing must leave maintenance open for the operator')
         before_step = self.prose.split('1. **Prima del pin**', 1)[0]
         reopen = re.search(
-            r'(?i)`maintenance end`[^.!?]*\bla manutenzione è tolta, il servizio no\b'
-            r'[^.!?]*\bprima di intervenire (?:riaprire|aprire di nuovo) la manutenzione\b[^.!?]*'
-            r"`maintenance start` con lo stesso titolo dell['’]apertura[^.!?]*\.", before_step)
+            r'(?i)\bse `maintenance end` fallisce con il messaggio '
+            r'«la manutenzione è tolta, il servizio no», '
+            r'prima di (?:intervenire|ogni intervento),? (?:riaprire|aprire di nuovo) '
+            r'la manutenzione (?:eseguendo|con) `maintenance start` '
+            r"con lo stesso titolo dell['’]apertura(?: \([^.!?]*\))?\.", before_step)
         self.assertIsNotNone(reopen, 'Reopen with the original title before intervening')
         after_reopen = before_step[reopen.end():]
         self.assertRegex(after_reopen,
@@ -1939,11 +1947,14 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertIn('Un componente vuoto (`::`, `:` iniziale o finale) vale come la '
                       'directory corrente', step)
         setup = 'sudo bash <checkout>/ops/host/setup-project.sh --params <parametri>'
-        self.assert_in_order(
-            step, 'Se un componente è relativo o vuoto',
-            'corregge `DEVLOOP_PATH` in `<parametri>`', f'`{setup}`',
-            'ripetere il passo 4 della procedura del tag (`check-host.sh`)',
-            'rilegge `<DEVLOOP_PATH>` dal file rigenerato', 'ripete il controllo')
+        self.assertRegex(
+            step, rf"(?i)\bse un componente è relativo o vuoto, l['’]operatore corregge "
+            rf'`DEVLOOP_PATH` in `<parametri>` e riesegue `{re.escape(setup)}`'
+            r'.*?[.!?] per i progetti con `SOURCE_REF`, ripetere il passo 4 della procedura '
+            r"del tag \(`check-host\.sh`\)\. l['’]operatore rilegge `<DEVLOOP_PATH>` "
+            r'dal file rigenerato e (?:poi )?ripete (?:il controllo|la verifica)(?=[.!?])',
+            'Correct DEVLOOP_PATH, rerun setup and tag step 4 when applicable, then reread '
+            'the regenerated PATH and repeat the check')
         self.assertIn("dallo stesso checkout dell'ultimo setup "
                       '(per i progetti con `SOURCE_REF`, `<checkout del tag>`), '
                       'prima con `--dry-run`', step)
