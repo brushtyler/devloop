@@ -4298,7 +4298,8 @@ Dal file di parametri del progetto `<parametri>` ricavare `<SERVICE_NAME>`, `<ST
 `<DEVLOOP_CLONE>` e `<DEVLOOP_USER>`. Se `STATE_DIR` è relativo, risolverlo da `DEVLOOP_CLONE`.
 Leggere `<DEVLOOP_PATH>` dalla riga `DEVLOOP_PATH=` di
 `$DEVLOOP_PROJECTS_DIR/params-<progetto>.env`, il file che legge il comando dell'host
-(`ops/host/devloop-command`).
+(`ops/host/devloop-command`). Se `PROJECT` è vuoto, il file è `params-_default.env` e il comando
+prende `--project _default`.
 
 **Progetti con `SOURCE_REF`.** Questa sezione richiede un tag di partenza con #705 (`v0.5.0` o
 successivo). Prima del passo 1 della [procedura del tag
@@ -4424,13 +4425,17 @@ L'operatore decide se correggere la causa e ripetere il passo o fare il rollback
    Per i progetti che seguono `main`, se un componente è relativo o vuoto, fermarsi.
    La correzione di `DEVLOOP_PATH` è fuori da questa sezione. L'operatore lo corregge con la
    procedura che lo installa, poi riprende dal passo 1.
+   Non rilanciare `setup-project.sh` a una revisione sola. Gli script che esegue non girano
+   sempre insieme, e il rilancio può riportare indietro i sudoers, le copie di root di `ops/`
+   e il comando condiviso dell'host.
 
    Per i progetti con `SOURCE_REF`, se un componente è relativo o vuoto, l'operatore corregge
    `DEVLOOP_PATH` in `<parametri>` e usa `<checkout del tag>` come nella procedura del tag.
    Proseguire solo se `git -C <checkout del tag> describe --tags --exact-match HEAD` stampa
    `<tag nuovo>` e `git -C <checkout del tag> status --porcelain` riesce e non stampa nulla.
    Dalla radice del checkout verificato, l'operatore riesegue
-   `sudo bash ops/host/setup-project.sh --params <parametri>`, prima con `--dry-run`, per
+   `sudo bash ops/host/setup-project.sh --params <parametri>` (con `--coordinator` se il progetto
+   ha il coordinatore, come al passo 3 della procedura del tag), prima con `--dry-run`, per
    rigenerare il file di progetto del comando dell'host e l'unità.
    Per `<parametri>` usare un percorso assoluto.
    Senza `--params`, lo script legge `ops/params.env` e può riconfigurare un altro progetto.

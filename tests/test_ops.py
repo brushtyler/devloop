@@ -1975,36 +1975,47 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
         self.assertIn('Un componente vuoto (`::`, `:` iniziale o finale) vale come la '
                       'directory corrente', instructions)
         setup = 'sudo bash ops/host/setup-project.sh --params <parametri>'
-        main_stop = ('Per i progetti che seguono `main`, se un componente è relativo o vuoto, '
-                     'fermarsi.')
         source_check = 'Per i progetti con `SOURCE_REF`'
         before_source, _, source = instructions.partition(source_check)
         self.assertIn("Se l'agent dell'host trova un componente relativo o vuoto, si ferma e lo "
                       "segnala all'operatore.", before_source)
-        self.assert_in_order(before_source, main_stop,
-                             'La correzione di `DEVLOOP_PATH` è fuori da questa sezione.',
-                             'procedura che lo installa, poi riprende dal passo 1.')
-        self.assertNotRegex(before_source, r'(?i)\bsetup\b',
-                            'Step 1 must not rerun setup for projects following main')
+        main_stop = re.search(
+            r'(?i)(?:^|[.!?] )(?=[^.!?]*\bprogetti che seguono `main`)'
+            r'(?=[^.!?]*\bse un componente è relativo o vuoto\b)'
+            r'[^.!?]*(?<!non )\bfermarsi\b[^.!?]*\.', before_source)
+        self.assertIsNotNone(main_stop, 'Stop on main if a PATH component is relative or empty')
+        self.assert_in_order(
+            before_source, main_stop[0],
+            'La correzione di `DEVLOOP_PATH` è fuori da questa sezione.',
+            "L'operatore lo corregge con la procedura che lo installa, poi riprende dal passo 1.",
+            'Non rilanciare `setup-project.sh` a una revisione sola. Gli script che esegue non '
+            'girano sempre insieme, e il rilancio può riportare indietro i sudoers, le copie '
+            "di root di `ops/` e il comando condiviso dell'host.")
+        self.assertNotRegex(before_source,
+                            r'(?i)(?<!non )\b(?:rilanci|riesegu|esegu)\w*\b[^.!?]*\bsetup\b',
+                            'Step 1 must not instruct projects following main to rerun setup')
         self.assertTrue(source.startswith(
             ", se un componente è relativo o vuoto, l'operatore corregge `DEVLOOP_PATH` in "
             '`<parametri>` e usa `<checkout del tag>` come nella procedura del tag.'))
         tag_checkout = ('Proseguire solo se `git -C <checkout del tag> describe --tags '
                         '--exact-match HEAD` stampa `<tag nuovo>` e `git -C <checkout del tag> '
                         'status --porcelain` riesce e non stampa nulla.')
-        tag_setup = (f"Dalla radice del checkout verificato, l'operatore riesegue `{setup}`, "
-                     'prima con `--dry-run`')
+        tag_setup = (f"Dalla radice del checkout verificato, l'operatore riesegue `{setup}` "
+                     '(con `--coordinator` se il progetto ha il coordinatore, come al passo 3 '
+                     'della procedura del tag), prima con `--dry-run`')
         absolute_params = re.search(
             r'(?i)(?:^|[.!?] )(?:per `<parametri>` usare un percorso assoluto|'
             r'usare un percorso assoluto per `<parametri>`)\.', source)
         self.assertIsNotNone(absolute_params, 'Require an absolute path for <parametri>')
         tag_check = 'Ripetere il passo 4 della procedura del tag (`check-host.sh`)'
+        self.assertRegex(source, rf'(?i)(?:^|[.!?] ){re.escape(tag_check)}\.',
+                         'Repeat tag step 4 unconditionally after rerunning setup')
         reread = re.search(r"(?i)\bl['’]operatore rilegge `<DEVLOOP_PATH>` dal file rigenerato "
                            r'e (?:poi )?ripete (?:il controllo|la verifica)\b', source)
         self.assertIsNotNone(reread, 'Reread the regenerated PATH and repeat the check')
         commands = RootStepsGuideTests.commands(self.section, inline=False)
         git_version = 'sudo -u <DEVLOOP_USER> -H env PATH=<DEVLOOP_PATH> git --version'
-        self.assert_in_order(step, main_stop, source_check, tag_checkout, tag_setup,
+        self.assert_in_order(step, main_stop[0], source_check, tag_checkout, tag_setup,
                              absolute_params[0], tag_check, reread[0], git_version)
         self.assertEqual(step.count(setup), 1)
         self.assertIn(git_version, commands, 'Check git as DEVLOOP_USER with the service PATH')
