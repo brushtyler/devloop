@@ -348,6 +348,12 @@ In pause you start nothing that the pause stopped: no authorization, no priority
 devloop that waits for the loop; what waits for the loop waits for the resume. The watchdog of
 the roles tells the operator, once per pause, the work that waits.
 
+The operator may also pause the project with the roles off (#748): `devloop --project <project>
+pause --roles-off` waits until your wake-up waits in pause, then closes your session and writes
+`rest/roles-off`. You do nothing for it: wait in pause as above. The `resume` starts your session
+again with `start-role.sh`, still in pause, then ends the pause: begin with "At startup", and
+read the messages that arrived in `to-coordinator/` meanwhile, which the sentinel did not signal.
+
 ## Maintenance of the host
 
 A step on the host (a section of `ops/host/migrate.md`) runs inside the maintenance of the host
@@ -403,6 +409,10 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **In pause** (#685): during the pause of the operator, a role that waits with its state and its
   lock. The work waiting is no anomaly; the others of the rest stay. Once per pause, a line of
   information in its journal: «in pausa per ordine dell'operatore dal …», with the work waiting.
+- **Off** (#748): during a pause with the roles off by order of the operator (`rest/roles-off`
+  of root), every role. Closed sessions, locks not held, old heartbeats, signals of the sentinel
+  and messages in the mailboxes are no anomaly and no notice. Once per state, a line of
+  information in its journal: «ruoli spenti per ordine dell'operatore dal …».
 - **In maintenance** (#705): during the maintenance of the host, a role that waits with its
   state and its lock. The work waiting, the sentinel not active and its signals are no anomaly;
   the lock not held and an old message in its mailbox are. Once per maintenance, a line of
@@ -805,7 +815,8 @@ the mailbox.
   stream of the events, nor your cursor by hand.
 - Never run a step on the host: that is the agent of the host's, launched by the operator
   ([host runbook](host.md)).
-- Never open or close the pause of the operator (#685): never write or remove `rest/pause`.
+- Never open or close the pause of the operator (#685): never write or remove `rest/pause`, nor
+  `rest/roles-off` (#748).
 - Never open or close the maintenance of the host (#705): never write or remove
   `rest/maintenance`.
 - Never write to the roles of another project, devloop's repository included, nor read or write

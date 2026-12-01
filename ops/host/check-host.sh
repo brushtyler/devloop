@@ -1291,6 +1291,11 @@ pause=$(ops_pause_start) || pause=''
 if [ -n "$pause" ]; then
     say "  in pausa per ordine dell'operatore dal $(date -u -d "@$pause" +%Y-%m-%dT%H:%M:%SZ): devloop run non parte finché l'operatore non la toglie (devloop resume)"
 fi
+# I ruoli spenti per ordine dell'operatore (#748): le sessioni dei ruoli chiuse sono lo stato.
+roles_off=$(ops_roles_off) || roles_off=''
+if [ -n "$roles_off" ]; then
+    say "  ruoli spenti per ordine dell'operatore dal $(date -u -d "@${roles_off%% *}" +%Y-%m-%dT%H:%M:%SZ): le loro sessioni sono chiuse finché l'operatore non li riaccende (devloop resume)"
+fi
 # La manutenzione dell'host (#705): il servizio fermo è la manutenzione, finché non la si chiude.
 maintenance=$(ops_maintenance) || maintenance=''
 if [ -n "$maintenance" ]; then
@@ -1434,6 +1439,18 @@ for cli in claude codex agy; do
         cli_version "$AGENT_USER" "$exe"
     fi
 done
+# Le skill di sistema di codex (#743): codex le crea alla prima esecuzione, non al login; con
+# ~/.codex/skills sigillata non può più crearle, e a ogni avvio stampa un errore con `permission
+# denied`, che la prova dello strumento di shell conterebbe come un fallimento generico.
+CODEX_SKILLS_MISSING=0
+if [ -x "$AGENT_HOME/.local/bin/codex" ]; then
+    if [ -d "$AGENT_HOME/$CODEX_SYSTEM_SKILLS" ]; then
+        ok "$AGENT_HOME/$CODEX_SYSTEM_SKILLS esiste"
+    else
+        CODEX_SKILLS_MISSING=1
+        fail "$AGENT_HOME/$CODEX_SYSTEM_SKILLS non esiste: codex non è stato eseguito come $AGENT_USER prima della chiusura, e a ogni avvio si ferma con permission denied creando le sue skill di sistema. A loop fermo: setup-agent-user.sh --unseal, poi codex una volta con: $(codex_first_run_cmd); poi setup-agent-user.sh senza --unseal (ops/README.md, 5. Utente degli agent e CLI)"
+    fi
+fi
 if [ "$READ_ONLY" = 1 ]; then
     say '  prove delle CLI saltate (--read-only): nessuna CLI avviata'
 else
@@ -1441,7 +1458,12 @@ else
         [ -x "$AGENT_HOME/.local/bin/$cli" ] || continue
         case $cli in
             claude) shell_tool claude -p "$SHELL_PROMPT" --allowedTools 'Bash(git --version)' ;;
-            codex) shell_tool codex exec --skip-git-repo-check -s read-only "$SHELL_PROMPT" ;;
+            codex)
+                if [ "$CODEX_SKILLS_MISSING" = 1 ]; then
+                    say "  prova dello strumento di shell di codex saltata: manca $AGENT_HOME/$CODEX_SYSTEM_SKILLS (vedi sopra)"
+                else
+                    shell_tool codex exec --skip-git-repo-check -s read-only "$SHELL_PROMPT"
+                fi ;;
             agy) shell_tool agy -p "$SHELL_PROMPT" --output-format json \
                      --settings '{"permissions": {"allow": ["command(git --version)"]}}' ;;
         esac
@@ -1598,7 +1620,8 @@ fi
 # aperta senza battito recente (più vecchio di due periodi, come per il watchdog dei ruoli) né
 # riposo vivo (check_role_rest) è un avviso: la CLI può essere ferma, per esempio sulla domanda di fiducia della
 # cartella. Senza la sessione, una riga; con ACCESO=1 (il coordinatore acceso, #751) un errore:
-# il ruolo è configurato per girare, ma non gira. Come l'utente del ruolo, solo
+# il ruolo è configurato per girare, ma non gira; con i ruoli spenti per ordine dell'operatore
+# (#748, ops_roles_off) è lo stato, non un errore. Come l'utente del ruolo, solo
 # `tmux has-session`, che non avvia né cambia nulla; con --dry-run stampa soltanto.
 SESSION_PROBE='tmux has-session -t "=$1" >/dev/null 2>&1 && echo aperta'
 # rest_lock_held RUOLO: il lock del riposo del ruolo è tenuto (da role-wait.sh, in esclusiva, a
@@ -1651,7 +1674,11 @@ check_role_session() {
     fi
     open=$("${cmd[@]}" 2>/dev/null) || open=''
     if [ "$open" != aperta ]; then
-        if [ "${3:-0}" = 1 ]; then
+        # I ruoli spenti per ordine dell'operatore (#748): la sessione chiusa è lo stato, che solo
+        # devloop resume chiude riavviandola.
+        if ops_roles_off >/dev/null; then
+            ok "nessuna sessione $session di $user: il $role è spento per ordine dell'operatore (devloop resume lo riavvia)"
+        elif [ "${3:-0}" = 1 ]; then
             fail "nessuna sessione $session di $user: il $role è acceso ([roles.$role]) ma non gira con start-role.sh su questo host (#751): avviarlo (start-role.sh $role), o spegnerlo togliendo [roles.$role] dall'overlay a servizio fermo"
         else
             say "  nessuna sessione $session di $user: il $role non gira con start-role.sh su questo host"

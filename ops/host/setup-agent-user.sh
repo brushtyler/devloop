@@ -273,6 +273,17 @@ if [ "$UNSEAL" != 1 ]; then
         rm -f "$codex_new"
     fi
 
+    step "codex: le skill di sistema in ~/$CODEX_SYSTEM_SKILLS (#743)"
+    # codex le crea alla prima esecuzione, non al login: dopo la chiusura ~/.codex/skills è di
+    # root e codex non può più crearle. Lo script lo segnala con i passi, non esegue codex.
+    if ! [ -x "$AGENT_HOME/.local/bin/codex" ]; then
+        ok "codex non è installato: nessuna skill di sistema da controllare"
+    elif [ -d "$AGENT_HOME/$CODEX_SYSTEM_SKILLS" ]; then
+        ok "$AGENT_HOME/$CODEX_SYSTEM_SKILLS esiste"
+    else
+        todo "$AGENT_HOME/$CODEX_SYSTEM_SKILLS non c'è: codex crea le sue skill di sistema alla prima esecuzione, non al login, e con ~/.codex/skills chiusa non può più crearle (a ogni avvio un errore con permission denied, e check-host.sh fallisce). A loop fermo: rieseguire lo script con --unseal, eseguire codex una volta come $AGENT_USER con: $(codex_first_run_cmd); poi rieseguire lo script senza --unseal"
+    fi
+
     step "agy: trustedWorkspaces al più la directory dei worktree (#572)"
     # Il login interattivo di agy chiede di fidarsi della directory corrente, la home
     # dell'utente degli agent, che va rifiutata: l'utente degli agent non ha un clone suo, e i

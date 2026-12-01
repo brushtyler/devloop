@@ -33,6 +33,10 @@
 # dell'operatore). Non per gli eventi del flusso, il servizio fermo (lo ha fermato l'operatore), il
 # lavoro trattenuto né il controllo giornaliero. La fine della pausa la vede role-wait.sh da sé.
 #
+# Con i ruoli spenti per ordine dell'operatore (#748: COORDINATION_DIR/rest/roles-off, di root,
+# solo durante la pausa, ops_roles_off) la sentinella non scrive segnali di risveglio: le sessioni
+# dei ruoli sono chiuse, e i messaggi restano nelle caselle, che i ruoli leggono alla ripresa.
+#
 # Durante la manutenzione dell'host (#705: COORDINATION_DIR/rest/maintenance, di root,
 # ops_maintenance) la sentinella sveglia un ruolo in attesa solo per un messaggio nella sua
 # casella: non per il servizio fermo, il flusso, gli errori di run.log, il lavoro trattenuto né il
@@ -329,7 +333,7 @@ LOG_FAILED=0
 # Un giro: legge ciò che è nuovo, e sveglia i ruoli a riposo che lo riguarda.
 round() {
     local role start resting='' events='' log='' service last why wake_at at hhmm text line
-    local box count daily pause maintenance enabled off=''
+    local box count daily pause maintenance enabled off='' roles_off
     # I ruoli accesi (#751): senza, un errore dell'installazione.
     if ! enabled=$(ops_enabled_roles); then
         say "errore: non leggo i ruoli accesi del progetto in $STREAM/$EVENTS_ROLES (#751): è un errore dell'installazione, non dei ruoli spenti. Li scrivono devloop run al suo avvio e setup-supervisor.sh o setup-coordinator.sh, che danno a $SENTINEL_USER la lettura del flusso degli eventi" >&2
@@ -346,6 +350,8 @@ round() {
     fi
     NOW=$(date +%s)
     pause=$(ops_pause_start) || pause=''
+    # I ruoli spenti per ordine dell'operatore (#748), solo durante la pausa.
+    roles_off=$(ops_roles_off) || roles_off=''
     maintenance=$(ops_maintenance) || maintenance=''
     ALERT_ISSUE=$(ops_alert_issue)
     # I cursori del flusso e di run.log avanzano a ogni giro: nuovo è ciò che è arrivato dal giro
@@ -379,6 +385,9 @@ round() {
             continue
         fi
         resting="$resting $role"
+        # Con i ruoli spenti (#748) nessuna sessione legge i segnali: nessuno, e i messaggi
+        # restano nelle caselle fino alla ripresa.
+        [ -n "$roles_off" ] && continue
         # Una volta per riposo: un segnale scritto dopo l'inizio c'è già.
         wake_at=$(ops_rest_wake "$role")
         [ -n "$wake_at" ] && [ "${wake_at%% *}" -ge "$start" ] && continue
