@@ -16,7 +16,8 @@
 # `devloop apps`, e il coordinatore, se l'overlay del progetto lo dichiara (#571; key_dir e chiave della sua app, ACL e lettura dell'overlay, #549;
 # sudoers e copia di root di questo script, #530; il suo clone, #643), e Claude Code dei ruoli
 # senza aggiornamenti automatici (#643), la sentinella dei ruoli a riposo (unità, utente, ACL) e la
-# directory rest/ della casella (3770, #684), se il repository gestito è privato e, in quel caso,
+# directory rest/ della casella (3770, #684), che [run] rest_dir dell'overlay la nomini (un errore
+# senza, #729), se il repository gestito è privato e, in quel caso,
 # il fetch autenticato del clone di devloop con il token del dispatcher (#718), e che la sessione
 # tmux aperta di un ruolo abbia un battito recente o il riposo (un avviso, #745). Con più progetti sullo stesso host si esegue una volta
 # per progetto, con i suoi parametri (--params). Per un progetto con SOURCE_REPO, un avviso se il
@@ -1226,6 +1227,31 @@ say "  $SERVICE_NAME all'avvio della macchina: ${enabled:-sconosciuto}"
 killmode=$(systemctl show -p KillMode --value "$SERVICE_NAME" 2>/dev/null)
 if [ -n "$killmode" ] && [ "$killmode" != mixed ]; then
     fail "KillMode=$killmode: deve essere mixed"
+fi
+# [run] rest_dir dell'overlay (#729): devloop run e devloop pin leggono il riposo dei ruoli, la
+# pausa e la manutenzione dell'host da quella directory. Senza, o con un'altra, un servizio
+# avviato durante una pausa o una manutenzione fa tick e pin come se non ci fossero, e il comando
+# devloop dell'host rifiuta maintenance start.
+REST_EXPECTED="$COORDINATION_DIR/$COORDINATION_REST"
+rest_dir_found=$([ -f "$OVERLAY_FILE" ] && ! [ -L "$OVERLAY_FILE" ] \
+    && python3 -I -B - "$OVERLAY_FILE" <<'EOF'
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        table = tomllib.load(fh).get('run')
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(0)
+value = table.get('rest_dir') if isinstance(table, dict) else None
+if isinstance(value, str):
+    print(''.join(c if c.isprintable() else ' ' for c in value))
+EOF
+)
+if [ -z "$rest_dir_found" ]; then
+    fail "$OVERLAY_FILE non ha [run] rest_dir: devloop run e devloop pin non leggono il riposo dei ruoli, la pausa né la manutenzione dell'host, e maintenance start si rifiuta; scrivere rest_dir = \"$REST_EXPECTED\" in [run] e riavviare il servizio (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
+elif [ "$(realpath -s -m -- "$rest_dir_found")" != "$(realpath -s -m -- "$REST_EXPECTED")" ]; then
+    fail "$OVERLAY_FILE ha [run] rest_dir = \"$rest_dir_found\", non $REST_EXPECTED: devloop run e devloop pin non leggono la pausa né la manutenzione dell'host, e maintenance start si rifiuta (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
+else
+    ok "$OVERLAY_FILE ha [run] rest_dir = \"$REST_EXPECTED\""
 fi
 
 # Il comando devloop dell'host (#588): l'involucro e il file di questo progetto, come li genera

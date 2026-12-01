@@ -100,7 +100,8 @@ You open and close it within the same request of the operator with which you run
 without asking for another. You never use it for anything else, you never touch `rest/pause`,
 and a pause in progress stops you, as before (`maintenance start` refuses it too): ask the
 operator. When `maintenance start` refuses or fails (a maintenance already open, a pin in
-progress), the step does not begin: report its output to the operator and ask. The maintenance
+progress, an overlay without `rest_dir` in `[run]`, #729), the step does not begin: report its
+output to the operator and ask. The maintenance
 adds no message in the mailboxes: the roles read it from its state (choice M1).
 
 ## Privileges
