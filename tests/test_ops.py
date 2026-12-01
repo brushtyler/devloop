@@ -4715,6 +4715,45 @@ esac''')
                     self.assertIn(message, done.stderr)
         self.assertEqual(self.mutating_calls(), [])
 
+    def test_a_path_with_relative_or_empty_components_is_refused(self):
+        # #738: an empty component ('::', a leading or trailing ':') is the current directory,
+        # and a relative one lies under it: git and the CLIs started in a worktree would resolve
+        # their executables there, even one tracked in the managed repository.
+        empty = "un componente vuoto ('::', ':' iniziale o finale)"
+        cases = [(':/usr/bin:/bin', empty), ('/usr/bin:/bin:', empty),
+                 ('/usr/bin::/bin', empty), ('/usr/bin:.:/bin', "il componente relativo '.'"),
+                 ('bin:/usr/bin', "il componente relativo 'bin'"),
+                 ('/usr/bin:./node_modules/.bin', "il componente relativo './node_modules/.bin'")]
+        scripts = ('host/setup-devloop.sh', 'host/setup-agent-user.sh',
+                   'host/setup-supervisor.sh', 'host/setup-project.sh')
+        for var in ('DEVLOOP_PATH', 'AGENT_PATH'):
+            for value, problem in cases:
+                for script in scripts:
+                    with self.subTest(var=var, value=value, script=script):
+                        done = self.run_script(script, '--dry-run', '--params',
+                                               str(self.params(**{var: value})))
+                        self.assertEqual(done.returncode, 1, done.stdout)
+                        self.assertIn(f'{var} ha {problem}: ogni componente deve essere una '
+                                      'directory assoluta, perché git e le CLI lanciati nel '
+                                      'worktree risolverebbero lì un componente relativo o '
+                                      f"vuoto (#738): '{value}'", done.stderr)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_ops_path_problem_names_the_first_bad_component(self):
+        # #738: the check of ops/lib.sh, on its own.
+        cases = {'/usr/bin': '', '/a/.local/bin:/usr/local/bin:/usr/bin:/bin': '',
+                 '': "un componente vuoto ('::', ':' iniziale o finale)",
+                 ':': "un componente vuoto ('::', ':' iniziale o finale)",
+                 '/bin::/usr/bin': "un componente vuoto ('::', ':' iniziale o finale)",
+                 '/bin:x:y': "il componente relativo 'x'", '..:/bin': "il componente relativo '..'"}
+        for value, problem in cases.items():
+            with self.subTest(value=value):
+                done = subprocess.run(
+                    [BASH, '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; ops_path_problem "$1"',
+                     '_', value], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 1 if problem else 0, done.stderr)
+                self.assertEqual(done.stdout, problem)
+
     def project_params(self, **overrides):
         """A project of a host with several (ADR 0006, R8): the defaults of PROJECT for the
         users and the service. Its sudoers lie under the temporary directory, with the names
@@ -8594,6 +8633,51 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         self.assertIn("ok: devloop non è attivo (inactive): la manutenzione dell'host",
                       done.stdout)
         self.assertNotIn('ATTENZIONE: devloop non è attivo', done.stdout)
+
+    def test_a_path_with_relative_or_empty_components_is_an_error(self):
+        # #738: on a host already installed, check-host.sh does not stop at the parameters: it
+        # reports a DEVLOOP_PATH or an AGENT_PATH with relative or empty components as an
+        # error, and the same in the PATH that the setup installed in the unit.
+        step = '==> PATH di devloop e degli agent: solo directory assolute (#738)\n'
+        unit = self.tmp / 'systemd/devloop.service'
+        good = f'{self.devloop}/.local/bin:/usr/local/bin:/usr/bin:/bin'
+        help_ = ('ogni componente deve essere una directory assoluta, perché git e le CLI '
+                 'lanciati nel worktree risolverebbero lì un componente relativo o vuoto (#738); '
+                 "correggerlo in params.env e rieseguire lo script di setup che lo installa")
+        done, errors = self.check('--no-apps')
+        self.assertEqual(errors, [], done.stdout)
+        self.assertIn(f'{step}  ok: DEVLOOP_PATH dei parametri: solo directory assolute\n'
+                      '  ok: AGENT_PATH dei parametri: solo directory assolute\n'
+                      f'  ok: il PATH di {unit}: solo directory assolute\n', done.stdout)
+        cases = (('DEVLOOP_PATH', f'{good}:', "un componente vuoto ('::', ':' iniziale o finale)"),
+                 ('AGENT_PATH', f'.:{good}', "il componente relativo '.'"))
+        for var, value, problem in cases:
+            with self.subTest(var=var):
+                done, errors = self.check('--no-apps', **{var: value})
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(errors, [f'  ERRORE: {var} dei parametri ha {problem}: {help_}'],
+                                 done.stdout)
+        unit.write_text(unit.read_text().replace(f'Environment=PATH={good}\n',
+                                                 f'Environment=PATH=/usr/bin::{good}\n'))
+        done, errors = self.check('--no-apps')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(errors, [f"  ERRORE: il PATH di {unit} ha un componente vuoto ('::', "
+                                  f"':' iniziale o finale): {help_}"], done.stdout)
+        # The project file of the devloop command of the host (#588), which it reads.
+        project = self.tmp / 'etc-devloop/projects/params-_default.env'
+        project.parent.mkdir(parents=True)
+        project.write_text(f'DEVLOOP_USER={ME}\nDEVLOOP_PATH=bin:{good}\n')
+        done, errors = self.check('--no-apps')
+        self.assertIn(f"  ERRORE: il PATH di {project} ha il componente relativo 'bin': {help_}",
+                      errors, done.stdout)
+        # Without --verbose, the parameters in place of the paths (#583).
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER='root')
+        done = self.run_script('host/check-host.sh', '--dry-run', '--no-apps', '--params',
+                               str(params), redacted=True)
+        self.assertIn("  ERRORE: il PATH di $SYSTEMD_DIR/devloop.service ha un componente "
+                      "vuoto ('::', ':' iniziale o finale)", done.stdout)
+        self.assertNotIn(str(self.home), done.stdout + done.stderr)
+        self.assertNotIn(str(params), done.stdout + done.stderr)
 
     def test_an_overlay_without_rest_dir_is_an_error(self):
         # #729: devloop run and devloop pin read the rest, the pause and the maintenance from

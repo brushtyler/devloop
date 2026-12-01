@@ -951,7 +951,10 @@ non di default come `<AGENT_USER>`, al posto dei valori dell'host (#583): è l'o
 citare in un testo pubblico. Un errore nel caricamento dei parametri resta generico. Con
 `--verbose` resta sull'host.
 
-Verifica gli utenti; `key_dir`, `~/.claude` e `~/.codex` con mode 700 e il proprietario giusto;
+Verifica che `DEVLOOP_PATH` e `AGENT_PATH`, nei parametri e nei file installati (il file del
+progetto del comando `devloop`, l'unità e il suo drop-in, i sudoers dei ruoli), abbiano solo
+directory assolute: un componente relativo o vuoto (`::`, `:` iniziale o finale) è un errore, e
+i setup lo rifiutano (#738). Verifica gli utenti; `key_dir`, `~/.claude` e `~/.codex` con mode 700 e il proprietario giusto;
 ogni chiave `*.pem` con mode 600 e del suo utente, una chiave per app attesa e, nella `key_dir`
 del supervisore, nessuna chiave in più; quando un parametro indica una `key_dir` non di default,
 nessuna chiave di un'app del progetto rimasta nella `key_dir` di default del ruolo (`~/.ghapps`
