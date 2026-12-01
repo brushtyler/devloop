@@ -15,7 +15,7 @@ from devloop.workspace import Workspace
 from helpers import ssdlc_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, IMPL, REV, FakeRunner, FakeWS, implemented, pr
-from test_devloop_fallback import ARGON, HYDROGEN, FakeCLI
+from test_devloop_fallback import NEON, HYDROGEN, FakeCLI
 from test_devloop_fallback_memory import FIXTURE, FIXTURE_STDERR
 
 # The checker is any agent other than the implementer; the distributed config leaves it off.
@@ -424,7 +424,7 @@ class PreflightTests(unittest.TestCase):
 
 class PreflightFallbackTests(unittest.TestCase):
     """The readiness check runs on the checker's chain of models (#148): with ``preflight =
-    "agy"`` and Argon out of quota (the real fixture of agy 1.5.9), Hydrogen runs the check."""
+    "agy"`` and Neon out of quota (the real fixture of agy 1.5.9), Hydrogen runs the check."""
 
     def tick(self, cli):
         cfg = dataclasses.replace(CFG, preflight='agy')
@@ -438,9 +438,9 @@ class PreflightFallbackTests(unittest.TestCase):
 
     def test_an_unavailable_primary_runs_the_check_on_the_fallback(self):
         passed = json.dumps({'status': 'SUCCESS', 'structured_output': checked(True)})
-        cli = FakeCLI(gemini_4_argon_high=FIXTURE, gemini_4_hydrogen_high=(0, passed, ''))
+        cli = FakeCLI(gemini_4_neon_high=FIXTURE, gemini_4_hydrogen_high=(0, passed, ''))
         log = self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         # The same prompt, then the note fit for a readiness check: no pull request there.
         first, again = cli.calls[0][1], cli.calls[1][1]
         self.assertNotIn('Previous attempt on another model', first)
@@ -449,7 +449,7 @@ class PreflightFallbackTests(unittest.TestCase):
         self.assertNotIn('pull request', FALLBACK_NOTE['preflight'])
         self.assertIn('Do the thing.', again)
         line = FIXTURE_STDERR.splitlines()[1]
-        self.assertIn(f'agy: model {ARGON} unavailable: `RESOURCE_EXHAUSTED` in "{line[:200]}…"',
+        self.assertIn(f'agy: model {NEON} unavailable: `RESOURCE_EXHAUSTED` in "{line[:200]}…"',
                       log)
         self.assertIn(f'agy ran on fallback model {HYDROGEN}', log)
         self.assertIn('issue-7-preflight', self.ws.removed)
@@ -462,14 +462,14 @@ class PreflightFallbackTests(unittest.TestCase):
         self.assertEqual((record['agent'], record['ready']), ('agy', True))
 
     def test_every_model_unavailable_goes_to_the_operator_listing_them(self):
-        cli = FakeCLI(gemini_4_argon_high=FIXTURE,
+        cli = FakeCLI(gemini_4_neon_high=FIXTURE,
                       gemini_4_hydrogen_high=(1, '', 'HTTP 429: rate limit, giving up'))
         self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertIn(NEEDS_OPERATOR, self.gh.labels[7])
         body = self.gh.thread[-1]['body']
         self.assertIn('no model of `agy` was available', body)
-        self.assertIn(f'- `{ARGON}`: agy exited with 3 (`RESOURCE_EXHAUSTED`', body)
+        self.assertIn(f'- `{NEON}`: agy exited with 3 (`RESOURCE_EXHAUSTED`', body)
         self.assertIn(f'- `{HYDROGEN}`: agy exited with 1', body)
         self.assertEqual(self.records_of_checks(), [])
         self.assertEqual(self.gh.created, [])

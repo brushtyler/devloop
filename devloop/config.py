@@ -33,9 +33,14 @@ STALL_ACTIONS = ('warn', 'abort')
 FALLBACK_EFFORTS = ('high', 'xhigh', 'max')
 # agy model names end with their reasoning level: these suffixes are below ``high``.
 AGY_LOW_SUFFIXES = ('minimal', 'low', 'medium')
+# Every reasoning level an agy model name may end with (#763).
+AGY_EFFORT_SUFFIXES = AGY_LOW_SUFFIXES + FALLBACK_EFFORTS
 # What tells a failed turn that its model is unavailable (quota or budget exhausted, model not
-# available, rate limit), searched case-insensitively in the CLI's stdout and stderr.
-DEFAULT_UNAVAILABLE_PATTERNS = ('RESOURCE_EXHAUSTED', 'quota', '429', 'model .* not available')
+# available, rate limit, model retired or unknown), searched case-insensitively in the CLI's
+# stdout and stderr. agy rejects a model it no longer knows with "invalid model selection" or
+# "not recognized as a known model" (#763).
+DEFAULT_UNAVAILABLE_PATTERNS = ('RESOURCE_EXHAUSTED', 'quota', '429', 'model .* not available',
+                                'invalid model selection', 'not recognized as a known model')
 # Commands an agy turn may run besides ``test_cmd`` (issue #122): agy matches a
 # ``command(<prefix>)`` rule by token prefix. The write prompts ask for no `git add` nor
 # `git commit` (the dispatcher commits), so write turns get the same list as reviews.

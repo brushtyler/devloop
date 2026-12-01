@@ -13,7 +13,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, norm, pr, raw_review
-from test_devloop_fallback import ARGON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
+from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
 from test_devloop_preflight import IssueGH, checked
 
 JETSKI = ('jetski: no output produced — a tool required the "command" permission that headless '
@@ -54,6 +54,44 @@ class AgyArgumentsTests(unittest.TestCase):
         fallback = CFG.agent('agy').chain()[1]
         self.assertEqual(settings(self.build('review', fallback)),
                          {'permissions': {'allow': DEFAULT_RULES}})
+
+    def test_agy_gets_no_effort_argument(self):
+        # #763: agy's reasoning level is in the model name; agy rejected --effort for a model
+        # (`--effort is not supported for model …`). Not for the primary, a fallback, a model
+        # without a level in its name, nor a configured effort other than the name's.
+        primary, fallback = CFG.agent('agy').chain()
+        others = (dataclasses.replace(primary, effort='xhigh'),
+                  dataclasses.replace(primary, model='claude-sonnet-5-5'))
+        for agent in (primary, fallback, *others):
+            for mode in agents.MODES:
+                with self.subTest(model=agent.model, effort=agent.effort, mode=mode):
+                    argv = self.build(mode, agent)
+                    self.assertNotIn('--effort', argv)
+                    self.assertFalse([a for a in argv if a.startswith('--effort')], argv)
+                    self.assertEqual(argv[argv.index('--model') + 1], agent.model)
+        # claude and codex still get the configured effort.
+        claude, _ = agents.build_command(CFG.agent('claude'), 'review', 'p',
+                                         schema_file=schema.schema_path('review'), out_file='o')
+        self.assertEqual(claude[claude.index('--effort') + 1], CFG.agent('claude').effort)
+        codex, _ = agents.build_command(CFG.agent('codex'), 'review', 'p',
+                                        schema_file=schema.schema_path('review'), out_file='o')
+        self.assertIn(f'model_reasoning_effort="{CFG.agent("codex").effort}"', codex)
+
+    def test_the_effort_of_an_agy_turn_is_the_level_of_its_model_name(self):
+        # #763: the level the model name ends with; without one, the configured effort,
+        # explicit or inherited by a fallback. The other CLIs: the configured effort.
+        agy = CFG.agent('agy')
+        cases = {(NEON, 'high'): 'high', (NEON, 'xhigh'): 'high',
+                 ('gemini-4-neon-xhigh', 'high'): 'xhigh', ('Gemini-4-Neon-MAX', 'high'): 'max',
+                 ('claude-sonnet-5-5', 'xhigh'): 'xhigh', ('gemini-4-neon', 'max'): 'max'}
+        for (model, effort), expected in cases.items():
+            with self.subTest(model=model, effort=effort):
+                agent = dataclasses.replace(agy, model=model, effort=effort)
+                self.assertEqual(agents.turn_effort(agent), expected)
+        self.assertEqual(agents.turn_effort(agy.chain()[1]), 'high')
+        for key in ('claude', 'codex'):
+            agent = dataclasses.replace(CFG.agent(key), model='gpt-6-high', effort='xhigh')
+            self.assertEqual(agents.turn_effort(agent), 'xhigh')
 
     def test_no_global_permission_nor_bypass(self):
         for mode in agents.MODES:
@@ -197,7 +235,7 @@ class ApprovalBindingTests(unittest.TestCase):
                          list(before.agent('agy').write_commands))
         # The other agents, and a pool without agy commands, keep their profile and version.
         self.assertNotIn('commands', policy.agent_profile(CFG.agent('codex'), None, 'review'))
-        row = ('agy', None, 'agy', ARGON, 'high', ())
+        row = ('agy', None, 'agy', NEON, 'high', ())
         self.assertEqual(policy.ReviewPolicy(reviewers=(row + ((), ()),)).version(),
                          policy.ReviewPolicy(reviewers=(row,)).version())
         self.assertNotEqual(policy.ReviewPolicy(reviewers=(row + ((), ('git diff',)),)).version(),
@@ -298,7 +336,7 @@ class NoOutputTests(unittest.TestCase):
                     json.dumps({'status': 'SUCCESS', 'structured_output': answer}, indent=2)):
             with self.subTest(indent='\n' in out):
                 self.assertIsNone(agents.no_output_reason('agy', out, ''))
-                cli = FakeCLI(gemini_4_argon_high=(0, out, ''))
+                cli = FakeCLI(gemini_4_neon_high=(0, out, ''))
                 with tempfile.TemporaryDirectory() as tmp:
                     result = agents.AgentRunner(tmp, 10, run=cli).run(
                         CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
@@ -308,7 +346,7 @@ class NoOutputTests(unittest.TestCase):
         self.assertEqual(agents.no_output_reason('agy', f'  {JETSKI}\n', ''), JETSKI)
 
     def test_the_escalation_comment_gives_the_reason(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, '', JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, '', JETSKI))
         gh = FakeGH()
         with tempfile.TemporaryDirectory() as tmp:
             d = Dispatcher(NO_FALLBACK, gh, FakeWS(), agents.AgentRunner(tmp, 10, run=cli),
@@ -319,7 +357,7 @@ class NoOutputTests(unittest.TestCase):
             d.snapshot = lambda: Snapshot([p], [], [])
             self.assertEqual(d.tick(), [Action('review', 100)])
         # Not an unavailable model: no fallback, one retry on the same model (#180).
-        self.assertEqual(cli.models(), [ARGON, ARGON])
+        self.assertEqual(cli.models(), [NEON, NEON])
         self.assertNotIn(HYDROGEN, gh.comments[-1][1])
         self.assertEqual(gh.labels[100], {'agent:needs-operator'})
         self.assertIn(f'agy stopped without output: {JETSKI}', gh.comments[-1][1])
@@ -335,12 +373,12 @@ class DeniedActionsTests(unittest.TestCase):
     """A turn stopped on a denied command says which action was denied (#155)."""
 
     def run_cli(self, code, out, err):
-        cli = FakeCLI(gemini_4_argon_high=(code, out, err))
+        cli = FakeCLI(gemini_4_neon_high=(code, out, err))
         with tempfile.TemporaryDirectory() as tmp, \
                 self.assertRaises(agents.AgentError) as ctx:
             agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p', 'review',
                                                      tmp, 'pr-1')
-        self.assertEqual(cli.models(), [ARGON])
+        self.assertEqual(cli.models(), [NEON])
         return ctx.exception
 
     def test_the_real_envelope_gives_the_denied_actions(self):
@@ -364,7 +402,7 @@ class DeniedActionsTests(unittest.TestCase):
         self.assertEqual(agents.denied_actions('agy', DENIED_ENVELOPE), DENIED)
 
     def test_the_escalation_cites_them_without_fallback(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, DENIED_ENVELOPE, JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, DENIED_ENVELOPE, JETSKI))
         gh = FakeGH()
         with tempfile.TemporaryDirectory() as tmp:
             d = Dispatcher(NO_FALLBACK, gh, FakeWS(), agents.AgentRunner(tmp, 10, run=cli),
@@ -374,7 +412,7 @@ class DeniedActionsTests(unittest.TestCase):
             gh.labels[100] = set(p.labels)
             d.snapshot = lambda: Snapshot([p], [], [])
             self.assertEqual(d.tick(), [Action('review', 100)])
-        self.assertEqual(cli.models(), [ARGON, ARGON])  # one retry (#180), no fallback
+        self.assertEqual(cli.models(), [NEON, NEON])  # one retry (#180), no fallback
         self.assertEqual(gh.labels[100], {'agent:needs-operator'})
         self.assertIn(f'denied_actions: {DENIED}', gh.comments[-1][1])
 
@@ -424,14 +462,14 @@ class PermissionRetryTests(unittest.TestCase):
         return '\n'.join(self.logs)
 
     def test_the_runner_classifies_the_denial(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, '', READ_JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, '', READ_JETSKI))
         with tempfile.TemporaryDirectory() as tmp, \
                 self.assertRaises(agents.PermissionDenied) as ctx:
             agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p', 'review',
                                                      tmp, 'pr-1')
         self.assertEqual((ctx.exception.permission, ctx.exception.target), ('read_file', None))
         self.assertEqual(str(ctx.exception), f'agy stopped without output: {READ_JETSKI}')
-        cli = FakeCLI(gemini_4_argon_high=(0, READ_ENVELOPE, READ_JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, READ_ENVELOPE, READ_JETSKI))
         with tempfile.TemporaryDirectory() as tmp, \
                 self.assertRaises(agents.PermissionDenied) as ctx:
             agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p', 'review',
@@ -442,9 +480,9 @@ class PermissionRetryTests(unittest.TestCase):
         self.assertIsNone(agents.denied_target('claude', READ_ENVELOPE))
 
     def test_a_denied_permission_is_retried_once_on_the_same_model(self):
-        cli = SequenceCLI(gemini_4_argon_high=[(0, '', READ_JETSKI)])
+        cli = SequenceCLI(gemini_4_neon_high=[(0, '', READ_JETSKI)])
         log = self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, ARGON])
+        self.assertEqual(cli.models(), [NEON, NEON])
         # The same prompt, with what was denied before the command block (#319).
         first, again = cli.calls[0][1], cli.calls[1][1]
         base = first[:first.index('\n\n## Shell commands\n')]
@@ -456,32 +494,32 @@ class PermissionRetryTests(unittest.TestCase):
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         body = self.gh.comments[0][1]
         self.assertEqual(markdown.read_marker(body, 'review')['verdict'], 'approve')
-        self.assertIn('> **Model:** Gemini 4 Argon\n', body)
-        self.assertIn(f'agy: model {ARGON} denied the "read_file" permission '
+        self.assertIn('> **Model:** Gemini 4 Neon\n', body)
+        self.assertIn(f'agy: model {NEON} denied the "read_file" permission '
                       '(target not reported by agy); retrying once', log)
         # Each attempt keeps its own log.
         self.assertEqual(len(self.log_files), 2)
         self.assertEqual(sum('-retry-' in name for name in self.log_files), 1)
 
     def test_a_second_denial_escalates_citing_the_permission(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, READ_ENVELOPE, READ_JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, READ_ENVELOPE, READ_JETSKI))
         log = self.tick(cli, NO_FALLBACK)
-        self.assertEqual(cli.models(), [ARGON, ARGON])  # once more, then no fallback
+        self.assertEqual(cli.models(), [NEON, NEON])  # once more, then no fallback
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertIn(f'Il passo `review` è fallito: agy stopped without output: {READ_JETSKI}',
                       body)
         self.assertIn('permission `read_file` denied again after one retry; model '
-                      f'`{ARGON}`; target {READ_TARGET}', body)
+                      f'`{NEON}`; target {READ_TARGET}', body)
         self.assertNotIn(HYDROGEN, body)
         self.assertIn(f'denied the "read_file" permission ({READ_TARGET}); retrying once', log)
         self.assertIn(f'denied the "read_file" permission again ({READ_TARGET})', log)
 
     def test_a_denial_on_the_fallback_model_is_retried_too(self):
-        cli = SequenceCLI(gemini_4_argon_high=(1, '', QUOTA),
+        cli = SequenceCLI(gemini_4_neon_high=(1, '', QUOTA),
                           gemini_4_hydrogen_high=[(0, '', READ_JETSKI), (0, '', READ_JETSKI)])
         self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertIn('the last model tried for `agy` failed', body)
@@ -490,9 +528,9 @@ class PermissionRetryTests(unittest.TestCase):
 
     def test_other_failures_keep_todays_path(self):
         # Quota: the fallback, no retry on the model.
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         log = self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         self.assertNotIn('retrying once', log)
         # A non-zero exit, even with the denial on stderr, or a stop without a named permission:
@@ -502,9 +540,9 @@ class PermissionRetryTests(unittest.TestCase):
                  'silent': ((0, '', ''), 'agy stopped without output: no output.')}
         for name, (reply, message) in cases.items():
             with self.subTest(name):
-                cli = FakeCLI(gemini_4_argon_high=reply)
+                cli = FakeCLI(gemini_4_neon_high=reply)
                 log = self.tick(cli)
-                self.assertEqual(cli.models(), [ARGON])
+                self.assertEqual(cli.models(), [NEON])
                 self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
                 body = self.gh.comments[-1][1]
                 self.assertIn(f'Il passo `review` è fallito: {message}', body)

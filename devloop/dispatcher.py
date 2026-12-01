@@ -218,7 +218,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
-                     PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note)
+                     PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
+                     turn_effort)
 from .apps import COORDINATOR, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
 from .authorization import (AUTHORIZE, AUTHORIZE_COMMAND, authorize_arguments, changed_since,
                             text_hash, valid_authorization)
@@ -3218,7 +3219,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         try:
             return self.ledger.open_turn(
                 number, kind=kind, agent=candidate.key, identity=self._app_login(candidate.key),
-                mode=mode, model=candidate.model, effort=candidate.effort,
+                mode=mode, model=candidate.model, effort=turn_effort(candidate),
                 fallback_for=candidate.fallback_for, label=label,
                 round_no=place[0] if place and fix is None else None, register=fix,
                 issue=issue, repo=self.cfg.repo, attempt=self._turn_attempt(number, issue, kind),

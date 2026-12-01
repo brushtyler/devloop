@@ -17,7 +17,10 @@ the `implementer` and the `reviewers` pool (none of them a key that implements, 
 the implementers of the area labels (`[roles.implementers]`, #407)
 and, for each agent, the app it signs with (`app`,
 [the keys by role](#the-implementer-app-and-the-keys-by-role)), the
-model, reasoning effort and extra CLI arguments for writing and reviewing turns. Pass another file
+model, reasoning effort and extra CLI arguments for writing and reviewing turns. agy gets no
+`--effort`, which it refuses for some models: its reasoning level is the one the model name ends
+with (`gemini-4-neon-high`), and its turns record that level, or `effort` for a model whose name
+ends with none (#763). Pass another file
 with `--config`. `preflight` (absent by default) names the agent of the
 [readiness check](guide.md#readiness-check-before-implementation); it must be a configured agent other
 than every key that implements, a reviewer key (`codex-reviewer`) or a key without a role, never
@@ -1455,13 +1458,13 @@ their permissions is the operator's choice.
 ### Fallback models
 
 An agent may list `fallback_models`, in order, for when its model is unavailable (#121). agy runs
-on `gemini-4-argon-high`, which has a budget of its own, and falls back to
+on `gemini-4-neon-high`, which has a budget of its own, and falls back to
 `gemini-4-hydrogen-high`:
 
 ```toml
 [agents.agy-reviewer]
-model = "gemini-4-argon-high"
-model_label = "Gemini 4 Argon"
+model = "gemini-4-neon-high"
+model_label = "Gemini 4 Neon"
 effort = "high"
 fallback_models = [
     { model = "gemini-4-hydrogen-high", model_label = "Gemini 4 Hydrogen", provider = "google" },
@@ -1478,7 +1481,9 @@ fallback_models = [
   non-zero code, or its JSON envelope is explicitly an error (claude `is_error`, agy `status`
   other than `SUCCESS`), and its stdout or stderr matches one of `unavailable_patterns`
   (regular expressions, case-insensitive; default `RESOURCE_EXHAUSTED`, `quota`, `429`,
-  `model .* not available`), or the exit code is in `unavailable_exit_codes` (default none).
+  `model .* not available`, and agy's errors for a model it does not know, retired or never
+  there, `invalid model selection` and `not recognized as a known model`, #763), or the exit
+  code is in `unavailable_exit_codes` (default none).
   A pattern matches only as a delimited word or code, never next to a letter or a digit: `429`
   matches `HTTP 429` and `(code 429)`, not the `…1c42429607c6` of an identifier (#443); a
   pattern that does not compile so, such as one opening with the global flag `(?i)`, stops

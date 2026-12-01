@@ -20,8 +20,17 @@ from test_devloop_quorum import FIRST, SECOND, Quorum
 
 # One action at a time, as in test_devloop.CFG: parallel actions (#176) are tested on their own.
 DATA = dict(ssdlc_project.data(), max_parallel_actions=1)
-ARGON, HYDROGEN = 'gemini-4-argon-high', 'gemini-4-hydrogen-high'
-QUOTA = 'Error: RESOURCE_EXHAUSTED: quota of gemini-4-argon-high exhausted for today'
+NEON, HYDROGEN = 'gemini-4-neon-high', 'gemini-4-hydrogen-high'
+QUOTA = 'Error: RESOURCE_EXHAUSTED: quota of gemini-4-neon-high exhausted for today'
+# What agy printed on 2026-12-01 for gemini-4-argon-high, which it no longer knows (#763): with
+# --effort, then without it. Each names the pattern it matches.
+RETIRED = {
+    'invalid model selection': 'invalid model selection (--model "gemini-4-argon-high" --effort '
+                               '"high"): --effort is not supported for model '
+                               '"gemini-4-argon-high"',
+    'not recognized as a known model': 'model gemini-4-argon-high is not recognized as a known '
+                                       'model or custom model in settings',
+}
 
 
 def with_agent(key, data=DATA, **table):
@@ -83,18 +92,29 @@ CODEX_FALLBACK = 'gpt-6-fallback'
 
 
 class FallbackConfigTests(unittest.TestCase):
-    def test_agy_runs_on_argon_and_falls_back_to_hydrogen(self):
+    def test_agy_runs_on_neon_and_falls_back_to_hydrogen(self):
         agy = CFG.agent('agy')
-        self.assertEqual((agy.model, agy.effort), (ARGON, 'high'))
+        self.assertEqual((agy.model, agy.effort), (NEON, 'high'))
         self.assertEqual(agy.fallback_models, (config.FallbackModel(HYDROGEN, 'Gemini 4 Hydrogen',
                                                                     'high'),))
         primary, fallback = agy.chain()
         self.assertIs(primary, agy)
         self.assertEqual((fallback.key, fallback.kind, fallback.model, fallback.model_label,
                           fallback.effort, fallback.fallback_for, fallback.review_args),
-                         ('agy', 'agy', HYDROGEN, 'Gemini 4 Hydrogen', 'high', ARGON,
+                         ('agy', 'agy', HYDROGEN, 'Gemini 4 Hydrogen', 'high', NEON,
                           agy.review_args))
         self.assertEqual(agy.unavailable_patterns, config.DEFAULT_UNAVAILABLE_PATTERNS)
+
+    def test_the_default_agy_reviewer_is_a_model_agy_lists_with_its_fallback(self):
+        # #763: agy retired gemini-4-argon-high on 2026-12-01; the installation's default runs
+        # on Gemini 4 Neon, with Hydrogen as its fallback, as the overlays of the stopgap did.
+        raw = config.read_toml(config.DEFAULT_CONFIG)['agents']['agy-reviewer']
+        self.assertEqual((raw['model'], raw['model_label'], raw['effort']),
+                         ('gemini-4-neon-high', 'Gemini 4 Neon', 'high'))
+        self.assertEqual([f['model'] for f in raw['fallback_models']], [HYDROGEN])
+        retired = 'gemini-4-argon-high'
+        for agent in ssdlc_project.load_by_role().agents.values():
+            self.assertNotIn(retired, [m.model for m in agent.chain()], agent.key)
 
     def test_agents_without_fallbacks_keep_one_model(self):
         for key in ('claude', 'codex'):
@@ -109,7 +129,7 @@ class FallbackConfigTests(unittest.TestCase):
             'agy -medium model': [{'model': 'gemini-4-hydrogen-medium', 'model_label': 'H'}],
             'inherited low effort': None,
             'no label': [{'model': 'm2'}],
-            'the primary again': [{'model': ARGON, 'model_label': 'A'}],
+            'the primary again': [{'model': NEON, 'model_label': 'A'}],
             'twice': [{'model': 'm2', 'model_label': 'M2'}, {'model': 'm2', 'model_label': 'M'}],
             'not a table': ['m2'],
             'unknown key': [{'model': 'm2', 'model_label': 'M2', 'reasoning': 'high'}],
@@ -138,7 +158,7 @@ class FallbackConfigTests(unittest.TestCase):
                           cfg.agent('agy').unavailable_exit_codes), (('out of budget',), (75,)))
 
     def test_fallbacks_are_part_of_the_policy_version_only_when_present(self):
-        row = ('agy', None, 'agy', ARGON, 'high', ())
+        row = ('agy', None, 'agy', NEON, 'high', ())
         before = policy.ReviewPolicy(reviewers=(row,)).version()
         self.assertEqual(policy.ReviewPolicy(reviewers=(row + ((),),)).version(), before)
         self.assertNotEqual(
@@ -152,7 +172,7 @@ class UnavailabilityTests(unittest.TestCase):
     """The runner tells an unavailable model only from a failed turn, never from a valid one."""
 
     def run_agy(self, reply, agent=None):
-        cli = FakeCLI(gemini_4_argon_high=reply)
+        cli = FakeCLI(gemini_4_neon_high=reply)
         with tempfile.TemporaryDirectory() as tmp:
             return agents.AgentRunner(tmp, 10, run=cli).run(
                 agent or CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
@@ -169,7 +189,8 @@ class UnavailabilityTests(unittest.TestCase):
         self.assertEqual(str(exc), 'agy exited with 1')  # the message of the plain failure
         self.assertIn('RESOURCE_EXHAUSTED', exc.reason)
         self.assertTrue(exc.log.name.endswith('.log'))
-        for err in ('HTTP 429 Too Many Requests', 'Model gemini-4-argon-high is not available'):
+        for err in ('HTTP 429 Too Many Requests', 'Model gemini-4-argon-high is not available',
+                    *RETIRED.values()):
             with self.subTest(err):
                 self.assertFails((2, '', err), True)
         # An explicit error envelope counts too.
@@ -243,12 +264,12 @@ class FallbackTurnTests(unittest.TestCase):
         self.gh.labels[100] = set(p.labels)
         return p
 
-    def test_quota_on_argon_reruns_the_review_on_hydrogen(self):
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+    def test_quota_on_neon_reruns_the_review_on_hydrogen(self):
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(agents.AgentRunner(tmp, 10, run=cli))
             d._do_review(self.agy_pr())
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertNotIn('Previous attempt on another model', cli.calls[0][1])
         self.assertIn('Previous attempt on another model', cli.calls[1][1])
         body = self.gh.comments[0][1]
@@ -258,10 +279,10 @@ class FallbackTurnTests(unittest.TestCase):
         self.assertEqual((record['reviewer'], record['verdict'], record['profile']['model']),
                          ('agy', 'approve', HYDROGEN))
         # The receipt still binds the configured reviewer.
-        self.assertEqual(record['receipt']['profiles'][0]['model'], ARGON)
+        self.assertEqual(record['receipt']['profiles'][0]['model'], NEON)
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         log = '\n'.join(self.logs)
-        self.assertIn(f'agy: model {ARGON} unavailable', log)
+        self.assertIn(f'agy: model {NEON} unavailable', log)
         self.assertIn(f'agy ran on fallback model {HYDROGEN}', log)
 
     def test_an_implementer_on_a_fallback_records_it_everywhere(self):
@@ -273,8 +294,8 @@ class FallbackTurnTests(unittest.TestCase):
         runner.run = lambda agent, *a: (seen.append((agent.model, a[1])), run(agent, *a))[1]
         d = self.make(runner, cfg, FakeWS(tests=(False, True)))
         d._do_implement(7)
-        # Argon once; Hydrogen for the first attempt and for the retry after the tests failed.
-        self.assertEqual([m for m, _ in seen], [ARGON, HYDROGEN, HYDROGEN])
+        # Neon once; Hydrogen for the first attempt and for the retry after the tests failed.
+        self.assertEqual([m for m, _ in seen], [NEON, HYDROGEN, HYDROGEN])
         self.assertIn('Previous attempt on another model', seen[1][1])
         self.assertNotIn('Previous attempt on another model', seen[2][1])
         (created,) = self.gh.created
@@ -283,30 +304,30 @@ class FallbackTurnTests(unittest.TestCase):
                          HYDROGEN)
 
     def test_other_errors_do_not_fall_back(self):
-        cases = {'cli error': FakeCLI(gemini_4_argon_high=(1, '', 'segmentation fault')),
-                 'invalid output': FakeCLI(gemini_4_argon_high=(0, 'quota: not JSON', '')),
-                 'timeout': FakeCLI(gemini_4_argon_high=(subprocess.TimeoutExpired('agy', 1),
-                                                         '', ''))}
+        cases = {'cli error': FakeCLI(gemini_4_neon_high=(1, '', 'segmentation fault')),
+                 'invalid output': FakeCLI(gemini_4_neon_high=(0, 'quota: not JSON', '')),
+                 'timeout': FakeCLI(gemini_4_neon_high=(subprocess.TimeoutExpired('agy', 1),
+                                                        '', ''))}
         for name, cli in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 d = self.make(agents.AgentRunner(tmp, 10, run=cli))
                 p = self.agy_pr()
                 d.snapshot = lambda: Snapshot([p], [], [])
                 self.assertEqual(d.tick(), [Action('review', 100)])
-                self.assertEqual(cli.models(), [ARGON])
+                self.assertEqual(cli.models(), [NEON])
                 self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
                 self.assertNotIn(HYDROGEN, self.gh.comments[-1][1])
 
     def test_unparsable_output_on_a_failed_turn_does_not_fall_back(self):
         cases = {'not JSON': '{"status": ', 'list envelope': '[]', 'null envelope': 'null'}
         for name, out in cases.items():
-            cli = FakeCLI(gemini_4_argon_high=(1, out, QUOTA))
+            cli = FakeCLI(gemini_4_neon_high=(1, out, QUOTA))
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 d = self.make(agents.AgentRunner(tmp, 10, run=cli))
                 p = self.agy_pr()
                 d.snapshot = lambda: Snapshot([p], [], [])
                 self.assertEqual(d.tick(), [Action('review', 100)])
-                self.assertEqual(cli.models(), [ARGON])
+                self.assertEqual(cli.models(), [NEON])
                 self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
                 body = self.gh.comments[-1][1]
                 self.assertIn('Il passo `review` è fallito: agy exited with 1.', body)
@@ -330,18 +351,18 @@ class FallbackTurnTests(unittest.TestCase):
         self.assertNotIn(CODEX_FALLBACK, body)
 
     def test_every_model_unavailable_goes_to_a_human_with_the_models_tried(self):
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA),
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA),
                       gemini_4_hydrogen_high=(1, '', 'HTTP 429: rate limit, giving up'))
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(agents.AgentRunner(tmp, 10, run=cli))
             p = self.agy_pr()
             d.snapshot = lambda: Snapshot([p], [], [])
             d.tick()
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])  # once each, no retry on a model
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])  # once each, no retry on a model
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertIn('Il passo `review` è fallito: no model of `agy` was available', body)
-        self.assertIn(f'- `{ARGON}`: agy exited with 1 (`RESOURCE_EXHAUSTED`', body)
+        self.assertIn(f'- `{NEON}`: agy exited with 1 (`RESOURCE_EXHAUSTED`', body)
         self.assertIn(f'- `{HYDROGEN}`: agy exited with 1 (`429`', body)
         self.assertIn('Log locale:', body)
 
@@ -350,18 +371,18 @@ class FallbackTurnTests(unittest.TestCase):
                  'invalid output': ((0, 'not JSON', ''), 'agy output is not JSON'),
                  'timeout': ((subprocess.TimeoutExpired('agy', 1), '', ''), 'agy timed out')}
         for name, (reply, why) in cases.items():
-            cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA), gemini_4_hydrogen_high=reply)
+            cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA), gemini_4_hydrogen_high=reply)
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 d = self.make(agents.AgentRunner(tmp, 10, run=cli))
                 p = self.agy_pr()
                 d.snapshot = lambda: Snapshot([p], [], [])
                 d.tick()
-                self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+                self.assertEqual(cli.models(), [NEON, HYDROGEN])
                 self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
                 body = self.gh.comments[-1][1]
                 self.assertIn('Il passo `review` è fallito: the last model tried for `agy` failed',
                               body)
-                self.assertIn(f'- `{ARGON}`: agy exited with 1 (`RESOURCE_EXHAUSTED`', body)
+                self.assertIn(f'- `{NEON}`: agy exited with 1 (`RESOURCE_EXHAUSTED`', body)
                 self.assertIn(f'- `{HYDROGEN}`: {why}', body)
                 self.assertIn('Log locale:', body)
 
@@ -382,7 +403,7 @@ class FallbackTurnTests(unittest.TestCase):
         with self.assertRaises(agents.ModelsUnavailable) as ctx:
             d._turn(models, 'review', 'p', 'review', '/wt', 'x',
                     allowed=lambda agent: not agent.fallback_for)
-        self.assertEqual([m for m, _ in ctx.exception.tried], [ARGON, HYDROGEN])
+        self.assertEqual([m for m, _ in ctx.exception.tried], [NEON, HYDROGEN])
         self.assertIn('not independent', ctx.exception.tried[1][1])
         self.assertEqual(models.left, [])
 
