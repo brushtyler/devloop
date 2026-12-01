@@ -364,13 +364,16 @@ startup_failed() {
         END { for (i = (last > 20 ? last - 19 : 1); i <= last; i++) print line[i] }')
     # Le righe stampate non aggiungono percorsi dell'host (#583): i valori dell'installazione con i
     # nomi dei parametri (ops_redact_filter, come check-host.sh), ogni altro percorso assoluto di
-    # almeno due componenti oscurato. Senza la mappa delle sostituzioni, nessuna riga.
+    # almeno due componenti oscurato, anche dopo i due punti (Config:/percorso), e il percorso di
+    # ogni URI file:// (file:///percorso, file://host/percorso). Gli URL di rete restano: dopo
+    # «://» viene l'host, non un percorso. Senza la mappa delle sostituzioni, nessuna riga.
     shown=''
     if [ -n "$pane" ]; then
         if map=$(ops_redactions 2>/dev/null) \
             && shown=$(printf '%s\n' "$pane" | ops_redact_filter "$map" 2>/dev/null); then
             shown=$(printf '%s\n' "$shown" | sed -E \
-                "s#(^|[^[:alnum:]_.~/:\$-])/[^[:space:]/,;:()<>]+/[^[:space:],;:()<>]*#\\1<percorso dell'host>#g")
+                -e "s#([Ff][Ii][Ll][Ee]://[^/[:space:]\$]*)/[^[:space:],;()<>]*#\\1<percorso dell'host>#g" \
+                -e "s#(^|[^[:alnum:]_.~/\$-])/[^[:space:]/,;:()<>]+/[^[:space:],;:()<>]*#\\1<percorso dell'host>#g")
         else
             shown=''
         fi

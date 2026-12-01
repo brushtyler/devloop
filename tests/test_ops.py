@@ -11652,7 +11652,8 @@ exit 1''')
         # and the command to enter the session, which stays open.
         before = time.monotonic()
         done = self.start('--startup-timeout', '2', 'supervisor', cli='trust')
-        self.assertGreaterEqual(time.monotonic() - before, 1.5)
+        # The limit counts from the second of the start (date +%s): more than 1s goes by.
+        self.assertGreaterEqual(time.monotonic() - before, 1.0)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
         self.assertIn('start-role.sh: il supervisor non ha scritto il primo battito '
@@ -11692,6 +11693,9 @@ exit 1''')
             f'Error reading {self.box}/settings.json: permission denied\n'
             f'See {self.home}/supervisor/.claude/logs and /var/lib/elsewhere/data.db, '
             f'or ({self.tmp}/other/file).\n'
+            'Unable to open file:///var/lib/other-role/config.json, FILE://host/var/lib/x/y here.\n'
+            'Config:/var/lib/other-role/config.json\n'
+            f'Open file://{self.box}/settings.json\n'
             'Type /help for help; https://example.com/docs stays.\n')
         done = self.start('--startup-timeout', '1', 'supervisor', cli='silent')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -11699,9 +11703,13 @@ exit 1''')
                       '    | Error reading $COORDINATION_DIR/settings.json: permission denied\n'
                       '    | See $SUPERVISOR_HOME/.claude/logs and <percorso dell\'host>, or '
                       '(<percorso dell\'host>).\n'
+                      '    | Unable to open file://<percorso dell\'host>, '
+                      'FILE://host<percorso dell\'host> here.\n'
+                      '    | Config:<percorso dell\'host>\n'
+                      '    | Open file://$COORDINATION_DIR/settings.json\n'
                       '    | Type /help for help; https://example.com/docs stays.\n'
                       '    | Waiting for something else.\n', done.stderr)
-        for path in (self.box, self.home, self.tmp, '/var/lib/'):
+        for path in (self.box, self.home, self.tmp, '/var/lib/', 'other-role'):
             self.assertNotIn(str(path), done.stderr)
 
     def test_a_heartbeat_or_a_rest_of_before_in_the_same_second_is_not_the_start(self):
