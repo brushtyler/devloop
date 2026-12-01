@@ -7567,6 +7567,77 @@ exec "$@"''')
                       done.stdout)
         self.assertEqual(self.mutating_calls(), [])
 
+    def git_section(self, *args, user=ME, git='', redacted=False):
+        """check-host.sh --read-only with ``args``, devloop's user ``user`` and a DEVLOOP_PATH
+        whose first directory has a ``git`` with the body ``git`` (none if empty): its step on
+        the git of the service (#735)."""
+        gitbin = self.tmp / 'service-bin'
+        gitbin.mkdir(exist_ok=True)
+        (gitbin / 'git').unlink(missing_ok=True)
+        if git:
+            (gitbin / 'git').write_text(f'#!/bin/sh\n{git}\n')
+            (gitbin / 'git').chmod(0o755)
+        # Without a git in its first directory, only an empty directory: no git of the host.
+        path = f'{gitbin}:/usr/bin:/bin' if git else str(gitbin)
+        params = self.params(DEVLOOP_USER=user, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT,
+                             DEVLOOP_PATH=path)
+        done = self.run_script('host/check-host.sh', '--read-only', *args, '--params',
+                               str(params), redacted=redacted)
+        out = done.stdout
+        start = out.index('==> git di ')
+        return done, out[start:out.index('==> Utenti', start)]
+
+    def test_the_git_of_the_service_path_must_be_2_38_or_later(self):
+        # #735: devloop tick and run need git 2.38 or later; check-host.sh runs git --version
+        # as devloop's user with the PATH of the service (DEVLOOP_PATH) and reports an older one.
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_DEVLOOP))
+        step = f'==> git di {ME} con DEVLOOP_PATH: 2.38 o successivo (#735)\n'
+        fix = ('installare git 2.38 o successivo in una directory di DEVLOOP_PATH '
+               '(ops/README.md, «Piattaforma verificata»)')
+        for version in ('2.38.0', '2.38.0.vendor.1', '2.47.3', '3.0.0', '10.1'):
+            with self.subTest(version=version):
+                done, section = self.git_section(git=f'echo "git version {version}"')
+                self.assertEqual(section, f'{step}  ok: git di {ME} con DEVLOOP_PATH: '
+                                          f'{version}\n\n')
+        for version in ('2.37.9', '2.9.5', '1.99.0', '2.037.1'):
+            with self.subTest(version=version):
+                done, section = self.git_section(git=f'echo "git version {version}"')
+                self.assertEqual(section, f'{step}  ERRORE: git di {ME} con DEVLOOP_PATH è '
+                                          f'{version}: devloop tick e run vogliono 2.38 o '
+                                          f'successivo; {fix}\n\n')
+                self.assertEqual(done.returncode, 1)
+        # A git that fails, or none in DEVLOOP_PATH, and one that does not say its version.
+        for git, status in (('exit 3', 3), ('', 127)):
+            with self.subTest(git=git):
+                done, section = self.git_section(git=git)
+                self.assertEqual(section, f'{step}  ERRORE: git --version come {ME} con '
+                                          f'DEVLOOP_PATH non riuscito (uscita {status}): '
+                                          f'{fix}\n\n')
+        done, section = self.git_section(git='echo "something else 2.40"')
+        self.assertEqual(section, f'{step}  ERRORE: git --version come {ME} con DEVLOOP_PATH '
+                                  f'non dice la versione: {fix}\n\n')
+        # The git is the one of DEVLOOP_PATH, not of the PATH of check-host.sh.
+        done, section = self.git_section(git='echo "git version 2.30.0"')
+        self.assertIn('è 2.30.0', section)
+        self.assertNotIn('git --version', self.mutating_calls())
+        # As devloop's user when check-host.sh runs as another (root, on the host).
+        log = self.executing_sudo()
+        done, section = self.git_section(user=FAKE_DEVLOOP, git='echo "git version 2.40.1"')
+        self.assertIn(f'  ok: git di {FAKE_DEVLOOP} con DEVLOOP_PATH: 2.40.1\n', section)
+        self.assertIn(f'sudo -u {FAKE_DEVLOOP} -H -- /usr/bin/env', log.read_text().splitlines())
+        # With --dry-run, the command is only printed.
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_DEVLOOP))
+        done, section = self.git_section('--dry-run', user=FAKE_DEVLOOP,
+                                         git='echo "git version 2.30.0"; exit 9')
+        self.assertEqual(section, f'==> git di {FAKE_DEVLOOP} con DEVLOOP_PATH: 2.38 o '
+                                  f'successivo (#735)\n  [dry-run] sudo -u {FAKE_DEVLOOP} -H -- '
+                                  '/usr/bin/env '
+                                  f'PATH={self.tmp}/service-bin:/usr/bin:/bin git --version\n\n')
+        # Without --verbose, the output names the parameters (#583).
+        done, section = self.git_section(git='echo "git version 2.37.0"', redacted=True)
+        self.assertIn('ERRORE: git di', section)
+        self.assertNotIn(str(self.tmp), done.stdout + done.stderr)
+
     def coordinator_copy(self, params):
         """The root copy of check-host.sh that setup-coordinator.sh installs (#530), here owned
         by the user of the tests, with the parameters as its params.env."""
