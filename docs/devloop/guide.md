@@ -2499,7 +2499,12 @@ their inputs, privileges, tasks and prohibitions: the [supervisor](roles/supervi
 session in tmux, as
 the role's user, with the CLI and the model of `[roles.supervisor]` or `[roles.coordinator]`
 (for `host`, those the operator chooses at launch) and the runbook as its first message
-([ops/README.md](../../ops/README.md#i-quattro-ruoli)). Supervisor and coordinator serve one
+([ops/README.md](../../ops/README.md#i-quattro-ruoli)). For supervisor and coordinator it says
+that the session started only after the first heartbeat of the role, within
+`--startup-timeout` seconds (300 by default); otherwise it exits with an error, the last lines of
+the pane (naming the question of the trust of the folder, when the CLI stopped there) and the
+command to enter the session; for `host` it checks only that the tmux session started (#745).
+Supervisor and coordinator serve one
 project only, with no channel with the roles of other projects; with `PROJECT` their session is
 `devloop-<role>-<project>`
 ([ADR 0002](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-24-ruoli-per-progetto-629),

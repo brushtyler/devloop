@@ -25,6 +25,15 @@
 # non passa dalla riga di comando di tmux, che rifiuta un comando oltre circa 16 KB; resta il
 # limite del kernel per un argomento (128 KiB), che lo script controlla prima di avviare. Va lanciato
 # dall'operatore, da un suo checkout aggiornato del branch principale.
+#
+# Dopo l'avvio di supervisore e coordinatore aspetta che il ruolo sia partito davvero (#745): il
+# primo battito in COORDINATION_DIR/heartbeat/<ruolo>, o il suo stato di riposo in
+# COORDINATION_DIR/rest/<ruolo>, scritto da role-wait.sh dopo l'avvio, al più --startup-timeout
+# secondi (300 per default). Una CLI ferma, per esempio sulla domanda di fiducia della cartella di
+# Claude Code, non li scrive: allora non dice «Sessione avviata», ma esce con un errore, le ultime
+# righe del pannello (tmux capture-pane) e il comando per entrare nella sessione, che resta aperta.
+# Per host dichiara solo la creazione della sessione: l'agent dell'host non scrive battiti, e il
+# suo avvio non si verifica.
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ROOT_DIR=$(cd "$OPS_DIR/.." && pwd)
@@ -43,6 +52,9 @@ usage() {
     say
     say '  --cli CLI        solo per host: claude, codex o agy'
     say '  --model MODELLO  solo per host: il modello della CLI'
+    say '  --startup-timeout SECONDI'
+    say '                   solo per supervisor e coordinator: quanto aspettare il primo battito'
+    say '                   del ruolo dopo l'"'"'avvio (default: 300)'
     say
     say "$OPS_COMMON_HELP"
 }
@@ -50,9 +62,17 @@ usage() {
 ROLE=''
 CLI=''
 MODEL=''
+STARTUP_TIMEOUT=''
+TIMEOUT_GIVEN=0
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
+        --startup-timeout)
+            [ $# -ge 2 ] || die '--startup-timeout vuole un numero di secondi'
+            STARTUP_TIMEOUT=$2
+            TIMEOUT_GIVEN=1
+            shift 2
+            ;;
         --cli)
             [ $# -ge 2 ] || die '--cli vuole claude, codex o agy'
             CLI=$2
@@ -73,6 +93,14 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$ROLE" ] || { usage >&2; exit 2; }
+if [ "$ROLE" = host ]; then
+    [ "$TIMEOUT_GIVEN" = 0 ] \
+        || die "--startup-timeout vale solo per supervisor e coordinator: l'agent dell'host non scrive battiti"
+else
+    [ "$TIMEOUT_GIVEN" = 1 ] || STARTUP_TIMEOUT=300
+    [[ $STARTUP_TIMEOUT =~ ^[1-9][0-9]{0,5}$ ]] \
+        || die "--startup-timeout vuole un numero intero positivo di secondi: '$STARTUP_TIMEOUT'"
+fi
 
 # Il coordinatore che si avvia si verifica fra gli utenti dell'host anche se l'overlay non lo
 # dichiara (ops_check_host_users).
@@ -281,9 +309,74 @@ LAUNCH=("${AS_ROLE[@]}" tmux new-session -d -s "$SESSION" -c "$ROLE_DIR"
 if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run]'; else printf '  +'; fi
 printf ' %q' "${LAUNCH[@]}"
 printf ' <istruzioni: %s>\n' "$RUNBOOK"
-[ "$DRY_RUN" = 1 ] && exit 0
+# Il battito del ruolo, con il nome del parametro: lo script non stampa la casella dell'host.
+BEAT_NAME="\$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE"
+if [ "$DRY_RUN" = 1 ]; then
+    [ "$ROLE" = host ] \
+        || say "  [dry-run] poi il primo battito del ruolo ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
+    exit 0
+fi
+# L'avvio: un battito o un riposo del ruolo valgono solo se scritti da qui in poi.
+STARTED=$(date +%s)
 if ! "${LAUNCH[@]}"; then
     "${AS_ROLE[@]}" rm -f "$FIRST" || true
     die "tmux non ha avviato la sessione $SESSION"
 fi
-say "Sessione avviata. Per entrarci: sudo -u $ROLE_USER -H tmux attach -t $SESSION"
+ATTACH="sudo -u $ROLE_USER -H tmux attach -t $SESSION"
+if [ "$ROLE" = host ]; then
+    say "Sessione tmux avviata; l'avvio dell'agent dell'host non si verifica (non scrive battiti). Per entrarci: $ATTACH"
+    exit 0
+fi
+
+# role_started: il ruolo è partito, cioè role-wait.sh ha scritto il suo battito ("<ora> <periodo>")
+# o il suo stato di riposo ("<inizio> <motivo>": riposo, pausa, manutenzione) dopo l'avvio.
+role_started() {
+    local at='' period=''
+    if [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE" ] \
+        && read -r at period <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE" 2>/dev/null \
+        && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$STARTED" ]; then
+        return 0
+    fi
+    at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$STARTED" ]
+}
+
+# startup_failed: il ruolo non è partito entro il limite. Le ultime righe del pannello, la domanda
+# di fiducia della cartella se c'è, il comando per entrare; la sessione resta aperta.
+startup_failed() {
+    local pane
+    pane=$("${AS_ROLE[@]}" tmux capture-pane -p -t "=$SESSION:" 2>/dev/null) || pane=''
+    # Senza le righe vuote in fondo (un pannello è alto quanto il terminale), le ultime 20.
+    pane=$(printf '%s\n' "$pane" | awk '{ line[NR] = $0; if ($0 ~ /[^[:space:]]/) last = NR }
+        END { for (i = (last > 20 ? last - 19 : 1); i <= last; i++) print line[i] }')
+    {
+        say "$(basename "$0"): il $ROLE non ha scritto il primo battito ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio: la sessione $SESSION è aperta, ma il ruolo non è partito."
+        if [ -n "$pane" ]; then
+            say "Le ultime righe del pannello:"
+            printf '%s\n' "$pane" | sed 's/^/    | /'
+        else
+            say "Il pannello della sessione è vuoto."
+        fi
+        if [[ ${pane,,} =~ (quick\ safety\ check|one\ you\ trust|trust\ this\ folder|trust\ the\ files|do\ you\ trust) ]]; then
+            say "La CLI è ferma sulla domanda di fiducia della cartella di lavoro: entrare nella sessione e confermare la fiducia nella directory del ruolo."
+            if [[ $pane == *'No, exit'* ]]; then
+                say "Attenzione: l'opzione preselezionata è «No, exit»: un Invio senza scegliere l'altra chiude la sessione."
+            else
+                say "Attenzione: leggere l'opzione preselezionata prima di premere Invio."
+            fi
+        else
+            say "Entrare nella sessione per vedere dove la CLI si è fermata (una sua domanda, un errore, il runbook non avviato)."
+        fi
+        say "Per entrarci: $ATTACH (Ctrl-b d per uscire lasciandola aperta). Per chiuderla: sudo -u $ROLE_USER -H tmux kill-session -t =$SESSION"
+    } >&2
+    exit 1
+}
+
+say "  attendo il primo battito del $ROLE ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
+DEADLINE=$((STARTED + STARTUP_TIMEOUT))
+until role_started; do
+    "${AS_ROLE[@]}" tmux has-session -t "=$SESSION" >/dev/null 2>&1 \
+        || die "la sessione $SESSION si è chiusa prima del primo battito del $ROLE: la CLI è uscita (per esempio con «No, exit» alla domanda di fiducia della cartella). Rilanciare start-role.sh"
+    [ "$(date +%s)" -lt "$DEADLINE" ] || startup_failed
+    sleep 1
+done
+say "Sessione avviata: il $ROLE ha scritto il primo battito. Per entrarci: $ATTACH"

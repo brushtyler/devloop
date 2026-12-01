@@ -6318,6 +6318,80 @@ class CheckHostTests(OpsTestCase):
         self.prune_units()
         self.acl(f'user:{ME}:--x')
         self.service('active')
+        # #745: tmux has only the sessions of tmux-sessions, one per line; the real one is never
+        # asked.
+        self.sessions = self.tmp / 'tmux-sessions'
+        self.shim('tmux', f'[ "$1" = has-session ] && [ "$2" = -t ] || exit 2\n'
+                          f'grep -qxF -- "${{3#=}}" {shlex.quote(str(self.sessions))} '
+                          '2>/dev/null')
+
+    def sessions_section(self, *args, coordinator=False):
+        """check-host.sh with ``args``, as the user of the roles: its step on the sessions of
+        the roles and their heartbeats (#745)."""
+        if coordinator:
+            # The coordinator's user, whose probe sudo runs as the user of the tests.
+            self.declare_coordinator()
+            self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_COORDINATOR))
+            self.executing_sudo()
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT)
+        done = self.run_script('host/check-host.sh', '--read-only', *args, '--params',
+                               str(params))
+        out = done.stdout
+        return out[out.index('==> Sessioni dei ruoli'):out.index('==> Esito')]
+
+    def test_an_open_session_of_a_role_without_a_recent_heartbeat_is_a_warning(self):
+        # #745: a role whose tmux session is open, but which does not beat, may be stopped on a
+        # question of its CLI: check-host.sh says so, with the command to enter the session.
+        beat = self.box / 'heartbeat/supervisor'
+        attach = f'entrarci con sudo -u {ME} -H tmux attach -t devloop-supervisor'
+        section = self.sessions_section()
+        self.assertIn(f'  nessuna sessione devloop-supervisor di {ME}: il supervisor non gira con '
+                      'start-role.sh su questo host\n', section)
+        self.assertNotIn('ATTENZIONE', section)
+        self.sessions.write_text('devloop-supervisor\n')
+        section = self.sessions_section()
+        self.assertIn(f'  ATTENZIONE: la sessione devloop-supervisor di {ME} è aperta, ma il '
+                      f'supervisor non ha un battito ({beat}): può essere fermo (per esempio '
+                      f'sulla domanda di fiducia della cartella, #745); {attach}\n', section)
+        beat.write_text(f'{int(time.time()) - 7300} 3600\n')
+        section = self.sessions_section()
+        self.assertIn(f'  ATTENZIONE: la sessione devloop-supervisor di {ME} è aperta, ma l\'ultimo '
+                      f'battito ({beat}) è di 121 minuti fa, più di due periodi di 3600s', section)
+        self.assertIn(attach, section)
+        beat.write_text(f'{int(time.time()) - 130} 3600\n')
+        self.assertIn('  ok: sessione devloop-supervisor aperta, battito di 2 minuti fa\n',
+                      self.sessions_section())
+        # A role at rest does not beat (#684).
+        beat.unlink()
+        (self.box / 'rest/supervisor').write_text('1798761600 riposo\n')
+        self.assertIn('  ok: sessione devloop-supervisor aperta, il supervisor ha dichiarato il '
+                      'riposo dalle 2027-01-01T00:00:00Z\n', self.sessions_section())
+        # Without --verbose the output names the parameters (#583).
+        (self.box / 'rest/supervisor').unlink()
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT)
+        done = self.run_script('host/check-host.sh', '--read-only', '--params', str(params),
+                               redacted=True)
+        self.assertIn('il supervisor non ha un battito ($COORDINATION_DIR/heartbeat/supervisor)',
+                      done.stdout)
+        self.assertNotIn(str(self.box), done.stdout + done.stderr)
+
+    def test_the_session_of_the_coordinator_is_checked_when_the_project_has_it(self):
+        # #745: the coordinator's session, with the name of the project, when the overlay
+        # declares the coordinator.
+        self.sessions.write_text('devloop-coordinator\n')
+        (self.box / 'heartbeat/coordinator').write_text(f'{int(time.time())} 600\n')
+        section = self.sessions_section()
+        self.assertNotIn('devloop-coordinator', section)
+        section = self.sessions_section(coordinator=True)
+        self.assertIn('  nessuna sessione devloop-supervisor di', section)
+        self.assertIn('  ok: sessione devloop-coordinator aperta, battito di 0 minuti fa\n',
+                      section)
+        self.assertIn(f'sudo -u {FAKE_COORDINATOR} -H -- /usr/bin/bash',
+                      (self.bin / 'sudo-log').read_text().splitlines())
+        # With --dry-run, the probe is only printed.
+        section = self.sessions_section('--dry-run')
+        self.assertIn(f'  [dry-run] sudo -u {ME} -H -- tmux has-session -t =devloop-supervisor; '
+                      f'se è aperta, il battito {self.box}/heartbeat/supervisor\n', section)
 
     def repository_section(self, *args):
         """check-host.sh with ``args``: its exit code and its step on the managed repository
@@ -11041,9 +11115,23 @@ FAKE_SUPERVISOR_2 = 'opsdry-supervisor-2'
 # The longest command the fake tmux accepts (#621): tmux 3.6 takes 15,000 bytes, not 16,500.
 TMUX_COMMAND_LIMIT = 15000
 # The fake of a CLI: its name, the user it runs as (the fake sudo says it), its PATH and its
-# arguments, separated by NUL, in cli-args of the directory it runs in.
+# arguments, separated by NUL, in cli-args of the directory it runs in. Then, by OPS_TEST_CLI
+# (#745), what the role does at its start, in the mailbox OPS_TEST_BOX: beat, the heartbeat of
+# role-wait.sh; rest, its state of rest; trust, it stops on the question of the trust of the folder
+# of Claude Code; silent, it stops elsewhere. The role is the one its first message names.
 FAKE_CLI = '''#!/bin/sh
 printf '%s\\0' "$(basename "$0")" "${OPS_TEST_AS:-}" "$PATH" "$@" > "$PWD/cli-args"
+for last; do :; done
+role=${last#You hold the role \\"}
+role=${role%%\\"*}
+case ${OPS_TEST_CLI:-} in
+    beat) printf '%s 3600\\n' "$(date +%s)" > "$OPS_TEST_BOX/heartbeat/$role" ;;
+    rest) printf '%s riposo\\n' "$(date +%s)" > "$OPS_TEST_BOX/rest/$role" ;;
+    trust) printf '%s\\n' ' Accessing workspace:' '' \\
+        ' Quick safety check: Is this a project you created or one you trust?' '' \\
+        ' > 1. No, exit' '   2. Yes, I trust this folder' '' '' '' ;;
+    silent) printf '%s\\n' 'Waiting for something else.' ;;
+esac
 '''
 
 
@@ -11075,7 +11163,9 @@ user=$2; shift 2
 OPS_TEST_AS=$user exec "$@"''')
         # #621: like tmux, it refuses a command over its limit (with tmux 3.6, 15,000 bytes pass
         # and 16,500 do not); it records the size of the command of new-session and the mode of
-        # the file of the first message, which the session reads and removes.
+        # the file of the first message, which the session reads and removes. #745: the session
+        # it starts stays open (in .sessions), unless OPS_TEST_CLOSE; the output of its command is
+        # the pane, which capture-pane gives.
         self.shim('tmux', '''echo "tmux $1 $2 $3 $4 $5 $6 $7" >> "$OPS_TEST_CALLS"
 size=0
 for arg in "$@"; do size=$((size + ${#arg} + 1)); done
@@ -11083,20 +11173,28 @@ for arg in "$@"; do size=$((size + ${#arg} + 1)); done
 case $1 in
     has-session)
         case " ${OPS_TEST_SESSION:-} " in *" ${3#=} "*) exit 0 ;; esac
+        grep -qxF -- "${3#=}" "$OPS_TEST_CALLS.sessions" 2>/dev/null && exit 0
         exit 1 ;;
+    capture-pane)
+        [ "$2 $3" = "-p -t" ] || exit 2
+        target=${4#=}
+        grep -qxF -- "${target%:}" "$OPS_TEST_CALLS.sessions" 2>/dev/null || exit 1
+        cat "$OPS_TEST_CALLS.pane" 2>/dev/null
+        exit 0 ;;
     new-session)
         echo "$size" >> "$OPS_TEST_CALLS.tmux-size"
         shift
         while [ $# -gt 0 ]; do
             case $1 in
                 -d) shift ;;
-                -s) shift 2 ;;
+                -s) session=$2; shift 2 ;;
                 -c) dir=$2; shift 2 ;;
                 *) break ;;
             esac
         done
         stat -c '%a %n' "$7" >> "$OPS_TEST_CALLS.first-message"
-        cd "$dir" && exec "$@" ;;
+        [ -n "${OPS_TEST_CLOSE:-}" ] || echo "$session" >> "$OPS_TEST_CALLS.sessions"
+        cd "$dir" && exec "$@" >> "$OPS_TEST_CALLS.pane" 2>&1 ;;
 esac
 exit 2'''.replace('@LIMIT@', str(TMUX_COMMAND_LIMIT)))
         self.operator = self.home / 'operator'
@@ -11128,18 +11226,26 @@ echo "$2:x:1000:"''')
         self.params_file = self.params(SUPERVISOR_USER=FAKE_SUPERVISOR,
                                        SUPERVISOR_CLONE=str(self.clone),
                                        STATE_DIR=str(self.state))
+        # The mailbox of the parameters, with the heartbeats and the rest of the roles (#745).
+        self.box = self.tmp / 'coordination'
+        for name in ('heartbeat', 'rest'):
+            (self.box / name).mkdir(parents=True)
 
-    def start(self, *args, sudo_user=None, session=''):
-        """start-role.sh with ``args``; ``session``, the names of the sessions tmux has."""
+    def start(self, *args, sudo_user=None, session='', cli='beat', close=False):
+        """start-role.sh with ``args``; ``session``, the names of the sessions tmux has; ``cli``,
+        what the role does at its start (FAKE_CLI); ``close``, the session closes at once."""
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
-                   OPS_ARCH='aarch64', LC_ALL='C.UTF-8')
-        for name in ('SUDO_USER', 'OPS_TEST_SESSION', 'OPS_TEST_AS'):
+                   OPS_ARCH='aarch64', LC_ALL='C.UTF-8', OPS_TEST_CLI=cli,
+                   OPS_TEST_BOX=str(self.box))
+        for name in ('SUDO_USER', 'OPS_TEST_SESSION', 'OPS_TEST_AS', 'OPS_TEST_CLOSE'):
             env.pop(name, None)
         if sudo_user is not None:
             env['SUDO_USER'] = sudo_user
         if session:
             env['OPS_TEST_SESSION'] = session
+        if close:
+            env['OPS_TEST_CLOSE'] = '1'
         return subprocess.run([BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
                                str(self.params_file), *args], capture_output=True, text=True,
                               env=env, stdin=subprocess.DEVNULL, timeout=120)
@@ -11331,8 +11437,11 @@ echo "$2:x:1000:"''')
         for role, directory in (('supervisor', self.clone),
                                 ('coordinator', self.coordinator_clone)):
             with self.subTest(role=role):
-                done = self.start(role)
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                # #745: the heartbeat is in the mailbox of the defaults, which the fake CLI does
+                # not write: the wait ends after a second, whatever the host has there.
+                done = self.start('--startup-timeout', '1', role)
+                self.assertIn(done.returncode, (0, 1), done.stdout + done.stderr)
+                self.assertNotIn('tmux non ha avviato', done.stderr)
                 # #629: with PROJECT=devloop too, the session has the name of the project.
                 self.assertIn(f'tmux new-session -d -s devloop-{role}-devloop -c {directory} env',
                               [c.rstrip() for c in self.mutating_calls()])
@@ -11480,6 +11589,114 @@ exit 1''')
         self.assertEqual(self.mutating_calls(), [])
         self.assertFalse((self.clone / 'cli-args').exists())
         self.assertEqual(list((self.home / 'supervisor').glob('.devloop-start-role-*')), [])
+        # #745: and it says the wait it would make.
+        self.assertIn('  [dry-run] poi il primo battito del ruolo ($COORDINATION_DIR/heartbeat/'
+                      'supervisor), al più 300s (--startup-timeout)', done.stdout)
+
+    # #745: what the script prints on a session started, the paths it prints today included.
+    STARTED = 'Sessione avviata: il {role} ha scritto il primo battito. Per entrarci: '
+
+    def test_the_role_that_beats_is_started(self):
+        # #745: the script waits for the first heartbeat of the role after the start, or its
+        # state of rest, which role-wait.sh writes, and only then says that the session started.
+        for role, user, cli in (('supervisor', FAKE_SUPERVISOR, 'beat'),
+                                ('coordinator', FAKE_COORDINATOR, 'beat'),
+                                ('supervisor', FAKE_SUPERVISOR, 'rest')):
+            with self.subTest(role=role, cli=cli):
+                Path(f'{self.calls}.sessions').unlink(missing_ok=True)
+                for name in ('heartbeat', 'rest'):
+                    (self.box / name / role).unlink(missing_ok=True)
+                done = self.start('--startup-timeout', '5', role, cli=cli)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f'  attendo il primo battito del {role} ($COORDINATION_DIR/'
+                              f'heartbeat/{role}), al più 5s (--startup-timeout)\n', done.stdout)
+                self.assertIn(self.STARTED.format(role=role) + f'sudo -u {user} -H tmux attach '
+                              f'-t devloop-{role}\n', done.stdout)
+                self.assertEqual(done.stderr, '')
+
+    def test_the_role_that_does_not_start_is_an_error_with_the_pane(self):
+        # #745: the CLI stops on the question of the trust of the folder of Claude Code and the
+        # role never beats. After the limit the script does not say that the session started: it
+        # exits with an error, the last lines of the pane, the question named with its default,
+        # and the command to enter the session, which stays open.
+        before = time.monotonic()
+        done = self.start('--startup-timeout', '2', 'supervisor', cli='trust')
+        self.assertGreaterEqual(time.monotonic() - before, 1.5)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('start-role.sh: il supervisor non ha scritto il primo battito '
+                      '($COORDINATION_DIR/heartbeat/supervisor) entro 2s dall\'avvio: la sessione '
+                      'devloop-supervisor è aperta, ma il ruolo non è partito.\n'
+                      'Le ultime righe del pannello:\n'
+                      '    |  Accessing workspace:\n    | \n'
+                      '    |  Quick safety check: Is this a project you created or one you trust?\n'
+                      '    | \n    |  > 1. No, exit\n    |    2. Yes, I trust this folder\n'
+                      'La CLI è ferma sulla domanda di fiducia della cartella di lavoro', done.stderr)
+        self.assertIn("l'opzione preselezionata è «No, exit»: un Invio senza scegliere l'altra "
+                      'chiude la sessione.', done.stderr)
+        self.assertIn(f'Per entrarci: sudo -u {FAKE_SUPERVISOR} -H tmux attach -t '
+                      'devloop-supervisor (Ctrl-b d per uscire lasciandola aperta).', done.stderr)
+        self.assertIn('tmux capture-pane -p -t =devloop-supervisor:',
+                      [c.rstrip() for c in self.mutating_calls()])
+        # The session was not closed.
+        self.assertNotIn('kill-session', ' '.join(self.mutating_calls()))
+        # The error names no path of the host beyond those the script prints when the session
+        # starts: not the mailbox, nor the state_dir.
+        Path(f'{self.calls}.sessions').unlink()
+        started = self.start('supervisor')
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        def paths(text):
+            # The file of the first message has a new name at each start (mktemp).
+            text = re.sub(r'(\.devloop-start-role-supervisor)\.\w+', r'\1', text)
+            return set(re.findall(r'/[^\s:()]+', text))
+        self.assertLessEqual(paths(done.stdout + done.stderr), paths(started.stdout))
+        for path in (self.box, self.state):
+            self.assertNotIn(str(path), done.stdout + done.stderr)
+
+    def test_a_role_stopped_elsewhere_and_an_old_heartbeat(self):
+        # #745: a heartbeat written before the start is not the role's start; a pane without the
+        # question of the trust says to enter the session and see.
+        (self.box / 'heartbeat/coordinator').write_text(f'{int(time.time()) - 5} 3600\n')
+        done = self.start('--startup-timeout', '1', 'coordinator', cli='silent')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('Le ultime righe del pannello:\n    | Waiting for something else.\n'
+                      'Entrare nella sessione per vedere dove la CLI si è fermata', done.stderr)
+        self.assertNotIn('fiducia', done.stderr)
+        self.assertIn(f'sudo -u {FAKE_COORDINATOR} -H tmux attach -t devloop-coordinator',
+                      done.stderr)
+
+    def test_a_session_that_closes_before_the_heartbeat_is_an_error(self):
+        # #745: the CLI exits (for example with "No, exit"): the session is gone, the script stops
+        # at once and says so.
+        done = self.start('--startup-timeout', '60', 'supervisor', cli='silent', close=True)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('la sessione devloop-supervisor si è chiusa prima del primo battito del '
+                      'supervisor: la CLI è uscita', done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout)
+
+    def test_the_agent_of_the_host_is_not_waited_for(self):
+        # #745: the agent of the host writes no heartbeat: the script says only that the tmux
+        # session started, and that the start of the agent is not checked.
+        done = self.start('host', '--cli', 'claude', '--model', 'm', sudo_user=FAKE_OPERATOR,
+                          cli='silent')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("Sessione tmux avviata; l'avvio dell'agent dell'host non si verifica (non "
+                      f'scrive battiti). Per entrarci: sudo -u {FAKE_OPERATOR} -H tmux attach -t '
+                      'devloop-host\n', done.stdout)
+        self.assertNotIn('attendo', done.stdout)
+        self.calls.unlink()
+        (self.checkout / 'cli-args').unlink()
+        self.refused('host', '--cli', 'claude', '--model', 'm', '--startup-timeout', '5',
+                     sudo_user=FAKE_OPERATOR, says='--startup-timeout vale solo per supervisor e '
+                     'coordinator')
+
+    def test_the_limit_of_the_start_is_a_positive_number_of_seconds(self):
+        for value in ('0', '-1', 'abc', '1.5', ''):
+            with self.subTest(value=value):
+                self.calls.unlink(missing_ok=True)
+                self.refused('--startup-timeout', value, 'supervisor',
+                             says='--startup-timeout vuole un numero intero positivo di secondi')
+        self.refused('supervisor', '--startup-timeout', says='--startup-timeout vuole un numero')
 
     def refused(self, *args, says, **kwargs):
         done = self.start(*args, **kwargs)
