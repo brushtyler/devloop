@@ -872,8 +872,10 @@ le loro `done/`, di root, del gruppo, 2770, e `heartbeat/` per i battiti dei ruo
 ruoli](#i-quattro-ruoli)), installa il sudoers minimale dopo averlo validato con `visudo -c`,
 installa la **copia di root del risveglio** `role-wait.sh` con `lib.sh` e i parametri in
 `SUPERVISOR_OPS_DIR` (`/usr/local/lib/devloop-supervisor`, 755 e 644, di root; con `PROJECT`,
-`-<progetto>`) e il **watchdog dei ruoli** (le unità template e, se il progetto ha anche il
-coordinatore, la sua istanza: passo 10, "Watchdog dei ruoli", #602), clona il repository e
+`-<progetto>`) e il **watchdog dei ruoli** (le unità template e, se il progetto ha ruoli da
+sorvegliare, la sua istanza con la sentinella: il supervisore acceso, anche da solo, senza app né
+utente del coordinatore (#751), o il coordinatore dichiarato con il suo utente, o un'istanza già
+installata, che si aggiorna; passo 10, "Watchdog dei ruoli", #602), clona il repository e
 prepara `key_dir` e `~/.claude` (700). Un repository gestito che non si legge senza credenziali
 (privato, #717) lo clona, e se il clone c'è già lo aggiorna, con un token dell'app `supervisor`
 limitato a `contents=read` (`scripts/supervisor-token.py --perm contents=read`, che esegue
@@ -1292,7 +1294,10 @@ acceso noto. `start-role.sh coordinator` non avvia nulla senza `[roles.coordinat
 `check-host.sh` salta i controlli del coordinatore spento (utente, chiave, overlay, sudoers,
 clone, copia, app su GitHub, sessione) e dice solo che la sua app resta configurata; del
 coordinatore acceso, la sessione che manca è un errore; con il watchdog, verifica che il file
-`roles` ci sia e dica i ruoli dell'overlay. Si cambia l'assetto a servizio fermo: l'overlay, poi
+`roles` ci sia e dica i ruoli dell'overlay. Il watchdog e la sentinella non richiedono il
+coordinatore: `setup-supervisor.sh` li installa, e ne aggiorna le copie, anche con il solo
+supervisore acceso, senza `[apps.coordinator]` né il suo utente, e `check-host.sh` li verifica
+allora come con entrambi i ruoli. Si cambia l'assetto a servizio fermo: l'overlay, poi
 `setup-supervisor.sh` (o `setup-coordinator.sh`), l'avvio e `check-host.sh`
 ([host/migrate.md](host/migrate.md#ruoli-accesi-per-progetto-751)).
 

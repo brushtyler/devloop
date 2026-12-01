@@ -3279,10 +3279,10 @@ class DryRunTests(OpsTestCase):
                 self.assertIn(f'  bash {copy}/host/role-wait.sh --role supervisor\n', out)
                 self.assertNotRegex(out, r'@[A-Z_]+@')
         # Without the coordinator of the project (the last run had its user, not the overlay's
-        # declaration): no instance.
-        self.assertIn('  ok: il progetto non ha ancora sia il supervisore sia il coordinatore: '
-                      "l'istanza devloop-role-watchdog@_default si prepara quando ci sono entrambi",
-                      out)
+        # declaration) nor the supervisor turned on: no instance.
+        self.assertIn('  ok: il progetto non ha ancora ruoli da sorvegliare (né [roles.supervisor] '
+                      'come tabella né il coordinatore con il suo utente): l\'istanza '
+                      "devloop-role-watchdog@_default si prepara quando c'è uno dei due", out)
         self.assertNotIn(FAKE_WATCHDOG, out)
         self.assertNotIn('systemctl enable --now devloop-role-watchdog', out)
         # #707: the cleanup of done/ of the mailboxes runs from the supervisor's copy, the
@@ -3333,6 +3333,52 @@ class DryRunTests(OpsTestCase):
         self.assertIn('  [dry-run] systemctl daemon-reload\n'
                       '  [dry-run] systemctl enable --now devloop-role-watchdog@_default.timer\n',
                       out)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_setup_supervisor_installs_the_monitors_of_the_supervisor_alone(self):
+        # #751, R1-1: with [roles.supervisor] alone in the overlay, without the coordinator's app
+        # nor its user, setup-supervisor.sh prepares the watchdog and the sentinel of the project
+        # and publishes the roles turned on; an instance already installed is updated even when
+        # no role is turned on any more, so that no copy of before remains.
+        state = self.home / 'devloop/devloop/.devloop'
+        state.mkdir(parents=True)
+        overlay = state / 'config.local.toml'
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
+                             AGENT_USER=FAKE_AGENT, SENTINEL_USER=FAKE_SENTINEL)
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
+        systemd = self.tmp / 'systemd'
+        watchdog = self.tmp / 'lib/devloop-role-watchdog'
+        dropin = systemd / 'devloop-role-watchdog@_default.service.d/project.conf'
+        for body, flags in (('[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n',
+                             'supervisor=on coordinator=off'),
+                            ('', 'supervisor=off coordinator=off')):
+            with self.subTest(flags=flags):
+                overlay.write_text(body)
+                if not body:
+                    # The instance of before, which the setup updates.
+                    dropin.parent.mkdir(parents=True)
+                    dropin.write_text('[Service]\n')
+                done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params',
+                                       str(params))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                out = done.stdout
+                self.assertNotIn('non ha ancora ruoli da sorvegliare', out)
+                self.assertIn(f'[dry-run] scriverebbe {state}/events/roles (mode 640, '
+                              f'proprietario {ME}): {flags}\n', out)
+                for name in ('lib.sh', 'host/role-watchdog.sh', 'host/role-sentinel.sh'):
+                    self.assertIn(f'[dry-run] install -m 644 -o root -g root {OPS}/{name} '
+                                  f'{watchdog}/{name}\n', out)
+                for user in (FAKE_WATCHDOG, FAKE_SENTINEL):
+                    self.assertIn('[dry-run] useradd --system --user-group --no-create-home '
+                                  f'--home-dir / --shell /usr/sbin/nologin {user}\n', out)
+                self.assertIn(f'scriverebbe {dropin} (mode 644', out)
+                self.assertIn('[dry-run] systemctl enable --now '
+                              'devloop-role-watchdog@_default.timer\n', out)
+                self.assertIn('[dry-run] systemctl enable --now '
+                              'devloop-role-sentinel@_default.service\n', out)
+                # Without the coordinator, the cleanup of done/ from the supervisor's copy.
+                self.assertIn(f'    | ExecStart=/usr/bin/bash {self.tmp}/lib/devloop-supervisor/'
+                              'host/mailbox.sh --params ', out)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_setup_coordinator_gives_the_coordinator_the_reading_of_the_overlay(self):
@@ -7813,7 +7859,8 @@ exec "$@"''')
         copy = self.tmp / 'lib/devloop-supervisor'
         self.assertIn(f'  ATTENZIONE: {copy} non esiste: il supervisore non ha role-wait.sh né '
                       'il battito (setup-supervisor.sh)\n', out)
-        self.assertIn('  ok: il progetto non ha il coordinatore: nessun watchdog dei ruoli\n', out)
+        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come '
+                      'tabella né il coordinatore): nessun watchdog dei ruoli\n', out)
         self.declare_coordinator()
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
@@ -7953,14 +8000,39 @@ exec "$@"''')
                       '(setup-coordinator.sh)\n', done.stdout)
         self.assertEqual(self.mutating_calls(), [])
 
+    def test_the_monitors_of_the_supervisor_alone_are_checked(self):
+        # #751, R1-1: with [roles.supervisor] alone, without the coordinator's app nor its user,
+        # the watchdog and the sentinel of the project are checked as setup-supervisor.sh
+        # installs them: missing, an error.
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text('[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n')
+        done, errors = self.check()
+        out = done.stdout
+        self.assertNotIn('nessun watchdog dei ruoli', out)
+        self.assertNotIn('nessuna sentinella dei ruoli', out)
+        systemd = self.tmp / 'systemd'
+        self.assertIn(f'  ERRORE: {systemd}/devloop-role-watchdog@.service non esiste '
+                      '(setup-supervisor.sh, setup-coordinator.sh)', errors)
+        self.assertIn(f'  ERRORE: {systemd}/devloop-role-sentinel@.service non esiste '
+                      '(setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, "Il '
+                      'riposo dei ruoli (#684)")', errors)
+        self.assertIn(f'  ERRORE: {self.state}/events/roles non esiste o non si legge: il '
+                      'watchdog e la sentinella dei ruoli non sanno quali ruoli sono accesi, e si '
+                      'fermano (#751; lo scrivono setup-supervisor.sh o setup-coordinator.sh, e '
+                      'devloop run al suo avvio)', errors)
+        # The coordinator, neither declared nor installed, is not required.
+        self.assertIn('nessun coordinatore per questo progetto', out)
+        self.assertNotIn('ERRORE', out[out.index('==> Coordinatore'):out.index('==> Watchdog')])
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_the_sentinel_of_the_roles_at_rest_and_its_directory_are_checked(self):
         # #684: with the coordinator, the units of the sentinel, its drop-in, its service enabled
         # and active, its user and its ACLs on the mailbox, devloop's reading of the rest; and
         # the directory of the rest, 3770.
         done, errors = self.check()
         self.assertEqual(errors, [], done.stdout)
-        self.assertIn('  ok: il progetto non ha il coordinatore: nessuna sentinella dei ruoli\n',
-                      done.stdout)
+        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come '
+                      'tabella né il coordinatore): nessuna sentinella dei ruoli\n', done.stdout)
         self.assertIn(f'  ok: {self.box}/rest: 3770, gruppo {GROUP}\n', done.stdout)
         self.declare_coordinator()
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))

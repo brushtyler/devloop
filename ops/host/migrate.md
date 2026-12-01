@@ -1467,11 +1467,17 @@ sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
 
 Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
 `git -C <checkout> checkout --detach origin/main`, con il merge di #751), **per ogni progetto
-dell'host** con il watchdog dei ruoli (supervisore e coordinatore dichiarati nell'overlay, con
-`[apps.coordinator]` o `[roles.coordinator]`), con il suo file di parametri `<parametri>` (uno con
-`SOURCE_REF` al tag successivo, con [la sua
-procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)). Un progetto senza il coordinatore
-non ha né watchdog né sentinella: per lui basta il passo 3.
+dell'host** con il watchdog dei ruoli o con il supervisore acceso, con il suo file di parametri
+`<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)). Con #751 `setup-supervisor.sh`
+installa il watchdog e la sentinella anche per il **solo supervisore**: con `[roles.supervisor]`
+come tabella, senza `[apps.coordinator]` né l'utente del coordinatore. Un progetto con il solo
+supervisore acceso che non li aveva li riceve al passo 2 (le azioni nuove sono allora anche
+l'utente del watchdog e della sentinella, le loro ACL, le unità, le drop-in, la copia
+`WATCHDOG_OPS_DIR`, il timer e la sentinella abilitati e avviati); `setup-coordinator.sh` si
+esegue solo per un progetto che dichiara il coordinatore. Un progetto senza il supervisore acceso,
+senza il coordinatore e senza un'istanza del watchdog non ha né watchdog né sentinella: per lui
+basta il passo 3.
 
 1. **il loop fermo**: `systemctl stop <SERVICE_NAME>`. Le sessioni dei ruoli restano;
 
@@ -1490,9 +1496,9 @@ non ha né watchdog né sentinella: per lui basta il passo 3.
    sudo systemctl restart devloop-role-sentinel@<progetto>.service
    ```
 
-   Il secondo script trova già fatto ciò che il primo ha fatto. `<progetto>` è `PROJECT`, o
-   `_default` senza `PROJECT`. Il timer del watchdog non si riavvia: il prossimo controllo gira la
-   copia nuova;
+   Il secondo script, solo per un progetto che dichiara il coordinatore, trova già fatto ciò che
+   il primo ha fatto. `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`. Il timer del
+   watchdog non si riavvia: il prossimo controllo gira la copia nuova;
 
 3. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop pin origin/main` (con più progetti
    `devloop --project <progetto> pin origin/main`), poi `systemctl start <SERVICE_NAME>`. Il pin a

@@ -1545,6 +1545,22 @@ overlay_coordinator_on() {
     [[ $flags == *' coordinator=on' ]]
 }
 
+# role_monitors_wanted OVERLAY: il progetto ha l'istanza del watchdog e della sentinella dei ruoli
+# (#602, #684): il supervisore acceso nell'overlay OVERLAY ([roles.supervisor] come tabella, #751:
+# basta il solo supervisore, senza app né utente del coordinatore), o il coordinatore dichiarato
+# (overlay_declares_coordinator) con il suo utente, o un'istanza già installata (WATCHDOG_DROPIN),
+# che si aggiorna anche quando nessun ruolo è più acceso, perché non resti la copia di prima.
+role_monitors_wanted() {
+    local flags
+    if flags=$(overlay_role_flags "$1") && [[ $flags == 'supervisor=on '* ]]; then
+        return 0
+    fi
+    if user_exists "$COORDINATOR_USER" && overlay_declares_coordinator "$1"; then
+        return 0
+    fi
+    [ -f "$WATCHDOG_DROPIN" ]
+}
+
 # ensure_role_flags: i ruoli accesi del progetto (#751) nel flusso degli eventi, il file
 # EVENTS_ROLES di DEVLOOP_USER, 640, che il watchdog e la sentinella dei ruoli leggono con le ACL
 # di sola lettura del flusso (anche di default) al posto dell'overlay: i flag dall'overlay dello
@@ -1613,20 +1629,20 @@ rest_devloop_acls() {
     printf '%s --x\n' "$COORDINATION_DIR" "$COORDINATION_DIR/$COORDINATION_REST"
 }
 
-# ensure_role_watchdog BOTH: il watchdog dei ruoli (#602). Le unità template
+# ensure_role_watchdog WANTED: il watchdog dei ruoli (#602). Le unità template
 # devloop-role-watchdog@.service, @.timer e -failed@.service in SYSTEMD_DIR, una volta per host;
-# con BOTH=1 (supervisore e coordinatore del progetto ci sono) anche l'utente WATCHDOG_USER, fuori
-# dal gruppo dei ruoli, le sue ACL sulla casella del progetto, la copia di root WATCHDOG_OPS_DIR
-# con i parametri, le drop-in dell'istanza, i ruoli accesi nel flusso degli eventi
-# (ensure_role_flags, #751) e il timer abilitato e avviato. Con BOTH=0 lo dice e lascia l'istanza
-# com'è.
+# con WANTED=1 (il progetto ha ruoli da sorvegliare, role_monitors_wanted: il solo supervisore
+# basta, #751) anche l'utente WATCHDOG_USER, fuori dal gruppo dei ruoli, le sue ACL sulla casella
+# del progetto, la copia di root WATCHDOG_OPS_DIR con i parametri, le drop-in dell'istanza, la
+# sentinella, i ruoli accesi nel flusso degli eventi (ensure_role_flags, #751) e il timer
+# abilitato e avviato. Con WANTED=0 lo dice e lascia l'istanza com'è.
 ensure_role_watchdog() {
-    local both=$1 unit changed=0 dropin line dir perms
+    local wanted=$1 unit changed=0 dropin line dir perms
     for unit in $OPS_WATCHDOG_UNITS; do
         put_file "$SYSTEMD_DIR/$unit" 644 root "$(render "$OPS_DIR/host/$unit")" && changed=1
     done
-    if [ "$both" != 1 ]; then
-        ok "il progetto non ha ancora sia il supervisore sia il coordinatore: l'istanza $WATCHDOG_UNIT si prepara quando ci sono entrambi (rieseguire setup-supervisor.sh o setup-coordinator.sh)"
+    if [ "$wanted" != 1 ]; then
+        ok "il progetto non ha ancora ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore con il suo utente): l'istanza $WATCHDOG_UNIT si prepara quando c'è uno dei due (rieseguire setup-supervisor.sh o setup-coordinator.sh)"
         [ "$changed" = 0 ] || run systemctl daemon-reload
         return 0
     fi

@@ -2544,7 +2544,10 @@ on:
   writes at its start and `setup-supervisor.sh` or `setup-coordinator.sh` write when they
   install them. A file missing or that cannot be read is an error of the installation, never
   roles turned off: the watchdog fails (and says so in the mailboxes of the roles turned on at
-  its last check, or in `to-operator/`), and the sentinel stops;
+  its last check, or in `to-operator/`), and the sentinel stops. `setup-supervisor.sh` installs
+  them, and updates their copies, also for the supervisor alone, without the coordinator's app
+  nor its user; `check-host.sh` checks them whenever the supervisor is turned on, the project
+  has the coordinator, or their instance is installed;
 - the **rest** of a role turned off holds no work in `devloop run`, and stays where it is: its
   file is not removed;
 - `ops/host/start-role.sh coordinator` starts nothing without `[roles.coordinator]`, even with

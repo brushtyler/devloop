@@ -516,10 +516,14 @@ overlay_declares_coordinator "$OVERLAY_FILE" && PROJECT_COORDINATOR=1
 # Il coordinatore acceso (#751): [roles.coordinator] nell'overlay. Dichiarato solo con la sua app
 # ([apps.coordinator]) è spento: i requisiti e le prove del ruolo (l'utente, la chiave, l'overlay,
 # il sudoers, il clone, la copia, l'app su GitHub, la sessione) si saltano, e la sua app resta
-# configurata per riaccenderlo. Il watchdog e la sentinella, che setup-supervisor.sh installa
-# anche allora, si verificano come prima (PROJECT_COORDINATOR).
+# configurata per riaccenderlo.
 COORDINATOR_ON=0
 [ "$PROJECT_COORDINATOR" = 1 ] && overlay_coordinator_on "$OVERLAY_FILE" && COORDINATOR_ON=1
+# Il watchdog e la sentinella dei ruoli (#602, #684), con le regole dei setup
+# (role_monitors_wanted): il supervisore acceso, anche da solo (#751), o il coordinatore
+# dichiarato con il suo utente, o un'istanza già installata.
+MONITORS=0
+role_monitors_wanted "$OVERLAY_FILE" && MONITORS=1
 roles=$SUPERVISOR_USER
 [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER" && roles="$roles $COORDINATOR_USER"
 for user in $roles; do
@@ -684,12 +688,12 @@ check_acls() {
     done < <("$2")
 }
 
-# Il watchdog dei ruoli (#602), quando il progetto ha sia il supervisore sia il coordinatore: le
-# unità template dell'host, le drop-in dell'istanza del progetto, il timer abilitato, l'utente,
-# fuori dal gruppo dei ruoli e con le sole ACL sulla casella del progetto, e la copia di root.
+# Il watchdog dei ruoli (#602), quando il progetto ha ruoli da sorvegliare (MONITORS): le unità
+# template dell'host, le drop-in dell'istanza del progetto, il timer abilitato, l'utente, fuori
+# dal gruppo dei ruoli e con le sole ACL sulla casella del progetto, e la copia di root.
 step "Watchdog dei ruoli: $WATCHDOG_UNIT (#602)"
-if [ "$PROJECT_COORDINATOR" != 1 ] || ! user_exists "$COORDINATOR_USER"; then
-    ok "il progetto non ha il coordinatore: nessun watchdog dei ruoli"
+if [ "$MONITORS" != 1 ]; then
+    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessun watchdog dei ruoli"
 else
     for unit in $OPS_WATCHDOG_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
@@ -748,8 +752,8 @@ fi
 # ACL sulla casella (in rest/ la scrittura del segnale di risveglio), e l'attraversamento della
 # casella e di rest/ per devloop, che legge lo stato di riposo dei ruoli.
 step "Sentinella dei ruoli a riposo: $SENTINEL_UNIT (#684)"
-if [ "$PROJECT_COORDINATOR" != 1 ] || ! user_exists "$COORDINATOR_USER"; then
-    ok "il progetto non ha il coordinatore: nessuna sentinella dei ruoli"
+if [ "$MONITORS" != 1 ]; then
+    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessuna sentinella dei ruoli"
 else
     for unit in $OPS_SENTINEL_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
@@ -879,8 +883,8 @@ else
     # Il watchdog e la sentinella dei ruoli (#684): il lavoro trattenuto da devloop run, e la
     # sentinella anche gli eventi.
     for user in "$WATCHDOG_USER" "$SENTINEL_USER"; do
-        [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER" && user_exists "$user" \
-            && readers="$readers $user:setup-coordinator.sh"
+        [ "$MONITORS" = 1 ] && user_exists "$user" \
+            && readers="$readers $user:setup-supervisor.sh"
     done
     for reader in $readers; do
         user=${reader%%:*}
