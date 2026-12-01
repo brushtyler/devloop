@@ -39,13 +39,14 @@ AGY_EFFORT_SUFFIXES = AGY_LOW_SUFFIXES + FALLBACK_EFFORTS
 
 def agy_effort(kind, model, effort):
     """The effort an agent of ``kind`` really reasons with on ``model`` (#763). agy gets no
-    ``--effort``: its level is the one its model name ends with (``gemini-4-neon-high``), so a
-    configured ``effort`` counts only for a model whose name ends with none (a Claude model of
-    agy). The other CLIs get ``effort`` as configured."""
+    ``--effort``: its level is the one its model name ends with (``gemini-4-neon-high``), and
+    for a model whose name ends with none (a Claude model of agy) it is the CLI's own, which
+    devloop does not know: ``''``, whatever ``effort`` says, so that an effort agy never
+    receives makes no difference between two agents. The other CLIs get ``effort`` as
+    configured."""
     if kind == 'agy':
         suffix = model.lower().rsplit('-', 1)[-1]
-        if suffix in AGY_EFFORT_SUFFIXES:
-            return suffix
+        return suffix if suffix in AGY_EFFORT_SUFFIXES else ''
     return effort
 # What tells a failed turn that its model is unavailable (quota or budget exhausted, model not
 # available, rate limit, model retired or unknown), searched case-insensitively in the CLI's
@@ -839,8 +840,8 @@ def _str_list(table, key, where, default=()):
 def _fallback_models(table, where, kind, model, effort):
     """``fallback_models``: an ordered list of ``{model, model_label, effort}`` tables. A
     missing effort is the agent's. Every effort must be ``high`` or above, and so must, for agy,
-    the level its model name ends with, which is then the fallback's effort (``agy_effort``,
-    #763)."""
+    the level its model name ends with, which is then the fallback's effort, unknown (``''``)
+    for a model whose name ends with none (``agy_effort``, #763)."""
     value = table.get('fallback_models', [])
     where = f'{where}.fallback_models'
     if not isinstance(value, list):
@@ -2029,9 +2030,10 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
                 raise ConfigError(f'{where}.app: must not be empty')
             declared.add(key)
         model = _require(table, 'model', str, where)
-        # agy's effort is the level its model name ends with (#763): the profiles, the checks of
-        # independence and of the conclave and the headers see the effort its turns have. A
-        # fallback without a level in its name inherits the configured effort.
+        # agy's effort is the level its model name ends with (#763), unknown ('') for a model
+        # without one: the profiles, the checks of independence and of the conclave and the
+        # headers see the effort its turns have. The configured effort is still validated, and
+        # still what a fallback without its own inherits before that.
         configured = _require(table, 'effort', str, where)
         effort = agy_effort(kind, model, configured)
         patterns, codes = _unavailable(table, where)

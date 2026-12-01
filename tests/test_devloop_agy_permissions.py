@@ -79,12 +79,13 @@ class AgyArgumentsTests(unittest.TestCase):
         self.assertIn(f'model_reasoning_effort="{CFG.agent("codex").effort}"', codex)
 
     def test_the_effort_of_an_agy_turn_is_the_level_of_its_model_name(self):
-        # #763: the level the model name ends with; without one, the configured effort,
-        # explicit or inherited by a fallback. The other CLIs: the configured effort.
+        # #763: the level the model name ends with; without one, none (agy's own, unknown to
+        # devloop), whatever the configured effort. The other CLIs: the configured effort.
         agy = CFG.agent('agy')
         cases = {(NEON, 'high'): 'high', (NEON, 'xhigh'): 'high',
                  ('gemini-4-neon-xhigh', 'high'): 'xhigh', ('Gemini-4-Neon-MAX', 'high'): 'max',
-                 ('claude-sonnet-5-5', 'xhigh'): 'xhigh', ('gemini-4-neon', 'max'): 'max'}
+                 ('claude-sonnet-5-5', 'xhigh'): '', ('claude-sonnet-5-5', 'high'): '',
+                 ('gemini-4-neon', 'max'): ''}
         for (model, effort), expected in cases.items():
             with self.subTest(model=model, effort=effort):
                 agent = dataclasses.replace(agy, model=model, effort=effort)
@@ -118,16 +119,24 @@ class AgyArgumentsTests(unittest.TestCase):
             self.assertNotIn('permissions', agents.CLAUDE_TURN_SETTINGS)
 
 
-def same_model_agy(raw, **extra):
+def same_model_agy(raw, model=NEON, **extra):
     """``raw`` (``ssdlc_project.by_role``) with ``agy-implementer`` and ``agy-reviewer`` on the
-    same model with configured efforts high and xhigh, and the ``extra`` agents."""
+    same ``model`` with configured efforts high and xhigh, and the ``extra`` agents. A model
+    without a level in its name (``claude-sonnet-5-5``) gets provider anthropic and no
+    fallback."""
     reviewer = raw['agents']['agy-reviewer']
+    if model != NEON:
+        reviewer = dict(reviewer, provider='anthropic', fallback_models=[])
     raw['agents'] = dict(
         raw['agents'],
-        **{'agy-implementer': dict(reviewer, model=NEON, effort='high', app='implementer'),
-           'agy-reviewer': dict(reviewer, model=NEON, effort='xhigh')},
+        **{'agy-implementer': dict(reviewer, model=model, effort='high', app='implementer'),
+           'agy-reviewer': dict(reviewer, model=model, effort='xhigh')},
         **extra)
     return raw
+
+
+# A model of agy whose name ends with no reasoning level (2/codex/R2-1).
+PLAIN = 'claude-sonnet-5-5'
 
 
 class AgyEffectiveEffortTests(unittest.TestCase):
@@ -159,7 +168,8 @@ class AgyEffectiveEffortTests(unittest.TestCase):
 
     def test_the_level_of_the_model_name_is_the_effort(self):
         # Another level in the name still counts as another effort, for the agent and for a
-        # fallback; a model whose name ends with none keeps the configured effort.
+        # fallback; a model whose name ends with none has no effort, whatever the configured
+        # one.
         raw = same_model_agy(ssdlc_project.by_role())
         raw['agents']['agy-reviewer'] = dict(
             raw['agents']['agy-reviewer'], model='gemini-4-neon-xhigh', effort='high',
@@ -169,7 +179,7 @@ class AgyEffectiveEffortTests(unittest.TestCase):
                               'effort': 'max'}])
         cfg = config.parse_config(raw)
         reviewer = cfg.agent('agy-reviewer')
-        self.assertEqual([a.effort for a in reviewer.chain()], ['xhigh', 'high', 'max'])
+        self.assertEqual([a.effort for a in reviewer.chain()], ['xhigh', 'high', ''])
         self.assertTrue(policy.independent(
             policy.agent_profile(reviewer, 'agy[bot]', 'review'),
             policy.agent_profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write')))
@@ -187,6 +197,38 @@ class AgyEffectiveEffortTests(unittest.TestCase):
             config.parse_config(raw)
         raw['agents']['other'] = dict(raw['agents']['other'], model='gemini-4-neon-xhigh')
         self.assertEqual(config.parse_config(raw).conclave, ('agy', 'other', 'codex'))
+
+    def test_a_model_without_a_level_is_not_different_by_its_configured_effort(self):
+        # 2/codex/R2-1: agy reasons on claude-sonnet-5-5 at its own level, whatever effort
+        # says: the reviewer is not independent of the implementer, nor distinct from it, and
+        # the header does not claim a level devloop does not know.
+        cfg = config.parse_config(same_model_agy(ssdlc_project.by_role(), model=PLAIN))
+        implementer, reviewer = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
+        self.assertEqual((implementer.effort, reviewer.effort), ('', ''))
+        argv = [agents.build_command(agent, 'review', 'p', schema_file='s', out_file='o')[0]
+                for agent in (implementer, reviewer)]
+        self.assertEqual(argv[0], argv[1])
+        author = policy.agent_profile(implementer, 'implementer[bot]', 'write')
+        review = policy.agent_profile(reviewer, 'agy[bot]', 'review')
+        self.assertTrue(policy.valid_profile(review))
+        self.assertEqual(review['effort'], '')
+        self.assertFalse(policy.independent(review, author))
+        other = policy.agent_profile(implementer, 'implementer[bot]', 'review')
+        self.assertFalse(policy.distinct(review, other))
+        runner = agents.AgentRunner(Path(tempfile.mkdtemp()), 60)
+        with mock.patch.object(runner, 'version', return_value='1.4.2'):
+            for agent in (reviewer, dataclasses.replace(reviewer, effort='xhigh')):
+                text = runner.header(agent)
+                self.assertIn(f'**Reasoning Level:** {markdown.UNKNOWN}', text)
+                self.assertNotIn('High', text)
+        # The conclave: two members on the same such model are one, whatever their effort.
+        raw = ssdlc_project.data()
+        agy = dict(raw['agents']['agy'], model=PLAIN, provider='anthropic', fallback_models=[])
+        raw['agents'] = dict(raw['agents'], agy=dict(agy, effort='high'),
+                             other=dict(agy, effort='xhigh'))
+        raw['conclave'] = ['agy', 'other', 'codex']
+        with self.assertRaisesRegex(config.ConfigError, r'conclave: the agents must differ'):
+            config.parse_config(raw)
 
 
 class AgyConfigTests(unittest.TestCase):

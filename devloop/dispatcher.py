@@ -3233,7 +3233,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         try:
             return self.ledger.open_turn(
                 number, kind=kind, agent=candidate.key, identity=self._app_login(candidate.key),
-                mode=mode, model=candidate.model, effort=turn_effort(candidate),
+                # None, "not reported", for an agy model without a level in its name (#763).
+                mode=mode, model=candidate.model, effort=turn_effort(candidate) or None,
                 fallback_for=candidate.fallback_for, label=label,
                 round_no=place[0] if place and fix is None else None, register=fix,
                 issue=issue, repo=self.cfg.repo, attempt=self._turn_attempt(number, issue, kind),

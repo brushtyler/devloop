@@ -112,19 +112,20 @@ class Base(unittest.TestCase):
 
 
 class TurnEffortTests(Base):
-    """#763: agy gets no --effort; its turn records the level its model name ends with, or the
-    configured effort of a model without one."""
+    """#763: agy gets no --effort; its turn records the level its model name ends with, and no
+    effort for a model without one, whose level devloop does not know."""
 
     def test_the_record_holds_the_level_of_the_model_that_ran(self):
         # The primary configured xhigh on a -high model, a fallback without a level in its
-        # name, inheriting xhigh. The primary is out of quota, the fallback answers.
+        # name, inheriting xhigh that agy never receives. The primary is out of quota, the
+        # fallback answers.
         plain = 'gemini-4-hydrogen'
         cfg = config.parse_config(with_agent('agy', effort='xhigh', fallback_models=[
             {'model': plain, 'model_label': 'Gemini 4 Hydrogen', 'provider': 'google'}]))
         cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         turns, _ = self.records(cli, cfg)
         self.assertEqual([(r['model'], r['effort'], r['outcome']) for r, _ in turns],
-                         [(NEON, 'high', 'unavailable'), (plain, 'xhigh', 'success')])
+                         [(NEON, 'high', 'unavailable'), (plain, None, 'success')])
         self.assertEqual(cli.models(), [NEON, plain])
 
 
