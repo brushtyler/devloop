@@ -35,7 +35,9 @@
 # c'è, anche dopo la scadenza, devloop run non fa tick e devloop pin si rifiuta, salvo il pin di
 # questo comando, come root (DEVLOOP_MAINTENANCE_PIN). end toglie la manutenzione e riavvia il
 # servizio, salvo una pausa dell'operatore, che vince; il resume di una pausa durante la
-# manutenzione non lo riavvia. maintenance expired è l'avviso della scadenza all'operatore (devloop
+# manutenzione non lo riavvia. Dopo systemctl start, end aspetta START_CHECK secondi (5) e
+# controlla systemctl is-active (#739: l'unità è Type=simple, e start riesce anche se il loop esce
+# subito): con il servizio non attivo esce con 2, la manutenzione già tolta. maintenance expired è l'avviso della scadenza all'operatore (devloop
 # notify, una volta per intervallo di [notify]): lo esegue ogni 5 minuti, come root, il timer
 # devloop-maintenance@<progetto>.timer (ops/host/devloop-maintenance@.timer), che setup-devloop.sh
 # installa e abilita, e che sopravvive a un riavvio; senza una manutenzione scaduta non fa nulla.
@@ -176,6 +178,9 @@ utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 # Quanto maintenance start aspetta, al più, un pin già in corso (#705): il suo smoke test ha
 # limiti propri, molto più brevi.
 PIN_WAIT=600
+# Quanto maintenance end aspetta, dopo systemctl start, prima di controllare che il servizio sia
+# ancora attivo (#739): l'unità è Type=simple, e start riesce anche se il loop esce subito.
+START_CHECK=5
 
 # box_ready SOTTOCOMANDO SEZIONE: il servizio e la casella fra i ruoli del file del progetto, che
 # pause, resume (#685) e maintenance (#705) usano; SEZIONE è quella di ops/host/migrate.md che li
@@ -445,7 +450,15 @@ if [ "$1" = maintenance ]; then
             fi
             systemctl start "$SERVICE_NAME" \
                 || die "systemctl start $SERVICE_NAME non riuscito: la manutenzione è tolta, il servizio no (journalctl -u $SERVICE_NAME)"
-            note "$SERVICE_NAME avviato; i ruoli in manutenzione si svegliano"
+            # Type=simple (#739): systemctl start riesce appena il processo parte, anche se il
+            # loop esce subito dopo con un errore. Si aspetta START_CHECK secondi e si controlla
+            # che il servizio sia ancora attivo.
+            sleep "$START_CHECK"
+            if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+                note "$SERVICE_NAME non è attivo $START_CHECK secondi dopo l'avvio: la manutenzione è tolta, il servizio no; controllare run.log dello state_dir e journalctl -u $SERVICE_NAME" >&2
+                exit 2
+            fi
+            note "$SERVICE_NAME avviato e attivo dopo $START_CHECK secondi; i ruoli in manutenzione si svegliano"
             exit 0
             ;;
         expired)
