@@ -581,6 +581,26 @@ _require_abs() {
     [[ ${!1} =~ ^/[A-Za-z0-9._/-]*$ ]] || die "$1 deve essere un percorso assoluto senza spazi: '${!1}'"
 }
 
+# ops_path_problem VALUE: niente, con 0, se ogni componente del PATH VALUE è un percorso assoluto;
+# altrimenti il primo problema (un componente vuoto, o quello relativo), con 1 (#738). Un
+# componente vuoto ('::', ':' iniziale o finale) vale come la directory corrente: git e le CLI
+# lanciati nel worktree risolverebbero lì un eseguibile, anche uno versionato nel repository.
+ops_path_problem() {
+    local rest part
+    case $1 in
+        '' | :* | *: | *::*) printf '%s' "un componente vuoto ('::', ':' iniziale o finale)"; return 1 ;;
+    esac
+    rest=$1:
+    while [ -n "$rest" ]; do
+        part=${rest%%:*}
+        rest=${rest#*:}
+        [[ $part == /* ]] || { printf "il componente relativo '%s'" "$part"; return 1; }
+    done
+}
+
+# OPS_PATH_HELP: come correggere un PATH rifiutato da ops_path_problem.
+OPS_PATH_HELP="ogni componente deve essere una directory assoluta, perché git e le CLI lanciati nel worktree risolverebbero lì un componente relativo o vuoto (#738)"
+
 # Legge params.env, completa i valori derivati e li controlla: finiscono in sudoers e in
 # un'unità systemd, quindi si accettano solo forme note.
 ops_load_params() {
@@ -826,6 +846,15 @@ ops_load_params() {
     done
     [[ $DEVLOOP_PATH =~ ^[A-Za-z0-9._/:-]+$ ]] || die "DEVLOOP_PATH non valido: '$DEVLOOP_PATH'"
     [[ $AGENT_PATH =~ ^[A-Za-z0-9._/:-]+$ ]] || die "AGENT_PATH non valido: '$AGENT_PATH'"
+    # Solo directory assolute (#738). check-host.sh imposta OPS_PATH_DEFER=1 e lo segnala come
+    # errore fra le sue verifiche, invece di non partire.
+    local path_var path_problem
+    if [ "${OPS_PATH_DEFER:-0}" != 1 ]; then
+        for path_var in DEVLOOP_PATH AGENT_PATH; do
+            path_problem=$(ops_path_problem "${!path_var}") \
+                || die "$path_var ha $path_problem: $OPS_PATH_HELP: '${!path_var}'"
+        done
+    fi
     local sudoers
     for sudoers in SUDOERS_FILE AGENT_SUDOERS_FILE COORDINATOR_SUDOERS_FILE; do
         [[ $(basename "${!sudoers}") =~ ^[A-Za-z0-9_-]+$ ]] \

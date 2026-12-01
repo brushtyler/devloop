@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verifica l'installazione di devloop e del supervisore: utenti, directory private (700), chiavi
+# Verifica l'installazione di devloop e del supervisore: DEVLOOP_PATH e AGENT_PATH con sole
+# directory assolute, nei parametri e nei file installati (#738), utenti, directory private (700), chiavi
 # delle app (600, del proprietario giusto, solo quelle attese, nessuna rimasta nella key_dir di
 # default quando il parametro ne indica un'altra, #582), ACL sulla home di devloop,
 # sudoers, la lettura dell'overlay e del file di progetto per il supervisore (ACL r--, #543), la
@@ -47,6 +48,9 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=../lib.sh
 . "$OPS_DIR/lib.sh"
 set +e  # una verifica fallita si conta, non interrompe le altre
+# Un DEVLOOP_PATH o un AGENT_PATH con componenti relativi o vuoti è un errore fra le verifiche,
+# non un parametro che impedisce di farle (#738).
+OPS_PATH_DEFER=1
 
 CHECK_APPS=1
 READ_ONLY=0
@@ -312,6 +316,37 @@ if [ -n "$SOURCE_REPO" ]; then
         fi
     fi
 fi
+
+# I PATH di devloop e degli agent (#738): solo directory assolute, nei parametri e nei file che i
+# setup hanno installato (il file del progetto del comando devloop, l'unità e il suo drop-in, i
+# sudoers dei ruoli). Un componente relativo o vuoto vale come una directory relativa a quella
+# corrente: git e le CLI lanciati nel worktree lo risolverebbero lì dentro.
+step 'PATH di devloop e degli agent: solo directory assolute (#738)'
+check_path() {
+    local what=$1 value=$2 problem
+    if problem=$(ops_path_problem "$value"); then
+        ok "$what: solo directory assolute"
+    else
+        fail "$what ha $problem: $OPS_PATH_HELP; correggerlo in params.env e rieseguire lo script di setup che lo installa"
+    fi
+}
+check_path 'DEVLOOP_PATH dei parametri' "$DEVLOOP_PATH"
+check_path 'AGENT_PATH dei parametri' "$AGENT_PATH"
+# installed_path FILE PATTERN: i valori (uno per riga) che sed -E estrae da FILE con PATTERN, se
+# FILE è un file leggibile; la sua assenza la segnalano le altre verifiche.
+installed_path() {
+    [ -f "$1" ] && [ -r "$1" ] && sed -nE "s/$2/\\1/p" "$1" 2>/dev/null
+}
+for entry in "$DEVLOOP_PROJECT_FILE|^DEVLOOP_PATH=(.*)$" \
+    "$UNIT_FILE|^Environment=PATH=(.*)$" "$DROPIN_FILE|^Environment=PATH=(.*)$" \
+    "$SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*" "$AGENT_SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*" \
+    "$COORDINATOR_SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*"; do
+    file=${entry%%|*}
+    [ -n "$file" ] || continue
+    while IFS= read -r value; do
+        check_path "il PATH di $file" "$value"
+    done < <(installed_path "$file" "${entry#*|}")
+done
 
 step 'Utenti'
 for user in "$DEVLOOP_USER" "$SUPERVISOR_USER" "$AGENT_USER"; do
