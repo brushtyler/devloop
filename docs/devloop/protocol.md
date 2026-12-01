@@ -536,6 +536,9 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   - GitHub reports `mergeable` `MERGEABLE` and `mergeStateStatus` `CLEAN`;
   - CI is `pass`: a head without CI is not merged;
   - no blocking finding is open, and the [acceptance map](#acceptance-criteria-coverage) holds;
+  - the PR declares no actions of the operator (`operator_step`) that a trusted user has not
+    confirmed with `/devloop operator-step done` ([Operator steps](guide.md#operator-steps),
+    #762);
   - the conditions of the promotion: the receipt recomputed now matches the approvals of every
     reviewer the level requires (an earlier base is admitted as at promotion, see
     [When `main` advances](reference.md#when-main-advances-during-a-round)); at level 0, the checks of its
@@ -1120,6 +1123,22 @@ latest declaration is not empty, it holds the auto-pin instead of requesting it,
 operator; a PR with such a declaration merged by someone else holds it too, once devloop sees
 its merge commit on the base branch, and an alert that failed is tried again at each tick
 ([Step on the host](guide.md#step-on-the-host)).
+
+In the same way they return `operator_step` (#762): empty, or the short text of the actions the
+operator must do on the repository, for a change that devloop does not publish or that the
+project reserves to the operator (a path of `protected_paths`, such as a workflow under
+`.github/`, another file reserved to the operator, a setting of the repository on GitHub). A
+non-empty one is recorded in the PR marker (`operator_step`) and shown in the PR description
+under "Operator steps" ("Azioni dell'operatore" in Italian); each fix records its declaration
+again in its `fix` marker (`operator_step`, empty when there is none), and the latest holds. The
+notice of a change not published for `protected_paths` shows it after the paths. The reviewer
+receives it and checks that it is there when, and only when, the issue or the change needs such
+an action; a missing one is a blocking finding, a superfluous one only a non-blocking finding.
+A criterion that asks for an action of the operator is met by the declaration: its entry is
+`not_covered`, with a reason that refers to it. devloop does not merge a PR whose latest
+declaration is not empty until a trusted user confirms it with `/devloop operator-step done`;
+a later declaration with another text needs a new confirmation
+([Operator steps](guide.md#operator-steps)).
 
 The reviewer receives the criteria and the latest map, and must verify them: a criterion without
 real coverage, or with tests that do not actually verify it, is a blocking finding. A

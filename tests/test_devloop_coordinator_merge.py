@@ -220,6 +220,17 @@ class MergeTests(Case):
         self.assertEqual(self.gh.merged, [(100, SHA1)])
         self.assertEqual(self.decisions()[-1]['outcome'], 'merged')
 
+    def test_actions_of_the_operator_not_confirmed(self):
+        # #762: not even the coordinator merges before a trusted user's confirmation.
+        d = self.make()
+        self.merge()
+        (pr,) = [p for p in d.snapshot().prs if p.number == 100]
+        pr.meta['operator_step'] = 'Aggiungere la suite al workflow `Test`.'
+        d._do_delegated_merge(pr)
+        self.assertEqual(self.gh.merged, [])
+        self.assertEqual(self.decisions()[-1]['outcome'], 'refused')
+        self.assertIn('(`operator_step`) che nessun utente fidato ha confermato', self.text())
+
     def test_any_merge_mode_and_the_delegation_off(self):
         for merge in (MergePolicy(mode='off'), MergePolicy(mode='strict', levels=((1, 'off'),)),
                       MergePolicy(mode='auto', levels=((1, 'off'),))):

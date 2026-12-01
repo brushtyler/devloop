@@ -27,6 +27,7 @@ from .github import GitHubError
 from .hoststep import render_step
 from .i18n import ENGLISH, Catalog
 from .journal import ATTEMPT_ID, PHASES, STORY_ID
+from .operatorstep import render_step as render_operator_step
 from .policy import EVENTS, valid_receipt
 from .review import (LEGACY_VERDICT, current_verdict, findings_only, own_open_findings,
                      trust_policy)
@@ -1151,6 +1152,13 @@ def render_fix(fix, head, round_no, language=ENGLISH):
         if step:
             parts += ['', render_step(step, language)]
         payload['host_step'] = step
+    if 'operator_step' in fix:
+        # The actions of the operator of the PR from now on (#762), '' when there are none.
+        step = (fix['operator_step'] or '').strip() if isinstance(fix['operator_step'],
+                                                                 str) else ''
+        if step:
+            parts += ['', render_operator_step(step, language)]
+        payload['operator_step'] = step
     if 'profile' in fix:
         payload['profile'] = fix['profile']  # who wrote the fix (#111)
     if 'local_tests' in fix:

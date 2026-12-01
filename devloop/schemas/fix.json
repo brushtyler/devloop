@@ -2,7 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_message", "responses", "acceptance_map",
-               "host_step", "blocked_reason"],
+               "host_step", "operator_step", "blocked_reason"],
   "properties": {
     "status": {"type": "string", "enum": ["completed", "blocked"]},
     "summary": {"type": "string"},
@@ -46,6 +46,7 @@
       }
     },
     "host_step": {"type": "string"},
+    "operator_step": {"type": "string"},
     "blocked_reason": {"type": "string"}
   }
 }

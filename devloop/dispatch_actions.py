@@ -36,6 +36,9 @@ from .github import GitHubError, GitHubUncertain, LogUnreadable, job_id
 from .i18n import Catalog
 from .hoststep import format_step, render_step
 from .hoststep import latest as latest_host_step
+from .operatorstep import format_step as format_operator_step
+from .operatorstep import latest as latest_operator_step
+from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import RUN_TESTS_LOG, failed_modules, select_modules, suite_summary
 from .markdown import (dispatcher_header, publishable, render_fix, render_native_review,
@@ -548,7 +551,8 @@ class ActionsMixin:
             remove = (pending.data.get('remove', [lb.review, lb.ready_to_merge])
                       if pending.pr else [lb.working])
             self.log(f'  the push of {pending.commit[:12]} touches protected paths: not made')
-            self._escalate_protected(pending.number, found, remove=remove)
+            self._escalate_protected(pending.number, found, remove=remove,
+                                     operator_step=pending.data.get('operator_step') or '')
         return bool(found)
 
     def _after_push(self, pending):
@@ -755,7 +759,8 @@ class ActionsMixin:
         branch_base = self.ws.branch_base(path, commit)
         protected = self._protected_changes(path, since=branch_base, until=commit)
         if protected:
-            return self._escalate_protected(number, protected, remove=[lb.working])
+            return self._escalate_protected(number, protected, remove=[lb.working],
+                                            operator_step=result.get('operator_step') or '')
         generated = self._generated(path, start, commit, tested)
         # The PR is prepared before the push, and kept with the commit when the push fails
         # twice for a transient error of the remote: a retry pushes it again and opens the PR,
@@ -763,6 +768,7 @@ class ActionsMixin:
         pending = PendingPush(
             'implement', number, key, name, str(path), commit, branch, agent.key,
             {'conclave': decision, 'checked': [branch_base],
+             'operator_step': result.get('operator_step') or '',
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
                                     generated)},
             replace=True)
@@ -834,12 +840,19 @@ class ActionsMixin:
         step = (result.get('host_step') or '').strip()
         if step:
             meta['host_step'] = step
+        # The actions of the operator the PR declares (#762): its merge waits for the
+        # operator's confirmation.
+        operator_step = (result.get('operator_step') or '').strip()
+        if operator_step:
+            meta['operator_step'] = operator_step
         if generated:
             # Pointed out, not left out (#627): a tracked file may be wanted. Informative only.
             meta.update(generated_record(generated))
         language = cfg.language
         body = publishable(self.runner.header(used) + '\n' + result['pr_body'].strip()
                            + (('\n\n' + render_step(step, language)) if step else '')
+                           + (('\n\n' + render_operator_step(operator_step, language))
+                              if operator_step else '')
                            + (('\n\n' + render_generated(generated, language))
                               if generated else '')
                            + '\n\n' + render_map(result['acceptance_map'], language)
@@ -1233,6 +1246,8 @@ class ActionsMixin:
                            acceptance_criteria=format_criteria(criteria),
                            acceptance_map=format_map(acceptance_map),
                            host_step=format_step(latest_host_step(pr.meta, pr.fixes)),
+                           operator_step=format_operator_step(
+                               latest_operator_step(pr.meta, pr.fixes)),
                            docs=docs_review_section(self._mapped_docs(path)),
                            diff_stat=self.ws.diff_stat(path),
                            previous=format_previous_rounds(earlier, pr.fixes, pr.closures),
@@ -1632,6 +1647,8 @@ class ActionsMixin:
                                  acceptance_criteria(issue.get('body'))),
                              acceptance_map=format_map(latest_map(pr.meta, pr.fixes)),
                              host_step=format_step(latest_host_step(pr.meta, pr.fixes)),
+                             operator_step=format_operator_step(
+                                 latest_operator_step(pr.meta, pr.fixes)),
                              docs=docs_diff_section(self._mapped_docs(path)),
                              requests='', base_branch=cfg.base_branch, language=cfg.language,
                              conclave=resolution)
@@ -1675,7 +1692,8 @@ class ActionsMixin:
         # (advisory GHSA-3xpr-v9h8-27jh), not ``origin/<base>``, which a fetch may move.
         protected = self._protected_changes(path, since=target, until=head)
         if protected:
-            self._escalate_protected(pr.number, protected, remove=remove)
+            self._escalate_protected(pr.number, protected, remove=remove,
+                                     operator_step=latest_operator_step(pr.meta, pr.fixes))
             return None, None
         self.log(f'  merged {base} ({target[:12]}) into {pr.head_ref} before the fix: {head[:12]}')
         return head, {'base': target, 'head': head, 'from': previous}
@@ -1718,7 +1736,8 @@ class ActionsMixin:
             return PendingPush('fix', pr.number, {'head': pr.head_sha}, name, str(path),
                                commit, pr.head_ref, agent.key,
                                {'conclave': conclave, 'issue': pr.issue, 'remove': list(remove),
-                                'checked': [*([merged['base']] if merged else []), since]})
+                                'checked': [*([merged['base']] if merged else []), since],
+                                'operator_step': result.get('operator_step') or ''})
 
         # Checked again before a second attempt of the push, and before the push a retry
         # repeats (#645).
@@ -1837,6 +1856,8 @@ class ActionsMixin:
                                  acceptance_criteria(issue.get('body'))),
                              acceptance_map=format_map(latest_map(pr.meta, pr.fixes)),
                              host_step=format_step(latest_host_step(pr.meta, pr.fixes)),
+                             operator_step=format_operator_step(
+                                 latest_operator_step(pr.meta, pr.fixes)),
                              docs=docs_diff_section(self._mapped_docs(path)),
                              base_branch=cfg.base_branch, language=cfg.language,
                              conclave=resolution)
@@ -1986,7 +2007,9 @@ class ActionsMixin:
         # GHSA-3xpr-v9h8-27jh), not ``origin/<base>``, which a fetch may move.
         protected = self._protected_changes(path, since=target, until=head)
         if protected:
-            return self._escalate_protected(pr.number, protected, remove=remove)
+            return self._escalate_protected(
+                pr.number, protected, remove=remove,
+                operator_step=latest_operator_step(pr.meta, pr.fixes))
 
         # The record of the sync is prepared before the push, and kept with the merge when the
         # push fails twice for a transient error of the remote: a retry pushes it again and

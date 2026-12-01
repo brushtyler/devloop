@@ -253,6 +253,8 @@ from .markdown import (carries_record, dispatcher_header, publishable, read_mark
                        render_prerequisite,
                        render_operator_release, resume_text)
 from .activity import iso, restart_line
+from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
+from .operatorstep import render_protected
 from .outbox import SENT as PUBLISHED, describe as outbox_describe
 from .pin import (HAND_PIN, PREFIX, CheckFailed, PinError, PinHeld, Repinned, ScanFailed,
                   SmokeError, held_prs, public_reason)
@@ -456,6 +458,11 @@ TEXTS = Catalog(
                                'coordinator with its reserved merge if the decision was unanimous '
                                'and still holds and a complete review round after the restart '
                                'approved the head.'),
+        'operator_step_pending': ('- the PR declares actions of the operator (`operator_step`, '
+                                  'in its description or in its latest fix) not confirmed yet: '
+                                  'devloop does not merge it until a trusted user confirms that '
+                                  'they are done, or no longer needed, with a comment whose '
+                                  'first line is `{command}`.'),
         'interrupted': ('Implementation interrupted: the issue was being worked on but there is '
                         'no open devloop PR.'),
         'ci_green': 'CI green on commit {head}',
@@ -651,7 +658,12 @@ TEXTS = Catalog(
                                'coordinatore con il suo merge riservato se la decisione era '
                                'unanime e resta valida e un round di review completo dopo la '
                                'ripartenza ha approvato l\'head.'),
-        'interrupted': ('Implementazione interrotta: la issue era in lavorazione ma non esiste '
+        'operator_step_pending': ('- la PR dichiara azioni dell\'operatore (`operator_step`, '
+                                  'nella descrizione o nell\'ultimo fix) non ancora confermate: '
+                                  'devloop non la mergia finché un utente fidato non conferma '
+                                  'che sono fatte, o superate, con un commento la cui prima '
+                                  'riga è `{command}`.'),
+        'interrupted': ('Implementazione interrotta:la issue era in lavorazione ma non esiste '
                         'una PR devloop aperta.'),
         'ci_green': 'CI verde sul commit {head}',
         'closed_resolved': 'risolto',
@@ -1880,9 +1892,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     and not operator_held(pr, lb)):
                 pr.merge_mode = self._merge_mode(pr)
                 if pr.merge_mode in MERGING and (trust_policy_parts(pr.reviews)
+                                                 or pr.operator_step_pending
                                                  or self._human_merge(pr) is not None):
-                    # Work of this PR restarted after a conclave (#142), or a reviewer said it
-                    # touches the trust policy (#434): the merge is human.
+                    # Work of this PR restarted after a conclave (#142), a reviewer said it
+                    # touches the trust policy (#434), or it declares actions of the operator
+                    # not confirmed yet (#762): the merge is human.
                     pr.merge_mode = 'off'
             if pr.meta:
                 pr.attempt_problem = self._attempt_problem(pr.number, pr.issue,
@@ -4267,9 +4281,15 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 if f.split('/', 1)[0] in CLI_CONFIG
                 or any(f.startswith(prefix) for prefix in self.cfg.protected_paths)]
 
-    def _escalate_protected(self, number, files, remove):
+    def _escalate_protected(self, number, files, remove, operator_step=''):
+        """The change is not published for ``protected_paths``: to the operator, with the paths
+        it touches and the actions of the operator the implementer declared (``operator_step``,
+        #762), if any."""
         listed = '\n'.join(f'- `{f}`' for f in files[:20])
-        self._escalate(number, TEXTS.texts(self.cfg.language)('protected') + '\n\n' + listed,
+        language = self.cfg.language
+        declared = render_protected((operator_step or '').strip(), language)
+        self._escalate(number, TEXTS.texts(language)('protected') + '\n\n' + listed
+                       + ('\n\n' + declared if declared else ''),
                        remove=remove, cls='protected_paths')
 
     # Review policy -----------------------------------------------------------
@@ -4499,10 +4519,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _operator_merge_reasons(self, pr):
         """Why devloop does not merge the ready ``pr`` (#248), as Markdown lines: ``[merge]``
         off, a level ``off`` in ``[merge.levels]``, the operator-only paths its diff touches,
-        the trust policy its reviewers say it touches (#434), with the parts they name.
+        the trust policy its reviewers say it touches (#434), with the parts they name, the
+        actions of the operator it declares and no one confirmed yet (#762).
         ``''`` (logged) when the head moved or devloop may merge it."""
         merge, t = self.cfg.merge, TEXTS.texts(self.cfg.language)
         trust = _trust_policy_lines(t, trust_policy_parts(pr.reviews))
+        if pr.operator_step_pending:
+            trust.append(t('operator_step_pending', command=OPERATOR_STEP_DONE))
         if not merge.enabled():
             return '\n'.join([*trust, t('merge_off')])
         receipt, paths = self._current_receipt(pr)
