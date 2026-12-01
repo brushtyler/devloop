@@ -8,7 +8,7 @@
 # servizio e lo --state-dir del progetto. Sottocomando e argomenti arrivano al launcher così come
 # sono: devloop pin origin/main, devloop status, devloop follow issue-<N>. Gli unici sottocomandi
 # di questo involucro, che ha solo l'opzione --project prima del sottocomando, sono pause, resume
-# e maintenance.
+# e maintenance, e watchdog alarm, che esegue solo un'unità di root (#744, più sotto).
 #
 # pause e resume (#685; scelta R4 (a)): la pausa decisa dall'operatore, anche con issue e PR
 # aperte. pause scrive, come root, la pausa COORDINATION_DIR/rest/pause ("<inizio> pausa", 644 di
@@ -415,6 +415,101 @@ if [ "$1" = maintenance ]; then
             ;;
         *) die 'maintenance vuole start "<sezioni>" o end' ;;
     esac
+fi
+
+# L'avviso all'operatore del watchdog dei ruoli (#744), come root: lo esegue
+# devloop-role-watchdog-notify@<progetto>.service (ops/host/devloop-role-watchdog-notify@.service),
+# l'OnSuccess= del controllo del watchdog, con lo stato del watchdog (StateDirectory= della sua
+# unità). Il watchdog non ha chiavi né token: finché il coordinatore è fermo o in anomalia lascia
+# lì il file operator, "<da quando> <testo>", suo e non un link. Senza il file, nulla, in silenzio.
+# Con il file e [notify] nell'overlay passa il testo a devloop notify con la chiave
+# roles-stopped:<progetto>:<da quando>: al più una volta per intervallo di [notify], quindi
+# ripetuto a ogni intervallo finché il file c'è. Senza [notify] lo dice in una riga, e basta.
+if [ "$1" = watchdog ]; then
+    [ "${2:-}" = alarm ] && [ $# -eq 3 ] \
+        || die 'watchdog vuole alarm e la directory dello stato del watchdog (lo esegue devloop-role-watchdog-notify@<progetto>.service)'
+    dir=$3
+    [[ $dir =~ ^/[A-Za-z0-9._/@-]+$ ]] && [ -d "$dir" ] && ! [ -L "$dir" ] \
+        || die "watchdog alarm: $dir non è la directory dello stato del watchdog"
+    alarm=$dir/operator
+    # Un file regolare del proprietario della directory (l'utente del watchdog), con un solo
+    # nome e piccolo: root non legge per il watchdog un file d'altri. Il watchdog possiede la
+    # directory e può sostituire operator in ogni momento: il file si apre senza seguire link
+    # (O_NOFOLLOW, e O_NONBLOCK contro una fifo), i controlli sono sul descrittore aperto (fstat)
+    # e la lettura, limitata, dallo stesso descrittore. Esce con 3 senza il file, con 4 su un
+    # file che non è l'avviso; stampa la prima riga, senza NUL.
+    a_owner=$(stat -c %u -- "$dir") && [[ $a_owner =~ ^[0-9]+$ ]] \
+        || die "watchdog alarm: non leggo il proprietario di $dir"
+    a_line=$(python3 -I -B - "$dir" "$a_owner" <<'EOF'
+import errno, os, stat, sys
+limit = 4096
+try:
+    dfd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open('operator', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+                     dir_fd=dfd)
+    finally:
+        os.close(dfd)
+except FileNotFoundError:
+    sys.exit(3)
+except OSError:
+    sys.exit(4)
+try:
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != int(sys.argv[2]) or st.st_nlink != 1
+            or st.st_size > limit):
+        sys.exit(4)
+    data = b''
+    while len(data) <= limit:
+        chunk = os.read(fd, limit + 1 - len(data))
+        if not chunk:
+            break
+        data += chunk
+finally:
+    os.close(fd)
+if len(data) > limit:
+    sys.exit(4)
+sys.stdout.buffer.write(data.split(b'\n', 1)[0].replace(b'\0', b' ') + b'\n')
+EOF
+    ) || {
+        rc=$?
+        [ "$rc" = 3 ] && exit 0
+        die "watchdog alarm: $alarm non è l'avviso del watchdog (un file suo, regolare, non un link): non lo leggo"
+    }
+    a_since='' a_text=''
+    read -r a_since a_text <<<"$a_line" || true
+    a_text=${a_text//[[:cntrl:]]/ }
+    [[ $a_since =~ ^[0-9]{1,12}$ ]] && [ -n "${a_text// /}" ] \
+        || die "watchdog alarm: $alarm non è nella forma \"<da quando> <testo>\""
+    # [notify] dell'overlay, letto come fa check-host.sh: senza l'overlay o senza la tabella,
+    # nessun canale. Un overlay che non si legge, o un file del progetto senza STATE_PATH (di
+    # prima di #705), li giudica devloop notify, che lo scrive nel suo log.
+    overlay=$STATE_PATH/config.local.toml
+    channel=1
+    if [ -z "$STATE_PATH" ]; then
+        :
+    elif ! [ -e "$overlay" ] && ! [ -L "$overlay" ]; then
+        channel=0
+    elif [ -f "$overlay" ] && ! [ -L "$overlay" ] && ! python3 -I -B - "$overlay" <<'EOF'
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        table = tomllib.load(fh).get('notify')
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(0)
+sys.exit(0 if isinstance(table, dict) and table.get('backend') else 1)
+EOF
+    then
+        channel=0
+    fi
+    if [ "$channel" = 0 ]; then
+        printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s: l'overlay non ha [notify], l'avviso è solo in to-operator/ della casella e nel journal del watchdog: %s\n" \
+            "$project" "$(utc "$a_since")" "$a_text"
+        exit 0
+    fi
+    printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s, con devloop notify\n" \
+        "$project" "$(utc "$a_since")"
+    set -- notify --key "roles-stopped:$project:$a_since" "$a_text"
 fi
 
 # La pausa e la ripresa dell'operatore (#685), come root.

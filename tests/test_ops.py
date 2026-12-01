@@ -3306,15 +3306,19 @@ class DryRunTests(OpsTestCase):
         self.assertIn('[dry-run] useradd --system --user-group --no-create-home --home-dir / '
                       f'--shell /usr/sbin/nologin {FAKE_WATCHDOG}\n', out)
         box = self.tmp / 'coordination'
+        # #744: in to-operator/ too, where the watchdog writes its notice to the operator.
         for path, perms in ((box, '--x'), (box / 'heartbeat', '--x'),
-                            (box / 'to-coordinator', '-wx'), (box / 'to-supervisor', '-wx')):
+                            (box / 'to-coordinator', '-wx'), (box / 'to-supervisor', '-wx'),
+                            (box / 'to-operator', '-wx')):
             # The directories do not exist in the dry run: the script says to run it again.
             self.assertIn(f'  ATTENZIONE: {path} non esiste o è un link: crearlo, poi rieseguire '
                           'questo script\n', out)
-        # #663: the operator's to-operator/ is not the watchdog's, which gets no ACL there.
-        self.assertNotIn(f'ATTENZIONE: {box}/to-operator non esiste', out)
-        self.assertNotIn(f'{box}/to-operator\n', out.split('useradd', 1)[1])
         self.assertNotIn(f'usermod -aG {GROUP} {FAKE_WATCHDOG}', out)
+        # With the watchdog, the unit of root that passes its notice to devloop notify (#744).
+        self.assertIn(f'scriverebbe {systemd}/devloop-role-watchdog-notify@.service (mode 644, '
+                      'proprietario root)', out)
+        self.assertIn(f'    | ExecStart={self.tmp}/bin-root/devloop --project %i watchdog alarm '
+                      '%S/devloop-role-watchdog/%i\n', out)
         watchdog = self.tmp / 'lib/devloop-role-watchdog'
         for name in ('lib.sh', 'host/role-watchdog.sh'):
             self.assertIn(f'[dry-run] install -m 644 -o root -g root {OPS}/{name} '
@@ -6158,9 +6162,148 @@ exec {shlex.quote(STAT)} "$@"''')
         self.assertEqual((timer['Timer']['OnBootSec'], timer['Timer']['OnUnitActiveSec']),
                          ('2min', '5min'))
         self.assertEqual(timer['Install']['WantedBy'], 'timers.target')
+
+    def test_the_notice_of_the_watchdog_of_the_roles_goes_to_devloop_notify(self):
+        # #744: after each check that succeeds, the unit of root of the watchdog runs watchdog
+        # alarm with the state of the watchdog; root reads there only the watchdog's notice.
+        units = {}
+        for name in ('devloop-role-watchdog@.service', 'devloop-role-watchdog-notify@.service'):
+            units[name] = configparser.ConfigParser(interpolation=None, strict=False)
+            units[name].read_string(render(f'host/{name}',
+                                           {'DEVLOOP_COMMAND': '/usr/local/sbin/devloop'}))
+        self.assertEqual(units['devloop-role-watchdog@.service']['Unit']['OnSuccess'],
+                         'devloop-role-watchdog-notify@%i.service')
+        notify_unit = units['devloop-role-watchdog-notify@.service']['Service']
+        self.assertEqual(notify_unit['ExecStart'], '/usr/local/sbin/devloop --project %i watchdog '
+                                                   'alarm %S/devloop-role-watchdog/%i')
+        self.assertEqual(notify_unit['Type'], 'oneshot')
+        self.assertNotIn('User', notify_unit)
+
+        clone = self.project('widget', service='devloop@widget', box=self.tmp / 'box')
+        (clone / '.devloop').mkdir()
+        (clone / '.devloop/config.local.toml').write_text('[notify]\nbackend = "telegram"\n')
+        state = self.tmp / 'watchdog-state'
+        state.mkdir()
+        alarm = state / 'operator'
+        for args in (('watchdog',), ('watchdog', 'alarm'), ('watchdog', 'expired', str(state)),
+                     ('watchdog', 'alarm', str(state), 'x')):
+            with self.subTest(args=args):
+                done = self.devloop(*args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn('watchdog vuole alarm', done.stderr)
+                self.assertIsNone(self.sudo_call())
+        (self.tmp / 'state-link').symlink_to(state)
+        for directory in ('watchdog-state', str(self.tmp / 'missing'),
+                          str(self.tmp / 'state-link')):
+            with self.subTest(directory=directory):
+                done = self.devloop('watchdog', 'alarm', directory)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn('non è la directory dello stato del watchdog', done.stderr)
+        # No notice: nothing, in silence.
+        done = self.devloop('watchdog', 'alarm', str(state))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
+        self.assertIsNone(self.sudo_call())
+        # Not the watchdog's own file: a link, a second name, too long, or of another owner.
+        secret = self.tmp / 'secret'
+        secret.write_text('1700000000 a secret of root\n')
+        alarm.symlink_to(secret)
+        cases = {'link': lambda: None,
+                 'second name': lambda: (alarm.unlink(), os.link(secret, alarm)),
+                 'too long': lambda: (alarm.unlink(), alarm.write_text('1 ' + 'x' * 5000)),
+                 'another owner': lambda: self.as_root(state)}
+        for case, prepare in cases.items():
+            with self.subTest(case=case):
+                prepare()
+                done = self.devloop('watchdog', 'alarm', str(state))
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("non è l'avviso del watchdog", done.stderr)
+                self.assertIsNone(self.sudo_call())
+        self.as_root()
+        for text in ('no-number il coordinatore è fermo\n', '1700000000\n', '1700000000   \n'):
+            with self.subTest(text=text):
+                alarm.write_text(text)
+                done = self.devloop('watchdog', 'alarm', str(state))
+                self.assertEqual(done.returncode, 2)
+                self.assertIn('non è nella forma', done.stderr)
+                self.assertIsNone(self.sudo_call())
+        # The notice, to devloop notify as the devloop user, with the key of its start; control
+        # characters become spaces.
+        alarm.write_text('1700000000 watchdog dei ruoli: il coordinatore\tè fermo\n')
+        done = self.devloop('watchdog', 'alarm', str(state))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("l'avviso all'operatore del watchdog dei ruoli del progetto widget, dalle "
+                      '2023-11-14T22:13:20Z, con devloop notify', done.stdout)
+        self.assertEqual(self.sudo_call(), self.launched(
+            clone, 'devloop-widget', 'widget', 'notify', '--key', 'roles-stopped:widget:1700000000',
+            'watchdog dei ruoli: il coordinatore è fermo'))
+        # Without [notify] in the overlay, or without the overlay: a line, and nothing sent.
+        for overlay in ('language = "it"\n', '[notify]\n', None):
+            with self.subTest(overlay=overlay):
+                path = clone / '.devloop/config.local.toml'
+                path.unlink(missing_ok=True)
+                if overlay is not None:
+                    path.write_text(overlay)
+                done = self.devloop('watchdog', 'alarm', str(state))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("l'overlay non ha [notify], l'avviso è solo in to-operator/ della "
+                              'casella e nel journal del watchdog: watchdog dei ruoli: il '
+                              'coordinatore è fermo', done.stdout)
+                self.assertIsNone(self.sudo_call())
+        # An overlay that does not parse is devloop notify's to judge.
+        (clone / '.devloop/config.local.toml').write_text('[notify\n')
+        done = self.devloop('watchdog', 'alarm', str(state))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.sudo_call()[1][9:11], ['notify', '--key'])
         # setup-devloop.sh installs both and enables the timer of the project.
         setup = (OPS / 'host/setup-devloop.sh').read_text()
         self.assertIn('run systemctl enable --now "$MAINTENANCE_UNIT.timer"', setup)
+
+    def test_the_notice_of_the_watchdog_replaced_after_the_checks_is_not_read(self):
+        # #744, R1-1: the watchdog owns its directory and can replace operator between the
+        # checks and the read. root opens it without following links and checks the open file:
+        # a link put there after the check of the owner is refused, its target never read.
+        clone = self.project('widget', service='devloop@widget', box=self.tmp / 'box')
+        (clone / '.devloop').mkdir()
+        (clone / '.devloop/config.local.toml').write_text('[notify]\nbackend = "telegram"\n')
+        state = self.tmp / 'watchdog-state'
+        state.mkdir()
+        alarm = state / 'operator'
+        secret = self.tmp / 'secret'
+        secret.write_text('1700000000 SENTINELLA_PRIVATA_NON_AVVISO\n')
+        projects = shlex.quote(str(self.projects))
+        cases = {'link': f'ln -sfn {shlex.quote(str(secret))} {shlex.quote(str(alarm))}',
+                 'second name': f'rm -f {shlex.quote(str(alarm))} && '
+                                f'ln {shlex.quote(str(secret))} {shlex.quote(str(alarm))}',
+                 'too long': f'printf "1 %05000d\\n" 0 > {shlex.quote(str(alarm))}.new && '
+                             f'mv -f {shlex.quote(str(alarm))}.new {shlex.quote(str(alarm))}'}
+        for case, swap in cases.items():
+            with self.subTest(case=case):
+                alarm.unlink(missing_ok=True)
+                alarm.write_text('1700000000 watchdog dei ruoli: il coordinatore è fermo\n')
+                # stat swaps the notice when it is asked the owner of the directory; the
+                # projects as setUp shows them.
+                self.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %a' ] && [ $# -eq 3 ]; then
+    case "$3" in {projects}|{projects}/*)
+        echo "0 $({shlex.quote(STAT)} -c %a "$3")"; exit 0 ;;
+    esac
+fi
+if [ "$1" = -c ] && [ "$2" = %u ] && [ "$3" = -- ] && [ "$4" = {shlex.quote(str(state))} ]; then
+    {swap}
+fi
+exec {shlex.quote(STAT)} "$@"''')
+                done = self.devloop('watchdog', 'alarm', str(state))
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("non è l'avviso del watchdog", done.stderr)
+                self.assertNotIn('SENTINELLA', done.stdout + done.stderr)
+                self.assertIsNone(self.sudo_call())
+        # A fifo in its place does not hold root: refused at once.
+        alarm.unlink()
+        os.mkfifo(alarm)
+        self.as_root()
+        done = self.devloop('watchdog', 'alarm', str(state))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("non è l'avviso del watchdog", done.stderr)
+        self.assertIsNone(self.sudo_call())
 
     def test_the_pin_of_the_host_command_passes_during_the_maintenance(self):
         # devloop pin refuses in maintenance (devloop/rest.py), but the pin of the step on the
@@ -7546,8 +7689,9 @@ exec "$@"''')
             return out[out.index('==> Watchdog dei ruoli'):out.index('==> Utente degli agent')]
         out = watchdog()
         systemd = self.tmp / 'systemd'
+        # With the unit of root of the notice to the operator (#744).
         units = ('devloop-role-watchdog@.service', 'devloop-role-watchdog@.timer',
-                 'devloop-role-watchdog-failed@.service')
+                 'devloop-role-watchdog-failed@.service', 'devloop-role-watchdog-notify@.service')
         dropins = [systemd / f'{unit}@_default.service.d/project.conf'
                    for unit in ('devloop-role-watchdog', 'devloop-role-watchdog-failed')]
         for unit in units:
@@ -7559,7 +7703,8 @@ exec "$@"''')
         self.assertIn('  ok: devloop-role-watchdog@_default.timer è abilitato\n', out)
         # Installed as the setup scripts install them, with the ACLs of the watchdog.
         for unit in units:
-            (systemd / unit).write_text(render(f'host/{unit}', {}))
+            (systemd / unit).write_text(render(f'host/{unit}', {
+                'DEVLOOP_COMMAND': str(self.tmp / 'bin-root/devloop')}))
         watchdog_copy = self.tmp / 'lib/devloop-role-watchdog'
         for dropin in dropins:
             dropin.parent.mkdir()
@@ -7569,11 +7714,13 @@ exec "$@"''')
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR,
                                               FAKE_WATCHDOG))
         acls = {self.box: '--x', self.box / 'heartbeat': '--x', self.box / 'rest': '--x',
-                self.box / 'to-coordinator': 'rwx', self.box / 'to-supervisor': 'rwx'}
+                self.box / 'to-coordinator': 'rwx', self.box / 'to-supervisor': 'rwx',
+                self.box / 'to-operator': '-wx'}
         self.shim('getfacl', 'for a in "$@"; do last=$a; done\necho "user::rwx"\n'
                   + ''.join(f'[ "$last" = "{path}" ] && echo "user:{FAKE_WATCHDOG}:{perms}"\n'
                             for path, perms in acls.items() if path != self.box / 'to-supervisor')
                   + 'echo "other::---"')
+        self.assertTrue((self.box / 'to-operator').is_dir())
         out = watchdog()
         for unit in units:
             self.assertIn(f'  ok: {systemd}/{unit} coincide con ops/host/{unit}\n', out)
@@ -10519,7 +10666,8 @@ class RoleWatchdogTests(OpsTestCase):
     def project(self, name):
         """A project on the host: its mailbox, its state of the watchdog and its parameters."""
         box = self.tmp / f'coordination-{name}'
-        for sub in ('heartbeat', 'to-coordinator/done', 'to-supervisor/done', 'rest'):
+        for sub in ('heartbeat', 'to-coordinator/done', 'to-supervisor/done', 'to-operator/done',
+                    'rest'):
             (box / sub).mkdir(parents=True)
         state = self.tmp / f'watchdog-state/{name}'
         state.mkdir(parents=True)
@@ -10557,6 +10705,84 @@ class RoleWatchdogTests(OpsTestCase):
         return [p.read_text() for p in sorted(directory.iterdir())
                 if p.is_file() and not p.name.startswith('.')]
 
+    def operator_alarm(self, name):
+        """The notice to the operator the watchdog leaves for devloop notify (#744), its
+        STATE_DIRECTORY/operator: ``(since, text)``, or None without it."""
+        path = self.projects[name][1] / 'operator'
+        if not path.exists():
+            return None
+        since, text = path.read_text().rstrip('\n').split(' ', 1)
+        return int(since), text
+
+    def alarm(self, name, notify=True):
+        """devloop-role-watchdog-notify@<name>.service (#744): the devloop command of the host,
+        as root, with ``watchdog alarm`` on the state of the watchdog of ``name``, and the overlay
+        of the project with ``[notify]`` when ``notify``. Its fakes come first in its PATH:
+        ``id -u`` says root, ``stat`` shows the directory of the projects as root's, ``sudo``
+        records its arguments and runs nothing. The result, and the arguments of sudo (None if it
+        did not run)."""
+        root = self.tmp / 'bin-alarm'
+        projects = self.tmp / 'alarm-projects'
+        record = self.tmp / 'alarm-sudo'
+        if not root.exists():
+            root.mkdir()
+            projects.mkdir()
+            projects.chmod(0o755)
+            quoted = shlex.quote(str(projects))
+            shims = {
+                'id': '[ "$1" = -u ] && echo 0',
+                'stat': f'''if [ "$1" = -c ] && [ "$2" = '%u %a' ] && [ $# -eq 3 ]; then
+    case "$3" in {quoted}|{quoted}/*)
+        echo "0 $({shlex.quote(STAT)} -c %a "$3")"; exit 0 ;;
+    esac
+fi
+exec {shlex.quote(STAT)} "$@"''',
+                'sudo': f'printf "%s\\0" "$@" > {shlex.quote(str(record))}',
+            }
+            for shim, body in shims.items():
+                (root / shim).write_text(f'#!/bin/sh\n{body}\n')
+                (root / shim).chmod(0o755)
+        clone = self.tmp / f'clone-{name}'
+        clone.mkdir(exist_ok=True)
+        params = projects / f'params-{name}.env'
+        params.write_text(render('host/devloop-command-project', {
+            'DEVLOOP_USER': f'devloop-{name}', 'DEVLOOP_CLONE': str(clone),
+            'DEVLOOP_PATH': '/usr/bin:/bin', 'LAUNCHER_CMD': f'/usr/bin/python3 {clone}/launcher',
+            'SERVICE_NAME': f'devloop@{name}', 'COORDINATION_DIR': str(self.projects[name][0]),
+            'STATE_PATH': str(self.tmp / f'state-{name}'), 'MAINTENANCE_TIMEOUT': '7200',
+            'MAINTENANCE_ACK_TIMEOUT': '300'}))
+        params.chmod(0o644)
+        overlay = ('[notify]\nbackend = "telegram"\nchat_id = "12345"\n'
+                   'token_file = "/nonexistent/notify-token"\n') if notify else 'language = "it"\n'
+        (self.tmp / f'state-{name}/config.local.toml').write_text(overlay)
+        command = self.tmp / 'devloop-alarm'
+        command.write_text(render('host/devloop-command', {'DEVLOOP_PROJECTS_DIR': str(projects)}))
+        record.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=f'{root}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   LC_ALL='C.UTF-8')
+        done = subprocess.run([BASH, str(command), '--project', name, 'watchdog', 'alarm',
+                               str(self.projects[name][1])], capture_output=True, text=True,
+                              env=env, stdin=subprocess.DEVNULL, timeout=60, cwd=self.tmp)
+        args = record.read_text().split('\0')[:-1] if record.exists() else None
+        return done, args
+
+    def assert_notified(self, name, since, text):
+        """``alarm`` passes the notice of the watchdog to devloop notify, with its key, as the
+        devloop user of the project; without [notify], it says that the notice is only in
+        to-operator/ and in the journal, and runs nothing."""
+        clone = self.tmp / f'clone-{name}'
+        done, args = self.alarm(name)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(args, ['-u', f'devloop-{name}', '-H', '--', '/usr/bin/env',
+                                'PATH=/usr/bin:/bin', 'PYTHONUNBUFFERED=1', '/usr/bin/python3',
+                                f'{clone}/launcher', 'notify', '--key',
+                                f'roles-stopped:{name}:{since}', text])
+        done, args = self.alarm(name, notify=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIsNone(args)
+        self.assertIn("l'overlay non ha [notify], l'avviso è solo in to-operator/ della casella "
+                      'e nel journal del watchdog', done.stdout)
+
     def test_fresh_heartbeats_give_no_alert(self):
         self.project('alpha')
         self.beat('alpha', 'supervisor', 60)
@@ -10564,10 +10790,14 @@ class RoleWatchdogTests(OpsTestCase):
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('stato invariato: nessun avviso nuovo', done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
-        self.assertEqual(self.messages('alpha', 'to-supervisor'), [])
+        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('alpha', box), [], box)
         self.assertNotIn("avviso all'operatore", done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
         self.assertEqual(self.mutating_calls(), [])
+        # The unit of the notice (#744), after the check: nothing to send, in silence.
+        done, args = self.alarm('alpha')
+        self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
 
     def test_an_old_supervisor_is_told_to_the_coordinator_once(self):
         self.project('alpha')
@@ -10580,7 +10810,13 @@ class RoleWatchdogTests(OpsTestCase):
         self.assertIn('progetto alpha (brushtyler/alpha): il supervisore è fermo (ultimo '
                       'battito ', sent[0])
         self.assertEqual(self.messages('alpha', 'to-supervisor'), [])
+        # The active coordinator handles it (its runbook, "Stopped roles"): no notice to the
+        # operator, neither in to-operator/ nor with devloop notify (#744).
         self.assertNotIn("avviso all'operatore", done.stdout)
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
+        self.assertIsNone(self.operator_alarm('alpha'))
+        done, args = self.alarm('alpha')
+        self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
         name = next(p for p in (self.projects['alpha'][0] / 'to-coordinator').iterdir()
                     if p.is_file())
         self.assertRegex(name.name, r'^\d{8}T\d{6}Z-watchdog-[A-Za-z0-9]{6}\.txt$')
@@ -10609,9 +10845,38 @@ class RoleWatchdogTests(OpsTestCase):
                   if line.startswith("avviso all'operatore:")]
         self.assertEqual(len(alerts), 1)
         self.assertIn('progetto alpha (brushtyler/alpha)', alerts[0])
-        self.assertIn('#593', alerts[0])
+        self.assertNotIn('#593', alerts[0])
+        self.assertIn('(in to-operator/ e nel journal; con [notify] dell\'overlay anche con '
+                      'devloop notify, dall\'unità devloop-role-watchdog-notify@alpha)', alerts[0])
+        # The notice to the operator (#744): in to-operator/, and left for devloop notify. Its
+        # text is the one of the message to the supervisor, without the runbook: no detail of
+        # the host beyond those the watchdog already writes in the mailboxes.
+        notices = self.messages('alpha', 'to-operator')
+        self.assertEqual(len(notices), 1)
+        text = notices[0].rstrip('\n')
+        self.assertEqual(sent[0], f'{text} Vedere il runbook, "Stopped roles".\n')
+        self.assertTrue(text.startswith('watchdog dei ruoli, progetto alpha (brushtyler/alpha): '
+                                        'il coordinatore è fermo (nessun battito in '), text)
+        since, alarm = self.operator_alarm('alpha')
+        self.assertEqual(alarm, text)
+        self.assertLessEqual(abs(since - time.time()), 60)
+        self.assert_notified('alpha', since, text)
+        # The same state: no new message, the same notice, and the same key, which devloop
+        # notify repeats once per interval of [notify] while the coordinator stays stopped.
+        done = self.watchdog('alpha')
+        self.assertNotIn("avviso all'operatore", done.stdout)
         self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
-        self.assertNotIn("avviso all'operatore", self.watchdog('alpha').stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+        self.assertEqual(self.operator_alarm('alpha'), (since, text))
+        self.assert_notified('alpha', since, text)
+        # The coordinator back: the notice is gone, nothing more to send.
+        self.beat('alpha', 'coordinator', 0)
+        done = self.watchdog('alpha')
+        self.assertIn('supervisore e coordinatore di nuovo attivi', done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        done, args = self.alarm('alpha')
+        self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
 
     def test_both_stopped_alert_the_operator_and_both_mailboxes(self):
         self.project('alpha')
@@ -10620,16 +10885,100 @@ class RoleWatchdogTests(OpsTestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
                       '(brushtyler/alpha): supervisore e coordinatore sono fermi', done.stdout)
-        for box in ('to-coordinator', 'to-supervisor'):
+        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
             self.assertEqual(len(self.messages('alpha', box)), 1, box)
-        # Deduplicated: the same state, nothing new; a change of state, a new alert.
+        # The same text in the three mailboxes and for devloop notify (#744).
+        text = self.messages('alpha', 'to-operator')[0].rstrip('\n')
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [f'{text}\n'])
+        self.assertEqual(self.messages('alpha', 'to-supervisor'), [f'{text}\n'])
+        since, alarm = self.operator_alarm('alpha')
+        self.assertEqual(alarm, text)
+        self.assert_notified('alpha', since, text)
+        # Deduplicated: the same state, nothing new, the same key; a change of state, a new
+        # alert with a new key, sent at once.
+        state = self.projects['alpha'][1] / 'operator'
+        state.write_text(f'12345 {text}\n')
         self.assertIn('stato invariato', self.watchdog('alpha').stdout)
+        self.assertEqual(self.operator_alarm('alpha'), (12345, text))
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
         self.beat('alpha', 'supervisor', 0)
         done = self.watchdog('alpha')
         self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
                       '(brushtyler/alpha): il coordinatore è fermo', done.stdout)
         self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
         self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 2)
+        since, alarm = self.operator_alarm('alpha')
+        self.assertNotEqual(since, 12345)
+        self.assertIn('il coordinatore è fermo', alarm)
+        self.assert_notified('alpha', since, alarm)
+        # Only the supervisor stopped now: the coordinator handles it, no notice (#744).
+        self.beat('alpha', 'coordinator', 0)
+        self.beat('alpha', 'supervisor', 90000)
+        done = self.watchdog('alpha')
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 2)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 2)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        done, args = self.alarm('alpha')
+        self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
+
+    def test_a_role_already_stopped_before_the_notice_is_told_to_the_operator_once(self):
+        # #744, R1-2: the state saved by a watchdog of before #744, with the coordinator already
+        # stopped. The messages to the roles stay deduplicated, but the notice to the operator
+        # has never been in to-operator/: the first check writes it there, once, and leaves it
+        # for devloop notify.
+        for old, supervisor in (('supervisor=ok coordinator=fermo', 0),
+                                ('supervisor=fermo coordinator=fermo', None)):
+            with self.subTest(old=old):
+                name = 'one' if supervisor is not None else 'both'
+                box = self.project(name)
+                if supervisor is not None:
+                    self.beat(name, 'supervisor', supervisor)
+                (self.projects[name][1] / 'last').write_text(f'{old}\n')
+                done = self.watchdog(name)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('stato invariato', done.stdout)
+                self.assertEqual(self.messages(name, 'to-supervisor'), [])
+                self.assertEqual(self.messages(name, 'to-coordinator'), [])
+                notices = self.messages(name, 'to-operator')
+                self.assertEqual(len(notices), 1)
+                text = notices[0].rstrip('\n')
+                self.assertIn(f'watchdog dei ruoli, progetto {name} (brushtyler/{name}): ', text)
+                self.assertEqual(len([line for line in done.stdout.splitlines()
+                                      if line.startswith("avviso all'operatore:")]), 1)
+                since, alarm = self.operator_alarm(name)
+                self.assertEqual(alarm, text)
+                self.assert_notified(name, since, text)
+                # Then deduplicated as usual: nothing new in to-operator/, the same key.
+                done = self.watchdog(name)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("avviso all'operatore", done.stdout)
+                self.assertEqual(len(self.messages(name, 'to-operator')), 1)
+                self.assertEqual(self.operator_alarm(name), (since, text))
+                self.assertFalse(any((box / 'to-operator').glob('.*')))
+        # Only the supervisor stopped before: the coordinator handles it, no notice.
+        self.project('sup')
+        self.beat('sup', 'coordinator', 0)
+        (self.projects['sup'][1] / 'last').write_text('supervisor=fermo coordinator=ok\n')
+        done = self.watchdog('sup')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('sup', box), [], box)
+        self.assertIsNone(self.operator_alarm('sup'))
+
+    def test_a_notice_to_the_operator_it_cannot_write_fails_the_check(self):
+        # Without its ACL on to-operator/ (#744) the check fails, its OnFailure= says so in
+        # both mailboxes, and the state is not saved: the next check tries again.
+        box = self.project('alpha')
+        self.beat('alpha', 'supervisor', 0)
+        shutil.rmtree(box / 'to-operator')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f'errore: non scrivo in {box}/to-operator', done.stderr)
+        self.assertFalse((self.projects['alpha'][1] / 'last').exists())
+        self.assertIsNone(self.operator_alarm('alpha'))
 
     def test_a_failed_check_is_told_once_in_both_mailboxes(self):
         self.project('alpha')
@@ -10960,6 +11309,11 @@ class RoleWatchdogTests(OpsTestCase):
         self.assertIn('progetto beta (brushtyler/beta): supervisore e coordinatore sono fermi',
                       done.stdout)
         self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        # The notice to the operator of beta (#744), in its mailbox and in its state only.
+        self.assertEqual(len(self.messages('beta', 'to-operator')), 1)
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
+        self.assertIsNotNone(self.operator_alarm('beta'))
+        self.assertIsNone(self.operator_alarm('alpha'))
         # The units: one user, one mailbox and one copy per instance, with only its own ACLs.
         units = {}
         for name, box in (('alpha', alpha), ('beta', beta)):
@@ -10996,7 +11350,9 @@ class RoleWatchdogTests(OpsTestCase):
                                         [f'u:role-watchdog-{name}:--x', f'{box}/heartbeat'],
                                         [f'u:role-watchdog-{name}:--x', f'{box}/rest'],
                                         [f'u:role-watchdog-{name}:rwx', f'{box}/to-coordinator'],
-                                        [f'u:role-watchdog-{name}:rwx', f'{box}/to-supervisor']])
+                                        [f'u:role-watchdog-{name}:rwx', f'{box}/to-supervisor'],
+                                        # The notice to the operator (#744): write only.
+                                        [f'u:role-watchdog-{name}:-wx', f'{box}/to-operator']])
                 # The sentinel of the project (#684): a user of its own, its ACLs on its mailbox
                 # only, its drop-in and its service enabled.
                 self.assertIn('[dry-run] useradd --system --user-group --no-create-home '

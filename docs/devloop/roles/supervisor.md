@@ -319,12 +319,17 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **Stopped**: no valid rest, and the heartbeat missing or older than two of its periods.
 
 - When the coordinator is stopped, or at rest with an anomaly, it leaves a message in
-  `to-supervisor/` that names the project and alerts the operator. Tell the operator on GitHub
-  (`agent:needs-operator` on the journal of the project) if the coordinator does not come back;
-  you do not start its session. If you are resting, the message wakes you through the sentinel.
-- When you were stopped too, the message is in both mailboxes: read it at startup.
-- It warns again only when the state changes. If the watchdog itself fails, a message in both
-  mailboxes says so: tell the operator.
+  `to-supervisor/` that names the project and alerts the operator (#744): the same text in
+  `to-operator/` and in its journal, and with `devloop notify` when the overlay has `[notify]`,
+  sent again at each interval of `[notify]` while the coordinator stays stopped. Tell the
+  operator on GitHub (`agent:needs-operator` on the journal of the project) if the coordinator
+  does not come back; you do not start its session. If you are resting, the message wakes you
+  through the sentinel.
+- When you were stopped too, the message is in both mailboxes, and the operator was alerted in
+  the same way: read it at startup.
+- When only you were stopped, the active coordinator handles it: no alert to the operator.
+- Its messages to the roles come again only when the state changes. If the watchdog itself
+  fails, a message in both mailboxes says so: tell the operator.
 
 ## Inputs
 
