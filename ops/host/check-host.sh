@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verifica l'installazione di devloop e del supervisore: DEVLOOP_PATH e AGENT_PATH con sole
-# directory assolute, nei parametri e nei file installati (#738), utenti, directory private (700), chiavi
+# directory assolute, nei parametri e nei file installati (#738), il git che il servizio trova con
+# DEVLOOP_PATH, 2.38 o successivo (#735), utenti, directory private (700), chiavi
 # delle app (600, del proprietario giusto, solo quelle attese, nessuna rimasta nella key_dir di
 # default quando il parametro ne indica un'altra, #582), ACL sulla home di devloop,
 # sudoers, la lettura dell'overlay e del file di progetto per il supervisore (ACL r--, #543), la
@@ -31,8 +32,8 @@
 # Va eseguito come root (sudo): alcune verifiche leggono file degli altri utenti.
 #
 # --dry-run: fa le verifiche locali in sola lettura e stampa, senza eseguirle, quelle che passano
-# da sudo o dalla rete (--version e strumento di shell delle CLI, lettura del log come
-# supervisore, visudo, sudo -E verso l'utente degli agent, devloop apps, il --check delle app dei
+# da sudo o dalla rete (git --version di devloop, --version e strumento di shell delle CLI,
+# lettura del log come supervisore, visudo, sudo -E verso l'utente degli agent, devloop apps, il --check delle app dei
 # ruoli, la lettura anonima del repository gestito e il fetch autenticato).
 # --read-only: la verifica del coordinatore (#530): nessuna CLI avviata (né --version né lo
 # strumento di shell: nessun modello, nessuna quota, nessuna scrittura nelle sessioni o nelle
@@ -347,6 +348,31 @@ for entry in "$DEVLOOP_PROJECT_FILE|^DEVLOOP_PATH=(.*)$" \
         check_path "il PATH di $file" "$value"
     done < <(installed_path "$file" "${entry#*|}")
 done
+
+# Il git del servizio (#735): devloop tick e run vogliono git 2.38 o successivo (sparse-checkout
+# dei worktree, merge-tree --write-tree: MIN_GIT_VERSION di devloop/__main__.py). Si chiede come
+# $DEVLOOP_USER con il PATH del servizio (DEVLOOP_PATH): il git che il servizio troverebbe. Senza,
+# lo si scopre solo quando lo smoke test del pin o devloop run falliscono.
+GIT_MIN=(2 38)
+step "git di $DEVLOOP_USER con DEVLOOP_PATH: ${GIT_MIN[0]}.${GIT_MIN[1]} o successivo (#735)"
+git_cmd=(/usr/bin/env PATH="$DEVLOOP_PATH" git --version)
+[ "$(id -un)" = "$DEVLOOP_USER" ] || git_cmd=(sudo -u "$DEVLOOP_USER" -H -- "${git_cmd[@]}")
+GIT_FIX="installare git ${GIT_MIN[0]}.${GIT_MIN[1]} o successivo in una directory di DEVLOOP_PATH (ops/README.md, «Piattaforma verificata»)"
+if [ "$DRY_RUN" = 1 ]; then
+    run "${git_cmd[@]}"
+else
+    git_out=$("${git_cmd[@]}" </dev/null 2>/dev/null)
+    git_status=$?
+    if [ "$git_status" != 0 ]; then
+        fail "git --version come $DEVLOOP_USER con DEVLOOP_PATH non riuscito (uscita $git_status): $GIT_FIX"
+    elif ! [[ ${git_out%%$'\n'*} =~ ^git\ version\ (([0-9]+)\.([0-9]+)[0-9A-Za-z.+_-]*) ]]; then
+        fail "git --version come $DEVLOOP_USER con DEVLOOP_PATH non dice la versione: $GIT_FIX"
+    elif (( 10#${BASH_REMATCH[2]} < GIT_MIN[0] || (10#${BASH_REMATCH[2]} == GIT_MIN[0] && 10#${BASH_REMATCH[3]} < GIT_MIN[1]) )); then
+        fail "git di $DEVLOOP_USER con DEVLOOP_PATH è ${BASH_REMATCH[1]}: devloop tick e run vogliono ${GIT_MIN[0]}.${GIT_MIN[1]} o successivo; $GIT_FIX"
+    else
+        ok "git di $DEVLOOP_USER con DEVLOOP_PATH: ${BASH_REMATCH[1]}"
+    fi
+fi
 
 step 'Utenti'
 for user in "$DEVLOOP_USER" "$SUPERVISOR_USER" "$AGENT_USER"; do

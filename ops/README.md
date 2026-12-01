@@ -331,7 +331,9 @@ distribuzioni con `apt` e `systemd` gli script dovrebbero funzionare, ma non son
 
 **Git 2.38 o successivo.** Devloop usa `git merge-tree --write-tree` per verificare i merge
 e `git sparse-checkout set --no-cone` con `extensions.worktreeConfig` per configurare ogni
-worktree.
+worktree. Conta il git che trova il servizio: `check-host.sh` esegue `git --version` come
+`DEVLOOP_USER` con il `PATH` del servizio (`DEVLOOP_PATH`) e segnala come errore una versione
+precedente (#735).
 
 **`sudo` deve essere sudo 1.9, non sudo-rs** (#496). Ubuntu usa per default sudo-rs, che non
 supporta `sudo -E`: stampa `sudo: preserving the entire environment is not supported, '-E' is
