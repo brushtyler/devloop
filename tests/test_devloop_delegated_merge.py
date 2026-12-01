@@ -321,6 +321,18 @@ class RefusalTests(Case):
         self.assertEqual(self.gh.merged, [])
         self.assertIn('dichiara un passo sull\'host (`host_step`)', self.text())
 
+    def test_actions_of_the_operator_not_confirmed(self):
+        # #762: only a trusted user's `/devloop operator-step done` lets devloop merge it.
+        d = self.make()
+        self.merge()
+        (pr,) = [p for p in d.snapshot().prs if p.number == 100]
+        pr.meta['operator_step'] = 'Aggiungere la suite al workflow `Test`.'
+        d._do_delegated_merge(pr)
+        self.assertEqual(self.gh.merged, [])
+        self.assertEqual(self.decisions()[-1]['outcome'], 'refused')
+        self.assertIn('dichiara azioni dell\'operatore (`operator_step`) che nessun utente '
+                      'fidato ha confermato con `/devloop operator-step done`', self.text())
+
     def test_a_change_of_the_trust_rule(self):
         for path in ('ops/host/ssdlc/project.toml', 'devloop/prompts/review.md',
                      'devloop/supervision.py', 'devloop/config.toml'):

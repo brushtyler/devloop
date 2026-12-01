@@ -41,7 +41,9 @@ Return only the structured result:
   `criterion` (its text), `tests` (the `file` and `name` of each test that verifies it),
   `status` (`covered` or `not_covered`) and `reason` (why it is not covered, in $language; empty
   when it is). A `not_covered` criterion without a reason always blocks the review. An empty
-  list (`[]`) when the issue has no recognisable acceptance criteria.
+  list (`[]`) when the issue has no recognisable acceptance criteria. A criterion that asks for
+  an action of the operator is met by declaring that action in `operator_step`: its entry has
+  `status` `not_covered`, no tests, and a `reason` that refers to that declaration.
 - `host_step`: empty, unless the code of your change cannot run as intended, once devloop pins
   it, without a step the operator makes on the host first, with the loop stopped: for example
   a new table or key of the project file or of the local overlay that the code reads, a change
@@ -53,6 +55,15 @@ Return only the structured result:
   but holds the automatic pin of that commit and of the later ones until the operator pins by
   hand, after the step. The reviewer checks that the declaration is there when it is needed and
   empty otherwise, and that its reference names such a section or script.
+- `operator_step`: empty, unless the issue or your change needs a change that devloop does not
+  publish or that the project reserves to the operator: a file under a path of
+  `protected_paths` (such as a workflow under `.github/`), another file the project reserves to
+  the operator, or a setting of the repository on GitHub. Then a short text, in $language, of
+  the actions the operator must do (for example: add the command of the new suite to the
+  workflow `Test`). Leave those files unchanged: devloop does not publish a change to a
+  protected path. devloop shows the declaration in the pull request, and does not merge it
+  until the operator confirms that the actions are done. The reviewer checks that the
+  declaration is there when it is needed and empty otherwise.
 - `blocked_reason`: empty unless `status` is `blocked`.
 - `prerequisite`: only when `status` is `blocked` because the issue needs another issue or PR
   done first, that prerequisite as the issue or the repository names it; otherwise empty.

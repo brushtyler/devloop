@@ -210,6 +210,10 @@ class PullRequest:
     operator_current: int = None
     promotions: int = 0
     operator_owned: bool = False
+    # The actions of the operator the PR declares (``operator_step``, #762) while no valid
+    # ``/devloop operator-step done`` confirms them ('' without one, or once confirmed):
+    # devloop does not merge the PR.
+    operator_step_pending: str = ''
     # A trusted user's ``/devloop veto`` of the latest conclave decision on the PR or its issue
     # that the dispatcher has not applied yet (#142): ``{comment, by, reason, conclave}``.
     veto: dict = None

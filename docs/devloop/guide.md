@@ -1347,9 +1347,11 @@ In `"auto"` or `"strict"`, `agent:ready-to-merge` usually means that devloop mer
 it does not (#248), because the [merge mode](#merge-modes) of the PR is `"off"`, the dispatcher also adds
 `agent:needs-operator` once the PR is ready, with a comment ("The merge is the operator's", "Il
 merge spetta all'operatore" in Italian) that says why: the reserved paths the diff touches, the mode or the level, the restart of its
-work after a [conclave](#after-a-unanimous-decision) (#142), or a reviewer who said that it
+work after a [conclave](#after-a-unanimous-decision) (#142), a reviewer who said that it
 touches the [trust policy](#changes-to-the-trust-policy) (#434) and whose `trust_policy` a
-later approval did not clear (#461), with the parts each such reviewer named; this last reason is stated with `[merge] mode = "off"` too. The comment
+later approval did not clear (#461), with the parts each such reviewer named, or
+[actions of the operator](#operator-steps) that the PR declares and no trusted user confirmed
+(#762); these last two reasons are stated with `[merge] mode = "off"` too. The comment
 carries a `notice` marker of event `operator_merge` with the head, how many `labeled` events of
 the label came before, and the promotion it belongs to (how many promotions the PR's policy
 records count). There is one comment per head: a head promoted again, after its CI ran again
@@ -1374,19 +1376,66 @@ recorded after it (or after the promotion, for a comment edited), and the label'
 keeps today's behaviour: devloop leaves the PR alone. These PRs are already counted among the
 [parked PRs](#open-pr-limits): the count does not change.
 
-The reasons are recomputed on every tick, on the current configuration (#673). When none is
-left, because the configuration changed and a restart applied it (`[merge] mode` from `"off"` to
-`"strict"` or `"auto"`, a level no longer `"off"` in `[merge.levels]`, a path no longer
-operator-only), devloop removes its own `agent:needs-operator` itself from the tick after the
-restart: there is no need to remove it by hand. It says so in the log and edits the same comment,
+The reasons are recomputed on every tick, on the current configuration (#673) and on the PR's
+conversation. When none is left, because the configuration changed and a restart applied it
+(`[merge] mode` from `"off"` to `"strict"` or `"auto"`, a level no longer `"off"` in
+`[merge.levels]`, a path no longer operator-only) or because a trusted user confirmed the
+actions of the operator (`/devloop operator-step done`, [Operator steps](#operator-steps)),
+devloop removes its own `agent:needs-operator` itself from the next tick: there is no need to
+remove it by hand. It says so in the log and edits the same comment,
 adding a section ("The merge passed to devloop", "Il merge passa a devloop") with the merge mode
 that now lets it merge; the comment's record gets `released`. Then the merge is the normal one,
 on a later tick, with every merge directive checked again. While a reason is left (merge off, a
-level `off`, operator-only paths, the restart after a conclave, a reviewer's `trust_policy`),
-the label stays, and with it the operator's queue, the coordinator's reserved merge and the
-supervisor's delegated merge. A label that is not the dispatcher's (an escalation, an agent, a
+level `off`, operator-only paths, the restart after a conclave, a reviewer's `trust_policy`,
+actions of the operator not confirmed), the label stays, and with it the operator's queue, the
+coordinator's reserved merge and the supervisor's delegated merge, which actions of the operator
+not confirmed refuse too. A label that is not the dispatcher's (an escalation, an agent, a
 person) is never removed. If a reason comes back later on the same head, the dispatcher edits
 the comment again and adds the label back.
+
+### Operator steps
+
+A change may need something that devloop does not publish or that the project reserves to the
+operator (#762): a workflow under `.github/` or another path of `protected_paths`, a file the
+project reserves to the operator, a setting of the repository on GitHub. Implementer and fixer
+declare it in `operator_step`, in their structured output, as they declare a
+[step on the host](#step-on-the-host): a short text of the actions of the operator on the
+repository, for example "add `npm --prefix backend run test:perf` to the workflow `Test`",
+empty when there are none. The latest declaration holds: the PR's, or that of its latest fix.
+devloop shows it:
+
+- in the PR description, under "Operator steps" ("Azioni dell'operatore" in Italian), and in
+  the comment of each fix that declares it;
+- in the notice of `agent:needs-operator` of a change it does not publish: for
+  `protected_paths`, after the list of the paths; when the implementer or the fixer stops as
+  `blocked`, after its reason.
+
+The reviewer gets the declaration and checks it: one is needed when, and only when, the issue
+or the change needs a change to a path that devloop does not publish or that is reserved to the
+operator, or a setting of the repository on GitHub. A missing declaration is a blocking finding,
+a superfluous one only a non-blocking finding. An acceptance criterion that asks for an action
+of the operator is met by the declaration: its entry in the acceptance map is `not_covered`, with
+a reason that refers to it.
+
+devloop does not merge a PR whose declaration is not empty until the operator confirms it
+(decision of the operator on
+[#762](https://github.com/brushtyler/devloop/issues/762#issuecomment-7320502400)): a PR comment
+of a user of `trusted_users` whose first line is
+
+```text
+/devloop operator-step done
+```
+
+when the actions are done, or no longer needed. The supervisor, the coordinator and the apps do
+not confirm, even when `trusted_users` lists them. A confirmation holds while the text of the
+declaration does not change: a later fix that declares another text needs a new one, while a
+fix that declares the same text again keeps it. Until then the merge mode of the PR is `"off"`:
+once ready, the PR gets the dispatcher's `agent:needs-operator` and the comment "The merge is the
+operator's" ([Ready PRs whose merge is the operator's](#ready-prs-whose-merge-is-the-operators)),
+and neither the supervisor's [delegated merge](#delegated-merge) nor the coordinator's
+[reserved merge](#the-reserved-merge-of-the-coordinator) takes it. After the confirmation the
+next tick removes that label, and the merge is the normal one of a later tick. The operator may
+also merge the PR by hand, after the actions.
 
 ### Holding a merge
 
@@ -1990,6 +2039,8 @@ read), the command is refused, the answer says why, and the PR stays with the op
   `dubbi`: `contrario`, a failed one, or none refuses it;
 - the PR declares no [step on the host](#step-on-the-host) (`host_step`): a step on the host as
   root stays the operator's;
+- the PR declares no [actions of the operator](#operator-steps) (`operator_step`) that a trusted
+  user has not confirmed;
 - the diff touches no file of the trust rule: `AGENTS.md`, `CLAUDE.md`,
   `devloop/prompts/review.md`, `devloop/prompts/advisory.md`, `devloop/prompts/preflight.md`,
   `devloop/policy.py`, `devloop/supervision.py` (which holds this list), `devloop/context.py`,
@@ -2302,7 +2353,9 @@ The dispatcher plans it in the [merge lane](#the-merge-lane), as the supervisor'
 - the files of the trust rule and of the delegations, `docs/adr/` (with any change, not only
   added lines with a link) and a [step on the host](#step-on-the-host) refuse nothing: those are
   the coordinator's cases. A PR with a step on the host is merged, and the step holds the
-  auto-pin until the agent of the host does it, as for every merge;
+  auto-pin until the agent of the host does it, as for every merge. [Actions of the
+  operator](#operator-steps) not confirmed refuse the coordinator's merge as the supervisor's:
+  only a trusted user confirms them;
 - when a reviewer of the PR declared the trust policy touched (`operator_reason`
   `trust_policy`, in any round), or the diff touches `docs/adr/`, the issue the PR closes must
   have a valid `/devloop approve` of the operator: written in person by a trusted user after the
@@ -4368,7 +4421,8 @@ Any successful pin, automatic or by hand, removes it.
 #### Step on the host
 
 A PR whose code needs a step on the host before it is pinned (#462), such as a new table of the
-project file or of the overlay, declares it: implementer and fixer return `host_step` in their
+project file or of the overlay, declares it (what the operator must do on the repository instead
+is an [operator step](#operator-steps)): implementer and fixer return `host_step` in their
 structured output (a short text with a reference to the document of the step, such as a section
 of `ops/host/migrate.md`; empty when there is none), the PR description shows it under
 "Step on the host" ("Passo sull'host" in Italian), and the reviewer checks it (#473): a declaration is needed when, and only
