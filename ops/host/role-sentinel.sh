@@ -43,6 +43,14 @@
 # controllo giornaliero. L'inizio, la scadenza e la fine della manutenzione li vede role-wait.sh
 # da sé, e li dice al ruolo.
 #
+# Guarda solo i ruoli accesi (#751): il supervisore con [roles.supervisor] come tabella, il
+# coordinatore con [roles.coordinator]. Non legge l'overlay: i due flag li rilegge a ogni giro dal
+# file roles del flusso degli eventi (ops_enabled_roles), che scrivono devloop run al suo avvio e
+# setup-supervisor.sh o setup-coordinator.sh; un file che manca o non si legge è un errore
+# dell'installazione (esce con 1), mai dei ruoli spenti. Un ruolo spento non lo sveglia, e non
+# tocca il suo stato di riposo né il suo segnale: lo dice nel journal, una volta, come
+# informazione.
+#
 # Toglie il proprio segnale quando il ruolo non è più a riposo. A ogni giro, ogni POLL secondi, dà
 # a systemd il segno di vita (systemd-notify WATCHDOG=1, WatchdogSec= dell'unità): una sentinella
 # bloccata la riavvia systemd (Restart=on-failure), e il suo fallimento avvisa l'operatore con
@@ -69,7 +77,8 @@ set +e  # un comando che fallisce si gestisce qui, non ferma la sentinella
 # Ogni quanti secondi fa un giro: la casella, il flusso, run.log, il servizio, il lavoro
 # trattenuto e il controllo giornaliero.
 POLL=5
-ROLES='supervisor coordinator'
+# I ruoli spenti già detti nel journal (#751).
+OFF_SAID=''
 
 usage() {
     say "Uso: bash $0 [--params FILE] [--once]"
@@ -324,11 +333,25 @@ LOG_FAILED=0
 # Un giro: legge ciò che è nuovo, e sveglia i ruoli a riposo che lo riguarda.
 round() {
     local role start resting='' events='' log='' service last why wake_at at hhmm text line
-    local box count daily pause maintenance off
+    local box count daily pause maintenance enabled off='' roles_off
+    # I ruoli accesi (#751): senza, un errore dell'installazione.
+    if ! enabled=$(ops_enabled_roles); then
+        say "errore: non leggo i ruoli accesi del progetto in $STREAM/$EVENTS_ROLES (#751): è un errore dell'installazione, non dei ruoli spenti. Li scrivono devloop run al suo avvio e setup-supervisor.sh o setup-coordinator.sh, che danno a $SENTINEL_USER la lettura del flusso degli eventi" >&2
+        exit 1
+    fi
+    for role in supervisor coordinator; do
+        case " $enabled " in *" $role "*) ;; *) off="$off $role" ;; esac
+    done
+    if [ "$off" != "$OFF_SAID" ]; then
+        for role in $off; do
+            say "informazione: il $role è spento (l'overlay non ha [roles.$role]$([ "$role" = supervisor ] && printf ' come tabella')): la sentinella non lo sveglia finché non torna acceso"
+        done
+        OFF_SAID=$off
+    fi
     NOW=$(date +%s)
     pause=$(ops_pause_start) || pause=''
     # I ruoli spenti per ordine dell'operatore (#748), solo durante la pausa.
-    off=$(ops_roles_off) || off=''
+    roles_off=$(ops_roles_off) || roles_off=''
     maintenance=$(ops_maintenance) || maintenance=''
     ALERT_ISSUE=$(ops_alert_issue)
     # I cursori del flusso e di run.log avanzano a ogni giro: nuovo è ciò che è arrivato dal giro
@@ -355,7 +378,7 @@ round() {
     last=$(cat "$STATE/service" 2>/dev/null || printf active)
     [ "$service" = "$last" ] || printf '%s\n' "$service" >"$STATE/service"
     daily=$(daily_check "$NOW")
-    for role in $ROLES; do
+    for role in $enabled; do
         if ! start=$(ops_rest_start "$role"); then
             # Il ruolo non è a riposo: il segnale di prima, se c'è, non serve più.
             [ -e "$REST_DIR/$role.wake" ] && rm -f "$REST_DIR/$role.wake" 2>/dev/null
@@ -364,7 +387,7 @@ round() {
         resting="$resting $role"
         # Con i ruoli spenti (#748) nessuna sessione legge i segnali: nessuno, e i messaggi
         # restano nelle caselle fino alla ripresa.
-        [ -n "$off" ] && continue
+        [ -n "$roles_off" ] && continue
         # Una volta per riposo: un segnale scritto dopo l'inizio c'è già.
         wake_at=$(ops_rest_wake "$role")
         [ -n "$wake_at" ] && [ "${wake_at%% *}" -ge "$start" ] && continue

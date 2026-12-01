@@ -25,6 +25,12 @@ The stream is the directory ``events/`` of the state_dir (``Stream``):
   ``devloop run`` at its start, an empty line without one: the readers of the stream that may not
   read the overlay, the sentinel of the roles at rest (#684), tell the diary of a role on that
   issue from the comments that wake the other one.
+- ``roles``, the roles turned on in the configuration (#751), ``supervisor=on|off
+  coordinator=on|off``: the supervisor with ``[roles.supervisor]`` as a table, the coordinator
+  with ``[roles.coordinator]``. ``devloop run`` writes it at its start, and the setup scripts of
+  the roles of the host when they install the watchdog and the sentinel of the roles, which may
+  not read the overlay and leave a role turned off alone; for them a file missing or that cannot
+  be read is an error of the installation, never roles turned off.
 
 The files are created ``FILE_MODE`` (640) and the directory ``DIR_MODE`` (750), so the
 read-only ACL that setup-supervisor.sh and setup-coordinator.sh give the roles on the directory,
@@ -54,6 +60,9 @@ PREVIOUS = 'events.log.1'
 ALIVE = 'alive'
 IDENTITY = 'id'
 ALERT_ISSUE = 'alert_issue'
+ROLES = 'roles'
+# The roles that ``ROLES`` names, in its order.
+ROLE_NAMES = ('supervisor', 'coordinator')
 MAX_SEGMENT = 10 * 1024 * 1024
 FILE_MODE = 0o640
 DIR_MODE = 0o750
@@ -181,6 +190,14 @@ class Stream:
         if self._seq is None:
             self.open()
         self._replace(self.dir / ALERT_ISSUE, f'{number}\n' if number else '\n')
+
+    def roles(self, enabled):
+        """``ROLES`` with the roles of ``ROLE_NAMES`` turned on, those of ``enabled`` (#751), for
+        the watchdog and the sentinel of the roles, which may not read the overlay."""
+        if self._seq is None:
+            self.open()
+        flags = ' '.join(f'{role}={"on" if role in enabled else "off"}' for role in ROLE_NAMES)
+        self._replace(self.dir / ROLES, f'{flags}\n')
 
     def alive(self):
         """The sign of life: the time of the read that just succeeded."""

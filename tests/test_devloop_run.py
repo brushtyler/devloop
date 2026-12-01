@@ -371,6 +371,10 @@ class CommandTests(unittest.TestCase):
         self.assertIn('`devloop run` si è fermato', body)
         # #684: the issue of the alerts in the stream, for the sentinel of the roles at rest.
         self.assertEqual((self.tmp / 'events/alert_issue').read_text(), '7\n')
+        # #751: the roles turned on in the stream, for the watchdog and the sentinel of the
+        # roles: the shipped configuration turns neither on.
+        self.assertEqual((self.tmp / 'events/roles').read_text(),
+                         'supervisor=off coordinator=off\n')
 
     def test_the_producer_reads_with_its_own_state_writes_the_stream_and_wakes_the_loop(self):
         # #683: one reader of GitHub, a thread of the loop with the loop's own watcher state; its

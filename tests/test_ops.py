@@ -29,6 +29,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
+import doc_contracts as docs
 from devloop import agentuser, apps, events, redact
 from devloop.config import load_config
 from helpers import ssdlc_project
@@ -3283,10 +3284,10 @@ class DryRunTests(OpsTestCase):
                 self.assertIn(f'  bash {copy}/host/role-wait.sh --role supervisor\n', out)
                 self.assertNotRegex(out, r'@[A-Z_]+@')
         # Without the coordinator of the project (the last run had its user, not the overlay's
-        # declaration): no instance.
-        self.assertIn('  ok: il progetto non ha ancora sia il supervisore sia il coordinatore: '
-                      "l'istanza devloop-role-watchdog@_default si prepara quando ci sono entrambi",
-                      out)
+        # declaration) nor the supervisor turned on: no instance.
+        self.assertIn('  ok: il progetto non ha ancora ruoli da sorvegliare (né [roles.supervisor] '
+                      'come tabella né il coordinatore con il suo utente): l\'istanza '
+                      "devloop-role-watchdog@_default si prepara quando c'è uno dei due", out)
         self.assertNotIn(FAKE_WATCHDOG, out)
         self.assertNotIn('systemctl enable --now devloop-role-watchdog', out)
         # #707: the cleanup of done/ of the mailboxes runs from the supervisor's copy, the
@@ -3337,6 +3338,52 @@ class DryRunTests(OpsTestCase):
         self.assertIn('  [dry-run] systemctl daemon-reload\n'
                       '  [dry-run] systemctl enable --now devloop-role-watchdog@_default.timer\n',
                       out)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_setup_supervisor_installs_the_monitors_of_the_supervisor_alone(self):
+        # #751, R1-1: with [roles.supervisor] alone in the overlay, without the coordinator's app
+        # nor its user, setup-supervisor.sh prepares the watchdog and the sentinel of the project
+        # and publishes the roles turned on; an instance already installed is updated even when
+        # no role is turned on any more, so that no copy of before remains.
+        state = self.home / 'devloop/devloop/.devloop'
+        state.mkdir(parents=True)
+        overlay = state / 'config.local.toml'
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
+                             AGENT_USER=FAKE_AGENT, SENTINEL_USER=FAKE_SENTINEL)
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
+        systemd = self.tmp / 'systemd'
+        watchdog = self.tmp / 'lib/devloop-role-watchdog'
+        dropin = systemd / 'devloop-role-watchdog@_default.service.d/project.conf'
+        for body, flags in (('[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n',
+                             'supervisor=on coordinator=off'),
+                            ('', 'supervisor=off coordinator=off')):
+            with self.subTest(flags=flags):
+                overlay.write_text(body)
+                if not body:
+                    # The instance of before, which the setup updates.
+                    dropin.parent.mkdir(parents=True)
+                    dropin.write_text('[Service]\n')
+                done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params',
+                                       str(params))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                out = done.stdout
+                self.assertNotIn('non ha ancora ruoli da sorvegliare', out)
+                self.assertIn(f'[dry-run] scriverebbe {state}/events/roles (mode 640, '
+                              f'proprietario {ME}): {flags}\n', out)
+                for name in ('lib.sh', 'host/role-watchdog.sh', 'host/role-sentinel.sh'):
+                    self.assertIn(f'[dry-run] install -m 644 -o root -g root {OPS}/{name} '
+                                  f'{watchdog}/{name}\n', out)
+                for user in (FAKE_WATCHDOG, FAKE_SENTINEL):
+                    self.assertIn('[dry-run] useradd --system --user-group --no-create-home '
+                                  f'--home-dir / --shell /usr/sbin/nologin {user}\n', out)
+                self.assertIn(f'scriverebbe {dropin} (mode 644', out)
+                self.assertIn('[dry-run] systemctl enable --now '
+                              'devloop-role-watchdog@_default.timer\n', out)
+                self.assertIn('[dry-run] systemctl enable --now '
+                              'devloop-role-sentinel@_default.service\n', out)
+                # Without the coordinator, the cleanup of done/ from the supervisor's copy.
+                self.assertIn(f'    | ExecStart=/usr/bin/bash {self.tmp}/lib/devloop-supervisor/'
+                              'host/mailbox.sh --params ', out)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_setup_coordinator_gives_the_coordinator_the_reading_of_the_overlay(self):
@@ -7025,6 +7072,24 @@ class CheckHostTests(OpsTestCase):
                       section)
         self.assertIn(f'sudo -u {FAKE_COORDINATOR} -H -- /usr/bin/bash',
                       (self.bin / 'sudo-log').read_text().splitlines())
+        # #751: the coordinator turned on ([roles.coordinator]) without its session is an error;
+        # the supervisor without its session stays a line.
+        self.sessions.write_text('')
+        section = self.sessions_section()  # the overlay declares it already
+        self.assertIn(f'  ERRORE: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
+                      'coordinator è acceso ([roles.coordinator]) ma non gira con start-role.sh '
+                      'su questo host (#751): avviarlo (start-role.sh coordinator), o spegnerlo '
+                      "togliendo [roles.coordinator] dall'overlay a servizio fermo\n", section)
+        self.assertNotIn('ERRORE: nessuna sessione devloop-supervisor', section)
+        # Turned off, with its app still configured: its session is not probed.
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text(overlay.read_text().split('\n[roles.coordinator]')[0] + '\n')
+        (self.bin / 'sudo-log').write_text('')
+        section = self.sessions_section()
+        self.assertIn("  il coordinatore è spento ([roles.coordinator] non è nell'overlay, #751): "
+                      'la sua sessione non si verifica\n', section)
+        self.assertNotIn('ERRORE', section)
+        self.assertNotIn(f'sudo -u {FAKE_COORDINATOR}', (self.bin / 'sudo-log').read_text())
         # With --dry-run, the probe is only printed.
         section = self.sessions_section('--dry-run')
         self.assertIn(f'  [dry-run] sudo -u {ME} -H -- tmux has-session -t =devloop-supervisor; '
@@ -7146,12 +7211,14 @@ class CheckHostTests(OpsTestCase):
                              f'done\n'
                              f'echo "group::r-x"\necho "other::---"')
 
-    def declare_coordinator(self, table='apps'):
-        """The overlay declares the project's coordinator (#571): its app, or its role."""
+    def declare_coordinator(self, table='both'):
+        """The overlay declares the project's coordinator (#571): its app, or its role, or both,
+        as a coordinator turned on has them (#751: with its app alone it is turned off)."""
         overlay = self.state / 'config.local.toml'
-        body = ('app_id = 1000007\nslug = "x-coordinator"\n' if table == 'apps'
-                else 'name = "codex-coordinator"\nkind = "codex"\n')
-        overlay.write_text(overlay.read_text() + f'\n[{table}.coordinator]\n{body}')
+        bodies = {'apps': 'app_id = 1000007\nslug = "x-coordinator"\n',
+                  'roles': 'name = "codex-coordinator"\nkind = "codex"\n'}
+        for name in (('apps', 'roles') if table == 'both' else (table,)):
+            overlay.write_text(overlay.read_text() + f'\n[{name}.coordinator]\n{bodies[name]}')
 
     def service(self, state, timers='active'):
         """systemctl: ``state`` for the services, ``timers`` for the timers (#707)."""
@@ -8291,8 +8358,19 @@ exec "$@"''')
         self.assertIn(NO_COORDINATOR.format(overlay=overlay), out)
         self.assertNotIn('ERRORE', out[out.index('==> Coordinatore'):])
         self.assertNotIn(FAKE_COORDINATOR + ' ', out[:out.index('==> Coordinatore')])
-        # Declared by its role, or by its app: its checks, and the group of the mailbox.
-        for table in ('roles', 'apps'):
+        # Declared by its app alone, it is turned off (#751): a line says that its app stays
+        # configured, and none of its checks runs, nor the group of the mailbox.
+        self.declare_coordinator('apps')
+        out = coordinator()
+        self.assertIn(f'  ok: il coordinatore è spento: {overlay} non ha [roles.coordinator], e '
+                      'la sua app ([apps.coordinator]) resta configurata; i controlli del ruolo '
+                      '(utente, chiave, overlay, sudoers, clone, copia, app su GitHub, sessione) '
+                      'si saltano finché non torna acceso (#751', out)
+        self.assertNotIn('ERRORE', out[out.index('==> Coordinatore'):out.index('==> Watchdog')])
+        self.assertNotIn(FAKE_COORDINATOR + ' ', out[:out.index('==> Coordinatore')])
+        # Turned on by its role, with or without its app: its checks, and the group of the
+        # mailbox.
+        for table in ('roles', 'both'):
             with self.subTest(table=table):
                 overlay.write_text(f'repo_lock_dir = "{self.locks}"\n[agent_user]\nname = "root"\n')
                 self.declare_coordinator(table)
@@ -8319,7 +8397,8 @@ exec "$@"''')
         copy = self.tmp / 'lib/devloop-supervisor'
         self.assertIn(f'  ATTENZIONE: {copy} non esiste: il supervisore non ha role-wait.sh né '
                       'il battito (setup-supervisor.sh)\n', out)
-        self.assertIn('  ok: il progetto non ha il coordinatore: nessun watchdog dei ruoli\n', out)
+        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come '
+                      'tabella né il coordinatore): nessun watchdog dei ruoli\n', out)
         self.declare_coordinator()
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
@@ -8383,6 +8462,21 @@ exec "$@"''')
                                ' ;; show) echo mixed ;; esac')
         self.assertIn('  ERRORE: devloop-role-watchdog@_default.timer non è abilitato (disabled)',
                       watchdog())
+        # #751: the roles turned on in the stream of the events, which the watchdog and the
+        # sentinel read instead of the overlay: missing, or not those of the overlay, an error.
+        flags = self.state / 'events/roles'
+        self.assertIn(f'  ERRORE: {flags} non esiste o non si legge: il watchdog e la sentinella '
+                      'dei ruoli non sanno quali ruoli sono accesi, e si fermano (#751;',
+                      watchdog())
+        flags.parent.mkdir(exist_ok=True)
+        flags.write_text('supervisor=off coordinator=on\n')
+        self.assertIn(f"  ok: i ruoli accesi in {flags} sono quelli dell'overlay: "
+                      'supervisor=off coordinator=on\n', watchdog())
+        flags.write_text('supervisor=off coordinator=off\n')
+        self.assertIn(f"  ERRORE: i ruoli accesi in {flags} ('supervisor=off coordinator=off') "
+                      "non sono quelli dell'overlay (supervisor=off coordinator=on): l'overlay è "
+                      'cambiato senza un setup o un riavvio di devloop; rieseguire '
+                      'setup-supervisor.sh (#751)\n', watchdog())
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_cleanup_of_the_mailboxes_and_the_copies_of_mailbox_sh_are_checked(self):
@@ -8444,14 +8538,39 @@ exec "$@"''')
                       '(setup-coordinator.sh)\n', done.stdout)
         self.assertEqual(self.mutating_calls(), [])
 
+    def test_the_monitors_of_the_supervisor_alone_are_checked(self):
+        # #751, R1-1: with [roles.supervisor] alone, without the coordinator's app nor its user,
+        # the watchdog and the sentinel of the project are checked as setup-supervisor.sh
+        # installs them: missing, an error.
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text('[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n')
+        done, errors = self.check()
+        out = done.stdout
+        self.assertNotIn('nessun watchdog dei ruoli', out)
+        self.assertNotIn('nessuna sentinella dei ruoli', out)
+        systemd = self.tmp / 'systemd'
+        self.assertIn(f'  ERRORE: {systemd}/devloop-role-watchdog@.service non esiste '
+                      '(setup-supervisor.sh, setup-coordinator.sh)', errors)
+        self.assertIn(f'  ERRORE: {systemd}/devloop-role-sentinel@.service non esiste '
+                      '(setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, "Il '
+                      'riposo dei ruoli (#684)")', errors)
+        self.assertIn(f'  ERRORE: {self.state}/events/roles non esiste o non si legge: il '
+                      'watchdog e la sentinella dei ruoli non sanno quali ruoli sono accesi, e si '
+                      'fermano (#751; lo scrivono setup-supervisor.sh o setup-coordinator.sh, e '
+                      'devloop run al suo avvio)', errors)
+        # The coordinator, neither declared nor installed, is not required.
+        self.assertIn('nessun coordinatore per questo progetto', out)
+        self.assertNotIn('ERRORE', out[out.index('==> Coordinatore'):out.index('==> Watchdog')])
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_the_sentinel_of_the_roles_at_rest_and_its_directory_are_checked(self):
         # #684: with the coordinator, the units of the sentinel, its drop-in, its service enabled
         # and active, its user and its ACLs on the mailbox, devloop's reading of the rest; and
         # the directory of the rest, 3770.
         done, errors = self.check()
         self.assertEqual(errors, [], done.stdout)
-        self.assertIn('  ok: il progetto non ha il coordinatore: nessuna sentinella dei ruoli\n',
-                      done.stdout)
+        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come '
+                      'tabella né il coordinatore): nessuna sentinella dei ruoli\n', done.stdout)
         self.assertIn(f'  ok: {self.box}/rest: 3770, gruppo {GROUP}\n', done.stdout)
         self.declare_coordinator()
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
@@ -9382,6 +9501,8 @@ esac''')
         now = datetime.datetime(2026, 11, 26, 12, 34, 56, tzinfo=datetime.timezone.utc)
         stream = events.Stream(state, now=lambda: now, **kwargs)
         stream.open()
+        # #751: both roles turned on, as devloop run writes them at its start.
+        stream.roles(events.ROLE_NAMES)
         self.alive(state)
         return stream
 
@@ -9460,7 +9581,7 @@ class CoordinatorWaitTests(WakeUpCase):
         # The cursor is the coordinator's, in its own state: the stream is not written.
         self.assertEqual(self.cursor('coordinator').read_text().split()[1], '11')
         self.assertEqual(sorted(p.name for p in (self.state / 'events').iterdir()),
-                         ['alive', 'events.log', 'id'])
+                         ['alive', 'events.log', 'id', 'roles'])
 
     def test_the_events_of_the_coordinator(self):
         for line in ('new PR #14 [agent:review,agent:needs-operator] Bump',
@@ -10585,6 +10706,7 @@ class RoleSentinelTests(WakeUpCase):
         shutil.rmtree(self.state / 'events')
         self.stream = events.Stream(self.state, now=lambda: written)
         self.stream.open()
+        self.stream.roles(events.ROLE_NAMES)  # #751: both turned on
         self.alive()
         self.daily = time.strftime('%H:%M', time.gmtime(self.STREAM_AT + 1800))
         # The sentinel reads run.log itself, with its ACL, not with the tail of the coordinator.
@@ -10674,6 +10796,57 @@ class RoleSentinelTests(WakeUpCase):
         self.sentinel()
         self.assertEqual(self.woken()['coordinator'],
                          f'evento: {self.STAMP}issue #7 labels +agent:needs-operator')
+
+    def test_a_coordinator_turned_off_is_never_woken(self):
+        # #751: [roles.coordinator] taken out of the overlay. The state of rest the coordinator
+        # left, a message in its mailbox, its events, an error of run.log, the service stopped
+        # and the work held wake only the supervisor, as before; the coordinator gets no signal,
+        # and its state stays where it is. A line of information says so.
+        self.stream.roles(('supervisor',))
+        self.at_rest('supervisor')
+        self.at_rest('coordinator')
+        (self.box_dir / 'to-coordinator/20261126T101500Z-a1b2c3.txt').write_text('x\n')
+        self.publish(['issue #7 labels +agent:needs-operator'])
+        with self.log.open('a') as fh:
+            fh.write('11:00:01 Traceback (most recent call last):\n')
+        (self.state / 'events/hold').write_text(f'{self.STREAM_AT} supervisor queue: issue #7\n')
+        done = self.sentinel()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.woken(), {'supervisor': f'evento: {self.STAMP}issue #7 labels '
+                                                      '+agent:needs-operator'})
+        self.assertIn("informazione: il coordinator è spento (l'overlay non ha "
+                      '[roles.coordinator]): la sentinella non lo sveglia finché non torna '
+                      'acceso', done.stdout)
+        self.assertTrue((self.rest / 'coordinator').exists())
+        self.service_state.write_text('failed\n')
+        self.sentinel()
+        self.assertNotIn('coordinator', self.woken())
+        self.assertEqual(self.mutating_calls(), [])
+        # Turned on again: its mailbox wakes it, as before.
+        self.stream.roles(events.ROLE_NAMES)
+        done = self.sentinel()
+        self.assertNotIn('informazione:', done.stdout)
+        self.assertEqual(self.woken()['coordinator'],
+                         f'casella: 1 messaggi in {self.box_dir}/to-coordinator')
+
+    def test_without_the_roles_turned_on_the_sentinel_stops(self):
+        # #751: the file missing, or not in its form, is an error of the installation, never
+        # roles turned off: the sentinel exits with 1 (systemd restarts it, and its OnFailure=
+        # tells the operator), and wakes nobody.
+        self.at_rest('supervisor')
+        (self.box_dir / 'to-supervisor/20261126T101500Z-a1b2c3.txt').write_text('x\n')
+        path = self.state / 'events/roles'
+        for content in (None, 'coordinator=on supervisor=on\n'):
+            with self.subTest(content=content):
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(content)
+                done = self.sentinel()
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(f'errore: non leggo i ruoli accesi del progetto in {path} (#751): '
+                              "è un errore dell'installazione, non dei ruoli spenti", done.stderr)
+                self.assertEqual(self.woken(), {})
 
     def test_an_event_written_before_the_rest_wakes_nobody(self):
         self.at_rest('supervisor', start=self.STREAM_AT + 100)
@@ -11461,6 +11634,8 @@ class RoleWatchdogTests(OpsTestCase):
         # The state_dir of devloop of the project, with the stream of the events (#684: the
         # work held by devloop run).
         (self.tmp / f'state-{name}/events').mkdir(parents=True)
+        # #751: the roles turned on, both, as devloop run writes them.
+        self.turn_on(name, 'supervisor', 'coordinator')
         params = self.params(PROJECT=name, REPO=f'brushtyler/{name}',
                              DEVLOOP_USER=f'{FAKE_DEVLOOP}-{name}', AGENT_USER=FAKE_AGENT,
                              SUPERVISOR_USER=FAKE_SUPERVISOR, COORDINATOR_USER=FAKE_COORDINATOR,
@@ -11470,6 +11645,16 @@ class RoleWatchdogTests(OpsTestCase):
         shutil.move(params, self.tmp / f'params-{name}.env')
         self.projects[name] = (box, state, self.tmp / f'params-{name}.env')
         return box
+
+    def turn_on(self, name, *roles):
+        """The roles turned on of the project (#751), in its stream of the events; None: no
+        file."""
+        path = self.tmp / f'state-{name}/events/roles'
+        if roles == (None,):
+            path.unlink()
+            return
+        path.write_text(' '.join(f'{role}={"on" if role in roles else "off"}'
+                                 for role in ('supervisor', 'coordinator')) + '\n')
 
     def beat(self, name, role, age, period=3600):
         box = self.projects[name][0]
@@ -11769,6 +11954,12 @@ exec {shlex.quote(STAT)} "$@"''',
 
     def test_a_failed_check_is_told_once_in_both_mailboxes(self):
         self.project('alpha')
+        # The roles turned on, as the last check that read them saved them (#751).
+        self.beat('alpha', 'supervisor', 0)
+        self.beat('alpha', 'coordinator', 0)
+        self.assertEqual(self.watchdog('alpha').returncode, 0)
+        self.assertEqual((self.projects['alpha'][1] / 'roles').read_text(),
+                         'supervisor coordinator\n')
         for _ in range(2):
             done = self.watchdog('alpha', mode='failed')
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -11784,6 +11975,163 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertEqual(self.watchdog('alpha').returncode, 0)
         self.watchdog('alpha', mode='failed')
         self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 2)
+
+    def test_a_coordinator_turned_off_is_not_watched(self):
+        # #751: [roles.coordinator] taken out of the overlay. The coordinator, with no
+        # heartbeat and a state of rest it left, is neither stopped nor at rest: no message, no
+        # notice to the operator, a line of information in the journal once; the supervisor is
+        # watched as before.
+        box = self.project('alpha')
+        self.turn_on('alpha', 'supervisor')
+        (box / 'rest/coordinator').write_text(f'{int(time.time()) - 86400} riposo\n')
+        self.beat('alpha', 'supervisor', 60)
+        info = ("informazione: progetto alpha (brushtyler/alpha): il coordinatore è spento "
+                "(l'overlay non ha [roles.coordinator]): il watchdog non lo controlla e non gli "
+                'scrive finché non torna acceso')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(info, done.stdout)
+        self.assertIn('supervisore ok (battito di 1 minuti fa), coordinatore spento', done.stdout)
+        for name in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('alpha', name), [], name)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        self.assertEqual((self.projects['alpha'][1] / 'last').read_text(),
+                         'supervisor=ok coordinator=spento\n')
+        self.assertTrue((box / 'rest/coordinator').exists())
+        done = self.watchdog('alpha')
+        self.assertIn('stato invariato: nessun avviso nuovo', done.stdout)
+        self.assertNotIn('informazione:', done.stdout)
+        # The supervisor stopped is now the only role turned on: the operator is told (in
+        # to-operator/, in the journal, for devloop notify), and its mailbox has the message for
+        # when it starts again; nothing in to-coordinator/.
+        self.beat('alpha', 'supervisor', 7300)
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        notices = self.messages('alpha', 'to-operator')
+        self.assertEqual(len(notices), 1)
+        text = notices[0].rstrip('\n')
+        self.assertTrue(text.startswith('watchdog dei ruoli, progetto alpha (brushtyler/alpha): '
+                                        'il supervisore è fermo (ultimo battito '), text)
+        self.assertTrue(text.endswith(", ed è l'unico ruolo acceso (il coordinatore è spento)."),
+                        text)
+        self.assertIn(f"avviso all'operatore: {text}", done.stdout)
+        self.assertEqual(self.messages('alpha', 'to-supervisor'),
+                         [f'{text} Vedere il runbook, "Stopped roles".\n'])
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        since, alarm = self.operator_alarm('alpha')
+        self.assertEqual(alarm, text)
+        self.assert_notified('alpha', since, text)
+        # Back: the notice for devloop notify goes.
+        self.beat('alpha', 'supervisor', 60)
+        done = self.watchdog('alpha')
+        self.assertIn('progetto alpha (brushtyler/alpha): nessun ruolo acceso è fermo o in '
+                      'anomalia', done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        # The failure of the watchdog goes only to the mailbox of the role turned on.
+        self.watchdog('alpha', mode='failed')
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+
+    def test_the_setup_publishes_the_roles_turned_on(self):
+        # #751: ensure_role_flags, which setup-supervisor.sh and setup-coordinator.sh run with the
+        # watchdog, writes the two flags of the overlay in the stream, as devloop run writes them,
+        # atomically, 640, of the devloop user; again only when the overlay changed. An overlay
+        # it cannot read is a warning, and the file stays as it is.
+        state = self.tmp / 'state'
+        (state / 'events').mkdir(parents=True)
+        overlay = state / 'config.local.toml'
+        overlay.write_text('[roles.supervisor]\nname = "claude-supervisor"\n'
+                           '[apps.coordinator]\napp_id = 7\n')
+
+        def publish():
+            run = (f'. {shlex.quote(str(OPS / "lib.sh"))}; DRY_RUN=0; WARNINGS=0; '
+                   f'STATE_PATH={shlex.quote(str(state))}; DEVLOOP_USER={ME}; '
+                   'ensure_role_flags; echo "warnings=$WARNINGS"')
+            done = subprocess.run([BASH, '-c', run], capture_output=True, text=True,
+                                  env=dict(os.environ, LC_ALL='C.UTF-8'),
+                                  stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return done.stdout
+
+        flags = state / 'events/roles'
+        out = publish()
+        self.assertIn(f'  + i ruoli accesi in {flags}: supervisor=on coordinator=off\n', out)
+        self.assertEqual(flags.read_text(), 'supervisor=on coordinator=off\n')
+        self.assertEqual(stat.S_IMODE(flags.stat().st_mode), 0o640)
+        self.assertEqual([p.name for p in (state / 'events').iterdir()], ['roles'])
+        self.assertIn("  ok: i ruoli accesi in", publish())
+        overlay.write_text(overlay.read_text() + '[roles.coordinator]\nname = "x"\n')
+        publish()
+        self.assertEqual(flags.read_text(), 'supervisor=on coordinator=on\n')
+        overlay.write_text('[roles\n')
+        out = publish()
+        self.assertIn(f"ATTENZIONE: non leggo l'overlay {overlay}", out)
+        self.assertIn('warnings=1', out)
+        self.assertEqual(flags.read_text(), 'supervisor=on coordinator=on\n')
+
+    def test_a_coordinator_turned_off_after_it_stopped(self):
+        # #751: the coordinator stopped, then turned off: the notice to the operator ends, and
+        # its line of information is written once.
+        self.project('alpha')
+        self.beat('alpha', 'supervisor', 60)
+        self.watchdog('alpha')
+        self.assertIsNotNone(self.operator_alarm('alpha'))
+        self.turn_on('alpha', 'supervisor')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('il coordinatore è spento', done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+        # Turned on again, without a heartbeat: stopped, as before.
+        self.turn_on('alpha', 'supervisor', 'coordinator')
+        done = self.watchdog('alpha')
+        self.assertIn('il coordinatore è fermo (nessun battito in ', done.stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 2)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
+
+    def test_the_coordinator_alone_stopped_is_told_to_the_operator(self):
+        # #751: the supervisor turned off; the coordinator, the only role turned on, stopped.
+        self.project('alpha')
+        self.turn_on('alpha', 'coordinator')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('il supervisore è spento', done.stdout)
+        text = self.messages('alpha', 'to-operator')[0].rstrip('\n')
+        self.assertIn("il coordinatore è fermo (nessun battito in ", text)
+        self.assertTrue(text.endswith(", ed è l'unico ruolo acceso (il supervisore è spento)."))
+        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
+        self.assertEqual(self.messages('alpha', 'to-supervisor'), [])
+
+    def test_without_the_roles_turned_on_the_check_fails(self):
+        # #751: the file of the roles turned on missing, or not in its form, is an error of the
+        # installation, never roles turned off: the check fails (its OnFailure= says so), and
+        # writes nothing. The failure, with no roles read yet, goes to the operator.
+        self.project('alpha')
+        self.beat('alpha', 'supervisor', 7300)
+        for content in (None, 'supervisor=on\n', 'supervisor=yes coordinator=off\n'):
+            with self.subTest(content=content):
+                path = self.tmp / 'state-alpha/events/roles'
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(content)
+                done = self.watchdog('alpha')
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn('errore: non leggo i ruoli accesi del progetto in '
+                              f'{path} (#751): è un errore dell\'installazione, non dei ruoli '
+                              'spenti', done.stderr)
+                for name in ('to-coordinator', 'to-supervisor', 'to-operator'):
+                    self.assertEqual(self.messages('alpha', name), [], name)
+                self.assertFalse((self.projects['alpha'][1] / 'last').exists())
+        done = self.watchdog('alpha', mode='failed')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        self.assertEqual(self.messages('alpha', 'to-supervisor'), [])
+        self.assertIn('il controllo dei battiti è fallito',
+                      self.messages('alpha', 'to-operator')[0])
+        self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha", done.stdout)
 
     def test_a_mailbox_it_cannot_write_fails_the_check(self):
         box = self.project('alpha')
@@ -12285,10 +12633,17 @@ exec {shlex.quote(STAT)} "$@"''',
                 params = self.projects[name][2]
                 params.write_text(params.read_text() + f'WATCHDOG_USER=role-watchdog-{name}\n'
                                   f'COORDINATOR_OPS_DIR={copy}\n')
+                (self.tmp / f'state-{name}/config.local.toml').write_text(
+                    '[roles.coordinator]\nname = "codex-coordinator"\n')
                 done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params',
                                        str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 out = done.stdout
+                # #751: the roles turned on of its own overlay, in its own stream.
+                self.assertIn(f'[dry-run] scriverebbe {self.tmp}/state-{name}/events/roles (mode '
+                              f'640, proprietario {FAKE_DEVLOOP}-{name}): supervisor=off '
+                              'coordinator=on\n', out)
+                self.assertNotIn(f'state-{other}/events/roles', out)
                 self.assertIn('[dry-run] useradd --system --user-group --no-create-home '
                               f'--home-dir / --shell /usr/sbin/nologin role-watchdog-{name}\n',
                               out)
@@ -12619,6 +12974,8 @@ echo "$2:x:1000:"''')
                               'Start now with the section "At startup".'):
                     self.assertIn(value, channel)
                 self.assertNotRegex(channel, r'@[A-Z_]+@|\$')
+                # #751: the coordinator is turned on: nothing says it is off.
+                self.assertNotIn('The coordinator is turned off', prompt)
         done = self.start('host', '--cli', 'claude', '--model', 'm', sudo_user=FAKE_OPERATOR)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn('mailbox between', self.cli_args(self.checkout)[3][-1])
@@ -13052,6 +13409,29 @@ exit 1''')
         self.refused('supervisor', says='manca la tabella [roles.supervisor]')
         self.refused('coordinator', says='manca la tabella [roles.coordinator]')
 
+    def test_a_coordinator_turned_off_does_not_start(self):
+        # #751: [roles.coordinator] taken out of the overlay, its app kept to turn it on again:
+        # start-role.sh coordinator starts nothing and says that the role is off; the
+        # supervisor starts, and its first message says that the coordinator is off.
+        supervisor = self.OVERLAY.split('\n\n')[0] + '\n'
+        self.overlay.write_text(supervisor + '\n[apps.coordinator]\napp_id = 7\n'
+                                'slug = "acme-coordinator"\n')
+        self.refused('coordinator', says='manca la tabella [roles.coordinator]')
+        self.refused('coordinator', says='il coordinatore è spento per questo progetto (#751): '
+                     "per accenderlo, [roles.coordinator] nell'overlay a servizio fermo, poi "
+                     'setup-coordinator.sh e check-host.sh')
+        done = self.start('supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        prompt = self.cli_args(self.clone)[3][-1]
+        self.assert_prompt(prompt, 'supervisor')
+        off = ('The coordinator is turned off for this project ([roles.coordinator] is not in '
+               'the overlay of the state_dir): nobody reads '
+               f'{self.tmp}/coordination/to-coordinator/, and the section "Without the '
+               'coordinator" of the runbook says who does its part.\nValues of this '
+               'installation')
+        self.assertIn(off, prompt)
+        self.assertIn('\n## Without the coordinator', prompt)
+
     def test_a_supervisor_that_is_an_agent_key_is_refused(self):
         self.overlay.write_text('[roles]\nsupervisor = "claude"\n')
         self.refused('supervisor', says='roles.supervisor non è una tabella')
@@ -13201,6 +13581,57 @@ class RoleRunbookTests(unittest.TestCase):
                     self.assertIn(f'\n{heading}\n', text)
                 self.assertIn('valid for any CLI', ' '.join(text.split()))
                 self.assertIn(f'ops/host/start-role.sh {role}', text)
+
+    def test_the_supervisor_runbook_says_what_to_do_without_the_coordinator(self):
+        # #751: who decides the queue, whether the supervisor's issues wait for the operator,
+        # and the daily summary to the operator, when [roles.coordinator] is off.
+        section = docs.plan_section('docs/devloop/roles/supervisor.md',
+                                    'Without the coordinator (#751)')
+        docs.assert_documented(self, section, phrases=(
+            '`[roles.supervisor]` on and `[roles.coordinator]` not in the overlay',
+            'The first message of your session says so',
+            'nobody reads `to-coordinator/`',
+            '**Queue and priorities are yours.** You decide which issue goes in the queue and in '
+            'which order, with the criteria of this runbook',
+            'A priority label of the operator always wins',
+            '**The issues you propose wait for the operator.**',
+            'stays without `agent:ready` until the operator puts it in the queue',
+            'An urgent case', 'tell the operator at once in `to-operator/`',
+            '**A daily summary to the operator**, once a day',
+            'the merges of the day', 'the work stopped, each with its reason',
+            'the decisions waiting for the operator',
+            'never authorize, never write `/devloop authorize`',
+            'Role setups of a project'))
+        # The runbook points there from the parts that send something to the coordinator.
+        runbook = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
+        self.assertIn('the section Without the coordinator changes these three points', runbook)
+        self.assertIn('your own issues wait for the operator (Without the coordinator)', runbook)
+
+    def test_the_guide_says_when_each_setup_of_the_roles_fits(self):
+        # #751: the setups of the roles of a project, with the criteria to choose one, and what
+        # the host does with a role turned off.
+        section = docs.plan_section('docs/devloop/guide.md', 'Role setups of a project')
+        docs.assert_documented(self, section, issues=(751,), phrases=(
+            'the supervisor by `[roles.supervisor]` as a table, the coordinator by '
+            '`[roles.coordinator]`',
+            '**Both roles**: the repository is public, the code changes devloop itself, the '
+            'agents propose much work, or merges are reserved to the operator',
+            '**The supervisor alone**: the operator decides the backlog and the merge is '
+            'automatic (`auto`)',
+            '**No role**: merge mode `strict` or `off`, or a project for trials.',
+            'the issues it proposes wait for the operator\'s `agent:ready`',
+            'a daily summary in `to-operator/`',
+            'watch and wake only the roles turned on',
+            'the watchdog alerts the operator directly',
+            '`events/roles`', '`supervisor=on coordinator=off`',
+            'is an error of the installation, never roles turned off',
+            'the **rest** of a role turned off holds no work',
+            '`ops/host/start-role.sh coordinator` starts nothing without `[roles.coordinator]`',
+            'and says only that the app stays configured',
+            'a coordinator turned on without its session open is an error',
+            'To change the setup, stop the service'))
+        self.assertIn('roles/supervisor.md#without-the-coordinator-751',
+                      ' '.join(section.text.split()))
 
     def test_the_runbooks_describe_the_channel_the_watching_and_the_startup(self):
         # #543: the channel between supervisor and coordinator (GitHub for what is tracked, the

@@ -397,6 +397,14 @@ can be read again. A dry run and `devloop status` show the plan without the hold
 is not an absolute path, or a timeout that is not a whole number of at least 1, stops devloop at
 startup.
 
+Only the rest of a role turned on counts (#751): the supervisor with `[roles.supervisor]` as a
+table, the coordinator with `[roles.coordinator]`. The state of rest that a role turned off left
+in `rest_dir` holds no work, and devloop does not remove it. At its start `devloop run` writes the
+roles turned on to `events/roles` of the `state_dir`, `supervisor=on|off coordinator=on|off`
+(640, like the other files of the stream), for the watchdog and the sentinel of the roles, which
+do not read the overlay ([guide](guide.md#role-setups-of-a-project)); a failed write is logged,
+and the loop goes on.
+
 With `rest_dir`, each tick also writes the queue of its snapshot to `events/queue`, `<since>
 <queue>` (the same items as `queue:` of `events/hold`, the time alone with an empty queue), with
 the time it was first that queue, whether or not a role rests: during the pause of the operator

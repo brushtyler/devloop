@@ -118,7 +118,11 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   recente (più vecchio di due periodi, come per il watchdog) né un riposo vivo: come per il
   watchdog, il riposo vale solo se la sua attesa tiene il lock `$COORDINATION_DIR/rest/<ruolo>.lock`
   o, svegliato dalla sentinella, il ruolo riprende i battiti entro `REST_WAKE_TIMEOUT`; uno stato
-  di riposo rimasto da una sessione finita non nasconde un ruolo fermo.
+  di riposo rimasto da una sessione finita non nasconde un ruolo fermo. Il coordinatore acceso
+  (`[roles.coordinator]`) senza la sua sessione è un errore (#751): dopo `setup-coordinator.sh`,
+  `check-host.sh` lo dà finché la sessione non è avviata con `start-role.sh coordinator`.
+  Senza `[roles.coordinator]` il coordinatore è spento: `start-role.sh coordinator` non avvia
+  nulla, e il primo messaggio del supervisore dice che il coordinatore è spento.
 - Per supervisore e coordinatore il primo messaggio nomina il repository e dice che il ruolo
   serve solo quel progetto, senza canali con i ruoli di altri progetti (#629).
 - Per supervisore e coordinatore, prima del runbook, lo script passa i valori dell'installazione
@@ -874,8 +878,10 @@ le loro `done/`, di root, del gruppo, 2770, e `heartbeat/` per i battiti dei ruo
 ruoli](#i-quattro-ruoli)), installa il sudoers minimale dopo averlo validato con `visudo -c`,
 installa la **copia di root del risveglio** `role-wait.sh` con `lib.sh` e i parametri in
 `SUPERVISOR_OPS_DIR` (`/usr/local/lib/devloop-supervisor`, 755 e 644, di root; con `PROJECT`,
-`-<progetto>`) e il **watchdog dei ruoli** (le unità template e, se il progetto ha anche il
-coordinatore, la sua istanza: passo 10, "Watchdog dei ruoli", #602), clona il repository e
+`-<progetto>`) e il **watchdog dei ruoli** (le unità template e, se il progetto ha ruoli da
+sorvegliare, la sua istanza con la sentinella: il supervisore acceso, anche da solo, senza app né
+utente del coordinatore (#751), o il coordinatore dichiarato con il suo utente, o un'istanza già
+installata, che si aggiorna; passo 10, "Watchdog dei ruoli", #602), clona il repository e
 prepara `key_dir` e `~/.claude` (700). Un repository gestito che non si legge senza credenziali
 (privato, #717) lo clona, e se il clone c'è già lo aggiorna, con un token dell'app `supervisor`
 limitato a `contents=read` (`scripts/supervisor-token.py --perm contents=read`, che esegue
@@ -1074,7 +1080,9 @@ ha sull'host **solo lettura**: un utente di sistema suo, `coordinator` (`COORDIN
 diverso da `devloop`, `devloop-agent` e `supervisor`), con un sudoers di soli comandi di lettura.
 Si installa quando l'operatore assegna il ruolo; devloop non lo richiede. È facoltativo per
 progetto: un progetto ha il coordinatore quando il suo overlay dichiara `[apps.coordinator]` o
-`[roles.coordinator]`, e solo allora `check-host.sh` lo verifica (#571). Su un host con più
+`[roles.coordinator]` (#571), ed è acceso solo con `[roles.coordinator]`: solo allora
+`check-host.sh` lo verifica; con la sola app è spento, e `check-host.sh` dice solo che l'app resta
+configurata (#751, "I ruoli accesi" qui sotto). Su un host con più
 progetti lo script si esegue con `--params` di ciascun progetto che lo vuole.
 
 ```bash
@@ -1273,6 +1281,34 @@ sia il supervisore sia il coordinatore, l'utente, le ACL, la copia di root, le d
 istanze (`ops/host/role-watchdog-project.conf`) e il timer abilitato e avviato (`systemctl enable
 --now`). `check-host.sh` verifica la copia del supervisore e, con il coordinatore del progetto,
 le unità, le drop-in, il timer abilitato, l'utente fuori dal gruppo e le sue ACL sulla casella.
+
+**I ruoli accesi** (#751; [guida](../docs/devloop/guide.md#role-setups-of-a-project)). Il
+watchdog e la sentinella considerano solo i ruoli accesi: il supervisore con `[roles.supervisor]`
+come tabella dell'overlay, il coordinatore con `[roles.coordinator]`. Un progetto con il solo
+supervisore toglie `[roles.coordinator]` e può tenere `[apps.coordinator]`, l'utente e la sua
+copia, per riaccenderlo. Il watchdog e la sentinella non leggono l'overlay: leggono i due flag nel
+file `roles` del flusso degli eventi (`<state_dir>/events/roles`, `supervisor=on|off
+coordinator=on|off`, 640 di `devloop`, con le ACL di sola lettura del flusso), che `devloop run`
+scrive al suo avvio e `setup-supervisor.sh` e `setup-coordinator.sh` scrivono dall'overlay,
+atomicamente, quando installano il watchdog. Un file che manca o non si legge è un **errore
+dell'installazione**, mai dei ruoli spenti: il controllo del watchdog fallisce, e la sentinella
+esce con 1. Di un ruolo spento non valutano niente e non gli scrivono niente: lo dicono una volta
+nel journal, una riga `informazione: … è spento`; il suo stato di riposo, che `devloop run` non
+conta più, resta dov'è. Con un solo ruolo acceso, fermo o in anomalia, nessun altro ruolo lo
+gestisce: l'avviso va all'operatore come per il coordinatore fermo (`to-operator/`, il journal,
+`devloop notify`), e il messaggio solo nella casella di quel ruolo. Il fallimento del watchdog va
+nelle caselle dei ruoli accesi all'ultimo controllo riuscito (il watchdog ne tiene la lista nel suo
+stato, il file `roles`: l'unità `-failed@` non legge le home), o in `to-operator/` senza un ruolo
+acceso noto. `start-role.sh coordinator` non avvia nulla senza `[roles.coordinator]`.
+`check-host.sh` salta i controlli del coordinatore spento (utente, chiave, overlay, sudoers,
+clone, copia, app su GitHub, sessione) e dice solo che la sua app resta configurata; del
+coordinatore acceso, la sessione che manca è un errore; con il watchdog, verifica che il file
+`roles` ci sia e dica i ruoli dell'overlay. Il watchdog e la sentinella non richiedono il
+coordinatore: `setup-supervisor.sh` li installa, e ne aggiorna le copie, anche con il solo
+supervisore acceso, senza `[apps.coordinator]` né il suo utente, e `check-host.sh` li verifica
+allora come con entrambi i ruoli. Si cambia l'assetto a servizio fermo: l'overlay, poi
+`setup-supervisor.sh` (o `setup-coordinator.sh`), l'avvio e `check-host.sh`
+([host/migrate.md](host/migrate.md#ruoli-accesi-per-progetto-751)).
 
 **Il riposo dei ruoli** (#684; [ADR 0002, precisazione del
 2026-11-26](../docs/adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-26-il-riposo-dei-ruoli-684)).
