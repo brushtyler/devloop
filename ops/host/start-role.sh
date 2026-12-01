@@ -9,7 +9,9 @@
 #
 # - supervisor, coordinator: CLI (kind) e modello dalla tabella [roles.<ruolo>] della
 #   configurazione di devloop: devloop/config.toml di questo checkout con sopra l'overlay
-#   <state_dir>/config.local.toml, come devloop li compone. Senza la tabella si ferma.
+#   <state_dir>/config.local.toml, come devloop li compone. Senza la tabella si ferma: senza
+#   [roles.coordinator] il coordinatore è spento (#751), anche con [apps.coordinator], e
+#   `start-role.sh coordinator` non avvia nulla; il primo messaggio del supervisore lo dice.
 # - host: CLI e modello li sceglie l'operatore al lancio (--cli, --model); la sessione gira con
 #   l'utente dell'operatore che lancia lo script con sudo, quello che ha sudo sull'host.
 #
@@ -137,8 +139,14 @@ for path in (installation, overlay):
                  f'modello solo dalla tabella [roles.{role}] (kind, model)')
     table.update(value)
 if not table:
+    off = ''
+    if role == 'coordinator':
+        # #751: senza la tabella il coordinatore è spento, anche con [apps.coordinator].
+        off = ('; il coordinatore è spento per questo progetto (#751): per accenderlo, '
+               '[roles.coordinator] nell\'overlay a servizio fermo, poi setup-coordinator.sh e '
+               'check-host.sh')
     sys.exit(f'manca la tabella [roles.{role}] (in {overlay} o in {installation}): il ruolo '
-             'non è assegnato, e la sua CLI e il suo modello non sono configurati')
+             f'non è assegnato, e la sua CLI e il suo modello non sono configurati{off}')
 kind, model = table.get('kind'), table.get('model')
 if not isinstance(kind, str) or not isinstance(model, str):
     sys.exit(f'[roles.{role}]: servono kind e model, come stringhe')
@@ -240,6 +248,12 @@ if [ -n "$INBOX" ]; then
     CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox between supervisor and coordinator is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/$INBOX/, yours to the other role go in $COORDINATION_DIR/$OUTBOX/; the script of the mailboxes (send, list, show, done) is bash $ROLE_OPS/host/mailbox.sh; the wake-up of the supervisor is bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor, the wake-up of the coordinator is bash $COORDINATOR_OPS_DIR/host/role-wait.sh --role coordinator.$TOKENS Start now with the section \"At startup\".
 
 "
+fi
+# Il supervisore senza il coordinatore (#751): [roles.coordinator] non è nell'overlay. Il primo
+# messaggio lo dice, e rimanda alla sezione del runbook che vale allora.
+if [ "$ROLE" = supervisor ] && ! overlay_coordinator_on "$STATE_PATH/config.local.toml"; then
+    CHANNEL="The coordinator is turned off for this project ([roles.coordinator] is not in the overlay of the state_dir): nobody reads $COORDINATION_DIR/$OUTBOX/, and the section \"Without the coordinator\" of the runbook says who does its part.
+$CHANNEL"
 fi
 # Supervisore e coordinatore sono del progetto (ADR 0002, precisazione del 2026-11-24; #629): il
 # primo messaggio lo dice, con il repository.

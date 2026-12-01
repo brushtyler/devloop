@@ -18,6 +18,11 @@ tick, and after ``[run] rest_wake_timeout`` seconds from the first time work was
 the operator once, with ``devloop notify``, and goes on holding. A tick without work, or without
 a role at rest, removes the file.
 
+Only the roles turned on count (#751, ``enabled_roles``): the supervisor with
+``[roles.supervisor]`` as a table, the coordinator with ``[roles.coordinator]``. The state of rest
+that a role left before it was turned off holds no work: the loop does not look at it, nor
+remove it.
+
 A rest that cannot be verified (``rest_dir`` missing, or a directory devloop cannot read: the ACL
 of the host is missing) is not taken for no rest: the actions stay held, ``UNKNOWN`` takes the
 place of the roles in the file, and the operator is told once, with ``devloop notify``, until the
@@ -77,6 +82,15 @@ ROLES = ('supervisor', 'coordinator')
 UNKNOWN = 'unknown'
 # How many items of the queue ``HOLD_FILE`` names.
 QUEUE_SHOWN = 10
+
+
+def enabled_roles(cfg):
+    """The roles of ``ROLES`` turned on in ``cfg`` (#751): the supervisor with
+    ``[roles.supervisor]`` as a table (``supervisor_actor``), the coordinator with
+    ``[roles.coordinator]``."""
+    on = {'supervisor': cfg.supervisor_actor is not None,
+          'coordinator': cfg.coordinator is not None}
+    return tuple(role for role in ROLES if on[role])
 
 
 def queue(snapshot):
@@ -171,11 +185,13 @@ class RestHold:
     """The hold of new work for the roles at rest of ``rest_dir``, with ``HOLD_FILE`` in
     ``state_dir/events``. ``timeout`` is ``[run] rest_wake_timeout``; ``notifier``
     (``notify.Notifier``), when given, gets the notice of the roles that do not wake up and of
-    a rest that cannot be verified; ``clock`` is the wall clock."""
+    a rest that cannot be verified; ``clock`` is the wall clock. Only the rest of the roles of
+    ``enabled``, those turned on (``enabled_roles``), counts."""
 
     def __init__(self, rest_dir, state_dir, timeout, *, log=print, notifier=None,
-                 clock=time.time, language=ENGLISH):
+                 clock=time.time, language=ENGLISH, enabled=ROLES):
         self.rest_dir = Path(rest_dir)
+        self.enabled = tuple(role for role in ROLES if role in enabled)
         self.hold_path = Path(state_dir) / DIRECTORY / HOLD_FILE
         self.queue_path = Path(state_dir) / DIRECTORY / QUEUE_FILE
         self.timeout = timeout
@@ -197,16 +213,17 @@ class RestHold:
         if not cfg.run.rest_dir:
             return None
         return cls(cfg.run.rest_dir, state_dir, cfg.run.rest_wake_timeout,
-                   language=cfg.language, **kw)
+                   language=cfg.language, enabled=enabled_roles(cfg), **kw)
 
     def resting(self):
-        """The roles at rest now, in ``ROLES`` order: those whose state is in ``rest_dir``; None
-        when it cannot be verified (``rest_dir`` missing, not a directory, or not readable)."""
+        """The roles at rest now, in ``ROLES`` order: those turned on whose state is in
+        ``rest_dir`` (the state of a role turned off does not count, #751); None when it cannot
+        be verified (``rest_dir`` missing, not a directory, or not readable)."""
         found = []
         try:
             if not stat.S_ISDIR(os.stat(self.rest_dir).st_mode):
                 raise NotADirectoryError(str(self.rest_dir))
-            for role in ROLES:
+            for role in self.enabled:
                 try:
                     os.stat(self.rest_dir / role)
                 except FileNotFoundError:

@@ -26,6 +26,8 @@ repository (Other projects).
   them.
 - **You talk with** the coordinator, not with the operator (Channel with the coordinator), but
   for the exceptions written there.
+- **Without the coordinator**, in a project that has only you (the first message of your
+  session says so), the section Without the coordinator changes these three points.
 
 ## At startup
 
@@ -330,6 +332,51 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - When only you were stopped, the active coordinator handles it: no alert to the operator.
 - Its messages to the roles come again only when the state changes. If the watchdog itself
   fails, a message in both mailboxes says so: tell the operator.
+- The watchdog watches only the roles turned on (#751). With the coordinator turned off it
+  does not watch it, and when you are stopped, the only role turned on, it alerts the operator
+  directly (in `to-operator/`, in its journal and with `devloop notify`) and leaves the message
+  in `to-supervisor/` for when you start again. Its own failure is then in your mailbox only.
+
+## Without the coordinator (#751)
+
+A project may have the supervisor alone: `[roles.supervisor]` on and `[roles.coordinator]` not
+in the overlay, even with the coordinator's app still configured
+([Role setups of a project](../guide.md#role-setups-of-a-project)). The first message of your
+session says so. Then nobody reads `to-coordinator/`, and nobody acts as a reserve on your
+escalations: the parts of this runbook that send something to the coordinator change as below;
+the rest holds.
+
+- **Queue and priorities are yours.** You decide which issue goes in the queue and in which
+  order, with the criteria of this runbook (Tasks): the operator's direction, with
+  `priority:high` for what unblocks its first theme and for the critical operational problems,
+  `priority:normal` for its active themes and `priority:low` for the rest that is useful; the
+  dependencies, the free slots, the conflicts with open pull requests. A priority label of the
+  operator always wins: never replace it. devloop does not read `/devloop authorize`, and your
+  `agent:ready` counts by the rules of [Labels from the
+  supervisor](../guide.md#labels-from-the-supervisor): only on the issues of trusted users and of
+  devloop's apps. Every stop of the queue on purpose still goes in the journal, with its reason.
+- **The issues you propose wait for the operator.** An issue you open (a problem seen in the
+  logs, an improvement) stays without `agent:ready` until the operator puts it in the queue, with
+  `agent:ready` in person or by telling you to queue it. Do not mark it
+  `agent:needs-coordinator`: nobody reads it. An urgent case (a defect that stops the loop or
+  all the work, a problem of security) does not wait for the daily summary below: tell the
+  operator at once in `to-operator/`, with the issue and why it is urgent.
+- **A daily summary to the operator**, once a day, at the daily check of your rest (the
+  sentinel wakes you for it) or at the first periodic check after it, in `to-operator/`
+  (`mailbox.sh send --to operator`): the merges of the day, with their pull requests and issues;
+  the work stopped, each with its reason (an escalation waiting, a pull request or an issue that
+  does not move, the queue stopped on purpose); the decisions waiting for the operator, each with
+  its issue or pull request and the command that would close it. It may cite devloop's daily
+  summary (`[report] issue`) instead of repeating it. As every message there, it names your role
+  and the project, and holds no secret, nor the details of a vulnerability.
+- **What you would write to the coordinator goes to the operator.** In `to-operator/`, or in
+  the daily summary when it can wait: never in `to-coordinator/`. A decision reserved to the
+  operator still goes on GitHub, with `agent:needs-operator`. A vulnerability of devloop not yet
+  fixed goes in `to-operator/`, never on GitHub nor on Telegram. A detail of the host in a
+  published text goes to the operator the same way, without quoting it.
+- The prohibitions still hold, except those on the queue and the priorities, which are about the
+  coordinator's decisions: never authorize, never write `/devloop authorize`, never take a
+  decision reserved to the operator.
 
 ## Inputs
 
@@ -521,7 +568,9 @@ coordinator in the mailbox.
   hold; `grant-budget` stays the operator's on the pull requests of your own agent. (The
   coordinator uses them within the caps from #595: [coordinator runbook](coordinator.md).)
 - Never set the priorities of the work, never authorize it, and never put in the queue an issue
-  that is not authorized, your own included: those are the coordinator's.
+  that is not authorized, your own included: those are the coordinator's. Without the
+  coordinator the queue and the priorities are yours, and your own issues wait for the operator
+  (Without the coordinator); you still never authorize.
 - Never ask the operator for a decision and never give them a command to run: write to the
   coordinator, but for the two exceptions of the Channel with the coordinator.
 - Never exceed the caps of the delegations ([ADR 0005](../../adr/0005-deleghe-e-ruoli-degli-agent.md),

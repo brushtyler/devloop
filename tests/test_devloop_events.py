@@ -108,6 +108,19 @@ class StreamTests(StreamCase):
         self.assertEqual((self.dir / events.ALERT_ISSUE).read_text(), '\n')
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ['alert_issue', 'id'])
 
+    def test_the_roles_turned_on_for_the_readers_of_the_stream(self):
+        # #751: the watchdog and the sentinel of the roles read the two flags, not the overlay.
+        stream = self.stream()
+        path = self.dir / events.ROLES
+        stream.roles(('supervisor',))
+        self.assertEqual(path.read_text(), 'supervisor=on coordinator=off\n')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o137, 0)
+        stream.roles(('supervisor', 'coordinator'))
+        self.assertEqual(path.read_text(), 'supervisor=on coordinator=on\n')
+        stream.roles(())
+        self.assertEqual(path.read_text(), 'supervisor=off coordinator=off\n')
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ['id', 'roles'])
+
     def test_each_line_is_written_with_a_single_write(self):
         stream = self.stream()
         stream.open()

@@ -105,6 +105,12 @@ EVENTS_HOLD=hold
 # nella directory del flusso al suo avvio: la legge chi legge il flusso ma non l'overlay, la
 # sentinella dei ruoli a riposo (ops_alert_issue).
 EVENTS_ALERT_ISSUE=alert_issue
+# I ruoli accesi del progetto (#751, ROLES di devloop/events.py), "supervisor=on|off
+# coordinator=on|off": il supervisore con [roles.supervisor] come tabella, il coordinatore con
+# [roles.coordinator]. Li scrivono devloop run al suo avvio e setup-supervisor.sh o
+# setup-coordinator.sh (ensure_role_flags); li leggono il watchdog e la sentinella dei ruoli, che
+# non leggono l'overlay (ops_enabled_roles).
+EVENTS_ROLES=roles
 # La coda dell'ultimo tick (#685, QUEUE_FILE di devloop/rest.py), "<da quando> <coda>": il
 # watchdog dei ruoli la dice durante la pausa dell'operatore, perché il lavoro in attesa non si
 # dimentichi.
@@ -1258,6 +1264,25 @@ if isinstance(value, int) and not isinstance(value, bool) and value > 0:
 EOF
 }
 
+# ops_enabled_roles: i ruoli accesi del progetto (#751), "supervisor", "coordinator", entrambi
+# ("supervisor coordinator") o nessuno (una riga vuota), dal file EVENTS_ROLES che devloop run e
+# gli script di setup dei ruoli scrivono nel flusso degli eventi. Il watchdog e la sentinella dei
+# ruoli non leggono l'overlay, che ha i segreti del progetto. Nulla, e 1, se il file manca, non si
+# legge o non ha la forma attesa: è un errore dell'installazione, mai dei ruoli spenti.
+ops_enabled_roles() {
+    local file=$STATE_PATH/$EVENTS_DIR/$EVENTS_ROLES line='' out=''
+    [ -f "$file" ] || return 1
+    IFS= read -r line <"$file" 2>/dev/null || return 1
+    [[ $line =~ ^supervisor=(on|off)\ coordinator=(on|off)$ ]] || return 1
+    if [ "${BASH_REMATCH[1]}" = on ]; then
+        out=supervisor
+    fi
+    if [ "${BASH_REMATCH[2]}" = on ]; then
+        out="${out:+$out }coordinator"
+    fi
+    printf '%s\n' "$out"
+}
+
 # ops_role_event ROLE LINE: LINE, una riga del flusso degli eventi, sveglia ROLE (supervisor o
 # coordinator; docs/devloop/guide.md, "Waking the supervising agent"). LINE può avere l'ora
 # ("HH:MM ") davanti, come la stampa devloop watch: i filtri la saltano. ALERT_ISSUE è l'issue
@@ -1492,6 +1517,67 @@ sys.exit(0 if declared else 1)
 EOF
 }
 
+# overlay_role_flags FILE: i ruoli accesi nell'overlay FILE (#751), come li scrive devloop run nel
+# flusso degli eventi (EVENTS_ROLES): "supervisor=on|off coordinator=on|off", il supervisore con
+# [roles.supervisor] come tabella, il coordinatore con [roles.coordinator]. Nulla, e 1, se FILE
+# manca o non si legge.
+overlay_role_flags() {
+    [ -f "$1" ] && python3 -I -B - "$1" <<'EOF'
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        data = tomllib.load(fh)
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(1)
+roles = data.get('roles')
+roles = roles if isinstance(roles, dict) else {}
+print(' '.join(f"{role}={'on' if isinstance(roles.get(role), dict) else 'off'}"
+               for role in ('supervisor', 'coordinator')))
+EOF
+}
+
+# overlay_coordinator_on FILE: il coordinatore è acceso nell'overlay FILE (#751), con
+# [roles.coordinator]. Un coordinatore dichiarato solo con la sua app ([apps.coordinator]) è
+# spento: la sua app resta configurata, per riaccenderlo.
+overlay_coordinator_on() {
+    local flags
+    flags=$(overlay_role_flags "$1") || return 1
+    [[ $flags == *' coordinator=on' ]]
+}
+
+# ensure_role_flags: i ruoli accesi del progetto (#751) nel flusso degli eventi, il file
+# EVENTS_ROLES di DEVLOOP_USER, 640, che il watchdog e la sentinella dei ruoli leggono con le ACL
+# di sola lettura del flusso (anche di default) al posto dell'overlay: i flag dall'overlay dello
+# state_dir (overlay_role_flags), scritti in un file temporaneo della stessa directory, che ne
+# eredita le ACL di default, poi rinominato. devloop run li riscrive al suo avvio. Un overlay che
+# non si legge è un avviso, e il file resta com'è.
+ensure_role_flags() {
+    local dir=$STATE_PATH/$EVENTS_DIR overlay=$STATE_PATH/config.local.toml file flags group tmp
+    file=$dir/$EVENTS_ROLES
+    if ! flags=$(overlay_role_flags "$overlay"); then
+        warn "non leggo l'overlay $overlay: i ruoli accesi non si pubblicano in $file (#751); il watchdog e la sentinella dei ruoli si fermano finché devloop run non li scrive al suo avvio"
+        return 0
+    fi
+    if [ -f "$file" ] && ! [ -L "$file" ] && [ "$(cat "$file" 2>/dev/null)" = "$flags" ]; then
+        ok "i ruoli accesi in $file sono già quelli dell'overlay: $flags"
+        return 0
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] scriverebbe $file (mode 640, proprietario $DEVLOOP_USER): $flags"
+        return 0
+    fi
+    [ -d "$dir" ] && ! [ -L "$dir" ] || die "non scrivo $file: $dir non è una directory"
+    group=$(id -gn "$DEVLOOP_USER") || die "non scrivo $file: l'utente $DEVLOOP_USER non esiste"
+    tmp=$(mktemp "$dir/.$EVENTS_ROLES.XXXXXX") || die "non scrivo $file: mktemp non riesce"
+    if printf '%s\n' "$flags" >"$tmp" && chown "$DEVLOOP_USER:$group" "$tmp" \
+        && chmod 640 "$tmp" && mv -f "$tmp" "$file"; then
+        say "  + i ruoli accesi in $file: $flags"
+        return 0
+    fi
+    rm -f "$tmp"
+    die "non scrivo $file: setup interrotto"
+}
+
 # Le ACL del watchdog dei ruoli (#602) sulla casella del suo progetto, una "<directory> <permessi>"
 # per riga: l'attraversamento di COORDINATION_DIR, di heartbeat/ (legge i battiti, 664, senza
 # elencarli) e di rest/ (lo stato di riposo, il lock e il segnale di risveglio, #684), e in
@@ -1531,8 +1617,9 @@ rest_devloop_acls() {
 # devloop-role-watchdog@.service, @.timer e -failed@.service in SYSTEMD_DIR, una volta per host;
 # con BOTH=1 (supervisore e coordinatore del progetto ci sono) anche l'utente WATCHDOG_USER, fuori
 # dal gruppo dei ruoli, le sue ACL sulla casella del progetto, la copia di root WATCHDOG_OPS_DIR
-# con i parametri, le drop-in dell'istanza e il timer abilitato e avviato. Con BOTH=0 lo dice e
-# lascia l'istanza com'è.
+# con i parametri, le drop-in dell'istanza, i ruoli accesi nel flusso degli eventi
+# (ensure_role_flags, #751) e il timer abilitato e avviato. Con BOTH=0 lo dice e lascia l'istanza
+# com'è.
 ensure_role_watchdog() {
     local both=$1 unit changed=0 dropin line dir perms
     for unit in $OPS_WATCHDOG_UNITS; do
@@ -1567,6 +1654,8 @@ ensure_role_watchdog() {
     done
     ensure_role_sentinel
     [ "$SENTINEL_CHANGED" = 0 ] || changed=1
+    # I ruoli accesi (#751), che il watchdog e la sentinella leggono al posto dell'overlay.
+    ensure_role_flags
     [ "$changed" = 0 ] || run systemctl daemon-reload
     run systemctl enable --now "$WATCHDOG_UNIT.timer"
     run systemctl enable --now "$SENTINEL_UNIT.service"
