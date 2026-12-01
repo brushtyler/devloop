@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Verifica l'installazione di devloop e del supervisore: utenti, directory private (700), chiavi
+# Verifica l'installazione di devloop e del supervisore: DEVLOOP_PATH e AGENT_PATH con sole
+# directory assolute, nei parametri e nei file installati (#738), il git che il servizio trova con
+# DEVLOOP_PATH, 2.38 o successivo (#735), utenti, directory private (700), chiavi
 # delle app (600, del proprietario giusto, solo quelle attese, nessuna rimasta nella key_dir di
 # default quando il parametro ne indica un'altra, #582), ACL sulla home di devloop,
 # sudoers, la lettura dell'overlay e del file di progetto per il supervisore (ACL r--, #543), la
@@ -16,7 +18,8 @@
 # `devloop apps`, e il coordinatore, se l'overlay del progetto lo dichiara (#571; key_dir e chiave della sua app, ACL e lettura dell'overlay, #549;
 # sudoers e copia di root di questo script, #530; il suo clone, #643), e Claude Code dei ruoli
 # senza aggiornamenti automatici (#643), la sentinella dei ruoli a riposo (unità, utente, ACL) e la
-# directory rest/ della casella (3770, #684), se il repository gestito è privato e, in quel caso,
+# directory rest/ della casella (3770, #684), che [run] rest_dir dell'overlay la nomini (un errore
+# senza, #729), se il repository gestito è privato e, in quel caso,
 # il fetch autenticato del clone di devloop con il token del dispatcher (#718), e che la sessione
 # tmux aperta di un ruolo abbia un battito recente o il riposo (un avviso, #745). Con più progetti sullo stesso host si esegue una volta
 # per progetto, con i suoi parametri (--params). Per un progetto con SOURCE_REPO, un avviso se il
@@ -29,8 +32,8 @@
 # Va eseguito come root (sudo): alcune verifiche leggono file degli altri utenti.
 #
 # --dry-run: fa le verifiche locali in sola lettura e stampa, senza eseguirle, quelle che passano
-# da sudo o dalla rete (--version e strumento di shell delle CLI, lettura del log come
-# supervisore, visudo, sudo -E verso l'utente degli agent, devloop apps, il --check delle app dei
+# da sudo o dalla rete (git --version di devloop, --version e strumento di shell delle CLI,
+# lettura del log come supervisore, visudo, sudo -E verso l'utente degli agent, devloop apps, il --check delle app dei
 # ruoli, la lettura anonima del repository gestito e il fetch autenticato).
 # --read-only: la verifica del coordinatore (#530): nessuna CLI avviata (né --version né lo
 # strumento di shell: nessun modello, nessuna quota, nessuna scrittura nelle sessioni o nelle
@@ -46,6 +49,9 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=../lib.sh
 . "$OPS_DIR/lib.sh"
 set +e  # una verifica fallita si conta, non interrompe le altre
+# Un DEVLOOP_PATH o un AGENT_PATH con componenti relativi o vuoti è un errore fra le verifiche,
+# non un parametro che impedisce di farle (#738).
+OPS_PATH_DEFER=1
 
 CHECK_APPS=1
 READ_ONLY=0
@@ -309,6 +315,62 @@ if [ -n "$SOURCE_REPO" ]; then
         else
             ok "il checkout di questo script è al tag $SOURCE_REF fissato (${head:0:12})"
         fi
+    fi
+fi
+
+# I PATH di devloop e degli agent (#738): solo directory assolute, nei parametri e nei file che i
+# setup hanno installato (il file del progetto del comando devloop, l'unità e il suo drop-in, i
+# sudoers dei ruoli). Un componente relativo o vuoto vale come una directory relativa a quella
+# corrente: git e le CLI lanciati nel worktree lo risolverebbero lì dentro.
+step 'PATH di devloop e degli agent: solo directory assolute (#738)'
+check_path() {
+    local what=$1 value=$2 problem
+    if problem=$(ops_path_problem "$value"); then
+        ok "$what: solo directory assolute"
+    else
+        fail "$what ha $problem: $OPS_PATH_HELP; correggerlo in params.env e rieseguire lo script di setup che lo installa"
+    fi
+}
+check_path 'DEVLOOP_PATH dei parametri' "$DEVLOOP_PATH"
+check_path 'AGENT_PATH dei parametri' "$AGENT_PATH"
+# installed_path FILE PATTERN: i valori (uno per riga) che sed -E estrae da FILE con PATTERN, se
+# FILE è un file leggibile; la sua assenza la segnalano le altre verifiche.
+installed_path() {
+    [ -f "$1" ] && [ -r "$1" ] && sed -nE "s/$2/\\1/p" "$1" 2>/dev/null
+}
+for entry in "$DEVLOOP_PROJECT_FILE|^DEVLOOP_PATH=(.*)$" \
+    "$UNIT_FILE|^Environment=PATH=(.*)$" "$DROPIN_FILE|^Environment=PATH=(.*)$" \
+    "$SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*" "$AGENT_SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*" \
+    "$COORDINATOR_SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*"; do
+    file=${entry%%|*}
+    [ -n "$file" ] || continue
+    while IFS= read -r value; do
+        check_path "il PATH di $file" "$value"
+    done < <(installed_path "$file" "${entry#*|}")
+done
+
+# Il git del servizio (#735): devloop tick e run vogliono git 2.38 o successivo (sparse-checkout
+# dei worktree, merge-tree --write-tree: MIN_GIT_VERSION di devloop/__main__.py). Si chiede come
+# $DEVLOOP_USER con il PATH del servizio (DEVLOOP_PATH): il git che il servizio troverebbe. Senza,
+# lo si scopre solo quando lo smoke test del pin o devloop run falliscono.
+GIT_MIN=(2 38)
+step "git di $DEVLOOP_USER con DEVLOOP_PATH: ${GIT_MIN[0]}.${GIT_MIN[1]} o successivo (#735)"
+git_cmd=(/usr/bin/env PATH="$DEVLOOP_PATH" git --version)
+[ "$(id -un)" = "$DEVLOOP_USER" ] || git_cmd=(sudo -u "$DEVLOOP_USER" -H -- "${git_cmd[@]}")
+GIT_FIX="installare git ${GIT_MIN[0]}.${GIT_MIN[1]} o successivo in una directory di DEVLOOP_PATH (ops/README.md, «Piattaforma verificata»)"
+if [ "$DRY_RUN" = 1 ]; then
+    run "${git_cmd[@]}"
+else
+    git_out=$("${git_cmd[@]}" </dev/null 2>/dev/null)
+    git_status=$?
+    if [ "$git_status" != 0 ]; then
+        fail "git --version come $DEVLOOP_USER con DEVLOOP_PATH non riuscito (uscita $git_status): $GIT_FIX"
+    elif ! [[ ${git_out%%$'\n'*} =~ ^git\ version\ (([0-9]+)\.([0-9]+)[0-9A-Za-z.+_-]*) ]]; then
+        fail "git --version come $DEVLOOP_USER con DEVLOOP_PATH non dice la versione: $GIT_FIX"
+    elif (( 10#${BASH_REMATCH[2]} < GIT_MIN[0] || (10#${BASH_REMATCH[2]} == GIT_MIN[0] && 10#${BASH_REMATCH[3]} < GIT_MIN[1]) )); then
+        fail "git di $DEVLOOP_USER con DEVLOOP_PATH è ${BASH_REMATCH[1]}: devloop tick e run vogliono ${GIT_MIN[0]}.${GIT_MIN[1]} o successivo; $GIT_FIX"
+    else
+        ok "git di $DEVLOOP_USER con DEVLOOP_PATH: ${BASH_REMATCH[1]}"
     fi
 fi
 
@@ -1226,6 +1288,36 @@ say "  $SERVICE_NAME all'avvio della macchina: ${enabled:-sconosciuto}"
 killmode=$(systemctl show -p KillMode --value "$SERVICE_NAME" 2>/dev/null)
 if [ -n "$killmode" ] && [ "$killmode" != mixed ]; then
     fail "KillMode=$killmode: deve essere mixed"
+fi
+# [run] rest_dir dell'overlay (#729): devloop run e devloop pin leggono il riposo dei ruoli, la
+# pausa e la manutenzione dell'host da quella directory. Senza, o con un'altra, un servizio
+# avviato durante una pausa o una manutenzione fa tick e pin come se non ci fossero, e il comando
+# devloop dell'host rifiuta maintenance start.
+REST_EXPECTED="$COORDINATION_DIR/$COORDINATION_REST"
+rest_dir_found=$([ -f "$OVERLAY_FILE" ] && ! [ -L "$OVERLAY_FILE" ] \
+    && python3 -I -B - "$OVERLAY_FILE" <<'EOF'
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        table = tomllib.load(fh).get('run')
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(0)
+value = table.get('rest_dir') if isinstance(table, dict) else None
+if isinstance(value, str):
+    print(''.join(c if c.isprintable() else ' ' for c in value))
+EOF
+)
+if [ -z "$rest_dir_found" ]; then
+    fail "$OVERLAY_FILE non ha [run] rest_dir: devloop run e devloop pin non leggono il riposo dei ruoli, la pausa né la manutenzione dell'host, e maintenance start si rifiuta; scrivere rest_dir = \"$REST_EXPECTED\" in [run] e riavviare il servizio (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
+elif [[ $rest_dir_found != /* || /$rest_dir_found/ == */../* ]]; then
+    # realpath -s -m confronta sul testo: toglie '..' prima dei collegamenti simbolici e anche
+    # dopo una directory che manca, e completa un percorso relativo con la directory corrente,
+    # mentre devloop/rest.py apre il percorso com'è. Come maintenance start, si rifiutano.
+    fail "$OVERLAY_FILE ha [run] rest_dir = \"$rest_dir_found\", non un percorso assoluto senza componenti \"..\": devloop run e devloop pin potrebbero non leggere la pausa né la manutenzione dell'host da $REST_EXPECTED, e maintenance start si rifiuta; scrivere rest_dir = \"$REST_EXPECTED\" in [run] e riavviare il servizio (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
+elif [ "$(realpath -s -m -- "$rest_dir_found")" != "$(realpath -s -m -- "$REST_EXPECTED")" ]; then
+    fail "$OVERLAY_FILE ha [run] rest_dir = \"$rest_dir_found\", non $REST_EXPECTED: devloop run e devloop pin non leggono la pausa né la manutenzione dell'host, e maintenance start si rifiuta (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
+else
+    ok "$OVERLAY_FILE ha [run] rest_dir = \"$REST_EXPECTED\""
 fi
 
 # Il comando devloop dell'host (#588): l'involucro e il file di questo progetto, come li genera
