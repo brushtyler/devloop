@@ -37,6 +37,12 @@
 # pausa per ordine dell'operatore dal …», con il lavoro in attesa (le issue e le PR aperte della
 # coda dell'ultimo tick, che devloop run scrive nel file queue del flusso degli eventi), perché la
 # pausa non si dimentichi.
+# Con i ruoli spenti per ordine dell'operatore (#748: COORDINATION_DIR/rest/roles-off, di root,
+# che scrive solo `devloop --project <progetto> pause --roles-off` e che vale solo durante la
+# pausa, ops_roles_off di lib.sh) ogni ruolo è **spento**: le sessioni chiuse, i lock non tenuti,
+# i battiti vecchi, i segnali della sentinella e i messaggi nelle caselle non sono anomalie, né
+# avvisi. Del progetto, una volta per stato, un'informazione nel journal, «ruoli spenti per ordine
+# dell'operatore dal …»; li riaccende solo l'operatore, con `devloop resume`.
 # Durante la manutenzione dell'host (#705: COORDINATION_DIR/rest/maintenance, di root, che crea
 # solo `devloop --project <progetto> maintenance start`, ops_maintenance di lib.sh) un ruolo che
 # aspetta in manutenzione (lo stato "<inizio> manutenzione" e il lock) è **in manutenzione**: il
@@ -155,6 +161,11 @@ QUEUE=$STATE_PATH/$EVENTS_DIR/$EVENTS_QUEUE
 SENTINEL=''
 # L'inizio della pausa dell'operatore (#685), vuoto senza pausa.
 PAUSE=$(ops_pause_start) || PAUSE=''
+# I ruoli spenti per ordine dell'operatore (#748), solo durante la pausa: "<inizio> <ruoli>",
+# vuoto senza lo stato; il suo inizio e i ruoli di cui il comando ha chiuso la sessione.
+ROLES_OFF=$(ops_roles_off) || ROLES_OFF=''
+OFF_START='' OFF_ROLES=''
+[ -z "$ROLES_OFF" ] || read -r OFF_START OFF_ROLES <<<"$ROLES_OFF"
 # La manutenzione dell'host (#705), "<inizio> <scadenza> <sezioni>", vuota senza manutenzione; il
 # suo inizio, e se è scaduta.
 MAINT=$(ops_maintenance) || MAINT=''
@@ -334,6 +345,14 @@ beat() {
 # anomalia o fermo, in BEAT_KEY la chiave dello stato, in BEAT_WHY il perché; torna 1 se il
 # battito non si legge.
 state() {
+    # I ruoli spenti per ordine dell'operatore (#748): sessioni chiuse, lock non tenuti, segnali e
+    # messaggi senza risposta non sono anomalie; i messaggi si leggono alla ripresa.
+    if [ -n "$ROLES_OFF" ]; then
+        BEAT_STATE=spento
+        BEAT_KEY="spento@$OFF_START"
+        BEAT_WHY="spento per ordine dell'operatore dal $(utc "$OFF_START")"
+        return 0
+    fi
     if rest "$1"; then
         return 0
     fi
@@ -350,6 +369,8 @@ rm -f "$STATE/failed"
 NEW="supervisor=$SUPERVISOR_KEY coordinator=$COORDINATOR_KEY"
 # La pausa dell'operatore (#685) nello stato salvato, per dirla una volta per pausa.
 [ -z "$PAUSE" ] || NEW="$NEW pause=$PAUSE"
+# E i ruoli spenti (#748), per dirli una volta per stato.
+[ -z "$ROLES_OFF" ] || NEW="$NEW roles-off=$OFF_START"
 # E la manutenzione dell'host (#705), per dirla una volta al suo inizio e una alla scadenza.
 if [ -n "$MAINT" ]; then
     NEW="$NEW maintenance=$MAINT_START"
@@ -467,6 +488,11 @@ done
 # La pausa dell'operatore (#685): un'informazione, una volta per pausa, con il lavoro in attesa.
 if [ -n "$PAUSE" ] && [[ " $OLD " != *" pause=$PAUSE "* ]]; then
     say "informazione: $WHO: in pausa per ordine dell'operatore dal $(utc "$PAUSE"), $(waiting_work); la riprende solo l'operatore (devloop resume)"
+fi
+# I ruoli spenti (#748): un'informazione, una volta per stato.
+if [ -n "$ROLES_OFF" ] && [[ " $OLD " != *" roles-off=$OFF_START "* ]]; then
+    closed=${OFF_ROLES//-/nessuna}
+    say "informazione: $WHO: ruoli spenti per ordine dell'operatore dal $(utc "$OFF_START") (sessioni chiuse: ${closed// /, }): sessioni chiuse e lock non tenuti non sono anomalie, e i messaggi nelle caselle si leggono alla ripresa; li riaccende solo l'operatore (devloop resume)"
 fi
 # La manutenzione dell'host (#705): un'informazione, non un allarme, una volta per manutenzione;
 # alla scadenza, se nessuno l'ha chiusa, un allarme all'operatore, una volta. devloop notify lo

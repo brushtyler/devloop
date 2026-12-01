@@ -1435,6 +1435,101 @@ al tag che la contiene, con [la sua procedura](#un-progetto-con-la-sorgente-a-un
 della versione di prima il codice di prima. Le sessioni avviate con la variabile la tengono finché
 non si riavviano con lo `start-role.sh` di prima.
 
+## I ruoli spenti per ordine dell'operatore (#748)
+
+Il passo sull'host di #748, su un host con la pausa dell'operatore di
+[#685](#la-pausa-delloperatore-685) già fatta. In pausa le sessioni dei ruoli restavano aperte, e
+chiuderle a mano faceva segnalare al watchdog dei ruoli un'anomalia per ogni ruolo; `resume` non le
+riapriva. Con #748 l'operatore mette in pausa un progetto con i ruoli spenti, come root, con
+`devloop --project <progetto> pause --roles-off`: dopo la conferma della pausa di ogni sessione
+aperta il comando le chiude e scrive lo stato `$COORDINATION_DIR/rest/roles-off`, di root; il
+watchdog non segnala le sessioni chiuse, la sentinella non scrive segnali, e `resume` riavvia le
+sessioni chiuse con `ops/host/start-role.sh` prima di togliere lo stato e la pausa
+([ops/README.md](../README.md#10-coordinatore-facoltativo), "I ruoli spenti per ordine
+dell'operatore"). Servono quindi:
+
+- il file del progetto del comando `devloop` (`$DEVLOOP_PROJECTS_DIR/params-<progetto>.env`) con le
+  righe nuove `SUPERVISOR_USER`, `COORDINATOR_USER`, `WATCHDOG_OPS_DIR` e `ROLES_CHECKOUT`, e il
+  comando nuovo con `pause --roles-off`: senza, `pause --roles-off` si ferma prima di toccare
+  qualcosa e chiede di rieseguire `setup-devloop.sh`; `pause`, `resume` e gli altri sottocomandi
+  funzionano come prima;
+- il parametro nuovo `ROLES_CHECKOUT` in `<parametri>`, facoltativo: il checkout di devloop
+  dell'operatore, di root o suo e non scrivibile dal gruppo né da altri, da cui `resume` esegue come
+  root `ops/host/start-role.sh` con i parametri della copia di root `WATCHDOG_OPS_DIR/params.env`.
+  Vuoto, `resume` non riavvia le sessioni: dice il comando per farlo ed esce con 2;
+- le copie di root nuove di `ops/` (con `lib.sh`, `host/role-watchdog.sh`, `host/role-sentinel.sh`
+  e `host/check-host.sh`), e la sentinella riavviata, che altrimenti gira ancora la copia di prima.
+
+Nessuna chiave nuova dell'overlay, nessuna unità, nessun sudoers e nessuna ACL nuovi: lo stato vive
+in `rest/`, come la pausa. Il codice di devloop non cambia: devloop mergia la PR di #748 come le
+altre, ma non fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il pin
+a mano ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 5.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #748), **per ogni progetto
+dell'host** con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF`
+al tag successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **`ROLES_CHECKOUT`**, solo se l'operatore lo vuole: in `<parametri>` la riga
+   `ROLES_CHECKOUT=<checkout>`, il checkout da cui l'operatore avvia le sessioni dei ruoli. Lo
+   sceglie l'operatore; l'agent dell'host non lo scrive da sé;
+
+2. **il loop fermo**: `systemctl stop <SERVICE_NAME>`. Le sessioni dei ruoli restano;
+
+3. **il comando `devloop` e il file del progetto**, prima con `--dry-run`: le azioni nuove sono la
+   riscrittura del file del progetto e del comando. Un'altra azione che il passo non spiega vuol
+   dire che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+4. **le copie di root di `ops/`**, prima con `--dry-run`: le azioni nuove sono solo le copie
+   (`SUPERVISOR_OPS_DIR`, `COORDINATOR_OPS_DIR`, `WATCHDOG_OPS_DIR`), con i parametri nuovi;
+   `setup-coordinator.sh` si esegue solo se il progetto ha il coordinatore, e trova già fatto ciò
+   che `setup-supervisor.sh` ha fatto; poi la sentinella riavviata sulla copia nuova:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   sudo systemctl restart devloop-role-sentinel@<progetto>.service
+   ```
+
+   `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`;
+
+5. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop pin origin/main` (con più progetti
+   `devloop --project <progetto> pin origin/main`), poi `systemctl start <SERVICE_NAME>`. Il pin a
+   mano fa riprendere il pin automatico;
+
+6. **la verifica**: nessun `ERRORE`, nel passo *Comando devloop* le righe `ok: … coincide con
+   ops/host/devloop-command` e `… devloop-command-project`, e la riga
+   `devloop-role-sentinel@<progetto>.service è attivo`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+I ruoli li spegne e li riaccende solo l'operatore, di persona: l'agent dell'host non esegue `pause
+--roles-off` né `resume`, nemmeno per provarli, e non scrive né toglie `rest/roles-off`. La prova,
+se l'operatore la vuole, su un progetto senza lavoro: `devloop --project <progetto> pause
+--roles-off`, con le righe `sessione … chiusa` e `ruoli del progetto … spenti`; dopo qualche minuto,
+nel journal del watchdog (`journalctl -u devloop-role-watchdog@<progetto>`) la riga `informazione:
+… ruoli spenti per ordine dell'operatore dal …` e nessun avviso; poi `devloop --project <progetto>
+resume`, con le righe `riavvio il …` e `Sessione avviata` di `start-role.sh`, il servizio di nuovo
+attivo e i ruoli che si svegliano con una riga `ripresa:`.
+
+**Rollback**: senza ruoli spenti in corso (`devloop --project <progetto> resume`, se serve), il
+passo 3 e il passo 4 dal checkout della versione di prima rimettono il comando, il file del
+progetto e le copie di prima, e il pin della versione di prima il codice di prima. Uno stato
+lasciato da togliere a mano si toglie come root con `rm <COORDINATION_DIR>/rest/roles-off`, con la
+pausa (`rm <COORDINATION_DIR>/rest/pause`), poi `systemctl start <SERVICE_NAME>` e le sessioni con
+`ops/host/start-role.sh`.
+
 ## La manutenzione senza `rest_dir` (#729)
 
 Il passo sull'host di #729, su un host con la manutenzione dell'host di

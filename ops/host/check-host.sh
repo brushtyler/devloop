@@ -1265,6 +1265,11 @@ pause=$(ops_pause_start) || pause=''
 if [ -n "$pause" ]; then
     say "  in pausa per ordine dell'operatore dal $(date -u -d "@$pause" +%Y-%m-%dT%H:%M:%SZ): devloop run non parte finché l'operatore non la toglie (devloop resume)"
 fi
+# I ruoli spenti per ordine dell'operatore (#748): le sessioni dei ruoli chiuse sono lo stato.
+roles_off=$(ops_roles_off) || roles_off=''
+if [ -n "$roles_off" ]; then
+    say "  ruoli spenti per ordine dell'operatore dal $(date -u -d "@${roles_off%% *}" +%Y-%m-%dT%H:%M:%SZ): le loro sessioni sono chiuse finché l'operatore non li riaccende (devloop resume)"
+fi
 # La manutenzione dell'host (#705): il servizio fermo è la manutenzione, finché non la si chiude.
 maintenance=$(ops_maintenance) || maintenance=''
 if [ -n "$maintenance" ]; then

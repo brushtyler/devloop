@@ -153,7 +153,10 @@ adds no message in the mailboxes: the roles read it from its state (choice M1).
 - Never start devloop's loop again before the procedure says so.
 - Never pause or resume a project (`devloop --project <project> pause` or `resume`, #685), nor
   write or remove `rest/pause` of the mailbox: only the operator opens and closes the pause, in
-  person. A procedure that meets a pause in progress stops and asks the operator.
+  person. A procedure that meets a pause in progress stops and asks the operator. The same for
+  the roles off (#748): never run `pause --roles-off`, never write or remove `rest/roles-off`,
+  and never start a session of a role while they are off (`start-role.sh`): the operator's
+  `resume` starts them again. Never choose `ROLES_CHECKOUT` of the parameters yourself.
 - Never open or close the maintenance of the host (#705) outside a section of
   `ops/host/migrate.md` the operator asked you to run (The maintenance of the host), and never
   write or remove `rest/maintenance` of the mailbox beyond what the procedure says.
