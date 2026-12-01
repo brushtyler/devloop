@@ -5846,9 +5846,14 @@ exec {shlex.quote(STAT)} "$@"''')
         (box / 'rest').mkdir(parents=True)
         box.chmod(0o3770)
         (box / 'rest').chmod(0o3770)
-        self.project('widget', service='devloop@widget', box=box, ack=ack)
+        clone = self.project('widget', service='devloop@widget', box=box, ack=ack)
         (self.bin / 'chmod').unlink(missing_ok=True)
         self.rest = box / 'rest'
+        # The overlay with [run] rest_dir, from which devloop run and devloop pin read the
+        # maintenance (#729).
+        self.overlay = clone / '.devloop/config.local.toml'
+        self.overlay.parent.mkdir()
+        self.overlay.write_text(f'[run]\nrest_dir = "{self.rest}"\n')
         maintenance = self.rest / 'maintenance'
         quoted = shlex.quote(str(maintenance))
         self.shim('systemctl', f'''if [ -e {quoted} ]; then at="$(cut -d' ' -f2,3 {quoted})"; else at=none; fi
@@ -5953,7 +5958,6 @@ exec {shlex.quote(STAT)} "$@"''')
         # lock, just before current moves, and refuses).
         self.maintained_project()
         state = self.tmp / 'clones/widget/.devloop'
-        state.mkdir()
         lock = state / 'pin.lock'
         lock.touch()
         pin = subprocess.Popen(['flock', '-x', str(lock), 'sleep', '3'])
@@ -5988,7 +5992,6 @@ exec {shlex.quote(STAT)} "$@"''')
         self.command.write_text(text.replace('\nPIN_WAIT=600\n', '\nPIN_WAIT=1\n'))
         maintenance = self.maintained_project(ack='30')
         state = self.tmp / 'clones/widget/.devloop'
-        state.mkdir()
         lock = state / 'pin.lock'
         lock.touch()
         pin = subprocess.Popen(['flock', '-x', str(lock), 'sleep', '30'])
@@ -6028,6 +6031,56 @@ exec {shlex.quote(STAT)} "$@"''')
                       'setup-devloop.sh', done.stderr)
         self.assertFalse(maintenance.exists())
         self.assertEqual(self.mutating_calls(), [])
+
+    def test_maintenance_start_needs_rest_dir_in_the_overlay(self):
+        # #729: devloop run and devloop pin read the maintenance from [run] rest_dir of the
+        # overlay. Without it, or with another directory, a service started during the
+        # maintenance would tick and pin as if there were none: start refuses, naming the key,
+        # before it writes anything or stops the service.
+        maintenance = self.maintained_project()
+        hint = (f'scrivere in [run] rest_dir = "{self.rest}" (ops/host/migrate.md, "Il riposo '
+                'dei ruoli (#684)", passo 3)')
+        # A '..' that os.path.normpath would drop on the text, while devloop/rest.py opens the
+        # path as it is: after a missing directory it does not resolve, and after a symbolic link
+        # it reaches the parent of the link's target, here another directory with its rest/.
+        box = self.rest.parent
+        elsewhere = self.tmp / 'elsewhere'
+        (elsewhere / 'deep').mkdir(parents=True)
+        (elsewhere / 'rest').mkdir()
+        (box / 'jump').symlink_to(elsewhere / 'deep')
+        dots = 'con un componente ".." che devloop run e devloop pin risolvono sul filesystem'
+        for text, why in (
+                (f'[run]\nrest_dir = "{box}/missing/../rest"\n',
+                 f'ha [run] rest_dir = "{box}/missing/../rest", {dots}'),
+                (f'[run]\nrest_dir = "{box}/jump/../rest"\n',
+                 f'ha [run] rest_dir = "{box}/jump/../rest", {dots}'),
+                ('[run]\nrest_dir = "rest"\n',
+                 'ha [run] rest_dir = "rest", non la directory del riposo'),
+                (None, 'non esiste o non è un file regolare, quindi non ha [run] rest_dir'),
+                ('[agent_user]\nname = "devloop-agent"\n', 'non ha [run] rest_dir'),
+                ('[run]\nalert_issue = 7\n', 'non ha [run] rest_dir'),
+                ('[run]\nrest_dir = ""\n', 'non ha [run] rest_dir'),
+                ('[run]\nrest_dir = "/elsewhere/rest"\n',
+                 'ha [run] rest_dir = "/elsewhere/rest", non la directory del riposo'),
+                ('[run\n', 'non si legge (un TOML non valido?)')):
+            with self.subTest(overlay=text):
+                if text is None:
+                    self.overlay.unlink()
+                else:
+                    self.overlay.write_text(text)
+                done = self.devloop('maintenance', 'start', self.SECTIONS)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(f'devloop: {self.overlay} {why}', done.stderr)
+                self.assertIn('devloop run e devloop pin non leggerebbero la manutenzione, che '
+                              'non si apre', done.stderr)
+                self.assertIn(hint, done.stderr)
+                self.assertFalse(maintenance.exists())
+                self.assertEqual(self.mutating_calls(), [])
+        # The same directory, written with a trailing slash, is rest_dir.
+        self.overlay.write_text(f'[run]\nrest_dir = "{self.rest}/"\n')
+        done = self.devloop('maintenance', 'start', self.SECTIONS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(maintenance.exists())
 
     def test_maintenance_start_refuses_an_open_maintenance_or_pause(self):
         maintenance = self.maintained_project()
@@ -6438,13 +6491,15 @@ class CheckHostTests(OpsTestCase):
         # directory of the repository locks (ADR 0006, R8).
         self.locks = self.tmp / 'locks/repos'
         self.lock_dir(self.locks)
+        # The mailbox between supervisor and coordinator (#543), as setup-supervisor.sh leaves
+        # it, owned by the user of the tests instead of root; rest_dir of the overlay is its
+        # rest/ (#729).
+        self.box = self.tmp / 'coordination'
         (state / 'config.local.toml').write_text(f'repo_lock_dir = "{self.locks}"\n'
-                                                 '[agent_user]\nname = "root"\n')
+                                                 '[agent_user]\nname = "root"\n'
+                                                 f'[run]\nrest_dir = "{self.box}/rest"\n')
         (state / 'config.local.toml').chmod(0o600)  # as setup-devloop.sh writes it (#573)
         (state / 'project.toml').write_text('')
-        # The mailbox between supervisor and coordinator (#543), as setup-supervisor.sh leaves
-        # it, owned by the user of the tests instead of root.
-        self.box = self.tmp / 'coordination'
         for path in self.box_dirs():
             path.mkdir(parents=True)
             os.chown(path, -1, os.getgid())
@@ -8380,7 +8435,8 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
 
     def test_an_overlay_without_the_agent_user_is_an_error(self):
         (self.state / 'config.local.toml').write_text(f'repo_lock_dir = "{self.locks}"\n'
-                                                      '[merge]\nmode = "off"\n')
+                                                      '[merge]\nmode = "off"\n'
+                                                      f'[run]\nrest_dir = "{self.box}/rest"\n')
         done, errors = self.check()
         self.assertEqual(done.returncode, 1)
         self.assertEqual(errors, [f'  ERRORE: {self.state}/config.local.toml non imposta '
@@ -8539,6 +8595,52 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
                       done.stdout)
         self.assertNotIn('ATTENZIONE: devloop non è attivo', done.stdout)
 
+    def test_an_overlay_without_rest_dir_is_an_error(self):
+        # #729: devloop run and devloop pin read the rest, the pause and the maintenance from
+        # [run] rest_dir of the overlay; without it, or with another directory, a service
+        # started during a maintenance ticks and pins as if there were none.
+        overlay = self.state / 'config.local.toml'
+        rest = f'{self.box}/rest'
+        done, errors = self.check('--no-apps')
+        self.assertEqual(errors, [], done.stdout)
+        self.assertIn(f'  ok: {overlay} ha [run] rest_dir = "{rest}"\n', done.stdout)
+        overlay.write_text(f'repo_lock_dir = "{self.locks}"\n[agent_user]\nname = "root"\n'
+                           f'[run]\nrest_dir = "{rest}/"\n')
+        done, errors = self.check('--no-apps')
+        self.assertEqual(errors, [], done.stdout)
+        base = f'repo_lock_dir = "{self.locks}"\n[agent_user]\nname = "root"\n'
+        missing = (f'  ERRORE: {overlay} non ha [run] rest_dir: devloop run e devloop pin non '
+                   "leggono il riposo dei ruoli, la pausa né la manutenzione dell'host, e "
+                   f'maintenance start si rifiuta; scrivere rest_dir = "{rest}" in [run] e '
+                   'riavviare il servizio (ops/host/migrate.md, "Il riposo dei ruoli (#684)", '
+                   'passo 3)')
+        other = (f'  ERRORE: {overlay} ha [run] rest_dir = "/elsewhere/rest", non {rest}: '
+                 "devloop run e devloop pin non leggono la pausa né la manutenzione dell'host, "
+                 'e maintenance start si rifiuta (ops/host/migrate.md, "Il riposo dei ruoli '
+                 '(#684)", passo 3)')
+        # check-host.sh compares on the text (realpath -s -m), so it refuses what it cannot
+        # compare so: a '..', which realpath drops before the symbolic links and after a missing
+        # directory, and a relative path, which it completes with the current directory.
+        self.box.joinpath('jump').symlink_to(self.tmp, target_is_directory=True)
+        unresolved = [f'{self.box}/missing/../rest', f'{self.box}/jump/../rest', 'rest']
+        cases = [(base, missing), (base + '[run]\nalert_issue = 7\n', missing),
+                 (base + '[run]\nrest_dir = "/elsewhere/rest"\n', other)]
+        for value in unresolved:
+            cases.append((base + f'[run]\nrest_dir = "{value}"\n',
+                          f'  ERRORE: {overlay} ha [run] rest_dir = "{value}", non un percorso '
+                          'assoluto senza componenti "..": devloop run e devloop pin potrebbero '
+                          "non leggere la pausa né la manutenzione dell'host da "
+                          f'{rest}, e maintenance start si rifiuta; scrivere rest_dir = '
+                          f'"{rest}" in [run] e riavviare il servizio (ops/host/migrate.md, '
+                          '"Il riposo dei ruoli (#684)", passo 3)'))
+        for text, error in cases:
+            with self.subTest(overlay=text):
+                overlay.write_text(text)
+                done, errors = self.check('--no-apps')
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(errors, [error])
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_a_missing_unit_is_an_error(self):
         (self.tmp / 'systemd/devloop.service').unlink()
         done, errors = self.check()
@@ -8566,7 +8668,8 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         self.assertIn(f'  ERRORE: {self.locks} è di {ME}, deve essere di root\n', done.stdout)
 
     def test_a_missing_repository_lock_is_an_error(self):
-        (self.state / 'config.local.toml').write_text('[agent_user]\nname = "root"\n')
+        (self.state / 'config.local.toml').write_text('[agent_user]\nname = "root"\n'
+                                                      f'[run]\nrest_dir = "{self.box}/rest"\n')
         self.locks.chmod(0o770)
         (self.tmp / 'tmpfiles.d/devloop-repos.conf').unlink()
         done, errors = self.check()

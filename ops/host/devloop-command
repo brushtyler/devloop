@@ -22,7 +22,9 @@
 #
 # maintenance start "<sezioni>" e maintenance end (#705): la manutenzione dell'host, che
 # accompagna un passo sull'host (le sezioni di ops/host/migrate.md) e si chiude alla sua fine.
-# start si rifiuta con una manutenzione o una pausa già aperte; crea in modo esclusivo, come root,
+# start si rifiuta con una manutenzione o una pausa già aperte, e se [run] rest_dir dell'overlay
+# del progetto non è COORDINATION_DIR/rest (#729: senza, devloop run e devloop pin non leggono la
+# manutenzione, e un servizio avviato durante il passo farebbe tick e pin); crea in modo esclusivo, come root,
 # COORDINATION_DIR/rest/maintenance ("<inizio> manutenzione - <sezioni>", 644 di root), poi ferma
 # il servizio e scrive la scadenza, MAINTENANCE_TIMEOUT secondi (due ore) dopo lo stop; aspetta che
 # finisca un pin già in corso (il lock dei pin, STATE_PATH/pin.lock: devloop pin ricontrolla la
@@ -252,6 +254,48 @@ put_maintenance() {
     return 1
 }
 
+# overlay_rest_dir OVERLAY REST: [run] rest_dir di OVERLAY, l'overlay del progetto, è REST (a meno
+# di os.path.normpath), la directory dove questo comando scrive la pausa e la manutenzione e da
+# cui devloop run e devloop pin le leggono (#729). Altrimenti esce con 1 e rest_dir_why dice
+# perché. Un componente '..' si rifiuta: normpath lo toglie sul testo, mentre devloop/rest.py apre
+# il percorso com'è, e il filesystem lo risolve dopo i collegamenti simbolici e solo se la
+# directory prima esiste; senza '..', normpath toglie solo '.', le barre doppie e quella finale,
+# che non cambiano la directory. Root legge l'overlay come check-host.sh, con tomllib, senza
+# eseguirne nulla.
+overlay_rest_dir() {
+    local found
+    rest_dir_why=''
+    if ! [ -f "$1" ] || [ -L "$1" ]; then
+        rest_dir_why='non esiste o non è un file regolare, quindi non ha [run] rest_dir'
+        return 1
+    fi
+    found=$(python3 -I -B - "$1" "$2" <<'EOF'
+import os, sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        table = tomllib.load(fh).get('run')
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(3)
+value = table.get('rest_dir') if isinstance(table, dict) else None
+if not isinstance(value, str) or not value:
+    sys.exit(4)
+if '..' in value.split('/'):
+    print(''.join(c if c.isprintable() else ' ' for c in value))
+    sys.exit(6)
+if os.path.normpath(value) != os.path.normpath(sys.argv[2]):
+    print(''.join(c if c.isprintable() else ' ' for c in value))
+    sys.exit(5)
+EOF
+    ) && return 0
+    case $? in
+        4) rest_dir_why='non ha [run] rest_dir' ;;
+        5) rest_dir_why="ha [run] rest_dir = \"$found\", non la directory del riposo del progetto" ;;
+        6) rest_dir_why="ha [run] rest_dir = \"$found\", con un componente \"..\" che devloop run e devloop pin risolvono sul filesystem, non sul testo" ;;
+        *) rest_dir_why='non si legge (un TOML non valido?), quindi [run] rest_dir non si verifica' ;;
+    esac
+    return 1
+}
+
 # note TESTO: una riga dell'output e del log di sistema (logger), per la manutenzione.
 note() {
     printf 'devloop: %s\n' "$1"
@@ -289,6 +333,12 @@ if [ "$1" = maintenance ]; then
             # Lo state_dir del progetto, con il lock dei pin che start aspetta.
             [[ $STATE_PATH =~ ^/[A-Za-z0-9._/-]+$ ]] \
                 || die "$file: manca STATE_PATH, o non è valido, che maintenance start usa: rieseguire setup-devloop.sh (ops/host/migrate.md, \"La manutenzione dell'host (#705)\")"
+            # Il loop e il pin leggono la manutenzione da [run] rest_dir dell'overlay (#729):
+            # senza la chiave, o con un'altra directory, un servizio avviato durante la
+            # manutenzione (a mano, al riavvio, da un timer) farebbe tick e pin come se non ci
+            # fosse. Prima di toccare qualcosa.
+            overlay_rest_dir "$STATE_PATH/config.local.toml" "$rest" \
+                || die "$STATE_PATH/config.local.toml $rest_dir_why: devloop run e devloop pin non leggerebbero la manutenzione, che non si apre; scrivere in [run] rest_dir = \"$rest\" (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3) e riavviare il servizio, poi ripetere devloop --project $project maintenance start"
             if pause_valid; then
                 die "il progetto $project è in pausa dal $(utc "$start"): la manutenzione non si apre durante la pausa dell'operatore, che la toglie con devloop --project $project resume"
             fi
