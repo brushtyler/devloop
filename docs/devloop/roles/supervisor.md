@@ -506,10 +506,11 @@ coordinator in the mailbox.
   line of `run.log` you find at the periodic check) are yours to judge (#761): compare the
   measures with the `verification` records of the latest runs. A problem of the suite (a
   duration or a growth of the same category, a memory peak with a quiet host, a process of the
-  tests killed) is such an issue, a proposal, with the measures of the records and measurable
-  criteria (the duration, or the peak, to get back under). A contention or a lack of memory of
-  the host (a high load already before the run, little memory available while the suite stays
-  as it was) goes to the operator in `to-operator/`, with the measures and without the details
+  tests killed, an OOM kill with a high peak of the suite) is such an issue, a proposal, with the
+  measures of the records and measurable criteria (the duration, or the peak, to get back under).
+  A contention or a lack of memory of the host (a high load already before the run, little
+  memory available while the suite stays as it was, an OOM kill with a low peak of the suite)
+  goes to the operator in `to-operator/`, with the measures and without the details
   of the host. Noise, such as a single run beside a long one of another action, you note in the
   journal, and nothing else. The
   coordinator authorizes it with `/devloop authorize`, and the dispatcher records it and removes

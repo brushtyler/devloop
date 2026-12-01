@@ -416,9 +416,16 @@ TEXTS = Catalog(
         'test_cost_growth': ('\n- `growth`: {percent}% longer than the median of the comparable '
                              'runs'),
         'test_cost_memory': '\n- `memory`: sampled peak at {percent}% of the RAM',
-        'test_cost_signal': '\n- `signal`: `{signal}`, established',
+        'test_cost_signal_shell': ('\n- `signal`: `{signal}` terminated the shell of the '
+                                   'command, established'),
+        'test_cost_signal_process': ('\n- `signal`: `{signal}` terminated a process of the '
+                                     'tests, established (its exit status, seen before its '
+                                     'parent collected it)'),
         'test_cost_signal_hint': ('\n- `signal`: `{signal}`, a hint of the shell (exit status '
                                   '128 + N), not established'),
+        'test_cost_oom': ('\n- `oom`: the OOM killer of the kernel killed {count} processes on '
+                          'the host during the run, of the tests or not: the count of the kernel '
+                          'does not say whose'),
         'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
         'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
                            'with something else, not necessarily a problem of the suite'),
@@ -633,9 +640,16 @@ TEXTS = Catalog(
         'test_cost_growth': ('\n- `growth`: il {percent}% più lunga della mediana delle '
                              'esecuzioni confrontabili'),
         'test_cost_memory': '\n- `memory`: picco campionato al {percent}% della RAM',
-        'test_cost_signal': '\n- `signal`: `{signal}`, accertato',
+        'test_cost_signal_shell': ('\n- `signal`: `{signal}` ha terminato la shell del '
+                                   'comando, accertato'),
+        'test_cost_signal_process': ('\n- `signal`: `{signal}` ha terminato un processo dei '
+                                     'test, accertato (il suo stato di uscita, visto prima che '
+                                     'il processo padre lo raccogliesse)'),
         'test_cost_signal_hint': ('\n- `signal`: `{signal}`, indizio della shell (uscita '
                                   '128 + N), non accertato'),
+        'test_cost_oom': ('\n- `oom`: l\'OOM killer del kernel ha terminato {count} processi '
+                          'sull\'host durante l\'esecuzione, dei test o no: il conteggio del '
+                          'kernel non dice di chi'),
         'test_cost_timeout': ('\n- `timeout`: il comando ha raggiunto il suo limite di tempo ed '
                               'è stato terminato'),
         'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
@@ -1132,8 +1146,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self.cfg = cfg
         # The history of the cost of the local tests and its alerts (#761,
         # ``testcost.History``), in ``state_dir`` from ``devloop``; None: no measure is kept nor
-        # compared (``_test_cost``).
+        # compared (``_test_cost``). Its pending alerts are published by one thread at a time
+        # (``_flush_test_cost``).
         self.test_cost = test_cost
+        self._test_cost_lock = threading.Lock()
         # The notices to the operator outside GitHub (#593, ``notify.Notifier``), or None: the
         # ping of each alert on ``[run].alert_issue`` (``_ping_alert``).
         self.notifier = notifier
@@ -2508,6 +2524,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self._watch_journal()
             self._resume_publications()
             self._signal_dropped()
+            self._flush_test_cost()
             self._watch_main()
         self._transition_labels(dry_run)
         snap = self.snapshot()
@@ -2568,6 +2585,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._watch_journal()
         self._resume_publications()
         self._signal_dropped()
+        self._flush_test_cost()
         self._watch_main()
         self._transition_labels(False)
         snap = self.snapshot()
@@ -3228,17 +3246,22 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """Log an alert that raised ``exc``: tried again at the next tick when it certainly was
         not published; only reconciled by the outbox when its outcome is uncertain (its
         publication still pending covers ``covers``)."""
-        outbox = getattr(self.identities, 'outbox', None)
-        try:
-            pending = outbox is not None and any(k in outbox.alerts() for k in covers)
-        except GitHubError:
-            pending = isinstance(exc, GitHubUncertain)
-        if pending:
+        if self._alert_uncertain(exc, covers):
             self.log(f'  {what} on #{issue} has an uncertain outcome ({type(exc).__name__}): '
                      'the outbox reconciles it, and no other alert is published meanwhile')
         else:
             self.log(f'  {what} on #{issue} could not be published ({type(exc).__name__}): '
                      'tried again at the next tick')
+
+    def _alert_uncertain(self, exc, covers):
+        """Whether an alert that raised ``exc`` has an uncertain outcome: its publication,
+        which covers ``covers``, is still pending in the outbox, to reconcile. False: it
+        certainly was not published."""
+        outbox = getattr(self.identities, 'outbox', None)
+        try:
+            return outbox is not None and any(k in outbox.alerts() for k in covers)
+        except GitHubError:
+            return isinstance(exc, GitHubUncertain)
 
     def _signed(self, login):
         """Whether ``login`` signs as the dispatcher, as its other records do."""
@@ -3666,20 +3689,22 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _run_each(self, path, commands, category, where=None):
         """``(passed, tail, measures, duration_ms)`` of ``commands`` run one after the other in
         ``path``, each with its own ``test_timeout_seconds``, stopping at the first that fails.
-        Their cost, as one run of ``category`` (``testcost.CATEGORIES``), goes to the history
-        and is compared with the thresholds (#761, ``_test_cost``)."""
-        started = time.monotonic()
-        parts, ran = [], 0
+        The cost of each command, as one run of ``category`` (``testcost.CATEGORIES``), goes to
+        the history and is compared with the thresholds on its own (#761, ``_test_cost``);
+        ``measures`` and ``duration_ms`` are those of all of them, for the ``verification``
+        record."""
+        parts, duration = [], 0
         for command in commands:
+            started = time.monotonic()
             passed, tail = self.ws.run_tests(path, command, self.cfg.test_timeout_seconds)
-            parts.append(self._measures(path))
-            ran += 1
+            took = int((time.monotonic() - started) * 1000)
+            measured = self._measures(path)
+            parts.append(measured)
+            duration += took
+            self._test_cost(where, category, command, passed, took, measured)
             if not passed:
                 break
-        duration = int((time.monotonic() - started) * 1000)
-        measures = merge_measures(parts)
-        self._test_cost(where, category, ' && '.join(commands), passed, duration, measures, ran)
-        return passed, tail, measures, duration
+        return passed, tail, merge_measures(parts), duration
 
     def _measures(self, path):
         """The measures of the latest command in ``path`` (#761, ``Workspace.measures``), None
@@ -3687,50 +3712,97 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         read = getattr(self.ws, 'measures', None)
         return read(path) if callable(read) else None
 
-    def _test_cost(self, where, category, command, passed, duration_ms, measures, commands=1):
-        """Record a run of a local command in the history of the project (#761,
-        ``testcost.History``) and alert the supervisor of each threshold of ``[test_cost]`` it
-        exceeds whose kind was not alerted in the window (``_alert_test_cost``). Never raises,
-        never stops the step: a history that cannot be written is only logged. Nothing
-        without a history."""
+    def _test_cost(self, where, category, command, passed, duration_ms, measures):
+        """Record a run of one local command in the history of the project (#761,
+        ``testcost.History``); each threshold of ``[test_cost]`` it exceeds whose kind was
+        neither alerted in the window nor pending becomes a pending alert to the supervisor,
+        published at once (``_flush_test_cost``). Never raises, never stops the step: a history
+        that cannot be written is only logged. Nothing without a history."""
         if self.test_cost is None:
             return
-        run = cost_run(category, command, passed, duration_ms, measures, commands)
+        run = cost_run(category, command, passed, duration_ms, measures)
+        issue = self.cfg.run.alert_issue
         try:
-            due = self.test_cost.add(run, self.cfg.test_cost, self.cfg.test_timeout_seconds)
+            due = self.test_cost.add(run, self.cfg.test_cost, self.cfg.test_timeout_seconds,
+                                     where[0] if where else None)
         except OSError as exc:
             self.log(f'  the cost of the local tests is not recorded in the state_dir: '
                      f'{type(exc).__name__}')
             return
         if due:
-            self._alert_test_cost(where, run, due)
+            self.log(f'  WARNING: the cost of the local tests ({category}) is beyond '
+                     f'[test_cost]: {", ".join(due)}'
+                     + ('' if issue else '; no [run].alert_issue is configured: the alert is '
+                                         'kept only in the state_dir (test-cost.json) and in '
+                                         'this log'))
+        self._flush_test_cost()
 
-    def _alert_test_cost(self, where, run, due):
-        """The alert of the thresholds ``due`` that ``run`` exceeds (#761): to the supervisor,
-        on ``[run].alert_issue``, without the ping of the operator nor mentions. It is already
-        recorded in the history of the ``state_dir``, with its time, before it is published:
-        a publication that fails is only logged, never repeated in the window. Without
-        ``[run].alert_issue`` the log and the history are all: no comment wakes the
-        supervisor, who reads them at the periodic check."""
-        issue = self.cfg.run.alert_issue
-        self.log(f'  WARNING: the cost of the local tests ({run["category"]}) is beyond '
-                 f'[test_cost]: {", ".join(due)}'
-                 + ('' if issue else '; no [run].alert_issue is configured: the alert is kept '
-                                     'only in the state_dir (test-cost.json) and in this log'))
-        if not issue:
+    def _flush_test_cost(self):
+        """Publish the pending alerts of the cost of the local tests (#761,
+        ``testcost.History.pending``), each recorded alerted (``settle``) once published:
+        after each run, and at each tick for those whose publication failed. Each keeps its
+        key, named in its publication with the outbox (``_publish_alert``): one found
+        published is only recorded; one whose outcome is uncertain is left to the outbox,
+        which reconciles it, and published again only if it turns out never published; one
+        that certainly failed is published again. Without ``[run].alert_issue`` there is
+        nowhere to publish: the log and the history are all, and each is recorded alerted at
+        once. Never raises."""
+        if self.test_cost is None:
             return
+        with self._test_cost_lock:
+            issue = self.cfg.run.alert_issue
+            outbox = getattr(self.identities, 'outbox', None)
+            try:
+                pending = self.test_cost.pending()
+                states = outbox.alerts() if pending and outbox is not None and issue else {}
+            except GitHubError as exc:
+                self.log(f'  the alerts of the cost of the local tests are not checked: {exc}')
+                return
+            for entry in pending:
+                state = states.get(entry['key'])
+                if issue and state is not None and state != PUBLISHED:
+                    continue  # uncertain: the outbox reconciles it
+                if issue and state is None:
+                    try:
+                        self._publish_alert(issue, self._test_cost_body(entry), [entry['key']])
+                    except Exception as exc:  # its class, never its output
+                        if self._alert_uncertain(exc, [entry['key']]):
+                            self.log(f'  the alert of the cost of the local tests on #{issue} '
+                                     f'has an uncertain outcome ({type(exc).__name__}): the '
+                                     'outbox reconciles it, and no other alert is published '
+                                     'meanwhile')
+                        else:
+                            self.log(f'  the alert of the cost of the local tests on #{issue} '
+                                     f'could not be published ({type(exc).__name__}): tried '
+                                     'again at the next tick')
+                        continue
+                    self.log(f'  alert of the cost of the local tests published on #{issue}')
+                elif issue:
+                    self.log(f'  alert of the cost of the local tests found published on '
+                             f'#{issue}: recorded in the state_dir')
+                try:
+                    self.test_cost.settle(entry['key'])
+                except OSError as exc:
+                    self.log(f'  the alert of the cost of the local tests is not recorded in '
+                             f'the state_dir: {type(exc).__name__}')
+                    return
+
+    def _test_cost_body(self, entry):
+        """The alert of the pending ``entry`` (``testcost.History.pending``): to the
+        supervisor, on ``[run].alert_issue``, without the ping of the operator nor mentions."""
+        run, due, number = entry['run'], entry['due'], entry.get('number')
         t = TEXTS.texts(self.cfg.language)
         lines = ''
         for kind, detail in due.items():
-            key = ('test_cost_signal_hint' if kind == 'signal' and not detail['established']
+            key = (f'test_cost_signal_{detail.get("source")}' if kind == 'signal'
                    else f'test_cost_{kind}')
             lines += t(key, **detail)
 
         def shown(value, unit=''):
             return t('not_measured') if value is None else f'{value}{unit}'
-        body = publishable(dispatcher_header() + f'\n## {t("test_cost_title")}\n\n' + t(
-            'test_cost_text', category=run['category'],
-            where=t('test_cost_where', number=where[0]) if where else '', lines=lines,
+        return publishable(dispatcher_header() + f'\n## {t("test_cost_title")}\n\n' + t(
+            'test_cost_text', category=run.get('category'),
+            where=t('test_cost_where', number=number) if number else '', lines=lines,
             duration=round(run['duration_ms'] / 1000, 1),
             peak=shown(run.get('peak_memory_pct'), '%'),
             coverage=run.get('coverage') or 'none',
@@ -3739,15 +3811,6 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             mem_before=shown(run.get('mem_available_before_pct'), '%'),
             mem_after=shown(run.get('mem_available_after_pct'), '%'),
             window=f'{self.cfg.test_cost.window_hours:g}'))
-        covers = [f'test_cost:{kind}:{int(run["at"])}' for kind in due]
-        try:
-            self._publish_alert(issue, body, covers)
-        except Exception as exc:  # one attempt: its class, never its output
-            self.log(f'  the alert of the cost of the local tests on #{issue} could not be '
-                     f'published ({type(exc).__name__}): it stays in the state_dir and in this '
-                     'log')
-            return
-        self.log(f'  alert of the cost of the local tests published on #{issue}')
 
     def _verify(self, where, path, attempt):
         """Run the local tests (``_local_tests``); returns ``(passed, tail, entry, record)``.

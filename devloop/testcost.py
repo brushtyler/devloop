@@ -12,20 +12,28 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
   ``coverage`` says how much was seen: ``complete``, ``partial`` (a process of the tree could not
   be read), ``none`` (no sample: a command shorter than a sample, no ``/proc``);
 - how it ended: ``timeout``; ``signal``, the signal that terminated the shell of the command,
-  established; ``shell_signal``, a hint only: the shell exited with ``128 + N``, as it does when
-  one of its commands was terminated by signal ``N``. A ``SIGKILL`` is never attributed to the
-  OOM killer: nothing here proves it.
+  established; ``child_signal``, the signal that terminated another process of its tree,
+  established too: the exit status the kernel shows in ``<pid>/stat`` while that process waits,
+  a zombie, for its parent (a runner, a pool of workers) to collect it, read at a sample. Only
+  a zombie that lasts until a sample is seen, and only for a process of the same user as
+  devloop (the kernel shows the status of another user's process as 0): one its parent collects
+  at once, or one of the agent user, is not; ``shell_signal``, a hint only: the shell exited with
+  ``128 + N``, as it does when one of its commands was terminated by signal ``N``;
+  ``oom_kills``, how many processes the kernel's OOM killer killed on the whole host during the
+  run (``oom_kill`` of ``<proc>/vmstat``): of the tests or not, the count does not say. A
+  ``SIGKILL`` is never attributed to the OOM killer: only that count is.
 
 A value that could not be read is ``None``, never 0, and never stops the work.
 
 The measures are relative (percentages and ratios), so they may go in the public ``verification``
 record of the ledger (AGENTS.md, "Dettagli dell'host nei testi pubblici"). ``History`` keeps the
-latest ``HISTORY_LIMIT`` runs of the project in ``FILE`` of the ``state_dir``, with the alerts
-already given; ``exceeded`` compares a run with the thresholds of ``[test_cost]``
-(``Thresholds``) and with the median of the latest ``MEDIAN_OF`` successful runs of the same
-command and category, from ``MEDIAN_MIN`` of them. Each kind of problem (``KINDS``) is alerted
-once per project in ``window_hours``: the alert goes to the supervisor, never stops the queue
-and never pings the operator (``Dispatcher._test_cost``).
+latest ``HISTORY_LIMIT`` runs of the project in ``FILE`` of the ``state_dir``, each one command,
+with the alerts pending and those already given; ``exceeded`` compares a run with the thresholds
+of ``[test_cost]`` (``Thresholds``) and with the median of the latest ``MEDIAN_OF`` successful
+runs of the same command and category, from ``MEDIAN_MIN`` of them. Each kind of problem
+(``KINDS``) is alerted once per project in ``window_hours``: the alert goes to the supervisor,
+never stops the queue and never pings the operator (``Dispatcher._test_cost``); one whose
+publication failed is published again until it is.
 """
 
 import hashlib
@@ -35,6 +43,7 @@ import signal
 import statistics
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,20 +57,21 @@ FILE = 'test-cost.json'
 PREPARE, FULL, SELECTION, RETRY, BASE = 'prepare', 'full', 'selection', 'retry', 'base'
 CATEGORIES = (PREPARE, FULL, SELECTION, RETRY, BASE)
 # The kinds of problem, each alerted once per window.
-KINDS = ('duration', 'growth', 'memory', 'signal', 'timeout', 'load')
+KINDS = ('duration', 'growth', 'memory', 'signal', 'oom', 'timeout', 'load')
 # The keys of ``[test_cost]`` and their defaults (``Thresholds``).
 KEYS = ('duration_percent', 'growth_percent', 'memory_percent', 'load_per_cpu', 'window_hours')
 
 
 @dataclass(frozen=True)
 class Thresholds:
-    """``[test_cost]`` (#761), each a number above 0. ``duration_percent``: a run longer than
-    this share of ``test_timeout_seconds`` (of each of its commands). ``growth_percent``: a run
+    """``[test_cost]`` (#761), each a number above 0. ``duration_percent``: a run (one
+    command) longer than this share of ``test_timeout_seconds``. ``growth_percent``: a run
     longer than the median of the comparable runs by more than this. ``memory_percent``: a
     sampled peak above this share of the RAM. ``load_per_cpu``: a load average of one minute,
     divided by the CPUs, above this during the run: contention with something else, not
     necessarily a problem of the suite. ``window_hours``: how long an alert of a kind silences
-    the next ones of the same kind. A signal and a timeout are alerted with no threshold."""
+    the next ones of the same kind. A signal, an OOM kill and a timeout are alerted with no
+    threshold."""
     duration_percent: float = 80
     growth_percent: float = 50
     memory_percent: float = 75
@@ -111,12 +121,32 @@ def host(proc=PROC):
     return {'load_per_cpu': _round(load_per_cpu(), 2), 'mem_available_pct': _round(pct, 1)}
 
 
-def tree_rss(root, proc=PROC):
+def oom_kills(proc=PROC):
+    """The kernel's count of the OOM kills on the host since its start (``oom_kill`` of
+    ``<proc>/vmstat``, Linux 4.13 and later), or None."""
+    try:
+        with open(Path(proc) / 'vmstat', encoding='ascii', errors='replace') as fh:
+            for line in fh:
+                key, _, value = line.partition(' ')
+                if key == 'oom_kill':
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+# The exit status of a process in ``<pid>/stat`` (field 52, ``exit_code``, Linux 3.5 and
+# later), counted from the field after the name (field 3).
+EXIT_CODE = 52 - 3
+
+
+def tree_rss(root, proc=PROC, ended=None):
     """``(bytes, complete)``: the sum of the RSS of ``root`` and of its descendants that
     ``proc`` shows, and whether each could be read. ``(None, False)`` when ``root`` is not
-    there."""
+    there. ``ended``, a dict, receives ``{pid: signal number}`` for each descendant that is a
+    zombie terminated by a signal (``Meter``)."""
     page = os.sysconf('SC_PAGE_SIZE') if hasattr(os, 'sysconf') else 4096
-    parents, rss, complete = {}, {}, True
+    parents, rss, killed, complete = {}, {}, {}, True
     try:
         names = os.listdir(proc)
     except OSError:
@@ -131,6 +161,10 @@ def tree_rss(root, proc=PROC):
             pid = int(name)
             parents[pid] = int(fields[1])
             rss[pid] = int(fields[21]) * page
+            if fields[0] == b'Z' and len(fields) > EXIT_CODE:
+                status = int(fields[EXIT_CODE])
+                if os.WIFSIGNALED(status):
+                    killed[pid] = os.WTERMSIG(status)
         except FileNotFoundError:
             continue  # it ended meanwhile
         except (OSError, ValueError, IndexError):
@@ -148,6 +182,8 @@ def tree_rss(root, proc=PROC):
         seen.add(pid)
         total += rss.get(pid, 0)
         todo += children.get(pid, [])
+        if ended is not None and pid != root and pid in killed:
+            ended.setdefault(pid, killed[pid])
     return total, complete
 
 
@@ -160,14 +196,18 @@ class Meter:
         self.proc = proc
         self.before = host(proc)
         self.total = meminfo(proc)[0]
+        self.oom_before = oom_kills(proc)
         self.peak = None
         self.samples = 0
         self.complete = True
         self.load_max = self.before['load_per_cpu']
+        # The descendants seen terminated by a signal, ``{pid: signal number}``, in the order
+        # seen.
+        self.ended = {}
 
     def sample(self, pid):
         try:
-            rss, complete = tree_rss(pid, self.proc)
+            rss, complete = tree_rss(pid, self.proc, self.ended)
             load = load_per_cpu()
         except Exception:  # never kill the command for a measure
             self.complete = False
@@ -188,6 +228,10 @@ class Meter:
         peak = (self.peak * 100 / self.total if self.peak is not None and self.total else None)
         coverage = ('none' if not self.samples else 'complete' if self.complete else 'partial')
         established = hint = None
+        oom_after = oom_kills(self.proc)
+        ooms = (oom_after - self.oom_before
+                if oom_after is not None and self.oom_before is not None else None)
+        child = signal_name(next(iter(self.ended.values()))) if self.ended else None
         if not timeout and isinstance(returncode, int):
             if returncode < 0:
                 established = signal_name(-returncode)
@@ -199,7 +243,8 @@ class Meter:
                 'load_max': _round(max(loads), 2) if loads else None,
                 'mem_available_before_pct': self.before['mem_available_pct'],
                 'mem_available_after_pct': after['mem_available_pct'],
-                'timeout': bool(timeout), 'signal': established, 'shell_signal': hint}
+                'timeout': bool(timeout), 'signal': established, 'child_signal': child,
+                'shell_signal': hint, 'oom_kills': ooms}
 
 
 def signal_name(number):
@@ -215,8 +260,10 @@ def _max(values):
 
 
 def merge(parts):
-    """The measures of commands run one after the other (``Dispatcher._run_each``) as one run:
-    the host before the first and after the last, the highest peaks, the first signal."""
+    """The measures of commands run one after the other (``Dispatcher._run_each``) for its one
+    ``verification`` record: the host before the first and after the last, the highest peaks,
+    the first signal, the OOM kills of all. The history and the thresholds take each command on
+    its own."""
     parts = [p for p in parts if p]
     if not parts:
         return None
@@ -232,7 +279,15 @@ def merge(parts):
             'mem_available_after_pct': parts[-1]['mem_available_after_pct'],
             'timeout': any(p['timeout'] for p in parts),
             'signal': next((p['signal'] for p in parts if p['signal']), None),
-            'shell_signal': next((p['shell_signal'] for p in parts if p['shell_signal']), None)}
+            'child_signal': next((p['child_signal'] for p in parts if p.get('child_signal')),
+                                 None),
+            'shell_signal': next((p['shell_signal'] for p in parts if p['shell_signal']), None),
+            'oom_kills': _sum(p.get('oom_kills') for p in parts)}
+
+
+def _sum(values):
+    values = [v for v in values if v is not None]
+    return sum(values) if values else None
 
 
 def command_key(command):
@@ -240,11 +295,11 @@ def command_key(command):
     return hashlib.sha256(command.encode('utf-8')).hexdigest()[:16]
 
 
-def run_record(category, command, passed, duration_ms, measures, commands=1, at=None):
-    """One run of the history."""
+def run_record(category, command, passed, duration_ms, measures, at=None):
+    """One run of the history: one command, compared on its own."""
     return dict(measures or {}, at=time.time() if at is None else at, category=category,
-                command=command_key(command), commands=commands,
-                outcome='pass' if passed else 'fail', duration_ms=duration_ms)
+                command=command_key(command), outcome='pass' if passed else 'fail',
+                duration_ms=duration_ms)
 
 
 def median_of(run, runs):
@@ -262,7 +317,7 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     """``{kind: detail}`` of the thresholds ``run`` exceeds, against the earlier ``runs``."""
     found = {}
     duration = run.get('duration_ms')
-    allowed = timeout_seconds * 1000 * run.get('commands', 1)
+    allowed = timeout_seconds * 1000
     if (isinstance(duration, int) and allowed
             and duration > thresholds.duration_percent / 100 * allowed):
         found['duration'] = {'percent': round(duration * 100 / allowed)}
@@ -273,9 +328,15 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     peak = run.get('peak_memory_pct')
     if peak is not None and peak > thresholds.memory_percent:
         found['memory'] = {'percent': peak}
-    if run.get('signal') or run.get('shell_signal'):
-        found['signal'] = {'signal': run.get('signal') or run.get('shell_signal'),
-                           'established': bool(run.get('signal'))}
+    # The shell's signal, then another process's, both established; the hint of the shell last.
+    for source, key in (('shell', 'signal'), ('process', 'child_signal'),
+                        ('hint', 'shell_signal')):
+        if run.get(key):
+            found['signal'] = {'signal': run[key], 'source': source}
+            break
+    ooms = run.get('oom_kills')
+    if isinstance(ooms, int) and ooms > 0:
+        found['oom'] = {'count': ooms}
     if run.get('timeout'):
         found['timeout'] = {}
     load = run.get('load_max')
@@ -284,14 +345,30 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     return found
 
 
+def _empty():
+    return {'runs': [], 'alerts': {}, 'pending': []}
+
+
+def _is_pending(entry):
+    """Whether ``entry`` of the file is a pending alert ``History`` can publish."""
+    return (isinstance(entry, dict) and isinstance(entry.get('key'), str)
+            and isinstance(entry.get('due'), dict) and isinstance(entry.get('run'), dict))
+
+
 class History:
     """The runs and the alerts of a project (#761), in ``FILE`` of ``state_dir``, in memory
     without one. A file that cannot be read counts as empty; one that cannot be written is
-    logged by the caller, and the work goes on."""
+    logged by the caller, and the work goes on.
+
+    An alert goes through two states. ``add`` makes it **pending**, with a stable ``key``, the
+    run and the kinds it reports: a pending kind is not due again. ``settle`` records it
+    **alerted** once the alert is published (or there is nowhere to publish it): from the time
+    of its run, its kinds are silent for ``window_hours``. An alert whose publication failed
+    stays pending, and is published again with the same key (``Dispatcher._flush_test_cost``)."""
 
     def __init__(self, state_dir=None, clock=time.time):
         self._path = Path(state_dir) / FILE if state_dir is not None else None
-        self._memory = {'runs': [], 'alerts': {}}
+        self._memory = _empty()
         self._lock = threading.Lock()
         self.clock = clock
 
@@ -301,12 +378,14 @@ class History:
         try:
             data = json.loads(self._path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
-            return {'runs': [], 'alerts': {}}
+            return _empty()
         if not isinstance(data, dict):
-            return {'runs': [], 'alerts': {}}
+            return _empty()
         runs = data.get('runs') if isinstance(data.get('runs'), list) else []
         alerts = data.get('alerts') if isinstance(data.get('alerts'), dict) else {}
-        return {'runs': [r for r in runs if isinstance(r, dict)], 'alerts': alerts}
+        pending = data.get('pending') if isinstance(data.get('pending'), list) else []
+        return {'runs': [r for r in runs if isinstance(r, dict)], 'alerts': alerts,
+                'pending': [p for p in pending if _is_pending(p)]}
 
     def _write(self, data):
         self._memory = data
@@ -321,27 +400,46 @@ class History:
         with self._lock:
             return list(self._read()['runs'])
 
-    def add(self, run, thresholds, timeout_seconds):
+    def add(self, run, thresholds, timeout_seconds, number=None):
         """Record ``run``, the latest ``HISTORY_LIMIT`` kept; return the ``{kind: detail}`` it
-        exceeds whose kind was not alerted in the window, each now recorded as alerted.
-        ``OSError`` when the file cannot be written."""
+        exceeds whose kind was neither alerted in the window nor pending, now one pending
+        alert, of the issue or PR ``number``. ``OSError`` when the file cannot be written."""
         with self._lock:
             data = self._read()
             found = exceeded(run, data['runs'], thresholds, timeout_seconds)
             now = self.clock()
             window = thresholds.window_hours * 3600
+            waiting = {kind for p in data['pending'] for kind in p['due']}
             due = {}
             for kind, detail in found.items():
                 last = data['alerts'].get(kind)
                 at = last.get('at') if isinstance(last, dict) else None
-                if isinstance(at, (int, float)) and now - at < window:
+                if kind in waiting or isinstance(at, (int, float)) and now - at < window:
                     continue
                 due[kind] = detail
-                data['alerts'][kind] = {'at': now, 'detail': detail,
-                                        'category': run.get('category')}
+            if due:
+                data['pending'].append({'key': f'test_cost:{uuid.uuid4().hex[:16]}', 'at': now,
+                                        'due': due, 'run': run, 'number': number})
             data['runs'] = (data['runs'] + [run])[-HISTORY_LIMIT:]
             self._write(data)
             return due
+
+    def pending(self):
+        """The alerts not published yet, oldest first: ``{key, at, due, run, number}``."""
+        with self._lock:
+            return list(self._read()['pending'])
+
+    def settle(self, key):
+        """Record the pending alert ``key`` as alerted: each of its kinds, from the time of its
+        run. ``OSError`` when the file cannot be written."""
+        with self._lock:
+            data = self._read()
+            for entry in [p for p in data['pending'] if p['key'] == key]:
+                data['pending'].remove(entry)
+                for kind, detail in entry['due'].items():
+                    data['alerts'][kind] = {'at': entry.get('at'), 'detail': detail,
+                                            'category': entry['run'].get('category')}
+            self._write(data)
 
     def alerts(self):
         """The latest alert of each kind, ``{kind: {at, detail, category}}``."""

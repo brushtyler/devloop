@@ -33,20 +33,28 @@ GiB = 1024 ** 3
 # The measures of a quiet run: below every default threshold.
 QUIET = {'peak_memory_pct': 10.0, 'samples': 4, 'coverage': 'complete', 'load_before': 0.2,
          'load_after': 0.3, 'load_max': 0.4, 'mem_available_before_pct': 70.0,
-         'mem_available_after_pct': 69.5, 'timeout': False, 'signal': None, 'shell_signal': None}
+         'mem_available_after_pct': 69.5, 'timeout': False, 'signal': None,
+         'child_signal': None, 'shell_signal': None, 'oom_kills': 0}
 
 
-def fake_proc(root, total_kib=8 * 1024 * 1024, available_kib=4 * 1024 * 1024, processes=()):
-    """A ``/proc`` in ``root``: ``meminfo`` and, for each ``(pid, ppid, rss_pages)``, a
+def fake_proc(root, total_kib=8 * 1024 * 1024, available_kib=4 * 1024 * 1024, processes=(),
+              oom_kills=None):
+    """A ``/proc`` in ``root``: ``meminfo``, a ``vmstat`` with ``oom_kills``, and, for each
+    ``(pid, ppid, rss_pages)`` or ``(pid, ppid, rss_pages, wait_status)`` (a zombie), a
     ``<pid>/stat``; a pid with rss None has a ``stat`` that cannot be parsed."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     (root / 'meminfo').write_text(f'MemTotal:       {total_kib} kB\n'
                                   f'MemFree:        1 kB\n'
                                   f'MemAvailable:   {available_kib} kB\n')
-    for pid, ppid, pages in processes:
-        (root / str(pid)).mkdir()
-        fields = ['S', str(ppid)] + ['0'] * 19 + [str(pages)] + ['0'] * 10
+    if oom_kills is not None:
+        (root / 'vmstat').write_text(f'nr_free_pages 1\noom_kill {oom_kills}\npgfault 3\n')
+    for pid, ppid, pages, *status in processes:
+        (root / str(pid)).mkdir(exist_ok=True)
+        # Fields 3 to 52 of a real ``stat``: the state, the parent, the RSS (24), the exit
+        # status (52).
+        fields = (['Z' if status else 'S', str(ppid)] + ['0'] * 19 + [str(pages)]
+                  + ['0'] * 27 + [str(status[0] if status else 0)])
         text = (f'{pid} (a (b) c) ' + ' '.join(fields)) if pages is not None else 'garbage'
         (root / str(pid) / 'stat').write_text(text)
     return root
@@ -102,6 +110,45 @@ class MeterTests(unittest.TestCase):
         timed_out = Meter(proc).finish(None, timeout=True)
         self.assertEqual((timed_out['timeout'], timed_out['signal']), (True, None))
 
+    def test_a_process_of_the_tree_terminated_by_a_signal_is_seen_while_a_zombie(self):
+        # 100 (the shell) -> 101 (the runner) -> 102, killed by SIGKILL, not collected yet,
+        # and 103, ended normally; 200, killed too, is another process of the host.
+        proc = fake_proc(self.tmp / 'proc', processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 0, 9), (103, 101, 0, 1 << 8),
+            (200, 1, 0, 15)])
+        meter = Meter(proc)
+        meter.sample(100)
+        # The runner collects it and ends with a plain failure: the signal stays.
+        (proc / '102' / 'stat').unlink()
+        (proc / '102').rmdir()
+        meter.sample(100)
+        measures = meter.finish(1)
+        self.assertEqual((measures['signal'], measures['child_signal'],
+                          measures['shell_signal']), (None, 'SIGKILL', None))
+        self.assertEqual(measures['coverage'], 'complete')
+        self.assertEqual(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)['signal'],
+                         {'signal': 'SIGKILL', 'source': 'process'})
+        # A zombie that ended without a signal, or one outside the tree, is no signal.
+        quiet = Meter(fake_proc(self.tmp / 'other', processes=[
+            (100, 1, 10), (103, 100, 0, 1 << 8), (200, 1, 0, 9)]))
+        quiet.sample(100)
+        self.assertIsNone(quiet.finish(1)['child_signal'])
+
+    def test_the_oom_kills_of_the_kernel_during_the_run(self):
+        proc = fake_proc(self.tmp / 'proc', oom_kills=3)
+        meter = Meter(proc)
+        (proc / 'vmstat').write_text('oom_kill 5\n')
+        measures = meter.finish(1)
+        self.assertEqual(measures['oom_kills'], 2)
+        self.assertIsNone(measures['signal'])  # a count of the host, never a signal
+        self.assertEqual(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)['oom'],
+                         {'count': 2})
+        none = Meter(fake_proc(self.tmp / 'quiet', oom_kills=3)).finish(0)
+        self.assertEqual(none['oom_kills'], 0)
+        self.assertNotIn('oom', exceeded(dict(QUIET, **none), [], Thresholds(), 100))
+        # Without the counter (no vmstat, an older kernel): not reported, never 0.
+        self.assertIsNone(Meter(fake_proc(self.tmp / 'old')).finish(0)['oom_kills'])
+
     def test_a_sample_never_raises(self):
         meter = Meter(fake_proc(self.tmp / 'proc'))
         with mock.patch.object(testcost, 'tree_rss', side_effect=RuntimeError('boom')):
@@ -111,8 +158,10 @@ class MeterTests(unittest.TestCase):
     def test_commands_run_one_after_the_other_merge_into_one_run(self):
         first = dict(QUIET, peak_memory_pct=20.0, load_before=0.1, mem_available_before_pct=80.0)
         second = dict(QUIET, peak_memory_pct=30.0, load_after=0.9, coverage='partial',
-                      shell_signal='SIGKILL', mem_available_after_pct=40.0)
+                      shell_signal='SIGKILL', mem_available_after_pct=40.0,
+                      child_signal='SIGKILL', oom_kills=2)
         merged = testcost.merge([first, None, second])
+        self.assertEqual((merged['child_signal'], merged['oom_kills']), ('SIGKILL', 2))
         self.assertEqual(merged['peak_memory_pct'], 30.0)
         self.assertEqual((merged['load_before'], merged['load_after']), (0.1, 0.9))
         self.assertEqual((merged['mem_available_before_pct'], merged['mem_available_after_pct']),
@@ -147,6 +196,32 @@ class WorkspaceMeasureTests(unittest.TestCase):
             self.assertFalse(ws.run_tests(tmp, 'sleep 5', 1)[0])
             self.assertTrue(ws.measures(tmp)['timeout'])
 
+    def runner(self, collect_after):
+        """A runner that starts a worker, kills it with SIGKILL, collects it ``collect_after``
+        seconds later and fails with a plain exit status 1."""
+        script = ('import subprocess, sys, time; p = subprocess.Popen([\'sleep\', \'30\']); '
+                  f'time.sleep(0.6); p.kill(); time.sleep({collect_after}); p.wait(); '
+                  'sys.exit(1)')
+        return f'{sys.executable} -c "{script}"'
+
+    def test_a_worker_killed_while_the_runner_fails_with_status_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(tmp, '.state', 'main')
+            self.assertFalse(ws.run_tests(tmp, self.runner(1), 60)[0])
+            measures = ws.measures(tmp)
+            self.assertEqual((measures['signal'], measures['child_signal'],
+                              measures['shell_signal']), (None, 'SIGKILL', None))
+
+    def test_a_worker_its_runner_collects_at_once_is_not_seen(self):
+        # The limit (#761): the kernel gives the exit status only to the parent; a zombie
+        # collected before a sample leaves no trace an unprivileged reader can see.
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(tmp, '.state', 'main')
+            self.assertFalse(ws.run_tests(tmp, self.runner(0), 60)[0])
+            measures = ws.measures(tmp)
+            self.assertIsNone(measures['signal'])
+            self.assertGreater(measures['samples'], 0)
+
 
 class ThresholdTests(unittest.TestCase):
     """Each threshold, with simulated measures: beyond it a kind, below it none."""
@@ -166,8 +241,8 @@ class ThresholdTests(unittest.TestCase):
             'duration': (self.run_of(81_000), {'percent': 81}),
             'growth': (self.run_of(1600), {'percent': 60}),
             'memory': (self.run_of(peak_memory_pct=76.0), {'percent': 76.0}),
-            'signal': (self.run_of(signal='SIGKILL'), {'signal': 'SIGKILL',
-                                                       'established': True}),
+            'signal': (self.run_of(signal='SIGKILL'), {'signal': 'SIGKILL', 'source': 'shell'}),
+            'oom': (self.run_of(oom_kills=1), {'count': 1}),
             'timeout': (self.run_of(timeout=True), {}),
             'load': (self.run_of(load_max=1.5), {'load': 1.5}),
         }
@@ -176,7 +251,11 @@ class ThresholdTests(unittest.TestCase):
                 found = exceeded(run, history, Thresholds(), 100)
                 self.assertEqual(found.get(kind), detail)
         hint = exceeded(self.run_of(shell_signal='SIGKILL'), history, Thresholds(), 100)
-        self.assertEqual(hint['signal'], {'signal': 'SIGKILL', 'established': False})
+        self.assertEqual(hint['signal'], {'signal': 'SIGKILL', 'source': 'hint'})
+        child = exceeded(self.run_of(child_signal='SIGSEGV', shell_signal='SIGKILL'), history,
+                         Thresholds(), 100)
+        self.assertEqual(child['signal'], {'signal': 'SIGSEGV', 'source': 'process'})
+        self.assertEqual(set(testcost.KINDS), set(cases))
         # Just below each threshold: nothing.
         self.assertEqual(exceeded(self.run_of(80_000), [], Thresholds(), 100), {})
         for run in (self.run_of(1500), self.run_of(peak_memory_pct=75.0),
@@ -230,12 +309,18 @@ class HistoryTests(unittest.TestCase):
         # Relative values and a digest of the command, never its text nor a path.
         self.assertNotIn('make test', (self.state / testcost.FILE).read_text())
 
+    @staticmethod
+    def settle(history):
+        for entry in history.pending():
+            history.settle(entry['key'])
+
     def test_one_alert_per_kind_in_the_window(self):
         history = History(self.state, clock=lambda: self.now)
         for kind, run in (('memory', self.run_of(peak_memory_pct=90.0)),
                           ('timeout', self.run_of(timeout=True))):
             with self.subTest(kind=kind):
                 self.assertEqual(list(history.add(run, Thresholds(), 100)), [kind])
+                self.settle(history)
                 self.now += 3600
                 self.assertEqual(history.add(run, Thresholds(), 100), {})
                 # Persistent: a restart does not alert it again in the window.
@@ -243,6 +328,7 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual(again.add(run, Thresholds(), 100), {})
                 self.now += 24 * 3600
                 self.assertEqual(list(again.add(run, Thresholds(), 100)), [kind])
+                self.settle(again)
         self.assertEqual(set(history.alerts()), {'memory', 'timeout'})
         # A shorter window, from the configuration.
         self.now += 2 * 3600
@@ -250,11 +336,27 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(list(history.add(self.run_of(peak_memory_pct=90.0), short, 100)),
                          ['memory'])
 
+    def test_a_pending_alert_is_not_due_again_until_settled(self):
+        history = History(self.state, clock=lambda: self.now)
+        run = self.run_of(peak_memory_pct=90.0)
+        self.assertEqual(list(history.add(run, Thresholds(), 100, 7)), ['memory'])
+        (entry,) = History(self.state).pending()  # persistent, with a stable key
+        self.assertEqual((entry['due'], entry['number']), ({'memory': {'percent': 90.0}}, 7))
+        self.assertEqual(history.alerts(), {})  # not alerted yet
+        self.now += 48 * 3600  # still pending past the window: still one
+        self.assertEqual(history.add(run, Thresholds(), 100), {})
+        self.assertEqual([p['key'] for p in history.pending()], [entry['key']])
+        history.settle(entry['key'])
+        self.assertEqual(history.pending(), [])
+        # Alerted from the time of its run: past the window already, due again.
+        self.assertEqual(history.alerts()['memory']['at'], entry['at'])
+        self.assertEqual(list(history.add(run, Thresholds(), 100)), ['memory'])
+
     def test_below_the_thresholds_no_alert(self):
         history = History(self.state, clock=lambda: self.now)
         for _ in range(10):
             self.assertEqual(history.add(self.run_of(), Thresholds(), 100), {})
-        self.assertEqual(history.alerts(), {})
+        self.assertEqual((history.alerts(), history.pending()), ({}, []))
 
     def test_an_unreadable_file_counts_as_empty(self):
         (self.state / testcost.FILE).write_text('{not json')
@@ -356,12 +458,94 @@ class DispatcherAlertTests(unittest.TestCase):
         self.assertIn('no [run].alert_issue', warnings[0])
         self.assertIn('timeout', History(self.state).alerts())
 
-    def test_a_failed_publication_is_only_logged(self):
+    def test_a_publication_that_certainly_failed_is_published_again_once(self):
         d = self.make([dict(QUIET, peak_memory_pct=90.0)])
         self.gh.fail = lambda body: True
         passed, _, _ = d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
+        self.assertTrue(passed)  # never a stop
+        self.assertTrue([line for line in self.logs
+                         if 'could not be published (GitHubError): tried again' in line])
+        self.assertEqual(self.alerts(), [])
+        history = History(self.state)
+        (entry,) = history.pending()
+        self.assertNotIn('memory', history.alerts())  # not silenced: never published
+        # GitHub answers again; the next run beyond the same threshold publishes it, once.
+        self.gh.fail = None
+        d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
+        (body,) = self.alerts()
+        self.assertIn('`memory`', body)
+        self.assertIn('#7', body)
+        self.assertEqual(len(history.runs()), 2)
+        self.assertEqual(history.pending(), [])
+        self.assertEqual(history.alerts()['memory']['at'], entry['at'])
+        d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
+        self.assertEqual(len(self.alerts()), 1)  # then silent in the window
+
+    def test_a_failed_publication_is_tried_again_at_the_next_tick(self):
+        d = self.make([dict(QUIET, timeout=True)])
+        self.gh.fail = lambda body: True
+        d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
+        d._flush_test_cost()  # still failing: still pending
+        self.assertEqual((self.alerts(), len(History(self.state).pending())), ([], 1))
+        self.gh.fail = None
+        d.tick()
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertIn('`timeout`', self.alerts()[0])
+        self.assertEqual(History(self.state).pending(), [])
+
+    def test_an_alert_with_an_uncertain_outcome_is_left_to_the_outbox(self):
+        from types import SimpleNamespace
+
+        from test_devloop_outbox import OutboxGH, make
+        gh = OutboxGH()
+        gh.uncertain_writes, gh.read_fails = ['applied'], 1
+        box, client = make(gh, journal=Ledger(None, state_dir=self.state).journal)
+        cfg = dataclasses.replace(CFG, run=RunPolicy(alert_issue=99))
+        d = Dispatcher(cfg, client, MeasuredWS([QUIET]), FakeRunner(), log=self.logs.append,
+                       identities=SimpleNamespace(outbox=box),
+                       test_cost=History(self.state, clock=lambda: self.now))
+        d._test_cost((7, 'implement'), 'full', 'make test', True, 1000,
+                     dict(QUIET, peak_memory_pct=90.0))
+        self.assertEqual(len(gh.bodies(99)), 1)
+        self.assertTrue([line for line in self.logs
+                         if 'has an uncertain outcome (GitHubUncertain)' in line])
+        (entry,) = History(self.state).pending()
+        self.assertEqual(box.alerts(), {entry['key']: 'uncertain'})
+        d._flush_test_cost()  # the next tick, before the outbox settles it
+        self.assertEqual(len(gh.bodies(99)), 1)
+        self.assertEqual(box.resume(), [])
+        d._flush_test_cost()
+        self.assertIn('  alert of the cost of the local tests found published on #99: '
+                      'recorded in the state_dir', self.logs)
+        self.assertEqual(History(self.state).pending(), [])
+        self.assertIn('memory', History(self.state).alerts())
+        self.assertEqual(len(gh.sent), 1)  # one POST in all
+
+    def test_each_command_is_compared_on_its_own(self):
+        """R1-2: a command near its time limit followed by a short one is beyond
+        ``duration_percent`` of its own limit, and each command has its own history."""
+        clock = [0.0]
+
+        class Timed(MeasuredWS):
+            def run_tests(self, path, command, timeout):
+                clock[0] += {'slow': 90, 'fast': 1}[command]
+                return super().run_tests(path, command, timeout)
+
+        cfg = dataclasses.replace(CFG, run=RunPolicy(alert_issue=99), test_timeout_seconds=100)
+        self.gh = LedgerGH()
+        d = Dispatcher(cfg, self.gh, Timed([QUIET]), FakeRunner(), log=self.logs.append,
+                       test_cost=History(self.state, clock=lambda: self.now))
+        with mock.patch('devloop.dispatcher.time.monotonic', lambda: clock[0]):
+            passed, _, _ = d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1,
+                                        ['slow', 'fast'])
         self.assertTrue(passed)
-        self.assertTrue([line for line in self.logs if 'could not be published' in line])
+        runs = History(self.state).runs()
+        self.assertEqual([(r['command'], r['duration_ms']) for r in runs],
+                         [(testcost.command_key('slow'), 90_000),
+                          (testcost.command_key('fast'), 1000)])
+        (body,) = self.alerts()
+        self.assertIn('`duration`: il 90%', body)
+        self.assertIn('durata 90.0 s', body)
 
     def test_runs_are_categorised(self):
         d = self.make([QUIET])
@@ -369,8 +553,9 @@ class DispatcherAlertTests(unittest.TestCase):
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, 'python3 -m unittest x')
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, ['a', 'b'], retried=['t.x'])
         runs = History(self.state).runs()
-        self.assertEqual([r['category'] for r in runs], ['full', 'selection', 'retry'])
-        self.assertEqual(runs[-1]['commands'], 2)
+        self.assertEqual([r['category'] for r in runs], ['full', 'selection', 'retry', 'retry'])
+        self.assertEqual([r['command'] for r in runs[-2:]],
+                         [testcost.command_key('a'), testcost.command_key('b')])
 
     def test_the_verification_record_holds_the_measures(self):
         measured = dict(QUIET, peak_memory_pct=42.5, shell_signal='SIGKILL')

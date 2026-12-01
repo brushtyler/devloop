@@ -1271,8 +1271,9 @@ nothing is read. It is only a report: merges go on as before.
 
 The dispatcher measures each local test command it runs, and `[prepare] cmd` (#761): the
 duration, the sampled memory peak of its processes, the load and the memory available of the
-host before and after, a signal that terminated it, a timeout. The measures go in its
-`verification` record and in a history of the project in the `state_dir`. A run beyond a
+host before and after, a signal that terminated it or one of its processes, the OOM kills of the
+host, a timeout. The measures go in its `verification` record and in a history of the project in
+the `state_dir`, where each command is a run compared on its own. A run beyond a
 threshold of `[test_cost]`, or much slower than the comparable runs, gives one alert per kind of
 problem in a window (24 hours by default) on `[run].alert_issue`, for the supervisor: no ping to
 the operator, and the queue goes on. The supervisor judges it

@@ -71,7 +71,7 @@ FIX = 'fix'  # the ``register`` of the sections of a fix register, as reads expa
 # The measures of a ``verification`` (#761, ``testcost.Meter``), in the order they are shown.
 MEASURES = ('peak_memory_pct', 'coverage', 'samples', 'load_before', 'load_max', 'load_after',
             'mem_available_before_pct', 'mem_available_after_pct', 'timeout', 'signal',
-            'shell_signal')
+            'child_signal', 'shell_signal', 'oom_kills')
 _COMMENT_URL = re.compile(r'#issuecomment-(\d+)$')
 
 
@@ -647,7 +647,9 @@ TEXTS = Catalog(
         'mem_available_after_pct': 'Memory available after (% of the RAM)',
         'timeout': 'Time limit reached',
         'signal': 'Signal that terminated the shell (established)',
+        'child_signal': 'Signal that terminated another process of the tests (established)',
         'shell_signal': 'Signal of a command of the shell (hint)',
+        'oom_kills': 'OOM kills on the host during the run (of the tests or not)',
         'event': 'event `{event}`',
         'event_section': 'Event `{event}`',
         'checks': '| Check | Outcome | Actions run |',
@@ -738,7 +740,10 @@ TEXTS = Catalog(
         'mem_available_after_pct': 'Memoria disponibile dopo (% della RAM)',
         'timeout': 'Limite di tempo raggiunto',
         'signal': 'Segnale che ha terminato la shell (accertato)',
+        'child_signal': 'Segnale che ha terminato un altro processo dei test (accertato)',
         'shell_signal': 'Segnale di un comando della shell (indizio)',
+        'oom_kills': 'Processi terminati dall\'OOM killer sull\'host durante l\'esecuzione (dei '
+                     'test o no)',
         'event': 'evento `{event}`',
         'event_section': 'Evento `{event}`',
         'checks': '| Check | Esito | Run di Actions |',

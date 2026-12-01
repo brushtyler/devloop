@@ -862,7 +862,8 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 | Load | The one-minute load average divided by the CPUs available, before, after and the highest sampled during the run |
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
-| Signal | Established: the shell of the command was terminated by a signal. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N`. devloop never attributes a `SIGKILL` to the OOM killer: nothing it reads proves it |
+| Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, read from the exit status the kernel shows while the process waits, a zombie, for its parent to collect it, even when the runner then ends with a plain failure. Only what a sample finds is seen: a process its parent collects at once, or one of another user (the [agent user](#agent-user) runs the tests as itself, and the kernel shows its exit status as 0), is not; the kernel gives that status only to the parent. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |
+| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one |
 
 A value that could not be read is "not reported", never 0, and never stops the step. The
 measures are relative, percentages and ratios, never paths nor absolute sizes of the host
@@ -871,9 +872,11 @@ measures are relative, percentages and ratios, never paths nor absolute sizes of
 history; the modules run on the base commit, which have no record of their own, only in the
 history.
 
-**The history.** Each run is appended to `test-cost.json` of the `state_dir`, with its category
-(`prepare`, `full`, `selection` for the selected modules, `retry`, `base`), a digest of its
-command, its outcome, its duration and its measures. The file keeps the latest 200 runs of the
+**The history.** Each command run is a run of its own, appended to `test-cost.json` of the
+`state_dir`, with its category (`prepare`, `full`, `selection` for the selected modules, `retry`,
+`base`), a digest of its command, its outcome, its duration and its measures: when a step runs
+several commands one after the other, each is compared on its own, and its `verification`
+record holds them together. The file keeps the latest 200 runs of the
 project; one that cannot be read counts as empty, one that cannot be written is a line of the
 log. A duration is compared only with the runs of the same category and the same command: the
 median of the latest 20 successful runs among them, without a timeout, from 5 of them on.
@@ -884,23 +887,28 @@ Every key is optional, a number above 0; any other value or key stops devloop at
 
 | Key | Default | Alert when |
 |---|---|---|
-| `duration_percent` | `80` | The run lasts more than this percentage of `test_timeout_seconds` (of each of its commands) |
+| `duration_percent` | `80` | A command lasts more than this percentage of `test_timeout_seconds`, its own time limit |
 | `growth_percent` | `50` | A passing run lasts more than the median of the comparable runs by more than this percentage |
 | `memory_percent` | `75` | The sampled memory peak goes beyond this percentage of the RAM |
 | `load_per_cpu` | `1.0` | The highest load per CPU during the run goes beyond this: contention with something else on the host, not necessarily a problem of the suite |
 | `window_hours` | `24` | How long an alert of a kind silences the next ones of the same kind |
 
-An established signal or a hint of one (`signal`) and a timeout (`timeout`) are alerted with no
-threshold.
+An established signal or a hint of one (`signal`), an OOM kill on the host (`oom`) and a timeout
+(`timeout`) are alerted with no threshold.
 
-**The alert.** Each kind (`duration`, `growth`, `memory`, `signal`, `timeout`, `load`) is alerted
-once per project in `window_hours`, recorded with its time in `test-cost.json` before it is
-published, so a restart does not repeat it. The alert is a comment of the dispatcher on
+**The alert.** Each kind (`duration`, `growth`, `memory`, `signal`, `oom`, `timeout`, `load`) is
+alerted once per project in `window_hours`. An alert due is first kept pending in
+`test-cost.json`, with a key of its own, and a kind pending is not due again; once published it
+is recorded with the time of its run, and the window starts from there, also across a restart. A
+publication that certainly failed stays pending and is published again, with the same key,
+after the next run and at each tick, until it is; with the
+[outbox](protocol.md#publication-outbox), one whose outcome is uncertain is left to the outbox,
+which reconciles it: recorded if it turns out published, published again if it turns out never
+published. The alert is a comment of the dispatcher on
 `[run].alert_issue`, "Cost of the local tests beyond its thresholds" ("Costo dei test locali
 oltre le soglie" in Italian), with the kinds, the category, the number of the issue or PR and the
 measures of the run; it wakes the supervisor as the other alerts of the dispatcher do. It is for
-the supervisor: no ping of `[notify]`, no mention of the operator, and the queue goes on. A
-publication that fails is a line of the log, not repeated in the window. Without
+the supervisor: no ping of `[notify]`, no mention of the operator, and the queue goes on. Without
 `[run].alert_issue` the alert is only in `test-cost.json` and in a `WARNING` line of the log,
 which the supervisor reads at its periodic check: nothing wakes it at once. The load of the host
 given by several projects is outside: devloop sees only its own commands.
