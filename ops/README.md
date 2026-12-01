@@ -84,6 +84,30 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   esiste già, lo script si ferma e dice come entrarci; con `PROJECT` si ferma anche se l'utente
   del ruolo ha ancora la sessione con il nome di prima (`devloop-<ruolo>`), e dice come
   chiuderla. Serve `tmux` sull'host (`apt-get install tmux`).
+- **L'avvio si verifica (#745).** Per supervisore e coordinatore, dopo aver creato la sessione,
+  lo script aspetta che il ruolo sia partito davvero: il primo battito che `role-wait.sh` scrive
+  in `$COORDINATION_DIR/heartbeat/<ruolo>`, o il suo stato di riposo in
+  `$COORDINATION_DIR/rest/<ruolo>`, più recente dell'avvio, al più `--startup-timeout SECONDI`
+  (300 per default). Più recente vuol dire anche un file diverso da quello di prima dell'avvio
+  (inode e ora di modifica al nanosecondo): un battito della sessione precedente nello stesso
+  secondo non basta. Solo allora dice «Sessione avviata». Se il limite scade, esce con un errore:
+  le ultime righe del pannello (`tmux capture-pane`), il comando per entrare nella sessione, che
+  resta aperta, e quello per chiuderla. Le righe del pannello passano dallo stesso filtro di
+  `check-host.sh`: i valori dell'installazione diventano i nomi dei parametri, e ogni altro
+  percorso assoluto `<percorso dell'host>`. Se nel pannello c'è la domanda di fiducia della cartella
+  di Claude Code («Quick safety check: Is this a project you created or one you trust?»), lo dice,
+  e ricorda che l'opzione preselezionata è «No, exit»: un Invio senza scegliere l'altra chiude la
+  sessione. Se la sessione si chiude prima del battito (la CLI è uscita), lo script si ferma
+  subito e lo dice. Nei messaggi il battito si nomina con il parametro, non con il percorso
+  dell'host. La fiducia nella directory di lavoro non si registra prima dell'avvio nella
+  configurazione della CLI dell'utente del ruolo: la conferma resta all'operatore, la prima volta,
+  nella sessione. Per `host` lo script dichiara solo la creazione della sessione tmux: l'agent
+  dell'host non scrive battiti, e il suo avvio non si verifica (`--startup-timeout` non vale).
+  `check-host.sh` segnala con un avviso un ruolo con la sessione tmux aperta ma senza battito
+  recente (più vecchio di due periodi, come per il watchdog) né un riposo vivo: come per il
+  watchdog, il riposo vale solo se la sua attesa tiene il lock `$COORDINATION_DIR/rest/<ruolo>.lock`
+  o, svegliato dalla sentinella, il ruolo riprende i battiti entro `REST_WAKE_TIMEOUT`; uno stato
+  di riposo rimasto da una sessione finita non nasconde un ruolo fermo.
 - Per supervisore e coordinatore il primo messaggio nomina il repository e dice che il ruolo
   serve solo quel progetto, senza canali con i ruoli di altri progetti (#629).
 - Per supervisore e coordinatore, prima del runbook, lo script passa i valori dell'installazione
