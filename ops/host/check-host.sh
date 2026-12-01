@@ -1434,6 +1434,18 @@ for cli in claude codex agy; do
         cli_version "$AGENT_USER" "$exe"
     fi
 done
+# Le skill di sistema di codex (#743): codex le crea alla prima esecuzione, non al login; con
+# ~/.codex/skills sigillata non può più crearle, e a ogni avvio stampa un errore con `permission
+# denied`, che la prova dello strumento di shell conterebbe come un fallimento generico.
+CODEX_SKILLS_MISSING=0
+if [ -x "$AGENT_HOME/.local/bin/codex" ]; then
+    if [ -d "$AGENT_HOME/$CODEX_SYSTEM_SKILLS" ]; then
+        ok "$AGENT_HOME/$CODEX_SYSTEM_SKILLS esiste"
+    else
+        CODEX_SKILLS_MISSING=1
+        fail "$AGENT_HOME/$CODEX_SYSTEM_SKILLS non esiste: codex non è stato eseguito come $AGENT_USER prima della chiusura, e a ogni avvio si ferma con permission denied creando le sue skill di sistema. A loop fermo: setup-agent-user.sh --unseal, poi codex una volta con: $(codex_first_run_cmd); poi setup-agent-user.sh senza --unseal (ops/README.md, 5. Utente degli agent e CLI)"
+    fi
+fi
 if [ "$READ_ONLY" = 1 ]; then
     say '  prove delle CLI saltate (--read-only): nessuna CLI avviata'
 else
@@ -1441,7 +1453,12 @@ else
         [ -x "$AGENT_HOME/.local/bin/$cli" ] || continue
         case $cli in
             claude) shell_tool claude -p "$SHELL_PROMPT" --allowedTools 'Bash(git --version)' ;;
-            codex) shell_tool codex exec --skip-git-repo-check -s read-only "$SHELL_PROMPT" ;;
+            codex)
+                if [ "$CODEX_SKILLS_MISSING" = 1 ]; then
+                    say "  prova dello strumento di shell di codex saltata: manca $AGENT_HOME/$CODEX_SYSTEM_SKILLS (vedi sopra)"
+                else
+                    shell_tool codex exec --skip-git-repo-check -s read-only "$SHELL_PROMPT"
+                fi ;;
             agy) shell_tool agy -p "$SHELL_PROMPT" --output-format json \
                      --settings '{"permissions": {"allow": ["command(git --version)"]}}' ;;
         esac

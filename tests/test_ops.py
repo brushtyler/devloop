@@ -1172,6 +1172,9 @@ class RootStepsGuideTests(unittest.TestCase):
             'sudo -iu devloop-agent /home/devloop-agent/.local/bin/claude',
             'sudo -iu devloop-agent /home/devloop-agent/.local/bin/codex',
             'sudo -iu devloop-agent /home/devloop-agent/.local/bin/agy',
+            # #743: codex once, so that it creates its system skills before the sealing.
+            'sudo -iu devloop-agent /home/devloop-agent/.local/bin/codex exec '
+            "--skip-git-repo-check -s read-only 'Reply with OK.'",
             setup,
             overlay,
             f'sudo bash {self.OPERATOR}/ops/host/check-host.sh --no-apps',
@@ -4099,6 +4102,50 @@ exec {shlex.quote(find)} "$@"''')
                                str(params))
         self.assertNotIn('processi attivi', done.stdout)
 
+    def test_setup_agent_user_reports_the_missing_system_skills_of_codex(self):
+        # #743: `codex login` does not create ~/.codex/skills/.system, codex creates it at its
+        # first real run; once ~/.codex/skills is sealed it cannot. The run without --unseal
+        # reports it among the steps by hand, with the command, and does not run codex.
+        agent = self.home / 'agent'
+        skills = agent / '.codex/skills'
+        params = self.params(DEVLOOP_USER=ME, AGENT_USER='opsdry-noagent')
+
+        def run(*args):
+            done = self.run_script('host/setup-agent-user.sh', '--dry-run', *args, '--params',
+                                   str(params))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return done.stdout
+        # Without codex there is nothing to check.
+        out = run()
+        self.assertIn('ok: codex non è installato: nessuna skill di sistema da controllare', out)
+        self.assertNotIn('.system non c\'è', out)
+        # codex installed, without .system: a step by hand, with the command.
+        (agent / '.local/bin').mkdir(parents=True)
+        (agent / '.local/bin/codex').write_text('#!/bin/sh\n')
+        (agent / '.local/bin/codex').chmod(0o755)
+        skills.mkdir(parents=True)
+        out = run()
+        command = (f'sudo -iu opsdry-noagent {agent}/.local/bin/codex exec '
+                   "--skip-git-repo-check -s read-only 'Reply with OK.'")
+        self.assertIn(f'  da fare a mano: {skills}/.system non c\'è: codex crea le sue skill di '
+                      'sistema alla prima esecuzione, non al login, e con ~/.codex/skills chiusa '
+                      'non può più crearle', out)
+        self.assertIn('A loop fermo: rieseguire lo script con --unseal, eseguire codex una volta '
+                      f'come opsdry-noagent con: {command}; poi rieseguire lo script senza '
+                      '--unseal\n', out)
+        # The command runs as written: the user, then codex of its ~/.local/bin.
+        self.assertEqual(shlex.split(command)[:4],
+                         ['sudo', '-iu', 'opsdry-noagent', f'{agent}/.local/bin/codex'])
+        self.assertEqual(self.mutating_calls(), [])
+        # With .system: nothing to do.
+        (skills / '.system').mkdir()
+        out = run()
+        self.assertIn(f'ok: {skills}/.system esiste', out)
+        self.assertNotIn('.system non c\'è', out)
+        # With --unseal it is not checked: codex has yet to run.
+        (skills / '.system').rmdir()
+        self.assertNotIn('.system', run('--unseal'))
+
     def test_setup_agent_user_keeps_the_files_of_the_clis_readable(self):
         # #438: a version before wrote settings.json 600, and a CLI may keep a directory 700:
         # once root's, the agent user still reads them, through its group, without writing.
@@ -6627,6 +6674,8 @@ class CheckHostTests(OpsTestCase):
         self.agent.chmod(0o1770)  # root's on the host (#438)
         # The memories of codex off (request of the operator on PR #523).
         (self.agent / '.codex/config.toml').write_text('[features]\nmemories = false\n')
+        # The system skills codex creates at its first run, before the sealing (#743).
+        (self.agent / '.codex/skills/.system').mkdir(parents=True)
         self.exe(self.supervisor / '.local/bin/claude')
         self.state = state = self.devloop / 'devloop/.devloop'
         (state / 'current').mkdir(parents=True)
@@ -7628,6 +7677,38 @@ exec {shlex.quote(STAT)} "$@"''')
         self.assertIn(f'  ok: agy come {ME} esegue git --version con il suo strumento di shell '
                       '(uscita 0)', lines)
         self.assertEqual([line for line in lines if 'ERRORE' in line], [])
+
+    def test_missing_system_skills_of_codex_are_an_error_that_says_what_to_do(self):
+        # #743: without ~/.codex/skills/.system, codex prints a permission denied at every start
+        # and the probe of its shell tool fails with the generic message. check-host says what is
+        # missing and what to do, and skips that probe; --read-only too, without starting a CLI.
+        (self.agent / '.codex/skills/.system').rmdir()
+        command = (f'sudo -iu root {self.agent}/.local/bin/codex exec --skip-git-repo-check '
+                   "-s read-only 'Reply with OK.'")
+        expected = (f'  ERRORE: {self.agent}/.codex/skills/.system non esiste: codex non è stato '
+                    'eseguito come root prima della chiusura, e a ogni avvio si ferma con '
+                    'permission denied creando le sue skill di sistema. A loop fermo: '
+                    'setup-agent-user.sh --unseal, poi codex una volta con: '
+                    f'{command}; poi setup-agent-user.sh senza --unseal (ops/README.md, 5. '
+                    'Utente degli agent e CLI)')
+        for args in ((), ('--read-only',)):
+            with self.subTest(args=args):
+                done, errors = self.check(*args)
+                self.assertIn(expected, errors, done.stdout)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertNotIn('codex exec --skip-git-repo-check -s read-only Run', done.stdout)
+                self.assertNotIn('codex come root', done.stdout)
+        done, _ = self.check()
+        self.assertIn('  prova dello strumento di shell di codex saltata: manca '
+                      f'{self.agent}/.codex/skills/.system (vedi sopra)\n', done.stdout)
+        # The other CLIs are still probed.
+        self.assertIn(f'timeout 300 {self.agent}/.local/bin/claude ', done.stdout)
+        # With the directory: ok, and the probe runs.
+        (self.agent / '.codex/skills/.system').mkdir()
+        done, errors = self.check()
+        self.assertEqual(errors, [], done.stdout)
+        self.assertIn(f'  ok: {self.agent}/.codex/skills/.system esiste\n', done.stdout)
+        self.assertIn(f'timeout 300 {self.agent}/.local/bin/codex exec ', done.stdout)
 
     def fake_clis(self, body):
         """The CLIs of the agent user and of the supervisor, with ``body`` after a line that

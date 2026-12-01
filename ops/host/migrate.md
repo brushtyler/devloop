@@ -2176,6 +2176,14 @@ aggiorna come `devloop`; ogni comando dice l'utente con cui gira.
    sudo -iu devloop-agent /home/devloop-agent/.local/bin/agy
    ```
 
+   Poi codex una volta, come `devloop-agent`: crea le sue skill di sistema
+   (`~/.codex/skills/.system`) alla prima esecuzione, non al login, e dopo la chiusura non può più
+   crearle (#743; [ops/README.md](../README.md#5-utente-degli-agent-e-cli)):
+
+   ```bash
+   sudo -iu devloop-agent /home/devloop-agent/.local/bin/codex exec --skip-git-repo-check -s read-only 'Reply with OK.'
+   ```
+
 6. **Richiudere** le directory delle CLI, come root:
 
    ```bash
