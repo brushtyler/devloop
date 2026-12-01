@@ -5499,6 +5499,35 @@ esac''')
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(self.tree(), before)
 
+    def test_setup_project_inside_a_maintenance_says_maintenance_end(self):
+        # #741: inside a maintenance of the host (#705) the steps left by hand end with
+        # `maintenance end`, which restarts the service, instead of systemctl start and the
+        # start of the roles. Only root's file is a maintenance (ops_maintenance).
+        params = self.devloop_project()
+        rest = self.tmp / 'coordination/rest'
+        rest.mkdir(parents=True)
+        for root in (False, True):
+            with self.subTest(root=root):
+                host_maintenance(self, rest, 1764115200, 1764122400, root=root)
+                done = self.run_script('host/setup-project.sh', '--dry-run', '--params',
+                                       str(params))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                block = done.stdout[done.stdout.index('==> Passi a mano rimasti\n'):]
+                self.assertIn('check-host.sh --params', block)
+                if not root:
+                    self.assertIn('systemctl start devloop@devloop', block)
+                    self.assertIn('start-role.sh --params', block)
+                    self.assertNotIn('maintenance end', block)
+                    continue
+                self.assertIn('  - la fine della manutenzione (dal 2025-11-26T00:00:00Z, sezioni: '
+                              'Il riposo dei ruoli (#684), scadenza 2025-11-26T02:00:00Z), finito '
+                              'il passo: devloop --project devloop maintenance end, che riavvia '
+                              'il servizio; i ruoli aspettano in manutenzione e non vanno '
+                              'avviati\n', block)
+                self.assertNotIn('systemctl start', block)
+                self.assertNotIn('start-role.sh', block)
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_setup_project_asks_one_confirmation_after_the_dry_runs(self):
         # #643: the real runs come after every dry run and one confirmation; without a terminal
         # and without --yes nothing runs.

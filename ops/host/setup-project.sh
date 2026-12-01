@@ -5,7 +5,8 @@
 # con gli stessi parametri. Prima tutti i --dry-run; se uno fallisce si ferma, senza cambiare
 # nulla. Poi, con una sola conferma, le esecuzioni vere, ciascuna con --yes, fermandosi al primo
 # errore. Alla fine elenca in un solo blocco i passi a mano rimasti, raccolti dall'output degli
-# script, con i passi interattivi che restano sempre (login delle CLI, app, avvio).
+# script, con i passi interattivi che restano sempre (login delle CLI, app, avvio). Dentro una
+# manutenzione dell'host (#705) al posto dell'avvio dice di chiuderla con maintenance end (#741).
 # Gli script singoli restano, e fanno lo stesso: questo li compone soltanto. Idempotente come
 # loro: dopo una modifica dei parametri (per esempio APPS) basta rieseguirlo. Non scrive segreti.
 # Con --dry-run fa solo il primo giro.
@@ -77,7 +78,14 @@ remaining() {
     say "  - [apps] e gli altri valori nell'overlay $STATE_PATH/config.local.toml, il file di progetto e il primo pin"
     say "  - i login delle CLI: dell'utente degli agent $AGENT_USER, del supervisore $SUPERVISOR_USER e, se c'è, del coordinatore $COORDINATOR_USER"
     say "  - la verifica: sudo bash $OPS_DIR/host/check-host.sh --params $PARAMS_FILE"
-    say "  - l'avvio: sudo systemctl start $SERVICE_NAME, poi sudo bash $OPS_DIR/host/start-role.sh --params $PARAMS_FILE supervisor (e coordinator)"
+    # Dentro una manutenzione dell'host (#705, #741) il servizio non si avvia a mano: lo riavvia
+    # maintenance end, e i ruoli, che aspettano in manutenzione, la vedono finire da soli.
+    local maintenance
+    if maintenance=$(ops_maintenance); then
+        say "  - la fine della manutenzione ($(ops_maintenance_text "$maintenance")), finito il passo: devloop --project $OPS_INSTANCE maintenance end, che riavvia il servizio; i ruoli aspettano in manutenzione e non vanno avviati"
+    else
+        say "  - l'avvio: sudo systemctl start $SERVICE_NAME, poi sudo bash $OPS_DIR/host/start-role.sh --params $PARAMS_FILE supervisor (e coordinator)"
+    fi
 }
 
 if [ "$DRY_RUN" = 1 ]; then
