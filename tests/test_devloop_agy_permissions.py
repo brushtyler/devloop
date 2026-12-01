@@ -11,6 +11,7 @@ from unittest import mock
 from devloop import agents, config, markdown, policy, schema
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
+from helpers import ssdlc_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, norm, pr, raw_review
 from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
@@ -115,6 +116,77 @@ class AgyArgumentsTests(unittest.TestCase):
             given = [json.loads(argv[i + 1]) for i, a in enumerate(argv) if a == '--settings']
             self.assertEqual(given, [agents.CLAUDE_TURN_SETTINGS] if key == 'claude' else [])
             self.assertNotIn('permissions', agents.CLAUDE_TURN_SETTINGS)
+
+
+def same_model_agy(raw, **extra):
+    """``raw`` (``ssdlc_project.by_role``) with ``agy-implementer`` and ``agy-reviewer`` on the
+    same model with configured efforts high and xhigh, and the ``extra`` agents."""
+    reviewer = raw['agents']['agy-reviewer']
+    raw['agents'] = dict(
+        raw['agents'],
+        **{'agy-implementer': dict(reviewer, model=NEON, effort='high', app='implementer'),
+           'agy-reviewer': dict(reviewer, model=NEON, effort='xhigh')},
+        **extra)
+    return raw
+
+
+class AgyEffectiveEffortTests(unittest.TestCase):
+    """#763: agy gets no --effort, so the configuration gives an agy agent the effort its model
+    name ends with. A configured effort other than that one makes no difference between two
+    agents: not for the independence of the reviewer from the author, nor for the reviewers
+    that count as two, nor for the conclave, nor in the header."""
+
+    def test_the_configured_effort_does_not_make_the_same_model_independent(self):
+        cfg = config.parse_config(same_model_agy(ssdlc_project.by_role()))
+        implementer, reviewer = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
+        self.assertEqual((implementer.effort, reviewer.effort), ('high', 'high'))
+        argv = [agents.build_command(agent, 'review', 'p', schema_file='s', out_file='o')[0]
+                for agent in (implementer, reviewer)]
+        self.assertEqual(argv[0], argv[1])
+        author = policy.agent_profile(implementer, 'implementer[bot]', 'write')
+        review = policy.agent_profile(reviewer, 'agy[bot]', 'review')
+        self.assertEqual(review['effort'], 'high')
+        self.assertFalse(policy.independent(review, author))
+        other = policy.agent_profile(implementer, 'implementer[bot]', 'review')
+        self.assertFalse(policy.distinct(review, other))
+        runner = agents.AgentRunner(Path(tempfile.mkdtemp()), 60)
+        with mock.patch.object(runner, 'version', return_value='1.4.2'):
+            self.assertIn('High', runner.header(reviewer))
+            self.assertNotIn('Extra High', runner.header(reviewer))
+            # A configuration built otherwise still gets the level of the model's name.
+            self.assertNotIn('Extra High',
+                             runner.header(dataclasses.replace(reviewer, effort='xhigh')))
+
+    def test_the_level_of_the_model_name_is_the_effort(self):
+        # Another level in the name still counts as another effort, for the agent and for a
+        # fallback; a model whose name ends with none keeps the configured effort.
+        raw = same_model_agy(ssdlc_project.by_role())
+        raw['agents']['agy-reviewer'] = dict(
+            raw['agents']['agy-reviewer'], model='gemini-4-neon-xhigh', effort='high',
+            fallback_models=[{'model': HYDROGEN, 'model_label': 'Gemini 4 Hydrogen',
+                              'effort': 'max'},
+                             {'model': 'claude-sonnet-5-5', 'model_label': 'Claude Sonnet 5.5',
+                              'effort': 'max'}])
+        cfg = config.parse_config(raw)
+        reviewer = cfg.agent('agy-reviewer')
+        self.assertEqual([a.effort for a in reviewer.chain()], ['xhigh', 'high', 'max'])
+        self.assertTrue(policy.independent(
+            policy.agent_profile(reviewer, 'agy[bot]', 'review'),
+            policy.agent_profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write')))
+        # The other CLIs keep their configured effort.
+        claude = cfg.agent('claude-implementer')
+        self.assertEqual(claude.effort, raw['agents']['claude-implementer']['effort'])
+
+    def test_the_conclave_needs_another_model_not_another_configured_effort(self):
+        raw = ssdlc_project.data()
+        agy = raw['agents']['agy']
+        raw['agents'] = dict(raw['agents'], agy=dict(agy, model=NEON, effort='high'),
+                             other=dict(agy, model=NEON, effort='xhigh'))
+        raw['conclave'] = ['agy', 'other', 'codex']
+        with self.assertRaisesRegex(config.ConfigError, r'conclave: the agents must differ'):
+            config.parse_config(raw)
+        raw['agents']['other'] = dict(raw['agents']['other'], model='gemini-4-neon-xhigh')
+        self.assertEqual(config.parse_config(raw).conclave, ('agy', 'other', 'codex'))
 
 
 class AgyConfigTests(unittest.TestCase):

@@ -19,8 +19,11 @@ and, for each agent, the app it signs with (`app`,
 [the keys by role](#the-implementer-app-and-the-keys-by-role)), the
 model, reasoning effort and extra CLI arguments for writing and reviewing turns. agy gets no
 `--effort`, which it refuses for some models: its reasoning level is the one the model name ends
-with (`gemini-4-neon-high`), and its turns record that level, or `effort` for a model whose name
-ends with none (#763). Pass another file
+with (`gemini-4-neon-high`), and that level is the effort of the agent and of each of its fallback
+models, whatever `effort` says; `effort` counts only for a model whose name ends with none (#763).
+The turns, the profiles, the headers and the checks that compare `(kind, model, effort)` (a
+reviewer independent of the author, two reviewers that count as two, the conclave) all see that
+effort: two agy agents on the same model are never different because of their `effort`. Pass another file
 with `--config`. `preflight` (absent by default) names the agent of the
 [readiness check](guide.md#readiness-check-before-implementation); it must be a configured agent other
 than every key that implements, a reviewer key (`codex-reviewer`) or a key without a role, never

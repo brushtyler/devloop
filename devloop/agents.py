@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
-from .config import AGY_EFFORT_SUFFIXES
+from .config import agy_effort
 from .markdown import agent_bot, devloop_version, header, parse_version
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
 from .unavailability import delimited, reset_seconds
@@ -458,12 +458,9 @@ def turn_effort(agent):
     """The reasoning level a turn of ``agent`` records (#763). agy gets no ``--effort``: its
     level is the one its model name ends with (``gemini-4-neon-high``), or, for a model without
     one (a Claude model of agy), the effort configured for it, explicit or inherited. The other
-    CLIs get the configured effort."""
-    if agent.kind == 'agy':
-        suffix = agent.model.lower().rsplit('-', 1)[-1]
-        if suffix in AGY_EFFORT_SUFFIXES:
-            return suffix
-    return agent.effort
+    CLIs get the configured effort. ``parse_config`` already gives an agy agent this effort:
+    this keeps it for a configuration built otherwise."""
+    return agy_effort(agent.kind, agent.model, agent.effort)
 
 
 def build_command(agent, mode, prompt, *, schema_file, out_file):
@@ -1013,8 +1010,8 @@ class AgentRunner:
         """The header of a text of ``agent`` that devloop publishes (#232): the identity it
         publishes with and the version of devloop, then the agent, its model and reasoning
         level, in one block."""
-        return header(agent.display_name, self.version(agent), agent.model_label, agent.effort,
-                      bot=agent_bot(agent.key), version=devloop_version())
+        return header(agent.display_name, self.version(agent), agent.model_label,
+                      turn_effort(agent), bot=agent_bot(agent.key), version=devloop_version())
 
     def run(self, agent, mode, prompt, schema_name, workdir, label):
         """Run one turn in ``workdir`` and return its schema-valid output."""

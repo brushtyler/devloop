@@ -445,11 +445,17 @@ class ConfigTests(unittest.TestCase):
         version = CFG.review_policy.version()
         agents_table = DATA['agents']
         # agy's fallback inherits its effort, which may not go below high (#121).
-        for change in ({'model': 'other'}, {'effort': 'xhigh'}, {'review_args': ['--x']}):
-            with self.subTest(change=change):
-                data = dict(DATA, agents=dict(agents_table, agy=dict(agents_table['agy'],
-                                                                     **change)))
+        for key, change in (('agy', {'model': 'other'}), ('codex', {'effort': 'xhigh'}),
+                            ('agy', {'model': 'gemini-4-neon-xhigh'}),
+                            ('agy', {'review_args': ['--x']})):
+            with self.subTest(key=key, change=change):
+                data = dict(DATA, agents=dict(agents_table, **{key: dict(agents_table[key],
+                                                                         **change)}))
                 self.assertNotEqual(config.parse_config(data).review_policy.version(), version)
+        # agy reasons with the level its model name ends with, not with `effort` (#763).
+        data = dict(DATA, agents=dict(agents_table, agy=dict(agents_table['agy'],
+                                                             effort='xhigh')))
+        self.assertEqual(config.parse_config(data).review_policy.version(), version)
         reordered = dict(DATA, roles=dict(DATA['roles'], reviewers=['agy', 'codex']))
         self.assertNotEqual(config.parse_config(reordered).review_policy.version(), version)
         # The implementer is not part of the review policy.

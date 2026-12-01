@@ -500,8 +500,9 @@ provider = "google"
 display_name = "Antigravity"
 model = "gemini-4-neon-high"
 model_label = "Gemini 4 Neon"
-# agy gets no --effort: the reasoning level is the one the model name ends with (`-high`), which
-# the turn records; `effort` only for a model without one (issue #763).
+# agy gets no --effort: the reasoning level is the one the model name ends with (`-high`), and it
+# is the agent's effort in turns, profiles, headers and independence checks; `effort` only for a
+# model without one (issue #763).
 effort = "high"
 # Each model has a budget of its own: when a turn fails because the model is unavailable (quota
 # or budget exhausted, model not available, rate limit, model retired or unknown to agy), the

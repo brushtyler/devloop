@@ -35,6 +35,18 @@ FALLBACK_EFFORTS = ('high', 'xhigh', 'max')
 AGY_LOW_SUFFIXES = ('minimal', 'low', 'medium')
 # Every reasoning level an agy model name may end with (#763).
 AGY_EFFORT_SUFFIXES = AGY_LOW_SUFFIXES + FALLBACK_EFFORTS
+
+
+def agy_effort(kind, model, effort):
+    """The effort an agent of ``kind`` really reasons with on ``model`` (#763). agy gets no
+    ``--effort``: its level is the one its model name ends with (``gemini-4-neon-high``), so a
+    configured ``effort`` counts only for a model whose name ends with none (a Claude model of
+    agy). The other CLIs get ``effort`` as configured."""
+    if kind == 'agy':
+        suffix = model.lower().rsplit('-', 1)[-1]
+        if suffix in AGY_EFFORT_SUFFIXES:
+            return suffix
+    return effort
 # What tells a failed turn that its model is unavailable (quota or budget exhausted, model not
 # available, rate limit, model retired or unknown), searched case-insensitively in the CLI's
 # stdout and stderr. agy rejects a model it no longer knows with "invalid model selection" or
@@ -827,7 +839,8 @@ def _str_list(table, key, where, default=()):
 def _fallback_models(table, where, kind, model, effort):
     """``fallback_models``: an ordered list of ``{model, model_label, effort}`` tables. A
     missing effort is the agent's. Every effort must be ``high`` or above, and so must, for agy,
-    the level its model name ends with."""
+    the level its model name ends with, which is then the fallback's effort (``agy_effort``,
+    #763)."""
     value = table.get('fallback_models', [])
     where = f'{where}.fallback_models'
     if not isinstance(value, list):
@@ -850,6 +863,7 @@ def _fallback_models(table, where, kind, model, effort):
                               f'of {FALLBACK_EFFORTS}')
         if kind == 'agy' and name.lower().rsplit('-', 1)[-1] in AGY_LOW_SUFFIXES:
             raise ConfigError(f'{at}.model: {name!r} reasons below high')
+        level = agy_effort(kind, name, level)
         if name in seen:
             raise ConfigError(f'{at}.model: {name!r} is already the agent\'s model or a fallback')
         seen.add(name)
@@ -2015,7 +2029,11 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
                 raise ConfigError(f'{where}.app: must not be empty')
             declared.add(key)
         model = _require(table, 'model', str, where)
-        effort = _require(table, 'effort', str, where)
+        # agy's effort is the level its model name ends with (#763): the profiles, the checks of
+        # independence and of the conclave and the headers see the effort its turns have. A
+        # fallback without a level in its name inherits the configured effort.
+        configured = _require(table, 'effort', str, where)
+        effort = agy_effort(kind, model, configured)
         patterns, codes = _unavailable(table, where)
         write_commands, review_commands = _agy_commands(table, where, kind, agent_cmd)
         agents[key] = AgentConfig(
@@ -2028,7 +2046,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
             write_args=_str_list(table, 'write_args', where),
             review_args=_str_list(table, 'review_args', where),
             commit_trailer=table.get('commit_trailer', ''),
-            fallback_models=_fallback_models(table, where, kind, model, effort),
+            fallback_models=_fallback_models(table, where, kind, model, configured),
             unavailable_patterns=patterns, unavailable_exit_codes=codes,
             fallback_memory_seconds=_memory_seconds(table, where),
             denied_cooldown_hours=_denied_cooldown(table, where),
