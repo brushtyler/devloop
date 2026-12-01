@@ -2980,7 +2980,12 @@ class DryRunTests(OpsTestCase):
             'SERVICE_NAME': 'devloop', 'COORDINATION_DIR': str(self.tmp / 'coordination'),
             # #705: the maintenance of the host, with the state_dir and the default parameters.
             'STATE_PATH': f'{clone}/.devloop',
-            'MAINTENANCE_TIMEOUT': '7200', 'MAINTENANCE_ACK_TIMEOUT': '300'}))
+            'MAINTENANCE_TIMEOUT': '7200', 'MAINTENANCE_ACK_TIMEOUT': '300',
+            # #748: the roles off, with the users of the roles and the root copy of the
+            # parameters; without ROLES_CHECKOUT.
+            'SUPERVISOR_USER': FAKE_SUPERVISOR, 'COORDINATOR_USER': FAKE_COORDINATOR,
+            'WATCHDOG_OPS_DIR': str(self.tmp / 'lib' / 'devloop-role-watchdog'),
+            'ROLES_CHECKOUT': ''}))
         (self.tmp / 'bin-root').mkdir()
         (self.tmp / 'bin-root/devloop').write_text(render('host/devloop-command', {
             'DEVLOOP_PROJECTS_DIR': str(projects)}))
@@ -5608,11 +5613,13 @@ exec {shlex.quote(STAT)} "$@"''')
         self.shim('sudo', f'printf "%s\\0" "$PWD" "$@" > {shlex.quote(str(self.sudo))}')
 
     def project(self, name, user=None, launcher=None, extra='', service=None, box=None,
-                ack='300'):
+                ack='300', roles=None):
         """The file of the project ``name`` as setup-devloop.sh writes it, with its clone. Without
         ``service`` and ``box`` (#685), as it was written before #685: without SERVICE_NAME and
         COORDINATION_DIR, nor the state_dir and the parameters of the maintenance (#705).
-        ``ack`` is MAINTENANCE_ACK_TIMEOUT; the state_dir is ``.devloop`` of the clone."""
+        ``ack`` is MAINTENANCE_ACK_TIMEOUT; the state_dir is ``.devloop`` of the clone. Without
+        ``roles``, the values of #748 (the users of the roles, WATCHDOG_OPS_DIR and
+        ROLES_CHECKOUT), as it was written before #748."""
         clone = self.tmp / 'clones' / name
         clone.mkdir(parents=True)
         path = self.projects / f'params-{name}.env'
@@ -5622,20 +5629,26 @@ exec {shlex.quote(STAT)} "$@"''')
             'LAUNCHER_CMD': launcher or f'/usr/bin/python3 {clone}/scripts/devloop-pinned',
             'SERVICE_NAME': service or '', 'COORDINATION_DIR': str(box or ''),
             'STATE_PATH': str(clone / '.devloop'),
-            'MAINTENANCE_TIMEOUT': '7200', 'MAINTENANCE_ACK_TIMEOUT': ack})
+            'MAINTENANCE_TIMEOUT': '7200', 'MAINTENANCE_ACK_TIMEOUT': ack, **(roles or {})})
         if service is None:
             text = ''.join(line for line in text.splitlines(True)
                            if not line.startswith(('SERVICE_NAME=', 'COORDINATION_DIR=',
                                                    'STATE_PATH=', 'MAINTENANCE_')))
+        if roles is None:
+            text = ''.join(line for line in text.splitlines(True)
+                           if not line.startswith(('SUPERVISOR_USER=', 'COORDINATOR_USER=',
+                                                   'WATCHDOG_OPS_DIR=', 'ROLES_CHECKOUT=')))
         path.write_text(text + extra)
         path.chmod(0o644)
         return clone
 
-    def devloop(self, *args, uid=0, owner=0):
+    def devloop(self, *args, uid=0, owner=0, **environ):
         self.sudo.unlink(missing_ok=True)
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_UID=str(uid), OPS_TEST_OWNER=str(owner),
-                   OPS_TEST_CALLS=str(self.calls), LC_ALL='C.UTF-8')
+                   OPS_TEST_CALLS=str(self.calls), LC_ALL='C.UTF-8', **environ)
+        if 'SUDO_UID' not in environ:
+            env.pop('SUDO_UID', None)
         return subprocess.run([BASH, str(self.command), *args], capture_output=True, text=True,
                               env=env, stdin=subprocess.DEVNULL, timeout=60, cwd=self.tmp)
 
@@ -6542,6 +6555,439 @@ exec {shlex.quote(STAT)} "$@"''')
         for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
             self.assertNotIn('maintenance', (OPS / 'host' / sudoers).read_text())
 
+    # The roles off by order of the operator (#748) ----------------------------------------
+
+    def roles_project(self, name='widget', checkout=True, wait=None):
+        """A project with the service, the mailbox (#685) and the values of #748 in its file: the
+        users of the roles, the root copy of the parameters and the operator's checkout, with a
+        start-role.sh that records its arguments, whether the pause and the roles off are there,
+        and fails for the roles in ``self.failing``. ``sudo`` runs ``tmux`` of the users of the
+        roles on ``self.sessions/<user>/<session>`` (a session with ``.stuck`` beside it does not
+        close) and records any other call; ``systemctl`` records whether the pause and the roles
+        off are there. ``wait`` shortens ROLES_OFF_WAIT."""
+        box = self.tmp / f'coordination-{name}'
+        self.rest = box / 'rest'
+        self.rest.mkdir(parents=True)
+        box.chmod(0o3770)
+        self.rest.chmod(0o3770)
+        self.copy = self.tmp / 'watchdog-copy'
+        self.copy.mkdir()
+        self.copy.chmod(0o755)
+        (self.copy / 'params.env').write_text(f'PROJECT={name}\n')
+        (self.copy / 'params.env').chmod(0o644)
+        self.checkout = self.tmp / 'checkout'
+        host = self.checkout / 'ops/host'
+        host.mkdir(parents=True)
+        for path in (self.checkout, self.checkout / 'ops', host):
+            path.chmod(0o755)
+        (self.checkout / 'ops/lib.sh').write_text('# lib.sh\n')
+        (self.checkout / 'ops/lib.sh').chmod(0o644)
+        self.failing = self.tmp / 'failing'
+        self.failing.mkdir()
+        rest = shlex.quote(str(self.rest))
+        state = (f's=on; [ -e {rest}/roles-off ] && s=off\n'
+                 f'p=running; [ -e {rest}/pause ] && p=paused\n')
+        script = host / 'start-role.sh'
+        script.write_text(f'#!/bin/bash\n{state}'
+                          'echo "start-role $* ($p, roles $s)" >> "$OPS_TEST_CALLS"\n'
+                          f'[ ! -e {shlex.quote(str(self.failing))}/"${{@: -1}}" ]\n')
+        script.chmod(0o755)
+        self.project(name, service=f'devloop@{name}', box=box, roles={
+            'SUPERVISOR_USER': 'supervisor-set', 'COORDINATOR_USER': 'coordinator-set',
+            'WATCHDOG_OPS_DIR': str(self.copy),
+            'ROLES_CHECKOUT': str(self.checkout) if checkout else ''})
+        (self.bin / 'chmod').unlink(missing_ok=True)
+        self.sessions = self.tmp / 'sessions'
+        self.sessions.mkdir()
+        self.shim('sudo', f'''if [ "$1" = -u ] && [ "$3" = -H ] && [ "$4" = -- ] && [ "$5" = tmux ] \\
+    && [ "$7" = -t ]; then
+    f={shlex.quote(str(self.sessions))}/"$2"/"${{8#=}}"
+    case "$6" in
+        has-session) [ -e "$f" ]; exit ;;
+        kill-session) echo "kill-session $2 $8" >> "$OPS_TEST_CALLS"; [ -e "$f.stuck" ] || rm -f "$f"; exit 0 ;;
+    esac
+fi
+printf "%s\\0" "$PWD" "$@" > {shlex.quote(str(self.sudo))}''')
+        self.shim('systemctl', f'{state}echo "systemctl $* ($p, roles $s)" >> "$OPS_TEST_CALLS"')
+        if wait is not None:
+            text = self.command.read_text()
+            self.assertIn('\nROLES_OFF_WAIT=300\n', text)
+            self.command.write_text(text.replace('\nROLES_OFF_WAIT=300\n',
+                                                 f'\nROLES_OFF_WAIT={wait}\n'))
+
+    def open_session(self, role, name='widget', stuck=False):
+        """The tmux session of ``role`` of project ``name``, as start-role.sh names it."""
+        user = 'supervisor-set' if role == 'supervisor' else 'coordinator-set'
+        session = f'devloop-{role}' if name == '_default' else f'devloop-{role}-{name}'
+        (self.sessions / user).mkdir(exist_ok=True)
+        (self.sessions / user / session).touch()
+        if stuck:
+            (self.sessions / user / f'{session}.stuck').touch()
+        return self.sessions / user / session
+
+    def confirm(self, role):
+        """``role`` waits in pause: the state of its wake-up, after the start of the pause, and
+        its lock held."""
+        (self.rest / role).write_text(f'{int(time.time()) + 5} pausa\n')
+        self.hold_lock(role)
+
+    def roles_off_of_root(self, roles='supervisor coordinator'):
+        """The pause and the roles off of root, as pause --roles-off leaves them."""
+        start = int(time.time()) - 600
+        (self.rest / 'pause').write_text(f'{start} pausa\n')
+        (self.rest / 'roles-off').write_text(f'{start} ruoli-spenti {roles}\n')
+        self.as_root(self.rest / 'pause', self.rest / 'roles-off')
+        return start
+
+    def test_pause_roles_off_waits_for_the_pause_of_the_roles_then_closes_their_sessions(self):
+        self.roles_project()
+        supervisor = self.open_session('supervisor')
+        coordinator = self.open_session('coordinator')
+        # The session of the same user for another project stays.
+        other = self.open_session('supervisor', name='gadget')
+        self.confirm('supervisor')
+        timer = threading.Timer(1.5, self.confirm, ('coordinator',))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        before = int(time.time())
+        done = self.devloop('--project', 'widget', 'pause', '--roles-off')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # The pause, the service stopped, the ok of the roles, then the sessions closed, and
+        # only then the state.
+        self.assertEqual(self.mutating_calls(), [
+            'systemctl stop devloop@widget (paused, roles on)',
+            'kill-session supervisor-set =devloop-supervisor-widget',
+            'kill-session coordinator-set =devloop-coordinator-widget'])
+        off = self.rest / 'roles-off'
+        start, word, *roles = off.read_text().split()
+        self.assertLessEqual(before, int(start))
+        self.assertEqual((word, roles), ('ruoli-spenti', ['supervisor', 'coordinator']))
+        self.assertEqual(stat.S_IMODE(off.stat().st_mode), 0o644)
+        self.assertFalse(supervisor.exists())
+        self.assertFalse(coordinator.exists())
+        self.assertTrue(other.exists())
+        self.assertIn('devloop: aspetto al più 300s che coordinator confermino la pausa',
+                      done.stdout)
+        self.assertIn('devloop: il coordinator aspetta in pausa\n', done.stdout)
+        self.assertIn('devloop: sessione devloop-supervisor-widget di supervisor-set chiusa\n',
+                      done.stdout)
+        self.assertIn("devloop: ruoli del progetto widget spenti per ordine dell'operatore dal ",
+                      done.stdout)
+        self.assertIn('(sessioni chiuse: supervisor coordinator)\n', done.stdout)
+        self.assertIn('devloop: devloop@widget fermo e i ruoli spenti; per riprendere: devloop '
+                      '--project widget resume, che riavvia le sessioni\n', done.stdout)
+        # No temporary file left.
+        self.assertEqual(sorted(p.name for p in self.rest.iterdir()),
+                         ['coordinator', 'coordinator.lock', 'pause', 'roles-off', 'supervisor',
+                          'supervisor.lock'])
+
+    def test_pause_roles_off_without_the_ok_of_a_role_closes_no_session(self):
+        self.roles_project(wait=1)
+        sessions = [self.open_session('supervisor'), self.open_session('coordinator')]
+        self.confirm('supervisor')
+        # A wait in pause of before the pause is no ok.
+        (self.rest / 'coordinator').write_text('1 pausa\n')
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn('devloop: il coordinator non ha confermato la pausa: entrarci con sudo -u '
+                      'coordinator-set -H tmux attach -t devloop-coordinator-widget\n', done.stderr)
+        self.assertIn('non hanno confermato la pausa entro 1s: coordinator; nessuna sessione '
+                      'chiusa: il progetto widget resta in pausa con i ruoli accesi. Ripetere '
+                      'devloop --project widget pause --roles-off', done.stderr)
+        # No forced close: the pause stays, without the state.
+        self.assertEqual(self.mutating_calls(), ['systemctl stop devloop@widget (paused, roles on)'])
+        self.assertTrue(all(session.exists() for session in sessions))
+        self.assertTrue((self.rest / 'pause').exists())
+        self.assertFalse((self.rest / 'roles-off').exists())
+
+    def test_pause_roles_off_takes_absent_sessions_as_closed_and_stops_at_one_that_stays(self):
+        self.roles_project(name='_default')
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('devloop: nessuna sessione devloop-supervisor di supervisor-set: il '
+                      'supervisor è già spento\n', done.stdout)
+        self.assertIn('(sessioni chiuse: nessuna)\n', done.stdout)
+        self.assertEqual((self.rest / 'roles-off').read_text().split()[1:], ['ruoli-spenti', '-'])
+        self.assertEqual(self.mutating_calls(), ['systemctl stop devloop@_default (paused, roles on)'])
+        # A session that tmux kill-session does not close: no state, the pause stays.
+        (self.rest / 'roles-off').unlink()
+        self.calls.unlink()
+        session = self.open_session('supervisor', name='_default', stuck=True)
+        self.confirm('supervisor')
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn('la sessione devloop-supervisor di supervisor-set non si è chiusa (tmux '
+                      'kill-session): il progetto _default resta in pausa, i ruoli non sono '
+                      'spenti', done.stderr)
+        self.assertEqual(self.mutating_calls(), [
+            'systemctl stop devloop@_default (paused, roles on)',
+            'kill-session supervisor-set =devloop-supervisor'])
+        self.assertTrue(session.exists())
+        # Only the record of the close (R1-1), which nobody takes for the roles off.
+        self.assertEqual((self.rest / 'roles-off').read_text().split()[1:],
+                         ['ruoli-in-chiusura', 'supervisor'])
+        self.assertTrue((self.rest / 'pause').exists())
+
+    def test_a_close_not_ended_keeps_the_sessions_already_closed_for_the_retry_and_resume(self):
+        # R1-1: the supervisor closed, the coordinator's session does not close. The record of
+        # root keeps both: the retry closes the coordinator and writes both as off, and resume
+        # starts both again.
+        self.roles_project()
+        supervisor = self.open_session('supervisor')
+        coordinator = self.open_session('coordinator', stuck=True)
+        self.confirm('supervisor')
+        self.confirm('coordinator')
+        off = self.rest / 'roles-off'
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn('la sessione devloop-coordinator-widget di coordinator-set non si è chiusa',
+                      done.stderr)
+        self.assertIn(f'(il registro {off} tiene le sessioni già chiuse, che anche resume '
+                      'riavvia)', done.stderr)
+        self.assertFalse(supervisor.exists())
+        self.assertTrue(coordinator.exists())
+        start, word, *roles = off.read_text().split()
+        self.assertEqual((word, roles), ('ruoli-in-chiusura', ['supervisor', 'coordinator']))
+        self.as_root(self.rest / 'pause', off)
+        # The retry, once the session closes: both in the state, with the start of the record.
+        (self.sessions / 'coordinator-set/devloop-coordinator-widget.stuck').unlink()
+        self.calls.unlink()
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('devloop: una chiusura dei ruoli del progetto widget non è finita', done.stdout)
+        self.assertIn('nessuna sessione devloop-supervisor-widget di supervisor-set: il '
+                      'supervisor è già spento', done.stdout)
+        self.assertEqual(off.read_text().split(),
+                         [start, 'ruoli-spenti', 'supervisor', 'coordinator'])
+        self.assertFalse(coordinator.exists())
+        self.as_root(self.rest / 'pause', off)
+        self.calls.unlink()
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
+            f'start-role --params {self.copy}/params.env coordinator (paused, roles off)',
+            'systemctl start devloop@widget (running, roles on)'])
+        # resume after the failure, without the retry: the closed session starts again, the open
+        # one stays, and the record goes.
+        off.write_text(f'{start} ruoli-in-chiusura supervisor coordinator\n')
+        (self.rest / 'pause').write_text(f'{start} pausa\n')
+        self.as_root(self.rest / 'pause', off)
+        self.open_session('coordinator')
+        self.calls.unlink()
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('riavvio le sessioni chiuse', done.stdout)
+        self.assertIn('la sessione devloop-coordinator-widget del coordinator è già aperta',
+                      done.stdout)
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
+            'systemctl start devloop@widget (running, roles on)'])
+        self.assertFalse(off.exists())
+
+    def test_a_role_woken_while_the_other_is_awaited_is_not_closed(self):
+        # R1-2: the supervisor confirms, then the sentinel wakes it (role-wait.sh removes its
+        # state) while the command waits for the coordinator. Its session is not closed until it
+        # waits in pause again.
+        self.roles_project(wait=3)
+        supervisor = self.open_session('supervisor')
+        coordinator = self.open_session('coordinator')
+        self.confirm('supervisor')
+        for delay, action in ((0.5, (self.rest / 'supervisor').unlink),
+                              (1.5, lambda: self.confirm('coordinator'))):
+            timer = threading.Timer(delay, action)
+            timer.start()
+            self.addCleanup(timer.cancel)
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn('devloop: il supervisor non ha confermato la pausa', done.stderr)
+        self.assertIn('nessuna sessione chiusa', done.stderr)
+        self.assertEqual(self.mutating_calls(), ['systemctl stop devloop@widget (paused, roles on)'])
+        self.assertTrue(supervisor.exists())
+        self.assertTrue(coordinator.exists())
+        self.assertFalse((self.rest / 'roles-off').exists())
+        # Back in pause before the end of the wait: both closed.
+        self.calls.unlink()
+        self.as_root(self.rest / 'pause')
+        (self.rest / 'coordinator').unlink()
+        text = self.command.read_text()
+        self.command.write_text(text.replace('\nROLES_OFF_WAIT=3\n', '\nROLES_OFF_WAIT=10\n'))
+        self.confirm('supervisor')
+        timers = ((0.5, (self.rest / 'supervisor').unlink),
+                  (1.5, lambda: self.confirm('coordinator')),
+                  (2.5, lambda: (self.rest / 'supervisor').write_text(
+                      f'{int(time.time()) + 5} pausa\n')))
+        for delay, action in timers:
+            timer = threading.Timer(delay, action)
+            timer.start()
+            self.addCleanup(timer.cancel)
+        before = time.time()
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertGreaterEqual(time.time() - before, 2.5)
+        self.assertEqual(self.mutating_calls(), [
+            'systemctl stop devloop@widget (paused, roles on)',
+            'kill-session supervisor-set =devloop-supervisor-widget',
+            'kill-session coordinator-set =devloop-coordinator-widget'])
+        self.assertEqual((self.rest / 'roles-off').read_text().split()[1:],
+                         ['ruoli-spenti', 'supervisor', 'coordinator'])
+
+    def test_pause_roles_off_needs_the_users_of_the_roles(self):
+        # A file of the project written before #748: pause --roles-off stops before the pause.
+        pause = self.paused_project()
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('manca SUPERVISOR_USER, o non è valido, che pause --roles-off usa: '
+                      'rieseguire setup-devloop.sh (ops/host/migrate.md, "I ruoli spenti per '
+                      'ordine dell\'operatore (#748)")', done.stderr)
+        self.assertFalse(pause.exists())
+        self.assertEqual(self.mutating_calls(), [])
+        for args, why in ((('pause', '--roles'), 'pause non vuole argomenti, salvo --roles-off'),
+                          (('resume', '--roles-off'), 'resume non vuole argomenti')):
+            with self.subTest(args=args):
+                done = self.devloop(*args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn(why, done.stderr)
+        self.assertFalse(pause.exists())
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_pause_roles_off_is_refused_in_maintenance(self):
+        # In maintenance the roles wait in maintenance, not in pause: nothing changes.
+        self.roles_project()
+        session = self.open_session('supervisor')
+        maintenance = self.rest / 'maintenance'
+        maintenance.write_text(f'{int(time.time())} manutenzione - Sezione\n')
+        self.as_root(maintenance)
+        done = self.devloop('pause', '--roles-off')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('i ruoli aspettano in manutenzione, non in pausa, e non si spengono',
+                      done.stderr)
+        self.assertFalse((self.rest / 'pause').exists())
+        self.assertTrue(session.exists())
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_resume_restarts_the_sessions_closed_by_the_roles_off_then_ends_the_pause(self):
+        self.roles_project()
+        self.roles_off_of_root('supervisor')
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # The sessions first, in pause and with the roles off: nobody reports them while they
+        # start; then the state and the pause go, and the service starts. Only the roles whose
+        # session the roles off closed.
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
+            'systemctl start devloop@widget (running, roles on)'])
+        self.assertFalse((self.rest / 'roles-off').exists())
+        self.assertFalse((self.rest / 'pause').exists())
+        self.assertIn(f'devloop: riavvio il supervisor: {self.checkout}/ops/host/start-role.sh\n',
+                      done.stdout)
+        self.assertIn('devloop: stato dei ruoli spenti del progetto widget tolto\n', done.stdout)
+        self.assertIn('devloop: pausa del progetto widget tolta\n', done.stdout)
+        # A session already open does not start again.
+        self.calls.unlink()
+        self.roles_off_of_root()
+        self.open_session('coordinator')
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('devloop: la sessione devloop-coordinator-widget del coordinator è già '
+                      'aperta: non la riavvio\n', done.stdout)
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
+            'systemctl start devloop@widget (running, roles on)'])
+
+    def test_resume_of_a_pause_without_the_roles_off_of_root_starts_no_session(self):
+        self.roles_project()
+        start = int(time.time()) - 600
+        pause = self.rest / 'pause'
+        off = self.rest / 'roles-off'
+        # The pause alone: as before #748.
+        pause.write_text(f'{start} pausa\n')
+        self.as_root(pause)
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), ['systemctl start devloop@widget (running, roles on)'])
+        self.assertNotIn('ruoli spenti', done.stdout)
+        self.assertNotIn('riavvio', done.stdout)
+        # A roles off that a role wrote (not root's) starts nothing as root, and goes.
+        self.calls.unlink()
+        pause.write_text(f'{start} pausa\n')
+        off.write_text(f'{start} ruoli-spenti supervisor coordinator\n')
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), ['systemctl start devloop@widget (running, roles on)'])
+        self.assertFalse(off.exists())
+        self.assertFalse(pause.exists())
+
+    def test_resume_says_how_to_start_again_a_role_that_does_not_start(self):
+        self.roles_project()
+        self.roles_off_of_root()
+        (self.failing / 'coordinator').touch()
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 2, done.stdout)
+        # The resume ends all the same: the state and the pause go, the service starts.
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
+            f'start-role --params {self.copy}/params.env coordinator (paused, roles off)',
+            'systemctl start devloop@widget (running, roles on)'])
+        self.assertFalse((self.rest / 'roles-off').exists())
+        self.assertFalse((self.rest / 'pause').exists())
+        self.assertIn('devloop: le sessioni di coordinator non sono ripartite: la pausa è tolta, '
+                      'avviarle a mano (il watchdog dei ruoli le segnala finché non ripartono):\n'
+                      f'  sudo bash {self.checkout}/ops/host/start-role.sh --params '
+                      f'{self.copy}/params.env coordinator\n', done.stderr)
+
+    def test_resume_runs_start_role_only_from_a_checkout_of_root_or_of_the_operator(self):
+        if os.getuid() == 0:
+            self.skipTest('the checkout of the tests would be root\'s')
+        self.roles_project()
+        script = f'{self.checkout}/ops/host/start-role.sh'
+        retry = f'  sudo bash {script} --params {self.copy}/params.env supervisor\n'
+        # The checkout is the user's of the tests: run by root directly, nobody's but root's
+        # counts; with sudo, the operator's (SUDO_UID) too, unless the group or others write it.
+        host = self.checkout / 'ops/host'
+        for environ, mode, refused in (({}, 0o755, self.checkout),
+                                       ({'SUDO_UID': str(os.getuid() + 1)}, 0o755, self.checkout),
+                                       ({'SUDO_UID': str(os.getuid())}, 0o775, host)):
+            with self.subTest(environ=environ, mode=oct(mode)):
+                host.chmod(mode)
+                self.calls.unlink(missing_ok=True)
+                self.roles_off_of_root('supervisor')
+                done = self.devloop('resume', **environ)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(f"devloop: non riavvio il supervisor: {refused} non c'è, o non è di "
+                              "root o dell'operatore, o il gruppo o altri lo scrivono", done.stderr)
+                self.assertIn(retry, done.stderr)
+                self.assertEqual(self.mutating_calls(),
+                                 ['systemctl start devloop@widget (running, roles on)'])
+        host.chmod(0o755)
+        # Without ROLES_CHECKOUT, resume says the command with the checkout to choose.
+        path = self.projects / 'params-widget.env'
+        path.write_text(path.read_text().replace(f'ROLES_CHECKOUT={self.checkout}\n',
+                                                 'ROLES_CHECKOUT=\n'))
+        self.calls.unlink()
+        self.roles_off_of_root('supervisor')
+        done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn("non riavvio il supervisor: manca ROLES_CHECKOUT, il checkout "
+                      "dell'operatore da cui riavviarle", done.stderr)
+        self.assertIn(f'  sudo bash <checkout>/ops/host/start-role.sh --params '
+                      f'{self.copy}/params.env supervisor\n', done.stderr)
+        self.assertEqual(self.mutating_calls(), ['systemctl start devloop@widget (running, roles on)'])
+
+    def test_only_the_operator_turns_the_roles_off_and_on(self):
+        # No role has a rule of sudo for the devloop command: the roles off are root's, as the
+        # pause.
+        self.roles_project()
+        done = self.devloop('pause', '--roles-off', uid=1000)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.sudo_call(), (str(self.tmp), [
+            '--', str(self.command), 'pause', '--roles-off']))
+        self.assertEqual(self.mutating_calls(), [])
+        for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
+            text = (OPS / 'host' / sudoers).read_text()
+            self.assertNotIn('roles-off', text)
+            self.assertNotIn('@DEVLOOP_COMMAND@', text)
+
 
 class PutFileTests(unittest.TestCase):
     """put_file of ops/lib.sh, called the way the scripts call it: in an `if` or with `|| true`,
@@ -6770,6 +7216,20 @@ class CheckHostTests(OpsTestCase):
                       'su questo host (#751): avviarlo (start-role.sh coordinator), o spegnerlo '
                       "togliendo [roles.coordinator] dall'overlay a servizio fermo\n", section)
         self.assertNotIn('ERRORE: nessuna sessione devloop-supervisor', section)
+        # #748, R1-3: with the roles off by order of the operator the closed sessions are the
+        # state, not an error; resume starts them again.
+        off = roles_off(self, self.box / 'rest', int(time.time()) - 600)
+        section = self.sessions_section()
+        self.assertIn(f'  ok: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
+                      "coordinator è spento per ordine dell'operatore (devloop resume lo "
+                      'riavvia)\n', section)
+        self.assertIn('  ok: nessuna sessione devloop-supervisor di', section)
+        self.assertNotIn('ERRORE', section)
+        # The record of a close not ended is no roles off: the error, as before.
+        off.write_text(f'{int(time.time()) - 600} ruoli-in-chiusura supervisor coordinator\n')
+        self.assertIn('  ERRORE: nessuna sessione devloop-coordinator', self.sessions_section())
+        off.unlink()
+        (self.box / 'rest/pause').unlink()
         # Turned off, with its app still configured: its session is not probed.
         overlay = self.state / 'config.local.toml'
         overlay.write_text(overlay.read_text().split('\n[roles.coordinator]')[0] + '\n')
@@ -7442,7 +7902,11 @@ class CheckHostTests(OpsTestCase):
             'LAUNCHER_CMD': f'/usr/bin/python3 {clone}/scripts/devloop-pinned',
             'SERVICE_NAME': 'devloop', 'COORDINATION_DIR': str(self.tmp / 'coordination'),
             'STATE_PATH': f'{clone}/.devloop',
-            'MAINTENANCE_TIMEOUT': '7200', 'MAINTENANCE_ACK_TIMEOUT': '300'}))
+            'MAINTENANCE_TIMEOUT': '7200', 'MAINTENANCE_ACK_TIMEOUT': '300',
+            # #748: the users of the roles, the root copy of the parameters, no checkout.
+            'SUPERVISOR_USER': ME, 'COORDINATOR_USER': FAKE_COORDINATOR,
+            'WATCHDOG_OPS_DIR': str(self.tmp / 'lib' / 'devloop-role-watchdog'),
+            'ROLES_CHECKOUT': ''}))
         entry.chmod(0o644)
         # Outside root, the files are the user's: an error each, and the contents coincide.
         done, errors = self.check()
@@ -10344,6 +10808,27 @@ exec {shlex.quote(STAT)} "$@"''')
     return path
 
 
+def roles_off(case, rest_dir, start, roles='supervisor coordinator', root=True, pause=True):
+    """The roles off by order of the operator (#748), ``rest_dir/roles-off``, ``<start>
+    ruoli-spenti <roles>``, with the pause of the operator (``pause``, from ``start``) as the
+    devloop command of the host writes them as root. As for ``operator_pause``, with ``root`` a
+    fake ``stat`` shows both as root's; without, only the pause (the roles-off of a role)."""
+    path = Path(rest_dir) / 'roles-off'
+    path.write_text(f'{start} ruoli-spenti {roles}\n')
+    if pause:
+        (Path(rest_dir) / 'pause').write_text(f'{start} pausa\n')
+    names = ('roles-off', 'pause') if root else ('pause',)
+    files = ' '.join(shlex.quote(str(Path(rest_dir) / name)) for name in names)
+    case.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %F' ] && [ "$3" = -- ] \\
+    && [ -f "$4" ] && ! [ -L "$4" ]; then
+    for root in {files}; do
+        [ "$4" = "$root" ] && {{ echo '0 regular file'; exit 0; }}
+    done
+fi
+exec {shlex.quote(STAT)} "$@"''')
+    return path
+
+
 FAKE_SENTINEL = 'opsdry-sentinel'
 
 
@@ -10719,6 +11204,36 @@ class RoleSentinelTests(WakeUpCase):
         self.publish(['PR #5 CI pass @abc1234'])
         self.sentinel()
         self.assertEqual(self.woken(), {'supervisor': f'evento: {self.STAMP}PR #5 CI pass @abc1234'})
+
+    def test_with_the_roles_off_no_signal_is_written(self):
+        # #748: the sessions of the roles are closed; the messages stay in the mailboxes until
+        # the resume, and the alarms of the pause wake nobody.
+        start = self.STREAM_AT - 120
+        for role in ('supervisor', 'coordinator'):
+            (self.rest / role).write_text(f'{start} pausa\n')
+        roles_off(self, self.rest, start)
+        (self.box_dir / 'to-supervisor/m.txt').write_text('x\n')
+        (self.box_dir / 'to-coordinator/m.txt').write_text('x\n')
+        with self.log.open('a') as fh:
+            fh.write('Traceback (most recent call last):\n')
+        self.service_state.write_text('inactive\n')
+        done = self.sentinel()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.service_state.write_text('active\n')
+        done = self.sentinel()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.woken(), {})
+        self.assertNotIn('sveglio', done.stdout)
+        # The pause alone, as before #748: a message wakes the role of its mailbox.
+        (self.rest / 'roles-off').unlink()
+        self.sentinel()
+        self.assertEqual(set(self.woken()), {'supervisor', 'coordinator'})
+        # A roles off not of root is no such state.
+        for role in ('supervisor', 'coordinator'):
+            (self.rest / f'{role}.wake').unlink()
+        roles_off(self, self.rest, start, root=False)
+        self.sentinel()
+        self.assertEqual(set(self.woken()), {'supervisor', 'coordinator'})
 
     def test_in_maintenance_only_a_message_wakes_a_role(self):
         # #705: neither the events, the service stopped, an error of the loop, the work held nor
@@ -12101,6 +12616,72 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertIn('il supervisore è a riposo dal', sent[0])
         self.assertIn("c'è lavoro: queue: issue #7", sent[0])
         self.assertNotIn('pausa', done.stdout)
+
+    # The roles off by order of the operator (#748) ----------------------------------------
+
+    def test_with_the_roles_off_closed_sessions_are_no_anomaly_and_the_state_is_told_once(self):
+        # Even the sentinel not active: no session reads its signals.
+        self.sentinel_state('inactive')
+        box = self.project('alpha')
+        now = int(time.time())
+        start = now - 7200
+        since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
+        # The sessions that pause --roles-off closed: the supervisor's wait in pause without its
+        # lock, with a signal of the sentinel unanswered and an old message in its mailbox; the
+        # coordinator without a heartbeat for hours.
+        (box / 'rest/supervisor').write_text(f'{start + 10} pausa\n')
+        (box / 'rest/supervisor.wake').write_text(f'{start + 60} casella: 1 messaggi\n')
+        message = box / 'to-supervisor/20261126T101500Z-a1b2c3.txt'
+        message.write_text('x\n')
+        os.utime(message, (now - 3600, now - 3600))
+        self.beat('alpha', 'coordinator', 3 * 3600)
+        roles_off(self, box / 'rest', start)
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f"supervisore spento (spento per ordine dell'operatore dal {since}), "
+                      f"coordinatore spento (spento per ordine dell'operatore dal {since})",
+                      done.stdout)
+        self.assertIn('informazione: progetto alpha (brushtyler/alpha): ruoli spenti per ordine '
+                      f"dell'operatore dal {since} (sessioni chiuse: supervisor, coordinator)",
+                      done.stdout)
+        # No anomaly nor notice: nothing in the mailboxes, nothing for devloop notify.
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        self.assertEqual(self.messages('alpha', 'to-supervisor'), ['x\n'])
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
+        self.assertIsNone(self.operator_alarm('alpha'))
+        # Once per state.
+        done = self.watchdog('alpha')
+        self.assertIn('stato invariato', done.stdout)
+        self.assertNotIn('informazione', done.stdout)
+        # The pause without the roles off, as before #748: the closed sessions are stopped roles.
+        (box / 'rest/roles-off').unlink()
+        done = self.watchdog('alpha')
+        self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
+                      '(brushtyler/alpha): supervisore e coordinatore sono fermi', done.stdout)
+        self.assertIn("la sentinella l'ha svegliato", done.stdout)
+        self.assertIsNotNone(self.operator_alarm('alpha'))
+
+    def test_a_roles_off_not_of_root_or_without_the_pause_is_no_such_state(self):
+        # Only the operator turns the roles off, during a pause: the file of a role, or one
+        # without the pause, leaves the closed session an anomaly.
+        self.sentinel_state('active')
+        box = self.project('alpha')
+        state = self.projects['alpha'][1]
+        start = int(time.time()) - 600
+        self.beat('alpha', 'coordinator', 60)
+        for root, pause in ((False, True), (True, False)):
+            with self.subTest(root=root, pause=pause):
+                for name in ('pause', 'roles-off'):
+                    (box / 'rest' / name).unlink(missing_ok=True)
+                for path in state.iterdir():
+                    path.unlink()
+                (box / 'rest/supervisor').write_text(f'{start} pausa\n')
+                roles_off(self, box / 'rest', start, root=root, pause=pause)
+                done = self.watchdog('alpha')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn('spento', done.stdout)
+                self.assertIn(f'il lock {box}/rest/supervisor.lock non è tenuto', done.stdout)
 
     # The maintenance of the host (#705) ---------------------------------------------------
 

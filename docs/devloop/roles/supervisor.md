@@ -282,6 +282,12 @@ would exit at once all the same, without a tick), no pin, no escalation to decid
 what the message or the alarm asks; what waits for the loop waits for the resume. An alarm of the
 service active during the pause goes to the operator (Notices to the operator).
 
+The operator may also pause the project with the roles off (#748): `devloop --project <project>
+pause --roles-off` waits until your wake-up waits in pause, then closes your session and writes
+`rest/roles-off`. You do nothing for it: wait in pause as above. The `resume` starts your session
+again with `start-role.sh`, still in pause, then ends the pause: begin with "At startup", and
+read the messages that arrived in `to-supervisor/` meanwhile, which the sentinel did not signal.
+
 ## Maintenance of the host
 
 A step on the host (a section of `ops/host/migrate.md`) runs inside the maintenance of the host
@@ -601,8 +607,8 @@ coordinator in the mailbox.
   `--allow-host-details`, logged, is only for a case the operator asked for.
 - Never run on the host anything outside the sudoers above, and never a step on the host: those
   are the agent of the host's, launched by the operator ([host runbook](host.md)).
-- Never open or close the pause of the operator (#685): never write or remove `rest/pause`, and
-  never start the service while the pause is on.
+- Never open or close the pause of the operator (#685): never write or remove `rest/pause`, nor
+  `rest/roles-off` (#748), and never start the service while the pause is on.
 - Never open or close the maintenance of the host (#705): never write or remove
   `rest/maintenance`, and while it is on never start, stop or restart the service, nor pin.
 - Never write to the roles of another project, devloop's repository included, nor read or write

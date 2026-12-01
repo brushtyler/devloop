@@ -28,7 +28,7 @@ VERIFIED_ARCH=aarch64
 OPS_STATE_DIR=.devloop
 
 # I segnaposto @NOME@ che `render` sostituisce nei file dichiarativi (unità, sudoers).
-OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR'
+OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT'
 
 # I file di ops/ che check-host.sh legge (#530): setup-coordinator.sh li copia, con i parametri
 # (params.env), nella directory di root COORDINATOR_OPS_DIR, da cui il coordinatore esegue come
@@ -83,6 +83,13 @@ COORDINATION_REST=rest
 # solo il comando devloop dell'host scrive, come root (pause), e toglie (resume). Conta solo il
 # file di root (ops_pause_start): i ruoli scrivono in rest/, ma non aprono né chiudono la pausa.
 REST_PAUSE=pause
+# I ruoli spenti per ordine dell'operatore (#748): rest/roles-off, "<inizio> ruoli-spenti
+# <ruoli>" (i ruoli di cui ha chiuso la sessione, "-" se nessuno), che solo il comando devloop
+# dell'host scrive, come root (pause --roles-off), e toglie (resume). Vale solo con la pausa
+# dell'operatore e solo il file di root (ops_roles_off), come la pausa. "<inizio>
+# ruoli-in-chiusura <ruoli>" è il registro di una chiusura non finita del comando: non sono i
+# ruoli spenti.
+REST_ROLES_OFF=roles-off
 # La manutenzione dell'host (#705), MAINTENANCE_FILE di devloop/rest.py: rest/maintenance,
 # "<inizio> manutenzione <scadenza> <sezioni>" ("-" al posto della scadenza finché il servizio non
 # è fermo), che solo il comando devloop dell'host crea, come root (maintenance start), e toglie
@@ -759,6 +766,10 @@ ops_load_params() {
     # progetto (devloop-command-project).
     : "${MAINTENANCE_TIMEOUT:=7200}"
     : "${MAINTENANCE_ACK_TIMEOUT:=300}"
+    # I ruoli spenti per ordine dell'operatore (#748): il checkout di devloop dell'operatore da
+    # cui `devloop resume` riavvia, come root, le sessioni dei ruoli spenti con
+    # ops/host/start-role.sh. Vuoto: resume non le riavvia, e dice il comando per farlo.
+    : "${ROLES_CHECKOUT:=}"
     # La pulizia di done/ delle caselle (#707): i giorni oltre cui mailbox.sh prune toglie un
     # messaggio già letto (scelta dell'operatore: 30).
     : "${MAILBOX_DONE_DAYS:=30}"
@@ -939,6 +950,9 @@ ops_load_params() {
         || die "REST_DAILY_CHECK è un'ora UTC HH:MM: '$REST_DAILY_CHECK'"
     [[ $MAILBOX_DONE_DAYS =~ ^[1-9][0-9]{0,3}$ ]] \
         || die "MAILBOX_DONE_DAYS è un numero di giorni, da 1 a 9999: '$MAILBOX_DONE_DAYS'"
+    [ -z "$ROLES_CHECKOUT" ] || { [[ $ROLES_CHECKOUT =~ ^/[A-Za-z0-9._/-]*$ ]] \
+        && ! [[ $ROLES_CHECKOUT/ =~ /\.\.?/ ]]; } \
+        || die "ROLES_CHECKOUT deve essere un percorso assoluto senza spazi né '.' o '..': '$ROLES_CHECKOUT'"
     ops_check_host_users
 }
 
@@ -1389,6 +1403,24 @@ ops_pause_start() {
     read -r at why <"$file" 2>/dev/null || return 1
     [[ $at =~ ^[0-9]{1,12}$ ]] && [[ $why == pausa || $why == 'pausa '* ]] || return 1
     printf '%s\n' "$at"
+}
+
+# ops_roles_off: i ruoli spenti per ordine dell'operatore (#748), da COORDINATION_DIR/rest/roles-off,
+# un file regolare di root, non un link, "<inizio> ruoli-spenti <ruoli>": stampa "<inizio>
+# <ruoli>" ("-" se nessuna sessione era aperta); nulla, e 1, senza lo stato. Vale solo durante la
+# pausa dell'operatore (ops_pause_start): senza la pausa, o con il file di un altro utente, i
+# ruoli non sono spenti. Lo scrive e lo toglie solo il comando devloop dell'host, come root.
+ops_roles_off() {
+    local file=$COORDINATION_DIR/$COORDINATION_REST/$REST_ROLES_OFF owner='' kind=''
+    local at='' word='' roles=''
+    ops_pause_start >/dev/null || return 1
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    read -r owner kind < <(stat -c '%u %F' -- "$file" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] && [ "$kind" = 'regular file' ] || return 1
+    read -r at word roles <"$file" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$word" = ruoli-spenti ] \
+        && [[ $roles =~ ^(-|(supervisor|coordinator)( (supervisor|coordinator))?)$ ]] || return 1
+    printf '%s %s\n' "$at" "$roles"
 }
 
 # ops_maintenance: la manutenzione dell'host (#705), da COORDINATION_DIR/rest/maintenance, un file

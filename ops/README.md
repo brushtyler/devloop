@@ -190,7 +190,8 @@ sorveglia ciascuno e cosa fa all'avvio:
   riposa (passo 10, "Il riposo dei ruoli");
 - **la pausa** (#685): l'operatore ferma tutto, anche con issue e PR aperte, con `devloop
   --project <progetto> pause`, e lo fa ripartire con `resume`; i ruoli aspettano in pausa (passo
-  10, "La pausa dell'operatore");
+  10, "La pausa dell'operatore"), o con `pause --roles-off` hanno le sessioni chiuse, che `resume`
+  riavvia (#748, passo 10, "I ruoli spenti per ordine dell'operatore");
 - **la manutenzione dell'host** (#705): un passo sull'host si apre con `devloop --project
   <progetto> maintenance start "<sezioni>"` e si chiude con `maintenance end`; nel frattempo
   `devloop run` non fa tick, `devloop pin` si rifiuta e i ruoli aspettano in manutenzione (passo
@@ -268,7 +269,8 @@ ops/
     tmpfiles-devloop-repos.conf  directory dei lock per repository, comune all'host
     devloop-command          il comando devloop dell'host: il launcher di un progetto come la
                              sua unità, scelto con --project (con segnaposto); pause e resume,
-                             la pausa dell'operatore (#685); maintenance start e end, la
+                             la pausa dell'operatore (#685), anche con i ruoli spenti (pause
+                             --roles-off, #748); maintenance start e end, la
                              manutenzione dell'host (#705)
     devloop-command-project  il file di un progetto per il comando devloop (con segnaposto)
     sudoers-agent            sudoers con cui devloop avvia CLI e test come utente degli agent
@@ -628,7 +630,9 @@ la manutenzione dell'host (#705, passo 10, "La manutenzione dell'host"), per cui
 progetto ha anche il nome del servizio (`SERVICE_NAME`), la casella fra i ruoli
 (`COORDINATION_DIR`), lo state_dir con il lock dei pin (`STATE_PATH`), la durata della
 manutenzione (`MAINTENANCE_TIMEOUT`) e l'attesa delle conferme dei ruoli
-(`MAINTENANCE_ACK_TIMEOUT`); ogni altro sottocomando è di devloop. Durante la
+(`MAINTENANCE_ACK_TIMEOUT`), e per i ruoli spenti (`pause --roles-off`, #748) gli utenti dei ruoli
+(`SUPERVISOR_USER`, `COORDINATOR_USER`), la copia di root dei parametri (`WATCHDOG_OPS_DIR`) e il
+checkout dell'operatore (`ROLES_CHECKOUT`); ogni altro sottocomando è di devloop. Durante la
 manutenzione il suo `pin` passa a devloop l'inizio della manutenzione: è il pin del passo
 sull'host, l'unico che devloop accetta finché la manutenzione c'è.
 
@@ -1430,6 +1434,44 @@ chiude la pausa. In pausa:
 - **`check-host.sh`** dice la pausa, e il servizio fermo non è un avviso.
 
 Su un host già attivo: [host/migrate.md](host/migrate.md#la-pausa-delloperatore-685).
+
+**I ruoli spenti per ordine dell'operatore** (#748). In pausa le sessioni dei ruoli restano
+aperte. Per un progetto senza lavoro che non deve tenere per giorni due sessioni dell'agent,
+l'operatore lo mette in pausa con i ruoli spenti, come root: `devloop --project <progetto> pause
+--roles-off`, anche con una pausa già aperta, che resta; `pause` senza opzioni non cambia. Il
+comando scrive la pausa e ferma il servizio come `pause`, poi aspetta al più 300 secondi che ogni
+sessione aperta dei ruoli (`devloop-<ruolo>-<progetto>`, degli utenti dei ruoli) aspetti in pausa
+(lo stato `pausa` della sua sveglia e il suo lock), ricontrollandole tutte fino all'ultima conferma
+(un ruolo svegliato dalla sentinella mentre si aspetta l'altro si aspetta di nuovo), e chiude le
+sessioni del progetto con `tmux kill-session`, ricontrollando la conferma di ciascuna subito prima;
+una sessione assente è già chiusa. Prima della prima chiusura scrive in
+`COORDINATION_DIR/rest/roles-off` il registro della chiusura ("<inizio> ruoli-in-chiusura <ruoli>",
+644 di root), che nessuno prende per i ruoli spenti; a chiusura completata lo stato ("<inizio>
+ruoli-spenti <ruoli chiusi>"), che vale solo con la pausa e solo il file di root, come la pausa.
+Senza la conferma di un ruolo, o con una sessione che non si chiude, la pausa resta, nessuna
+chiusura forzata, e il comando esce con un errore che dice perché; il registro resta, e un nuovo
+`pause --roles-off` o `resume` vi ritrovano le sessioni già chiuse. Si rifiuta durante la
+manutenzione dell'host. Con i ruoli spenti:
+
+- **il watchdog dei ruoli** vede ogni ruolo **spento**: sessioni chiuse, lock non tenuti, battiti
+  vecchi, segnali della sentinella e messaggi nelle caselle non sono anomalie né avvisi; del
+  progetto scrive nel journal, una volta per stato, «ruoli spenti per ordine dell'operatore dal …»;
+- **la sentinella** non scrive segnali di risveglio: i messaggi restano nelle caselle, e i ruoli li
+  leggono alla ripresa;
+- **`check-host.sh`** dice lo stato, e le sessioni chiuse non sono un avviso né un errore, anche
+  quella del coordinatore acceso.
+
+`devloop --project <progetto> resume` chiude entrambe le modalità: con i ruoli spenti riavvia
+prima, come root, le sessioni che `pause --roles-off` ha chiuso, con `ops/host/start-role.sh` del
+checkout dell'operatore (`ROLES_CHECKOUT` di `params.env`, di root o dell'operatore che esegue il
+comando con sudo, non scrivibile dal gruppo né da altri) e i parametri della copia di root
+`WATCHDOG_OPS_DIR/params.env`; `start-role.sh` aspetta il primo battito (#745), e i ruoli ripartono
+in pausa, senza che nessuno segnali il loro avvio. Poi toglie lo stato e la pausa e avvia il
+servizio, e i ruoli si svegliano con `ripresa:`. Se un ruolo non riparte (o `ROLES_CHECKOUT` manca),
+`resume` finisce comunque la ripresa, lo dice con il comando per riprovare ed esce con 2. Come la
+pausa, lo stato lo apre e lo chiude solo l'operatore: nessun ruolo ha una regola di sudo per il
+comando `devloop`, e un file `roles-off` di un ruolo non conta e non riavvia nulla. Su un host già
+attivo: [host/migrate.md](host/migrate.md#i-ruoli-spenti-per-ordine-delloperatore-748).
 
 **La manutenzione dell'host** (#705). Durante un passo sull'host (le sezioni di
 [host/migrate.md](host/migrate.md)) i ruoli vedrebbero il servizio fermo o fallito senza sapere che
