@@ -6040,7 +6040,22 @@ exec {shlex.quote(STAT)} "$@"''')
         maintenance = self.maintained_project()
         hint = (f'scrivere in [run] rest_dir = "{self.rest}" (ops/host/migrate.md, "Il riposo '
                 'dei ruoli (#684)", passo 3)')
+        # A '..' that os.path.normpath would drop on the text, while devloop/rest.py opens the
+        # path as it is: after a missing directory it does not resolve, and after a symbolic link
+        # it reaches the parent of the link's target, here another directory with its rest/.
+        box = self.rest.parent
+        elsewhere = self.tmp / 'elsewhere'
+        (elsewhere / 'deep').mkdir(parents=True)
+        (elsewhere / 'rest').mkdir()
+        (box / 'jump').symlink_to(elsewhere / 'deep')
+        dots = 'con un componente ".." che devloop run e devloop pin risolvono sul filesystem'
         for text, why in (
+                (f'[run]\nrest_dir = "{box}/missing/../rest"\n',
+                 f'ha [run] rest_dir = "{box}/missing/../rest", {dots}'),
+                (f'[run]\nrest_dir = "{box}/jump/../rest"\n',
+                 f'ha [run] rest_dir = "{box}/jump/../rest", {dots}'),
+                ('[run]\nrest_dir = "rest"\n',
+                 'ha [run] rest_dir = "rest", non la directory del riposo'),
                 (None, 'non esiste o non è un file regolare, quindi non ha [run] rest_dir'),
                 ('[agent_user]\nname = "devloop-agent"\n', 'non ha [run] rest_dir'),
                 ('[run]\nalert_issue = 7\n', 'non ha [run] rest_dir'),
@@ -8603,8 +8618,22 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
                  "devloop run e devloop pin non leggono la pausa né la manutenzione dell'host, "
                  'e maintenance start si rifiuta (ops/host/migrate.md, "Il riposo dei ruoli '
                  '(#684)", passo 3)')
-        for text, error in ((base, missing), (base + '[run]\nalert_issue = 7\n', missing),
-                            (base + '[run]\nrest_dir = "/elsewhere/rest"\n', other)):
+        # check-host.sh compares on the text (realpath -s -m), so it refuses what it cannot
+        # compare so: a '..', which realpath drops before the symbolic links and after a missing
+        # directory, and a relative path, which it completes with the current directory.
+        self.box.joinpath('jump').symlink_to(self.tmp, target_is_directory=True)
+        unresolved = [f'{self.box}/missing/../rest', f'{self.box}/jump/../rest', 'rest']
+        cases = [(base, missing), (base + '[run]\nalert_issue = 7\n', missing),
+                 (base + '[run]\nrest_dir = "/elsewhere/rest"\n', other)]
+        for value in unresolved:
+            cases.append((base + f'[run]\nrest_dir = "{value}"\n',
+                          f'  ERRORE: {overlay} ha [run] rest_dir = "{value}", non un percorso '
+                          'assoluto senza componenti "..": devloop run e devloop pin potrebbero '
+                          "non leggere la pausa né la manutenzione dell'host da "
+                          f'{rest}, e maintenance start si rifiuta; scrivere rest_dir = '
+                          f'"{rest}" in [run] e riavviare il servizio (ops/host/migrate.md, '
+                          '"Il riposo dei ruoli (#684)", passo 3)'))
+        for text, error in cases:
             with self.subTest(overlay=text):
                 overlay.write_text(text)
                 done, errors = self.check('--no-apps')

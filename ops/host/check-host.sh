@@ -1248,6 +1248,11 @@ EOF
 )
 if [ -z "$rest_dir_found" ]; then
     fail "$OVERLAY_FILE non ha [run] rest_dir: devloop run e devloop pin non leggono il riposo dei ruoli, la pausa né la manutenzione dell'host, e maintenance start si rifiuta; scrivere rest_dir = \"$REST_EXPECTED\" in [run] e riavviare il servizio (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
+elif [[ $rest_dir_found != /* || /$rest_dir_found/ == */../* ]]; then
+    # realpath -s -m confronta sul testo: toglie '..' prima dei collegamenti simbolici e anche
+    # dopo una directory che manca, e completa un percorso relativo con la directory corrente,
+    # mentre devloop/rest.py apre il percorso com'è. Come maintenance start, si rifiutano.
+    fail "$OVERLAY_FILE ha [run] rest_dir = \"$rest_dir_found\", non un percorso assoluto senza componenti \"..\": devloop run e devloop pin potrebbero non leggere la pausa né la manutenzione dell'host da $REST_EXPECTED, e maintenance start si rifiuta; scrivere rest_dir = \"$REST_EXPECTED\" in [run] e riavviare il servizio (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
 elif [ "$(realpath -s -m -- "$rest_dir_found")" != "$(realpath -s -m -- "$REST_EXPECTED")" ]; then
     fail "$OVERLAY_FILE ha [run] rest_dir = \"$rest_dir_found\", non $REST_EXPECTED: devloop run e devloop pin non leggono la pausa né la manutenzione dell'host, e maintenance start si rifiuta (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\", passo 3)"
 else
