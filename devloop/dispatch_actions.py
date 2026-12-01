@@ -737,7 +737,8 @@ class ActionsMixin:
                 if why:
                     reason = reason.rstrip() + '\n\n' + self._texts()('prereq_stopped', why=why)
             return self._blocked(number, used, reason, remove=[lb.working],
-                                 on_pr=False, step='implement', head=start, conclave=decision)
+                                 on_pr=False, step='implement', head=start, conclave=decision,
+                                 operator_step=result.get('operator_step') or '')
         if isinstance(failure, HostTests):
             # The host's failure (#497): to the operator, no wait for the base branch.
             return self._escalate_host(number, 'implement', failure, remove=[lb.working])
@@ -1714,7 +1715,8 @@ class ActionsMixin:
         result, failure, used, tested, local = turn
         if result['status'] == 'blocked':
             return self._blocked(pr.number, used, result['blocked_reason'], remove=remove,
-                                 on_pr=True, step='fix', head=pr.head_sha, conclave=conclave)
+                                 on_pr=True, step='fix', head=pr.head_sha, conclave=conclave,
+                                 operator_step=result.get('operator_step') or '')
         if isinstance(failure, HostTests):
             # The host's failure (#497): to the operator, nothing pushed.
             return self._escalate_host(pr.number, 'fix', failure, remove=remove)

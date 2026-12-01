@@ -145,6 +145,38 @@ class ImplementTests(unittest.TestCase):
         self.assertEqual(self.gh.labels[100], {OPERATOR})
         self.assertIn('> ' + STEP, self.gh.comments[-1][1])
 
+    def test_the_notice_of_a_blocked_implementation_shows_the_declaration(self):
+        reason = 'Serve una decisione sulla modifica.'
+        for step, shown in ((STEP, True), ('', False)):
+            with self.subTest(step=step):
+                self.gh = FakeGH()
+                runner = FakeRunner(dict(implemented('blocked'), blocked_reason=reason,
+                                         operator_step=step))
+                Dispatcher(CFG, self.gh, FakeWS(), runner, log=lambda m: None)._do_implement(7)
+                self.assertEqual(self.gh.created, [])
+                self.assertEqual(self.gh.labels[7], {OPERATOR})
+                notice = self.gh.comments[-1][1]
+                self.assertIn(reason, notice)
+                self.assertEqual('> ' + STEP in notice, shown)
+                self.assertEqual('L\'implementer dichiara queste azioni dell\'operatore:'
+                                 in notice, shown)
+
+    def test_the_notice_of_a_blocked_fix_shows_the_declaration(self):
+        reason = 'Serve una decisione sulla modifica.'
+        for step, shown in ((STEP, True), ('', False)):
+            with self.subTest(step=step):
+                self.gh = FakeGH()
+                first = norm(raw_review('request_changes', [finding()]))
+                runner = FakeRunner(dict(fixed('blocked'), blocked_reason=reason,
+                                         operator_step=step))
+                Dispatcher(CFG, self.gh, FakeWS(), runner,
+                           log=lambda m: None)._do_fix(pr(labels=['agent:changes'],
+                                                          reviews=[first]))
+                self.assertIn(OPERATOR, self.gh.labels[100])
+                notice = self.gh.comments[-1][1]
+                self.assertIn(reason, notice)
+                self.assertEqual('> ' + STEP in notice, shown)
+
 
 class PromptTests(unittest.TestCase):
     def test_the_prompts_describe_operator_step(self):

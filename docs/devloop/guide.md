@@ -1406,8 +1406,9 @@ devloop shows it:
 
 - in the PR description, under "Operator steps" ("Azioni dell'operatore" in Italian), and in
   the comment of each fix that declares it;
-- in the notice of `agent:needs-operator` of a change it does not publish for
-  `protected_paths`, after the list of the paths.
+- in the notice of `agent:needs-operator` of a change it does not publish: for
+  `protected_paths`, after the list of the paths; when the implementer or the fixer stops as
+  `blocked`, after its reason.
 
 The reviewer gets the declaration and checks it: one is needed when, and only when, the issue
 or the change needs a change to a path that devloop does not publish or that is reserved to the

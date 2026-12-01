@@ -1131,7 +1131,8 @@ project reserves to the operator (a path of `protected_paths`, such as a workflo
 non-empty one is recorded in the PR marker (`operator_step`) and shown in the PR description
 under "Operator steps" ("Azioni dell'operatore" in Italian); each fix records its declaration
 again in its `fix` marker (`operator_step`, empty when there is none), and the latest holds. The
-notice of a change not published for `protected_paths` shows it after the paths. The reviewer
+notice of a change not published shows it: for `protected_paths` after the paths, for an
+implementer or a fixer that stops as `blocked` after its reason. The reviewer
 receives it and checks that it is there when, and only when, the issue or the change needs such
 an action; a missing one is a blocking finding, a superfluous one only a non-blocking finding.
 A criterion that asks for an action of the operator is met by the declaration: its entry is

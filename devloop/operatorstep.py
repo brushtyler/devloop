@@ -106,8 +106,9 @@ def render_step(step, language=ENGLISH):
 
 
 def render_protected(step, language=ENGLISH):
-    """The declaration for the notice of a change not published for ``protected_paths``, in
-    ``language``; '' without one."""
+    """The declaration for the notice of ``agent:needs-operator`` of a change not published,
+    for ``protected_paths`` or because the agent stopped as ``blocked``, in ``language``; ''
+    without one."""
     if not step:
         return ''
     return TEXTS.texts(language)('protected_intro') + '\n\n' + quoted(step)

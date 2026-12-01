@@ -4251,12 +4251,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         return message
 
     def _blocked(self, number, agent, reason, remove, on_pr, step=None, head=None,
-                 conclave=None):
+                 conclave=None, operator_step=''):
         """An agent that stopped as ``blocked`` in ``step``, which started from commit
         ``head``: its notice, written with its identity, then ``agent:needs-operator``. The
         marker records the agent, the step, the commit and the reason, the block a conclave
         (#141) works on, and in ``conclave`` the comment of the conclave decision whose
-        resolution the step had (#142): such a block convenes no other conclave."""
+        resolution the step had (#142): such a block convenes no other conclave. After the
+        reason, the notice shows the actions of the operator the agent declared
+        (``operator_step``, #762), if any."""
         author = self._as(agent.key, PR_COMMENT if on_pr else ISSUE_COMMENT)
         payload = {'event': 'blocked', 'class': 'blocked', 'critical': True, 'to': 'operator',
                    'agent': agent.key, 'reason': reason.strip()}
@@ -4265,10 +4267,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if conclave is not None:
             payload['conclave'] = conclave
         language = self.cfg.language
+        declared = render_protected((operator_step or '').strip(), language)
         # A block asks the operator to decide: the notice mentions them (#593).
         author.comment(number, self._for_operator(publishable(
             self.runner.header(agent) + f'\n## {TEXTS.texts(language)("blocked_title")}\n\n'
-            + reason.strip() + '\n\n' + resume_text(language), 'notice', payload)))
+            + reason.strip() + '\n\n' + (declared + '\n\n' if declared else '')
+            + resume_text(language), 'notice', payload)))
         self.gh.edit_labels(number, add=[self.cfg.labels.needs_operator], remove=remove)
 
     def _protected_changes(self, path, since=None, until='HEAD'):
