@@ -1434,7 +1434,11 @@ runbook e nell'[ADR 0002, precisazione del
   finché la manutenzione resta aperta. Sopravvive a un riavvio della macchina.
 - **`devloop --project <progetto> maintenance end`** toglie la manutenzione e riavvia il servizio, salvo una pausa dell'operatore aperta nel frattempo, che vince: il
   servizio resta fermo fino al `resume`. Il `resume` di una pausa durante la manutenzione non
-  riavvia il servizio: lo fa `maintenance end`.
+  riavvia il servizio: lo fa `maintenance end`. L'unità è `Type=simple`, e `systemctl start`
+  riesce anche se il loop esce subito dopo: `maintenance end` aspetta 5 secondi e controlla
+  `systemctl is-active` (#739). Con il servizio non attivo esce con 2, con la manutenzione già
+  tolta, e rimanda a `run.log` dello `state_dir` e al journal dell'unità; scrive «avviato» solo
+  con il servizio attivo.
 - **Le difese** non dipendono dai ruoli: mentre `rest/maintenance` di root c'è, anche dopo la
   scadenza (scelta M5 (a): un tick o un pin su un passo a metà fanno più danni di un progetto
   fermo), `devloop run` (con `rest_dir` nell'overlay) non fa tick, anche se qualcuno avvia il

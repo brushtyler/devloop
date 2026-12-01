@@ -92,7 +92,11 @@ sull'host"](../../../ops/host/migrate.md#ogni-cambio-con-un-passo-sullhost):
   root (`devloop --project <project> pin origin/main`), the only pin devloop accepts while the
   maintenance is on; the `systemctl start` the section gives after the pin is left to the end.
 - **Last step**, after the check: `devloop --project <project> maintenance end`, which starts
-  the service again (unless the operator's pause is on), also after the expiry. A section that
+  the service again (unless the operator's pause is on), also after the expiry. Then, unless
+  the operator's pause is on, check that the loop is running: `systemctl is-active
+  <SERVICE_NAME>` says `active` and the last lines of `run.log` in the `state_dir` show no error. The
+  unit is `Type=simple`: since #739 `maintenance end` waits 5 seconds and exits with 2 when the
+  service is not active; tell the operator, and reopen the maintenance before acting. A section that
   stops halfway leaves the maintenance open: tell the operator, who decides (the rollback of the
   section and then the end, or else), and close it only when they say so.
 
