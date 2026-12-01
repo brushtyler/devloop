@@ -1,6 +1,7 @@
 # ADR 0009: secondo audit della documentazione di devloop e struttura con limiti di crescita
 
-- **Stato:** proposto.
+- **Stato:** proposto. Le decisioni riservate le ha prese l'operatore il 2026-12-01 ([sotto](#decisioni-riservate-alloperatore)); l'approvazione è il merge.
+- **Sostituisce:** l'[ADR 0003](0003-struttura-della-documentazione.md), che all'approvazione riceve solo la riga di stato «superato dall'ADR 0009».
 - **Fase:** design (#755).
 - **Data:** 2026-12-01.
 - **Base verificata:** `main` al commit a75e0d4.
@@ -28,13 +29,13 @@
   - **per i ruoli** il runbook intero è il primo messaggio di ogni sessione (ops/host/start-role.sh:226-254): il coordinatore parte con 59 KB di istruzioni, quasi metà del limite del kernel oltre il quale `start-role.sh` rifiuta di avviare la sessione (ops/host/start-role.sh:256-264, 128 KiB);
   - **per la coerenza** convivono frasi valide e superate, la stessa regola scritta in più posti con parole diverse, e descrizioni che presuppongono un solo assetto dei ruoli (#751).
 
-Questo ADR contiene solo analisi e proposta: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. Le scelte che cambiano la sezione 2 dell'ADR 0003 sono dell'operatore: sono presentate come proposte, con le alternative, in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore). L'attuazione si fa dopo, con issue separate (sezione 5).
+Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. **Sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera della documentazione, e riprende dall'ADR 0003 ciò che resta valido. Le scelte che spettano all'operatore sono in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore), decise il 2026-12-01. L'attuazione si fa dopo, con issue separate (sezione 5).
 
 ## Metodo
 
-- **Perimetro.** I file di `docs/devloop/` e `docs/devloop/roles/`, `ops/README.md`, `ops/host/migrate.md`, `README.md` e `AGENTS.md`, come chiede l'issue; per contesto anche `docs/devloop.md`, `docs/development.md` e `docs/architecture.md`, che `[docs.map]` e i test legano agli altri. Gli ADR restano fuori dall'audit dei contenuti: sono registri di decisioni.
+- **Perimetro.** I file di `docs/devloop/` e `docs/devloop/roles/`, `ops/README.md`, `ops/host/migrate.md`, `README.md` e `AGENTS.md`, come chiede l'issue; per contesto anche `docs/devloop.md`, `docs/development.md` e `docs/architecture.md`, che `[docs.map]` e i test legano agli altri. Degli ADR, la sezione 2.5 esamina quelli con molte precisazioni in coda: 0002, 0005 e 0006, oltre le 8.000 parole ciascuno.
 - **Verifica.** Ogni affermazione sul comportamento è confrontata con il codice del commit a75e0d4, aprendo file e riga: script di `ops/host/`, moduli di `devloop/`, `scripts/`, workflow e test. I riferimenti hanno la forma file:riga di quel commit. Le issue non sono state rilette su GitHub: valgono il testo di #755, il repository e i messaggi dei commit.
-- **Lettura.** Letti per intero i tre runbook, l'inizio della guida e le sezioni di guida, reference, `ops/README.md` e `ops/host/migrate.md` citate qui sotto; il resto è stato esaminato per titoli, dimensioni e ricerche mirate (frasi di stato, numeri di issue, i termini di ciascuna regola in tutti i file). Gli elenchi delle sezioni 2.1-2.4 sono quindi **un campione verificato, non un censimento**: le regole della sezione 4 servono anche a trovare il resto.
+- **Lettura.** Letti per intero i tre runbook, l'inizio della guida e le sezioni di guida, reference, `ops/README.md` e `ops/host/migrate.md` citate qui sotto; il resto è stato esaminato per titoli, dimensioni e ricerche mirate (frasi di stato, numeri di issue, i termini di ciascuna regola in tutti i file). Degli ADR, letti per intero l'ADR 0002 e le sezioni delle decisioni e la riga di stato degli ADR 0005 e 0006, con le parole contate per sezione. Gli elenchi delle sezioni 2.1-2.4 sono quindi **un campione verificato, non un censimento**: le regole della sezione 4 servono anche a trovare il resto.
 - **Dettagli dell'host.** Alcuni passi citati contengono valori dell'installazione reale: qui si nominano con file e riga, senza riportarne il contenuto ([AGENTS.md](../../AGENTS.md#dettagli-dellhost-nei-testi-pubblici)).
 - **Nomi.** C contraddizioni, S parti superate, D duplicati (sezione 2); Q passi del piano (sezione 5); P decisioni dell'operatore.
 - **Pubblico.** **O** operatore; **H** agent dell'host; **R** ruoli (supervisore, coordinatore); **T** agent dei turni (implementer, reviewer, preflight, conclave); **S** sviluppatori di devloop, persone o agent.
@@ -61,7 +62,9 @@ Questo ADR contiene solo analisi e proposta: **non sposta e non riscrive nessun 
 **Vincoli che una ristrutturazione deve rispettare.**
 
 - **Test che leggono i documenti.** Nominano la guida 40 moduli di test, la reference 22, il protocollo 13, i runbook 10, `ops/host/migrate.md` 15, `ops/README.md` 6, la guida rapida 5. Molti cercano una sezione per titolo, con `plan_section()` di `tests/doc_contracts.py` o con `text.index('#### …')`: per esempio tests/test_devloop_pin.py:1454-1471, tests/test_devloop_reload.py:237, tests/test_devloop_continuous.py:1044-1052, tests/test_devloop_supervision.py:1237-1243, tests/test_devloop_watch.py:1883, tests/test_ops.py:2224. tests/test_doc_links.py:425-445 fissa i titoli di livello 2 di guida, reference e protocollo, e tests/test_devloop_docs.py:346-370 che le modalità di merge si descrivano una volta.
-- **Ancore citate dagli ADR.** Gli ADR puntano a 6 ancore della guida, 1 del protocollo, 9 dei runbook, 7 di `ops/host/migrate.md` e 2 di `ops/README.md`. `tests/test_doc_links.py` le controlla anche negli ADR, e un ADR non si riscrive: sotto `docs/adr/` si aggiungono righe. Un'ancora che si sposta deve restare risolvibile: un titolo che resta, o un `<a id="…">` nella nuova sede, che il test accetta.
+- **Ancore citate dagli ADR.** Gli ADR puntano a 6 ancore della guida, 1 del protocollo, 9 dei runbook, 7 di `ops/host/migrate.md` e 2 di `ops/README.md`, e `tests/test_doc_links.py` le controlla anche negli ADR. Un'ancora che si sposta deve restare risolvibile: un titolo che resta, o un `<a id="…">` nella nuova sede, che il test accetta. È un vincolo da rispettare, non un motivo per non riscrivere: un ADR si può aggiornare nella stessa PR, che allora mergia l'operatore.
+- **Ancore e testi degli ADR.** Le ancore delle precisazioni dell'ADR 0002 sono citate dalla guida, dalla reference, dalla guida rapida, dai tre runbook, da `ops/README.md`, da `ops/host/migrate.md`, dagli ADR 0004, 0005, 0006 e 0008 e dai test (tests/test_ops.py:2380, :12975, :13166-13168, :13196, :13275, :13319; tests/test_devloop_supervisor_own_prs.py). Leggono il testo degli ADR tests/test_ops.py:1236, :2410, :13151, :13165 e :13263, tests/test_devloop_coordinator_perimeter.py:586, tests/test_devloop_trust_policy.py:266, :460 e :551, tests/test_devloop_docs.py:321 e, per il ciclo degli ADR, tests/test_devloop_supervision.py:1068. Il controllo di prontezza riconosce una decisione dalla formula "Decise dall'operatore" di un ADR su `main` (tests/test_devloop_supervision.py:1060-1070).
+- **Merge delle modifiche agli ADR.** `docs/adr/` è in `operator_only_paths` (devloop/config.py:73). Il merge delegato del supervisore vi accetta solo righe aggiunte (devloop/dispatch_merge.py:1807-1808): una PR che riscrive un ADR la mergia l'operatore.
 - **Titoli come chiavi.** I titoli di `ops/host/migrate.md` li nominano il `host_step` delle PR già mergiate, il codice, i test e la manutenzione dell'host. I titoli "At startup", "Channel", "Watching", "GitHub" e "Stopped roles" dei runbook li nominano gli script dell'host.
 - **`[docs.map]` e `[prompts]` sono sull'host.** Dall'ADR 0006, R3 stanno nel file di progetto dello `state_dir` (`ops/host/ssdlc/project.toml` ne è l'esempio): cambiare una voce della mappa, o il nome della sezione del README in `[prompts] instructions`, è un passo sull'host.
 
@@ -102,14 +105,14 @@ La stessa regola spiegata in più posti, con la proposta della sua sede unica. A
 | # | Regola | Dove (file:righe) | Sede unica proposta |
 |---|---|---|---|
 | D1 | **Canale fra i ruoli e casella** (formato dei messaggi, `mailbox.sh`, `to-operator/`, pulizia di `done/`) | supervisor.md:43-116; coordinator.md:56-148; ops/README.md:134-195; host.md:31-53 | Parte comune dei runbook per ciò che un ruolo fa (P6); `ops/README.md` per l'installazione (gruppo, permessi, timer) |
-| D2 | **Riposo, pausa, manutenzione, ruoli fermi** | supervisor.md:206-345; coordinator.md:266-430; guide.md:3066-3159; reference.md:367-408; ops/README.md:1220-1459, paragrafi dentro il passo 10 "Coordinatore (facoltativo)", a cui rimandano guide.md:3075, :3120 e :3148; migrate.md:633-966; host.md:80-104 | Reference per il comportamento di `devloop run` e le chiavi (`rest_dir`, `rest_wake_timeout`); `ops/README.md`, in una sezione sua fuori dal passo 10, per sentinella, watchdog e comandi dell'host; la parte comune dei runbook per ciò che fa il ruolo; nella guida un paragrafo per l'operatore. Le precisazioni dell'ADR 0002 restano il registro delle decisioni |
+| D2 | **Riposo, pausa, manutenzione, ruoli fermi** | supervisor.md:206-345; coordinator.md:266-430; guide.md:3066-3159; reference.md:367-408; ops/README.md:1220-1459, paragrafi dentro il passo 10 "Coordinatore (facoltativo)", a cui rimandano guide.md:3075, :3120 e :3148; migrate.md:633-966; host.md:80-104 | Reference per il comportamento di `devloop run` e le chiavi (`rest_dir`, `rest_wake_timeout`); `ops/README.md`, in una sezione sua fuori dal passo 10, per sentinella, watchdog e comandi dell'host; la parte comune dei runbook per ciò che fa il ruolo; nella guida un paragrafo per l'operatore. Le decisioni restano nell'ADR 0002, riscritto sul posto (sezione 2.5, Q13) |
 | D3 | **Avvisi all'operatore** (menzioni, `devloop notify`, Telegram, advisory) | guide.md:2516-2633; reference.md:277-316; supervisor.md:118-137; coordinator.md:150-174; host.md:130-138; migrate.md:4365-4464. La preparazione del bot è scritta due volte: guide.md:2587-2603 e migrate.md:4427-4458 | Guida: la tabella "cosa va dove"; reference: comando e chiavi; `ops/host/migrate.md`: la preparazione del canale; runbook: una riga ciascuno |
 | D4 | **Dettagli dell'host fuori dai testi pubblici** | AGENTS.md:58-69; reference.md:2041-2111; guide.md:2627-2633; coordinator.md:171-174, :480-490 e :778-785; supervisor.md:135-137; host.md:123-131; migrate.md:3487-3569 | AGENTS.md per la regola; reference per i meccanismi (sostituzioni, `--allow-host-details`); runbook: solo il compito del ruolo |
 | D5 | **Identità e token delle app dei ruoli** | AGENTS.md:75-112; reference.md:1867-2824 ("GitHub identities" e seguenti); supervisor.md:381-428; coordinator.md:432-494 e :512-519; ops/README.md:397-529. Stessa regola con parole diverse: AGENTS.md:105 e :107 descrivono in modo diverso i permessi in lettura dei due script, che nel codice coincidono (scripts/supervisor-token.py:83-85, scripts/coordinator-token.py:76-81) | Reference per permessi e script; AGENTS.md tiene le regole (permessi minimi, mai stampare il token, niente push) con il rimando |
 | D6 | **Quando parte il secondo reviewer** | guide.md:831-849 e reference.md:1706-1745, con lo stesso titolo. Parole diverse: "without findings of its own" (guide.md:838-839) e "without blocking findings of its own" (reference.md:1716-1719) | Reference; nella guida una riga. La PR di attuazione verifica la formula sul codice (devloop/dispatch_actions.py:1084-1090) |
 | D7 | **Utente degli agent** | guide.md:3501-3637; reference.md:2221-2428; ops/README.md:654-830; quickstart.md:431-469; migrate.md:1839-1957 | Reference per il comportamento; `ops/README.md` per l'installazione; migrate.md per l'attivazione su un host attivo |
 | D8 | **Installazione e pin** | guide.md:3383-4375 (circa 1.000 righe: utente dedicato, CLI, avvio, pin, avviatore, sorgente, rilasci, più progetti, overlay, rollback, pin dopo un merge, passo sull'host); ops/README.md:350-1601 e :1633-1818; quickstart.md | Procedure in `ops/`, un percorso per l'installazione nuova e uno per il progetto nuovo; comportamento di pin, avviatore e overlay nella reference; nella guida un riassunto per l'operatore |
-| D9 | **Coordinatore: perimetro dei comandi, autorizzazione, finding** | guide.md:670-737 e :2239-2410; protocol.md:769-801 e :1232-1260; coordinator.md:530-787 | ADR 0002 per i poteri; la tabella del perimetro in una sede (guida o reference, P3); il protocollo per i record; il runbook per i compiti |
+| D9 | **Coordinatore: perimetro dei comandi, autorizzazione, finding** | guide.md:670-737 e :2239-2410; protocol.md:769-801 e :1232-1260; coordinator.md:530-787 | ADR 0002 per i poteri; la tabella del perimetro nella reference (P3); il protocollo per i record; il runbook per i compiti |
 | D10 | **Ruoli e avvio delle sessioni** | AGENTS.md:71-73; guide.md:2484-2514; ops/README.md:17-133; l'apertura dei tre runbook | ADR 0002 per i ruoli; `ops/README.md` per `start-role.sh` |
 | D11 | **Passo sull'host** | guide.md:4289-4375; migrate.md:1614-1682; ops/README.md:197-202; host.md:80-104 e :115-118 | La procedura in migrate.md, "Ogni cambio con un passo sull'host"; il comportamento di devloop (pin trattenuto, allarme) nella reference |
 | D12 | **Elenco degli ADR** | README.md:51; `docs/adr/README.md` | `docs/adr/README.md` (S3) |
@@ -126,23 +129,93 @@ Testi che raccontano come ci si è arrivati invece di come funziona.
 - **Runbook.** I marcatori "(from #N)" (S5); "as before" e "no longer" (supervisor.md:182, :195, :256; coordinator.md:213, :243, :259, :323).
 - **Procedure dell'host.** `ops/host/migrate.md` è per natura un registro, una sezione per issue; ma la regola permanente "Ogni cambio con un passo sull'host" racconta la propria storia (migrate.md:1667-1669, "Dal #462… Dal #531…"), e l'apertura (migrate.md:8-16) elenca i percorsi di prima. `ops/README.md` ospita migrazioni una tantum che sono già in `ops/host/migrate.md` (ops/README.md:1609-1631, R3 e R6).
 
-**Dove va questo materiale.** Le ragioni di una scelta stanno negli ADR; come ci si è arrivati sta nelle PR, nei messaggi dei commit e nel diario del progetto; nei documenti resta il comportamento presente, e nel protocollo la compatibilità dei record.
+**Dove va questo materiale.** Le ragioni di una scelta stanno negli ADR; come ci si è arrivati sta nelle PR, nei messaggi dei commit e nel diario del progetto, e per un ADR nella riga «modificata il … da #NNN»; nei documenti resta il comportamento presente, e nel protocollo la compatibilità dei record.
+
+### 2.5 ADR con precisazioni in coda
+
+Un ADR approvato è cresciuto aggiungendo in coda una precisazione per ogni decisione successiva, invece di riscrivere la decisione che cambiava. Chi lo legge deve ricostruire quale testo vale. Le dimensioni, al commit a75e0d4 (gli ADR 0001-0008 non sono cambiati da allora):
+
+| ADR | Parole | Precisazioni e integrazioni |
+|---|---:|---:|
+| 0001 | 2.797 | 0 |
+| 0002 | 8.517 | 10 sezioni |
+| 0003 | 4.917 | 0 |
+| 0004 | 6.657 | 0 |
+| 0005 | 12.274 | 8, dentro le decisioni D2, D6, D8 e D10 |
+| 0006 | 11.481 | 2, dentro D3 e D4, ripetute nelle sezioni 3.6, 3.7 e 3.9 e nella riga di stato |
+| 0007 | 930 | 1 |
+| 0008 | 6.979 | proposto |
+
+Le stime di lunghezza qui sotto contano le decisioni in vigore, i motivi che servono a leggerle e i vincoli che il codice cita; tolgono la riga di stato che elenca le precisazioni, le parti "Attuazione" (dove sta il codice: un rimando basta), le introduzioni con i link di ogni approvazione (che vanno nella riga «modificata il … da #NNN»), lo stato del momento ("oggi…") e i piani già eseguiti. Sono stime, da verificare nella PR che riscrive.
+
+**ADR 0002, ruoli e responsabilità** (8.517 parole: la decisione del 2026-11-16, 1.549 parole fino a 0002:81, compresa la riga di stato di 290 parole che elenca le precisazioni, 0002:3; dieci precisazioni, 6.814 parole, 0002:82-329).
+
+- **In vigore senza modifiche:** i principi 1-3 (0002:17-19), i primi due punti del principio 4 (0002:21-22), le modalità di merge e le direttive (0002:45-64), critico e non critico (0002:66-80).
+- **Cambiate da precisazioni successive:**
+  - **Principio 4**: sostituito dalla precisazione del 2026-11-22 (#524), scritta come quarto punto accanto a quello che sostituisce (0002:23-24).
+  - **I ruoli** sono in due tabelle, quella originale (0002:28-36) e quella dei quattro ruoli (0002:90-95). La riga del coordinatore della prima è stata aggiornata con i rimandi a #594, #597, #624 e #691 (0002:31), quella del supervisore e la colonna "Attore oggi" descrivono il 2026-11-16 (0002:32-36: supervisore con `claude-agent`, mentre ha la sua app dalla precisazione di #643, 0002:251).
+  - **Perimetro dei comandi del coordinatore**: l'elenco di #524 (0002:104-106) mette ancora `capacity` e `grant-budget` fra i riservati all'operatore; li sposta fra i delegati il punto 3 di #594 (0002:130), attuato da #595 (0002:137); `finding` lo aggiunge #606 (0002:204). L'elenco in vigore sta in tre sezioni.
+  - **Merge riservato del coordinatore**: le condizioni di #524 (0002:108-112) sono precisate da #624 (0002:214-220: niente decisione PR per PR, merge dopo un conclave unanime, merge d'ufficio).
+  - **Priorità del lavoro** (0002:38-43): il supervisore segue le priorità del coordinatore (#594, punto 2, 0002:129) e mette in lavorazione solo issue autorizzate (#597, punto 1, 0002:147-150).
+  - **Lavoro fermo** (#597, punto 2, 0002:151-157): allargato alle issue senza stato da #691 (0002:263-274), giornaliero a riposo da #684 (0002:290).
+  - **Risveglio e watchdog** (#597, punto 6, 0002:171-180): "Finché la #593 non c'è, il timer scrive solo nelle caselle" (0002:179), ma `devloop notify` c'è (S5); il watchdog "ha tre stati" (0002:291), con la pausa (0002:309) e la manutenzione di #705 ne ha cinque (C5).
+  - **Utenti dei ruoli**: uno per ruolo e per progetto (#629, punto 5, 0002:234), poi uno per ruolo e per insieme di app (#643, punto 1, 0002:246).
+  - **Riposo, pausa e manutenzione**: un solo meccanismo con tre motivi, scritto in tre precisazioni (0002:278-329), ciascuna con "completa" o "rimanda" alla precedente; #684 rimanda la pausa "a un'issue successiva" (0002:286).
+  - **Testi superati dall'attuazione**: "Finché il coordinatore non ha la sua app e il suo utente…" (0002:116); "Questa precisazione non cambia il codice. Finché l'estensione del perimetro non è implementata…" (0002:135), attuata da #595 due righe dopo; "Finché le issue del piano non sono implementate, devloop si comporta come prima" (0002:202); la sezione "Piano" (0002:331-338: "Fino a quelle implementazioni devloop si comporta come in modalità `off`").
+- **Riscritto:** una tabella dei ruoli, un elenco del perimetro del coordinatore, una sezione sul merge del coordinatore, una sull'attesa dei ruoli con i tre motivi, una sui ruoli per progetto e per insieme di app. Circa 3.500 parole, dalle 8.517 di oggi (−60%). Delle 6.814 parole delle precisazioni, circa 2.700 non sono decisioni: le parti "Attuazione" (1.099), le introduzioni con i link delle approvazioni (670), i motivi (492), il piano di #597 (160) e la riga di stato (290).
+
+**ADR 0005, deleghe e ruoli degli agent** (12.274 parole: stato attuale del 2026-11-18, 1.819, 0005:31-120; proposte, 4.627, 0005:133-394; decisioni, 2.873, 0005:395-478; domande come proposte, 534, 0005:479-508; piano delle issue, 1.428, 0005:509-551).
+
+- **In vigore senza modifiche:** D3 (tolleranza di budget, 0005:417), D4 (tetti, 0005:418-424), D5 (campo `security`, 0005:439), D7 (selezione dell'implementer, 0005:450), D9 (finestre, 0005:465), le regole comuni delle deleghe della sezione 3.1, che D2 e D3 citano per numero.
+- **Cambiate da precisazioni successive:**
+  - **D2, le deleghe**: si aggiungono il merge delegato (#486, 0005:403), la `rereview` del supervisore (#491, 0005:404-410) e il principio 4 nuovo (#524, 0005:411-416). L'attuazione di #491 descrive un rifiuto sulle PR dell'agent del supervisore che la stessa riga dice tolto dalla precisazione seguente (0005:410).
+  - **Retry sulle PR dello stesso agent** (0005:440-441): l'opzione (a) è rivista da #524, e la riga lo dice in un sotto-punto; resta solo il tetto di 2 retry.
+  - **Policy di fiducia** (0005:425-438): la decisione delle 21:50 sostituisce quella delle 16:40, nello stesso testo. La raccomandazione di un token non admin "per la sessione del supervisore: oggi usa il login dell'operatore" (0005:438) è superata dalle letture con l'app del supervisore (ADR 0002, #643, 0002:251).
+  - **D6, identità** (0005:442-449): "il coordinatore oggi è l'operatore" (0005:446) è superato da #524, che ne fa un agent con la sua app (0005:414); #499 aggiunge la deroga per `preflight` e `conclave` (0005:449).
+  - **D8, reviewer**: l'integrazione di #416 (0005:456-464) aggiunge il reviewer "finding-only".
+  - **D10, attivazione** (0005:466-469): tre precisazioni, di cui due sulla policy di fiducia (#461, il vincolo di merge di un `trust_policy`; #472, l'attuazione fedele di una decisione) e una sull'ordine di attivazione (#486). Le due sulla fiducia non riguardano l'attivazione: stanno sotto D10 perché lì sono state aggiunte.
+  - **Punti aperti superati**: "la creazione delle due app e i loro permessi" (0005:474), che ci sono, con i manifest in `ops/github/apps/implementer.json` e `ops/github/apps/supervisor.json`.
+- **Riscritto:** le decisioni D2-D10 con le loro precisazioni fuse nel testo, la policy di fiducia in una sezione sua (con #461 e #472), le regole comuni della sezione 3.1; fuori lo stato del 2026-11-18, le alternative scartate delle proposte, le domande e il piano eseguito. Circa 5.000 parole, dalle 12.274 di oggi (−60%).
+
+**ADR 0006, devloop su altri repository** (11.481 parole: riga di stato, 300, 0006:3; stato attuale al commit fba0bb8, 1.660, 0006:27-127; proposte, 5.447, 0006:128-429; piano, 1.283, 0006:452-491; decisioni, 1.321, 0006:492-536; domande come proposte, 668, 0006:537-568).
+
+- **In vigore senza modifiche:** D1 (0006:497), D2 (0006:498-503), D5 (0006:523), D6 (0006:524).
+- **Cambiate da precisazioni successive:**
+  - **D3, insieme di app** (0006:504): "mai condiviso" è precisato da #570 (0006:505-520), che ammette l'insieme condiviso fra repository dello stesso proprietario sullo stesso host. La precisazione è ripetuta nella sezione 3.6 (0006:339) e nel rischio K6 (0006:427), dove "Escluso da D3: un insieme di app per repository, mai condiviso" precede "Dal 2026-11-23 … un insieme condiviso è ammesso".
+  - **D4, container** (0006:521): "niente container per ora" (#426, 0006:522), ripetuto nella sezione 3.7 (0006:380), nella riga di stato, in R7 sospesa (0006:471, :480) e nei punti aperti barrati (0006:529-530).
+  - **Ruoli per progetto**: la decisione di #629 e la sua precisazione di #643 stanno nell'ADR 0002; la sezione 3.8 le riassume (0006:402).
+  - **Punti aperti già risolti dall'attuazione**: il nome e la posizione del file di progetto (0006:528), che è `<state_dir>/project.toml` (devloop/config.py:2396); l'esclusione per repository (0006:532), che è il lock per repository di R8, cioè L1 (devloop/apps.py:397-402).
+- **Riscritto:** le decisioni D1-D6 con le precisazioni fuse nel testo, il modello dell'installazione e del file di progetto, i rischi accettati; fuori lo stato al commit fba0bb8, le alternative scartate, le domande e il piano eseguito. Circa 4.000 parole, dalle 11.481 di oggi (−65%).
+
+**Il ciclo degli ADR.** Il punto 2 del [ciclo](README.md#ciclo-di-un-adr) tiene "le domande con le alternative … nel documento come registro storico", e gli ADR 0003, 0005 e 0006 le tengono in una sezione "Domande come proposte". Con la regola della sezione 4.1 la storia sta in git e nelle PR: il ciclo si riscrive nel passo Q12. Il modello che il ciclo cita, l'ADR 0001, non ha quella sezione.
 
 ## 3. Struttura proposta
 
-Rivede, per la documentazione di devloop, la [sezione 2 dell'ADR 0003](0003-struttura-della-documentazione.md#2-struttura-di-destinazione). Resta la regola di un pubblico per pagina; si aggiungono **un limite indicativo di dimensione per file** e **una sede per ogni tipo di contenuto** (sezione 4.1).
+È la struttura intera della documentazione del repository: sostituisce l'ADR 0003 e la sua [struttura di destinazione](0003-struttura-della-documentazione.md#2-struttura-di-destinazione). Dall'ADR 0003 restano in vigore, ripresi qui:
 
-| Pubblico | Documento | Contenuto | Limite indicativo | Oggi |
+- **un pubblico per pagina**: ogni documento ha un pubblico principale, e chi legge un documento solo non trova istruzioni per un altro pubblico;
+- **la lingua dei documenti** (decisione 5 dell'ADR 0003): i documenti in inglese; gli ADR e `AGENTS.md` in italiano. Le procedure dell'host di `ops/`, nate dopo in italiano, restano come sono;
+- **spostamenti minimi** (decisione 5 dell'ADR 0003, (a)): i file restano dove sono, e nasce solo ciò che la struttura richiede (le pagine per area di reference e protocollo, la parte comune dei runbook);
+- **`docs/devloop.md` come indice** delle pagine di `docs/devloop/` (decisione 4), perché issue e PR chiuse lo citano;
+- **i ruoli si descrivono nell'ADR 0002**, e gli altri documenti vi rimandano (decisione 4);
+- **il README come indice compatto** (decisione 2, nella forma compatta), con il limite di 120 righe che tests/test_readme_structure.py già fissa.
+
+Non restano: i nomi pubblici (decisione 3), che ha deciso l'ADR 0007; le righe sui documenti del motore SSDLC, usciti da `main` con l'ADR 0007, R1; il piano I1-I10, eseguito. Si aggiungono **un limite di dimensione per file** (P2) e **una sede per ogni tipo di contenuto** (sezione 4.1).
+
+| Pubblico | Documento | Contenuto | Limite | Oggi |
 |---|---|---|---:|---:|
 | Chi arriva | `README.md` | Cos'è, componenti, stato, direzione, indice | 120 righe (già nel test) | 68 righe |
+| Chi arriva, operatore | `docs/devloop.md` | Indice delle pagine di `docs/devloop/` | 30 righe (già nel test) | 29 righe |
 | Ogni agent | `AGENTS.md` | Solo le regole che valgono per tutti gli agent, con i rimandi | 1.500 parole | 1.994 |
 | Operatore | `docs/devloop/guide.md`, guida breve | Il ciclo, le label, i comandi `/devloop` in una tabella, cosa decide l'operatore, cosa fare a un'escalation o a un avviso, pausa e manutenzione dal suo lato. Ogni dettaglio è un rimando alla reference; niente installazione, chiavi o record | 10.000 parole (la dimensione di nascita) | 51.544 |
-| Operatore, agent dei turni, sviluppatori | Reference di devloop, per aree (P3) | Ogni chiave e ogni comportamento, con default e vincoli | 8.000 parole per pagina | 36.302 in una pagina |
-| Agent dei turni, sviluppatori | Protocollo (P3) | Marker e record presenti, e la loro compatibilità | 8.000 parole per pagina | 27.177 in una pagina |
+| Operatore, agent dei turni, sviluppatori | Reference di devloop, per aree (P3) | Ogni chiave e ogni comportamento, con default e vincoli; la tabella del perimetro dei comandi del coordinatore (D9) | 8.000 parole per pagina | 36.302 in una pagina |
+| Agent dei turni, sviluppatori | Protocollo, per aree (P3) | Marker e record presenti, e la loro compatibilità | 8.000 parole per pagina | 27.177 in una pagina |
 | Operatore, agent dell'host | `ops/README.md` e `docs/devloop/quickstart.md` | **L'unico posto delle procedure dell'host**: installazione nuova, progetto nuovo, più progetti, servizi dei ruoli | 12.000 e 5.000 parole | 19.879 e 4.961 |
-| Agent dell'host | `ops/host/migrate.md` | Solo passi sull'host, con uno schema fisso: perché, prima, comandi, verifica, rollback (P4) | 1.500 parole per sezione | 39.535 in tutto |
-| Ruoli | Runbook: parte comune più parte del ruolo (P6) | Solo ciò che il ruolo deve fare, per assetto (con e senza coordinatore, #751); ogni spiegazione è un rimando | Primo messaggio composto: 32 KiB, un quarto del limite del kernel; parte del ruolo: 3.000 parole | 59 KB e 39 KB, ciascuno da solo |
-| Decisioni | `docs/adr/` | Registri: si aggiungono precisazioni, non si riscrivono | Nessuno | — |
+| Agent dell'host | `ops/host/migrate.md` | Solo passi sull'host, con uno schema fisso: perché, prima, comandi, verifica, rollback; i passi già applicati su ogni host servito ridotti a una riga con il rimando al commit che conteneva il testo intero (P4) | 1.500 parole per sezione | 39.535 in tutto |
+| Ruoli | Runbook: parte comune più parte del ruolo, composte da `start-role.sh` nel primo messaggio (P6) | Solo ciò che il ruolo deve fare, per assetto (con e senza coordinatore, #751); ogni spiegazione è un rimando | Primo messaggio composto: 32 KiB, un quarto del limite del kernel; parte del ruolo: 3.000 parole | 59 KB e 39 KB, ciascuno da solo |
+| Sviluppatori | `docs/development.md` e la sezione "Developing devloop" del README (P7) | Test, test della documentazione, CI, mappa, controller fissato | Il tetto di oggi (Q1) | 1.199 |
+| Sviluppatori | `docs/architecture.md` | Componenti, porte e adattatori, confine di devloop | Il tetto di oggi (Q1) | 2.278 |
+| Decisioni | `docs/adr/` | Le decisioni in vigore, con i motivi che servono a leggerle. Una decisione che cambia si riscrive sul posto, con una riga «modificata il … da #NNN»; un cambio sostanziale è un ADR nuovo che sostituisce il vecchio, marcato con la riga di stato «superato dall'ADR NNNN» (sezione 4.1) | Nessuno fisso; la sezione 2.5 per quelli da riscrivere | 8.517, 12.274 e 11.481 per gli ADR 0002, 0005 e 0006 |
 
 **Conseguenze.**
 
@@ -163,8 +236,14 @@ Rivede, per la documentazione di devloop, la [sezione 2 dell'ADR 0003](0003-stru
 | Un passo su un host già attivo | Una sezione nuova di `ops/host/migrate.md`, con lo schema fisso | `ops/README.md`, guida |
 | Cosa fa un ruolo | Il suo runbook, o la parte comune se vale per tutti i ruoli | Guida |
 | Una regola per tutti gli agent | `AGENTS.md` | Runbook, guida |
-| Perché si è scelto così | Un ADR o una sua precisazione | Guida, reference, runbook |
-| Come ci si è arrivati | PR, commit, diario del progetto | Ogni documento |
+| Perché si è scelto così | L'ADR in vigore che contiene la decisione, riscritto sul posto; un ADR nuovo se la decisione cambia in modo sostanziale | Guida, reference, runbook |
+| Come ci si è arrivati | PR, commit, diario del progetto; per un ADR, la riga «modificata il … da #NNN» | Ogni documento |
+
+**Gli ADR.** Un ADR contiene le decisioni in vigore, non la loro storia:
+
+- **una decisione che cambia si riscrive sul posto**, al presente, con una riga «modificata il <data> da #NNN» accanto alla decisione; la storia sta in git e nelle PR. Non si aggiunge una precisazione in coda;
+- **un cambio di una decisione sostanziale è un ADR nuovo**, che sostituisce il vecchio; il vecchio riceve solo la riga di stato «superato dall'ADR NNNN»;
+- **le ancore** citate da altri ADR, dai documenti e dai test e controllate da `tests/test_doc_links.py` restano risolvibili (titolo invariato, `<a id="…">`, o i link aggiornati nella stessa PR): un vincolo da rispettare, non un motivo per non riscrivere.
 
 ### 4.2 Riscrivere o togliere invece di aggiungere
 
@@ -176,16 +255,18 @@ Rivede, per la documentazione di devloop, la [sezione 2 dell'ADR 0003](0003-stru
 6. **I numeri di issue sono riferimenti, non racconto**: "(#N)" accanto alla regola che l'issue ha introdotto, una volta.
 7. **Nel protocollo la compatibilità dei record è una sottosezione** di ciascun record, non frasi sparse.
 
+Le regole 1-4 e 6 valgono anche per gli ADR: una PR che cambia una decisione riscrive la decisione, senza "dal #N", "fino a #N" o "come prima" nel testo; le sole tracce sono la riga «modificata il … da #NNN» e la riga di stato.
+
 ### 4.3 Controlli automatici possibili
 
 - **Limiti di dimensione.** Un test della suite con una tabella file → limite (parole per i documenti, byte del primo messaggio composto per i runbook), che fallisce oltre il limite. Si parte con le dimensioni di oggi come tetti, che possono solo scendere: una PR che accorcia un file abbassa il suo tetto. Raggiunta la struttura della sezione 3, i tetti diventano i limiti della sua tabella.
-- **Frasi di storia.** Un test che conta, per guida, reference, runbook e `ops/README.md`, le righe con le forme della sezione 2.4 ("since #N", "until #N", "as before", "no longer", "(from #N)", "dal #N", "come prima", "non più"), con un conteggio di partenza per file che può solo scendere; una riga nuova fallisce con file e riga. Esenti gli ADR, i titoli di `ops/host/migrate.md` e le sottosezioni di compatibilità del protocollo. `<!-- doc-links: ignore -->` resta lo strumento per un'eccezione rivista, come in `tests/test_doc_links.py`.
+- **Frasi di storia.** Un test che conta, per guida, reference, runbook, `ops/README.md` e gli ADR di `docs/adr/`, le righe con le forme della sezione 2.4 ("since #N", "until #N", "as before", "no longer", "(from #N)", "dal #N", "come prima", "non più"), e negli ADR i titoli "Precisazione del …", con un conteggio di partenza per file che può solo scendere; una riga nuova fallisce con file e riga. Esenti i titoli di `ops/host/migrate.md`, le sottosezioni di compatibilità del protocollo e, negli ADR, la riga di stato e le righe «modificata il … da #NNN». `<!-- doc-links: ignore -->` resta lo strumento per un'eccezione rivista, come in `tests/test_doc_links.py`.
 - **Una regola in una sede.** Per i duplicati della sezione 2.3, test come tests/test_devloop_docs.py:346-370, che oggi garantisce le modalità di merge descritte una volta sola: la sede ha il titolo, e le altre pagine non copiano le righe di tabella o le frasi che la distinguono.
 - **Il runbook nel suo limite.** Un test che compone il primo messaggio di ogni ruolo come `start-role.sh` e verifica che resti sotto il limite della sezione 3, molto prima di quello del kernel.
 
 ## 5. Piano a passi
 
-Ogni passo è un'issue con una PR di dimensione rivedibile, aperta dopo l'approvazione di questo ADR. In tutti i passi: le ancore citate dagli ADR restano risolvibili (titolo invariato, o `<a id="…">` nella nuova sede); i titoli di `ops/host/migrate.md` restano tutti; i test che leggono una sezione si aggiornano nella PR che la sposta; `[docs.map]` e `[prompts]` si cambiano nel file di progetto, con un passo sull'host.
+Ogni passo è un'issue con una PR di dimensione rivedibile, aperta dopo l'approvazione di questo ADR. In tutti i passi: le ancore citate dagli ADR restano risolvibili (titolo invariato, `<a id="…">` nella nuova sede, o il link dell'ADR aggiornato nella stessa PR, che allora mergia l'operatore); i titoli di `ops/host/migrate.md` restano tutti; i test che leggono una sezione si aggiornano nella PR che la sposta; `[docs.map]` e `[prompts]` si cambiano nel file di progetto, con un passo sull'host.
 
 | Passo | Titolo proposto | Perimetro | Dipende da | Review e passo sull'host |
 |---|---|---|---|---|
@@ -199,29 +280,37 @@ Ogni passo è un'issue con una PR di dimensione rivedibile, aperta dopo l'approv
 | Q8 | ops: procedure dell'host in un solo posto | D7, D8, D11; la preparazione degli avvisi solo in migrate.md (D3); ops/README.md:1609-1631 come rimandi; riposo, pausa, manutenzione e watchdog fuori dal passo 10 (D2); lo schema delle sezioni di migrate.md e, secondo P4, la riduzione dei passi vecchi | P4 | Livello 1; nessun passo |
 | Q9 | docs: compatibilità dei record nel protocollo | Sezione 2.4, protocollo: le frasi "Since #N" diventano descrizione presente più sottosezioni di compatibilità | Q6 | Livello 1 |
 | Q10 | docs: AGENTS.md entro il suo limite | D4, D5: le regole restano, i dettagli degli script passano alla reference | Q6 | `sensitive_paths` (livello 2) e `operator_only_paths`: merge dell'operatore |
-| Q11 | test: limiti finali | I tetti di Q1 diventano i limiti della sezione 3; precisazione dell'ADR 0003 che rimanda a questo ADR | Q2-Q10 | Merge dell'operatore (`docs/adr/`) |
+| Q11 | test: limiti finali | I tetti di Q1 diventano i limiti della sezione 3 | Q2-Q10 | Livello 1 |
+| Q12 | docs(adr): ciclo degli ADR con la riscrittura sul posto | Il [ciclo](README.md#ciclo-di-un-adr) di `docs/adr/README.md` con la regola della sezione 4.1: le decisioni in vigore si riscrivono, con la riga «modificata il … da #NNN»; un ADR nuovo sostituisce il vecchio, che riceve la riga di stato; niente "Domande come proposte" dopo l'approvazione. Resta la formula "Decise dall'operatore il <data>", che il controllo di prontezza riconosce (tests/test_devloop_supervision.py:1068-1070) | — | Merge dell'operatore (`docs/adr/`) |
+| Q13 | docs(adr): ADR 0002 riscritto sul posto | Sezione 2.5: le decisioni in vigore al posto delle dieci precisazioni, con le ancore citate da documenti e test (sezione 1, vincoli) tenute con `<a id="…">` o aggiornate nella stessa PR; i test che leggono il testo (tests/test_ops.py, tests/test_devloop_coordinator_perimeter.py, tests/test_devloop_supervisor_own_prs.py) | Q12 | Merge dell'operatore (`docs/adr/`) |
+| Q14 | docs(adr): ADR 0005 riscritto sul posto | Sezione 2.5: D2-D10 con le precisazioni fuse nel testo, la policy di fiducia in una sezione sua; le ancore citate (`#4-decisioni-riservate-alloperatore`, `#round-di-review`, `#capacità`, `#budget-dopo-365`); tests/test_devloop_trust_policy.py:266, :460 e :551 | Q12 | Merge dell'operatore (`docs/adr/`) |
+| Q15 | docs(adr): ADR 0006 riscritto sul posto | Sezione 2.5: D1-D6 con le precisazioni fuse nel testo, i punti aperti già risolti chiusi; le ancore citate (`#38-più-progetti-sullo-stesso-host`, `#5-piano-delle-issue`); tests/test_ops.py:13165 | Q12 | Merge dell'operatore (`docs/adr/`) |
 
-Ordine: Q1 subito, perché ferma la crescita mentre il resto procede. Q2, Q3 e Q4 sono indipendenti. Q6 precede Q7, perché la guida breve rimanda alle pagine della reference; Q8 procede accanto a Q7. Q5 aspetta la decisione di #751 sugli assetti. Q11 chiude.
+**La riga di stato dell'ADR 0003.** All'approvazione di questo ADR l'ADR 0003 riceve solo la riga di stato «superato dall'ADR 0009», nessuna precisazione: nella PR che approva questo ADR o, se non c'è, nella prima PR del piano, che allora la mergia l'operatore.
+
+Ordine: Q1 subito, perché ferma la crescita mentre il resto procede. Q2, Q3 e Q4 sono indipendenti. Q6 precede Q7, perché la guida breve rimanda alle pagine della reference; Q8 procede accanto a Q7. Q5 aspetta la decisione di #751 sugli assetti. Q12 è indipendente, e precede le riscritture degli ADR, Q13-Q15, che procedono accanto agli altri passi. Q11 chiude.
 
 ## Decisioni riservate all'operatore
 
-Ciascuna con le alternative e una raccomandazione; tutte da decidere con l'approvazione.
+Decise dall'operatore il 2026-12-01, con la [richiesta sulla PR #756](https://github.com/brushtyler/devloop/pull/756#issuecomment-7318962406). Lo stato di questo ADR resta "proposto" fino al merge, che è l'approvazione.
 
-1. **P1, forma e approvazione.** (a) Questo ADR, approvato con il merge della sua PR, e all'approvazione una precisazione dell'ADR 0003 che rimanda qui; (b) una precisazione dell'ADR 0003 al posto di un ADR nuovo. Raccomandazione: (a), perché l'audit ha dimensioni e un piano suoi, e l'ADR 0003 resta il registro del primo. Da decidere.
-2. **P2, i limiti.** (a) In parole per i documenti e in byte per il primo messaggio dei runbook, con i valori della sezione 3; (b) in righe, come il test del README. Raccomandazione: (a), perché le righe dipendono dall'a capo, partendo dai tetti di oggi (Q1). Da decidere, con i valori.
-3. **P3, reference e protocollo.** (a) Pagine per area, ciascuna sotto il limite, con la mappa per pagina; (b) un file ciascuno, con un limite più alto e un indice. Raccomandazione: (a), perché la mappa dà a ogni turno solo la pagina dell'area del modulo. Da decidere, con la sede della tabella del perimetro del coordinatore (D9).
-4. **P4, `ops/host/migrate.md`.** (a) I passi già applicati su ogni host servito restano con il loro titolo, ridotti a una riga con il rimando al testo intero al commit che lo conteneva; (b) tutto resta, e lo schema vale solo per le sezioni nuove; (c) un file per passo in una directory, che cambia il contratto del `host_step` (prompt, codice, test). Raccomandazione: (a), che tiene le chiavi e accorcia il file; un progetto fermo a un tag applica i passi dal checkout del suo tag (migrate.md:21-29), che ha il testo intero. Da decidere, con il criterio di "applicato su ogni host".
-5. **P5, i valori dell'installazione di questo repository.** (a) Solo i nomi dei parametri, ovunque; (b) ammessi i valori che derivano dai default con `PROJECT=devloop`, tolti gli altri. Raccomandazione: (a), la regola di AGENTS.md senza eccezioni da interpretare. Da decidere.
-6. **P6, i runbook.** (a) `start-role.sh` compone parte comune e parte del ruolo nel primo messaggio; (b) il runbook chiede di leggere la parte comune all'avvio; (c) i duplicati restano, con un test che li vuole identici. Raccomandazione: (a), una sede, e il ruolo riceve tutto come oggi. Da decidere, con #751 per gli assetti.
-7. **P7, la sezione "Developing SSDLC".** (a) Rinominarla "Developing devloop", con il passo sull'host per `[prompts]`; (b) tenere il nome, che è una chiave. Raccomandazione: (a). Da decidere.
-8. **P8, la storia.** (a) Fuori da guida, reference e runbook, nelle PR e nel diario, e nel protocollo solo come compatibilità; (b) una sezione "Cronologia" in fondo a ogni documento, come l'ADR 0003 ha fatto per i documenti di recupero. Raccomandazione: (a), perché una cronologia per documento ricresce come il testo. Da decidere.
+1. **P1, forma.** Un ADR nuovo, questo, che **sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera, con ciò che dell'ADR 0003 resta valido. L'ADR 0003 non riceve precisazioni, solo la riga di stato «superato dall'ADR 0009», nella PR che approva questo ADR o nella prima del piano. Scartata: una precisazione dell'ADR 0003.
+2. **P2, i limiti.** In parole per i documenti e in byte per il primo messaggio dei runbook, con i valori della sezione 3, partendo dai tetti di oggi (Q1). Scartato: i limiti in righe.
+3. **P3, reference e protocollo.** Pagine per area, ciascuna sotto il limite, con la mappa per pagina. La tabella del perimetro dei comandi del coordinatore (D9) sta nella reference. Scartato: un file ciascuno con un indice.
+4. **P4, `ops/host/migrate.md`.** I passi già applicati su ogni host servito restano con il loro titolo, ridotti a una riga con il rimando al commit che conteneva il testo intero; un progetto fermo a un tag applica i passi dal checkout del suo tag (migrate.md:21-29), che ha il testo intero. Scartati: tutto resta, con lo schema solo per le sezioni nuove; un file per passo, che cambierebbe il contratto del `host_step`.
+5. **P5, i valori dell'installazione di questo repository.** Solo i nomi dei parametri, ovunque. Scartato: ammettere i valori che derivano dai default con `PROJECT=devloop`.
+6. **P6, i runbook.** `start-role.sh` compone parte comune e parte del ruolo nel primo messaggio. Gli assetti dei ruoli restano a #751. Scartati: il runbook che chiede di leggere la parte comune; i duplicati con un test che li vuole identici.
+7. **P7, la sezione "Developing SSDLC" del README.** Diventa "Developing devloop", con il passo sull'host per `[prompts]` (Q3). Scartato: tenere il nome.
+8. **P8, la storia.** Fuori da guida, reference e runbook: nelle PR, nel diario e, per gli ADR, nella riga «modificata il … da #NNN»; nel protocollo solo come compatibilità dei record. Scartato: una sezione "Cronologia" in fondo a ogni documento.
 
-Restano valide le decisioni riservate degli ADR 0001, 0002, 0003, 0006 e 0007; in particolare la lingua dei documenti (decisione 5 dell'ADR 0003) non cambia.
+Resta **aperto**, e chi lo incontra lo tratta come una decisione dell'operatore ancora da prendere: il criterio con cui Q8 stabilisce che un passo di `ops/host/migrate.md` è applicato su ogni host servito (P4).
+
+Dell'ADR 0003 restano in vigore le decisioni riprese nella sezione 3. Restano valide le decisioni riservate degli ADR 0001, 0002, 0006 e 0007.
 
 ## Precedenti
 
-- [ADR 0003](0003-struttura-della-documentazione.md): il primo audit, la struttura in guida, reference e protocollo, il piano I1-I10.
-- [ADR 0002](0002-ruoli-e-responsabilita.md): i ruoli e le precisazioni su riposo, pausa e manutenzione, che restano registri.
+- [ADR 0003](0003-struttura-della-documentazione.md): il primo audit, la struttura in guida, reference e protocollo, il piano I1-I10. Questo ADR lo sostituisce.
+- [ADR 0002](0002-ruoli-e-responsabilita.md): i ruoli e le decisioni su riposo, pausa e manutenzione, da riscrivere sul posto (sezione 2.5, Q13).
 - [ADR 0006](0006-devloop-su-altri-repository.md): file di progetto e overlay sull'host (R3, R6), guida rapida (R9).
 - #203 e #204: la mappa codice → documenti, e il controllo di link, ancore e percorsi.
 - #751: gli assetti dei ruoli, da cui dipendono C2, C3 e il passo Q5.
