@@ -3132,7 +3132,10 @@ devloop --project <project> maintenance end                  # the service start
 `start` refuses with a maintenance or a pause already open; it creates
 `$COORDINATION_DIR/rest/maintenance`, root's, then stops the service and writes the expiry,
 `MAINTENANCE_TIMEOUT` seconds (two hours) after the stop. `end` removes it and starts the service,
-unless a pause of the operator began in the meantime: the pause wins. While the maintenance is
+unless a pause of the operator began in the meantime: the pause wins. The unit is `Type=simple`,
+so `systemctl start` succeeds even when the loop exits right after: `end` waits 5 seconds, checks
+`systemctl is-active`, and exits with 2 when the service is not active (#739); look at `run.log`
+and the journal of the unit. While the maintenance is
 on, also after its expiry, `devloop run` (with `[run] rest_dir`) starts no tick (`the host is in
 maintenance (#705) since …: no tick runs until it ends` in the log; a loop that sees it begin
 stops after the tick in progress, `stop requested (the maintenance of the host)`), and `devloop

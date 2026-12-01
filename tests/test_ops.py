@@ -5880,7 +5880,8 @@ exec {shlex.quote(STAT)} "$@"''')
     def maintained_project(self, ack='1', stop_seconds=0):
         """A project with the service and the mailbox (#685), for the maintenance. ``systemctl``
         records what the maintenance file says when it runs, and its stop takes
-        ``stop_seconds``; ``logger`` records its arguments."""
+        ``stop_seconds``; its ``is-active`` fails while ``self.inactive`` exists (#739: the
+        loop exited right after the start); ``logger`` records its arguments."""
         box = self.tmp / 'coordination-widget'
         (box / 'rest').mkdir(parents=True)
         box.chmod(0o3770)
@@ -5895,9 +5896,11 @@ exec {shlex.quote(STAT)} "$@"''')
         self.overlay.write_text(f'[run]\nrest_dir = "{self.rest}"\n')
         maintenance = self.rest / 'maintenance'
         quoted = shlex.quote(str(maintenance))
+        self.inactive = self.tmp / 'inactive'
         self.shim('systemctl', f'''if [ -e {quoted} ]; then at="$(cut -d' ' -f2,3 {quoted})"; else at=none; fi
 echo "systemctl $* ($at)" >> "$OPS_TEST_CALLS"
 [ "$1" = stop ] && [ "$2" = devloop@widget ] && sleep {stop_seconds}
+[ "$1" = is-active ] && [ -e {shlex.quote(str(self.inactive))} ] && exit 3
 exit 0''')
         self.shim('logger', f'echo "$*" >> {shlex.quote(str(self.tmp / "logger"))}')
         return maintenance
@@ -6169,14 +6172,18 @@ exec {shlex.quote(STAT)} "$@"''')
         pause = self.rest / 'pause'
         self.as_root(maintenance, pause)
         maintenance.write_text('1764115200 manutenzione 1764122400 Il riposo (#684)\n')
+        # The wait after the start (#739), recorded instead of slept.
+        self.shim('sleep', 'echo "sleep $*" >> "$OPS_TEST_CALLS"')
+        started = ['systemctl start devloop@widget (none)', 'sleep 5',
+                   'systemctl is-active --quiet devloop@widget (none)']
         done = self.devloop('maintenance', 'end')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(maintenance.exists())
-        self.assertEqual(self.mutating_calls(), ['systemctl start devloop@widget (none)'])
+        self.assertEqual(self.mutating_calls(), started)
         self.assertIn('devloop: manutenzione del progetto widget tolta (dal '
                       '2025-11-26T00:00:00Z, sezioni: Il riposo (#684)', done.stdout)
-        self.assertIn('devloop: devloop@widget avviato; i ruoli in manutenzione si svegliano\n',
-                      done.stdout)
+        self.assertIn('devloop: devloop@widget avviato e attivo dopo 5 secondi; i ruoli in '
+                      'manutenzione si svegliano\n', done.stdout)
         # A pause of the operator in the meantime wins: the service stays stopped.
         self.calls.unlink()
         maintenance.write_text('1764115200 manutenzione 1764122400 Il riposo (#684)\n')
@@ -6201,7 +6208,29 @@ exec {shlex.quote(STAT)} "$@"''')
         done = self.devloop('maintenance', 'end')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('il progetto widget non era in manutenzione', done.stdout)
-        self.assertEqual(self.mutating_calls(), ['systemctl start devloop@widget (none)'])
+        self.assertEqual(self.mutating_calls(), started)
+
+    def test_maintenance_end_fails_when_the_service_does_not_stay_active(self):
+        # Type=simple (#739): systemctl start succeeds as soon as the process starts, also when
+        # the loop exits right after with an error. end waits 5 seconds and checks is-active.
+        maintenance = self.maintained_project()
+        self.as_root(maintenance)
+        maintenance.write_text('1764115200 manutenzione 1764122400 Il riposo (#684)\n')
+        self.shim('sleep', 'echo "sleep $*" >> "$OPS_TEST_CALLS"')
+        self.inactive.touch()
+        done = self.devloop('maintenance', 'end')
+        self.assertEqual(done.returncode, 2, done.stdout)
+        # The maintenance is removed all the same: the procedure for a failed end reopens it.
+        self.assertFalse(maintenance.exists())
+        self.assertEqual(self.mutating_calls(), [
+            'systemctl start devloop@widget (none)', 'sleep 5',
+            'systemctl is-active --quiet devloop@widget (none)'])
+        self.assertNotIn('avviato', done.stdout)
+        self.assertIn('devloop: devloop@widget non è attivo 5 secondi dopo l\'avvio: la '
+                      'manutenzione è tolta, il servizio no; controllare run.log dello state_dir '
+                      'e journalctl -u devloop@widget\n', done.stderr)
+        self.assertIn('progetto widget: devloop@widget non è attivo 5 secondi dopo',
+                      (self.tmp / 'logger').read_text())
 
     def test_the_expiry_tells_the_operator_with_devloop_notify(self):
         # The timer of setup-devloop.sh runs maintenance expired every 5 minutes, also after a
