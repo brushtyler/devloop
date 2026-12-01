@@ -439,6 +439,7 @@ sudo bash ops/host/setup-project.sh --params ops/params-widget.env --dry-run
 sudo bash ops/host/setup-project.sh --params ops/params-widget.env
 sudo bash ops/host/setup-agent-user.sh --params ops/params-widget.env --unseal
 sudo -iu devloop-widget-agent        # install claude, codex and agy in ~/.local/bin, log in to each
+sudo -iu devloop-widget-agent /home/devloop-widget-agent/.local/bin/codex exec --skip-git-repo-check -s read-only 'Reply with OK.'  # codex's system skills
 sudo pkill -u devloop-widget-agent -f 'codex app-server'  # the daemon codex's login leaves running
 sudo -u devloop-widget-agent rm -rf -- /home/devloop-widget-agent/.codex/{app-server-control,app-server-daemon,version.json,.tmp,tui-thread-reference-capabilities}
 sudo bash ops/host/setup-agent-user.sh --params ops/params-widget.env
@@ -446,7 +447,12 @@ sudo bash ops/host/setup-agent-user.sh --params ops/params-widget.env
 
 After the logins, two things before the run without `--unseal`:
 
-- **codex.** Its interactive login leaves a daemon of the agent user running
+- **codex.** Run it once as the agent user, after its login, with `codex exec` as above: codex
+  installs its system skills in `~/.codex/skills/.system` at its first real run, not at the
+  login, and once `~/.codex/skills` is sealed it can no longer create them; every start then
+  prints an error with `permission denied`, and `ops/host/check-host.sh` fails. The run without
+  `--unseal` reports a missing `~/.codex/skills/.system` with the command, and `check-host.sh`
+  says so with its own error. Its interactive login leaves a daemon of the agent user running
   (`codex app-server --listen unix://`) and five entries in `~/.codex` that are not in the list
   of allowed entries (`AGENT_CLI_ALLOWED`): `app-server-control`, `app-server-daemon`,
   `version.json`, `.tmp` and `tui-thread-reference-capabilities`. Stop the daemon first, then

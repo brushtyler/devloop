@@ -810,6 +810,19 @@ Per ciascuna: login (`claude`, `codex`, `agy` avviati una volta in una sessione 
 verifica con `~/.local/bin/<cli> --version`. Dopo i login, prima di `setup-agent-user.sh` senza
 `--unseal` (#572):
 
+- **codex, una prima esecuzione (#743).** Dopo il login, codex si esegue una volta come
+  `devloop-agent`: le sue skill di sistema (`~/.codex/skills/.system`) le crea alla prima
+  esecuzione vera, non al login, e dopo la chiusura `~/.codex/skills` è di root e codex non può
+  più crearle. Senza, a ogni avvio stampa un errore con `permission denied`, e
+  `check-host.sh` fallisce:
+
+  ```bash
+  sudo -iu devloop-agent /home/devloop-agent/.local/bin/codex exec --skip-git-repo-check -s read-only 'Reply with OK.'
+  ```
+
+  `setup-agent-user.sh` senza `--unseal` segnala un `~/.codex/skills/.system` che manca, con
+  questo comando, e `check-host.sh` lo dice con un errore suo: si riapre con `--unseal`, si
+  esegue il comando e si richiude.
 - **codex.** Il login interattivo lascia acceso un demone di `devloop-agent`
   (`codex app-server --listen unix://`) e cinque voci di `~/.codex` fuori da
   `AGENT_CLI_ALLOWED`: `app-server-control`, `app-server-daemon`, `version.json`, `.tmp` e

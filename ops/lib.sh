@@ -239,6 +239,18 @@ agent_cli_entry_known() {
 # directory sigillata vuole una voce in più qui (ops/host/migrate.md).
 AGENT_CLI_WRITABLE=(.gemini/antigravity-cli/bin)
 
+# Le skill di sistema di codex (#743): codex le installa in ~/.codex/skills/.system alla prima
+# esecuzione vera (codex exec o una sessione), non al login. Con ~/.codex/skills sigillata non può
+# più crearle, e a ogni avvio stampa un errore con `permission denied`. Va quindi eseguito una
+# volta prima della chiusura: setup-agent-user.sh e check-host.sh lo segnalano con il comando.
+CODEX_SYSTEM_SKILLS=.codex/skills/.system
+# codex_first_run_cmd: il comando, come root, che esegue codex una volta come l'utente degli
+# agent, nella sua home, senza scrivere nulla fuori dalle sue voci.
+codex_first_run_cmd() {
+    printf "sudo -iu %q %q exec --skip-git-repo-check -s read-only 'Reply with OK.'" \
+        "$AGENT_USER" "$AGENT_HOME/.local/bin/codex"
+}
+
 # codex_memories FILE [DEST]: la configurazione di codex FILE spegne in modo esplicito le sue
 # memorie (#517), con [features] memories = false, e nessun profilo ([profiles.<nome>.features])
 # le riaccende, come codex_config_problems di devloop/agentuser.py: altrimenti codex
