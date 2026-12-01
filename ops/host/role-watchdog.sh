@@ -18,15 +18,18 @@
 #   e il lock del ruolo tenuto (rest/<ruolo>.lock, con flock): un'informazione nel journal, non un
 #   allarme, una volta per ingresso («a riposo dal …, coda vuota»). A riposo un ruolo non batte, e
 #   il watchdog segnala solo le anomalie: la sentinella non attiva; il lock non tenuto (la sessione
-#   è morta); il ruolo svegliato dalla sentinella (rest/<ruolo>.wake) che non toglie il suo riposo
-#   entro REST_WAKE_TIMEOUT secondi dal segnale; il riposo dichiarato con del lavoro: la coda non
+#   è morta); il riposo dichiarato con del lavoro: la coda non
 #   vuota (issue in coda, anche bloccate da prerequisiti, o in lavorazione, PR aperte) o un
 #   controllo di prontezza o un'implementazione trattenuti, che devloop run scrive nel file hold
 #   del flusso degli eventi, da più di REST_WAKE_TIMEOUT secondi, o un messaggio nella sua casella
 #   da più di REST_MAILBOX_AGE secondi dal suo arrivo. Un ruolo a riposo con un'anomalia si
 #   segnala come un ruolo fermo;
 # - fermo: nessun riposo valido, e il battito manca o è più vecchio di due periodi (il periodo è
-#   quello scritto nel battito, "<ora> <periodo>").
+#   quello scritto nel battito, "<ora> <periodo>"); oppure (#746) un riposo, o una pausa, con il
+#   segnale della sentinella (rest/<ruolo>.wake) scritto dopo il suo inizio e senza risposta da più
+#   di REST_WAKE_TIMEOUT secondi: il risveglio del ruolo non gira (per esempio la CLI l'ha fermato
+#   per la memoria), e il segnale non lo legge nessuno. Del segnale l'avviso dice solo il tipo
+#   (casella, evento, …), non il motivo, che può contenere percorsi dell'host.
 # Durante la pausa dell'operatore (#685: COORDINATION_DIR/rest/pause, di root, che scrive solo
 # `devloop --project <progetto> pause`, ops_pause_start di lib.sh) un ruolo che aspetta con il suo
 # stato e il suo lock è **in pausa**, non a riposo: il lavoro in attesa non è un'anomalia, le altre
@@ -191,12 +194,30 @@ lock_held() {
     [ "$held" = 0 ]
 }
 
-# rest ROLE: se ROLE ha dichiarato il riposo, in BEAT_STATE riposo o anomalia, in BEAT_KEY la chiave
-# dello stato (per non ripetere gli avvisi: l'inizio del riposo e le anomalie), in BEAT_WHY il
-# perché; torna 1 se ROLE non è a riposo.
+# wake_kind MOTIVO: il tipo del segnale della sentinella ("casella: …", "evento: …", "log: …", …),
+# senza il resto (#746): il motivo può contenere percorsi dell'host (la casella, una riga di
+# run.log) e il testo finisce nell'avviso all'operatore.
+wake_kind() {
+    case $1 in
+        'casella:'*) printf 'casella' ;;
+        'evento:'*) printf 'evento' ;;
+        'log:'*) printf 'riga di run.log' ;;
+        'servizio:'*) printf 'servizio' ;;
+        'lavoro:'*) printf 'lavoro' ;;
+        'allarme:'*) printf 'allarme' ;;
+        'controllo giornaliero'*) printf 'controllo giornaliero' ;;
+        *) printf 'segnale' ;;
+    esac
+}
+
+# rest ROLE: se ROLE ha dichiarato il riposo, in BEAT_STATE riposo, anomalia o fermo, in BEAT_KEY
+# la chiave dello stato (per non ripetere gli avvisi: l'inizio del riposo e le anomalie), in
+# BEAT_WHY il perché; torna 1 se ROLE non è a riposo. Un ruolo svegliato dalla sentinella che dopo
+# REST_WAKE_TIMEOUT secondi non ha ancora tolto il suo riposo è fermo (#746), non a riposo: il suo
+# risveglio non gira (per esempio la CLI l'ha fermato per la memoria) e nessuno legge il segnale.
 rest() {
     local role=$1 start wake at why oldest age text queue='coda vuota' anomalies=() name since
-    local motive='' waits=0
+    local motive='' waits=0 woken=''
     start=$(ops_rest_start "$role") || return 1
     # In manutenzione (#705) la sveglia del ruolo legge da sé la casella e la manutenzione: la
     # sentinella e i suoi segnali non contano (un passo sull'host può riavviarla).
@@ -217,7 +238,7 @@ rest() {
         at=${wake%% *}
         why=${wake#* }
         if [ $((NOW - at)) -gt "$REST_WAKE_TIMEOUT" ]; then
-            anomalies+=("svegliato:la sentinella l'ha svegliato alle $(utc "$at") ($why), ma dopo più di ${REST_WAKE_TIMEOUT}s non ha ripreso i battiti (REST_WAKE_TIMEOUT)")
+            woken="la sentinella l'ha svegliato alle $(utc "$at") ($(wake_kind "$why")), ma dopo più di ${REST_WAKE_TIMEOUT}s (REST_WAKE_TIMEOUT) non ha tolto il riposo né ripreso i battiti: il suo risveglio non gira, per esempio fermato dalla CLI per la memoria"
         fi
     else
         lock_held "$role" \
@@ -253,6 +274,12 @@ rest() {
     else
         name=riposo
         since="a riposo dal $(utc "$start")"
+    fi
+    if [ -n "$woken" ]; then
+        BEAT_STATE=fermo
+        BEAT_KEY=fermo
+        BEAT_WHY="$since, $woken"
+        return 0
     fi
     if [ ${#anomalies[@]} -eq 0 ]; then
         BEAT_STATE=$name
