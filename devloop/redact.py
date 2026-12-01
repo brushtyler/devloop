@@ -95,7 +95,7 @@ _CONTRIBUTION = ('missing', 'reserved_reason', 'operator_question', 'options.*')
 # Of a ledger turn, verification or event, alone or as a section of a register (#325, #355).
 _LEDGER = ('error', 'last_command', 'denied_command', 'command', 'reason')
 # Of the record of a write: the PR, a fix, a sync.
-_WRITE = ('acceptance_map.*.reason', 'host_step', 'skipped_models.*.reason')
+_WRITE = ('acceptance_map.*.reason', 'host_step', 'operator_step', 'skipped_models.*.reason')
 TEXT_FIELDS = {
     'review': ('summary', 'human_reason', 'note', 'checks_performed.*',
                *(f'{group}.*.{field}' for group in ('blocking_findings', 'non_blocking_findings')

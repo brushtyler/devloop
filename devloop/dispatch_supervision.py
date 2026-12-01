@@ -22,6 +22,10 @@ from .github import GitHubError
 from .i18n import Catalog
 from .journal import OPERATOR_ROUNDS, JournalError
 from .ledger import entries as ledger_entries
+from .operatorstep import confirmed as operator_step_confirmed
+from .operatorstep import confirms as confirms_operator_step
+from .operatorstep import declared as declared_operator_step
+from .operatorstep import latest as latest_operator_step
 from .markdown import (carries_record, operator_retry_text, preflight_resume, read_marker,
                        render_escalation, render_supervision, resume_text)
 from .planning import (FIX_COMMAND, Action, PullRequest, closed_by_first, findings_decreasing,
@@ -3057,9 +3061,45 @@ class SupervisionMixin:
             promotions[-1] if promotions else -1)
         if pr.labels & {self.cfg.labels.review, self.cfg.labels.changes}:
             pr.fix_requests = self._fix_requests(pr, comments)
+        pr.operator_step_pending = self._operator_step_pending(pr, comments)
         # Last: whether a command is accepted depends on the merge mode of the PR, which its
         # review and policy records determine (#172).
         pr.hold = self._hold_command(pr, comments)
+
+    def _operator_step_pending(self, pr, comments):
+        """The actions of the operator ``pr`` declares (``operator_step``, #762) that no valid
+        confirmation covers, or ''. The declaration of the PR marker, then each fix record of
+        the implementer in the order of ``comments``: one whose text differs from the one that
+        held voids every earlier confirmation. A confirmation is a comment whose first line is
+        ``/devloop operator-step done`` (``operatorstep.confirms``), not a devloop record, by a
+        user of ``trusted_users`` in person (``_confirms_operator_step``)."""
+        step = latest_operator_step(pr.meta, pr.fixes, self.cfg.language)
+        if not step:
+            return ''
+        fixes = {position: record for position, record
+                 in self._marker_entries(pr, comments, 'fix') if 'operator_step' in record}
+        initial = (declared_operator_step(pr.meta, self.cfg.language)
+                   if 'operator_step' in (pr.meta or {}) else '')
+        events = []
+        for position, comment in enumerate(comments):
+            if position in fixes:
+                events.append(('step', declared_operator_step(fixes[position],
+                                                              self.cfg.language)))
+                continue
+            body = comment.get('body') or ''
+            if (not comment.get('native') and confirms_operator_step(body)
+                    and not carries_record(body)
+                    and self._confirms_operator_step((comment.get('author') or {}).get('login'))):
+                events.append(('confirm', None))
+        return '' if operator_step_confirmed(initial, events) else step
+
+    def _confirms_operator_step(self, login):
+        """Whether ``login`` may confirm the actions of the operator of a PR (#762, decision
+        of the operator on the issue): a user of ``trusted_users``, never the supervisor's or
+        the coordinator's identity nor an app, even when listed there."""
+        return (bool(login) and login in self.cfg.trusted_users
+                and not login.endswith('[bot]')
+                and login not in self._devloop_logins())
 
     def _fix_requests(self, pr, comments):
         """The fixes asked with ``FIX_COMMAND`` and not run yet (#195), ``{comment, by,

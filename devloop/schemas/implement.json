@@ -2,7 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "pr_title", "commit_message", "pr_body", "acceptance_map",
-               "host_step", "blocked_reason", "prerequisite", "blocked_by"],
+               "host_step", "operator_step", "blocked_reason", "prerequisite", "blocked_by"],
   "properties": {
     "status": {"type": "string", "enum": ["completed", "blocked"]},
     "summary": {"type": "string"},
@@ -35,6 +35,7 @@
       }
     },
     "host_step": {"type": "string"},
+    "operator_step": {"type": "string"},
     "blocked_reason": {"type": "string"},
     "prerequisite": {"type": "string"},
     "blocked_by": {"type": "integer"}
