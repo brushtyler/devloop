@@ -1437,6 +1437,153 @@ al tag che la contiene, con [la sua procedura](#un-progetto-con-la-sorgente-a-un
 della versione di prima il codice di prima. Le sessioni avviate con la variabile la tengono finché
 non si riavviano con lo `start-role.sh` di prima.
 
+## La manutenzione senza `rest_dir` (#729)
+
+Il passo sull'host di #729, su un host con la manutenzione dell'host di
+[#705](#la-manutenzione-dellhost-705) già fatta. `devloop run` e `devloop pin` leggono la
+manutenzione (e la pausa, e il riposo dei ruoli) solo da `rest_dir` di `[run]` dell'overlay:
+senza la chiave, `maintenance start` riusciva e fermava il servizio, ma un servizio avviato
+durante la manutenzione (a mano, al riavvio della macchina, da un timer) riprendeva i tick e il
+pin automatico come se non ci fosse. Con #729:
+
+- il comando `devloop` dell'host rifiuta `maintenance start`, prima di scrivere qualcosa o di
+  fermare il servizio, se l'overlay del progetto non ha `rest_dir` in `[run]`, o non lo ha uguale
+  a `<COORDINATION_DIR>/rest`, con un messaggio che nomina la chiave
+  ([ops/README.md](../README.md#10-coordinatore-facoltativo), "La manutenzione dell'host");
+- `check-host.sh`, nel passo *Servizio*, segnala come errore un overlay senza quella chiave, o con
+  un'altra directory.
+
+Nessun parametro, nessuna chiave nuova dell'overlay (`rest_dir` è quella di
+[#684](#il-riposo-dei-ruoli-684), che il codice fissato conosce già), nessun sudoers, nessuna ACL
+e nessuna unità nuovi. Sull'host cambiano il comando `devloop`, che `setup-devloop.sh` riscrive, e
+`host/check-host.sh` nella copia di root del coordinatore (`COORDINATOR_OPS_DIR`). Il codice di
+devloop non cambia: devloop mergia la PR di #729 come le altre, ma non fa il pin automatico di
+quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #729), **per ogni progetto
+dell'host**, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo,
+con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **il loop fermo**, con la manutenzione della regola generale ([Ogni cambio con un passo
+   sull'host](#ogni-cambio-con-un-passo-sullhost)), che il comando di prima apre anche senza
+   `rest_dir`. Le sessioni dei ruoli restano;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`DEVLOOP_COMMAND`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **la copia di root del coordinatore**, solo se il progetto ha il coordinatore, prima con
+   `--dry-run`: l'unica azione nuova è la copia di `host/check-host.sh` in `COORDINATOR_OPS_DIR`;
+   `setup-supervisor.sh` non serve, la sua copia non lo contiene:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+4. **l'overlay e il pin a mano**: se `[run]` di `<state_dir>/config.local.toml` non ha la riga
+   `rest_dir = "<COORDINATION_DIR>/rest"`, con il valore di `COORDINATION_DIR` dei parametri, la
+   scrive l'operatore (l'overlay è suo), come al passo 3 di [Il riposo dei
+   ruoli](#il-riposo-dei-ruoli-684); poi, come root, `devloop --project <progetto> pin
+   origin/main`, il pin durante la manutenzione. Il pin a mano fa riprendere il pin automatico;
+
+5. **la verifica**: nessun `ERRORE`, nel passo *Comando devloop* la riga `ok: … coincide con
+   ops/host/devloop-command`, e nel passo *Servizio* la riga `ok: … ha [run] rest_dir = "…"`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, che riavvia il
+   servizio con l'overlay del passo 4.
+
+**Un progetto con `SOURCE_REF`** (#687) ha il comando del suo tag: finché il tag non contiene
+#729, `maintenance start` non controlla `rest_dir`, e il controllo di quella chiave resta
+dell'operatore. Questa sezione la applica al tag che la contiene, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
+
+**Rollback**: il passo 2 e il passo 3 dal checkout della versione di prima rimettono il comando e
+la copia di prima, e il pin della versione di prima il codice di prima. `rest_dir` resta
+nell'overlay: il codice di prima la conosce già.
+
+## Il servizio attivo alla fine della manutenzione (#739)
+
+L'unità `devloop@.service` è `Type=simple`: `systemctl start` riesce appena systemd avvia il
+processo, anche se il loop esce subito dopo con un errore. Prima di #739 `maintenance end`
+scriveva «avviato» e usciva con 0 anche così. Con #739, dopo `systemctl start`, il comando
+`devloop` dell'host aspetta 5 secondi e controlla `systemctl is-active --quiet <SERVICE_NAME>`:
+con il servizio attivo scrive «avviato e attivo dopo 5 secondi» ed esce con 0; altrimenti esce con
+2, con il messaggio «… non è attivo 5 secondi dopo l'avvio: la manutenzione è tolta, il servizio
+no; controllare run.log dello state_dir e journalctl -u <SERVICE_NAME>». Con una pausa
+dell'operatore il servizio resta fermo, come prima, e non si controlla.
+
+Nessun parametro, nessuna chiave dell'overlay, nessun sudoers, nessuna ACL e nessuna unità nuovi.
+Sull'host cambiano il comando `devloop`, che `setup-devloop.sh` riscrive, e la sua copia
+`host/devloop-command` nella copia di root del coordinatore (`COORDINATOR_OPS_DIR`), con cui
+`check-host.sh` di quella copia lo confronta. Il codice di devloop non cambia: devloop mergia la PR
+di #739 come le altre, ma non fa il pin automatico di quel commit né dei successivi finché
+l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #739), **per ogni progetto
+dell'host**, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo,
+con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **il loop fermo**, con la manutenzione della regola generale ([Ogni cambio con un passo
+   sull'host](#ogni-cambio-con-un-passo-sullhost)). Le sessioni dei ruoli restano;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`DEVLOOP_COMMAND`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **la copia di root del coordinatore**, solo se il progetto ha il coordinatore, prima con
+   `--dry-run`: l'unica azione nuova è la copia di `host/devloop-command` in
+   `COORDINATOR_OPS_DIR`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+4. **il pin a mano**, come root: `devloop --project <progetto> pin origin/main`, il pin durante
+   la manutenzione. Fa riprendere il pin automatico;
+
+5. **la verifica**: nessun `ERRORE` e, nel passo *Comando devloop*, la riga `ok: … coincide con
+   ops/host/devloop-command`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, il comando
+   nuovo: esce con 0 e scrive «avviato e attivo dopo 5 secondi». Se esce con 2, si segue la
+   regola generale per una chiusura che non riesce.
+
+**Un progetto con `SOURCE_REF`** (#687) ha il comando del suo tag: finché il tag non contiene
+#739, `maintenance end` non controlla il servizio dopo l'avvio, e il controllo resta quello della
+regola generale. Questa sezione la applica al tag che la contiene, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
+
+**Rollback**: il passo 2 e il passo 3 dal checkout della versione di prima rimettono il comando e
+la copia di prima, e il pin della versione di prima il codice di prima.
+
 ## Ruoli accesi per progetto (#751)
 
 Il passo sull'host di #751. Il watchdog e la sentinella dei ruoli valutavano e svegliavano sempre
@@ -1755,15 +1902,30 @@ non la ripetono:
 - **passo zero**, come root, prima del primo comando della sezione: `devloop --project <progetto>
   maintenance start "<sezioni>"`, con i titoli delle sezioni che si eseguono. Ferma il servizio
   (il `systemctl stop <SERVICE_NAME>` della sezione trova il servizio già fermo) e i ruoli
-  aspettano in manutenzione. Se `start` si rifiuta (una manutenzione o una pausa già aperte) o non
-  riesce (un pin in corso), il passo non comincia: ci si ferma e si chiede all'operatore;
+  aspettano in manutenzione. Se `start` si rifiuta (una manutenzione o una pausa già aperte, o
+  l'overlay del progetto senza `rest_dir = "<COORDINATION_DIR>/rest"` in `[run]`, #729) o non
+  riesce (un pin in corso), il passo non comincia: ci si ferma e si chiede all'operatore. Senza
+  `rest_dir` la manutenzione non proteggerebbe il passo: `devloop run` e `devloop pin` leggono la
+  manutenzione solo da lì, e un servizio avviato durante il passo (a mano, al riavvio della
+  macchina, da un timer) farebbe tick e pin come se non ci fosse. La chiave si scrive come al
+  passo 3 di [Il riposo dei ruoli (#684)](#il-riposo-dei-ruoli-684), e `check-host.sh` segnala
+  come errore un overlay senza;
 - **durante la manutenzione** il pin a mano del passo si fa con il comando `devloop` dell'host,
   come root (`devloop --project <progetto> pin origin/main`), l'unico che devloop accetta finché
   la manutenzione c'è; un pin fatto in un altro modo si rifiuta. Il `systemctl start
   <SERVICE_NAME>` che la sezione dà dopo il pin non si esegue: lo fa la fine della manutenzione;
 - **ultimo passo**, come root, dopo la verifica: `devloop --project <progetto> maintenance end`,
   che toglie la manutenzione e riavvia il servizio (salvo una pausa dell'operatore). Si chiude
-  anche dopo la scadenza. Una sezione che si ferma a metà lascia la manutenzione aperta: lo si
+  anche dopo la scadenza. Dopo la chiusura, salvo la pausa dell'operatore, si verifica sempre
+  che il loop sia partito: `systemctl is-active <SERVICE_NAME>` dice `active`, e le ultime righe
+  di `run.log` dello `state_dir` (`tail -n 50`) non hanno un `Traceback`, un `ALERT:` o il
+  rifiuto dell'avvio. Il servizio è `Type=simple`: `systemctl start` riesce anche se il loop esce subito
+  dopo. Dal #739 `maintenance end` aspetta 5 secondi e, con il servizio non attivo, esce con 2
+  ([Il servizio attivo alla fine della manutenzione
+  (#739)](#il-servizio-attivo-alla-fine-della-manutenzione-739)); il comando di prima esce con 0
+  anche così. Un servizio non attivo, o un errore in `run.log`, si dice all'operatore, che
+  decide, con la manutenzione già tolta: per intervenire la si riapre prima con `maintenance
+  start`. Una sezione che si ferma a metà lascia la manutenzione aperta: lo si
   dice all'operatore, che decide (il rollback della sezione, poi la fine, o altro); un servizio
   riavviato su un passo a metà farebbe più danni di un progetto fermo.
 

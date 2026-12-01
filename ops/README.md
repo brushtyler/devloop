@@ -335,7 +335,9 @@ distribuzioni con `apt` e `systemd` gli script dovrebbero funzionare, ma non son
 
 **Git 2.38 o successivo.** Devloop usa `git merge-tree --write-tree` per verificare i merge
 e `git sparse-checkout set --no-cone` con `extensions.worktreeConfig` per configurare ogni
-worktree.
+worktree. Conta il git che trova il servizio: `check-host.sh` esegue `git --version` come
+`DEVLOOP_USER` con il `PATH` del servizio (`DEVLOOP_PATH`) e segnala come errore una versione
+precedente (#735).
 
 **`sudo` deve essere sudo 1.9, non sudo-rs** (#496). Ubuntu usa per default sudo-rs, che non
 supporta `sudo -E`: stampa `sudo: preserving the entire environment is not supported, '-E' is
@@ -957,7 +959,10 @@ non di default come `<AGENT_USER>`, al posto dei valori dell'host (#583): è l'o
 citare in un testo pubblico. Un errore nel caricamento dei parametri resta generico. Con
 `--verbose` resta sull'host.
 
-Verifica gli utenti; `key_dir`, `~/.claude` e `~/.codex` con mode 700 e il proprietario giusto;
+Verifica che `DEVLOOP_PATH` e `AGENT_PATH`, nei parametri e nei file installati (il file del
+progetto del comando `devloop`, l'unità e il suo drop-in, i sudoers dei ruoli), abbiano solo
+directory assolute: un componente relativo o vuoto (`::`, `:` iniziale o finale) è un errore, e
+i setup lo rifiutano (#738). Verifica gli utenti; `key_dir`, `~/.claude` e `~/.codex` con mode 700 e il proprietario giusto;
 ogni chiave `*.pem` con mode 600 e del suo utente, una chiave per app attesa e, nella `key_dir`
 del supervisore, nessuna chiave in più; quando un parametro indica una `key_dir` non di default,
 nessuna chiave di un'app del progetto rimasta nella `key_dir` di default del ruolo (`~/.ghapps`
@@ -1357,7 +1362,9 @@ sentinella sveglia i ruoli a riposo. Se un ruolo non si sveglia entro `rest_wake
 `devloop notify`, una volta. Se `devloop run` non legge `rest/` (manca, o manca la sua ACL) non lo
 prende per un riposo assente: trattiene il lavoro, scrive `unknown` al posto dei ruoli e avvisa
 l'operatore, una volta ([reference](../docs/devloop/reference.md#the-roles-at-rest)). Senza
-`rest_dir` il loop non guarda il riposo.
+`rest_dir` il loop non guarda il riposo, né la pausa e la manutenzione: per questo
+`check-host.sh` segnala come errore un overlay senza `rest_dir`, e `maintenance start` si rifiuta
+(#729).
 
 **Il watchdog e il riposo.** Il watchdog vede ogni ruolo in tre stati: **attivo** (battiti
 regolari); **a riposo** (lo stato di riposo, la sentinella attiva, il lock tenuto: una riga
@@ -1434,7 +1441,11 @@ runbook e nell'[ADR 0002, precisazione del
 2026-11-27](../docs/adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-27-la-manutenzione-dellhost-706)).
 
 - **`devloop --project <progetto> maintenance start "<sezioni>"`** si rifiuta se c'è già una
-  manutenzione o una pausa; crea in modo esclusivo `COORDINATION_DIR/rest/maintenance` ("<inizio>
+  manutenzione o una pausa, e se l'overlay del progetto non ha `rest_dir` in `[run]`, o non lo ha
+  uguale a `COORDINATION_DIR/rest` (#729): senza, `devloop run` e `devloop pin` non leggono la
+  manutenzione, e un servizio avviato durante il passo (a mano, al riavvio della macchina, da un
+  timer) farebbe tick e pin come se non ci fosse; il messaggio nomina la chiave, e
+  `check-host.sh` segnala come errore un overlay senza. Altrimenti crea in modo esclusivo `COORDINATION_DIR/rest/maintenance` ("<inizio>
   manutenzione <scadenza> <sezioni>", 644 di root, con `-` al posto della scadenza finché il
   servizio non è fermo), poi ferma il servizio e scrive la scadenza, `MAINTENANCE_TIMEOUT` secondi
   (default **7200**, due ore) da quando il servizio è davvero fermo. Un pin già in corso (che tiene
@@ -1459,7 +1470,11 @@ runbook e nell'[ADR 0002, precisazione del
   finché la manutenzione resta aperta. Sopravvive a un riavvio della macchina.
 - **`devloop --project <progetto> maintenance end`** toglie la manutenzione e riavvia il servizio, salvo una pausa dell'operatore aperta nel frattempo, che vince: il
   servizio resta fermo fino al `resume`. Il `resume` di una pausa durante la manutenzione non
-  riavvia il servizio: lo fa `maintenance end`.
+  riavvia il servizio: lo fa `maintenance end`. L'unità è `Type=simple`, e `systemctl start`
+  riesce anche se il loop esce subito dopo: `maintenance end` aspetta 5 secondi e controlla
+  `systemctl is-active` (#739). Con il servizio non attivo esce con 2, con la manutenzione già
+  tolta, e rimanda a `run.log` dello `state_dir` e al journal dell'unità; scrive «avviato» solo
+  con il servizio attivo.
 - **Le difese** non dipendono dai ruoli: mentre `rest/maintenance` di root c'è, anche dopo la
   scadenza (scelta M5 (a): un tick o un pin su un passo a metà fanno più danni di un progetto
   fermo), `devloop run` (con `rest_dir` nell'overlay) non fa tick, anche se qualcuno avvia il

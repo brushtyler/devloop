@@ -4762,6 +4762,45 @@ esac''')
                     self.assertIn(message, done.stderr)
         self.assertEqual(self.mutating_calls(), [])
 
+    def test_a_path_with_relative_or_empty_components_is_refused(self):
+        # #738: an empty component ('::', a leading or trailing ':') is the current directory,
+        # and a relative one lies under it: git and the CLIs started in a worktree would resolve
+        # their executables there, even one tracked in the managed repository.
+        empty = "un componente vuoto ('::', ':' iniziale o finale)"
+        cases = [(':/usr/bin:/bin', empty), ('/usr/bin:/bin:', empty),
+                 ('/usr/bin::/bin', empty), ('/usr/bin:.:/bin', "il componente relativo '.'"),
+                 ('bin:/usr/bin', "il componente relativo 'bin'"),
+                 ('/usr/bin:./node_modules/.bin', "il componente relativo './node_modules/.bin'")]
+        scripts = ('host/setup-devloop.sh', 'host/setup-agent-user.sh',
+                   'host/setup-supervisor.sh', 'host/setup-project.sh')
+        for var in ('DEVLOOP_PATH', 'AGENT_PATH'):
+            for value, problem in cases:
+                for script in scripts:
+                    with self.subTest(var=var, value=value, script=script):
+                        done = self.run_script(script, '--dry-run', '--params',
+                                               str(self.params(**{var: value})))
+                        self.assertEqual(done.returncode, 1, done.stdout)
+                        self.assertIn(f'{var} ha {problem}: ogni componente deve essere una '
+                                      'directory assoluta, perché git e le CLI lanciati nel '
+                                      'worktree risolverebbero lì un componente relativo o '
+                                      f"vuoto (#738): '{value}'", done.stderr)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_ops_path_problem_names_the_first_bad_component(self):
+        # #738: the check of ops/lib.sh, on its own.
+        cases = {'/usr/bin': '', '/a/.local/bin:/usr/local/bin:/usr/bin:/bin': '',
+                 '': "un componente vuoto ('::', ':' iniziale o finale)",
+                 ':': "un componente vuoto ('::', ':' iniziale o finale)",
+                 '/bin::/usr/bin': "un componente vuoto ('::', ':' iniziale o finale)",
+                 '/bin:x:y': "il componente relativo 'x'", '..:/bin': "il componente relativo '..'"}
+        for value, problem in cases.items():
+            with self.subTest(value=value):
+                done = subprocess.run(
+                    [BASH, '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; ops_path_problem "$1"',
+                     '_', value], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 1 if problem else 0, done.stderr)
+                self.assertEqual(done.stdout, problem)
+
     def project_params(self, **overrides):
         """A project of a host with several (ADR 0006, R8): the defaults of PROJECT for the
         users and the service. Its sudoers lie under the temporary directory, with the names
@@ -5888,19 +5927,27 @@ exec {shlex.quote(STAT)} "$@"''')
     def maintained_project(self, ack='1', stop_seconds=0):
         """A project with the service and the mailbox (#685), for the maintenance. ``systemctl``
         records what the maintenance file says when it runs, and its stop takes
-        ``stop_seconds``; ``logger`` records its arguments."""
+        ``stop_seconds``; its ``is-active`` fails while ``self.inactive`` exists (#739: the
+        loop exited right after the start); ``logger`` records its arguments."""
         box = self.tmp / 'coordination-widget'
         (box / 'rest').mkdir(parents=True)
         box.chmod(0o3770)
         (box / 'rest').chmod(0o3770)
-        self.project('widget', service='devloop@widget', box=box, ack=ack)
+        clone = self.project('widget', service='devloop@widget', box=box, ack=ack)
         (self.bin / 'chmod').unlink(missing_ok=True)
         self.rest = box / 'rest'
+        # The overlay with [run] rest_dir, from which devloop run and devloop pin read the
+        # maintenance (#729).
+        self.overlay = clone / '.devloop/config.local.toml'
+        self.overlay.parent.mkdir()
+        self.overlay.write_text(f'[run]\nrest_dir = "{self.rest}"\n')
         maintenance = self.rest / 'maintenance'
         quoted = shlex.quote(str(maintenance))
+        self.inactive = self.tmp / 'inactive'
         self.shim('systemctl', f'''if [ -e {quoted} ]; then at="$(cut -d' ' -f2,3 {quoted})"; else at=none; fi
 echo "systemctl $* ($at)" >> "$OPS_TEST_CALLS"
 [ "$1" = stop ] && [ "$2" = devloop@widget ] && sleep {stop_seconds}
+[ "$1" = is-active ] && [ -e {shlex.quote(str(self.inactive))} ] && exit 3
 exit 0''')
         self.shim('logger', f'echo "$*" >> {shlex.quote(str(self.tmp / "logger"))}')
         return maintenance
@@ -6000,7 +6047,6 @@ exec {shlex.quote(STAT)} "$@"''')
         # lock, just before current moves, and refuses).
         self.maintained_project()
         state = self.tmp / 'clones/widget/.devloop'
-        state.mkdir()
         lock = state / 'pin.lock'
         lock.touch()
         pin = subprocess.Popen(['flock', '-x', str(lock), 'sleep', '3'])
@@ -6035,7 +6081,6 @@ exec {shlex.quote(STAT)} "$@"''')
         self.command.write_text(text.replace('\nPIN_WAIT=600\n', '\nPIN_WAIT=1\n'))
         maintenance = self.maintained_project(ack='30')
         state = self.tmp / 'clones/widget/.devloop'
-        state.mkdir()
         lock = state / 'pin.lock'
         lock.touch()
         pin = subprocess.Popen(['flock', '-x', str(lock), 'sleep', '30'])
@@ -6075,6 +6120,56 @@ exec {shlex.quote(STAT)} "$@"''')
                       'setup-devloop.sh', done.stderr)
         self.assertFalse(maintenance.exists())
         self.assertEqual(self.mutating_calls(), [])
+
+    def test_maintenance_start_needs_rest_dir_in_the_overlay(self):
+        # #729: devloop run and devloop pin read the maintenance from [run] rest_dir of the
+        # overlay. Without it, or with another directory, a service started during the
+        # maintenance would tick and pin as if there were none: start refuses, naming the key,
+        # before it writes anything or stops the service.
+        maintenance = self.maintained_project()
+        hint = (f'scrivere in [run] rest_dir = "{self.rest}" (ops/host/migrate.md, "Il riposo '
+                'dei ruoli (#684)", passo 3)')
+        # A '..' that os.path.normpath would drop on the text, while devloop/rest.py opens the
+        # path as it is: after a missing directory it does not resolve, and after a symbolic link
+        # it reaches the parent of the link's target, here another directory with its rest/.
+        box = self.rest.parent
+        elsewhere = self.tmp / 'elsewhere'
+        (elsewhere / 'deep').mkdir(parents=True)
+        (elsewhere / 'rest').mkdir()
+        (box / 'jump').symlink_to(elsewhere / 'deep')
+        dots = 'con un componente ".." che devloop run e devloop pin risolvono sul filesystem'
+        for text, why in (
+                (f'[run]\nrest_dir = "{box}/missing/../rest"\n',
+                 f'ha [run] rest_dir = "{box}/missing/../rest", {dots}'),
+                (f'[run]\nrest_dir = "{box}/jump/../rest"\n',
+                 f'ha [run] rest_dir = "{box}/jump/../rest", {dots}'),
+                ('[run]\nrest_dir = "rest"\n',
+                 'ha [run] rest_dir = "rest", non la directory del riposo'),
+                (None, 'non esiste o non è un file regolare, quindi non ha [run] rest_dir'),
+                ('[agent_user]\nname = "devloop-agent"\n', 'non ha [run] rest_dir'),
+                ('[run]\nalert_issue = 7\n', 'non ha [run] rest_dir'),
+                ('[run]\nrest_dir = ""\n', 'non ha [run] rest_dir'),
+                ('[run]\nrest_dir = "/elsewhere/rest"\n',
+                 'ha [run] rest_dir = "/elsewhere/rest", non la directory del riposo'),
+                ('[run\n', 'non si legge (un TOML non valido?)')):
+            with self.subTest(overlay=text):
+                if text is None:
+                    self.overlay.unlink()
+                else:
+                    self.overlay.write_text(text)
+                done = self.devloop('maintenance', 'start', self.SECTIONS)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(f'devloop: {self.overlay} {why}', done.stderr)
+                self.assertIn('devloop run e devloop pin non leggerebbero la manutenzione, che '
+                              'non si apre', done.stderr)
+                self.assertIn(hint, done.stderr)
+                self.assertFalse(maintenance.exists())
+                self.assertEqual(self.mutating_calls(), [])
+        # The same directory, written with a trailing slash, is rest_dir.
+        self.overlay.write_text(f'[run]\nrest_dir = "{self.rest}/"\n')
+        done = self.devloop('maintenance', 'start', self.SECTIONS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(maintenance.exists())
 
     def test_maintenance_start_refuses_an_open_maintenance_or_pause(self):
         maintenance = self.maintained_project()
@@ -6124,14 +6219,18 @@ exec {shlex.quote(STAT)} "$@"''')
         pause = self.rest / 'pause'
         self.as_root(maintenance, pause)
         maintenance.write_text('1764115200 manutenzione 1764122400 Il riposo (#684)\n')
+        # The wait after the start (#739), recorded instead of slept.
+        self.shim('sleep', 'echo "sleep $*" >> "$OPS_TEST_CALLS"')
+        started = ['systemctl start devloop@widget (none)', 'sleep 5',
+                   'systemctl is-active --quiet devloop@widget (none)']
         done = self.devloop('maintenance', 'end')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(maintenance.exists())
-        self.assertEqual(self.mutating_calls(), ['systemctl start devloop@widget (none)'])
+        self.assertEqual(self.mutating_calls(), started)
         self.assertIn('devloop: manutenzione del progetto widget tolta (dal '
                       '2025-11-26T00:00:00Z, sezioni: Il riposo (#684)', done.stdout)
-        self.assertIn('devloop: devloop@widget avviato; i ruoli in manutenzione si svegliano\n',
-                      done.stdout)
+        self.assertIn('devloop: devloop@widget avviato e attivo dopo 5 secondi; i ruoli in '
+                      'manutenzione si svegliano\n', done.stdout)
         # A pause of the operator in the meantime wins: the service stays stopped.
         self.calls.unlink()
         maintenance.write_text('1764115200 manutenzione 1764122400 Il riposo (#684)\n')
@@ -6156,7 +6255,29 @@ exec {shlex.quote(STAT)} "$@"''')
         done = self.devloop('maintenance', 'end')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('il progetto widget non era in manutenzione', done.stdout)
-        self.assertEqual(self.mutating_calls(), ['systemctl start devloop@widget (none)'])
+        self.assertEqual(self.mutating_calls(), started)
+
+    def test_maintenance_end_fails_when_the_service_does_not_stay_active(self):
+        # Type=simple (#739): systemctl start succeeds as soon as the process starts, also when
+        # the loop exits right after with an error. end waits 5 seconds and checks is-active.
+        maintenance = self.maintained_project()
+        self.as_root(maintenance)
+        maintenance.write_text('1764115200 manutenzione 1764122400 Il riposo (#684)\n')
+        self.shim('sleep', 'echo "sleep $*" >> "$OPS_TEST_CALLS"')
+        self.inactive.touch()
+        done = self.devloop('maintenance', 'end')
+        self.assertEqual(done.returncode, 2, done.stdout)
+        # The maintenance is removed all the same: the procedure for a failed end reopens it.
+        self.assertFalse(maintenance.exists())
+        self.assertEqual(self.mutating_calls(), [
+            'systemctl start devloop@widget (none)', 'sleep 5',
+            'systemctl is-active --quiet devloop@widget (none)'])
+        self.assertNotIn('avviato', done.stdout)
+        self.assertIn('devloop: devloop@widget non è attivo 5 secondi dopo l\'avvio: la '
+                      'manutenzione è tolta, il servizio no; controllare run.log dello state_dir '
+                      'e journalctl -u devloop@widget\n', done.stderr)
+        self.assertIn('progetto widget: devloop@widget non è attivo 5 secondi dopo',
+                      (self.tmp / 'logger').read_text())
 
     def test_the_expiry_tells_the_operator_with_devloop_notify(self):
         # The timer of setup-devloop.sh runs maintenance expired every 5 minutes, also after a
@@ -6485,13 +6606,15 @@ class CheckHostTests(OpsTestCase):
         # directory of the repository locks (ADR 0006, R8).
         self.locks = self.tmp / 'locks/repos'
         self.lock_dir(self.locks)
+        # The mailbox between supervisor and coordinator (#543), as setup-supervisor.sh leaves
+        # it, owned by the user of the tests instead of root; rest_dir of the overlay is its
+        # rest/ (#729).
+        self.box = self.tmp / 'coordination'
         (state / 'config.local.toml').write_text(f'repo_lock_dir = "{self.locks}"\n'
-                                                 '[agent_user]\nname = "root"\n')
+                                                 '[agent_user]\nname = "root"\n'
+                                                 f'[run]\nrest_dir = "{self.box}/rest"\n')
         (state / 'config.local.toml').chmod(0o600)  # as setup-devloop.sh writes it (#573)
         (state / 'project.toml').write_text('')
-        # The mailbox between supervisor and coordinator (#543), as setup-supervisor.sh leaves
-        # it, owned by the user of the tests instead of root.
-        self.box = self.tmp / 'coordination'
         for path in self.box_dirs():
             path.mkdir(parents=True)
             os.chown(path, -1, os.getgid())
@@ -7540,6 +7663,77 @@ exec "$@"''')
                       done.stdout)
         self.assertEqual(self.mutating_calls(), [])
 
+    def git_section(self, *args, user=ME, git='', redacted=False):
+        """check-host.sh --read-only with ``args``, devloop's user ``user`` and a DEVLOOP_PATH
+        whose first directory has a ``git`` with the body ``git`` (none if empty): its step on
+        the git of the service (#735)."""
+        gitbin = self.tmp / 'service-bin'
+        gitbin.mkdir(exist_ok=True)
+        (gitbin / 'git').unlink(missing_ok=True)
+        if git:
+            (gitbin / 'git').write_text(f'#!/bin/sh\n{git}\n')
+            (gitbin / 'git').chmod(0o755)
+        # Without a git in its first directory, only an empty directory: no git of the host.
+        path = f'{gitbin}:/usr/bin:/bin' if git else str(gitbin)
+        params = self.params(DEVLOOP_USER=user, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT,
+                             DEVLOOP_PATH=path)
+        done = self.run_script('host/check-host.sh', '--read-only', *args, '--params',
+                               str(params), redacted=redacted)
+        out = done.stdout
+        start = out.index('==> git di ')
+        return done, out[start:out.index('==> Utenti', start)]
+
+    def test_the_git_of_the_service_path_must_be_2_38_or_later(self):
+        # #735: devloop tick and run need git 2.38 or later; check-host.sh runs git --version
+        # as devloop's user with the PATH of the service (DEVLOOP_PATH) and reports an older one.
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_DEVLOOP))
+        step = f'==> git di {ME} con DEVLOOP_PATH: 2.38 o successivo (#735)\n'
+        fix = ('installare git 2.38 o successivo in una directory di DEVLOOP_PATH '
+               '(ops/README.md, «Piattaforma verificata»)')
+        for version in ('2.38.0', '2.38.0.vendor.1', '2.47.3', '3.0.0', '10.1'):
+            with self.subTest(version=version):
+                done, section = self.git_section(git=f'echo "git version {version}"')
+                self.assertEqual(section, f'{step}  ok: git di {ME} con DEVLOOP_PATH: '
+                                          f'{version}\n\n')
+        for version in ('2.37.9', '2.9.5', '1.99.0', '2.037.1'):
+            with self.subTest(version=version):
+                done, section = self.git_section(git=f'echo "git version {version}"')
+                self.assertEqual(section, f'{step}  ERRORE: git di {ME} con DEVLOOP_PATH è '
+                                          f'{version}: devloop tick e run vogliono 2.38 o '
+                                          f'successivo; {fix}\n\n')
+                self.assertEqual(done.returncode, 1)
+        # A git that fails, or none in DEVLOOP_PATH, and one that does not say its version.
+        for git, status in (('exit 3', 3), ('', 127)):
+            with self.subTest(git=git):
+                done, section = self.git_section(git=git)
+                self.assertEqual(section, f'{step}  ERRORE: git --version come {ME} con '
+                                          f'DEVLOOP_PATH non riuscito (uscita {status}): '
+                                          f'{fix}\n\n')
+        done, section = self.git_section(git='echo "something else 2.40"')
+        self.assertEqual(section, f'{step}  ERRORE: git --version come {ME} con DEVLOOP_PATH '
+                                  f'non dice la versione: {fix}\n\n')
+        # The git is the one of DEVLOOP_PATH, not of the PATH of check-host.sh.
+        done, section = self.git_section(git='echo "git version 2.30.0"')
+        self.assertIn('è 2.30.0', section)
+        self.assertNotIn('git --version', self.mutating_calls())
+        # As devloop's user when check-host.sh runs as another (root, on the host).
+        log = self.executing_sudo()
+        done, section = self.git_section(user=FAKE_DEVLOOP, git='echo "git version 2.40.1"')
+        self.assertIn(f'  ok: git di {FAKE_DEVLOOP} con DEVLOOP_PATH: 2.40.1\n', section)
+        self.assertIn(f'sudo -u {FAKE_DEVLOOP} -H -- /usr/bin/env', log.read_text().splitlines())
+        # With --dry-run, the command is only printed.
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_DEVLOOP))
+        done, section = self.git_section('--dry-run', user=FAKE_DEVLOOP,
+                                         git='echo "git version 2.30.0"; exit 9')
+        self.assertEqual(section, f'==> git di {FAKE_DEVLOOP} con DEVLOOP_PATH: 2.38 o '
+                                  f'successivo (#735)\n  [dry-run] sudo -u {FAKE_DEVLOOP} -H -- '
+                                  '/usr/bin/env '
+                                  f'PATH={self.tmp}/service-bin:/usr/bin:/bin git --version\n\n')
+        # Without --verbose, the output names the parameters (#583).
+        done, section = self.git_section(git='echo "git version 2.37.0"', redacted=True)
+        self.assertIn('ERRORE: git di', section)
+        self.assertNotIn(str(self.tmp), done.stdout + done.stderr)
+
     def coordinator_copy(self, params):
         """The root copy of check-host.sh that setup-coordinator.sh installs (#530), here owned
         by the user of the tests, with the parameters as its params.env."""
@@ -8499,7 +8693,8 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
 
     def test_an_overlay_without_the_agent_user_is_an_error(self):
         (self.state / 'config.local.toml').write_text(f'repo_lock_dir = "{self.locks}"\n'
-                                                      '[merge]\nmode = "off"\n')
+                                                      '[merge]\nmode = "off"\n'
+                                                      f'[run]\nrest_dir = "{self.box}/rest"\n')
         done, errors = self.check()
         self.assertEqual(done.returncode, 1)
         self.assertEqual(errors, [f'  ERRORE: {self.state}/config.local.toml non imposta '
@@ -8658,6 +8853,97 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
                       done.stdout)
         self.assertNotIn('ATTENZIONE: devloop non è attivo', done.stdout)
 
+    def test_a_path_with_relative_or_empty_components_is_an_error(self):
+        # #738: on a host already installed, check-host.sh does not stop at the parameters: it
+        # reports a DEVLOOP_PATH or an AGENT_PATH with relative or empty components as an
+        # error, and the same in the PATH that the setup installed in the unit.
+        step = '==> PATH di devloop e degli agent: solo directory assolute (#738)\n'
+        unit = self.tmp / 'systemd/devloop.service'
+        good = f'{self.devloop}/.local/bin:/usr/local/bin:/usr/bin:/bin'
+        help_ = ('ogni componente deve essere una directory assoluta, perché git e le CLI '
+                 'lanciati nel worktree risolverebbero lì un componente relativo o vuoto (#738); '
+                 "correggerlo in params.env e rieseguire lo script di setup che lo installa")
+        done, errors = self.check('--no-apps')
+        self.assertEqual(errors, [], done.stdout)
+        self.assertIn(f'{step}  ok: DEVLOOP_PATH dei parametri: solo directory assolute\n'
+                      '  ok: AGENT_PATH dei parametri: solo directory assolute\n'
+                      f'  ok: il PATH di {unit}: solo directory assolute\n', done.stdout)
+        cases = (('DEVLOOP_PATH', f'{good}:', "un componente vuoto ('::', ':' iniziale o finale)"),
+                 ('AGENT_PATH', f'.:{good}', "il componente relativo '.'"))
+        for var, value, problem in cases:
+            with self.subTest(var=var):
+                done, errors = self.check('--no-apps', **{var: value})
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(errors, [f'  ERRORE: {var} dei parametri ha {problem}: {help_}'],
+                                 done.stdout)
+        unit.write_text(unit.read_text().replace(f'Environment=PATH={good}\n',
+                                                 f'Environment=PATH=/usr/bin::{good}\n'))
+        done, errors = self.check('--no-apps')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(errors, [f"  ERRORE: il PATH di {unit} ha un componente vuoto ('::', "
+                                  f"':' iniziale o finale): {help_}"], done.stdout)
+        # The project file of the devloop command of the host (#588), which it reads.
+        project = self.tmp / 'etc-devloop/projects/params-_default.env'
+        project.parent.mkdir(parents=True)
+        project.write_text(f'DEVLOOP_USER={ME}\nDEVLOOP_PATH=bin:{good}\n')
+        done, errors = self.check('--no-apps')
+        self.assertIn(f"  ERRORE: il PATH di {project} ha il componente relativo 'bin': {help_}",
+                      errors, done.stdout)
+        # Without --verbose, the parameters in place of the paths (#583).
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER='root')
+        done = self.run_script('host/check-host.sh', '--dry-run', '--no-apps', '--params',
+                               str(params), redacted=True)
+        self.assertIn("  ERRORE: il PATH di $SYSTEMD_DIR/devloop.service ha un componente "
+                      "vuoto ('::', ':' iniziale o finale)", done.stdout)
+        self.assertNotIn(str(self.home), done.stdout + done.stderr)
+        self.assertNotIn(str(params), done.stdout + done.stderr)
+
+    def test_an_overlay_without_rest_dir_is_an_error(self):
+        # #729: devloop run and devloop pin read the rest, the pause and the maintenance from
+        # [run] rest_dir of the overlay; without it, or with another directory, a service
+        # started during a maintenance ticks and pins as if there were none.
+        overlay = self.state / 'config.local.toml'
+        rest = f'{self.box}/rest'
+        done, errors = self.check('--no-apps')
+        self.assertEqual(errors, [], done.stdout)
+        self.assertIn(f'  ok: {overlay} ha [run] rest_dir = "{rest}"\n', done.stdout)
+        overlay.write_text(f'repo_lock_dir = "{self.locks}"\n[agent_user]\nname = "root"\n'
+                           f'[run]\nrest_dir = "{rest}/"\n')
+        done, errors = self.check('--no-apps')
+        self.assertEqual(errors, [], done.stdout)
+        base = f'repo_lock_dir = "{self.locks}"\n[agent_user]\nname = "root"\n'
+        missing = (f'  ERRORE: {overlay} non ha [run] rest_dir: devloop run e devloop pin non '
+                   "leggono il riposo dei ruoli, la pausa né la manutenzione dell'host, e "
+                   f'maintenance start si rifiuta; scrivere rest_dir = "{rest}" in [run] e '
+                   'riavviare il servizio (ops/host/migrate.md, "Il riposo dei ruoli (#684)", '
+                   'passo 3)')
+        other = (f'  ERRORE: {overlay} ha [run] rest_dir = "/elsewhere/rest", non {rest}: '
+                 "devloop run e devloop pin non leggono la pausa né la manutenzione dell'host, "
+                 'e maintenance start si rifiuta (ops/host/migrate.md, "Il riposo dei ruoli '
+                 '(#684)", passo 3)')
+        # check-host.sh compares on the text (realpath -s -m), so it refuses what it cannot
+        # compare so: a '..', which realpath drops before the symbolic links and after a missing
+        # directory, and a relative path, which it completes with the current directory.
+        self.box.joinpath('jump').symlink_to(self.tmp, target_is_directory=True)
+        unresolved = [f'{self.box}/missing/../rest', f'{self.box}/jump/../rest', 'rest']
+        cases = [(base, missing), (base + '[run]\nalert_issue = 7\n', missing),
+                 (base + '[run]\nrest_dir = "/elsewhere/rest"\n', other)]
+        for value in unresolved:
+            cases.append((base + f'[run]\nrest_dir = "{value}"\n',
+                          f'  ERRORE: {overlay} ha [run] rest_dir = "{value}", non un percorso '
+                          'assoluto senza componenti "..": devloop run e devloop pin potrebbero '
+                          "non leggere la pausa né la manutenzione dell'host da "
+                          f'{rest}, e maintenance start si rifiuta; scrivere rest_dir = '
+                          f'"{rest}" in [run] e riavviare il servizio (ops/host/migrate.md, '
+                          '"Il riposo dei ruoli (#684)", passo 3)'))
+        for text, error in cases:
+            with self.subTest(overlay=text):
+                overlay.write_text(text)
+                done, errors = self.check('--no-apps')
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(errors, [error])
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_a_missing_unit_is_an_error(self):
         (self.tmp / 'systemd/devloop.service').unlink()
         done, errors = self.check()
@@ -8685,7 +8971,8 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         self.assertIn(f'  ERRORE: {self.locks} è di {ME}, deve essere di root\n', done.stdout)
 
     def test_a_missing_repository_lock_is_an_error(self):
-        (self.state / 'config.local.toml').write_text('[agent_user]\nname = "root"\n')
+        (self.state / 'config.local.toml').write_text('[agent_user]\nname = "root"\n'
+                                                      f'[run]\nrest_dir = "{self.box}/rest"\n')
         self.locks.chmod(0o770)
         (self.tmp / 'tmpfiles.d/devloop-repos.conf').unlink()
         done, errors = self.check()
