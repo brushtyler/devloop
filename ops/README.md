@@ -1439,19 +1439,25 @@ l'operatore lo mette in pausa con i ruoli spenti, come root: `devloop --project 
 --roles-off`, anche con una pausa già aperta, che resta; `pause` senza opzioni non cambia. Il
 comando scrive la pausa e ferma il servizio come `pause`, poi aspetta al più 300 secondi che ogni
 sessione aperta dei ruoli (`devloop-<ruolo>-<progetto>`, degli utenti dei ruoli) aspetti in pausa
-(lo stato `pausa` della sua sveglia e il suo lock) e chiude le sessioni del progetto con `tmux
-kill-session`; una sessione assente è già chiusa. Solo a chiusura completata scrive lo stato
-`COORDINATION_DIR/rest/roles-off` ("<inizio> ruoli-spenti <ruoli chiusi>", 644 di root), che vale
-solo con la pausa e solo il file di root, come la pausa. Senza la conferma di un ruolo, o con una
-sessione che non si chiude, la pausa resta, nessuna chiusura forzata, e il comando esce con un
-errore che dice perché. Si rifiuta durante la manutenzione dell'host. Con i ruoli spenti:
+(lo stato `pausa` della sua sveglia e il suo lock), ricontrollandole tutte fino all'ultima conferma
+(un ruolo svegliato dalla sentinella mentre si aspetta l'altro si aspetta di nuovo), e chiude le
+sessioni del progetto con `tmux kill-session`, ricontrollando la conferma di ciascuna subito prima;
+una sessione assente è già chiusa. Prima della prima chiusura scrive in
+`COORDINATION_DIR/rest/roles-off` il registro della chiusura ("<inizio> ruoli-in-chiusura <ruoli>",
+644 di root), che nessuno prende per i ruoli spenti; a chiusura completata lo stato ("<inizio>
+ruoli-spenti <ruoli chiusi>"), che vale solo con la pausa e solo il file di root, come la pausa.
+Senza la conferma di un ruolo, o con una sessione che non si chiude, la pausa resta, nessuna
+chiusura forzata, e il comando esce con un errore che dice perché; il registro resta, e un nuovo
+`pause --roles-off` o `resume` vi ritrovano le sessioni già chiuse. Si rifiuta durante la
+manutenzione dell'host. Con i ruoli spenti:
 
 - **il watchdog dei ruoli** vede ogni ruolo **spento**: sessioni chiuse, lock non tenuti, battiti
   vecchi, segnali della sentinella e messaggi nelle caselle non sono anomalie né avvisi; del
   progetto scrive nel journal, una volta per stato, «ruoli spenti per ordine dell'operatore dal …»;
 - **la sentinella** non scrive segnali di risveglio: i messaggi restano nelle caselle, e i ruoli li
   leggono alla ripresa;
-- **`check-host.sh`** dice lo stato, e le sessioni chiuse non sono un avviso.
+- **`check-host.sh`** dice lo stato, e le sessioni chiuse non sono un avviso né un errore, anche
+  quella del coordinatore acceso.
 
 `devloop --project <progetto> resume` chiude entrambe le modalità: con i ruoli spenti riavvia
 prima, come root, le sessioni che `pause --roles-off` ha chiuso, con `ops/host/start-role.sh` del

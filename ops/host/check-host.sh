@@ -1603,7 +1603,8 @@ fi
 # aperta senza battito recente (più vecchio di due periodi, come per il watchdog dei ruoli) né
 # riposo vivo (check_role_rest) è un avviso: la CLI può essere ferma, per esempio sulla domanda di fiducia della
 # cartella. Senza la sessione, una riga; con ACCESO=1 (il coordinatore acceso, #751) un errore:
-# il ruolo è configurato per girare, ma non gira. Come l'utente del ruolo, solo
+# il ruolo è configurato per girare, ma non gira; con i ruoli spenti per ordine dell'operatore
+# (#748, ops_roles_off) è lo stato, non un errore. Come l'utente del ruolo, solo
 # `tmux has-session`, che non avvia né cambia nulla; con --dry-run stampa soltanto.
 SESSION_PROBE='tmux has-session -t "=$1" >/dev/null 2>&1 && echo aperta'
 # rest_lock_held RUOLO: il lock del riposo del ruolo è tenuto (da role-wait.sh, in esclusiva, a
@@ -1656,7 +1657,11 @@ check_role_session() {
     fi
     open=$("${cmd[@]}" 2>/dev/null) || open=''
     if [ "$open" != aperta ]; then
-        if [ "${3:-0}" = 1 ]; then
+        # I ruoli spenti per ordine dell'operatore (#748): la sessione chiusa è lo stato, che solo
+        # devloop resume chiude riavviandola.
+        if ops_roles_off >/dev/null; then
+            ok "nessuna sessione $session di $user: il $role è spento per ordine dell'operatore (devloop resume lo riavvia)"
+        elif [ "${3:-0}" = 1 ]; then
             fail "nessuna sessione $session di $user: il $role è acceso ([roles.$role]) ma non gira con start-role.sh su questo host (#751): avviarlo (start-role.sh $role), o spegnerlo togliendo [roles.$role] dall'overlay a servizio fermo"
         else
             say "  nessuna sessione $session di $user: il $role non gira con start-role.sh su questo host"

@@ -25,11 +25,15 @@
 # manutenzione. Dopo la pausa e lo stop del servizio aspetta al più ROLES_OFF_WAIT secondi (300)
 # che ogni sessione aperta dei ruoli (devloop-<ruolo>-<progetto>, degli utenti SUPERVISOR_USER e
 # COORDINATOR_USER del file del progetto) aspetti in pausa (lo stato "<ora> pausa" e il lock della
-# sua sveglia), poi le chiude con tmux kill-session; una sessione assente è già chiusa. Solo a
-# chiusura completata scrive, come root, COORDINATION_DIR/rest/roles-off ("<inizio> ruoli-spenti
-# <ruoli chiusi>", "-" se nessuno; 644 di root, come la pausa): il watchdog dei ruoli non segnala
-# le sessioni chiuse, e la sentinella non scrive segnali di risveglio. Senza una conferma, o con
-# una sessione che non si chiude, la pausa resta, nessuna chiusura forzata, ed esce con 2. resume
+# sua sveglia), ricontrollandole tutte fino all'ultima conferma, poi le chiude con tmux
+# kill-session, ricontrollando la conferma di ciascuna subito prima; una sessione assente è già
+# chiusa. Prima della prima chiusura scrive, come root, il registro COORDINATION_DIR/rest/roles-off
+# ("<inizio> ruoli-in-chiusura <ruoli da chiudere>"), che nessuno prende per i ruoli spenti ma da
+# cui un nuovo pause --roles-off e resume ritrovano le sessioni già chiuse; a chiusura completata
+# lo stato ("<inizio> ruoli-spenti <ruoli chiusi>", "-" se nessuno; 644 di root, come la pausa): il
+# watchdog dei ruoli non segnala le sessioni chiuse, e la sentinella non scrive segnali di
+# risveglio. Senza una conferma, o con una sessione che non si chiude, la pausa resta, nessuna
+# chiusura forzata, ed esce con 2. resume
 # riavvia, prima di togliere lo stato e la pausa, le sessioni dei ruoli dello stato di root con
 # ops/host/start-role.sh del checkout dell'operatore (ROLES_CHECKOUT del file del progetto, suo o
 # di root e non scrivibile da altri) e i parametri della copia di root WATCHDOG_OPS_DIR/params.env:
@@ -607,17 +611,36 @@ fi
 # valori del file del progetto che usano.
 ROLES_OFF_SECTION="I ruoli spenti per ordine dell'operatore (#748)"
 
-# roles_off_valid [MINE]: lo stato dei ruoli spenti (#748) c'è, un file regolare e non un link,
-# "<inizio> ruoli-spenti <ruoli>" ("-" senza ruoli), di root (MINE: appena scritto da questo
-# comando); in r_start e r_roles. Il file di un altro utente, un ruolo compreso, non lo è.
+# roles_off_valid [MINE]: lo stato dei ruoli spenti (#748) c'è, un file regolare e non un link, di
+# root (MINE: appena scritto da questo comando), "<inizio> ruoli-spenti <ruoli>" ("-" senza
+# ruoli), oppure il registro di una chiusura non finita, "<inizio> ruoli-in-chiusura <ruoli>": i
+# ruoli di cui pause --roles-off chiude la sessione, scritto prima della prima chiusura. Il
+# watchdog dei ruoli, la sentinella e check-host.sh non prendono il registro per i ruoli spenti;
+# un nuovo pause --roles-off e resume vi ritrovano le sessioni già chiuse. In r_start, r_word e
+# r_roles. Il file di un altro utente, un ruolo compreso, non lo è.
 roles_off_valid() {
-    local word=''
-    r_start='' r_roles=''
+    r_start='' r_word='' r_roles=''
     [ -f "$roles_off_file" ] && ! [ -L "$roles_off_file" ] || return 1
     [ "${1:-}" = mine ] || [ "$(stat -c %u -- "$roles_off_file")" = 0 ] || return 1
-    read -r r_start word r_roles <"$roles_off_file" && [[ $r_start =~ ^[0-9]{1,12}$ ]] \
-        && [ "$word" = ruoli-spenti ] \
+    read -r r_start r_word r_roles <"$roles_off_file" && [[ $r_start =~ ^[0-9]{1,12}$ ]] \
+        && [[ $r_word =~ ^ruoli-(spenti|in-chiusura)$ ]] \
         && [[ $r_roles =~ ^(-|(supervisor|coordinator)( (supervisor|coordinator))?)$ ]]
+}
+
+# write_roles_off PAROLA INIZIO RUOLI: scrive come root lo stato dei ruoli spenti (PAROLA
+# ruoli-spenti) o il registro della chiusura (ruoli-in-chiusura), 644, e verifica che sia quello
+# scritto; RUOLI vuoto è "-". mv -T, come per la pausa: un link al suo posto è sostituito, non
+# seguito. 1 se non lo scrive.
+write_roles_off() {
+    local tmp roles=$3
+    [ -n "$roles" ] || roles=-
+    tmp=$(mktemp "$rest/.roles-off-XXXXXX") || return 1
+    if ! { printf '%s %s %s\n' "$2" "$1" "$roles" >"$tmp" \
+            && chmod 644 "$tmp" && mv -f -T -- "$tmp" "$roles_off_file"; }; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    roles_off_valid mine && [ "$r_word" = "$1" ] && [ "$r_start" = "$2" ]
 }
 
 # roles_ready SOTTOCOMANDO: gli utenti dei ruoli nel file del progetto (#748), che SOTTOCOMANDO usa.
@@ -652,75 +675,106 @@ session_open() {
 # roles_off_now: pause --roles-off (#748), con la pausa già scritta (il suo inizio in start) e il
 # servizio fermo. Aspetta al più ROLES_OFF_WAIT secondi che ogni sessione aperta dei ruoli confermi
 # la pausa (lo stato "<ora> pausa" della sua sveglia, non prima della pausa, e il suo lock tenuto),
-# poi chiude con tmux kill-session le sole sessioni del progetto e verifica che non ci siano più; le
-# sessioni assenti sono già chiuse. Scrive lo stato dei ruoli spenti solo a chiusura completata,
-# con i ruoli chiusi (anche quelli di uno stato di prima, di cui tiene l'inizio). Senza una
-# conferma, o con una sessione che non si chiude, la pausa resta, nessuna chiusura forzata, ed
-# esce con un errore.
+# ricontrollandole tutte a ogni giro: un ruolo che ha confermato può essere svegliato dalla
+# sentinella mentre si aspetta l'altro, e si torna ad aspettarlo. Con tutte le conferme scrive il
+# registro della chiusura (ruoli-in-chiusura, con i ruoli da chiudere e quelli di un registro o di
+# uno stato di prima, di cui tiene l'inizio), poi chiude con tmux kill-session le sole sessioni del
+# progetto, ricontrollando la conferma di ciascuna subito prima, e verifica che non ci siano più;
+# le sessioni assenti sono già chiuse. A chiusura completata scrive lo stato dei ruoli spenti.
+# Senza una conferma, o con una sessione che non si chiude, la pausa resta, nessuna chiusura
+# forzata, ed esce con un errore; il registro resta, e un nuovo pause --roles-off o resume vi
+# ritrovano le sessioni già chiuse.
 roles_off_now() {
-    local role user session open='' pending='' left closed='' prior='' kept='' deadline now tmp
+    local role user session open='' pending='' prev='' first=1 remaining left closed='' prior=''
+    local kept='' recorded=0 deadline
     if roles_off_valid; then
         kept=$r_start
         [ "$r_roles" = - ] || prior=$r_roles
-        printf 'devloop: i ruoli del progetto %s sono già spenti dal %s\n' "$project" "$(utc "$kept")"
+        if [ "$r_word" = ruoli-spenti ]; then
+            printf 'devloop: i ruoli del progetto %s sono già spenti dal %s\n' "$project" "$(utc "$kept")"
+        else
+            printf 'devloop: una chiusura dei ruoli del progetto %s non è finita (dal %s, ruoli: %s): la riprendo\n' \
+                "$project" "$(utc "$kept")" "$r_roles"
+        fi
     fi
+    [ -n "$kept" ] || kept=$(date +%s)
     for role in supervisor coordinator; do
         session=$(role_session "$role")
         if session_open "$role"; then
             open="$open $role"
-            role_waits "$role" "$start" pausa || pending="$pending $role"
         else
             printf 'devloop: nessuna sessione %s di %s: il %s è già spento\n' \
                 "$session" "$(role_user "$role")" "$role"
         fi
     done
-    if [ -n "$pending" ]; then
-        printf 'devloop: aspetto al più %ss che%s confermino la pausa (la sveglia in pausa con il suo lock)\n' \
-            "$ROLES_OFF_WAIT" "$pending"
-    fi
-    deadline=$((SECONDS + ROLES_OFF_WAIT))
-    while [ -n "$pending" ] && [ "$SECONDS" -lt "$deadline" ]; do
-        sleep 1
-        left=''
-        for role in $pending; do
-            if role_waits "$role" "$start" pausa; then
-                printf 'devloop: il %s aspetta in pausa\n' "$role"
-            else
-                left="$left $role"
-            fi
-        done
-        pending=$left
-    done
-    if [ -n "$pending" ]; then
-        for role in $pending; do
-            printf 'devloop: il %s non ha confermato la pausa: entrarci con sudo -u %s -H tmux attach -t %s\n' \
-                "$role" "$(role_user "$role")" "$(role_session "$role")" >&2
-        done
-        die "non hanno confermato la pausa entro ${ROLES_OFF_WAIT}s:$pending; nessuna sessione chiusa: il progetto $project resta in pausa con i ruoli accesi. Ripetere devloop --project $project pause --roles-off quando aspettano in pausa"
-    fi
-    for role in $open; do
-        user=$(role_user "$role")
-        session=$(role_session "$role")
-        sudo -u "$user" -H -- tmux kill-session -t "=$session" >/dev/null 2>&1 || true
-        if session_open "$role"; then
-            die "la sessione $session di $user non si è chiusa (tmux kill-session): il progetto $project resta in pausa, i ruoli non sono spenti; chiuderla (sudo -u $user -H tmux kill-session -t =$session) e ripetere devloop --project $project pause --roles-off"
-        fi
-        printf 'devloop: sessione %s di %s chiusa\n' "$session" "$user"
-    done
     for role in supervisor coordinator; do
         [[ " $prior $open " == *" $role "* ]] && closed="$closed $role"
     done
     closed=${closed# }
-    now=$(date +%s)
-    tmp=$(mktemp "$rest/.roles-off-XXXXXX") || die "non scrivo in $rest: le sessioni sono chiuse, ma i ruoli non sono spenti"
-    # mv -T, come per la pausa: un link al suo posto è sostituito, non seguito.
-    if ! { printf '%s ruoli-spenti %s\n' "${kept:-$now}" "${closed:--}" >"$tmp" \
-            && chmod 644 "$tmp" && mv -f -T -- "$tmp" "$roles_off_file"; }; then
-        rm -f -- "$tmp"
-        die "non scrivo lo stato dei ruoli spenti $roles_off_file: le sessioni sono chiuse, ma il watchdog dei ruoli le segnala; ripetere devloop --project $project pause --roles-off"
-    fi
-    roles_off_valid mine && [ "$r_start" = "${kept:-$now}" ] \
-        || die "lo stato dei ruoli spenti $roles_off_file non è quello scritto"
+    remaining=$open
+    deadline=$((SECONDS + ROLES_OFF_WAIT))
+    while [ -n "$remaining" ]; do
+        pending=''
+        for role in $remaining; do
+            role_waits "$role" "$start" pausa || pending="$pending $role"
+        done
+        if [ "$first" = 1 ]; then
+            if [ -n "$pending" ]; then
+                printf 'devloop: aspetto al più %ss che%s confermino la pausa (la sveglia in pausa con il suo lock)\n' \
+                    "$ROLES_OFF_WAIT" "$pending"
+            fi
+        else
+            for role in $remaining; do
+                if [[ " $prev " == *" $role "* ]] && [[ " $pending " != *" $role "* ]]; then
+                    printf 'devloop: il %s aspetta in pausa\n' "$role"
+                elif [[ " $prev " != *" $role "* ]] && [[ " $pending " == *" $role "* ]]; then
+                    printf 'devloop: il %s non aspetta più in pausa (svegliato): aspetto che ci torni\n' "$role"
+                fi
+            done
+        fi
+        first=0
+        prev=$pending
+        if [ -z "$pending" ]; then
+            if [ "$recorded" = 0 ]; then
+                write_roles_off ruoli-in-chiusura "$kept" "$closed" \
+                    || die "non scrivo il registro della chiusura $roles_off_file: nessuna sessione chiusa ora, il progetto $project resta in pausa con i ruoli accesi; ripetere devloop --project $project pause --roles-off"
+                recorded=1
+            fi
+            left=''
+            for role in $remaining; do
+                # La conferma subito prima della chiusura: il ruolo può essersi svegliato.
+                if ! role_waits "$role" "$start" pausa; then
+                    printf 'devloop: il %s non aspetta più in pausa (svegliato): aspetto che ci torni\n' "$role"
+                    left="$left $role"
+                    continue
+                fi
+                user=$(role_user "$role")
+                session=$(role_session "$role")
+                sudo -u "$user" -H -- tmux kill-session -t "=$session" >/dev/null 2>&1 || true
+                if session_open "$role"; then
+                    die "la sessione $session di $user non si è chiusa (tmux kill-session): il progetto $project resta in pausa, i ruoli non sono spenti; chiuderla (sudo -u $user -H tmux kill-session -t =$session) e ripetere devloop --project $project pause --roles-off (il registro $roles_off_file tiene le sessioni già chiuse, che anche resume riavvia)"
+                fi
+                printf 'devloop: sessione %s di %s chiusa\n' "$session" "$user"
+            done
+            remaining=$left
+            pending=$left
+            prev=$left
+            [ -n "$remaining" ] || break
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            for role in $pending; do
+                printf 'devloop: il %s non ha confermato la pausa: entrarci con sudo -u %s -H tmux attach -t %s\n' \
+                    "$role" "$(role_user "$role")" "$(role_session "$role")" >&2
+            done
+            if [ "$recorded" = 1 ] || [ -n "$prior" ]; then
+                die "non hanno confermato la pausa entro ${ROLES_OFF_WAIT}s:$pending; il progetto $project resta in pausa, i ruoli non sono spenti, e il registro $roles_off_file tiene le sessioni già chiuse, che anche resume riavvia. Ripetere devloop --project $project pause --roles-off quando aspettano in pausa"
+            fi
+            die "non hanno confermato la pausa entro ${ROLES_OFF_WAIT}s:$pending; nessuna sessione chiusa: il progetto $project resta in pausa con i ruoli accesi. Ripetere devloop --project $project pause --roles-off quando aspettano in pausa"
+        fi
+        sleep 1
+    done
+    write_roles_off ruoli-spenti "$kept" "$closed" \
+        || die "non scrivo lo stato dei ruoli spenti $roles_off_file: le sessioni sono chiuse, ma il watchdog dei ruoli le segnala; ripetere devloop --project $project pause --roles-off"
     printf 'devloop: ruoli del progetto %s spenti per ordine dell'"'"'operatore dal %s (sessioni chiuse: %s)\n' \
         "$project" "$(utc "$r_start")" "${closed:-nessuna}"
 }
@@ -805,11 +859,17 @@ case $1 in
             # I ruoli spenti (#748): prima le sessioni, con la pausa e lo stato ancora lì, così
             # i ruoli ripartono in pausa e nessuno segnala il loro avvio; poi lo stato, la pausa
             # e il servizio, e i ruoli si svegliano come gli altri alla ripresa. Solo i ruoli
-            # dello stato di root: il file di un altro utente non riavvia nulla, e si toglie.
+            # dello stato di root: il file di un altro utente non riavvia nulla, e si toglie. Anche
+            # quelli del registro di una chiusura non finita: le sessioni che ha già chiuso.
             failed='' retry=''
             if roles_off_valid; then
-                printf 'devloop: ruoli del progetto %s spenti dal %s (sessioni chiuse: %s)\n' \
-                    "$project" "$(utc "$r_start")" "$r_roles"
+                if [ "$r_word" = ruoli-spenti ]; then
+                    printf 'devloop: ruoli del progetto %s spenti dal %s (sessioni chiuse: %s)\n' \
+                        "$project" "$(utc "$r_start")" "$r_roles"
+                else
+                    printf 'devloop: una chiusura dei ruoli del progetto %s non è finita (dal %s, ruoli: %s): riavvio le sessioni chiuse\n' \
+                        "$project" "$(utc "$r_start")" "$r_roles"
+                fi
                 # shellcheck disable=SC2086  # i ruoli, separati da spazi
                 [ "$r_roles" = - ] || start_roles $r_roles
             fi

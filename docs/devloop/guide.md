@@ -3234,11 +3234,15 @@ devloop --project <project> resume              # the sessions started again, th
 
 `pause --roles-off`, also with a pause already open, writes the pause and stops the service as
 `pause`, then waits up to 300 seconds for each open session of the roles to wait in pause (the
-state `pausa` of its wake-up, and its lock), and closes the sessions of the project with `tmux
-kill-session`; an absent session is already closed. Only once they are all closed does it
-write the state of the roles off, `$COORDINATION_DIR/rest/roles-off`, root's, which holds only
-with the pause. Without the ok of a role, or with a session that does not close, the pause
-stays, no session is closed by force, and the command fails saying why. With the roles off the
+state `pausa` of its wake-up, and its lock), checking them all again until the last ok (a role
+the sentinel wakes meanwhile is awaited again), and closes the sessions of the project with `tmux
+kill-session`, checking the ok of each just before; an absent session is already closed. Before
+the first close it writes a record of the close in `$COORDINATION_DIR/rest/roles-off`, root's,
+which nobody takes for the roles off; only once they are all closed does it write there the state
+of the roles off, which holds only with the pause. Without the ok of a role, or with a session
+that does not close, the pause stays, no session is closed by force, and the command fails
+saying why; the record stays, and a new `pause --roles-off` or `resume` find in it the sessions
+already closed. With the roles off the
 watchdog of the roles reports no anomaly nor notice for the closed sessions and the locks not
 held, and tells once, in its journal, that the roles are off by order of the operator since
 when; the sentinel writes no wake-up signal, and the messages stay in the mailboxes until the

@@ -86,7 +86,9 @@ REST_PAUSE=pause
 # I ruoli spenti per ordine dell'operatore (#748): rest/roles-off, "<inizio> ruoli-spenti
 # <ruoli>" (i ruoli di cui ha chiuso la sessione, "-" se nessuno), che solo il comando devloop
 # dell'host scrive, come root (pause --roles-off), e toglie (resume). Vale solo con la pausa
-# dell'operatore e solo il file di root (ops_roles_off), come la pausa.
+# dell'operatore e solo il file di root (ops_roles_off), come la pausa. "<inizio>
+# ruoli-in-chiusura <ruoli>" è il registro di una chiusura non finita del comando: non sono i
+# ruoli spenti.
 REST_ROLES_OFF=roles-off
 # La manutenzione dell'host (#705), MAINTENANCE_FILE di devloop/rest.py: rest/maintenance,
 # "<inizio> manutenzione <scadenza> <sezioni>" ("-" al posto della scadenza finché il servizio non
