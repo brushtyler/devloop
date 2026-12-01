@@ -8,8 +8,9 @@ An approval can lead to an automatic merge: with merge mode `off` a person merge
 with `strict` or `auto` devloop merges it itself, once every merge directive holds (among them
 CI green, no blocking finding open and the approvals the level requires). A mode set for the
 review level applies when it is stricter than the global one; the PR is merged by a person only
-when the resulting mode is `off`, its diff touches operator-only paths or a reviewer said it
-needs the operator for the trust policy.
+when the resulting mode is `off`, its diff touches operator-only paths, a reviewer said it
+needs the operator for the trust policy, or it declares actions of the operator that the
+operator has not confirmed yet.
 
 The working directory is a disposable git worktree at the PR head, removed after the review:
 tests may write temporary files, but your edits never reach the PR. Inspect the change with
@@ -38,9 +39,11 @@ $ci_summary
 6. The acceptance coverage map below. Verify every entry against the code and the tests: a
    criterion without real coverage, or whose tests do not actually verify it, is a blocking
    finding, whatever its `status` says. A `not_covered` criterion with a reason is yours to judge:
-   accept the reason only if it is sound. devloop already adds a blocking finding of its own for
-   a `not_covered` criterion without a reason, for a missing map while the issue has criteria, and
-   for a map that does not list every criterion: you need not repeat those.
+   accept the reason only if it is sound. A criterion that asks for an action of the operator is
+   met by the declaration in `operator_step` (item 9): its entry refers to it, and holds only
+   when the declaration states that action. devloop already adds a blocking finding of its own
+   for a `not_covered` criterion without a reason, for a missing map while the issue has
+   criteria, and for a map that does not list every criterion: you need not repeat those.
 7. Whether the change touches the trust policy, and whether it needs the operator for it: see
    the next section.
 8. The declaration of a step on the host (`host_step`, under "Step on the host" below). A PR
@@ -60,6 +63,16 @@ $ci_summary
    blocking finding: devloop pins a PR that declares none without waiting. A declaration where
    none is needed is only a non-blocking finding: devloop merges the PR all the same, and the
    declaration only holds the automatic pin until the operator pins by hand.
+9. The declaration of the actions of the operator (`operator_step`, under "Operator steps"
+   below). A PR needs one when, and only when, the issue or the change needs a change that
+   devloop does not publish or that the project reserves to the operator: a file under a path of
+   `protected_paths`, such as a workflow under `.github/`; another file the project reserves to
+   the operator; or a setting of the repository on GitHub. Then the declaration must be there,
+   with a short text of what the operator must do, consistent with what the issue asks. A
+   declaration missing where one is needed is a blocking finding: without it nothing tells the
+   operator, and devloop may merge a change that is incomplete without it. A declaration where
+   none is needed is only a non-blocking finding: it costs only the confirmation of the operator
+   that devloop waits for before merging the PR.
 
 ## Trust policy
 
@@ -268,6 +281,12 @@ $acceptance_map
 Latest declaration of the pull request (`host_step`), from the implementer or its latest fix:
 
 $host_step
+
+## Operator steps
+
+Latest declaration of the pull request (`operator_step`), from the implementer or its latest fix:
+
+$operator_step
 
 $docs
 

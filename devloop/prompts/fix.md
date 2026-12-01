@@ -52,7 +52,9 @@ Return only the structured result:
   (its text), `tests` (the `file` and `name` of each test that verifies it), `status` (`covered`
   or `not_covered`) and `reason` (why it is not covered, in $language; empty when it is). A
   `not_covered` criterion without a reason always blocks the review. An empty list (`[]`) when
-  the issue has no recognisable acceptance criteria.
+  the issue has no recognisable acceptance criteria. A criterion that asks for an action of the
+  operator is met by declaring that action in `operator_step`: its entry has `status`
+  `not_covered`, no tests, and a `reason` that refers to that declaration.
 - `host_step`: the declaration of a step on the host after your changes, which replaces the
   current one below: empty, unless the code of the pull request cannot run as intended, once
   devloop pins it, without a step the operator makes on the host first, with the loop stopped
@@ -64,6 +66,14 @@ Return only the structured result:
   `main`. Return the current declaration again when it still holds. devloop holds the automatic
   pin after the merge of a pull request that declares one, until the operator pins by hand
   after the step.
+- `operator_step`: the declaration of the actions of the operator after your changes, which
+  replaces the current one below: empty, unless the issue or the pull request needs a change
+  that devloop does not publish or that the project reserves to the operator (a file under a
+  path of `protected_paths`, such as a workflow under `.github/`, another file the project
+  reserves to the operator, or a setting of the repository on GitHub). Then a short text, in
+  $language, of the actions the operator must do. Return the current declaration again when it
+  still holds: a declaration whose text changes needs a new confirmation of the operator, and
+  devloop does not merge the pull request until the operator confirms it.
 - `blocked_reason`: empty unless `status` is `blocked`.
 
 ## Open findings
@@ -91,6 +101,12 @@ $acceptance_map
 Current declaration of the pull request (`host_step`):
 
 $host_step
+
+## Operator steps
+
+Current declaration of the pull request (`operator_step`):
+
+$operator_step
 
 $docs
 
