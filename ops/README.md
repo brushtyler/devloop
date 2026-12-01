@@ -1197,7 +1197,8 @@ non coincide con nessun progetto), avvia ogni 5 minuti
 Ogni avviso nomina il progetto, e lo stesso messaggio non si ripete finché lo stato non cambia (lo
 stato sta in `/var/lib/devloop-role-watchdog/<progetto>`, `StateDirectory=`). **L'avviso
 all'operatore** (#744) va, una volta per cambio di stato, in `to-operator/` della casella (#663,
-che l'operatore e l'agent dell'host leggono come root, `mailbox.sh read`) e nel journal
+che l'operatore e l'agent dell'host leggono come root, `mailbox.sh read`; e una volta al primo
+controllo con un coordinatore già fermo per il watchdog di prima di #744) e nel journal
 (`journalctl -u devloop-role-watchdog@<progetto>`, le righe `avviso all'operatore:`); e, con
 `[notify]` nell'overlay, con `devloop notify` del progetto, ripetuto a ogni intervallo di
 `[notify]` (900 secondi per default) finché il coordinatore resta fermo. Il watchdog non ha chiavi
@@ -1205,7 +1206,8 @@ né token e non legge l'overlay: finché il coordinatore è fermo o in anomalia 
 suo stato (il file `operator`, "<da quando> <testo>"), e lo toglie quando non lo è più. Dopo ogni
 controllo riuscito l'`OnSuccess=` avvia `devloop-role-watchdog-notify@<progetto>.service`, che
 come root esegue `devloop --project <progetto> watchdog alarm` (il comando `devloop` dell'host):
-legge solo quel file, del watchdog, e lo passa all'utente devloop del progetto con `devloop notify
+legge solo quel file, del watchdog, aperto senza seguire link e controllato sul descrittore aperto
+(regolare, suo, con un solo nome, al più 4096 byte), e lo passa all'utente devloop del progetto con `devloop notify
 --key roles-stopped:<progetto>:<da quando>`, come l'allarme della manutenzione; senza `[notify]`
 scrive nel suo journal (`journalctl -u devloop-role-watchdog-notify@<progetto>`) che l'avviso è
 solo in `to-operator/` e nel journal del watchdog. Il testo è quello dei messaggi ai ruoli, senza

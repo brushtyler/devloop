@@ -6258,6 +6258,53 @@ exec {shlex.quote(STAT)} "$@"''')
         setup = (OPS / 'host/setup-devloop.sh').read_text()
         self.assertIn('run systemctl enable --now "$MAINTENANCE_UNIT.timer"', setup)
 
+    def test_the_notice_of_the_watchdog_replaced_after_the_checks_is_not_read(self):
+        # #744, R1-1: the watchdog owns its directory and can replace operator between the
+        # checks and the read. root opens it without following links and checks the open file:
+        # a link put there after the check of the owner is refused, its target never read.
+        clone = self.project('widget', service='devloop@widget', box=self.tmp / 'box')
+        (clone / '.devloop').mkdir()
+        (clone / '.devloop/config.local.toml').write_text('[notify]\nbackend = "telegram"\n')
+        state = self.tmp / 'watchdog-state'
+        state.mkdir()
+        alarm = state / 'operator'
+        secret = self.tmp / 'secret'
+        secret.write_text('1700000000 SENTINELLA_PRIVATA_NON_AVVISO\n')
+        projects = shlex.quote(str(self.projects))
+        cases = {'link': f'ln -sfn {shlex.quote(str(secret))} {shlex.quote(str(alarm))}',
+                 'second name': f'rm -f {shlex.quote(str(alarm))} && '
+                                f'ln {shlex.quote(str(secret))} {shlex.quote(str(alarm))}',
+                 'too long': f'printf "1 %05000d\\n" 0 > {shlex.quote(str(alarm))}.new && '
+                             f'mv -f {shlex.quote(str(alarm))}.new {shlex.quote(str(alarm))}'}
+        for case, swap in cases.items():
+            with self.subTest(case=case):
+                alarm.unlink(missing_ok=True)
+                alarm.write_text('1700000000 watchdog dei ruoli: il coordinatore è fermo\n')
+                # stat swaps the notice when it is asked the owner of the directory; the
+                # projects as setUp shows them.
+                self.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %a' ] && [ $# -eq 3 ]; then
+    case "$3" in {projects}|{projects}/*)
+        echo "0 $({shlex.quote(STAT)} -c %a "$3")"; exit 0 ;;
+    esac
+fi
+if [ "$1" = -c ] && [ "$2" = %u ] && [ "$3" = -- ] && [ "$4" = {shlex.quote(str(state))} ]; then
+    {swap}
+fi
+exec {shlex.quote(STAT)} "$@"''')
+                done = self.devloop('watchdog', 'alarm', str(state))
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("non è l'avviso del watchdog", done.stderr)
+                self.assertNotIn('SENTINELLA', done.stdout + done.stderr)
+                self.assertIsNone(self.sudo_call())
+        # A fifo in its place does not hold root: refused at once.
+        alarm.unlink()
+        os.mkfifo(alarm)
+        self.as_root()
+        done = self.devloop('watchdog', 'alarm', str(state))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("non è l'avviso del watchdog", done.stderr)
+        self.assertIsNone(self.sudo_call())
+
     def test_the_pin_of_the_host_command_passes_during_the_maintenance(self):
         # devloop pin refuses in maintenance (devloop/rest.py), but the pin of the step on the
         # host, from this command as root, carries the start of the maintenance.
@@ -10875,6 +10922,51 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertIsNone(self.operator_alarm('alpha'))
         done, args = self.alarm('alpha')
         self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
+
+    def test_a_role_already_stopped_before_the_notice_is_told_to_the_operator_once(self):
+        # #744, R1-2: the state saved by a watchdog of before #744, with the coordinator already
+        # stopped. The messages to the roles stay deduplicated, but the notice to the operator
+        # has never been in to-operator/: the first check writes it there, once, and leaves it
+        # for devloop notify.
+        for old, supervisor in (('supervisor=ok coordinator=fermo', 0),
+                                ('supervisor=fermo coordinator=fermo', None)):
+            with self.subTest(old=old):
+                name = 'one' if supervisor is not None else 'both'
+                box = self.project(name)
+                if supervisor is not None:
+                    self.beat(name, 'supervisor', supervisor)
+                (self.projects[name][1] / 'last').write_text(f'{old}\n')
+                done = self.watchdog(name)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('stato invariato', done.stdout)
+                self.assertEqual(self.messages(name, 'to-supervisor'), [])
+                self.assertEqual(self.messages(name, 'to-coordinator'), [])
+                notices = self.messages(name, 'to-operator')
+                self.assertEqual(len(notices), 1)
+                text = notices[0].rstrip('\n')
+                self.assertIn(f'watchdog dei ruoli, progetto {name} (brushtyler/{name}): ', text)
+                self.assertEqual(len([line for line in done.stdout.splitlines()
+                                      if line.startswith("avviso all'operatore:")]), 1)
+                since, alarm = self.operator_alarm(name)
+                self.assertEqual(alarm, text)
+                self.assert_notified(name, since, text)
+                # Then deduplicated as usual: nothing new in to-operator/, the same key.
+                done = self.watchdog(name)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("avviso all'operatore", done.stdout)
+                self.assertEqual(len(self.messages(name, 'to-operator')), 1)
+                self.assertEqual(self.operator_alarm(name), (since, text))
+                self.assertFalse(any((box / 'to-operator').glob('.*')))
+        # Only the supervisor stopped before: the coordinator handles it, no notice.
+        self.project('sup')
+        self.beat('sup', 'coordinator', 0)
+        (self.projects['sup'][1] / 'last').write_text('supervisor=fermo coordinator=ok\n')
+        done = self.watchdog('sup')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('sup', box), [], box)
+        self.assertIsNone(self.operator_alarm('sup'))
 
     def test_a_notice_to_the_operator_it_cannot_write_fails_the_check(self):
         # Without its ACL on to-operator/ (#744) the check fails, its OnFailure= says so in

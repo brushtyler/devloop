@@ -432,18 +432,52 @@ if [ "$1" = watchdog ]; then
     [[ $dir =~ ^/[A-Za-z0-9._/@-]+$ ]] && [ -d "$dir" ] && ! [ -L "$dir" ] \
         || die "watchdog alarm: $dir non è la directory dello stato del watchdog"
     alarm=$dir/operator
-    if ! [ -e "$alarm" ] && ! [ -L "$alarm" ]; then
-        exit 0
-    fi
     # Un file regolare del proprietario della directory (l'utente del watchdog), con un solo
-    # nome e piccolo: root non legge per il watchdog un file d'altri.
-    [ -f "$alarm" ] && ! [ -L "$alarm" ] \
-        && read -r a_owner a_links a_size < <(stat -c '%u %h %s' -- "$alarm") \
-        && [ "$a_owner" = "$(stat -c %u -- "$dir")" ] && [ "$a_links" = 1 ] \
-        && [ "$a_size" -le 4096 ] \
-        || die "watchdog alarm: $alarm non è l'avviso del watchdog (un file suo, regolare, non un link): non lo leggo"
+    # nome e piccolo: root non legge per il watchdog un file d'altri. Il watchdog possiede la
+    # directory e può sostituire operator in ogni momento: il file si apre senza seguire link
+    # (O_NOFOLLOW, e O_NONBLOCK contro una fifo), i controlli sono sul descrittore aperto (fstat)
+    # e la lettura, limitata, dallo stesso descrittore. Esce con 3 senza il file, con 4 su un
+    # file che non è l'avviso; stampa la prima riga, senza NUL.
+    a_owner=$(stat -c %u -- "$dir") && [[ $a_owner =~ ^[0-9]+$ ]] \
+        || die "watchdog alarm: non leggo il proprietario di $dir"
+    a_line=$(python3 -I -B - "$dir" "$a_owner" <<'EOF'
+import errno, os, stat, sys
+limit = 4096
+try:
+    dfd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open('operator', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+                     dir_fd=dfd)
+    finally:
+        os.close(dfd)
+except FileNotFoundError:
+    sys.exit(3)
+except OSError:
+    sys.exit(4)
+try:
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != int(sys.argv[2]) or st.st_nlink != 1
+            or st.st_size > limit):
+        sys.exit(4)
+    data = b''
+    while len(data) <= limit:
+        chunk = os.read(fd, limit + 1 - len(data))
+        if not chunk:
+            break
+        data += chunk
+finally:
+    os.close(fd)
+if len(data) > limit:
+    sys.exit(4)
+sys.stdout.buffer.write(data.split(b'\n', 1)[0].replace(b'\0', b' ') + b'\n')
+EOF
+    ) || {
+        rc=$?
+        [ "$rc" = 3 ] && exit 0
+        die "watchdog alarm: $alarm non è l'avviso del watchdog (un file suo, regolare, non un link): non lo leggo"
+    }
     a_since='' a_text=''
-    read -r a_since a_text <"$alarm" || true
+    read -r a_since a_text <<<"$a_line" || true
     a_text=${a_text//[[:cntrl:]]/ }
     [[ $a_since =~ ^[0-9]{1,12}$ ]] && [ -n "${a_text// /}" ] \
         || die "watchdog alarm: $alarm non è nella forma \"<da quando> <testo>\""

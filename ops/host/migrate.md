@@ -1331,9 +1331,11 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
    sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
    ```
 
-**Un ruolo già fermo** al momento del passo: il watchdog ha già dato il suo avviso, e non lo
-ripete in `to-operator/` finché lo stato non cambia; ma dal primo controllo con la copia nuova
-tiene l'avviso nel suo stato, e con `[notify]` l'unità nuova lo manda.
+**Un ruolo già fermo** al momento del passo: il watchdog di prima ha già scritto i suoi messaggi
+ai ruoli, e quello nuovo non li ripete finché lo stato non cambia. Con il coordinatore fermo,
+però, l'avviso all'operatore non era mai arrivato in `to-operator/`: il primo controllo con la
+copia nuova ce lo scrive, una volta (con la riga `avviso all'operatore:` nel suo journal), e
+tiene l'avviso nel suo stato, che con `[notify]` l'unità nuova manda.
 
 **Un progetto con `SOURCE_REF`** (#687) ha il watchdog del suo tag: finché il tag non contiene
 #744, per quel progetto l'avviso resta nel journal e nelle caselle dei ruoli. Questa sezione la

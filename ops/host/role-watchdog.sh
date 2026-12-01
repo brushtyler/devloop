@@ -54,7 +54,8 @@
 # Ogni avviso nomina il progetto. Lo stesso messaggio non si ripete finché lo stato non cambia: lo
 # stato dell'ultimo controllo sta in STATE_DIRECTORY (StateDirectory= dell'unità).
 # L'avviso all'operatore (#744) va, una volta per cambio di stato, in to-operator/ della casella
-# (#663, che l'operatore e l'agent dell'host leggono come root) e nel journal di systemd (la riga
+# (#663, che l'operatore e l'agent dell'host leggono come root; e una volta al primo controllo
+# con il coordinatore già fermo per un watchdog di prima di #744) e nel journal di systemd (la riga
 # "avviso all'operatore:"); e con `devloop notify` del progetto, quando l'overlay ha [notify]. Il
 # watchdog non ha chiavi né token e non legge l'overlay: a ogni controllo riuscito tiene il file
 # STATE_DIRECTORY/operator ("<da quando> <testo>") finché il coordinatore resta fermo o in
@@ -377,11 +378,23 @@ esac
 NEW_ALARMS=$(alarms "$NEW")
 OLD_ALARMS=$(alarms "$OLD")
 
+# operator TESTO: l'avviso all'operatore (#744), una volta per cambio di stato: in to-operator/
+# della casella e nel journal (questa riga). devloop notify lo manda l'unità
+# devloop-role-watchdog-notify@<progetto>, come root, dal file di operator_file; senza [notify]
+# dell'overlay, che il watchdog non legge, l'avviso resta in to-operator/ e nel journal.
+operator() {
+    send "$COORDINATION_OPERATOR_BOX" "$1" || return 1
+    say "avviso all'operatore: $1 (in $COORDINATION_OPERATOR_BOX/ e nel journal; con [notify] dell'overlay anche con devloop notify, dall'unità $WATCHDOG_NOTIFY_UNIT)"
+}
+
 # operator_file: l'avviso all'operatore per devloop notify (#744), STATE_DIRECTORY/operator,
 # "<da quando> <testo>", riscritto a ogni controllo riuscito finché il coordinatore è fermo o in
 # anomalia, e tolto quando non lo è più. "da quando" resta quello del cambio di stato degli
 # allarmi: fa la chiave dell'avviso (roles-stopped:<progetto>:<da quando>), che devloop notify
 # ripete a ogni intervallo di [notify]; un cambio di stato è un avviso nuovo, subito.
+# Il file è anche il segno che l'avviso è già in to-operator/: senza il file e senza un cambio
+# degli allarmi (lo stato salvato da un watchdog di prima di #744, con il coordinatore già fermo,
+# o il file tolto a mano) l'avviso non vi è mai arrivato, e operator_file ve lo scrive, una volta.
 operator_file() {
     local since='' tmp=$STATE/operator.tmp
     if [ -z "$text" ]; then
@@ -393,7 +406,12 @@ operator_file() {
         read -r since _ <"$STATE/operator" 2>/dev/null
         [[ $since =~ ^[0-9]{1,12}$ ]] || since=''
     fi
-    since=${since:-$NOW}
+    if [ -z "$since" ]; then
+        since=$NOW
+        if [ "$NEW_ALARMS" = "$OLD_ALARMS" ]; then
+            operator "$text" || return 1
+        fi
+    fi
     if printf '%s %s\n' "$since" "$text" >"$tmp" && mv -f "$tmp" "$STATE/operator"; then
         return 0
     fi
@@ -437,15 +455,6 @@ if [ -n "$MAINT" ]; then
         say "allarme all'operatore: $WHO: la manutenzione dell'host $(ops_maintenance_text "$MAINT") è scaduta senza essere chiusa: devloop run e devloop pin restano fermi finché non la si chiude (devloop maintenance end); l'avviso parte con devloop notify dal timer $MAINTENANCE_UNIT.timer"
     fi
 fi
-
-# operator TESTO: l'avviso all'operatore (#744), una volta per cambio di stato: in to-operator/
-# della casella e nel journal (questa riga). devloop notify lo manda l'unità
-# devloop-role-watchdog-notify@<progetto>, come root, dal file di operator_file; senza [notify]
-# dell'overlay, che il watchdog non legge, l'avviso resta in to-operator/ e nel journal.
-operator() {
-    send "$COORDINATION_OPERATOR_BOX" "$1" || return 1
-    say "avviso all'operatore: $1 (in $COORDINATION_OPERATOR_BOX/ e nel journal; con [notify] dell'overlay anche con devloop notify, dall'unità $WATCHDOG_NOTIFY_UNIT)"
-}
 
 if [ "$NEW_ALARMS" != "$OLD_ALARMS" ]; then
     case $sup$coo in
