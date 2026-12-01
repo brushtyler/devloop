@@ -11187,7 +11187,6 @@ exec {shlex.quote(STAT)} "$@"''',
         cases = {
             'sentinella': ('la sentinella devloop-role-sentinel@sentinella non è attiva (failed)'),
             'lock': 'il lock',
-            'svegliato': "la sentinella l'ha svegliato alle",
             'lavoro': "c'è lavoro: held: implement #12; queue: issue #12 dalle",
             # An issue in the queue that no action starts (blocked by a prerequisite): devloop
             # run holds nothing, but writes the queue.
@@ -11200,10 +11199,7 @@ exec {shlex.quote(STAT)} "$@"''',
                 box = self.project(name)
                 self.beat(name, 'coordinator', 60)
                 start = self.at_rest(name, 'supervisor', lock=name != 'lock')
-                if name == 'svegliato':
-                    (box / 'rest/supervisor.wake').write_text(
-                        f'{now - 400} casella: 1 messaggi in {box}/to-supervisor\n')
-                elif name == 'lavoro':
+                if name == 'lavoro':
                     (self.tmp / f'state-{name}/events/hold').write_text(
                         f'{now - 400} supervisor held: implement #12; queue: issue #12\n')
                 elif name == 'coda':
@@ -11225,6 +11221,108 @@ exec {shlex.quote(STAT)} "$@"''',
                 # Not repeated while it stays.
                 self.assertIn('stato invariato', self.watchdog(name).stdout)
                 self.assertEqual(len(self.messages(name, 'to-coordinator')), 1)
+
+    def test_a_role_woken_at_rest_that_does_not_answer_is_stopped(self):
+        # #746: the CLI stopped the wake-up at rest of the role (for memory): the rest stays,
+        # the sentinel writes the signal and nobody reads it. Past REST_WAKE_TIMEOUT the role is
+        # stopped, not at rest, and is told as a stopped role.
+        self.sentinel_state('active')
+        box = self.project('alpha')
+        now = int(time.time())
+        self.beat('alpha', 'coordinator', 60)
+        start = self.at_rest('alpha', 'supervisor', lock=False)
+        (box / 'rest/supervisor.wake').write_text(
+            f'{now - 400} casella: 1 messaggi in {box}/to-supervisor\n')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
+        woken = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 400))
+        self.assertIn(f'supervisore fermo (a riposo dal {since}, la sentinella', done.stdout)
+        sent = self.messages('alpha', 'to-coordinator')
+        self.assertEqual(len(sent), 1, done.stdout)
+        self.assertIn(f"il supervisore è fermo (a riposo dal {since}, la sentinella l'ha "
+                      f'svegliato alle {woken} (casella), ma dopo più di 300s '
+                      '(REST_WAKE_TIMEOUT) non ha tolto il riposo né ripreso i battiti: il suo '
+                      'risveglio non gira, per esempio fermato dalla CLI per la memoria)', sent[0])
+        self.assertIn('"Stopped roles"', sent[0])
+        # The reason of the signal (here the mailbox of the host) stays out of the message.
+        self.assertNotIn(str(box), sent[0])
+        # As for a stopped supervisor: the coordinator handles it, no notice to the operator.
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
+        self.assertIsNone(self.operator_alarm('alpha'))
+        self.assertIn('stato invariato', self.watchdog('alpha').stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
+        # Its wake-up started again: the rest is gone, the heartbeat is there.
+        (box / 'rest/supervisor').unlink()
+        self.beat('alpha', 'supervisor', 0)
+        done = self.watchdog('alpha')
+        self.assertIn('supervisore e coordinatore di nuovo attivi', done.stdout)
+
+    def test_the_coordinator_woken_and_silent_alerts_the_operator_without_host_paths(self):
+        # #746, with the notice to the operator of #744: the same text as for a stopped
+        # coordinator, without the reason of the signal, which may hold paths of the host (a
+        # line of run.log, the mailbox): no path beyond those the watchdog already writes.
+        self.sentinel_state('active')
+        box = self.project('alpha')
+        now = int(time.time())
+        self.beat('alpha', 'supervisor', 60)
+        self.at_rest('alpha', 'coordinator')
+        (box / 'rest/coordinator.wake').write_text(
+            f'{now - 400} log: Traceback: File "/home/devloop-alpha/devloop/devloop/run.py"\n')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        notices = self.messages('alpha', 'to-operator')
+        self.assertEqual(len(notices), 1, done.stdout)
+        text = notices[0].rstrip('\n')
+        self.assertTrue(text.startswith('watchdog dei ruoli, progetto alpha (brushtyler/alpha): '
+                                        'il coordinatore è fermo (a riposo dal '), text)
+        self.assertIn('(riga di run.log), ma dopo più di 300s (REST_WAKE_TIMEOUT)', text)
+        self.assertNotIn('/', text.replace('brushtyler/alpha', ''))
+        self.assertEqual(self.messages('alpha', 'to-supervisor'),
+                         [f'{text} Vedere il runbook, "Stopped roles".\n'])
+        since, alarm = self.operator_alarm('alpha')
+        self.assertEqual(alarm, text)
+        self.assert_notified('alpha', since, text)
+        # Both woken and silent: both stopped, in the three mailboxes.
+        box = self.project('both')
+        for role in ('supervisor', 'coordinator'):
+            self.at_rest('both', role)
+            (box / f'rest/{role}.wake').write_text(
+                f'{now - 400} controllo giornaliero delle 00:30 UTC\n')
+        done = self.watchdog('both')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.messages('both', 'to-operator')[0].rstrip('\n')
+        self.assertIn('supervisore e coordinatore sono fermi (supervisore: a riposo dal ', text)
+        self.assertIn('(controllo giornaliero), ma dopo più di 300s', text)
+        self.assertNotIn('/', text.replace('brushtyler/both', ''))
+        for name in ('to-coordinator', 'to-supervisor'):
+            self.assertEqual(self.messages('both', name), [f'{text}\n'], name)
+
+    def test_a_rest_without_a_signal_or_with_a_recent_or_old_one_stays_a_rest(self):
+        # #746: only a signal written after the start of the rest, and older than
+        # REST_WAKE_TIMEOUT, makes a role at rest stopped.
+        self.sentinel_state('active')
+        now = int(time.time())
+        cases = {
+            'none': None,
+            'recent': f'{now - 60} evento: 10:00 issue #3 labeled agent:ready',
+            # The signal of a rest of before: the sentinel has not woken this one yet.
+            'before': f'{now - 7300} evento: 08:00 issue #2 labeled agent:ready',
+        }
+        for name, wake in cases.items():
+            with self.subTest(wake=name):
+                box = self.project(name)
+                self.beat(name, 'coordinator', 60)
+                start = self.at_rest(name, 'supervisor', start=now - 3600)
+                if wake is not None:
+                    (box / 'rest/supervisor.wake').write_text(f'{wake}\n')
+                done = self.watchdog(name)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
+                self.assertIn(f'il supervisore è a riposo dal {since}, coda vuota', done.stdout)
+                self.assertNotIn('fermo', done.stdout)
+                for box_name in ('to-coordinator', 'to-supervisor', 'to-operator'):
+                    self.assertEqual(self.messages(name, box_name), [], box_name)
 
     def test_a_signal_within_its_time_or_a_recent_message_is_no_anomaly(self):
         self.sentinel_state('active')
@@ -11508,6 +11606,7 @@ TMUX_COMMAND_LIMIT = 15000
 # of Claude Code; silent, it stops elsewhere. The role is the one its first message names.
 FAKE_CLI = '''#!/bin/sh
 printf '%s\\0' "$(basename "$0")" "${OPS_TEST_AS:-}" "$PATH" "$@" > "$PWD/cli-args"
+printf '%s' "${CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP-unset}" > "$PWD/cli-reap"
 for last; do :; done
 role=${last#You hold the role \\"}
 role=${role%%\\"*}
@@ -11579,7 +11678,10 @@ case $1 in
                 *) break ;;
             esac
         done
-        stat -c '%a %n' "$7" >> "$OPS_TEST_CALLS.first-message"
+        # The file of the first message, after env and its variables (#746: more than one).
+        for arg; do
+            case $arg in */.devloop-start-role-*) stat -c '%a %n' "$arg" >> "$OPS_TEST_CALLS.first-message"; break ;; esac
+        done
         [ -n "${OPS_TEST_CLOSE:-}" ] || echo "$session" >> "$OPS_TEST_CALLS.sessions"
         cd "$dir" && exec "$@" >> "$OPS_TEST_CALLS.pane" 2>&1 ;;
 esac
@@ -11625,7 +11727,8 @@ echo "$2:x:1000:"''')
                    OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
                    OPS_ARCH='aarch64', LC_ALL='C.UTF-8', OPS_TEST_CLI=cli,
                    OPS_TEST_BOX=str(self.box))
-        for name in ('SUDO_USER', 'OPS_TEST_SESSION', 'OPS_TEST_AS', 'OPS_TEST_CLOSE'):
+        for name in ('SUDO_USER', 'OPS_TEST_SESSION', 'OPS_TEST_AS', 'OPS_TEST_CLOSE',
+                     'CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP'):
             env.pop(name, None)
         if sudo_user is not None:
             env['SUDO_USER'] = sudo_user
@@ -11691,6 +11794,50 @@ echo "$2:x:1000:"''')
         self.assertIn(f'tmux new-session -d -s devloop-coordinator -c {self.coordinator_clone} '
                       'env', [c.rstrip() for c in self.mutating_calls()])
         self.assertFalse((self.home / 'coordinator' / 'cli-args').exists())
+
+    def test_claude_code_does_not_stop_the_wake_up_of_the_roles_for_memory(self):
+        # #746: supervisor and coordinator with Claude Code get
+        # CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 in the environment of the session, so
+        # that Claude Code does not stop their wake-up when the memory of the host runs low; the
+        # other CLIs, and the agent of the host, which has no wake-up, do not.
+        reap = 'CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1'
+        done = self.start('supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.cli_args(self.clone)[0], 'claude')
+        self.assertEqual((self.clone / 'cli-reap').read_text(), '1')
+        self.assertIn(f' {reap} sh -c ', done.stdout)
+        done = self.start('coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.cli_args(self.coordinator_clone)[0], 'codex')
+        self.assertEqual((self.coordinator_clone / 'cli-reap').read_text(), 'unset')
+        self.assertNotIn(reap, done.stdout)
+        # The coordinator with Claude Code, the supervisor with Antigravity.
+        self.overlay.write_text(
+            '[roles.supervisor]\nname = "agy-supervisor"\nkind = "agy"\n'
+            'provider = "google"\nmodel = "gemini-4-argon-high"\n\n'
+            '[roles.coordinator]\nname = "claude-coordinator"\nkind = "claude"\n'
+            'provider = "anthropic"\nmodel = "claude-opus-5-5"\n')
+        # The sessions of before are closed.
+        Path(f'{self.calls}.sessions').unlink()
+        done = self.start('coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.cli_args(self.coordinator_clone)[0], 'claude')
+        self.assertEqual((self.coordinator_clone / 'cli-reap').read_text(), '1')
+        done = self.start('supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.cli_args(self.clone)[0], 'agy')
+        self.assertEqual((self.clone / 'cli-reap').read_text(), 'unset')
+        # The agent of the host, with Claude Code too.
+        done = self.start('host', '--cli', 'claude', '--model', 'm', sudo_user=FAKE_OPERATOR)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.cli_args(self.checkout)[0], 'claude')
+        self.assertEqual((self.checkout / 'cli-reap').read_text(), 'unset')
+        self.assertNotIn(reap, done.stdout)
+        # Each session read and removed its first message, wherever it is among the arguments.
+        modes = Path(f'{self.calls}.first-message').read_text().splitlines()
+        self.assertEqual(len(modes), 5)
+        for line in modes:
+            self.assertTrue(line.startswith('600 '), line)
 
     def test_the_session_gets_the_channel_and_starts_from_its_startup(self):
         # #543: before the runbook, the values of this installation for the channel between the

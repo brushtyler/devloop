@@ -1356,6 +1356,85 @@ all'ultimo progetto dell'host `rm <SYSTEMD_DIR>/devloop-role-watchdog-notify@.se
 `systemctl daemon-reload`. Il file `operator` dello stato del watchdog resta, senza effetto: si
 toglie con `rm /var/lib/devloop-role-watchdog/<progetto>/operator`.
 
+## Risveglio dei ruoli fermato per la memoria (#746)
+
+Il passo sull'host di #746. Quando la memoria dell'host scarseggia, Claude Code ferma i comandi in
+background delle sue sessioni: in quelle di supervisore e coordinatore è il risveglio
+(`role-wait.sh`), anche a riposo, e il ruolo restava a riposo con il segnale della sentinella non
+letto, il lavoro trattenuto da `devloop run` e il watchdog che lo vedeva solo come un'anomalia del
+riposo, con il motivo del segnale (che può contenere percorsi dell'host) nel testo. Con #746:
+
+- `start-role.sh` avvia supervisore e coordinatore con Claude Code con
+  `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1` nell'ambiente
+  ([ops/README.md](../README.md#i-quattro-ruoli), "Il risveglio non si ferma per la
+  memoria"): vale per le sessioni avviate da qui in poi;
+- il watchdog vede **fermo** un ruolo svegliato dalla sentinella che non toglie il riposo entro
+  `REST_WAKE_TIMEOUT` secondi, e lo segnala come ogni ruolo fermo, con l'avviso all'operatore
+  ([#744](#avviso-alloperatore-del-watchdog-dei-ruoli-744)) per il coordinatore, senza il motivo
+  del segnale: serve `host/role-watchdog.sh` nuovo nella copia di root del watchdog
+  (`WATCHDOG_OPS_DIR`);
+- i runbook dei ruoli dicono di riavviare da sé il risveglio fermato dalla CLI: i ruoli li leggono
+  da una sessione nuova.
+
+Nessun parametro (`REST_WAKE_TIMEOUT` resta quello di prima, 300 secondi per default), nessuna
+chiave dell'overlay, nessun sudoers, nessuna ACL e nessuna unità nuovi. Il codice di devloop non
+cambia: devloop mergia la PR di #746 come le altre, ma non fa il pin automatico di quel commit né
+dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #746), **per ogni progetto
+dell'host** con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF`
+al tag successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **il loop fermo**: `systemctl stop <SERVICE_NAME>`. Le sessioni dei ruoli restano;
+
+2. **le copie di root di `ops/`**, prima con `--dry-run`: le azioni nuove sono solo le copie
+   (`SUPERVISOR_OPS_DIR`, `COORDINATOR_OPS_DIR`, `WATCHDOG_OPS_DIR`), con `host/role-watchdog.sh`
+   nuovo. `setup-coordinator.sh` si esegue solo se il progetto ha il coordinatore, e trova già
+   fatto ciò che `setup-supervisor.sh` ha fatto. Un'altra azione che il passo non spiega vuol dire
+   che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+   Il timer del watchdog non si riavvia: il prossimo controllo gira la copia nuova;
+
+3. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop pin origin/main` (con più progetti
+   `devloop --project <progetto> pin origin/main`), poi `systemctl start <SERVICE_NAME>`. Il pin a
+   mano fa riprendere il pin automatico;
+
+4. **la verifica**: nessun `ERRORE`, e nel passo *Watchdog dei ruoli* la riga `ok:
+   …/host/role-watchdog.sh coincide con …`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **le sessioni dei ruoli**, solo dall'operatore e quando vuole: una sessione di Claude Code già
+   aperta non ha la variabile nel suo ambiente, né la parte nuova del runbook. La riceve una
+   sessione nuova di `start-role.sh` ([ops/README.md](../README.md#i-quattro-ruoli)), con
+   il ruolo a riposo o senza lavoro in corso. Finché la sessione resta quella di prima, il watchdog
+   nuovo segnala comunque il ruolo che non risponde al segnale.
+
+**Un ruolo già svegliato e senza risposta** al momento del passo: il watchdog di prima l'ha già
+segnalato come anomalia del riposo; il primo controllo con la copia nuova lo vede fermo, un cambio
+di stato, e lo segnala di nuovo, una volta.
+
+**Un progetto con `SOURCE_REF`** (#687) ha il watchdog del suo tag: finché il tag non contiene
+#746, il ruolo svegliato che non risponde resta un'anomalia del riposo. Questa sezione la applica
+al tag che la contiene, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
+
+**Rollback**: il passo 2 dal checkout della versione di prima rimette le copie di prima, e il pin
+della versione di prima il codice di prima. Le sessioni avviate con la variabile la tengono finché
+non si riavviano con lo `start-role.sh` di prima.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

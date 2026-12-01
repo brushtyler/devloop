@@ -26,6 +26,9 @@
 # limite del kernel per un argomento (128 KiB), che lo script controlla prima di avviare. Va lanciato
 # dall'operatore, da un suo checkout aggiornato del branch principale.
 #
+# Supervisore e coordinatore con Claude Code partono con CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1
+# nell'ambiente (#746): Claude Code non ferma il loro risveglio quando la memoria scarseggia.
+#
 # Dopo l'avvio di supervisore e coordinatore aspetta che il ruolo sia partito davvero (#745): il
 # primo battito in COORDINATION_DIR/heartbeat/<ruolo>, o il suo stato di riposo in
 # COORDINATION_DIR/rest/<ruolo>, scritto da role-wait.sh dopo l'avvio, al più --startup-timeout
@@ -301,9 +304,23 @@ if [ "$DRY_RUN" != 1 ]; then
 fi
 # shellcheck disable=SC2016  # lo script si espande nella shell della sessione
 READ_FIRST='first=$(cat "$1") && rm -f "$1" && shift && exec "$@" "$first"'
-# La CLI dalla home dell'utente del ruolo (~/.local/bin), poi dal sistema.
+# L'ambiente della sessione: la CLI dalla home dell'utente del ruolo (~/.local/bin), poi dal
+# sistema.
+SESSION_ENV=("PATH=$ROLE_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")
+# Supervisore e coordinatore con Claude Code (#746): quando la memoria dell'host scarseggia,
+# Claude Code ferma i comandi in background della sessione, e nelle sessioni di questi ruoli quel
+# comando è il risveglio (role-wait.sh), anche a riposo: fermarlo non libera memoria utile (è un
+# ciclo di attesa minuscolo) e ferma il ruolo, che resta a riposo con il segnale della sentinella
+# non letto. CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1, l'impostazione che Claude Code indica
+# per questo caso, glielo impedisce. È sicuro: i loro runbook avviano in background solo il
+# risveglio, e i lavori pesanti (test, build, agent) li esegue devloop run, non i ruoli. Non per
+# l'agent dell'host, che non ha un risveglio e può avviare altri comandi in background, né per le
+# altre CLI, che non la conoscono.
+if [ "$CLI" = claude ] && [ "$ROLE" != host ]; then
+    SESSION_ENV+=(CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1)
+fi
 LAUNCH=("${AS_ROLE[@]}" tmux new-session -d -s "$SESSION" -c "$ROLE_DIR"
-        env "PATH=$ROLE_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+        env "${SESSION_ENV[@]}"
         sh -c "$READ_FIRST" sh "$FIRST" "${COMMAND[@]}")
 # Il comando, con il nome del runbook al posto del primo messaggio, che aggiunge la sessione.
 if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run]'; else printf '  +'; fi
