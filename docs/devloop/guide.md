@@ -2513,6 +2513,57 @@ they read and write GitHub with their apps, with no personal token
 ([ADR 0002](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-24-utenti-dei-ruoli-per-insieme-di-app-643),
 #643).
 
+### Role setups of a project
+
+Each project chooses which of the two roles that devloop does not run it has (#751). A role is
+**turned on** by its table in the overlay of the host: the supervisor by `[roles.supervisor]` as
+a table, the coordinator by `[roles.coordinator]`. The coordinator is optional: without it the
+supervisor's labels count directly ([Authorization by the
+coordinator](#authorization-by-the-coordinator)). Three setups, with the criteria to choose one:
+
+- **Both roles**: the repository is public, the code changes devloop itself, the agents propose
+  much work, or merges are reserved to the operator ([The reserved merge of the
+  coordinator](#the-reserved-merge-of-the-coordinator)).
+- **The supervisor alone**: the operator decides the backlog and the merge is automatic
+  (`auto`). The supervisor handles the non-critical escalations, and a role that authorizes the
+  agents' proposals adds little.
+- **No role**: merge mode `strict` or `off`, or a project for trials.
+
+With **the supervisor alone** the supervisor decides the queue and the priorities, the issues
+it proposes wait for the operator's `agent:ready`, and it sends the operator a daily summary in
+`to-operator/` of the mailbox (its runbook, [Without the
+coordinator](roles/supervisor.md#without-the-coordinator-751)). The host follows the roles turned
+on:
+
+- the **watchdog** and the **sentinel** of the roles watch and wake only the roles turned on;
+  of a role turned off they say once in their journal that it is off. When the only role turned
+  on is stopped, nobody else is there to act: the watchdog alerts the operator directly (in
+  `to-operator/`, in its journal and with `devloop notify`, as for a stopped coordinator). They
+  do not read the overlay, which holds the secrets of the project: they read the two flags in
+  `events/roles` of the `state_dir` (such as `supervisor=on coordinator=off`), which `devloop run`
+  writes at its start and `setup-supervisor.sh` or `setup-coordinator.sh` write when they
+  install them. A file missing or that cannot be read is an error of the installation, never
+  roles turned off: the watchdog fails (and says so in the mailboxes of the roles turned on at
+  its last check, or in `to-operator/`), and the sentinel stops. `setup-supervisor.sh` installs
+  them, and updates their copies, also for the supervisor alone, without the coordinator's app
+  nor its user; `check-host.sh` checks them whenever the supervisor is turned on, the project
+  has the coordinator, or their instance is installed;
+- the **rest** of a role turned off holds no work in `devloop run`, and stays where it is: its
+  file is not removed;
+- `ops/host/start-role.sh coordinator` starts nothing without `[roles.coordinator]`, even with
+  `[apps.coordinator]`; the first message of the supervisor's session says that the coordinator
+  is off;
+- `ops/host/check-host.sh` skips the checks of a coordinator turned off whose app stays
+  configured (its user, key, clone, sudoers, ACLs, the permissions of its app and its session),
+  and says only that the app stays configured; a coordinator turned on without its session open
+  is an error. The files of the role stay, to turn it on again.
+
+To change the setup, stop the service, change the overlay, run `setup-supervisor.sh` (or
+`setup-coordinator.sh`, to turn the coordinator on) so that the flags follow it, then start the
+service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md#ruoli-accesi-per-progetto-751)).
+A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
+next start of `devloop run` or the next setup.
+
 ## Notices to the operator
 
 Without them the operator learns that devloop needs them only by looking at GitHub (#593).
@@ -3088,7 +3139,8 @@ the rest of the roles (`rest_dir` missing, or the ACL of devloop on the mailbox 
 holds the work all the same and the operator gets the notice `rest-unreadable`: run
 `check-host.sh`. To start the work without the roles, remove the rest state of the role, as
 root, from the mailbox (`$COORDINATION_DIR/rest/<role>`), or remove `rest_dir` from the overlay
-and restart the loop.
+and restart the loop. Only the roles turned on count: the rest left by a role turned off holds
+nothing ([Role setups of a project](#role-setups-of-a-project), #751).
 
 ### The pause of the operator
 

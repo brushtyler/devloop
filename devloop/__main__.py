@@ -1135,6 +1135,14 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
         log(f'events: the issue of the alerts not written to the stream '
             f'({type(exc).__name__}): the sentinel of the roles at rest does not tell the diary '
             'of a role on it from the other comments')
+    # #751: the roles turned on, for the watchdog and the sentinel of the roles, which read the
+    # stream but not the overlay: without the file they stop, as on an error of the installation.
+    try:
+        stream.roles(rest.enabled_roles(cfg))
+    except OSError as exc:
+        log(f'events: the roles turned on not written to the stream ({type(exc).__name__}): '
+            'the watchdog and the sentinel of the roles stop on it as on an error of the '
+            'installation')
     alert = (lambda body: dispatcher.gh.comment(issue, body)) if issue else None
 
     def tick():

@@ -227,6 +227,33 @@ class RestHoldTests(RestCase):
                                                       rest_wake_timeout=60))
         hold = rest.RestHold.from_config(cfg, self.state)
         self.assertEqual((hold.rest_dir, hold.timeout), (self.rest_dir, 60))
+        # #751: only the roles turned on count: none in PCFG.
+        self.assertEqual(hold.enabled, ())
+        actor = SimpleNamespace(name='claude-x')
+        for supervisor, coordinator, enabled in (
+                (actor, None, ('supervisor',)), (None, actor, ('coordinator',)),
+                (actor, actor, ('supervisor', 'coordinator'))):
+            on = dataclasses.replace(cfg, supervisor_actor=supervisor, coordinator=coordinator)
+            with self.subTest(enabled=enabled):
+                self.assertEqual(rest.enabled_roles(on), enabled)
+                self.assertEqual(rest.RestHold.from_config(on, self.state).enabled, enabled)
+
+    def test_the_rest_left_by_a_role_turned_off_holds_no_work(self):
+        # #751: the coordinator turned off ([roles.coordinator] taken out of the overlay) left
+        # its state of rest: it holds nothing, and stays where it is; the supervisor's still
+        # holds, as before.
+        hold = rest.RestHold(self.rest_dir, self.state, 300, log=self.logs.append,
+                             notifier=self.notifier, clock=self.clock, enabled=('supervisor',))
+        self.at_rest('coordinator')
+        self.assertEqual(hold.apply(self.ACTIONS), self.ACTIONS)
+        self.assertFalse(hold.holding())
+        self.assertFalse(self.hold_file.exists())
+        self.assertTrue((self.rest_dir / 'coordinator').exists())
+        self.at_rest('supervisor')
+        self.assertEqual(hold.apply(self.ACTIONS), [Action('merge', 3), Action('review', 4)])
+        self.assertEqual(self.hold_file.read_text().split(' ', 2)[1], 'supervisor')
+        (self.rest_dir / 'supervisor').unlink()
+        self.assertTrue(hold.poll())
 
 
 class RunConfigTests(unittest.TestCase):

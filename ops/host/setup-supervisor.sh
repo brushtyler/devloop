@@ -129,13 +129,17 @@ step "Copia di root di role-wait.sh e mailbox.sh ($SUPERVISOR_OPS_DIR)"
 ops_root_copy "$SUPERVISOR_OPS_DIR" $OPS_SUPERVISOR_FILES
 
 # Il watchdog dei ruoli (#602): le unità template, una volta per host, e l'istanza del progetto
-# quando il progetto ha anche il coordinatore (l'overlay lo dichiara e l'utente c'è, #571).
+# quando il progetto ha ruoli da sorvegliare (role_monitors_wanted): il supervisore acceso, anche
+# da solo (#751), o il coordinatore (l'overlay lo dichiara e l'utente c'è, #571), o un'istanza già
+# installata, che si aggiorna.
 step "Watchdog dei ruoli ($WATCHDOG_UNIT, #602)"
 HAS_COORDINATOR=0
 if user_exists "$COORDINATOR_USER" && overlay_declares_coordinator "$STATE_PATH/config.local.toml"; then
     HAS_COORDINATOR=1
 fi
-ensure_role_watchdog "$HAS_COORDINATOR"
+MONITORS=0
+role_monitors_wanted "$STATE_PATH/config.local.toml" && MONITORS=1
+ensure_role_watchdog "$MONITORS"
 
 # La pulizia di done/ delle caselle (#707): il timer del progetto, dalla copia del supervisore solo
 # se il progetto non ha il coordinatore; altrimenti la installa setup-coordinator.sh, dalla sua.

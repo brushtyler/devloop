@@ -63,7 +63,9 @@ glieli chiede.
    leggono con le loro app (#643).
 10. **Verifica finale**: `sudo bash <checkout>/ops/host/check-host.sh`, nessun errore (fra
     l'altro: l'ACL `user:supervisor:r--` sull'overlay e sul file di progetto, la casella e il
-    gruppo, il coordinatore e la sua copia, il comando `devloop`), poi `devloop status` e
+    gruppo, il coordinatore e la sua copia, il comando `devloop`), salvo, con il coordinatore
+    acceso, `nessuna sessione devloop-coordinator…`: la sessione parte al passo 11, e dopo il
+    passo 11 l'errore non c'è più (#751); poi `devloop status` e
     `devloop tick --dry-run`, il comando dell'host
     ([Comando devloop dell'host](#comando-devloop-dellhost-588); [ops/README.md](../README.md#8-verifica)). L'agent riporta all'operatore cosa ha
     eseguito, come quale utente, e il codice di uscita.
@@ -1581,6 +1583,116 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
 
 **Rollback**: il passo 2 e il passo 3 dal checkout della versione di prima rimettono il comando e
 la copia di prima, e il pin della versione di prima il codice di prima.
+
+## Ruoli accesi per progetto (#751)
+
+Il passo sull'host di #751. Il watchdog e la sentinella dei ruoli valutavano e svegliavano sempre
+supervisore e coordinatore: con il coordinatore spento (`[roles.coordinator]` tolto dall'overlay)
+il watchdog lo dava per fermo, con il caso degli allarmi all'operatore. Con #751 considerano solo
+i ruoli accesi ([guida](../../docs/devloop/guide.md#role-setups-of-a-project); [ops/README.md](../README.md#10-coordinatore-facoltativo),
+"I ruoli accesi"). Non leggono l'overlay: leggono i due flag nel file `<state_dir>/events/roles`
+(`supervisor=on|off coordinator=on|off`), che `devloop run` scrive al suo avvio e
+`setup-supervisor.sh` e `setup-coordinator.sh` scrivono dall'overlay; senza quel file il watchdog
+nuovo fallisce e la sentinella nuova esce, come per un errore dell'installazione. Servono quindi:
+
+- le copie di root nuove di `ops/` (`WATCHDOG_OPS_DIR` con `lib.sh`, `host/role-watchdog.sh` e
+  `host/role-sentinel.sh`; `COORDINATOR_OPS_DIR` con `lib.sh`, `host/check-host.sh`,
+  `host/role-watchdog.sh` e `host/role-sentinel.sh`; `SUPERVISOR_OPS_DIR` con `lib.sh`), e la
+  sentinella riavviata, che altrimenti gira ancora la copia di prima. `start-role.sh` e
+  `check-host.sh` di root si lanciano dal checkout dell'operatore;
+- il file `roles` nel flusso degli eventi, che i due script di setup scrivono (640, di
+  `DEVLOOP_USER`, con le ACL di sola lettura del flusso già date al watchdog e alla sentinella);
+- il pin del codice nuovo di devloop, che lo riscrive a ogni avvio e non conta più il riposo di
+  un ruolo spento.
+
+Nessun parametro, nessuna chiave dell'overlay, nessuna unità, nessun sudoers e nessuna ACL nuovi.
+devloop mergia la PR di #751 come le altre, ma non fa il pin automatico di quel commit né dei
+successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #751), **per ogni progetto
+dell'host** con il watchdog dei ruoli o con il supervisore acceso, con il suo file di parametri
+`<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)). Con #751 `setup-supervisor.sh`
+installa il watchdog e la sentinella anche per il **solo supervisore**: con `[roles.supervisor]`
+come tabella, senza `[apps.coordinator]` né l'utente del coordinatore. Un progetto con il solo
+supervisore acceso che non li aveva li riceve al passo 2 (le azioni nuove sono allora anche
+l'utente del watchdog e della sentinella, le loro ACL, le unità, le drop-in, la copia
+`WATCHDOG_OPS_DIR`, il timer e la sentinella abilitati e avviati); `setup-coordinator.sh` si
+esegue solo per un progetto che dichiara il coordinatore. Un progetto senza il supervisore acceso,
+senza il coordinatore e senza un'istanza del watchdog non ha né watchdog né sentinella: per lui
+basta il passo 3.
+
+1. **il loop fermo**: `systemctl stop <SERVICE_NAME>`. Le sessioni dei ruoli restano;
+
+2. **le copie di root e i ruoli accesi**, prima con `--dry-run`: le azioni nuove sono le copie
+   (`SUPERVISOR_OPS_DIR`, `COORDINATOR_OPS_DIR`, `WATCHDOG_OPS_DIR`) e la riga `[dry-run]
+   scriverebbe <state_dir>/events/roles (mode 640, proprietario <DEVLOOP_USER>): supervisor=…
+   coordinator=…`, con i ruoli dell'overlay; poi la sentinella riavviata sulla copia nuova.
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci
+   si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   sudo systemctl restart devloop-role-sentinel@<progetto>.service
+   ```
+
+   Il secondo script, solo per un progetto che dichiara il coordinatore, trova già fatto ciò che
+   il primo ha fatto. `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`. Il timer del
+   watchdog non si riavvia: il prossimo controllo gira la copia nuova;
+
+3. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop pin origin/main` (con più progetti
+   `devloop --project <progetto> pin origin/main`), poi `systemctl start <SERVICE_NAME>`. Il pin a
+   mano fa riprendere il pin automatico;
+
+4. **la verifica**: nessun `ERRORE`, e nel passo *Watchdog dei ruoli* la riga `ok: i ruoli accesi
+   in <state_dir>/events/roles sono quelli dell'overlay: supervisor=… coordinator=…`; con il
+   coordinatore spento e la sua app nell'overlay, nel passo *Coordinatore* la riga `ok: il
+   coordinatore è spento: …`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Dopo il prossimo controllo del watchdog (`journalctl -u devloop-role-watchdog@<progetto>`),
+   nessuna riga `errore:`, e con un ruolo spento una riga `informazione: … è spento`.
+
+**Cambiare l'assetto di un progetto**, dopo questo passo: si fa a servizio fermo, perché il
+watchdog e la sentinella seguono l'overlay solo dal file `roles`, che si riscrive solo al setup e
+all'avvio di `devloop run`:
+
+1. `systemctl stop <SERVICE_NAME>`;
+2. l'overlay: per spegnere il coordinatore si toglie `[roles.coordinator]` e si lascia
+   `[apps.coordinator]`, per riaccenderlo si rimette `[roles.coordinator]`;
+3. `setup-supervisor.sh --params <parametri>` (per riaccendere il coordinatore anche
+   `setup-coordinator.sh`), prima con `--dry-run`: la sola azione nuova è la scrittura del file
+   `roles` con i ruoli nuovi;
+4. `systemctl start <SERVICE_NAME>`, poi `check-host.sh --params <parametri> --no-apps`, come al
+   passo 4;
+5. le sessioni: la sessione di un ruolo spento la chiude l'operatore (`sudo -u <utente del ruolo>
+   -H tmux kill-session -t =devloop-<ruolo>-<progetto>`); quella di un ruolo riacceso la avvia con
+   `ops/host/start-role.sh`. La sessione del supervisore legge che il coordinatore è spento solo
+   da una sessione nuova: l'operatore la riavvia quando vuole.
+
+Lo stato di riposo che il ruolo spento ha lasciato (`$COORDINATION_DIR/rest/<ruolo>`) resta: non
+trattiene lavoro, il watchdog e la sentinella non lo guardano, e il ruolo riacceso lo toglie al
+suo primo turno.
+
+**Un progetto con `SOURCE_REF`** (#687) ha il watchdog e la sentinella del suo tag: finché il tag
+non contiene #751, il coordinatore spento resta per loro un ruolo fermo. Questa sezione la
+applica al tag che la contiene, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
+
+**Rollback**: il passo 2 dal checkout della versione di prima rimette le copie di prima (poi la
+sentinella riavviata), e il pin della versione di prima il codice di prima. Il file
+`<state_dir>/events/roles` e il file `roles` dello stato del watchdog
+(`/var/lib/devloop-role-watchdog/<progetto>/roles`) restano, senza effetto: si tolgono con `rm`.
 
 ## Configurazione di ssdlc nel suo file di progetto
 
