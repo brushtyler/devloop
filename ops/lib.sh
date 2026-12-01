@@ -34,7 +34,7 @@ OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER
 # (params.env), nella directory di root COORDINATOR_OPS_DIR, da cui il coordinatore esegue come
 # root `check-host.sh --read-only`, mai dal clone di devloop né da un checkout scrivibile. Con
 # loro il risveglio dei ruoli (role-wait.sh, #602) e il suo involucro coordinator-wait.sh (#543).
-OPS_COORDINATOR_FILES='lib.sh host/check-host.sh host/role-wait.sh host/coordinator-wait.sh host/mailbox.sh host/devloop-mailbox-prune@.service host/devloop-mailbox-prune@.timer host/mailbox-prune-project.conf host/role-watchdog.sh host/role-sentinel.sh host/sudoers-supervisor host/sudoers-agent host/sudoers-coordinator host/tmpfiles-devloop-repos.conf host/devloop.service host/devloop@.service host/devloop-project.conf host/devloop-role-watchdog@.service host/devloop-role-watchdog@.timer host/devloop-role-watchdog-failed@.service host/role-watchdog-project.conf host/devloop-role-sentinel@.service host/devloop-role-sentinel-failed@.service host/role-sentinel-project.conf host/devloop-command host/devloop-command-project host/devloop-failed@.service host/devloop-maintenance@.service host/devloop-maintenance@.timer'
+OPS_COORDINATOR_FILES='lib.sh host/check-host.sh host/role-wait.sh host/coordinator-wait.sh host/mailbox.sh host/devloop-mailbox-prune@.service host/devloop-mailbox-prune@.timer host/mailbox-prune-project.conf host/role-watchdog.sh host/role-sentinel.sh host/sudoers-supervisor host/sudoers-agent host/sudoers-coordinator host/tmpfiles-devloop-repos.conf host/devloop.service host/devloop@.service host/devloop-project.conf host/devloop-role-watchdog@.service host/devloop-role-watchdog@.timer host/devloop-role-watchdog-failed@.service host/devloop-role-watchdog-notify@.service host/role-watchdog-project.conf host/devloop-role-sentinel@.service host/devloop-role-sentinel-failed@.service host/role-sentinel-project.conf host/devloop-command host/devloop-command-project host/devloop-failed@.service host/devloop-maintenance@.service host/devloop-maintenance@.timer'
 # Il risveglio del supervisore (#602): setup-supervisor.sh copia questi file, con i parametri,
 # nella directory di root SUPERVISOR_OPS_DIR, da cui il supervisore lo esegue. Con loro lo script
 # delle caselle (#707), che anche il coordinatore ha nella sua copia.
@@ -53,9 +53,11 @@ MAILBOX_OPS_DIR=''
 # una volta per host, con una drop-in per istanza (host/role-watchdog-project.conf).
 # Con il watchdog, dalla stessa copia, la sentinella dei ruoli a riposo (#684): l'istanza
 # devloop-role-sentinel@<progetto>, con le sue unità template (OPS_SENTINEL_UNITS) e la sua
-# drop-in (host/role-sentinel-project.conf).
+# drop-in (host/role-sentinel-project.conf). devloop-role-watchdog-notify@.service (#744) è
+# l'unità di root che passa a devloop notify l'avviso all'operatore del watchdog: senza drop-in,
+# con il comando devloop dell'host.
 OPS_WATCHDOG_FILES='lib.sh host/role-watchdog.sh host/role-sentinel.sh'
-OPS_WATCHDOG_UNITS='devloop-role-watchdog@.service devloop-role-watchdog@.timer devloop-role-watchdog-failed@.service'
+OPS_WATCHDOG_UNITS='devloop-role-watchdog@.service devloop-role-watchdog@.timer devloop-role-watchdog-failed@.service devloop-role-watchdog-notify@.service'
 OPS_SENTINEL_UNITS='devloop-role-sentinel@.service devloop-role-sentinel-failed@.service'
 
 # La casella fra supervisore e coordinatore (#543): sotto COORDINATION_DIR una directory di
@@ -65,7 +67,8 @@ OPS_SENTINEL_UNITS='devloop-role-sentinel@.service devloop-role-sentinel-failed@
 COORDINATION_BOXES='to-coordinator to-supervisor'
 # La cartella delle comunicazioni dei ruoli all'operatore (#663), accanto alle due caselle, con la
 # sua done/ e gli stessi permessi: i ruoli ci scrivono, l'operatore la legge dalla sua shell.
-# Non è fra COORDINATION_BOXES: il watchdog dei ruoli non ci scrive.
+# Non è fra COORDINATION_BOXES: il watchdog dei ruoli ci scrive solo l'avviso all'operatore
+# (#744), senza elencarla (watchdog_acls).
 COORDINATION_OPERATOR_BOX=to-operator
 # I battiti dei ruoli (#602): COORDINATION_DIR/heartbeat/<ruolo>, che role-wait.sh scrive a ogni
 # avvio e il watchdog dei ruoli legge; la directory è come le caselle, senza done/.
@@ -742,6 +745,8 @@ ops_load_params() {
     WATCHDOG_UNIT=devloop-role-watchdog@$WATCHDOG_INSTANCE
     WATCHDOG_DROPIN=$SYSTEMD_DIR/$WATCHDOG_UNIT.service.d/project.conf
     WATCHDOG_FAILED_DROPIN=$SYSTEMD_DIR/devloop-role-watchdog-failed@$WATCHDOG_INSTANCE.service.d/project.conf
+    # L'unità di root che passa a devloop notify l'avviso all'operatore del watchdog (#744).
+    WATCHDOG_NOTIFY_UNIT=devloop-role-watchdog-notify@$WATCHDOG_INSTANCE
     # La sentinella dei ruoli a riposo (#684), della stessa istanza.
     SENTINEL_UNIT=devloop-role-sentinel@$WATCHDOG_INSTANCE
     SENTINEL_DROPIN=$SYSTEMD_DIR/$SENTINEL_UNIT.service.d/project.conf
@@ -1491,7 +1496,8 @@ EOF
 # per riga: l'attraversamento di COORDINATION_DIR, di heartbeat/ (legge i battiti, 664, senza
 # elencarli) e di rest/ (lo stato di riposo, il lock e il segnale di risveglio, #684), e in
 # to-supervisor/ e to-coordinator/ la scrittura dei messaggi e, dal #684, l'elenco (i nomi e le
-# ore dei messaggi in attesa di un ruolo a riposo; i messaggi, 640 del gruppo, non li legge).
+# ore dei messaggi in attesa di un ruolo a riposo; i messaggi, 640 del gruppo, non li legge); in
+# to-operator/ (#744) solo la scrittura dell'avviso all'operatore, senza elencarla.
 watchdog_acls() {
     local box
     printf '%s --x\n' "$COORDINATION_DIR" "$COORDINATION_DIR/$COORDINATION_HEARTBEAT" \
@@ -1499,6 +1505,7 @@ watchdog_acls() {
     for box in $COORDINATION_BOXES; do
         printf '%s rwx\n' "$COORDINATION_DIR/$box"
     done
+    printf '%s -wx\n' "$COORDINATION_DIR/$COORDINATION_OPERATOR_BOX"
 }
 
 # Le ACL della sentinella dei ruoli a riposo (#684) sulla casella del suo progetto, come

@@ -12,6 +12,9 @@ Description=devloop role watchdog (%i)
 # Un controllo fallito (un battito che non si legge, un messaggio che non si scrive) lo segnala
 # nelle caselle del progetto, una volta.
 OnFailure=devloop-role-watchdog-failed@%i.service
+# Un controllo riuscito avvia l'unità di root che passa a devloop notify l'avviso all'operatore
+# (#744), se il controllo l'ha lasciato nel suo stato: il watchdog non ha chiavi né token.
+OnSuccess=devloop-role-watchdog-notify@%i.service
 
 [Service]
 Type=oneshot

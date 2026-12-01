@@ -402,14 +402,19 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 
 - When the supervisor is stopped, or at rest with an anomaly, it leaves a message in
   `to-coordinator/` that names the project (if you are resting, it wakes you through the
-  sentinel). Check what the supervisor last did (the journal, `devloop status`) and tell the
-  operator on GitHub if it does not come back; you do not start its session. A sentinel not
-  active, or an anomaly that comes back, is a problem of the host: `check-host.sh --read-only`,
-  and tell the operator.
+  sentinel), and no alert to the operator: you handle it. Check what the supervisor last did
+  (the journal, `devloop status`) and tell the operator on GitHub if it does not come back; you
+  do not start its session. A sentinel not active, or an anomaly that comes back, is a problem of
+  the host: `check-host.sh --read-only`, and tell the operator.
+- When you are stopped, or at rest with an anomaly, nobody reads your mailbox: the watchdog
+  alerts the operator (#744), with the text of its message in `to-operator/` and in its journal,
+  and with `devloop notify` when the overlay has `[notify]`, sent again at each interval of
+  `[notify]` while you stay stopped.
 - When you were stopped too, the message is in both mailboxes and the operator was alerted: read
   it at startup.
-- It warns again only when the state changes. If the watchdog itself fails, a message in both
-  mailboxes says so: check the host (`check-host.sh --read-only`) and tell the operator.
+- Its messages to the roles come again only when the state changes. If the watchdog itself
+  fails, a message in both mailboxes says so: check the host (`check-host.sh --read-only`) and
+  tell the operator.
 
 ## GitHub
 

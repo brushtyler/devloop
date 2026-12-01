@@ -1,0 +1,21 @@
+# Unità template dell'avviso all'operatore del watchdog dei ruoli
+# (ops/host/devloop-role-watchdog-notify@.service, #744): l'OnSuccess= di
+# devloop-role-watchdog@<progetto>.service, dopo ogni controllo riuscito, ogni 5 minuti.
+# L'istanza è il progetto (_default senza PROJECT), come il file del progetto del comando devloop
+# dell'host. Il watchdog non ha chiavi né token e non legge l'overlay: con il coordinatore fermo o
+# in anomalia lascia l'avviso nel suo stato, STATE_DIRECTORY/operator
+# (/var/lib/devloop-role-watchdog/<progetto>/operator). Questa unità esegue, come root, il comando
+# devloop dell'host (ops/host/devloop-command) con `watchdog alarm` e quella directory: senza
+# l'avviso non fa nulla; con l'avviso e [notify] nell'overlay passa all'utente devloop del
+# progetto `devloop notify`, con la chiave dell'avviso, al più una volta per intervallo di
+# [notify]: finché il coordinatore resta fermo l'avviso si ripete a ogni intervallo. Senza
+# [notify] scrive nel suo journal che l'avviso è solo in to-operator/ della casella e nel journal
+# del watchdog. Comune ai progetti dell'host: setup-supervisor.sh e setup-coordinator.sh la
+# installano in SYSTEMD_DIR, con il watchdog. Non si abilita: la avvia l'OnSuccess=.
+[Unit]
+Description=devloop role watchdog, notice to the operator (%i)
+
+[Service]
+Type=oneshot
+ExecStart=@DEVLOOP_COMMAND@ --project %i watchdog alarm %S/devloop-role-watchdog/%i
+TimeoutStartSec=120
