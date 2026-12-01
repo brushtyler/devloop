@@ -385,8 +385,10 @@ Il coordinatore entra se l'overlay lo dichiara (`[apps.coordinator]` o `[roles.c
 con `--coordinator`. Un `--dry-run` che fallisce ferma tutto prima di cambiare qualcosa; un errore
 di un'esecuzione vera ferma gli script dopo. Gli script singoli restano, e fanno lo stesso. Dopo
 una modifica dei parametri (per esempio `APPS`), che rende diverse le copie di root dei parametri
-dei ruoli, basta rieseguire `setup-project.sh`. La [guida rapida](../docs/devloop/quickstart.md)
-usa questo script.
+dei ruoli, basta rieseguire `setup-project.sh`. Rilanciato dentro una manutenzione dell'host
+(#705), al posto dell'avvio del servizio e dei ruoli il blocco dice di chiuderla, finito il passo,
+con `devloop --project <progetto> maintenance end`, che riavvia il servizio (#741). La [guida
+rapida](../docs/devloop/quickstart.md) usa questo script.
 
 ### 1. Parametri
 
