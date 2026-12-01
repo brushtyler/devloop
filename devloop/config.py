@@ -15,6 +15,8 @@ from .agentuser import allowed_entries
 from .localtests import CI_LOG_FORMATS, SELECTIONS, Prepare, Tests
 from .localtests import MODES as LOCAL_TESTS_MODES
 from .policy import MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL, ReviewPolicy
+from .testcost import KEYS as TEST_COST_KEYS
+from .testcost import Thresholds
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_MERGES,
                           MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS)
 from .unavailability import delimited
@@ -704,6 +706,9 @@ class Config:
     # The step that prepares a worktree (``[prepare]``, #696), a fact of the project: none by
     # default, and then nothing runs before the turns.
     prepare: Prepare = Prepare()
+    # The thresholds of the cost of the local tests (``[test_cost]``, #761), a fact of the
+    # project: beyond one, an alert to the supervisor, never a stop.
+    test_cost: Thresholds = Thresholds()
     # The block on uncertain turns (#362): a turn of the journal left without outcome refuses
     # every new turn of its work until a trusted user reconciles it. Off by default (ADR 0004,
     # D8): the journal records the turns all the same.
@@ -1384,6 +1389,24 @@ def parse_prepare(table):
     if (inputs or outputs) and not command.strip():
         raise ConfigError('prepare: inputs and outputs need prepare.cmd')
     return Prepare(command=command.strip(), inputs=inputs, outputs=outputs)
+
+
+def parse_test_cost(table):
+    """``[test_cost]`` (#761), facts of the project, each optional: the thresholds of the cost
+    of the local tests (``testcost.Thresholds``), each a number above 0. Anything else stops
+    devloop."""
+    if not isinstance(table, dict):
+        raise ConfigError('test_cost: expected a table')
+    unknown = set(table) - set(TEST_COST_KEYS)
+    if unknown:
+        raise ConfigError(f'test_cost: unknown keys {sorted(unknown)}')
+    values = {}
+    for key, value in table.items():
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value <= 0):
+            raise ConfigError(f'test_cost.{key}: expected a number above 0')
+        values[key] = float(value)
+    return Thresholds(**values)
 
 
 def parse_delegations(table):
@@ -2122,6 +2145,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         local_tests = 'full'
     ci_rerun = ci_rerun and bool(tests.ci_log_format) and bool(tests.selection)
     prepare = parse_prepare(data.get('prepare', {}))
+    test_cost = parse_test_cost(data.get('test_cost', {}))
     block_uncertain = (_require(data, 'block_uncertain_turns', bool, 'config')
                        if 'block_uncertain_turns' in data else Config.block_uncertain_turns)
     story_identity = (_require(data, 'story_identity', bool, 'config')
@@ -2184,6 +2208,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         protected_paths=_str_list(data, 'protected_paths', 'config', DEFAULT_PROTECTED),
         apps=apps, app_key_dir=key_dir, agent_stall_action=stall_action,
         local_tests=local_tests, ci_rerun_unrelated=ci_rerun, tests=tests, prepare=prepare,
+        test_cost=test_cost,
         block_uncertain_turns=block_uncertain, story_identity=story_identity,
         publication_outbox=outbox, attempt_identity=attempt_identity, budget=budget,
         merge=merge, supervisor=supervisor,
@@ -2321,6 +2346,7 @@ OVERLAY_KEYS = {
     'tests': {'selection': None, 'source_prefixes': None, 'dir_modules': {'*': None},
               'ci_log_format': None},
     'prepare': dict.fromkeys(PREPARE_KEYS),
+    'test_cost': dict.fromkeys(TEST_COST_KEYS),
     'prompts': _PROMPTS_KEYS,
     'delegations': dict.fromkeys(('retry_own_prs', 'rounds', 'budget', 'max_rounds_per_pr',
                                   'max_grants_per_day', 'capacity', 'capacity_max_open_prs',
@@ -2404,6 +2430,8 @@ PROJECT_FACTS = {
     # The step that prepares a worktree (#696): run by the dispatcher, as the tests, never a
     # permission of the agents.
     'prepare': dict.fromkeys(PREPARE_KEYS),
+    # The thresholds of the cost of the local tests (#761): alerts to the supervisor only.
+    'test_cost': dict.fromkeys(TEST_COST_KEYS),
 }
 # Each restriction with its value when neither the installation nor the overlay sets it.
 PROJECT_RESTRICTIONS = {

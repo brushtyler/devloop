@@ -455,7 +455,7 @@ names it (a key of the overlay is told so: `set it in the local overlay`):
 
 | Kind | Keys | How it composes |
 |---|---|---|
-| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]` and `[prompts]` merge key by key); the overlay replaces them in turn |
+| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]` and `[prompts]` merge key by key); the overlay replaces them in turn |
 | Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
 
 Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode`, roles, review
@@ -844,6 +844,66 @@ that lies under one of them is admitted; anything else still discards the verdic
 changed, under `outputs` too, a new file git does not ignore, an ignored file elsewhere. The
 diff and the commit never hold what git ignores, so admitting it hides no change of the reviewed
 tree.
+
+### Cost of the local tests
+
+The dispatcher measures every local command it runs (#761): the local tests after a writing
+turn, the full suite before a review, the retry alone of failed tests, the modules run on the
+base commit of a branch, and `[prepare] cmd`. The commands an agent runs in its own turn are not
+measured. The measure, the comparison and the alert are the dispatcher's; the judgment is the
+supervisor's ([runbook](roles/supervisor.md#tasks)).
+
+**The measures.** With the standard library and unprivileged reads of `/proc` only:
+
+| Measure | What it is |
+|---|---|
+| Duration | Of the run, as before |
+| Sampled memory peak | The sum of the RSS of the processes of the command's tree, sampled every 250 ms, as a percentage of the RAM. A sampled peak: a short process, or a peak between two samples, may be missed, and memory shared between processes may count twice. Its coverage says how much was seen: `complete`, `partial` (a process of the tree could not be read), `none` (no sample, such as a command shorter than 250 ms) |
+| Load | The one-minute load average divided by the CPUs available, before, after and the highest sampled during the run |
+| Memory available | `MemAvailable` as a percentage of the RAM, before and after |
+| Timeout | The command reached `test_timeout_seconds` and its process group was killed |
+| Signal | Established: the shell of the command was terminated by a signal. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N`. devloop never attributes a `SIGKILL` to the OOM killer: nothing it reads proves it |
+
+A value that could not be read is "not reported", never 0, and never stops the step. The
+measures are relative, percentages and ratios, never paths nor absolute sizes of the host
+([Host details in the published texts](#host-details-in-the-published-texts)): they go in the
+`verification` record of the run ([protocol](protocol.md#evidence-and-telemetry)) and in the
+history; the modules run on the base commit, which have no record of their own, only in the
+history.
+
+**The history.** Each run is appended to `test-cost.json` of the `state_dir`, with its category
+(`prepare`, `full`, `selection` for the selected modules, `retry`, `base`), a digest of its
+command, its outcome, its duration and its measures. The file keeps the latest 200 runs of the
+project; one that cannot be read counts as empty, one that cannot be written is a line of the
+log. A duration is compared only with the runs of the same category and the same command: the
+median of the latest 20 successful runs among them, without a timeout, from 5 of them on.
+
+**The thresholds.** `[test_cost]` is a fact of the project: it belongs in the
+[project file](#project-file), the overlay may replace its keys, and the installation sets none.
+Every key is optional, a number above 0; any other value or key stops devloop at startup:
+
+| Key | Default | Alert when |
+|---|---|---|
+| `duration_percent` | `80` | The run lasts more than this percentage of `test_timeout_seconds` (of each of its commands) |
+| `growth_percent` | `50` | A passing run lasts more than the median of the comparable runs by more than this percentage |
+| `memory_percent` | `75` | The sampled memory peak goes beyond this percentage of the RAM |
+| `load_per_cpu` | `1.0` | The highest load per CPU during the run goes beyond this: contention with something else on the host, not necessarily a problem of the suite |
+| `window_hours` | `24` | How long an alert of a kind silences the next ones of the same kind |
+
+An established signal or a hint of one (`signal`) and a timeout (`timeout`) are alerted with no
+threshold.
+
+**The alert.** Each kind (`duration`, `growth`, `memory`, `signal`, `timeout`, `load`) is alerted
+once per project in `window_hours`, recorded with its time in `test-cost.json` before it is
+published, so a restart does not repeat it. The alert is a comment of the dispatcher on
+`[run].alert_issue`, "Cost of the local tests beyond its thresholds" ("Costo dei test locali
+oltre le soglie" in Italian), with the kinds, the category, the number of the issue or PR and the
+measures of the run; it wakes the supervisor as the other alerts of the dispatcher do. It is for
+the supervisor: no ping of `[notify]`, no mention of the operator, and the queue goes on. A
+publication that fails is a line of the log, not repeated in the window. Without
+`[run].alert_issue` the alert is only in `test-cost.json` and in a `WARNING` line of the log,
+which the supervisor reads at its periodic check: nothing wakes it at once. The load of the host
+given by several projects is outside: devloop sees only its own commands.
 
 ### Generated files in the commits
 

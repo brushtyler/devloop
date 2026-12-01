@@ -68,6 +68,10 @@ JOURNAL_OUTCOME = {'success': RETURNED, 'failure': FAILED, 'unavailable': FAILED
 TURN_KINDS = ('implement', 'fix', 'sync', 'review', 'preflight', 'conclave', 'advisory')
 REGISTERS = ('round', 'fix')  # the records whose ``records`` hold sections (#325, #355)
 FIX = 'fix'  # the ``register`` of the sections of a fix register, as reads expand them
+# The measures of a ``verification`` (#761, ``testcost.Meter``), in the order they are shown.
+MEASURES = ('peak_memory_pct', 'coverage', 'samples', 'load_before', 'load_max', 'load_after',
+            'mem_available_before_pct', 'mem_available_after_pct', 'timeout', 'signal',
+            'shell_signal')
 _COMMENT_URL = re.compile(r'#issuecomment-(\d+)$')
 
 
@@ -481,18 +485,22 @@ class Ledger:
             raise
 
     def verification(self, number, *, kind, attempt, command, passed, duration_ms, tree_before,
-                     tree_after, register=None, retried=None, changed_by_tests=None):
+                     tree_after, register=None, retried=None, changed_by_tests=None,
+                     measures=None):
         """A test the dispatcher ran; with ``register``, a section of that fix register.
         ``retried``: the failed tests of the attempt that the command ran again alone (#598),
         unstable when it passed. ``changed_by_tests``: the files whose content the command
         changed, from ``tree_before`` to ``tree_after`` (#627), recorded when there are any:
         those ``generated.capped`` keeps, and how many it left out in
-        ``changed_by_tests_omitted``."""
+        ``changed_by_tests_omitted``. ``measures``: what the command cost (#761,
+        ``testcost.Meter``), relative values only, recorded when there are any."""
         record = {
             'type': 'verification', 'kind': kind, 'attempt': attempt, 'command': command,
             'outcome': 'pass' if passed else 'fail', 'duration_ms': duration_ms,
             'tree_before': tree_before, 'tree_after': tree_after, 'commit': None,
             'at': self._now()}
+        if measures:
+            record['measures'] = {k: measures.get(k) for k in MEASURES}
         if retried is not None:
             record['retried'] = list(retried)
         if changed_by_tests:
@@ -625,6 +633,21 @@ TEXTS = Catalog(
         'changed_by_tests': ('**Files changed by the test**: their content after the test is '
                              'not the one before, and ends up in the commit that follows:'),
         'changed_by_tests_omitted': '… and {count} more',
+        'measures': ('**Cost of the run** (#761): the peak is sampled every 250 ms over the '
+                     'processes of the command, and may miss short processes or count shared '
+                     'memory twice; the load is the one-minute load average per CPU. A signal '
+                     'of the shell is a hint, not established:'),
+        'peak_memory_pct': 'Sampled memory peak (% of the RAM)',
+        'coverage': 'Coverage of the samples',
+        'samples': 'Samples',
+        'load_before': 'Load per CPU before',
+        'load_max': 'Highest load per CPU',
+        'load_after': 'Load per CPU after',
+        'mem_available_before_pct': 'Memory available before (% of the RAM)',
+        'mem_available_after_pct': 'Memory available after (% of the RAM)',
+        'timeout': 'Time limit reached',
+        'signal': 'Signal that terminated the shell (established)',
+        'shell_signal': 'Signal of a command of the shell (hint)',
         'event': 'event `{event}`',
         'event_section': 'Event `{event}`',
         'checks': '| Check | Outcome | Actions run |',
@@ -701,6 +724,21 @@ TEXTS = Catalog(
         'changed_by_tests': ('**File modificati dal test**: il loro contenuto dopo il test non è '
                              'quello di prima, e finisce nel commit che segue:'),
         'changed_by_tests_omitted': '… e altri {count}',
+        'measures': ('**Costo dell\'esecuzione** (#761): il picco è campionato ogni 250 ms sui '
+                     'processi del comando, e può perdere processi brevi o contare due volte la '
+                     'memoria condivisa; il load è il load average a un minuto per CPU. Il '
+                     'segnale della shell è un indizio, non accertato:'),
+        'peak_memory_pct': 'Picco campionato di memoria (% della RAM)',
+        'coverage': 'Copertura dei campioni',
+        'samples': 'Campioni',
+        'load_before': 'Load per CPU prima',
+        'load_max': 'Load per CPU massimo',
+        'load_after': 'Load per CPU dopo',
+        'mem_available_before_pct': 'Memoria disponibile prima (% della RAM)',
+        'mem_available_after_pct': 'Memoria disponibile dopo (% della RAM)',
+        'timeout': 'Limite di tempo raggiunto',
+        'signal': 'Segnale che ha terminato la shell (accertato)',
+        'shell_signal': 'Segnale di un comando della shell (indizio)',
         'event': 'evento `{event}`',
         'event_section': 'Evento `{event}`',
         'checks': '| Check | Esito | Run di Actions |',
@@ -806,6 +844,10 @@ def _render_verification(t, r, title=None):
         if isinstance(r.get('changed_by_tests_omitted'), int):
             files += '\n- ' + t('changed_by_tests_omitted', count=r['changed_by_tests_omitted'])
         parts += ['', t('changed_by_tests') + files]
+    if isinstance(r.get('measures'), dict):
+        # #761: a value that could not be measured reads "not reported", never 0.
+        parts += ['', t('measures'), '',
+                  _rows(t, [(t(k), r['measures'].get(k)) for k in MEASURES])]
     return parts
 
 

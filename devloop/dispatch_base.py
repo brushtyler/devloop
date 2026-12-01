@@ -70,6 +70,7 @@ from .notify import TEXTS as NOTIFY_TEXTS
 from .outbox import SENT as PUBLISHED
 from .ports import summarize_checks
 from .supervision import HOST_TESTS, PREFLIGHT_DEFAULT
+from .testcost import BASE
 from .workspace import PrepareFailed, WorkspaceError
 
 # The failed tests a record and its comment list at most; the count is always the whole.
@@ -291,7 +292,8 @@ class BaseMixin:
             # test would fail there, and the failure would look like the base's.
             self._prepare(copy, where, attempt)
             for module in modules:
-                self.ws.run_tests(copy, module_command([module]), self.cfg.test_timeout_seconds)
+                # Measured as the other local commands (#761), in a category of its own.
+                self._run_each(copy, [module_command([module])], BASE, where)
                 failed = self.ws.failed_cases(copy)
                 if failed is None:
                     self.log(f'  {module} on the base commit {base[:12]}: its failed tests '

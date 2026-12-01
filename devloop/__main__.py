@@ -15,7 +15,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import (activity, direction, events, follow, notify, pin, redact, report, rest, runloop,
-               token, unavailability, watch)
+               testcost, token, unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
 from .agentuser import check as check_isolation
@@ -556,6 +556,7 @@ def build(args):
                             advisory_failures=AdvisoryFailures(state),
                             main_alerts=MainAlerts(state),
                             pending_pushes=PendingPushes(state),
+                            test_cost=testcost.History(state),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,
                                                       log=tick_log),
                             notifier=notify.from_config(cfg, state, log=tick_log))
