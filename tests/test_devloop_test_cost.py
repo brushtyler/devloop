@@ -7,9 +7,12 @@ each run with the thresholds of ``[test_cost]`` and with the median of the compa
 alerts the supervisor once per kind in a window: never a stop, never the operator's ping.
 """
 
+import contextlib
 import dataclasses
+import errno
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -212,15 +215,129 @@ class WorkspaceMeasureTests(unittest.TestCase):
             self.assertEqual((measures['signal'], measures['child_signal'],
                               measures['shell_signal']), (None, 'SIGKILL', None))
 
-    def test_a_worker_its_runner_collects_at_once_is_not_seen(self):
-        # The limit (#761): the kernel gives the exit status only to the parent; a zombie
-        # collected before a sample leaves no trace an unprivileged reader can see.
+    def test_a_worker_its_runner_collects_at_once_is_seen_through_its_pidfd(self):
+        if not pidfd_exit_supported():
+            self.skipTest('the kernel gives no exit status through a pidfd (Linux 6.15)')
         with tempfile.TemporaryDirectory() as tmp:
             ws = Workspace(tmp, '.state', 'main')
             self.assertFalse(ws.run_tests(tmp, self.runner(0), 60)[0])
             measures = ws.measures(tmp)
-            self.assertIsNone(measures['signal'])
             self.assertGreater(measures['samples'], 0)
+            self.assertEqual((measures['signal'], measures['child_signal'],
+                              measures['shell_signal'], measures['timeout']),
+                             (None, 'SIGKILL', None, False))
+            self.assertEqual(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)['signal'],
+                             {'signal': 'SIGKILL', 'source': 'process'})
+
+    def test_workers_that_end_normally_are_no_signal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(tmp, '.state', 'main')
+            script = ('import subprocess, sys; subprocess.run([\'sleep\', \'0.6\']); '
+                      'sys.exit(subprocess.run([\'false\']).returncode)')
+            self.assertFalse(ws.run_tests(tmp, f'{sys.executable} -c "{script}"', 60)[0])
+            measures = ws.measures(tmp)
+            self.assertEqual((measures['signal'], measures['child_signal']), (None, None))
+
+
+def pidfd_exit_supported():
+    """Whether this kernel gives the exit status of a collected process through a pidfd."""
+    if not hasattr(os, 'pidfd_open'):
+        return False
+    child = subprocess.Popen(['sleep', '30'])
+    fd = os.pidfd_open(child.pid)
+    try:
+        child.kill()
+        child.wait()
+        return testcost.pidfd_exit(fd) is not None
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+class PidfdTests(unittest.TestCase):
+    """The pidfds of the processes of the tree, with a simulated kernel."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.opened = {}  # fd -> pid
+        self.exits = {}  # pid -> exit status once collected
+        self.closed = set()
+
+    def pidfd_open(self, pid):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.opened[fd] = pid
+        return fd
+
+    def pidfd_exit(self, fd):
+        return self.exits.get(self.opened[fd])
+
+    def open_fds(self):
+        return [fd for fd in self.opened if fd not in self.closed]
+
+    def patched(self, **testcost_attrs):
+        """The simulated kernel: ``os.pidfd_open``, ``testcost.pidfd_exit`` (or what
+        ``testcost_attrs`` gives) and ``os.close``, which records the descriptors it closes."""
+        real_close = os.close
+
+        def close(fd):
+            self.closed.add(fd)
+            real_close(fd)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(os, 'pidfd_open', self.pidfd_open, create=True))
+        stack.enter_context(mock.patch.object(os, 'close', close))
+        for name, value in dict({'pidfd_exit': self.pidfd_exit}, **testcost_attrs).items():
+            stack.enter_context(mock.patch.object(testcost, name, value))
+        return stack
+
+    def test_a_process_collected_between_two_samples_is_read_through_its_pidfd(self):
+        # 100 (the shell) -> 101 (the runner) -> 102, 103 (workers). 102 is killed and
+        # collected at once, 103 ends normally: neither is ever seen a zombie.
+        proc = fake_proc(self.tmp / 'proc', processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 10), (103, 101, 10), (200, 1, 10)])
+        with self.patched():
+            meter = Meter(proc, pidfds=True)
+            meter.sample(100)
+            self.assertEqual(sorted(self.opened.values()), [101, 102, 103])  # not 100, not 200
+            for pid, status in ((102, 9), (103, 1 << 8)):
+                self.exits[pid] = status
+                (proc / str(pid) / 'stat').unlink()
+                (proc / str(pid)).rmdir()
+            meter.sample(100)
+            self.assertEqual(len(self.open_fds()), 1)  # the runner's, still running
+            measures = meter.finish(1)
+        self.assertEqual((measures['signal'], measures['child_signal'],
+                          measures['shell_signal']), (None, 'SIGKILL', None))
+        self.assertEqual(self.open_fds(), [])
+
+    def test_at_most_watch_limit_pidfds(self):
+        proc = fake_proc(self.tmp / 'proc', processes=[(100, 1, 10)] + [
+            (pid, 100, 1) for pid in range(101, 106)])
+        with self.patched(WATCH_LIMIT=3):
+            meter = Meter(proc, pidfds=True)
+            meter.sample(100)
+            self.assertEqual(len(self.open_fds()), 3)
+            meter.finish(0)
+        self.assertEqual(self.open_fds(), [])
+
+    def test_a_kernel_without_the_exit_status_leaves_the_zombies(self):
+        proc = fake_proc(self.tmp / 'proc', processes=[(100, 1, 10), (101, 100, 0, 15)])
+        old = OSError(errno.ENOTTY, 'Inappropriate ioctl for device')
+        with self.patched(pidfd_exit=mock.Mock(side_effect=old)):
+            meter = Meter(proc, pidfds=True)
+            meter.sample(100)
+            self.assertEqual(self.open_fds(), [])  # closed at once, watched no more
+            self.assertEqual(meter.finish(1)['child_signal'], 'SIGTERM')
+
+    def test_a_fake_proc_is_not_watched_by_default(self):
+        proc = fake_proc(self.tmp / 'proc', processes=[(100, 1, 10), (101, 100, 10)])
+        with self.patched():
+            meter = Meter(proc)
+            meter.sample(100)
+            meter.finish(0)
+        self.assertEqual(self.opened, {})
 
 
 class ThresholdTests(unittest.TestCase):

@@ -12,13 +12,19 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
   ``coverage`` says how much was seen: ``complete``, ``partial`` (a process of the tree could not
   be read), ``none`` (no sample: a command shorter than a sample, no ``/proc``);
 - how it ended: ``timeout``; ``signal``, the signal that terminated the shell of the command,
-  established; ``child_signal``, the signal that terminated another process of its tree,
-  established too: the exit status the kernel shows in ``<pid>/stat`` while that process waits,
-  a zombie, for its parent (a runner, a pool of workers) to collect it, read at a sample. Only
-  a zombie that lasts until a sample is seen, and only for a process of the same user as
-  devloop (the kernel shows the status of another user's process as 0): one its parent collects
-  at once, or one of the agent user, is not; ``shell_signal``, a hint only: the shell exited with
-  ``128 + N``, as it does when one of its commands was terminated by signal ``N``;
+  established; ``child_signal``, the signal that terminated another process of its tree (a
+  worker its runner collects and then fails with a plain exit status), established too, from
+  the kernel's exit status of that process, in two ways. At each sample the meter opens a
+  pidfd of each process of the tree it sees (``pidfd_open``, at most ``WATCH_LIMIT`` at a
+  time) and, once the process is gone, reads its exit status through it (``pidfd_exit``,
+  ``PIDFD_GET_INFO`` with ``PIDFD_INFO_EXIT``, Linux 6.15 and later): the kernel keeps it for
+  the holder of the pidfd after the parent collected the process, whatever the user of the
+  process. With an older kernel, the status in ``<pid>/stat`` while the process waits, a
+  zombie, for its parent to collect it, read at a sample: only for a process of the same user
+  as devloop (the kernel shows another user's as 0). Either way only a process that lives
+  until a sample is seen; one shorter than ``SAMPLE_SECONDS`` may not be; ``shell_signal``, a
+  hint only: the shell exited with ``128 + N``, as it does when one of its commands was
+  terminated by signal ``N``;
   ``oom_kills``, how many processes the kernel's OOM killer killed on the whole host during the
   run (``oom_kill`` of ``<proc>/vmstat``): of the tests or not, the count does not say. A
   ``SIGKILL`` is never attributed to the OOM killer: only that count is.
@@ -36,11 +42,13 @@ never stops the queue and never pings the operator (``Dispatcher._test_cost``); 
 publication failed is published again until it is.
 """
 
+import errno
 import hashlib
 import json
 import os
 import signal
 import statistics
+import struct
 import threading
 import time
 import uuid
@@ -49,6 +57,8 @@ from pathlib import Path
 
 PROC = '/proc'
 SAMPLE_SECONDS = 0.25
+# The pidfds a ``Meter`` keeps open at most, one for each process of the tree it watches.
+WATCH_LIMIT = 256
 HISTORY_LIMIT = 200
 MEDIAN_OF = 20
 MEDIAN_MIN = 5
@@ -140,11 +150,11 @@ def oom_kills(proc=PROC):
 EXIT_CODE = 52 - 3
 
 
-def tree_rss(root, proc=PROC, ended=None):
+def tree_rss(root, proc=PROC, ended=None, members=None):
     """``(bytes, complete)``: the sum of the RSS of ``root`` and of its descendants that
     ``proc`` shows, and whether each could be read. ``(None, False)`` when ``root`` is not
     there. ``ended``, a dict, receives ``{pid: signal number}`` for each descendant that is a
-    zombie terminated by a signal (``Meter``)."""
+    zombie terminated by a signal; ``members``, a set, the pids of the descendants (``Meter``)."""
     page = os.sysconf('SC_PAGE_SIZE') if hasattr(os, 'sysconf') else 4096
     parents, rss, killed, complete = {}, {}, {}, True
     try:
@@ -182,18 +192,50 @@ def tree_rss(root, proc=PROC, ended=None):
         seen.add(pid)
         total += rss.get(pid, 0)
         todo += children.get(pid, [])
-        if ended is not None and pid != root and pid in killed:
+        if pid == root:
+            continue
+        if members is not None:
+            members.add(pid)
+        if ended is not None and pid in killed:
             ended.setdefault(pid, killed[pid])
     return total, complete
+
+
+# ``PIDFD_GET_INFO``: ``_IOWR(0xFF, 11, struct pidfd_info)`` with the 64 bytes of its first
+# version, where ``exit_code`` is at offset 60 (Linux 6.15 and later).
+PIDFD_GET_INFO = 0xC040FF0B
+PIDFD_INFO_EXIT = 1 << 3
+PIDFD_INFO_SIZE = 64
+PIDFD_EXIT_CODE = 60
+
+
+def pidfd_exit(fd):
+    """The exit status (as ``os.wait`` gives it) of the process of the pidfd ``fd`` once its
+    parent collected it, None while it did not. ``OSError`` when the kernel does not tell it:
+    ``ENOTTY`` or ``EINVAL`` before Linux 6.13, ``ESRCH`` for a collected process before 6.15."""
+    import fcntl  # Unix only, as the rest of the measures
+    buf = bytearray(PIDFD_INFO_SIZE)
+    struct.pack_into('=Q', buf, 0, PIDFD_INFO_EXIT)
+    fcntl.ioctl(fd, PIDFD_GET_INFO, buf)
+    if not struct.unpack_from('=Q', buf, 0)[0] & PIDFD_INFO_EXIT:
+        return None
+    return struct.unpack_from('=i', buf, PIDFD_EXIT_CODE)[0]
 
 
 class Meter:
     """The measures of one command (#761): created right before it starts, ``sample(pid)``
     every ``SAMPLE_SECONDS`` while it runs (``workspace.run_in_group``'s ``watch``), ``finish``
-    once it ended. ``sample`` never raises: an exception would kill the command."""
+    once it ended. ``sample`` never raises: an exception would kill the command. ``pidfds``
+    says whether to watch the processes of the tree through pidfds: by default only on the
+    host's ``/proc``, the one whose pids they name."""
 
-    def __init__(self, proc=PROC):
+    def __init__(self, proc=PROC, pidfds=None):
         self.proc = proc
+        # A pidfd of each process of the tree being watched, ``{pid: fd}``; None when not
+        # watching: not asked, or the kernel does not give the exit status.
+        watch = str(proc) == PROC if pidfds is None else pidfds
+        self._pidfds = {} if watch else None
+        self._probed = False
         self.before = host(proc)
         self.total = meminfo(proc)[0]
         self.oom_before = oom_kills(proc)
@@ -207,7 +249,10 @@ class Meter:
 
     def sample(self, pid):
         try:
-            rss, complete = tree_rss(pid, self.proc, self.ended)
+            members = set()
+            rss, complete = tree_rss(pid, self.proc, self.ended, members)
+            if rss is not None:
+                self._watch(members)
             load = load_per_cpu()
         except Exception:  # never kill the command for a measure
             self.complete = False
@@ -221,8 +266,62 @@ class Meter:
         self.complete = self.complete and complete
         self.peak = rss if self.peak is None else max(self.peak, rss)
 
+    def _watch(self, members):
+        """Read how each watched process no longer in the tree (``members``) ended, then open
+        a pidfd of each new one, up to ``WATCH_LIMIT``."""
+        if self._pidfds is None:
+            return
+        for pid in [p for p in self._pidfds if p not in members]:
+            self._collect(pid)
+        for pid in sorted(members - self._pidfds.keys()):
+            if len(self._pidfds) >= WATCH_LIMIT:
+                return
+            try:
+                fd = os.pidfd_open(pid)
+            except AttributeError:  # no pidfd on this platform
+                self._stop()
+                return
+            except OSError:
+                continue  # it ended meanwhile
+            self._pidfds[pid] = fd
+            if not self._probed:
+                self._probed = True
+                try:
+                    pidfd_exit(fd)
+                except OSError as exc:
+                    if exc.errno in (errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP):
+                        self._stop()  # a kernel without PIDFD_GET_INFO: the zombies only
+                        return
+
+    def _collect(self, pid):
+        fd = self._pidfds.pop(pid)
+        try:
+            status = pidfd_exit(fd)
+        except OSError:
+            status = None
+        finally:
+            os.close(fd)
+        if status is not None and os.WIFSIGNALED(status):
+            self.ended.setdefault(pid, os.WTERMSIG(status))
+
+    def _stop(self):
+        """Close every pidfd, and watch no more."""
+        pidfds, self._pidfds = self._pidfds or {}, None
+        for fd in pidfds.values():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def finish(self, returncode=None, timeout=False):
         """The measures, relative: see the module."""
+        try:
+            for pid in list(self._pidfds or ()):
+                self._collect(pid)
+        except Exception:  # never lose the measures, nor a descriptor, for one of them
+            pass
+        finally:
+            self._stop()
         after = host(self.proc)
         loads = [v for v in (self.load_max, after['load_per_cpu']) if v is not None]
         peak = (self.peak * 100 / self.total if self.peak is not None and self.total else None)

@@ -853,7 +853,7 @@ base commit of a branch, and `[prepare] cmd`. The commands an agent runs in its 
 measured. The measure, the comparison and the alert are the dispatcher's; the judgment is the
 supervisor's ([runbook](roles/supervisor.md#tasks)).
 
-**The measures.** With the standard library and unprivileged reads of `/proc` only:
+**The measures.** With the standard library and unprivileged reads of `/proc` and of pidfds only:
 
 | Measure | What it is |
 |---|---|
@@ -862,7 +862,7 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 | Load | The one-minute load average divided by the CPUs available, before, after and the highest sampled during the run |
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
-| Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, read from the exit status the kernel shows while the process waits, a zombie, for its parent to collect it, even when the runner then ends with a plain failure. Only what a sample finds is seen: a process its parent collects at once, or one of another user (the [agent user](#agent-user) runs the tests as itself, and the kernel shows its exit status as 0), is not; the kernel gives that status only to the parent. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |
+| Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, even when the runner collects it at once and then ends with a plain failure. At each sample the dispatcher opens a pidfd of each process of the tree it finds (at most 256 at a time) and, once the process is gone, reads its exit status through it, which the kernel keeps for whoever holds the pidfd, of the [agent user](#agent-user) too (`PIDFD_INFO_EXIT`, from Linux 6.15). With an older kernel it reads the exit status the kernel shows while the process waits, a zombie, for its parent to collect it: only for a process of the same user as devloop, since the kernel shows another user's as 0. Either way, a process shorter than a sample may not be seen. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |
 | OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one |
 
 A value that could not be read is "not reported", never 0, and never stops the step. The
