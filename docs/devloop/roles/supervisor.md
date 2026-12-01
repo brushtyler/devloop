@@ -234,6 +234,17 @@ the watchdog reports you. While a role rests, `devloop run` starts no readiness 
 implementation: when work arrives it wakes the roles at rest and waits for their rest to end,
 and after 5 minutes tells the operator.
 
+**A wake-up stopped by the CLI (#746).** If your CLI stops the wake-up (for Claude Code, a
+message that the background command "was stopped because the system is running low on memory"),
+nobody reads the signal of the sentinel and your rest stays: start it again yourself, as soon as
+the memory allows, without waiting for the operator (the usual one if you had work, else the one
+with `--rest`). `start-role.sh` starts Claude Code with
+`CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`, so it should not happen: the wake-up stays your
+only background command, since with that setting the CLI no longer stops any of them for memory.
+If you leave it stopped, tell the operator in
+`to-operator/`. A role woken by the sentinel that does not leave its rest within
+`REST_WAKE_TIMEOUT` is stopped for the watchdog (Stopped roles).
+
 **The daily check.** The sentinel wakes you once a day at a fixed UTC hour (`REST_DAILY_CHECK`,
 00:30 by default, after the usual hour of the daily summary, whether or not it was published), so
 that no wait lasts more than a day: with nothing to do, rest again. A `riposo:` line means the
@@ -305,8 +316,7 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **Active**: regular heartbeats.
 - **At rest**: the rest declared, the sentinel active, the lock held: a line of information in
   its journal, once per rest, never an alarm. At rest it reports only anomalies, as a stopped
-  role: the sentinel not active; the lock not held (the session died); a role woken by the
-  sentinel that did not resume its heartbeats within `REST_WAKE_TIMEOUT` (300 seconds); a rest
+  role: the sentinel not active; the lock not held (the session died); a rest
   declared with work waiting (the queue not empty or work held, as `devloop run` writes them, for
   more than `REST_WAKE_TIMEOUT`, or a message in its mailbox for more than `REST_MAILBOX_AGE`,
   300 seconds).
@@ -318,7 +328,10 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
   the lock not held and an old message in its mailbox are. Once per maintenance, a line of
   information in its journal: «in manutenzione dal …, sezioni …, scadenza …», and at the expiry
   without an end, once, the line `allarme all'operatore:`.
-- **Stopped**: no valid rest, and the heartbeat missing or older than two of its periods.
+- **Stopped**: no valid rest, and the heartbeat missing or older than two of its periods; or
+  (#746) a rest or a pause with a signal of the sentinel written after its start and unanswered
+  for more than `REST_WAKE_TIMEOUT` (300 seconds): the wake-up of the role is not running. The
+  notice names only the kind of the signal, not its reason.
 
 - When the coordinator is stopped, or at rest with an anomaly, it leaves a message in
   `to-supervisor/` that names the project and alerts the operator (#744): the same text in

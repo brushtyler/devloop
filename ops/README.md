@@ -76,6 +76,17 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   quello del kernel per un argomento (128 KiB con pagine di 4 KiB), l'unico modo in cui le CLI
   ricevono il primo messaggio di una sessione interattiva: oltre, lo script si ferma prima di
   avviare e lo dice.
+- **Il risveglio non si ferma per la memoria (#746).** Quando la memoria dell'host scarseggia,
+  Claude Code ferma i comandi in background delle sue sessioni; in quelle di supervisore e
+  coordinatore quel comando è il risveglio (`role-wait.sh`), anche a riposo, e senza di esso il
+  ruolo resta fermo con il segnale della sentinella non letto. Per supervisore e coordinatore con
+  Claude Code lo script avvia quindi la CLI con `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`
+  nell'ambiente, l'impostazione che Claude Code indica per questo caso. È sicuro: il risveglio è
+  un ciclo di attesa minuscolo, che fermato non libera memoria utile, e i runbook dei ruoli avviano
+  in background solo il risveglio; i lavori pesanti (test, build, agent) li esegue `devloop run`,
+  non i ruoli. Le altre CLI non la ricevono, né l'agent dell'host, che non ha un risveglio e può
+  avviare altri comandi in background. Se il risveglio si ferma comunque, il ruolo lo riavvia da
+  sé (i runbook, *Rest*), e il watchdog segnala come fermo il ruolo svegliato che non risponde.
 - La sessione si chiama `devloop-<ruolo>-<progetto>` con `PROJECT`, `devloop-<ruolo>` senza
   (#629): le sessioni dello stesso ruolo di due progetti dell'host hanno nomi distinti, e
   ciascuna gira con l'utente del ruolo del suo progetto. Anche l'installazione con
@@ -1347,9 +1358,14 @@ l'operatore, una volta ([reference](../docs/devloop/reference.md#the-roles-at-re
 regolari); **a riposo** (lo stato di riposo, la sentinella attiva, il lock tenuto: una riga
 `informazione:` nel journal, una volta per ingresso, «a riposo dal …, coda vuota», mai un allarme);
 **fermo** (nessun riposo valido, e il battito manca o è più vecchio di due periodi: l'allarme di
-prima). A riposo segnala solo le **anomalie**, come un ruolo fermo: la sentinella non attiva; il
-lock non tenuto (la sessione è morta); il ruolo svegliato dalla sentinella che non toglie il riposo
-entro `REST_WAKE_TIMEOUT` secondi dal segnale; il riposo dichiarato con del lavoro, cioè la coda
+prima). È **fermo**, non a riposo, anche il ruolo svegliato dalla sentinella (il segnale
+`rest/<ruolo>.wake` scritto dopo l'inizio del riposo) che non toglie il riposo entro
+`REST_WAKE_TIMEOUT` secondi dal segnale (#746): il suo risveglio non gira, per esempio perché la
+CLI l'ha fermato per la memoria, e il segnale non lo legge nessuno. Il watchdog lo segnala come
+ogni ruolo fermo, con l'avviso all'operatore (#744) quando è il coordinatore; del segnale dice
+solo il tipo (casella, evento, riga di `run.log`, …), non il motivo, che può contenere percorsi
+dell'host. A riposo segnala come un ruolo fermo anche le **anomalie**: la sentinella non attiva; il
+lock non tenuto (la sessione è morta); il riposo dichiarato con del lavoro, cioè la coda
 non vuota o il lavoro trattenuto, come li scrive `devloop run` nel file `hold`, da più di
 `REST_WAKE_TIMEOUT` secondi, o un messaggio nella sua casella
 da più di `REST_MAILBOX_AGE` secondi dal suo arrivo (entrambi default **300**, parametri di
@@ -1393,8 +1409,8 @@ chiude la pausa. In pausa:
   lavoro trattenuto né il controllo giornaliero;
 - **il watchdog dei ruoli** vede in **pausa** un ruolo che aspetta con il suo stato e il suo lock:
   il lavoro in attesa non è un'anomalia, le altre anomalie del riposo restano (la sentinella non
-  attiva, il lock non tenuto, il ruolo svegliato che non riprende, un messaggio vecchio nella
-  casella). Del progetto scrive nel journal, una volta per pausa, un'informazione, «in pausa per
+  attiva, il lock non tenuto, un messaggio vecchio nella casella), e il ruolo svegliato che non
+  riprende è fermo (#746). Del progetto scrive nel journal, una volta per pausa, un'informazione, «in pausa per
   ordine dell'operatore dal …», con il lavoro in attesa: le issue e le PR della coda dell'ultimo
   tick, che `devloop run` scrive nel file `queue` del flusso degli eventi;
 - **`check-host.sh`** dice la pausa, e il servizio fermo non è un avviso.
