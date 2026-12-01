@@ -1478,10 +1478,49 @@ fi
 # check_role_session RUOLO UTENTE: la sessione tmux del ruolo che start-role.sh avvia
 # (devloop-<ruolo>-<progetto>, devloop-<ruolo> senza PROJECT) e il suo battito (#745). Una sessione
 # aperta senza battito recente (più vecchio di due periodi, come per il watchdog dei ruoli) né
-# stato di riposo è un avviso: la CLI può essere ferma, per esempio sulla domanda di fiducia della
+# riposo vivo (check_role_rest) è un avviso: la CLI può essere ferma, per esempio sulla domanda di fiducia della
 # cartella. Come l'utente del ruolo, solo `tmux has-session`, che non avvia né cambia nulla; con
 # --dry-run stampa soltanto.
 SESSION_PROBE='tmux has-session -t "=$1" >/dev/null 2>&1 && echo aperta'
+# rest_lock_held RUOLO: il lock del riposo del ruolo è tenuto (da role-wait.sh, in esclusiva, a
+# riposo, in pausa o in manutenzione): un lock condiviso non si ottiene. Il file si apre in sola
+# lettura, senza crearlo; come lock_held di role-watchdog.sh.
+rest_lock_held() {
+    local fd held=1
+    { exec {fd}<"$COORDINATION_DIR/$COORDINATION_REST/$1.lock"; } 2>/dev/null || return 1
+    flock -n -s "$fd" || held=0
+    exec {fd}<&-
+    [ "$held" = 0 ]
+}
+# check_role_rest RUOLO UTENTE SESSIONE INIZIO: il riposo dichiarato dal ruolo (#684) vale solo se
+# è vivo, con le regole del watchdog dei ruoli (rest di role-watchdog.sh): svegliato dalla
+# sentinella dopo l'inizio, il ruolo riprende i battiti entro REST_WAKE_TIMEOUT secondi (in
+# manutenzione la sentinella non conta); altrimenti la sua attesa tiene il lock del riposo. Uno
+# stato di riposo senza lock è di una sessione finita: il ruolo della sessione aperta può essere
+# fermo prima del suo primo battito.
+check_role_rest() {
+    local role=$1 user=$2 session=$3 start=$4 motive='' wake='' at age
+    local since lock=$COORDINATION_DIR/$COORDINATION_REST/$1.lock
+    local enter="entrarci con sudo -u $user -H tmux attach -t $session"
+    since=$(date -u -d "@$start" +%Y-%m-%dT%H:%M:%SZ)
+    read -r _ motive <"$COORDINATION_DIR/$COORDINATION_REST/$role" 2>/dev/null
+    [ "$motive" = manutenzione ] || wake=$(ops_rest_wake "$role") || wake=''
+    if [ -n "$wake" ] && [ "${wake%% *}" -ge "$start" ]; then
+        at=${wake%% *}
+        age=$(($(date +%s) - at))
+        if [ "$age" -le "$REST_WAKE_TIMEOUT" ]; then
+            ok "sessione $session aperta, il $role a riposo dalle $since è stato svegliato dalla sentinella $((age / 60)) minuti fa e riprende i battiti"
+            return 0
+        fi
+        warn "la sessione $session di $user è aperta e il $role ha dichiarato il riposo dalle $since, ma la sentinella l'ha svegliato $((age / 60)) minuti fa e dopo più di ${REST_WAKE_TIMEOUT}s (REST_WAKE_TIMEOUT) non ha ripreso i battiti: può essere fermo; $enter"
+        return 0
+    fi
+    if rest_lock_held "$role"; then
+        ok "sessione $session aperta, il $role ha dichiarato il riposo dalle $since"
+        return 0
+    fi
+    warn "la sessione $session di $user è aperta e c'è il riposo del $role dalle $since, ma il lock ($lock) non è tenuto: è il riposo di una sessione finita, e il $role può essere fermo (per esempio sulla domanda di fiducia della cartella, #745); $enter"
+}
 check_role_session() {
     local role=$1 user=$2 session=devloop-$1${PROJECT:+-$PROJECT} open at='' period='' age
     local beat=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1
@@ -1497,7 +1536,7 @@ check_role_session() {
         return 0
     fi
     if at=$(ops_rest_start "$role"); then
-        ok "sessione $session aperta, il $role ha dichiarato il riposo dalle $(date -u -d "@$at" +%Y-%m-%dT%H:%M:%SZ)"
+        check_role_rest "$role" "$user" "$session" "$at"
         return 0
     fi
     if [ -f "$beat" ] && read -r at period <"$beat" 2>/dev/null \

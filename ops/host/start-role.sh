@@ -316,7 +316,17 @@ if [ "$DRY_RUN" = 1 ]; then
         || say "  [dry-run] poi il primo battito del ruolo ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
     exit 0
 fi
-# L'avvio: un battito o un riposo del ruolo valgono solo se scritti da qui in poi.
+# L'avvio: un battito o un riposo del ruolo valgono solo se scritti da qui in poi. L'ora del file
+# ha la precisione del secondo: un battito o un riposo della sessione di prima, nello stesso
+# secondo, la passerebbe. Valgono quindi solo se il file non è più quello di prima dell'avvio:
+# role-wait.sh li scrive con un rename, che dà un inode nuovo, e l'ora di modifica cambia al
+# nanosecondo (signal_id).
+BEAT_FILE=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE
+REST_FILE=$COORDINATION_DIR/$COORDINATION_REST/$ROLE
+# signal_id FILE: inode e ora di modifica al nanosecondo di FILE; nulla se non c'è.
+signal_id() { stat -c '%i %y' -- "$1" 2>/dev/null || true; }
+BEAT_BEFORE=$(signal_id "$BEAT_FILE")
+REST_BEFORE=$(signal_id "$REST_FILE")
 STARTED=$(date +%s)
 if ! "${LAUNCH[@]}"; then
     "${AS_ROLE[@]}" rm -f "$FIRST" || true
@@ -329,30 +339,49 @@ if [ "$ROLE" = host ]; then
 fi
 
 # role_started: il ruolo è partito, cioè role-wait.sh ha scritto il suo battito ("<ora> <periodo>")
-# o il suo stato di riposo ("<inizio> <motivo>": riposo, pausa, manutenzione) dopo l'avvio.
+# o il suo stato di riposo ("<inizio> <motivo>": riposo, pausa, manutenzione) dopo l'avvio: un
+# file diverso da quello di prima dell'avvio, con un'ora non precedente.
 role_started() {
-    local at='' period=''
-    if [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE" ] \
-        && read -r at period <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE" 2>/dev/null \
+    local at='' period='' id
+    id=$(signal_id "$BEAT_FILE")
+    if [ -n "$id" ] && [ "$id" != "$BEAT_BEFORE" ] && [ -f "$BEAT_FILE" ] \
+        && read -r at period <"$BEAT_FILE" 2>/dev/null \
         && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$STARTED" ]; then
         return 0
     fi
+    id=$(signal_id "$REST_FILE")
+    [ -n "$id" ] && [ "$id" != "$REST_BEFORE" ] || return 1
     at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$STARTED" ]
 }
 
 # startup_failed: il ruolo non è partito entro il limite. Le ultime righe del pannello, la domanda
 # di fiducia della cartella se c'è, il comando per entrare; la sessione resta aperta.
 startup_failed() {
-    local pane
+    local pane shown map
     pane=$("${AS_ROLE[@]}" tmux capture-pane -p -t "=$SESSION:" 2>/dev/null) || pane=''
     # Senza le righe vuote in fondo (un pannello è alto quanto il terminale), le ultime 20.
     pane=$(printf '%s\n' "$pane" | awk '{ line[NR] = $0; if ($0 ~ /[^[:space:]]/) last = NR }
         END { for (i = (last > 20 ? last - 19 : 1); i <= last; i++) print line[i] }')
+    # Le righe stampate non aggiungono percorsi dell'host (#583): i valori dell'installazione con i
+    # nomi dei parametri (ops_redact_filter, come check-host.sh), ogni altro percorso assoluto di
+    # almeno due componenti oscurato. Senza la mappa delle sostituzioni, nessuna riga.
+    shown=''
+    if [ -n "$pane" ]; then
+        if map=$(ops_redactions 2>/dev/null) \
+            && shown=$(printf '%s\n' "$pane" | ops_redact_filter "$map" 2>/dev/null); then
+            shown=$(printf '%s\n' "$shown" | sed -E \
+                "s#(^|[^[:alnum:]_.~/:\$-])/[^[:space:]/,;:()<>]+/[^[:space:],;:()<>]*#\\1<percorso dell'host>#g")
+        else
+            shown=''
+        fi
+    fi
     {
         say "$(basename "$0"): il $ROLE non ha scritto il primo battito ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio: la sessione $SESSION è aperta, ma il ruolo non è partito."
-        if [ -n "$pane" ]; then
+        if [ -n "$shown" ]; then
             say "Le ultime righe del pannello:"
-            printf '%s\n' "$pane" | sed 's/^/    | /'
+            printf '%s\n' "$shown" | sed 's/^/    | /'
+        elif [ -n "$pane" ]; then
+            say "Le righe del pannello non si mostrano: la mappa delle sostituzioni dei percorsi dell'host non si costruisce (#583)."
         else
             say "Il pannello della sessione è vuoto."
         fi

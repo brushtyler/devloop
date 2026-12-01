@@ -6361,13 +6361,44 @@ class CheckHostTests(OpsTestCase):
         beat.write_text(f'{int(time.time()) - 130} 3600\n')
         self.assertIn('  ok: sessione devloop-supervisor aperta, battito di 2 minuti fa\n',
                       self.sessions_section())
-        # A role at rest does not beat (#684).
+        # A role at rest does not beat (#684), while its wait holds the lock of the rest.
+        import fcntl
         beat.unlink()
-        (self.box / 'rest/supervisor').write_text('1798761600 riposo\n')
+        rest = self.box / 'rest/supervisor'
+        rest.write_text('1798761600 riposo\n')
+        with open(self.box / 'rest/supervisor.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            section = self.sessions_section()
         self.assertIn('  ok: sessione devloop-supervisor aperta, il supervisor ha dichiarato il '
-                      'riposo dalle 2027-01-01T00:00:00Z\n', self.sessions_section())
+                      'riposo dalle 2027-01-01T00:00:00Z\n', section)
+        self.assertNotIn('ATTENZIONE', section)
+        # A state of rest left by a session that ended, without the lock, does not hide the
+        # role stopped before its first heartbeat (#745), as for the watchdog of the roles.
+        rest.write_text(f'{int(time.time()) - 86400} riposo\n')
+        section = self.sessions_section()
+        self.assertIn(f'  ATTENZIONE: la sessione devloop-supervisor di {ME} è aperta e c\'è il '
+                      'riposo del supervisor dalle ', section)
+        self.assertIn(f', ma il lock ({self.box}/rest/supervisor.lock) non è tenuto: è il riposo '
+                      'di una sessione finita, e il supervisor può essere fermo (per esempio '
+                      f'sulla domanda di fiducia della cartella, #745); {attach}\n', section)
+        self.assertNotIn('  ok: sessione devloop-supervisor', section)
+        # Woken by the sentinel after the start of the rest, the role resumes its heartbeats
+        # within REST_WAKE_TIMEOUT (300s by default); after it, it may be stopped.
+        wake = self.box / 'rest/supervisor.wake'
+        wake.write_text(f'{int(time.time()) - 60} casella: un messaggio\n')
+        self.assertIn('  ok: sessione devloop-supervisor aperta, il supervisor a riposo dalle ',
+                      self.sessions_section())
+        wake.write_text(f'{int(time.time()) - 600} casella: un messaggio\n')
+        section = self.sessions_section()
+        self.assertIn('ma la sentinella l\'ha svegliato 10 minuti fa e dopo più di 300s '
+                      f'(REST_WAKE_TIMEOUT) non ha ripreso i battiti: può essere fermo; {attach}\n',
+                      section)
+        # A signal before the start of the rest is not a wake: the lock decides.
+        wake.write_text(f'{int(time.time()) - 90000} casella: un messaggio\n')
+        self.assertIn('ma il lock (', self.sessions_section())
+        wake.unlink()
         # Without --verbose the output names the parameters (#583).
-        (self.box / 'rest/supervisor').unlink()
+        rest.unlink()
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT)
         done = self.run_script('host/check-host.sh', '--read-only', '--params', str(params),
                                redacted=True)
@@ -11652,6 +11683,56 @@ exit 1''')
         self.assertLessEqual(paths(done.stdout + done.stderr), paths(started.stdout))
         for path in (self.box, self.state):
             self.assertNotIn(str(path), done.stdout + done.stderr)
+
+    def test_the_lines_of_the_pane_add_no_path_of_the_host(self):
+        # #745, #583: a diagnostic of the CLI in the pane names paths of the host. The error
+        # shows the values of the installation as the names of their parameters and hides any
+        # other absolute path: it adds none to those the script prints today.
+        Path(f'{self.calls}.pane').write_text(
+            f'Error reading {self.box}/settings.json: permission denied\n'
+            f'See {self.home}/supervisor/.claude/logs and /var/lib/elsewhere/data.db, '
+            f'or ({self.tmp}/other/file).\n'
+            'Type /help for help; https://example.com/docs stays.\n')
+        done = self.start('--startup-timeout', '1', 'supervisor', cli='silent')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('Le ultime righe del pannello:\n'
+                      '    | Error reading $COORDINATION_DIR/settings.json: permission denied\n'
+                      '    | See $SUPERVISOR_HOME/.claude/logs and <percorso dell\'host>, or '
+                      '(<percorso dell\'host>).\n'
+                      '    | Type /help for help; https://example.com/docs stays.\n'
+                      '    | Waiting for something else.\n', done.stderr)
+        for path in (self.box, self.home, self.tmp, '/var/lib/'):
+            self.assertNotIn(str(path), done.stderr)
+
+    def test_a_heartbeat_or_a_rest_of_before_in_the_same_second_is_not_the_start(self):
+        # #745: the time of a heartbeat or of a rest has the precision of the second. One left by
+        # the session before, in the second of the start, is not the start of the new one: the
+        # CLI stopped on the question of the trust writes neither, and the script says so. The
+        # first `date +%s` of the script, the start, is the second of the old file.
+        now_file = Path(f'{self.calls}.now')
+        self.shim('date', f'now="$OPS_TEST_CALLS.now"\n'
+                          'if [ "$1" = +%s ] && [ -f "$now" ]; then cat "$now"; rm -f "$now"; '
+                          'exit 0; fi\n'
+                          f'exec {shlex.quote(shutil.which("date"))} "$@"')
+        for name, text in (('heartbeat', '{} 3600\n'), ('rest', '{} riposo\n')):
+            for cli in ('trust', 'beat'):
+                with self.subTest(name=name, cli=cli):
+                    for path in (Path(f'{self.calls}.sessions'), Path(f'{self.calls}.pane'),
+                                 self.box / 'heartbeat/supervisor', self.box / 'rest/supervisor'):
+                        path.unlink(missing_ok=True)
+                    now = int(time.time())
+                    (self.box / name / 'supervisor').write_text(text.format(now))
+                    now_file.write_text(f'{now}\n')
+                    done = self.start('--startup-timeout', '2', 'supervisor', cli=cli)
+                    self.assertFalse(now_file.exists())
+                    if cli == 'trust':
+                        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+                        self.assertIn('Quick safety check', done.stderr)
+                    else:
+                        # The heartbeat the new session writes, in the same second too.
+                        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                        self.assertIn(self.STARTED.format(role='supervisor'), done.stdout)
 
     def test_a_role_stopped_elsewhere_and_an_old_heartbeat(self):
         # #745: a heartbeat written before the start is not the role's start; a pane without the
