@@ -1,6 +1,6 @@
 # ADR 0012: scelta degli agent per ruolo, un modello unico per implementer e reviewer
 
-- **Stato:** proposto.
+- **Stato:** approvato dall'operatore il 2026-12-02, accettando le raccomandazioni della [sezione 4](#4-decisioni-riservate-alloperatore) con le precisazioni 1-3, [con il comando `/devloop fix` sulla PR #794](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686) e il merge. Il resto del documento è il registro della proposta: le alternative e l'analisi restano come scritte prima dell'approvazione, salvo i punti che le precisazioni cambiano.
 - **Fase:** design (#793). Nessuna modifica al codice.
 - **Data:** 2026-12-02.
 - **Base verificata:** `main` al commit e93b8d0.
@@ -78,7 +78,7 @@ Per ogni ruolo che devloop esegue in un turno, tre livelli, sempre nello stesso 
 2. **Il default del progetto:** quello configurato, oppure un **default a runtime** scelto fra gli ammessi con un comando `/devloop` (sezione 3.4), registrato nello stato durevole dello `state_dir`.
 3. **La scelta per un'issue o una PR,** con un comando o una label (sezioni 3.1 e 3.2), fra gli ammessi.
 
-Precedenza: la scelta per l'issue o la PR, poi (per l'implementer) la mappa per area, poi il default a runtime, poi quello configurato. Ogni scelta passa, **quando la si fa**, gli stessi controlli dei vincoli che oggi valgono alla presa in carico o al round (sezione 3.7), e di nuovo quando si applica.
+Precedenza: la scelta per l'issue o la PR, poi il default a runtime, poi (per l'implementer) la mappa per area (`[roles.implementers]`), poi il default configurato. Il default a runtime vale quindi anche per le issue mappate per area ([precisazione 1 dell'operatore](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686)): il suo caso tipico è spostare tutto il lavoro su un altro agent, per esempio quando un implementer resta senza quota, e le issue con una label d'area non devono restare all'agent di prima. La risposta al comando del default a runtime elenca le aree di cui prende il posto. Ogni scelta passa, **quando la si fa**, gli stessi controlli dei vincoli che oggi valgono alla presa in carico o al round (sezione 3.7), e di nuovo quando si applica.
 
 | Ruolo | Ammessi (configurazione) | Default a runtime | Scelta per issue o PR |
 |---|---|---|---|
@@ -97,11 +97,12 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 - **(a) Solo label.** Visibili nelle liste e filtrabili (`label:impl:codex`); ma una label deve esistere prima di usarla, non porta un motivo, e chi la toglie non lascia traccia nel thread.
 - **(b) Solo comandi.** Flessibili, con un motivo, funzionano con un agent appena configurato; ma la scelta non si vede nelle liste, e le label `impl:` di oggi andrebbero migrate.
 - **(c) Entrambi, con una sola fonte di verità.** Il **marker del dispatcher** è la scelta; comando e label sono due modi di chiederla:
-  - un comando `/devloop agent …` (sezione 3.2) di chi può scegliere (sezione 3.6) è validato al tick successivo; se passa, il dispatcher scrive un record `agent-choice` sull'issue o sulla PR (ruolo, chiavi, chi, quando, motivo, fonte `command`) e **proietta** la scelta nelle label, secondo il ruolo (sotto);
+  - un comando `/devloop agent …` (sezione 3.2) di chi può scegliere (sezione 3.6) è validato al tick successivo; se passa, il dispatcher scrive un record `agent-choice` sull'issue o sulla PR (ruolo, chiavi, **portata**, chi, quando, motivo, fonte `command`) e **proietta** la scelta nelle label, secondo il ruolo (sotto);
   - una label `impl:<kind>` o `rev:<kind>` messa a mano da chi può scegliere è una richiesta dello stesso tipo, senza motivo (fonte `label`): il dispatcher la valida e scrive il record allo stesso modo;
   - una scelta rifiutata (agent non ammesso, vincolo violato, autore senza titolo) ha una risposta con il motivo e non cambia il record; una label rifiutata il dispatcher la toglie. Una label tolta da chi non può scegliere, il dispatcher la rimette. Così le label mostrano il record, salvo l'insieme di reviewer in sospeso descritto sotto;
+  - **la portata è sempre esplicita** ([precisazione 2 dell'operatore](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686)): lo stesso comando vale per tutto il progetto sull'issue del riassunto (il default a runtime, sezione 3.4) e per la sola issue o PR altrove. La risposta del dispatcher dice sempre la portata («per tutto il progetto» oppure «solo per #N»), e il record `agent-choice`, come lo stato del default a runtime, ha un campo con la portata;
   - **conflitti:** la regola cambia secondo il ruolo, perché l'implementer è uno e i reviewer sono un insieme (sotto);
-  - **`devloop status`** mostra per ogni issue pronta e PR aperta l'implementer e i reviewer effettivi con la fonte (`command`, `label`, `area`, `runtime default`, `default`), l'insieme di reviewer in sospeso con il motivo, e una riga per ogni altra label senza record o record senza label;
+  - **`devloop status`** mostra per ogni issue pronta e PR aperta l'implementer e i reviewer effettivi con la fonte (`command`, `label`, `area`, `runtime default`, `default`) e la portata della scelta che vale (solo l'issue o la PR, o tutto il progetto), il default a runtime di ogni ruolo con la sua portata, l'insieme di reviewer in sospeso con il motivo, e una riga per ogni altra label senza record o record senza label;
   - **migrazione:** le label `impl:` delle issue aperte al primo avvio valgono come scelte con fonte `label`, alle regole di oggi.
 
 **L'implementer: una scelta sola.** Il record ha una chiave. Vale l'evento più recente fra comandi e label `impl:` (ora del commento o del `labeled`): una label `impl:` nuova **sostituisce** la scelta, e il dispatcher toglie le altre `impl:` dicendolo nella risposta. Il comando si proietta allo stesso modo: aggiunge la label dell'agent scelto e toglie le altre `impl:`. La label della scelta in vigore tolta a mano da chi può scegliere vale come `/devloop agent implementer default`.
@@ -127,6 +128,8 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 - (c) Entrambe, con (a) come alias di (b).
 
 **Raccomandazione: (b).** Una sola regola da ricordare e da documentare, la stessa per il default a runtime (sezione 3.4); `default` copre il `clear` di #784. `<valore>` è il **tipo** di agent (`codex`), che vale per la chiave `<kind>-<ruolo>`; la chiave intera (`codex-implementer`) è accettata come sinonimo. Una chiave che non segue `<kind>-<ruolo>` (per esempio `claude-findings`) non si sceglie per issue.
+
+**Nessuna lista con gli spazi letta come motivo** ([precisazione 3 dell'operatore](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686)). Il motivo comincia dopo il valore, quindi `/devloop agent reviewers codex claude` sarebbe letto come «solo codex» con motivo «claude». Se la prima parola del motivo è il nome di un agent ammesso (tipo o chiave intera), il dispatcher rifiuta il comando con il motivo e propone la forma giusta: `codex,claude` per i reviewer; per l'implementer, un solo agent. È uno dei rifiuti immediati della sezione 3.7.
 
 **Le label (D3).**
 
@@ -156,9 +159,9 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 - (b) Un comando dell'host, `devloop agent default <ruolo> <valore>`, come `devloop role switch`.
 - (c) Entrambi, sullo stesso stato.
 
-**Raccomandazione: (a).** È la richiesta dell'operatore (un comando `/devloop`); resta tracciato su GitHub con chi e perché; non serve l'accesso all'host; il precedente di `capacity` ne dà già lettura, risposta e regole. La stessa grammatica di 3.2: lo stesso comando, sull'issue fissa, vale per il progetto; su un'altra issue o PR vale per quella.
+**Raccomandazione: (a).** È la richiesta dell'operatore (un comando `/devloop`); resta tracciato su GitHub con chi e perché; non serve l'accesso all'host; il precedente di `capacity` ne dà già lettura, risposta e regole. La stessa grammatica di 3.2: lo stesso comando, sull'issue fissa, vale per il progetto; su un'altra issue o PR vale per quella. La risposta del dispatcher dice sempre la portata, «per tutto il progetto» sull'issue fissa e «solo per #N» altrove ([precisazione 2 dell'operatore](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686), sezione 3.1). Per l'implementer il default a runtime prende il posto anche della mappa per area (precedenza della sezione 2, precisazione 1): la risposta elenca le aree di `[roles.implementers]` di cui prende il posto.
 
-**Dove si registra.** Nello stato durevole dello `state_dir` (un file, per esempio `agent-defaults.json`, scritto in modo atomico come gli altri stati del dispatcher), con il valore, chi, quando, il commento che lo ha chiesto e **il default configurato che sostituisce**. Mai l'overlay: l'overlay resta dell'operatore e cambia solo con un riavvio. Il dispatcher lo legge a ogni tick, come `LIVE_KEYS`; la risposta sull'issue è un record del dispatcher, e il journal registra ogni cambio, come un cambio di chiave di fiducia.
+**Dove si registra.** Nello stato durevole dello `state_dir` (un file, per esempio `agent-defaults.json`, scritto in modo atomico come gli altri stati del dispatcher), con il valore, la portata (tutto il progetto), chi, quando, il commento che lo ha chiesto, **il default configurato che sostituisce** e, per l'implementer, **la mappa per area che sostituisce**. Mai l'overlay: l'overlay resta dell'operatore e cambia solo con un riavvio. Il dispatcher lo legge a ogni tick, come `LIVE_KEYS`; la risposta sull'issue è un record del dispatcher, e il journal registra ogni cambio, come un cambio di chiave di fiducia.
 
 **Al riavvio, con l'overlay (D6).**
 
@@ -167,6 +170,8 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 - (c) Decade a ogni riavvio.
 
 **Raccomandazione: (b).** (a) nasconde una configurazione che l'operatore ha appena cambiato; (c) perde la scelta a ogni aggiornamento della copia fissata, che non è una decisione.
+
+**Con la precisazione 1 dell'operatore** ([commento](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686)), poiché il default a runtime dell'implementer prende il posto anche della mappa per area, in (b) il default a runtime decade anche quando cambia la mappa per area dell'overlay (`[roles.implementers]`) rispetto a quella che sostituiva, oltre che quando cambia il default configurato o l'agent non è più ammesso.
 
 **La versione della policy e le approvazioni aperte (D7).**
 
@@ -204,6 +209,8 @@ Oggi chi può mettere una label cambia secondo la label: priorità, utenti fidat
 
 ### 3.7 I vincoli visibili
 
+Un comando è **rifiutato subito**, prima di ogni vincolo, se la prima parola del motivo è il nome di un agent ammesso (tipo o chiave intera): la risposta dà il motivo e propone la forma giusta, `codex,claude` per i reviewer e un solo agent per l'implementer (sezione 3.2, [precisazione 3 dell'operatore](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686)).
+
 Una scelta è **rifiutata subito**, con il motivo nella risposta, se viola uno di questi vincoli; oggi alcuni si scoprono solo alla presa in carico. L'unica eccezione è la sufficienza per il livello di un insieme di reviewer costruito con le label `rev:`, che resta in sospeso finché non basta (sezione 3.1):
 
 | Vincolo | Dove è oggi | Per |
@@ -229,10 +236,10 @@ Le issue di attuazione, in ordine; ciascuna cita la sezione di questo ADR su `ma
 | Passo | Issue | Contenuto | Documenti |
 |---|---|---|---|
 | P12-1 | nuova | La funzione unica dei vincoli (3.7), usata alla presa in carico e al round al posto dei controlli sparsi, senza cambiare il comportamento; `devloop status` con l'implementer e i reviewer effettivi e la loro fonte (3.1) | [guida](../devloop/guide.md), sezione nuova «Choose who works on an issue or a PR», che sostituisce «Choosing the implementer», con la tabella unica dei ruoli; [reference](../devloop/reference.md) (`devloop status`) |
-| P12-2 | nuova | Il comando `/devloop agent implementer` su un'issue, il record `agent-choice` e la proiezione nelle label `impl:`, i conflitti, la migrazione delle label di oggi (3.1, 3.2, 3.6) | guida, sezione nuova; [protocollo](../devloop/protocol.md) (il record e lo schema); reference (i testi delle risposte) |
-| P12-3 | #784, riscritta secondo questo ADR | I reviewer per issue e per PR: `/devloop agent reviewers`, label `rev:<kind>`, scelta per round, rilievi aperti di un reviewer escluso (3.2, 3.5, D7, D10) | guida, sezione nuova e [«When the second reviewer starts»](../devloop/guide.md#when-the-second-reviewer-starts); reference, [«Review level and policy receipt»](../devloop/reference.md#review-level-and-policy-receipt) e [«Level 2: two independent reviewers»](../devloop/reference.md#level-2-two-independent-reviewers); protocollo |
+| P12-2 | nuova | Il comando `/devloop agent implementer` su un'issue, il record `agent-choice` con il campo della portata e la proiezione nelle label `impl:`, la portata in ogni risposta («solo per #N») e in `devloop status`, il rifiuto di un motivo che comincia con il nome di un agent ammesso, i conflitti, la migrazione delle label di oggi (3.1, 3.2, 3.6, 3.7; precisazioni 2 e 3) | guida, sezione nuova; [protocollo](../devloop/protocol.md) (il record e lo schema); reference (i testi delle risposte) |
+| P12-3 | #784, riscritta secondo questo ADR | I reviewer per issue e per PR: `/devloop agent reviewers`, label `rev:<kind>`, scelta per round, il rifiuto di una lista con gli spazi (un motivo che comincia con il nome di un agent ammesso) con la proposta della forma `codex,claude`, rilievi aperti di un reviewer escluso (3.2, 3.5, 3.7, D7, D10; precisazione 3) | guida, sezione nuova e [«When the second reviewer starts»](../devloop/guide.md#when-the-second-reviewer-starts); reference, [«Review level and policy receipt»](../devloop/reference.md#review-level-and-policy-receipt) e [«Level 2: two independent reviewers»](../devloop/reference.md#level-2-two-independent-reviewers); protocollo |
 | P12-4 | nuova | Le label degli agent ammessi in `devloop setup` e create alla prima proiezione; le label e le scelte di agent non più configurati in `devloop status` (3.3) | guida, «Usage» e sezione nuova; reference |
-| P12-5 | nuova | Il default a runtime sull'issue del riassunto: comando, stato nello `state_dir`, regola al riavvio, journal (3.4, D5, D6) | guida, sezione nuova e [«Daily summary»](../devloop/guide.md#daily-summary); reference (il file dello `state_dir` e la sua pulizia); protocollo (il record di risposta); [runbook del supervisore](../devloop/roles/supervisor.md) (il comando c'è, non è suo) |
+| P12-5 | nuova | Il default a runtime sull'issue del riassunto: comando, stato nello `state_dir` con il campo della portata, la precedenza sulla mappa per area con le aree sostituite elencate nella risposta, la portata in ogni risposta («per tutto il progetto») e in `devloop status`, regola al riavvio (decade anche quando cambia la mappa per area dell'overlay), journal (2, 3.4, D5, D6; precisazioni 1 e 2) | guida, sezione nuova e [«Daily summary»](../devloop/guide.md#daily-summary); reference (il file dello `state_dir` e la sua pulizia); protocollo (il record di risposta); [runbook del supervisore](../devloop/roles/supervisor.md) (il comando c'è, non è suo) |
 | P12-6 | nuova, dopo P12-2 | Il cambio di implementer di una PR aperta (3.5, D9): il record del cambio con il profilo dell'implementer sostituito, la conservazione dei profili di tutti gli implementer della PR, e l'indipendenza dei reviewer da tutti gli autori anche al livello 1 senza `provider_quorum`, nella selezione e nel turno di review | guida, sezione nuova e [«Fix requested by the operator or the supervisor»](../devloop/guide.md#fix-requested-by-the-operator-or-the-supervisor); protocollo (il marker della PR e il record del cambio); reference, [«Review level and policy receipt»](../devloop/reference.md#review-level-and-policy-receipt) (l'indipendenza al livello 1) |
 | P12-7 | nuova, solo se D11 è (b) | Il default a runtime per `preflight`, revisore consultivo e revisore dei soli rilievi | guida, [«Readiness check before implementation»](../devloop/guide.md#readiness-check-before-implementation) e sezione nuova; reference |
 
@@ -243,7 +250,30 @@ Le issue di attuazione, in ordine; ciascuna cita la sezione di questo ADR su `ma
 
 ## 4. Decisioni riservate all'operatore
 
-Nessuna è presa da questo documento. Le raccomandazioni sono quelle delle sezioni sopra.
+Decise dall'operatore il 2026-12-02, accettando le raccomandazioni di questa sezione con le tre precisazioni sotto, [con il comando `/devloop fix` sulla PR #794](https://github.com/brushtyler/devloop/pull/794#issuecomment-7362062686) e il merge:
+
+- **D0.** ADR approvato.
+- **D1** (c): comandi e label, con il record del dispatcher come unica fonte di verità e le label come sua proiezione.
+- **D2** (b): la forma unica `/devloop agent <ruolo> <valore> [motivo]`, con il valore per tipo di agent e la chiave intera come sinonimo.
+- **D3** per tipo: `impl:<kind>` invariata e `rev:<kind>` per i reviewer.
+- **D4** (a) e (c): label create da `devloop setup` e alla prima proiezione; la label di un agent tolto resta, con la descrizione aggiornata.
+- **D5** (a): il default a runtime con `/devloop agent` sull'issue del riassunto, con lo stato nello `state_dir`, mai nell'overlay.
+- **D6** (b), con la precisazione 1: il default a runtime decade quando cambia il default configurato, quando cambia la mappa per area dell'overlay, o quando l'agent non è più ammesso.
+- **D7** (b): la versione della policy resta quella del pool ammesso.
+- **D8** (a): per issue utenti fidati e supervisore, per PR e default a runtime solo utenti fidati, il coordinatore mai.
+- **D9** (b): il cambio di implementer di una PR aperta con un comando dell'operatore, con i profili di tutti gli implementer conservati e i reviewer indipendenti da tutti gli autori a ogni livello.
+- **D10** (a): i rilievi aperti di un reviewer escluso restano aperti e li chiude il quorum.
+- **D11** (a): un default a runtime solo per implementer e reviewer; P12-7 non si fa.
+
+Le precisazioni dell'operatore, nello stesso commento:
+
+1. **Il default a runtime vale anche per le issue mappate per area.** La precedenza per l'implementer è: scelta per l'issue, default a runtime, mappa per area (`[roles.implementers]`), default configurato; la risposta al comando elenca le aree di cui prende il posto; il default a runtime decade anche quando cambia la mappa per area dell'overlay. Riportata nella [sezione 2](#2-il-modello-proposto) (precedenza), nella [sezione 3.4](#34-il-default-a-runtime-d5-d6-d7) (D6) e nella riga di P12-5 ([sezione 3.8](#38-il-piano)).
+2. **La portata della scelta è sempre esplicita.** La risposta del dispatcher dice sempre la portata («per tutto il progetto» oppure «solo per #N»), il record `agent-choice` e lo stato del default a runtime hanno un campo con la portata, e `devloop status` la mostra. Riportata nella [sezione 3.1](#31-la-forma-della-scelta-per-unissue-o-una-pr-d1), nella [sezione 3.4](#34-il-default-a-runtime-d5-d6-d7) e nelle righe di P12-2 e P12-5 ([sezione 3.8](#38-il-piano)).
+3. **Nessuna lista con gli spazi letta come motivo.** Se la prima parola del motivo è il nome di un agent ammesso (tipo o chiave intera), il dispatcher rifiuta il comando con il motivo e propone la forma giusta (`codex,claude` per i reviewer; per l'implementer, un solo agent). Riportata nella [sezione 3.2](#32-la-grammatica-comune-ai-ruoli-d2-d3) (grammatica), fra i rifiuti immediati della [sezione 3.7](#37-i-vincoli-visibili) e nelle righe di P12-2 e P12-3 ([sezione 3.8](#38-il-piano)).
+
+### Domande come proposte
+
+Registro storico: le domande con le alternative e le raccomandazioni, come le poneva la versione proposta di questo ADR, prima delle decisioni qui sopra.
 
 - **D0. Approvazione di questo ADR,** con il merge della sua PR.
 - **D1. La forma della scelta per un'issue o una PR** (3.1).
