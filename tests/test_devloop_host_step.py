@@ -373,14 +373,14 @@ class HeldPinTests(GitCase):
 
     dispatcher = AutoPinTests.dispatcher
 
-    def pin_by_hand(self, ref='main'):
-        """``devloop pin <ref>``, the command line of the operator."""
+    def pin_by_hand(self, ref='main', *flags):
+        """``devloop pin [flags] <ref>``, the command line of the operator."""
         flat = self.tmp / 'config.toml'
         flat.write_text(ssdlc_project.text(), encoding='utf-8')
         with mock.patch.object(cli, 'main_checkout', return_value=self.root), \
                 mock.patch.object(cli, 'log', self.logs.append), \
                 mock.patch.object(pin, 'Smoke'):
-            cli.main(['--config', str(flat), 'pin', ref])
+            cli.main(['--config', str(flat), 'pin', *flags, ref])
 
     def test_a_held_auto_pin_waits_for_a_pin_by_hand_then_resumes(self):
         old = self.pin('main')
@@ -683,8 +683,9 @@ class OutsideMergeTests(GitCase):
         merge = git(self.root, 'rev-parse', 'HEAD')
         attempt = pin.hold(self.state, 100, head, STEP, 1)
         pin.mark(self.state, 100, attempt, commented=True, alerted=True)
-        # A pin by hand of the head alone: the merge commit is not known, the hold stays.
-        self.pin_by_hand(head)
+        # A pin by hand of the head alone, inside the merged branch and so off the first-parent
+        # history of main (#737): the merge commit is not known, the hold stays.
+        self.pin_by_hand(head, '--allow-non-first-parent')
         self.assertEqual([s['pr'] for s in pin.held(self.state)], [100])
         self.assertIn('auto-pin held: the merge commit of #100 is not known yet (devloop reads it '
                       'on GitHub at its next tick, or the merge outcome is uncertain); pin by '
@@ -696,7 +697,7 @@ class OutsideMergeTests(GitCase):
         self.assertEqual(pin.held(self.state)[0]['merge'], merge)
         self.assertEqual(self.alerts(gh), [])
         # The head does not contain the merge commit: the hold stays; main releases it.
-        self.pin_by_hand(head)
+        self.pin_by_hand(head, '--allow-non-first-parent')
         self.assertEqual([s['pr'] for s in pin.held(self.state)], [100])
         self.pin_by_hand('main')
         self.assertIsNone(pin.held(self.state))

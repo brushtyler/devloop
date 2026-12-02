@@ -1161,6 +1161,23 @@ def base_head(root, branch, fetch_lock=None):
     return last_fetched(root, branch)
 
 
+def require_first_parent(root, branch, sha):
+    """Refuse (``PinError``) a commit ``sha`` that is not on the first-parent history of
+    ``origin/<branch>`` as last fetched (#737): a commit inside a branch already merged, whose
+    pin would skip or anticipate a step on the host, which are read along that history. The pin
+    by hand of a project that follows its base branch (no ``source``) calls it, unless
+    ``--allow-non-first-parent``."""
+    head = last_fetched(root, branch)
+    if _contains(root, sha, head):
+        chain = _git(root, 'rev-list', '--first-parent', head).split()
+        if sha in chain:
+            return
+    raise PinError(f'{sha[:12]} is not on the first-parent history of origin/{branch}: the '
+                   'steps on the host are read along it, and a commit inside a merged branch '
+                   'may skip or anticipate one; pin a commit of that history, or pass '
+                   '--allow-non-first-parent')
+
+
 def last_fetched(root, branch):
     """The head of ``origin/<branch>`` as last fetched, without a fetch."""
     sha = _git(root, 'rev-parse', '--verify', '--quiet', '--end-of-options',
