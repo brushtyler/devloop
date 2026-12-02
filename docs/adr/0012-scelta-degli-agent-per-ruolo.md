@@ -49,7 +49,12 @@ Questo ADR **propone, con alternative e raccomandazioni, e non decide.** Non mod
 ### 1.2 Reviewer e livello
 
 - **Il pool.** `roles.reviewers` (o `roles.reviewer`, un pool di uno), con chiavi da reviewer, senza ripetizioni e senza le chiavi che possono implementare (`_reviewer_pool`, devloop/config.py:1929-1950).
-- **La scelta per PR.** `_select` (devloop/dispatch_merge.py:746-791): al livello 1 il reviewer registrato nella PR, poi il primo del pool, mai lo stesso agent dell'implementer; al livello 2 la prima coppia del pool, nell'ordine della configurazione, distinta e indipendente da tutti gli autori della PR (implementer, fixer, chi ha risolto conflitti). Con `provider_quorum` sceglie `_select_by_provider` (#409, [reference](../devloop/reference.md#reviewers-by-provider-and-the-third-reviewer)).
+- **La scelta per PR.** `_select` (devloop/dispatch_merge.py:746-791):
+  - al livello 1 il reviewer registrato nella PR, poi il primo del pool, mai lo stesso agent dell'implementer. Il confronto è solo con `_implementer_agents` (devloop/dispatch_merge.py:736-744, usato a :774-781): il profilo nel marker della PR e i modelli dell'agent configurato **ora** sotto la chiave dell'implementer, non i profili dei fix e delle sync. Un fixer con un profilo diverso da entrambi (la configurazione della chiave è cambiata fra un fix e l'altro) non è confrontato: con implementer iniziale claude, un fix di codex e la chiave che ora esegue agy, `_select` sceglie `codex-reviewer`;
+  - al livello 2 la prima coppia del pool, nell'ordine della configurazione, distinta e indipendente da tutti gli autori della PR (`_authors`, devloop/dispatcher.py:4571-4583: implementer, fixer, chi ha risolto conflitti, e l'agent configurato ora sotto la chiave dell'implementer);
+  - con `provider_quorum` sceglie `_select_by_provider` (#409, [reference](../devloop/reference.md#reviewers-by-provider-and-the-third-reviewer)), che a entrambi i livelli confronta con tutti gli autori (`_authors`).
+
+  Il turno di review ricontrolla ogni modello che esegue con gli stessi dati della selezione: `_implementer_agents` al livello 1 senza `provider_quorum`, `_authors` altrimenti (devloop/dispatch_actions.py:1267, :1279).
 - **La ricevuta.** I reviewer richiesti e i loro profili sono campi vincolanti della ricevuta (`BINDING`, devloop/policy.py:68); il pool configurato, con modelli, argomenti, riserve e fornitori, entra nella versione della policy (devloop/policy.py:142-162), quindi cambiarlo invalida le approvazioni ([reference, «Review level and policy receipt»](../devloop/reference.md#review-level-and-policy-receipt)).
 - **Nessuna scelta per una PR.** Non c'è label né comando che scelga o escluda un reviewer su una PR; un round aperto tiene i reviewer della sua ricevuta (`_round_reviewers`, devloop/dispatch_merge.py:879-886).
 - **Il livello** si sceglie con le label `reviews:2` e `reviews:0` (devloop/policy.py:87, :104) di un utente fidato. Non sceglie un agent: sceglie quanti.
@@ -92,12 +97,24 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 - **(a) Solo label.** Visibili nelle liste e filtrabili (`label:impl:codex`); ma una label deve esistere prima di usarla, non porta un motivo, e chi la toglie non lascia traccia nel thread.
 - **(b) Solo comandi.** Flessibili, con un motivo, funzionano con un agent appena configurato; ma la scelta non si vede nelle liste, e le label `impl:` di oggi andrebbero migrate.
 - **(c) Entrambi, con una sola fonte di verità.** Il **marker del dispatcher** è la scelta; comando e label sono due modi di chiederla:
-  - un comando `/devloop agent …` (sezione 3.2) di chi può scegliere (sezione 3.6) è validato al tick successivo; se passa, il dispatcher scrive un record `agent-choice` sull'issue o sulla PR (ruolo, chiavi, chi, quando, motivo, fonte `command`) e **proietta** la scelta nelle label: aggiunge quella dell'agent scelto e toglie le altre dello stesso ruolo;
-  - una label `impl:<kind>` o `rev:<kind>` messa a mano da chi può scegliere vale come lo stesso comando, senza motivo (fonte `label`): il dispatcher la valida e scrive il record allo stesso modo;
-  - una scelta rifiutata (agent non ammesso, vincolo violato, autore senza titolo) ha una risposta con il motivo e non cambia il record; una label rifiutata il dispatcher la toglie, così le label mostrano sempre il record;
-  - **conflitti:** vale l'evento più recente fra comandi e label (ora del commento o del `labeled`), e il dispatcher toglie le altre label dello stesso ruolo dicendolo nella risposta. Una label di chi può scegliere tolta a mano vale come `/devloop agent <ruolo> default`; una tolta da chi non può scegliere, il dispatcher la rimette;
-  - **`devloop status`** mostra per ogni issue pronta e PR aperta l'implementer e i reviewer effettivi con la fonte (`command`, `label`, `area`, `runtime default`, `default`), e una riga per ogni label senza record o record senza label;
+  - un comando `/devloop agent …` (sezione 3.2) di chi può scegliere (sezione 3.6) è validato al tick successivo; se passa, il dispatcher scrive un record `agent-choice` sull'issue o sulla PR (ruolo, chiavi, chi, quando, motivo, fonte `command`) e **proietta** la scelta nelle label, secondo il ruolo (sotto);
+  - una label `impl:<kind>` o `rev:<kind>` messa a mano da chi può scegliere è una richiesta dello stesso tipo, senza motivo (fonte `label`): il dispatcher la valida e scrive il record allo stesso modo;
+  - una scelta rifiutata (agent non ammesso, vincolo violato, autore senza titolo) ha una risposta con il motivo e non cambia il record; una label rifiutata il dispatcher la toglie. Una label tolta da chi non può scegliere, il dispatcher la rimette. Così le label mostrano il record, salvo l'insieme di reviewer in sospeso descritto sotto;
+  - **conflitti:** la regola cambia secondo il ruolo, perché l'implementer è uno e i reviewer sono un insieme (sotto);
+  - **`devloop status`** mostra per ogni issue pronta e PR aperta l'implementer e i reviewer effettivi con la fonte (`command`, `label`, `area`, `runtime default`, `default`), l'insieme di reviewer in sospeso con il motivo, e una riga per ogni altra label senza record o record senza label;
   - **migrazione:** le label `impl:` delle issue aperte al primo avvio valgono come scelte con fonte `label`, alle regole di oggi.
+
+**L'implementer: una scelta sola.** Il record ha una chiave. Vale l'evento più recente fra comandi e label `impl:` (ora del commento o del `labeled`): una label `impl:` nuova **sostituisce** la scelta, e il dispatcher toglie le altre `impl:` dicendolo nella risposta. Il comando si proietta allo stesso modo: aggiunge la label dell'agent scelto e toglie le altre `impl:`. La label della scelta in vigore tolta a mano da chi può scegliere vale come `/devloop agent implementer default`.
+
+**I reviewer: un sottoinsieme.** Il record ha un insieme di chiavi, un sottoinsieme degli ammessi, usato nell'ordine del pool; il livello decide quanti ne lavorano (uno o due).
+
+- **Il comando sostituisce l'insieme.** `/devloop agent reviewers codex,agy` porta la lista intera: il dispatcher la valida tutta insieme e la proietta aggiungendo una `rev:<kind>` per ogni agent della lista e togliendo le `rev:` degli altri. `/devloop agent reviewers default` toglie l'insieme e tutte le `rev:`.
+- **Le label lo modificano.** Una `rev:<kind>` messa da chi può scegliere **aggiunge** quell'agent all'insieme in vigore (o, senza insieme, ne apre uno con quell'agent); una tolta lo **toglie**; tolta l'ultima, si torna al default. Una label nuova non sostituisce le altre `rev:`. Comandi e label si applicano nell'ordine dei loro eventi: un comando riparte da una lista intera, le label successive la modificano.
+- **Quando si valida.** A ogni tick il dispatcher applica gli eventi nuovi, nel loro ordine, all'insieme in vigore, poi valida il risultato in due parti:
+  - **i vincoli di ogni agent** (configurato, chiave da reviewer, non lo stesso agent di un autore, non firma con un'app di ruolo: sezione 3.7), per ogni agent aggiunto. Un agent che li viola è rifiutato con il motivo, e la sua label tolta; gli altri eventi del tick restano;
+  - **la sufficienza per il livello** (quanti, distinti, indipendenti, `provider_quorum`), per l'insieme intero. Un comando con una lista insufficiente è rifiutato, perché la lista è completa. Un insieme costruito con le label che non basta ancora **resta in sospeso**: il record non cambia, le label restano, la risposta dice che cosa manca (per esempio «al livello 2 serve un secondo reviewer indipendente da codex»), e il dispatcher lo valida di nuovo a ogni tick in cui una `rev:` cambia. Così `rev:agy` aggiunta dopo `rev:codex` forma la coppia, invece di sostituire codex o di far rifiutare ciascuna delle due da sola.
+- **Finché un insieme è in sospeso** i round usano il record in vigore, o il default se non ce n'è uno; un comando, o la rimozione delle label che lo formano, chiude il sospeso.
+- **All'uso.** Al round un insieme registrato che non basta più (il livello è salito a 2, un fix ha aggiunto un autore) segue il controllo all'uso della sezione 3.7, con l'esito di oggi.
 
 **Raccomandazione: (c).** Tiene la visibilità delle label e la flessibilità dei comandi; il record del dispatcher, scritto dalla sua identità, è l'unico che il dispatcher legge per decidere, come per gli altri marker ([protocollo](../devloop/protocol.md)). (a) lascia l'asimmetria con un agent nuovo; (b) toglie la vista nelle liste, che l'operatore ha chiesto.
 
@@ -106,7 +123,7 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 **Il comando (D2).**
 
 - (a) Un comando per ruolo: `/devloop implementer <agent> [motivo]`, `/devloop reviewers set|clear <agent…>` (#784).
-- (b) Una forma unica: `/devloop agent <ruolo> <valore> [motivo]`, con `<ruolo>` fra `implementer` e `reviewers` (e quelli che D11 ammette), `<valore>` un agent, una lista separata da virgole senza spazi (`codex,claude`), oppure `default`, che toglie la scelta e torna al default del progetto. Il motivo continua anche nelle righe sotto.
+- (b) Una forma unica: `/devloop agent <ruolo> <valore> [motivo]`, con `<ruolo>` fra `implementer` e `reviewers` (e quelli che D11 ammette), `<valore>` un agent, una lista separata da virgole senza spazi (`codex,claude`, solo per `reviewers`: la lista intera dell'insieme, sezione 3.1), oppure `default`, che toglie la scelta e torna al default del progetto. Il motivo continua anche nelle righe sotto.
 - (c) Entrambe, con (a) come alias di (b).
 
 **Raccomandazione: (b).** Una sola regola da ricordare e da documentare, la stessa per il default a runtime (sezione 3.4); `default` copre il `clear` di #784. `<valore>` è il **tipo** di agent (`codex`), che vale per la chiave `<kind>-<ruolo>`; la chiave intera (`codex-implementer`) è accettata come sinonimo. Una chiave che non segue `<kind>-<ruolo>` (per esempio `claude-findings`) non si sceglie per issue.
@@ -115,7 +132,7 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 
 - Per tipo (`impl:codex`) o per chiave (`impl:codex-implementer`). **Raccomandazione: per tipo**, come oggi: con le chiavi per ruolo ([reference](../devloop/reference.md#the-implementer-app-and-the-keys-by-role)) un tipo identifica una sola chiave per ruolo, e le label restano corte nelle liste.
 - I nomi dei reviewer: (a) `rev:<kind>`; (b) `review:<kind>`; (c) `reviewer:<kind>`. **Raccomandazione: (a) `rev:<kind>`**, corta come `impl:` e non confondibile con il livello `reviews:2`, da cui (b) differisce di una lettera. `impl:` resta com'è, senza migrazione.
-- Più label `rev:` su una PR sono **un sottoinsieme ammesso**, nell'ordine del pool; il livello decide quanti ne servono (uno o due). Una scelta che lascia meno reviewer idonei di quanti il livello ne chiede è rifiutata subito (sezione 3.7).
+- Più label `rev:` su un'issue o una PR formano **il sottoinsieme** dei reviewer, nell'ordine del pool; il livello decide quanti ne servono (uno o due). Al contrario di `impl:`, una `rev:` nuova si aggiunge alle altre invece di sostituirle. Come aggiunte e rimozioni cambiano l'insieme, come un comando con una lista si proietta nelle label, e quando un insieme insufficiente è rifiutato (un comando) o resta in sospeso (le label), è nella sezione 3.1.
 
 ### 3.3 Le label degli agent configurati (D4)
 
@@ -163,9 +180,11 @@ Supervisore, coordinatore e agent dell'host restano fuori dai comandi `/devloop`
 - **Implementer di un'issue:** fissato alla presa in carico, come oggi; una scelta successiva non tocca la PR.
 - **Implementer di una PR aperta (D9).** I round di correzione e le sync oggi li fa l'agent configurato sotto la chiave dell'implementer della PR.
   - (a) Mai: per cambiarlo si chiude la PR e l'issue riparte.
-  - (b) Con `/devloop agent implementer <agent> <motivo>` sulla PR, solo dell'operatore, dal prossimo fix o sync, mai durante un turno. Il marker della PR registra il cambio; la selezione dei reviewer conta già tutti gli autori della PR (`_authors`, devloop/dispatch_merge.py:782), quindi i round dopo escludono il nuovo e il vecchio implementer.
+  - (b) Con `/devloop agent implementer <agent> <motivo>` sulla PR, solo dell'operatore, dal prossimo fix o sync, mai durante un turno. Il marker della PR registra il cambio. L'indipendenza dei reviewer **oggi non è garantita** da sola in questo caso: al livello 1 senza `provider_quorum` la selezione e il turno di review confrontano solo il profilo nel marker della PR e l'agent configurato ora sotto la chiave dell'implementer (`_implementer_agents`, sezione 1.2), non i profili dei fix. Dopo i passaggi claude → codex → agy, codex potrebbe essere scelto come reviewer del codice che ha corretto. (b) richiede quindi, nello stesso passo (P12-6):
+    - **la conservazione dei profili di tutti gli implementer della PR:** quello iniziale nel marker della PR, quello di ogni fix e di ogni sync nei loro record, come oggi, e quello dell'implementer sostituito nel record del cambio, con la sua chiave; nessun cambio ne cancella uno;
+    - **il confronto con tutti gli autori a ogni livello:** il reviewer, al livello 1 come al livello 2 e con o senza `provider_quorum`, non è lo stesso agent di nessun autore della PR (`_authors`, compreso l'implementer sostituito), nella selezione (`_select`) e in ogni modello che il turno di review esegue (devloop/dispatch_actions.py:1279). Un record senza profilo rende l'indipendenza non verificabile, come oggi al livello 2 (`select_unverifiable`).
   - (c) Come (b), anche per il supervisore.
-  - **Raccomandazione: (b).** Copre il caso reale (un implementer senza quota con una PR a metà) senza buttare il lavoro; l'indipendenza dei reviewer resta per costruzione.
+  - **Raccomandazione: (b).** Copre il caso reale (un implementer senza quota con una PR a metà) senza buttare il lavoro; l'indipendenza dei reviewer resta, con il confronto esteso a tutti gli autori che P12-6 porta. Il confronto esteso chiude anche la lacuna di oggi, che si vede quando la configurazione della chiave dell'implementer cambia fra un fix e l'altro.
 - **Reviewer:** per round, come propone #784. La scelta vale dal prossimo round; il round aperto tiene la sua ricevuta. Una scelta sull'issue passa alla PR alla sua apertura, nel marker.
 - **I rilievi aperti di un reviewer escluso (D10).**
   - (a) Restano aperti, il fix li riceve come ogni altro rilievo aperto, e li chiude il quorum dei round successivi quando tutti i suoi reviewer li valutano `resolved` o `withdrawn`. È la regola che oggi vale solo per i rilievi del revisore dei soli rilievi (`_quorum_closures`, devloop/review.py:290-320), estesa ai rilievi di un reviewer escluso: oggi un rilievo lo chiude il suo autore.
@@ -185,14 +204,14 @@ Oggi chi può mettere una label cambia secondo la label: priorità, utenti fidat
 
 ### 3.7 I vincoli visibili
 
-Una scelta è **rifiutata subito**, con il motivo nella risposta, se viola uno di questi vincoli; oggi alcuni si scoprono solo alla presa in carico:
+Una scelta è **rifiutata subito**, con il motivo nella risposta, se viola uno di questi vincoli; oggi alcuni si scoprono solo alla presa in carico. L'unica eccezione è la sufficienza per il livello di un insieme di reviewer costruito con le label `rev:`, che resta in sospeso finché non basta (sezione 3.1):
 
 | Vincolo | Dove è oggi | Per |
 |---|---|---|
 | La chiave serve il ruolo (`<kind>-<ruolo>`, o senza ruolo) | `_check_role`, all'avvio | tutti |
 | L'agent è configurato | `implementer_choice` (devloop/planning.py:461-462), alla presa in carico | tutti |
 | L'implementer non è lo stesso agent del `preflight` | devloop/dispatch_actions.py:679-682, alla presa in carico | implementer |
-| Un reviewer non è lo stesso agent di un autore della PR | `_select` (devloop/dispatch_merge.py:771-773), al round | reviewer, e implementer di una PR aperta |
+| Un reviewer non è lo stesso agent dell'implementer (livello 1 senza `provider_quorum`: solo il profilo del marker e la chiave dell'implementer) o di un autore della PR (livello 2, o con `provider_quorum`); P12-6 lo estende a tutti gli autori a ogni livello (3.5) | `_select` (devloop/dispatch_merge.py:771-791), `_select_by_provider`, al round; il turno di review (devloop/dispatch_actions.py:1279) | reviewer, e implementer di una PR aperta |
 | Al livello 2, due reviewer distinti e indipendenti da ogni autore | devloop/dispatch_merge.py:785-791 | reviewer |
 | Con `provider_quorum`, almeno un reviewer di un altro fornitore | `_select_by_provider` | reviewer |
 | Con `fallback_provider_ban`, nessuna riserva di un reviewer sul fornitore di un autore | all'avvio e al turno ([reference](../devloop/reference.md#no-fallback-on-the-authors-provider)) | reviewer, implementer |
@@ -214,7 +233,7 @@ Le issue di attuazione, in ordine; ciascuna cita la sezione di questo ADR su `ma
 | P12-3 | #784, riscritta secondo questo ADR | I reviewer per issue e per PR: `/devloop agent reviewers`, label `rev:<kind>`, scelta per round, rilievi aperti di un reviewer escluso (3.2, 3.5, D7, D10) | guida, sezione nuova e [«When the second reviewer starts»](../devloop/guide.md#when-the-second-reviewer-starts); reference, [«Review level and policy receipt»](../devloop/reference.md#review-level-and-policy-receipt) e [«Level 2: two independent reviewers»](../devloop/reference.md#level-2-two-independent-reviewers); protocollo |
 | P12-4 | nuova | Le label degli agent ammessi in `devloop setup` e create alla prima proiezione; le label e le scelte di agent non più configurati in `devloop status` (3.3) | guida, «Usage» e sezione nuova; reference |
 | P12-5 | nuova | Il default a runtime sull'issue del riassunto: comando, stato nello `state_dir`, regola al riavvio, journal (3.4, D5, D6) | guida, sezione nuova e [«Daily summary»](../devloop/guide.md#daily-summary); reference (il file dello `state_dir` e la sua pulizia); protocollo (il record di risposta); [runbook del supervisore](../devloop/roles/supervisor.md) (il comando c'è, non è suo) |
-| P12-6 | nuova, dopo P12-2 | Il cambio di implementer di una PR aperta (3.5, D9) | guida, sezione nuova e [«Fix requested by the operator or the supervisor»](../devloop/guide.md#fix-requested-by-the-operator-or-the-supervisor); protocollo (il marker della PR) |
+| P12-6 | nuova, dopo P12-2 | Il cambio di implementer di una PR aperta (3.5, D9): il record del cambio con il profilo dell'implementer sostituito, la conservazione dei profili di tutti gli implementer della PR, e l'indipendenza dei reviewer da tutti gli autori anche al livello 1 senza `provider_quorum`, nella selezione e nel turno di review | guida, sezione nuova e [«Fix requested by the operator or the supervisor»](../devloop/guide.md#fix-requested-by-the-operator-or-the-supervisor); protocollo (il marker della PR e il record del cambio); reference, [«Review level and policy receipt»](../devloop/reference.md#review-level-and-policy-receipt) (l'indipendenza al livello 1) |
 | P12-7 | nuova, solo se D11 è (b) | Il default a runtime per `preflight`, revisore consultivo e revisore dei soli rilievi | guida, [«Readiness check before implementation»](../devloop/guide.md#readiness-check-before-implementation) e sezione nuova; reference |
 
 - **#784** non si attua nella sua forma di oggi (`/devloop reviewers set|clear`): diventa P12-3, con la grammatica e le regole decise qui. L'operatore ne aggiorna il testo, o la chiude a favore di una nuova che citi questo ADR.
@@ -229,7 +248,7 @@ Nessuna è presa da questo documento. Le raccomandazioni sono quelle delle sezio
 - **D0. Approvazione di questo ADR,** con il merge della sua PR.
 - **D1. La forma della scelta per un'issue o una PR** (3.1).
   - Alternative: (a) solo label; (b) solo comandi; (c) entrambi, con il record del dispatcher come unica fonte di verità e le label come sua proiezione.
-  - Raccomandazione: **(c)**.
+  - Raccomandazione: **(c)**. Per l'implementer, una scelta sola: vale l'evento più recente. Per i reviewer, un sottoinsieme: un comando lo sostituisce con una lista, una label `rev:` aggiunge o toglie un agent, e un insieme di label che non basta per il livello resta in sospeso invece di essere rifiutato.
 - **D2. La grammatica dei comandi** (3.2).
   - Alternative: (a) un comando per ruolo (`/devloop implementer`, `/devloop reviewers set|clear`); (b) la forma unica `/devloop agent <ruolo> <valore> [motivo]`, con `default` per tornare al default; (c) entrambe.
   - Raccomandazione: **(b)**, con il valore per tipo di agent e la chiave intera come sinonimo.
@@ -253,7 +272,7 @@ Nessuna è presa da questo documento. Le raccomandazioni sono quelle delle sezio
   - Raccomandazione: **(a)**; (c) eventualmente in seguito, con una sua issue.
 - **D9. L'implementer di una PR aperta** (3.5).
   - Alternative: (a) mai; (b) con un comando dell'operatore sulla PR, dal prossimo fix o sync; (c) come (b), anche il supervisore.
-  - Raccomandazione: **(b)**.
+  - Raccomandazione: **(b)**, con i profili di tutti gli implementer conservati e i reviewer indipendenti da tutti gli autori a ogni livello, anche al livello 1 senza `provider_quorum`.
 - **D10. I rilievi aperti di un reviewer escluso** (3.5).
   - Alternative: (a) restano aperti e li chiude il quorum; (b) si chiudono con l'esclusione; (c) restano aperti e li chiude solo l'operatore.
   - Raccomandazione: **(a)**.
