@@ -3924,7 +3924,15 @@ unless `source` names another:
    `main`), otherwise a tag of `origin`, and the commit must be reachable from a branch or a tag
    of `origin`. A commit only local, or reachable only from a local tag or from a branch deleted
    on `origin`, is refused. The commit of a copy already pinned (also abbreviated) is used
-   without a fetch: that is the rollback;
+   without a fetch: that is the rollback. When the source is the managed repository (no
+   `source`, no `SOURCE_REF` on the host, or a `source` naming the managed checkout itself, as
+   for the auto-pin, #737), the commit must also be on the first-parent
+   history of `origin/<base_branch>` as last fetched: the steps on the host are read along it,
+   and a commit inside a branch already merged could skip or anticipate one, so it is refused
+   (`<sha12> is not on the first-parent history of origin/main`). `pin --allow-non-first-parent
+   <ref>` skips this check alone, for exceptional cases, and the log says `first-parent check
+   of <sha12> on origin/main skipped (--allow-non-first-parent)`; the other checks stay. A
+   project whose `source` is another clone pins tags of it and has no such check;
 2. reads `devloop/config.toml` of that commit with the [project file](reference.md#project-file)
    of the `state_dir` and the local overlay applied, and takes the files
    of `review_policy.sensitive_path_lists` (ssdlc's come from its project file since ADR 0006,

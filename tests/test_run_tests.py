@@ -13,6 +13,13 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'scripts' / 'run-tests.py'
 
+# Before 3.12 the discover of `python3 -m unittest` keeps the top-level directory of a discover
+# nested in a load_tests hook, and then fails the rest of the tree ("Path must be within the
+# project"): the serial run itself breaks, so there is nothing to compare with (#736).
+NESTED_DISCOVER = sys.version_info >= (3, 12)
+# Since 3.12 `python3 -m unittest` exits with 5 when it runs no tests; before, with 0.
+NO_TESTS_EXIT = sys.version_info >= (3, 12)
+
 
 def write(root, name, text):
     path = root / name
@@ -53,28 +60,34 @@ class RunTestsEquivalenceTests(ProjectMixin, unittest.TestCase):
                 def test_ok(self):
                     pass
         '''
-        root = self.project({
+        files = {
             'tests/test_plain.py': passing,
             'tests/a/__init__.py': '',
             'tests/a/test_same.py': passing,
             'tests/b/__init__.py': '',
             'tests/b/test_same.py': passing,
-            'tests/test_loader.py': '''
-                import os
-                def load_tests(loader, tests, pattern):
-                    here = os.path.dirname(__file__)
-                    return loader.discover(os.path.join(here, 'cases'), pattern=pattern or 'test*.py',
-                                           top_level_dir=os.path.join(here, 'cases'))
-            ''',
-            'tests/cases/test_delegated.py': passing,
-        })
+        }
+        if NESTED_DISCOVER:
+            files.update({
+                'tests/test_loader.py': '''
+                    import os
+                    def load_tests(loader, tests, pattern):
+                        here = os.path.dirname(__file__)
+                        return loader.discover(os.path.join(here, 'cases'),
+                                               pattern=pattern or 'test*.py',
+                                               top_level_dir=os.path.join(here, 'cases'))
+                ''',
+                'tests/cases/test_delegated.py': passing,
+            })
+        root = self.project(files)
         serial, parallel = self.both(root)
         self.assertEqual(serial.returncode, 0, serial.stderr)
         self.assertEqual(parallel.returncode, 0, parallel.stdout)
         self.assertEqual(ran(parallel.stdout), ran(serial.stderr))
-        self.assertEqual(ran(serial.stderr), 4)
+        self.assertEqual(ran(serial.stderr), 4 if NESTED_DISCOVER else 3)
 
-        write(root, 'tests/cases/test_regression.py', '''
+        cases = 'tests/cases' if NESTED_DISCOVER else 'tests'
+        write(root, f'{cases}/test_regression.py', '''
             import unittest
             class T(unittest.TestCase):
                 def test_fails(self):
@@ -220,8 +233,10 @@ class RunTestsEquivalenceTests(ProjectMixin, unittest.TestCase):
         # Codex review of #75, round 3: like `python3 -m unittest`, running nothing exits with 5.
         root = self.project({'tests/test_empty.py': 'import unittest\n'})
         serial, parallel = self.both(root)
-        self.assertEqual(parallel.returncode, serial.returncode, parallel.stdout)
-        self.assertNotEqual(parallel.returncode, 0)
+        if NO_TESTS_EXIT:
+            self.assertEqual(parallel.returncode, serial.returncode, parallel.stdout)
+        # Before 3.12 the serial run exits with 0: run-tests.py keeps 5, the stricter outcome.
+        self.assertEqual(parallel.returncode, 5, parallel.stdout)
 
     def test_an_unimportable_module_fails_the_run(self):
         root = self.project({'tests/test_broken.py': 'import does_not_exist_anywhere\n',
