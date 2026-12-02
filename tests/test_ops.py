@@ -7035,6 +7035,484 @@ printf "%s\\0" "$PWD" "$@" > {shlex.quote(str(self.sudo))}''')
             self.assertNotIn('roles-off', text)
             self.assertNotIn('@DEVLOOP_COMMAND@', text)
 
+    # The roles and their CLI (#753) -------------------------------------------------------
+
+    ROLE_OVERLAY = textwrap.dedent('''\
+        # The overlay of the tests.
+        [run]
+        rest_dir = "/coordination/rest"
+
+        [roles.supervisor]
+        # The supervisor actor.
+        name = "claude-supervisor"
+        kind = "claude"
+        provider = "anthropic"
+        model = "claude-opus-5-5"
+
+        [roles.coordinator]
+        name = "codex-coordinator"
+        kind = "codex"
+        provider = "openai"
+        model = "gpt-6.1-sol"
+        max_merges_per_day = 5
+
+        # The coordinator's app.
+        [apps.coordinator]
+        app_id = 1234567
+        slug = "brushtyler-devloop-coordinator"
+        ''')
+    # What a session must never print: the value of a credential of a role (#753).
+    SECRET = 'sk-ant-oat01-SECRET-753'
+
+    def role_project(self, name='widget'):
+        """``roles_project`` (#748) with what ``devloop role`` uses (#753): the overlay of the
+        state_dir of the project, the boxes and the heartbeats, and fakes of the host.
+
+        - ``start-role.sh`` of the checkout: with ``--check`` it fails for the CLIs in
+          ``self.failing/check-<cli>``, saying the step; a start fails for the roles in
+          ``self.failing``, else opens the session of the role and writes its first beat;
+        - ``mailbox.sh`` of the checkout: list, done and send on the boxes;
+        - ``sudo … tmux`` on ``self.sessions/<user>/<session>``, whose content is the pids of its
+          panes; ``ps`` on ``self.procs/<user>`` ("pid ppid args"), ``kill`` removes the pids it
+          signals; ``logger`` writes to ``self.journal``;
+        - ``systemctl stop`` waits for the simulated action (``self.action``, "running") to end
+          and says how it found it; ``is-active`` fails with ``self.tmp/inactive``."""
+        self.roles_project(name)
+        # The real chown (the overlay keeps its owner, the user of the tests) and mkdir.
+        for real in ('chown', 'mkdir'):
+            (self.bin / real).unlink()
+        self.box = self.rest.parent
+        for sub in ('heartbeat', 'to-supervisor/done', 'to-coordinator/done', 'to-operator/done'):
+            (self.box / sub).mkdir(parents=True)
+        self.state_dir = self.tmp / 'clones' / name / '.devloop'
+        self.state_dir.mkdir()
+        self.overlay = self.state_dir / 'config.local.toml'
+        self.overlay.write_text(self.ROLE_OVERLAY)
+        self.overlay.chmod(0o600)
+        self.procs = self.tmp / 'procs'
+        self.procs.mkdir()
+        self.journal = self.tmp / 'journal'
+        self.action = self.tmp / 'action'
+        suffix = '' if name == '_default' else f'-{name}'
+        users = {'supervisor': 'supervisor-set', 'coordinator': 'coordinator-set'}
+        host = self.checkout / 'ops/host'
+        q = shlex.quote
+        (host / 'start-role.sh').write_text(f'''#!/bin/bash
+echo "start-role $*" >> "$OPS_TEST_CALLS"
+role=${{@: -1}} check=0 cli=''
+while [ $# -gt 0 ]; do
+    case $1 in --check) check=1 ;; --cli) cli=$2; shift ;; --params | --model) shift ;; esac
+    shift
+done
+if [ "$check" = 1 ]; then
+    [ -n "$cli" ] || cli=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["roles"][sys.argv[2]]["kind"])' {q(str(self.overlay))} "$role")
+    if [ -e {q(str(self.failing))}/check-$cli ]; then
+        echo "  da fare: il login, interattivo: sudo -iu USER, poi $cli"; exit 1
+    fi
+    echo "  ok: $cli pronta"; exit 0
+fi
+[ ! -e {q(str(self.failing))}/"$role" ] || exit 1
+case $role in
+    supervisor) user={users["supervisor"]} ;;
+    coordinator) user={users["coordinator"]} ;;
+    host) user=$SUDO_USER ;;
+esac
+mkdir -p {q(str(self.sessions))}/"$user"
+: > {q(str(self.sessions))}/"$user"/devloop-$role{suffix}
+[ "$role" = host ] || echo "$(date +%s) 300" > {q(str(self.box))}/heartbeat/"$role"
+echo "Sessione avviata"
+''')
+        (host / 'mailbox.sh').write_text(f'''#!/bin/bash
+shift 2
+command=$1 box=$3
+echo "mailbox $*" >> "$OPS_TEST_CALLS"
+dir={q(str(self.box))}/to-$box
+case $command in
+    list)
+        found=$(ls "$dir" | grep '\\.txt$') || {{ echo "nessun messaggio da leggere in to-$box/"; exit 0; }}
+        for id in $found; do echo "$id  proprietario x  2026-12-01T10:00:00Z"; done ;;
+    done) mv "$dir/$4" "$dir/done/$4" ;;
+    send) id=$(date +%s%N)-root.txt; cat > "$dir/$id"; echo "$id" ;;
+esac
+''')
+        for script in ('start-role.sh', 'mailbox.sh'):
+            (host / script).chmod(0o755)
+        self.shim('sudo', f'''if [ "$1" = -u ] && [ "$3" = -H ] && [ "$4" = -- ] && [ "$5" = tmux ]; then
+    d={q(str(self.sessions))}/"$2"
+    case "$6" in
+        has-session) [ -e "$d/${{8#=}}" ]; exit ;;
+        kill-session) echo "kill-session $2 $8" >> "$OPS_TEST_CALLS"; [ -e "$d/${{8#=}}.stuck" ] || rm -f "$d/${{8#=}}"; exit 0 ;;
+        list-sessions) ls "$d" 2>/dev/null | grep -v '\\.stuck$'; exit 0 ;;
+        list-panes) cat "$d/${{9#=}}" 2>/dev/null ;;
+    esac
+    exit
+fi
+printf "%s\\0" "$PWD" "$@" > {q(str(self.sudo))}''')
+        self.shim('ps', f'''[ "$1" = -u ] && [ "$3" = -o ] || exit 2
+f={q(str(self.procs))}/"$2"
+[ -s "$f" ] || exit 1
+case "$4" in
+    pid=,args=) awk '{{ out = $1; for (i = 3; i <= NF; i++) out = out " " $i; print out }}' "$f" ;;
+    pid=,ppid=) awk '{{ print $1, $2 }}' "$f" ;;
+    pid=) awk '{{ print $1 }}' "$f" ;;
+esac''')
+        self.shim('kill', f'''sig=$1; shift
+echo "kill $sig $*" >> "$OPS_TEST_CALLS"
+for pid; do
+    for f in {q(str(self.procs))}/*; do
+        grep -v "^$pid " "$f" > "$f.new"; mv "$f.new" "$f"
+    done
+done''')
+        self.shim('logger', f'echo "$*" >> {q(str(self.journal))}')
+        self.shim('systemctl', f'''case $1 in
+    stop)
+        while [ "$(cat {q(str(self.action))} 2>/dev/null)" = running ]; do sleep 0.1; done
+        echo "systemctl stop $2 (azione: $(cat {q(str(self.action))} 2>/dev/null || echo nessuna))" >> "$OPS_TEST_CALLS" ;;
+    is-active) [ ! -e {q(str(self.tmp / 'inactive'))} ] ;;
+    *) echo "systemctl $*" >> "$OPS_TEST_CALLS" ;;
+esac''')
+        text = self.command.read_text()
+        for old, new in (('\nSTART_CHECK=5\n', '\nSTART_CHECK=0\n'),
+                         ('\nROLE_KILL_WAIT=10\n', '\nROLE_KILL_WAIT=1\n')):
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        self.command.write_text(text)
+
+    def role(self, *args, **environ):
+        """``devloop --project widget role …`` by the operator with sudo."""
+        environ.setdefault('SUDO_UID', str(os.getuid()))
+        environ.setdefault('SUDO_USER', 'operatore')
+        return self.devloop('--project', 'widget', 'role', *args, **environ)
+
+    def processes(self, user, *lines):
+        """The processes of ``user``, "pid ppid args"."""
+        (self.procs / user).write_text(''.join(f'{line}\n' for line in lines))
+
+    def backups(self):
+        return sorted(self.state_dir.glob('config.local.toml.role-*.bak'))
+
+    def table(self, role):
+        return tomllib.loads(self.overlay.read_text())['roles'].get(role)
+
+    def test_role_switch_without_a_prerequisite_changes_nothing_and_says_the_step(self):
+        self.role_project()
+        session = self.open_session('supervisor')
+        (self.failing / 'check-codex').touch()
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn('da fare: il login, interattivo', done.stdout)
+        self.assertIn('nessuna modifica: codex non è pronta per il supervisor (supervisor-set); '
+                      'fare i passi indicati sopra (ops/README.md, "Preparare una CLI per un '
+                      'ruolo") e ripetere', done.stderr)
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(self.backups(), [])
+        self.assertTrue(session.exists())
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env --check --cli codex supervisor'])
+        # agy is not admitted for the roles, and the internal roles are not the command's.
+        for args, why in (
+                (('switch', 'coordinator', '--cli', 'agy', '--model', 'gemini-4'),
+                 'agy non è ammessa per il coordinator finché non è provata'),
+                (('switch', 'implementer', '--cli', 'codex', '--model', 'x'),
+                 "role: argomento sconosciuto: 'implementer'"),
+                (('switch', 'supervisor', '--cli', 'codex'), 'role switch vuole --cli e --model'),
+                (('disable', 'supervisor'), 'role disable vale solo per il coordinatore'),
+                (('switch', 'host', '--cli', 'codex', '--model', 'gpt-6.1-sol'),
+                 "l'utente dell'operatore non si determina")):
+            with self.subTest(args=args):
+                environ = {'SUDO_USER': 'root'} if args[1] == 'host' else {}
+                done = self.role(*args, **environ)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(why, done.stderr)
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(len(self.mutating_calls()), 1)
+
+    def test_role_switch_moves_the_role_waiting_for_the_actions_in_progress(self):
+        self.role_project()
+        # The session of the supervisor with Claude Code, and a process of claude of its user
+        # left outside it: the user has no other session, so it is the role's.
+        (self.sessions / 'supervisor-set').mkdir()
+        (self.sessions / 'supervisor-set/devloop-supervisor-widget').write_text('101\n')
+        self.processes('supervisor-set', '101 1 bash -c role-wait', '102 101 claude --model x',
+                       '200 1 /home/s/.local/bin/claude --resume', '300 1 bash other')
+        # An action of devloop in progress, which the stop waits for.
+        self.action.write_text('running')
+        timer = threading.Timer(1.0, self.action.write_text, ('finita',))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        old = self.overlay.read_text()
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # The table changed in place, the rest untouched (comments included).
+        self.assertEqual(self.table('supervisor'), {
+            'name': 'codex-supervisor', 'kind': 'codex', 'provider': 'openai',
+            'model': 'gpt-6.1-sol'})
+        new = self.overlay.read_text()
+        self.assertIn('# The supervisor actor.\n', new)
+        self.assertEqual(tomllib.loads(new)['roles']['coordinator'],
+                         tomllib.loads(old)['roles']['coordinator'])
+        self.assertEqual(stat.S_IMODE(self.overlay.stat().st_mode), 0o600)
+        # The copy of before, beside it.
+        [backup] = self.backups()
+        self.assertEqual(backup.read_text(), old)
+        self.assertRegex(backup.name,
+                         r'^config\.local\.toml\.role-\d{8}T\d{6}Z-switch-supervisor\.bak$')
+        # The checks first, then the service restarted after the action, then the session and
+        # the processes left by claude (not the others of the user), then the new session.
+        calls = self.mutating_calls()
+        self.assertEqual(calls[:4], [
+            f'start-role --params {self.copy}/params.env --check --cli codex supervisor',
+            'systemctl stop devloop@widget (azione: finita)',
+            'systemctl start devloop@widget',
+            'kill-session supervisor-set =devloop-supervisor-widget'])
+        self.assertEqual(calls[4].split()[:2], ['kill', '-TERM'])
+        self.assertEqual(sorted(calls[4].split()[2:]), ['101', '102', '200'])
+        self.assertEqual(calls[5:], [f'start-role --params {self.copy}/params.env supervisor'])
+        self.assertEqual((self.procs / 'supervisor-set').read_text(), '300 1 bash other\n')
+        # The new session, with its first beat.
+        self.assertTrue((self.sessions / 'supervisor-set/devloop-supervisor-widget').exists())
+        self.assertTrue((self.box / 'heartbeat/supervisor').exists())
+        # The outcome, in the output and in the journal, with the old and new values.
+        change = ('CLI claude -> codex, modello claude-opus-5-5 -> gpt-6.1-sol, fornitore '
+                  'anthropic -> openai, name claude-supervisor -> codex-supervisor')
+        journal = self.journal.read_text()
+        self.assertIn(f'progetto widget: role switch supervisor (operatore): {change}', journal)
+        self.assertIn(f'progetto widget: copia dell\'overlay salvata: {backup}', journal)
+        self.assertIn('devloop: role switch supervisor riuscito: codex, modello gpt-6.1-sol',
+                      done.stdout)
+        self.assertNotIn(self.SECRET, done.stdout + done.stderr + journal)
+
+    def test_role_switch_back_to_the_previous_cli(self):
+        self.role_project()
+        # Codex leaves its daemon behind the session (#753): the switch terminates it, and only
+        # the processes of the CLI it leaves.
+        self.processes('coordinator-set', '400 1 codex app-server --listen unix://',
+                       '402 1 bash other')
+        done = self.role('switch', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.table('coordinator'), {
+            'name': 'claude-coordinator', 'kind': 'claude', 'provider': 'anthropic',
+            'model': 'claude-opus-5-5', 'max_merges_per_day': 5})
+        self.assertIn('kill -TERM 400', self.mutating_calls())
+        # The way back, with claude left behind (node …/claude).
+        self.processes('coordinator-set', '400 1 codex app-server --listen unix://',
+                       '401 1 /usr/bin/node /home/c/.local/bin/claude')
+        self.calls.unlink()
+        done = self.role('switch', 'coordinator', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(tomllib.loads(self.overlay.read_text()),
+                         tomllib.loads(self.ROLE_OVERLAY))
+        self.assertEqual(len(self.backups()), 2)
+        self.assertIn('kill -TERM 401', self.mutating_calls())
+        self.assertEqual((self.procs / 'coordinator-set').read_text(),
+                         '400 1 codex app-server --listen unix://\n')
+        self.assertEqual(self.mutating_calls()[-1],
+                         f'start-role --params {self.copy}/params.env coordinator')
+        # The same CLI and model again: nothing to change.
+        self.calls.unlink()
+        done = self.role('switch', 'coordinator', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('niente da cambiare', done.stdout)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_role_dry_run_changes_nothing(self):
+        self.role_project()
+        self.open_session('supervisor')
+        self.open_session('coordinator')
+        (self.box / 'to-coordinator/20261201T100000Z-x.txt').write_text('non letto\n')
+        for args in (('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol'),
+                     ('stop', 'supervisor'), ('disable', 'coordinator')):
+            with self.subTest(args=args):
+                done = self.role(*args, '--dry-run')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('devloop: [dry-run] ', done.stdout)
+        self.assertIn('[dry-run] salverei una copia', done.stdout)
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(sorted(p.name for p in self.rest.iterdir()), [])
+        self.assertTrue((self.box / 'to-coordinator/20261201T100000Z-x.txt').exists())
+        self.assertFalse(self.journal.exists())
+        # Only the checks ran.
+        self.assertTrue(all(call.startswith('start-role ') and ' --check ' in call
+                            for call in self.mutating_calls()), self.mutating_calls())
+        # role enable --dry-run with the coordinator off, likewise.
+        (self.sessions / 'coordinator-set/devloop-coordinator-widget').unlink()
+        self.overlay.write_text(self.ROLE_OVERLAY.split('[roles.coordinator]')[0]
+                                + '[apps.coordinator]\napp_id = 1\nslug = "c"\n')
+        before = self.overlay.read_text()
+        done = self.role('enable', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5',
+                         '--dry-run')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('[dry-run] salverei una copia', done.stdout)
+        self.assertEqual(self.overlay.read_text(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_role_switch_refuses_processes_of_uncertain_membership_before_any_change(self):
+        self.role_project()
+        self.open_session('supervisor')
+        # The same user serves another project too: a claude outside the session may be its.
+        self.open_session('supervisor', name='gadget')
+        self.processes('supervisor-set', '500 1 claude --model x')
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn('processi di claude di supervisor-set fuori dalla sessione '
+                      'devloop-supervisor-widget (500), con altre sessioni di supervisor-set '
+                      'aperte (devloop-supervisor-gadget): non si sa di quale sessione siano',
+                      done.stderr)
+        self.assertIn('Nessuna modifica', done.stderr)
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env --check --cli codex supervisor'])
+
+    def test_role_switch_failed_half_way_is_not_rolled_back_and_says_the_steps(self):
+        self.role_project()
+        (self.tmp / 'inactive').touch()
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        [backup] = self.backups()
+        self.assertIn('role switch supervisor interrotto: devloop@widget non è attivo 0 secondi '
+                      'dopo l\'avvio', done.stderr)
+        self.assertIn("Passi fatti: copia dell'overlay; [roles.supervisor] cambiata", done.stderr)
+        self.assertIn(f"Copia dell'overlay di prima: {backup}. Nessun ripristino automatico",
+                      done.stderr)
+        self.assertEqual(self.table('supervisor')['kind'], 'codex')
+        self.assertIn('errore: role switch supervisor interrotto', self.journal.read_text())
+        self.assertNotIn('kill-session', ' '.join(self.mutating_calls()))
+
+    def test_role_stop_keeps_the_configuration_and_role_start_removes_the_stop(self):
+        self.role_project()
+        self.open_session('coordinator')
+        self.processes('coordinator-set', '600 1 codex app-server')
+        before = int(time.time())
+        done = self.role('stop', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # The configuration stays: the role is still expected.
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(self.backups(), [])
+        stop = self.rest / 'coordinator.stopped'
+        at, word, who = stop.read_text().split()
+        self.assertLessEqual(before, int(at))
+        self.assertEqual((word, who), ('fermato', 'operatore'))
+        self.assertEqual(stat.S_IMODE(stop.stat().st_mode), 0o644)
+        self.assertEqual(self.mutating_calls(), [
+            'kill-session coordinator-set =devloop-coordinator-widget', 'kill -TERM 600'])
+        self.assertIn('il watchdog lo segnala come fermo, «fermato dall\'operatore»', done.stdout)
+        self.assertNotIn('systemctl', ' '.join(self.mutating_calls()))
+        # role status says it.
+        self.as_root(stop)
+        done = self.role('status')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('devloop: coordinator: [roles.coordinator] codex-coordinator: CLI codex, '
+                      'modello gpt-6.1-sol, fornitore openai; nessuna sessione '
+                      'devloop-coordinator-widget di coordinator-set; fermato dall\'operatore '
+                      'alle ', done.stdout)
+        # role start: the checks, the stop removed, the session with its first beat.
+        self.calls.unlink()
+        done = self.role('start', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(stop.exists())
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env --check coordinator',
+            f'start-role --params {self.copy}/params.env coordinator'])
+        self.assertTrue((self.box / 'heartbeat/coordinator').exists())
+
+    def test_role_disable_and_enable_the_coordinator(self):
+        self.role_project()
+        self.open_session('coordinator')
+        unread = self.box / 'to-coordinator/20261201T100000Z-abc.txt'
+        unread.write_text('dal supervisore\n')
+        done = self.role('disable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        data = tomllib.loads(self.overlay.read_text())
+        self.assertNotIn('coordinator', data['roles'])
+        expected = tomllib.loads(self.ROLE_OVERLAY)
+        del expected['roles']['coordinator']
+        self.assertEqual(data, expected)
+        # The comment of the next table stays.
+        self.assertIn("# The coordinator's app.\n[apps.coordinator]", self.overlay.read_text())
+        [backup] = self.backups()
+        self.assertEqual(backup.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(self.mutating_calls()[:3], [
+            'systemctl stop devloop@widget (azione: nessuna)', 'systemctl start devloop@widget',
+            'kill-session coordinator-set =devloop-coordinator-widget'])
+        # The unread message archived, and the supervisor told, without host paths.
+        self.assertFalse(unread.exists())
+        self.assertTrue((self.box / 'to-coordinator/done' / unread.name).exists())
+        [message] = [p for p in (self.box / 'to-supervisor').iterdir() if p.is_file()]
+        text = message.read_text()
+        self.assertIn('Il coordinatore è spento per il progetto widget dalle ', text)
+        self.assertIn('"Without the coordinator (#751)"', text)
+        self.assertIn(unread.name, text)
+        self.assertNotIn(str(self.tmp), text)
+        self.assertIn(f'messaggi non letti di to-coordinator/ archiviati: {unread.name}',
+                      done.stdout)
+        # Again: already off.
+        done = self.role('disable', 'coordinator')
+        self.assertIn('il coordinatore è già spento', done.stdout)
+        # role start of a coordinator off says role enable.
+        done = self.role('start', 'coordinator')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('role enable coordinator', done.stderr)
+        # enable: the table of the latest copy, the service, the session with its beat.
+        message.unlink()
+        self.calls.unlink()
+        done = self.role('enable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(tomllib.loads(self.overlay.read_text()),
+                         tomllib.loads(self.ROLE_OVERLAY))
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env --check --cli codex coordinator',
+            'systemctl stop devloop@widget (azione: nessuna)', 'systemctl start devloop@widget',
+            f'start-role --params {self.copy}/params.env coordinator',
+            'mailbox send --to supervisor'])
+        self.assertTrue((self.box / 'heartbeat/coordinator').exists())
+        [message] = [p for p in (self.box / 'to-supervisor').iterdir() if p.is_file()]
+        self.assertIn('il coordinamento torna condiviso', message.read_text())
+        self.assertEqual(len(self.backups()), 2)
+        # In pause, disable and enable wait for the resume.
+        (self.rest / 'pause').write_text(f'{int(time.time())} pausa\n')
+        self.as_root(self.rest / 'pause')
+        done = self.role('disable', 'coordinator')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('dopo devloop --project widget resume, ripetere', done.stderr)
+
+    def test_role_switch_host_replaces_only_the_session_of_the_operator(self):
+        self.role_project()
+        (self.sessions / 'operatore').mkdir()
+        (self.sessions / 'operatore/devloop-host-widget').touch()
+        self.processes('operatore', '700 1 claude')
+        done = self.role('switch', 'host', '--cli', 'agy', '--model', 'gemini-4')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env --check --cli agy host',
+            'kill-session operatore =devloop-host-widget',
+            f'start-role --params {self.copy}/params.env --cli agy --model gemini-4 host'])
+        # No overlay, no service, no process of the operator.
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual((self.procs / 'operatore').read_text(), '700 1 claude\n')
+        self.assertIn('role switch host (operatore): sessione devloop-host-widget di operatore',
+                      self.journal.read_text())
+
+    def test_role_is_refused_in_maintenance_and_with_the_roles_off(self):
+        self.role_project()
+        maintenance = self.rest / 'maintenance'
+        maintenance.write_text(f'{int(time.time())} manutenzione - Sezione\n')
+        self.as_root(maintenance)
+        done = self.role('stop', 'supervisor')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('è in manutenzione', done.stderr)
+        maintenance.unlink()
+        self.roles_off_of_root()
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('sono spenti per la pausa (pause --roles-off', done.stderr)
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(self.mutating_calls(), [])
+        # Only the operator: no role has a rule of sudo for it.
+        for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
+            self.assertNotIn('role ', (OPS / 'host' / sudoers).read_text())
+
 
 class PutFileTests(unittest.TestCase):
     """put_file of ops/lib.sh, called the way the scripts call it: in an `if` or with `|| true`,
@@ -7175,6 +7653,36 @@ class CheckHostTests(OpsTestCase):
                                str(params))
         out = done.stdout
         return out[out.index('==> Sessioni dei ruoli'):out.index('==> Esito')]
+
+    def test_the_clis_ready_for_the_users_of_the_roles(self):
+        # #753: for each user of a role, which CLIs are ready for devloop role switch; a line of
+        # information, never an error.
+        clone = self.supervisor / 'devloop'
+        clone.mkdir(parents=True, exist_ok=True)
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT,
+                             SUPERVISOR_CLONE=str(clone))
+
+        def section():
+            done = self.run_script('host/check-host.sh', '--read-only', '--params', str(params))
+            out = done.stdout
+            return out[out.index('==> CLI pronte'):out.index('==> Sessioni dei ruoli')]
+
+        text = section()
+        self.assertIn(f'  {ME} (supervisor): claude non pronta:\n  - da fare: il login', text)
+        self.assertIn('  - da fare: agy non è ammessa per supervisore e coordinatore', text)
+        self.assertNotIn('ERRORE', text)
+        self.assertNotIn('ATTENZIONE', text)
+        (self.supervisor / '.claude').mkdir(exist_ok=True)
+        (self.supervisor / '.claude/.credentials.json').write_text(
+            json.dumps({'claudeAiOauth': {'accessToken': 'sk-ant-oat01-SECRET-753'}}))
+        (self.supervisor / '.claude.json').write_text(
+            json.dumps({'projects': {str(clone): {'hasTrustDialogAccepted': True}}}))
+        settings = self.supervisor / '.claude/settings.json'
+        data = json.loads(settings.read_text()) if settings.exists() else {}
+        settings.write_text(json.dumps(dict(data, permissions={'defaultMode': 'auto'})))
+        text = section()
+        self.assertIn(f'  ok: {ME} (supervisor): claude pronta\n', text)
+        self.assertNotIn('SECRET-753', text)
 
     def test_an_open_session_of_a_role_without_a_recent_heartbeat_is_a_warning(self):
         # #745: a role whose tmux session is open, but which does not beat, may be stopped on a
@@ -10868,6 +11376,20 @@ exec {shlex.quote(STAT)} "$@"''')
     return path
 
 
+def operator_stop(case, rest_dir, role, at, who='operatore'):
+    """The stop of ``role`` by the operator (#753), ``rest_dir/<role>.stopped``, ``<at> fermato
+    <who>``, as ``devloop role stop`` writes it as root; a fake ``stat`` shows it as root's, as for
+    ``operator_pause``."""
+    path = Path(rest_dir) / f'{role}.stopped'
+    path.write_text(f'{at} fermato {who}\n')
+    case.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %F' ] && [ "$3" = -- ] \\
+    && [ "$4" = {shlex.quote(str(path))} ] && [ -f "$4" ] && ! [ -L "$4" ]; then
+    echo '0 regular file'; exit 0
+fi
+exec {shlex.quote(STAT)} "$@"''')
+    return path
+
+
 def host_maintenance(case, rest_dir, start, expiry='-', sections='Il riposo dei ruoli (#684)',
                      root=True):
     """The maintenance of the host (#705), ``rest_dir/maintenance``, ``<start> manutenzione
@@ -12264,6 +12786,64 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
         self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
 
+    def test_a_role_stopped_by_the_operator_is_stopped_with_its_cause(self):
+        # #753: devloop role stop leaves the configuration as it is: the role is still expected,
+        # so it is stopped, told to the other role and, for the coordinator, to the operator, as
+        # before; the notice says it was the operator, with the time and the author.
+        box = self.project('alpha')
+        now = int(time.time())
+        self.beat('alpha', 'supervisor', 60)
+        self.beat('alpha', 'coordinator', 7300)
+        operator_stop(self, box / 'rest', 'coordinator', now - 60)
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 60))
+        cause = (f"il coordinatore è fermo (fermato dall'operatore con devloop role stop alle "
+                 f"{when} (operatore), non caduto; lo riavvia l'operatore con devloop role start)")
+        [sent] = self.messages('alpha', 'to-supervisor')
+        self.assertIn(cause, sent)
+        self.assertIn(cause, self.messages('alpha', 'to-operator')[0])
+        self.assertIn(cause, self.operator_alarm('alpha')[1])
+        # The supervisor stopped as well, the same way: told to the coordinator.
+        self.beat('alpha', 'supervisor', 7300)
+        operator_stop(self, box / 'rest', 'supervisor', now - 30)
+        self.beat('alpha', 'coordinator', 60)
+        done = self.watchdog('alpha')
+        [sent] = self.messages('alpha', 'to-coordinator')
+        self.assertIn("il supervisore è fermo (fermato dall'operatore con devloop role stop",
+                      sent)
+        # A stop older than the latest beat (the role started again by hand) is no cause: the
+        # role is stopped as one that fell.
+        (box / 'rest/supervisor.stopped').unlink()
+        operator_stop(self, box / 'rest', 'coordinator', now - 8000)
+        self.beat('alpha', 'coordinator', 7300)
+        done = self.watchdog('alpha')
+        self.assertIn('coordinatore fermo (ultimo battito', done.stdout)
+        self.assertNotIn("fermato dall'operatore", done.stdout)
+        # A file that is not root's is no stop of the operator.
+        self.shim('stat', f'exec {shlex.quote(STAT)} "$@"')
+        (box / 'rest/coordinator.stopped').write_text(f'{now} fermato operatore\n')
+        done = self.watchdog('alpha')
+        self.assertNotIn("fermato dall'operatore", done.stdout)
+
+    def test_after_role_disable_the_coordinator_is_no_anomaly(self):
+        # #753: devloop role disable coordinator takes [roles.coordinator] out, restarts the
+        # service (which writes the roles turned on) and closes the session: at the next check
+        # the coordinator, with its old beat, its rest and its stop, is off, not an anomaly.
+        box = self.project('alpha')
+        now = int(time.time())
+        self.beat('alpha', 'supervisor', 60)
+        self.beat('alpha', 'coordinator', 90000)
+        (box / 'rest/coordinator').write_text(f'{now - 86400} riposo\n')
+        operator_stop(self, box / 'rest', 'coordinator', now - 60)
+        self.turn_on('alpha', 'supervisor')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('coordinatore spento', done.stdout)
+        for name in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('alpha', name), [], name)
+        self.assertIsNone(self.operator_alarm('alpha'))
+
     def test_the_setup_publishes_the_roles_turned_on(self):
         # #751: ensure_role_flags, which setup-supervisor.sh and setup-coordinator.sh run with the
         # watchdog, writes the two flags of the overlay in the stream, as devloop run writes them,
@@ -13094,6 +13674,40 @@ echo "$2:x:1000:"''')
         """The sessions tmux started."""
         return [c for c in self.mutating_calls() if c.startswith('tmux new-session')]
 
+    def test_check_verifies_the_cli_without_starting_anything(self):
+        # #753: --check, for devloop role, says whether the CLI of the table, or of --cli, is
+        # ready for the user of the role, and starts nothing.
+        done = self.start('--check', '--cli', 'codex', 'supervisor')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('==> Prerequisiti di codex per opsdry-supervisor', done.stdout)
+        self.assertIn('  ok: codex installata (~/.local/bin/codex)', done.stdout)
+        self.assertIn('  da fare: il login, interattivo: sudo -iu opsdry-supervisor, poi codex '
+                      'login', done.stdout)
+        self.assertIn('codex non è pronta per il supervisor (opsdry-supervisor): fare i passi '
+                      'indicati (ops/README.md, «Preparare una CLI per un ruolo»).', done.stderr)
+        self.assertEqual(self.launches(), [])
+        home = self.home / 'supervisor'
+        (home / '.claude').mkdir()
+        (home / '.claude/.credentials.json').write_text(
+            json.dumps({'claudeAiOauth': {'refreshToken': 'sk-ant-ort01-SECRET-753'}}))
+        (home / '.claude.json').write_text(
+            json.dumps({'projects': {str(self.clone): {'hasTrustDialogAccepted': True}}}))
+        (home / '.claude/settings.json').write_text(
+            json.dumps({'permissions': {'defaultMode': 'auto'}}))
+        # The CLI of [roles.supervisor], claude.
+        done = self.start('--check', 'supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('claude è pronta per il supervisor (opsdry-supervisor).', done.stdout)
+        self.assertNotIn('SECRET-753', done.stdout + done.stderr)
+        self.assertEqual(self.launches(), [])
+        for args, why in ((('--check', 'host'), '--check host vuole --cli'),
+                          (('--check', '--startup-timeout', '5', 'supervisor'),
+                           '--startup-timeout non vale con --check')):
+            with self.subTest(args=args):
+                done = self.start(*args, sudo_user=FAKE_OPERATOR)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(why, done.stderr)
+
     def test_the_supervisor_starts_with_the_cli_and_the_model_of_its_table(self):
         done = self.start('supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -13361,11 +13975,12 @@ echo "$2:x:1000:"''')
         # #621: tmux refuses a command over about 16 KB. The first message, with a runbook of
         # 64 KB, goes in a file of the role's home (600), which the session reads and removes:
         # the CLI gets the same text, as its last argument, and the command of tmux stays short.
+        # The padding keeps every runbook over 64 KB and under the limit of the kernel (below).
         for role in ROLE_RUNBOOKS:
             runbook = self.checkout / 'docs/devloop/roles' / f'{role}.md'
             runbook.write_text(ROLE_RUNBOOKS[role].read_text()
                                + ''.join(f'\nRiga {i} del runbook, con "virgolette", $HOME, '
-                                         f'`backtick` e \\ barre.' for i in range(1000)) + '\n')
+                                         f'`backtick` e \\ barre.' for i in range(900)) + '\n')
             self.assertGreater(len(runbook.read_bytes()), 64 * 1024)
         for role, cli, home, directory, extra in (
                 ('supervisor', 'claude', self.home / 'supervisor', self.clone, ()),
@@ -13800,6 +14415,150 @@ exit 1''')
         self.assertEqual(len(self.mutating_calls()), calls)
 
 
+@unittest.skipIf(BASH is None, 'bash is not installed')
+class CliReadinessTests(unittest.TestCase):
+    """ops_cli_readiness of ops/lib.sh (#753): whether a CLI is ready for the user of a role, from
+    the files of its home alone (installed, logged in, the trust in its working directory, an
+    approval mode the operator admitted), without starting it nor using a turn of a model."""
+
+    SECRET = 'sk-ant-oat01-SECRET-753'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='ops-ready-'))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / 'home'
+        self.workdir = self.home / 'devloop'
+        self.workdir.mkdir(parents=True)
+        self.box = self.tmp / 'coordination'
+        self.box.mkdir()
+        for cli in ('claude', 'codex', 'agy'):
+            path = self.home / '.local/bin' / cli
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('#!/bin/sh\n')
+            path.chmod(0o755)
+
+    def ready(self, cli, who='role'):
+        done = subprocess.run(
+            [BASH, '-c', '. "$1"; shift; ops_cli_readiness "$@"', '_', str(OPS / 'lib.sh'), cli,
+             who, 'opsdry-supervisor', str(self.home), str(self.workdir), str(self.box)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
+            env=dict(os.environ, LC_ALL='C.UTF-8'))
+        self.assertNotIn(self.SECRET, done.stdout + done.stderr)
+        return done
+
+    def write(self, name, text):
+        path = self.home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if isinstance(text, str) else json.dumps(text))
+        return path
+
+    def claude_ready(self):
+        self.write('.claude/.credentials.json',
+                   {'claudeAiOauth': {'accessToken': self.SECRET, 'refreshToken': self.SECRET}})
+        self.write('.claude.json',
+                   {'projects': {str(self.workdir): {'hasTrustDialogAccepted': True}}})
+        return self.write('.claude/settings.json', {'permissions': {'defaultMode': 'auto'}})
+
+    CODEX = textwrap.dedent('''\
+        approval_policy = "on-request"
+        approvals_reviewer = "auto_review"
+        sandbox_mode = "workspace-write"
+
+        [sandbox_workspace_write]
+        writable_roots = ["@BOX@"]
+
+        [projects."@WORKDIR@"]
+        trust_level = "trusted"
+        ''')
+
+    def codex_ready(self, top='', tables=''):
+        self.write('.codex/auth.json', {'tokens': {'access_token': self.SECRET}})
+        return self.write('.codex/config.toml', top + self.CODEX.replace(
+            '@BOX@', str(self.box)).replace('@WORKDIR@', str(self.workdir)) + tables)
+
+    def test_claude_says_each_missing_step_then_is_ready(self):
+        done = self.ready('claude')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('  ok: claude installata (~/.local/bin/claude)\n', done.stdout)
+        self.assertIn('  da fare: il login, interattivo: sudo -iu opsdry-supervisor, poi claude e '
+                      '/login (~/.claude/.credentials.json manca)', done.stdout)
+        self.assertIn(f'  da fare: la fiducia nella directory di lavoro: sudo -iu '
+                      f'opsdry-supervisor, poi cd {self.workdir} e claude, e confermare la domanda '
+                      'di fiducia della cartella (#745)', done.stdout)
+        self.assertIn('  da fare: il modo di approvazione: la modalità auto', done.stdout)
+        self.claude_ready()
+        done = self.ready('claude')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.count('  ok: '), 4, done.stdout)
+        self.assertNotIn('da fare', done.stdout)
+
+    def test_claude_modes_outside_the_admitted_ones_are_refused(self):
+        self.claude_ready()
+        local = self.workdir / '.claude/settings.local.json'
+        local.parent.mkdir()
+        local.write_text(json.dumps({'permissions': {'defaultMode': 'bypassPermissions'}}))
+        done = self.ready('claude')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('defaultMode = "bypassPermissions"', done.stdout)
+        local.write_text(json.dumps({'permissions': {'additionalDirectories': ['/etc']}}))
+        done = self.ready('claude')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("concede additionalDirectories fuori dal perimetro del ruolo: '/etc'",
+                      done.stdout)
+        # The mailbox between the roles is inside the perimeter.
+        local.write_text(json.dumps({'permissions': {'additionalDirectories': [str(self.box)]}}))
+        self.assertEqual(self.ready('claude').returncode, 0)
+
+    def test_codex_wants_auto_review_with_the_sandbox(self):
+        self.codex_ready()
+        done = self.ready('codex')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('  ok: modo di approvazione: Auto-review con la sandbox attiva\n',
+                      done.stdout)
+        for top, tables, why in (
+                ('profile = "free"\n', '[profiles.free]\nsandbox_mode = "danger-full-access"\n',
+                 'sandbox_mode è "danger-full-access", non "workspace-write"'),
+                ('dangerously_bypass_approvals_and_sandbox = true\n', '',
+                 'dangerously_bypass_approvals_and_sandbox è attivo'),
+                ('profile = "ask"\n', '[profiles.ask]\napprovals_reviewer = "user"\n',
+                 'approvals_reviewer è "user", non "auto_review" (Auto-review)')):
+            with self.subTest(top=top):
+                self.codex_ready(top, tables)
+                done = self.ready('codex')
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(why, done.stdout)
+        # Writes outside the perimeter, and a directory not trusted.
+        config = self.codex_ready()
+        config.write_text(config.read_text().replace(str(self.box), '/etc')
+                          .replace('"trusted"', '"untrusted"'))
+        done = self.ready('codex')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("writable_roots concede la scrittura fuori dal perimetro del ruolo: '/etc'",
+                      done.stdout)
+        self.assertIn(f'[projects."{self.workdir}"] trust_level = "trusted"', done.stdout)
+        # Without the login.
+        (self.home / '.codex/auth.json').unlink()
+        self.assertIn('il login, interattivo: sudo -iu opsdry-supervisor, poi codex login',
+                      self.ready('codex').stdout)
+
+    def test_agy_is_not_admitted_for_the_roles(self):
+        done = self.ready('agy')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('agy non è ammessa per supervisore e coordinatore finché non è provata',
+                      done.stdout)
+        done = self.ready('agy', who='host')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_a_cli_not_installed(self):
+        if any(Path(d, 'codex').exists() for d in ('/usr/local/bin', '/usr/bin', '/bin')):
+            self.skipTest('codex is installed on this host')
+        (self.home / '.local/bin/codex').unlink()
+        self.codex_ready()
+        done = self.ready('codex')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('  da fare: installare codex per opsdry-supervisor', done.stdout)
+
+
 class RoleRunbookTests(unittest.TestCase):
     """The runbooks of the roles (#531) and the documents that cite them."""
 
@@ -13862,6 +14621,88 @@ class RoleRunbookTests(unittest.TestCase):
             'To change the setup, stop the service'))
         self.assertIn('roles/supervisor.md#without-the-coordinator-751',
                       ' '.join(section.text.split()))
+
+    def test_the_change_of_cli_of_the_roles_is_documented(self):
+        # #753: the procedure of the operator in ops/README.md, with the preparation of a CLI,
+        # the change, the way back, the recovery by hand, the stop and the setups.
+        section = docs.plan_section('ops/README.md', 'Il cambio di CLI dei ruoli (#753)')
+        docs.assert_documented(self, section, phrases=(
+            'Il comando lo esegue solo l\'operatore, come root',
+            'un ruolo non cambia mai la propria CLI',
+            'L\'app GitHub del ruolo non cambia',
+            'I ruoli interni di devloop (implementer, reviewer, controllo di prontezza, advisory, '
+            'conclave) restano fuori',
+            '### Preparare una CLI per un ruolo',
+            '**Installata**', '**Il login**, interattivo e fatto dall\'operatore',
+            '**La fiducia nella directory di lavoro**', '**Un modo di approvazione ammesso**',
+            'Claude Code: la modalità auto', 'Codex: Auto-review con la sandbox attiva',
+            'mai `--dangerously-bypass-approvals-and-sandbox`',
+            'agy non è ammessa per supervisore e coordinatore finché non è provata',
+            '`check-host.sh` dice per ogni utente di ruolo quali CLI sono pronte',
+            'senza avviare la CLI né consumare un turno di modello',
+            '### Il cambio', 'se manca qualcosa esce senza cambiare nulla, con il passo da fare',
+            'salva una copia dell\'overlay',
+            'lo stop aspetta che devloop finisca il tick e le azioni in corso',
+            'i demoni di Codex (`codex app-server`)', 'aspettando il primo battito',
+            '`journalctl -t devloop-role`',
+            '`--dry-run` esegue i soli controlli, che non cambiano nulla',
+            'un processo della CLI fuori dalla sessione ha un\'appartenenza incerta',
+            'rifiuta il cambio prima di modificare overlay, servizio o sessioni',
+            'la sessione nuova non conosce la conversazione della precedente',
+            '### Tornare alla CLI di prima',
+            '### Recupero a mano dopo un cambio fallito',
+            'Un cambio fallito a metà non si ripristina da solo',
+            '### Fermare un ruolo e cambiare assetto',
+            '`$COORDINATION_DIR/rest/<ruolo>.stopped`', 'la causa «fermato dall\'operatore»',
+            'archivia in `done/` i messaggi non letti di `to-coordinator/`',
+            'Togliere la tabella a mano resta possibile, ma il comando è la via raccomandata'))
+        # start-role.sh stays the base tool, the command the recommended way.
+        readme = ' '.join((OPS / 'README.md').read_text().split())
+        self.assertIn('Resta lo strumento di base; per avviare, fermare o spostare su un\'altra '
+                      'CLI supervisore e coordinatore la via raccomandata è il comando dell\'host',
+                      readme)
+        # The step on the host, the ADR, the guide and the help of the command.
+        section = docs.plan_section('ops/host/migrate.md', 'Il cambio di CLI dei ruoli (#753)')
+        docs.assert_documented(self, section, phrases=(
+            'il comando `devloop` nuovo, con `role`', '### Comandi', '**il pin a mano**',
+            'l\'agent dell\'host non esegue `role switch`', '**Rollback**'))
+        section = docs.plan_section('docs/adr/0002-ruoli-e-responsabilita.md',
+                                    'Decisioni riservate all\'operatore')
+        docs.assert_documented(self, section, phrases=(
+            '(modificata il 2026-12-01 da #753',
+            'issuecomment-7311772525', 'issuecomment-7320479853', 'issuecomment-7329826716',
+            'Lo esegue solo root, come `pause`, `resume` e `maintenance`',
+            'l\'app GitHub del ruolo non cambia',
+            'la lettura di `to-operator/` resta a root',
+            'per Claude Code la modalità auto',
+            'per Codex Auto-review con la sandbox attiva',
+            'agy non è ammessa per i ruoli finché non è provata'))
+        section = docs.plan_section('docs/devloop/guide.md', 'Role setups of a project')
+        docs.assert_documented(self, section, issues=(753,), phrases=(
+            '`role disable coordinator` and `role enable coordinator`', '`role switch`',
+            'ops/README.md#il-cambio-di-cli-dei-ruoli-753'))
+        help_text = (OPS / 'host/devloop-command').read_text()
+        for line in ('devloop [--project NOME] role status',
+                     'devloop [--project NOME] role start|stop supervisor|coordinator',
+                     'devloop [--project NOME] role switch supervisor|coordinator --cli claude|codex',
+                     'devloop [--project NOME] role disable coordinator'):
+            self.assertIn(line, help_text)
+        # The runbooks: the new session after a change, the role never changes its CLI, the
+        # approval modes admitted.
+        for role in ('supervisor', 'coordinator', 'host'):
+            text = ' '.join(ROLE_RUNBOOKS[role].read_text().split())
+            with self.subTest(role=role):
+                self.assertIn('does not know the conversation of the session before', text)
+                self.assertIn('Auto-review', text)
+                self.assertIn('changed on 2026-12-01 by #753', text)
+        for role in ('supervisor', 'coordinator'):
+            text = ' '.join(ROLE_RUNBOOKS[role].read_text().split())
+            with self.subTest(role=role):
+                self.assertIn('Never change your own CLI', text)
+                self.assertIn('it starts here too, from the mailboxes and from GitHub', text)
+                self.assertIn('«fermato dall\'operatore»', text)
+        self.assertIn('never change your own CLI',
+                      ' '.join(ROLE_RUNBOOKS['host'].read_text().split()))
 
     def test_the_runbooks_describe_the_channel_the_watching_and_the_startup(self):
         # #543: the channel between supervisor and coordinator (GitHub for what is tracked, the

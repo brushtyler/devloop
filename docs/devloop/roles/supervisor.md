@@ -42,6 +42,10 @@ A new session, of any CLI, starts here, without instructions from the operator:
    in progress and what waits for the operator is in the journal and in the issues.
 3. Start watching (below).
 
+A new session after the operator moved you to another CLI (`devloop role switch`, #753) does
+not know the conversation of the session before: it starts here too, from the mailboxes and from
+GitHub, where the state of the work is.
+
 ## Channel with the coordinator
 
 Two ways, each for its use:
@@ -337,7 +341,10 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **Stopped**: no valid rest, and the heartbeat missing or older than two of its periods; or
   (#746) a rest or a pause with a signal of the sentinel written after its start and unanswered
   for more than `REST_WAKE_TIMEOUT` (300 seconds): the wake-up of the role is not running. The
-  notice names only the kind of the signal, not its reason.
+  notice names only the kind of the signal, not its reason. A role the operator stopped with
+  `devloop role stop` (#753) is stopped all the same, since it is still expected: the notice says
+  «fermato dall'operatore», with the time and the author, instead of a role that fell. Outside the
+  pause it is still an anomaly: tell the operator if it does not come back.
 
 - When the coordinator is stopped, or at rest with an anomaly, it leaves a message in
   `to-supervisor/` that names the project and alerts the operator (#744): the same text in
@@ -430,6 +437,13 @@ the rest holds.
   ACL), and `systemctl
   start|stop|restart|status` of devloop's service ([ops/README.md](../../../ops/README.md),
   step 7).
+- Your session approves commands by itself only within your perimeter: your clone, the mailbox
+  between the roles (you write in `to-operator/`, never read it), the token script of your role
+  and the commands of this runbook. The approval modes the operator admitted (ADR 0002, decisions
+  reserved to the operator, changed on 2026-12-01 by #753): with Claude Code the auto mode, with
+  Codex Auto-review with the sandbox on; never a mode that turns the sandbox off or allows writes
+  outside the perimeter. Which CLI runs you is the operator's choice, with `devloop role switch`
+  on the host ([ops/README.md](../../../ops/README.md#il-cambio-di-cli-dei-ruoli-753)).
 
 ## GitHub
 
@@ -611,5 +625,8 @@ coordinator in the mailbox.
   `rest/roles-off` (#748), and never start the service while the pause is on.
 - Never open or close the maintenance of the host (#705): never write or remove
   `rest/maintenance`, and while it is on never start, stop or restart the service, nor pin.
+- Never change your own CLI, its model or its approval mode, nor the coordinator's, and never
+  write or remove `rest/<role>.stopped` (#753): moving, stopping and turning off the roles is the
+  operator's, with `devloop role` on the host.
 - Never write to the roles of another project, devloop's repository included, nor read or write
   its mailbox: a defect of devloop goes to the operator (Other projects).

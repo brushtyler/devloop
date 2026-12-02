@@ -95,6 +95,11 @@ REST_ROLES_OFF=roles-off
 # è fermo), che solo il comando devloop dell'host crea, come root (maintenance start), e toglie
 # (maintenance end). Conta solo il file di root (ops_maintenance), come per la pausa.
 REST_MAINTENANCE=maintenance
+# Il ruolo fermato dall'operatore (#753): rest/<ruolo>.stopped, "<ora> fermato <autore>", che solo
+# il comando devloop dell'host scrive, come root (role stop), e toglie (role start, role switch,
+# role enable, role disable). Conta solo il file di root (ops_role_stopped), come la pausa: il
+# watchdog dei ruoli dice di un ruolo fermo che l'ha fermato l'operatore, invece che è caduto.
+REST_STOPPED_SUFFIX=.stopped
 
 # Il flusso degli eventi (#683), come devloop/events.py: la directory dello state_dir che devloop
 # run scrive (DIRECTORY), con i segmenti, il segno di vita (ALIVE) e l'identità del flusso. I
@@ -433,6 +438,214 @@ data[KEY] = [worktrees]
 with open(dest, 'w', encoding='utf-8') as fh:
     fh.write(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
 sys.exit(3)
+EOF
+}
+
+# ops_cli_readiness CLI CHI UTENTE HOME DIRECTORY [PERIMETRO...] (#753): la CLI è pronta per
+# l'utente di un ruolo (CHI role: supervisore o coordinatore; host: l'agent dell'host), con
+# controlli locali, senza avviarla né consumare un turno di modello:
+# - installata: un eseguibile CLI nel PATH della sessione di start-role.sh (~/.local/bin,
+#   /usr/local/bin, /usr/bin, /bin);
+# - login: claude ~/.claude/.credentials.json con claudeAiOauth, codex ~/.codex/auth.json con
+#   tokens o OPENAI_API_KEY; se ne legge solo la forma, mai il valore, che non si stampa;
+# - fiducia nella DIRECTORY di lavoro: claude projects[DIRECTORY].hasTrustDialogAccepted di
+#   ~/.claude.json (la domanda di fiducia, #745), codex [projects."DIRECTORY"] trust_level =
+#   "trusted" di ~/.codex/config.toml;
+# - approvazione, i modi ammessi dall'operatore (ADR 0002, modificata il 2026-12-01 da #753):
+#   claude la modalità auto (permissions.defaultMode = "auto", con le impostazioni dell'utente,
+#   del progetto e locali della DIRECTORY, l'ultima che lo dice vince), mai bypassPermissions, e
+#   additionalDirectories solo dentro il PERIMETRO; codex Auto-review con la sandbox attiva
+#   (approval_policy = "on-request", approvals_reviewer = "auto_review", o "guardian_subagent"
+#   nelle versioni che lo chiamano così, sandbox_mode = "workspace-write", dal profilo di
+#   `profile` se c'è), mai danger-full-access né il bypass di approvazioni e sandbox, e
+#   [sandbox_workspace_write] writable_roots solo dentro il PERIMETRO.
+# Il PERIMETRO sono le directory in cui il ruolo può scrivere: la directory di lavoro, il clone
+# dei token, la casella fra i ruoli. agy non è ammessa per supervisore e coordinatore finché non è
+# provata; per l'agent dell'host se ne verifica solo l'installazione. Stampa una riga per
+# controllo, "  ok: …" o "  da fare: …" con il passo; torna 0 se la CLI è pronta, 1 se no.
+# Python isolato, come codex_memories: gira come root e legge i file dell'utente.
+ops_cli_readiness() {
+    python3 -I -B - "$@" <<'EOF'
+import json, os, sys, tomllib
+cli, who, user, home, workdir, *perimeter = sys.argv[1:]
+LIMIT = 1 << 20
+missing = []
+
+
+def ok(text):
+    print(f'  ok: {text}')
+
+
+def todo(text):
+    missing.append(text)
+    print(f'  da fare: {text}')
+
+
+def load(path, kind):
+    """The content of ``path`` (JSON or TOML), None if it does not exist; a str on an error."""
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(LIMIT + 1)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f'non si legge ({exc.strerror})'
+    if len(raw) > LIMIT:
+        return f'supera {LIMIT} byte'
+    try:
+        text = raw.decode('utf-8')
+        data = json.loads(text) if kind == 'json' else tomllib.loads(text)
+    except (UnicodeDecodeError, ValueError) as exc:
+        return f'non è un {kind.upper()} valido ({type(exc).__name__})'
+    return data if isinstance(data, dict) else 'non è un oggetto'
+
+
+def short(path):
+    return '~' + path[len(home):] if path == home or path.startswith(home + '/') else path
+
+
+def inside(path, tops):
+    real = os.path.realpath(path)
+    for top in tops:
+        top = os.path.realpath(top).rstrip('/') or '/'
+        if real == top or real.startswith(top + '/'):
+            return True
+    return False
+
+
+as_user = f'sudo -iu {user}'
+installed = None
+for directory in (os.path.join(home, '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'):
+    path = os.path.join(directory, cli)
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        installed = path
+        break
+if installed:
+    ok(f'{cli} installata ({short(installed)})')
+else:
+    todo(f'installare {cli} per {user}, in ~/.local/bin o nel sistema (ops/README.md, '
+         '"Preparare una CLI per un ruolo")')
+if cli == 'agy':
+    if who == 'role':
+        todo('agy non è ammessa per supervisore e coordinatore finché non è provata (ADR 0002, '
+             'decisioni riservate all\'operatore, modificata il 2026-12-01 da #753): scegliere '
+             'claude o codex')
+    else:
+        ok('per agy login, fiducia e approvazione non si verificano in locale: controllarli '
+           'nella sessione')
+    sys.exit(1 if missing else 0)
+roots = [workdir, *perimeter]
+if cli == 'claude':
+    creds = load(os.path.join(home, '.claude/.credentials.json'), 'json')
+    oauth = creds.get('claudeAiOauth') if isinstance(creds, dict) else None
+    if isinstance(oauth, dict) and any(isinstance(oauth.get(k), str) and oauth.get(k)
+                                       for k in ('refreshToken', 'accessToken')):
+        ok('login presente (~/.claude/.credentials.json)')
+    else:
+        todo(f'il login, interattivo: {as_user}, poi claude e /login (~/.claude/.credentials.json '
+             f'{"manca" if creds is None else "non ha un login"})')
+    state = load(os.path.join(home, '.claude.json'), 'json')
+    projects = state.get('projects') if isinstance(state, dict) else None
+    entry = {}
+    if isinstance(projects, dict):
+        for key in (workdir, os.path.realpath(workdir)):
+            if isinstance(projects.get(key), dict):
+                entry = projects[key]
+                break
+    if entry.get('hasTrustDialogAccepted') is True:
+        ok(f'fiducia nella directory di lavoro {workdir}')
+    else:
+        todo(f'la fiducia nella directory di lavoro: {as_user}, poi cd {workdir} e claude, e '
+             'confermare la domanda di fiducia della cartella (#745)')
+    mode, problems = None, []
+    for path in (os.path.join(home, '.claude/settings.json'),
+                 os.path.join(workdir, '.claude/settings.json'),
+                 os.path.join(workdir, '.claude/settings.local.json')):
+        data = load(path, 'json')
+        if data is None:
+            continue
+        if isinstance(data, str):
+            problems.append(f'{short(path)} {data}')
+            continue
+        permissions = data.get('permissions')
+        permissions = permissions if isinstance(permissions, dict) else {}
+        if 'defaultMode' in permissions:
+            mode = permissions['defaultMode']
+            if mode == 'bypassPermissions':
+                problems.append(f'{short(path)} imposta defaultMode = "bypassPermissions"')
+        extra = permissions.get('additionalDirectories') or []
+        for entry in (extra if isinstance(extra, list) else [extra]):
+            if not isinstance(entry, str) or not entry.startswith('/') or not inside(entry, roots):
+                problems.append(f'{short(path)} concede additionalDirectories fuori dal '
+                                f'perimetro del ruolo: {entry!r}')
+    if mode != 'auto':
+        problems.insert(0, f'permissions.defaultMode è {json.dumps(mode)}, non "auto"')
+    if problems:
+        todo('il modo di approvazione: la modalità auto, permissions.defaultMode = "auto" in '
+             '~/.claude/settings.json, senza bypassPermissions né directory fuori dal '
+             'perimetro (' + '; '.join(problems) + ')')
+    else:
+        ok('modo di approvazione: la modalità auto')
+else:
+    auth = load(os.path.join(home, '.codex/auth.json'), 'json')
+    if isinstance(auth, dict) and (isinstance(auth.get('tokens'), dict) and auth['tokens']
+                                   or isinstance(auth.get('OPENAI_API_KEY'), str)
+                                   and auth['OPENAI_API_KEY']):
+        ok('login presente (~/.codex/auth.json)')
+    else:
+        todo(f'il login, interattivo: {as_user}, poi codex login (~/.codex/auth.json '
+             f'{"manca" if auth is None else "non ha un login"})')
+    config = load(os.path.join(home, '.codex/config.toml'), 'toml')
+    if isinstance(config, str):
+        todo(f'~/.codex/config.toml {config}: correggerlo')
+        sys.exit(1)
+    config = config or {}
+    projects = config.get('projects')
+    entry = {}
+    if isinstance(projects, dict):
+        for key in (workdir, os.path.realpath(workdir)):
+            if isinstance(projects.get(key), dict):
+                entry = projects[key]
+                break
+    if entry.get('trust_level') == 'trusted':
+        ok(f'fiducia nella directory di lavoro {workdir}')
+    else:
+        todo(f'la fiducia nella directory di lavoro: in ~/.codex/config.toml, [projects."{workdir}"] '
+             'trust_level = "trusted"')
+    effective = dict(config)
+    profile = config.get('profile')
+    profiles = config.get('profiles')
+    if isinstance(profile, str) and isinstance(profiles, dict) \
+            and isinstance(profiles.get(profile), dict):
+        effective.update(profiles[profile])
+    problems = []
+    if effective.get('approval_policy') != 'on-request':
+        problems.append(f'approval_policy è {json.dumps(effective.get("approval_policy"))}, non '
+                        '"on-request"')
+    if effective.get('approvals_reviewer') not in ('auto_review', 'guardian_subagent'):
+        problems.append(f'approvals_reviewer è {json.dumps(effective.get("approvals_reviewer"))}, '
+                        'non "auto_review" (Auto-review)')
+    if effective.get('sandbox_mode') != 'workspace-write':
+        problems.append(f'sandbox_mode è {json.dumps(effective.get("sandbox_mode"))}, non '
+                        '"workspace-write"')
+    for key, value in effective.items():
+        if 'dangerously' in key and value:
+            problems.append(f'{key} è attivo')
+    write = effective.get('sandbox_workspace_write')
+    write = write if isinstance(write, dict) else {}
+    extra = write.get('writable_roots') or []
+    for entry in (extra if isinstance(extra, list) else [extra]):
+        if not isinstance(entry, str) or not entry.startswith('/') or not inside(entry, roots):
+            problems.append(f'writable_roots concede la scrittura fuori dal perimetro del ruolo: '
+                            f'{entry!r}')
+    if problems:
+        todo('il modo di approvazione: Auto-review con la sandbox attiva, in ~/.codex/config.toml '
+             'approval_policy = "on-request", approvals_reviewer = "auto_review" e sandbox_mode = '
+             '"workspace-write", con [sandbox_workspace_write] writable_roots solo dentro il '
+             'perimetro (' + '; '.join(problems) + ')')
+    else:
+        ok('modo di approvazione: Auto-review con la sandbox attiva')
+sys.exit(1 if missing else 0)
 EOF
 }
 
@@ -1450,6 +1663,22 @@ ops_maintenance() {
     [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$word" = manutenzione ] && [[ $expiry =~ ^([0-9]{1,12}|-)$ ]] \
         && [ -n "$sections" ] || return 1
     printf '%s %s %s\n' "$at" "$expiry" "$sections"
+}
+
+# ops_role_stopped ROLE: il ruolo fermato dall'operatore con `devloop role stop` (#753), da
+# COORDINATION_DIR/rest/ROLE.stopped, un file regolare di root, non un link, "<ora> fermato
+# <autore>": stampa "<ora> <autore>"; nulla, e 1, senza il file. Il file di un altro utente, un
+# ruolo compreso, non lo è.
+ops_role_stopped() {
+    local file=$COORDINATION_DIR/$COORDINATION_REST/$1$REST_STOPPED_SUFFIX owner='' kind=''
+    local at='' word='' who=''
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    read -r owner kind < <(stat -c '%u %F' -- "$file" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] && [ "$kind" = 'regular file' ] || return 1
+    read -r at word who <"$file" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$word" = fermato ] && [[ $who =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
+        || return 1
+    printf '%s %s\n' "$at" "$who"
 }
 
 # ops_maintenance_text "<inizio> <scadenza> <sezioni>": la manutenzione a parole, per le righe

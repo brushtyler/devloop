@@ -1615,6 +1615,41 @@ else
     say '  saltato (--no-apps)'
 fi
 
+# check_role_clis RUOLO UTENTE HOME CLONE TOKEN_CLONE: per l'utente del ruolo, quali CLI sono
+# pronte (#753): installata, login, fiducia nella directory di lavoro, modo di approvazione
+# ammesso, con ops_cli_readiness di lib.sh, che legge solo file locali, senza avviare la CLI.
+# Un'informazione, non un errore: l'operatore sa in anticipo verso quale CLI può spostare il ruolo
+# con `devloop role switch`, che ripete il controllo e si rifiuta se manca un passo.
+check_role_clis() {
+    local role=$1 user=$2 home=$3 clone=$4 token_clone=$5 cli out
+    if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] $user: claude, codex e agy, pronte o no (installata, login, fiducia in $clone, approvazione)"
+        return 0
+    fi
+    for cli in claude codex agy; do
+        if out=$(ops_cli_readiness "$cli" role "$user" "$home" "$clone" "$token_clone" \
+                "$COORDINATION_DIR" 2>&1); then
+            ok "$user ($role): $cli pronta"
+        else
+            say "  $user ($role): $cli non pronta:"
+            printf '%s\n' "$out" | grep -F 'da fare:' | sed 's/^ */  - /'
+        fi
+    done
+}
+step "CLI pronte per gli utenti dei ruoli (#753, devloop role switch)"
+if user_exists "$SUPERVISOR_USER"; then
+    token_clone=$SUPERVISOR_CLONE
+    [ -z "$SOURCE_REPO" ] || token_clone=$SUPERVISOR_SOURCE_CLONE
+    check_role_clis supervisor "$SUPERVISOR_USER" "$SUPERVISOR_HOME" "$SUPERVISOR_CLONE" \
+        "$token_clone"
+fi
+if [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER"; then
+    token_clone=$COORDINATOR_CLONE
+    [ -z "$SOURCE_REPO" ] || token_clone=$COORDINATOR_SOURCE_CLONE
+    check_role_clis coordinator "$COORDINATOR_USER" "$COORDINATOR_HOME" "$COORDINATOR_CLONE" \
+        "$token_clone"
+fi
+
 # check_role_session RUOLO UTENTE [ACCESO]: la sessione tmux del ruolo che start-role.sh avvia
 # (devloop-<ruolo>-<progetto>, devloop-<ruolo> senza PROJECT) e il suo battito (#745). Una sessione
 # aperta senza battito recente (più vecchio di due periodi, come per il watchdog dei ruoli) né
