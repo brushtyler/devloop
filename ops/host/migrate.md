@@ -4958,12 +4958,14 @@ successivo). Prima del passo 1 della [procedura del tag
 grep -xF "## La manutenzione dell'host (#705)"`. Il comando deve stampare il titolo. Se non
 stampa nulla, fermarsi e passare prima a un tag con #705 (per esempio `v0.5.0`) con la procedura
 del tag. Da quel tag, applicare questa sezione.
-Ricavare i titoli prima del passo 1 della procedura del tag con il comando del suo passo 3.
+Ricavare i titoli prima del passo 1 della procedura del tag con il comando che la procedura dà
+prima del suo passo 1 (#730).
 Per `<sezioni>`, prendere i titoli senza il prefisso `## `, unirli su una sola riga (per esempio
 separati da virgole) e passarli in un unico argomento di al massimo 300 caratteri.
-Come root, aprire la manutenzione con `devloop --project <progetto> maintenance start "<sezioni>"`
-prima del passo 1 della procedura del tag e tenerla aperta fino al passo 6, come da
-[regola generale](#ogni-cambio-con-un-passo-sullhost).
+La manutenzione si apre una sola volta: la apre come root il passo 1 della procedura del tag, con
+`devloop --project <progetto> maintenance start "<sezioni>"`, e resta aperta fino al passo 6, come
+da [regola generale](#ogni-cambio-con-un-passo-sullhost). Non aprirla anche prima del passo 1: la
+seconda apertura si rifiuta (il progetto è già in manutenzione).
 Eseguire il passo 1 qui sotto dopo l'ultimo `setup-project.sh` o `setup-devloop.sh` del passo 3
 della procedura del tag, a servizio fermo e prima del pin del passo 5, rileggendo
 `<DEVLOOP_PATH>` a quel punto.
@@ -5180,7 +5182,7 @@ il progetto avrebbe il loop del tag con le sveglie e i runbook di `main`. Così 
 `ops/` arrivata su `main` dopo il tag raggiunge il progetto solo con un tag nuovo. `check-host.sh`
 confronta le copie con quelle del checkout da cui gira e, se quel checkout non è al tag
 `SOURCE_REF` fissato, lo dice con un avviso. `<checkout>` serve solo ai comandi `git` che leggono
-i tag. Il worktree si crea la prima volta e poi si riusa, prima del passo 3:
+i tag. Il worktree si crea la prima volta e poi si riusa, prima del passo 1:
 
 ```bash
 git -C <checkout> worktree add --detach <checkout del tag> '<tag nuovo>'   # la prima volta
@@ -5191,26 +5193,43 @@ git -C <checkout del tag> status --porcelain
 
 `describe` stampa `<tag nuovo>`; `status` non stampa nulla.
 
+**Le sezioni da eseguire, prima del passo 1 (#730).** Sono i titoli `## ` di questo file nel tag
+nuovo che il tag di prima non ha, nell'ordine del file; il messaggio del tag nuovo li elenca già
+([Releases of devloop](../../docs/devloop/guide.md#releases-of-devloop)). Si ricavano con il
+checkout del tag nuovo pronto e prima di fermare il servizio, perché la manutenzione si apre con
+i loro titoli ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)). Il
+comando li stampa dai due tag, senza questa sezione:
+
+```bash
+git -C <checkout> show '<tag nuovo>:ops/host/migrate.md' | grep '^## ' \
+    | grep -vxF -f <(git -C <checkout> show '<tag di prima>:ops/host/migrate.md' | grep '^## ') \
+    | grep -vxF '## Un progetto con la sorgente a un tag nuovo (#666)'
+```
+
+Per `<sezioni>` si prendono i titoli stampati senza il prefisso `## `, uniti su una sola riga
+(per esempio separati da virgole), in un unico argomento di al massimo 300 caratteri; se il
+comando non stampa nulla, il titolo di questa sezione, `Un progetto con la sorgente a un tag
+nuovo (#666)`. Il passo 1 apre la manutenzione con `devloop --project <progetto> maintenance
+start "<sezioni>"` se il tag di prima contiene [La manutenzione dell'host
+(#705)](#la-manutenzione-dellhost-705), cioè se `git -C <checkout> show '<tag di
+prima>:ops/host/migrate.md' | grep -xF "## La manutenzione dell'host (#705)"` stampa il titolo;
+altrimenti il comando dell'host non ha ancora la manutenzione, e i passi si fanno come sono
+scritti, con `systemctl stop` e `systemctl start`. Se `maintenance start` si rifiuta o non
+riesce (anche per `<sezioni>` oltre i 300 caratteri), il passo 1 non comincia: ci si ferma e si
+chiede all'operatore.
+
 ### Comandi
 
-1. **Fermare il loop** del progetto: `systemctl stop <SERVICE_NAME>`. Le sessioni dei ruoli
-   restano attive fino al passo 7.
+1. **Fermare il loop** del progetto: `systemctl stop <SERVICE_NAME>`, o, con un tag di prima che
+   contiene #705, `devloop --project <progetto> maintenance start "<sezioni>"` con le sezioni
+   ricavate qui sopra, che ferma il servizio; la manutenzione resta aperta fino al passo 6. Le
+   sessioni dei ruoli restano attive fino al passo 7.
 
 2. **Il tag nuovo nei parametri**: in `<parametri>`, `SOURCE_REF=<tag nuovo>` al posto di
    `SOURCE_REF=<tag di prima>`.
 
-3. **Le sezioni introdotte fra i due tag.** Sono i titoli `## ` di questo file nel tag nuovo che
-   il tag di prima non ha, nell'ordine del file; il messaggio del tag nuovo li elenca già
-   ([Releases of devloop](../../docs/devloop/guide.md#releases-of-devloop)). Il comando li stampa
-   dai due tag, senza questa sezione:
-
-   ```bash
-   git -C <checkout> show '<tag nuovo>:ops/host/migrate.md' | grep '^## ' \
-       | grep -vxF -f <(git -C <checkout> show '<tag di prima>:ops/host/migrate.md' | grep '^## ') \
-       | grep -vxF '## Un progetto con la sorgente a un tag nuovo (#666)'
-   ```
-
-   Si eseguono le sezioni stampate, una alla volta e nell'ordine del file, per il solo
+3. **Le sezioni introdotte fra i due tag.** Sono quelle che il comando prima del passo 1 ha
+   stampato. Si eseguono le sezioni stampate, una alla volta e nell'ordine del file, per il solo
    `<progetto>`, come le scrive `<checkout del tag>/ops/host/migrate.md`: ci sono tutte anche nel
    tag nuovo. Molte sono scritte per l'installazione del repository di devloop e ne nominano i
    valori (il checkout, il clone, l'utente, lo `state_dir`, il servizio): i loro comandi non si
@@ -5283,7 +5302,10 @@ git -C <checkout del tag> status --porcelain
 
 6. **L'avvio del servizio**: prima, come l'operatore (l'overlay è suo), le chiavi nuove
    dell'overlay annotate al passo 3, che il codice del tag nuovo, ora fissato, conosce; poi
-   `systemctl start <SERVICE_NAME>`, che legge l'overlay con quelle chiavi al suo avvio.
+   `systemctl start <SERVICE_NAME>`, che legge l'overlay con quelle chiavi al suo avvio. Con la
+   manutenzione aperta al passo 1, al posto di `systemctl start` si chiude con `devloop
+   --project <progetto> maintenance end`, che riavvia il servizio, e si verifica che il loop sia
+   partito come dice la [regola generale](#ogni-cambio-con-un-passo-sullhost).
 
 7. **Le sessioni dei ruoli**, perché leggano i runbook del tag nuovo: da `<checkout del tag>`, non
    da `<checkout>`. Prima, `describe` conferma che il worktree è ancora su `<tag nuovo>`; il
@@ -5304,7 +5326,9 @@ git -C <checkout del tag> status --porcelain
    <checkout del tag>`): con `<checkout>` la sessione ha i runbook di `main`, e va riavviata da
    `<checkout del tag>`.
 
-**Rollback.** A loop fermo: `git -C <checkout del tag> checkout --detach '<tag di prima>'`, da
+**Rollback.** A loop fermo, nella manutenzione del passo 1 se è stata aperta (riaperta con
+`maintenance start` e le stesse `<sezioni>` se è già chiusa): `git -C <checkout del tag> checkout
+--detach '<tag di prima>'`, da
 cui si esegue tutto il resto; il rollback di ciascuna sezione eseguita al passo 3, dall'ultima
 alla prima; `SOURCE_REF=<tag di prima>` in `<parametri>`; `setup-project.sh` e `check-host.sh`
 come ai passi 3 e 4, che rimettono le copie di root di `ops/` del tag di prima; il pin del tag di
