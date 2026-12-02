@@ -87,6 +87,10 @@ Two workflows run on pushes to `main` and on pull requests against it:
 | `.github/workflows/test.yml` | The whole suite with `scripts/run-tests.py`, and checks that it ran as many tests as the discover finds. Its job `Unit Tests (Python 3.12)` is the check the ruleset of `main` requires (`ops/github/ruleset-main.json`). Its second job, `Isolated A5 Recovery Benchmark`, ran the engine's recovery gate: it left with the engine (ADR 0007, R1), and the operator removes it from the workflow and from the required checks | Always |
 | `.github/workflows/devloop.yml` | `python3 -m unittest -v tests.test_devloop tests.test_devloop_boundary` on Python 3.12, **without** installing the requirements: devloop must keep working with the standard library alone | Only when the change touches `devloop/`, `tests/test_devloop*.py` or the workflow itself |
 
+The minimum supported version is Python 3.11 (#736): the code must keep working on it, for
+example `shutil.rmtree` with `onerror` where 3.12 added `onexc`. Both workflows run on Python 3.12
+only; adding 3.11 to them is the operator's, as every change to the workflows (below).
+
 The devloop workflow is fast feedback, not a replacement: the whole suite, devloop tests
 included, still runs in `test.yml`. devloop never pushes changes under `.github/`
 (`protected_paths`, see [GitHub identities](devloop/reference.md#github-identities)): a workflow

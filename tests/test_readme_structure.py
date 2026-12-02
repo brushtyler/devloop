@@ -61,6 +61,21 @@ class ReadmeStructureTests(unittest.TestCase):
             docs.assert_documented(self, docs.plan_section(DEVELOPMENT, heading, root=docs.ROOT),
                                    phrases)
 
+    def test_the_minimum_python_version_is_declared(self):
+        # Issue #736: Python 3.11 is the minimum supported version, in the README, in the
+        # installation guide and in the development guide, with the workflows that test it.
+        status = docs.plan_section('README.md', 'Status', root=docs.ROOT)
+        docs.assert_documented(self, status, ['with Python 3.11 or later, the minimum supported '
+                                              'version'])
+        platform = docs.plan_section('ops/README.md', 'Piattaforma verificata', root=docs.ROOT)
+        docs.assert_documented(self, platform, ['**Python 3.11 o successivo.** È la versione '
+                                                'minima supportata di devloop'], issues=[736])
+        ci = docs.plan_section(DEVELOPMENT, 'CI', root=docs.ROOT)
+        docs.assert_documented(self, ci, ['The minimum supported version is Python 3.11',
+                                          '`shutil.rmtree` with `onerror`',
+                                          'Both workflows run on Python 3.12 only'],
+                               issues=[736])
+
     def test_every_documentation_page_stays_reachable_from_the_readme(self):
         names = set(docs.user_facing_docs().names)
         pages = sorted(path.relative_to(docs.ROOT).as_posix()
