@@ -358,6 +358,11 @@ READ_FIRST='first=$(cat "$1") && rm -f "$1" && shift && exec "$@" "$first"'
 # L'ambiente della sessione: la CLI dalla home dell'utente del ruolo (~/.local/bin), poi dal
 # sistema.
 SESSION_ENV=("PATH=$ROLE_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")
+# La sessione da cui vengono i processi (#753): la CLI e i suoi demoni, come `codex app-server`,
+# la ereditano e la portano anche dopo la chiusura della sessione. `devloop role` dell'host la
+# legge nel loro ambiente per terminare i processi residui di questo ruolo di questo progetto, e
+# solo quelli: l'utente di un ruolo può servire più progetti.
+SESSION_ENV+=("DEVLOOP_ROLE_SESSION=$SESSION")
 # Supervisore e coordinatore con Claude Code (#746): quando la memoria dell'host scarseggia,
 # Claude Code ferma i comandi in background della sessione, e nelle sessioni di questi ruoli quel
 # comando è il risveglio (role-wait.sh), anche a riposo: fermarlo non libera memoria utile (è un

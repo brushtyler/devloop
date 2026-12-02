@@ -1018,17 +1018,20 @@ esac
 #   la sessione, archivia (done/) i messaggi non letti di to-coordinator/ e scrive al supervisore
 #   che il progetto gira senza coordinatore (#751, il runbook «Without the coordinator»), con i
 #   messaggi archiviati; il riepilogo all'operatore. enable coordinator fa l'inverso: la tabella da
-#   --cli e --model, o quella dell'ultima copia che la contiene, il servizio, la sessione con il
+#   l'ultima copia che la contiene, con --cli e --model che ne cambiano solo le quattro chiavi (o
+#   le sole quattro chiavi, senza copia), il servizio, la sessione con il
 #   battito, e il messaggio al supervisore. Si rifiutano durante la pausa (il servizio fermo non
 #   scrive i ruoli accesi che il watchdog legge). Solo il coordinatore: un progetto senza il
 #   supervisore non c'è.
 # Tutti si rifiutano durante la manutenzione e con i ruoli spenti (#748). --dry-run mostra i
 # controlli (che girano, e non cambiano nulla) e i passi, senza eseguirli.
 # Processi residui: si terminano solo quelli attribuibili alla sessione del progetto, cioè i suoi
-# processi, e quelli della CLI di prima dell'utente del ruolo quando l'utente non ha altre sessioni
-# tmux; con altre sessioni (un utente per insieme di app può servire più progetti), un processo
-# della CLI fuori dalla sessione ha un'appartenenza incerta e il comando rifiuta prima di cambiare
-# qualcosa, dicendo l'intervento a mano. Un cambio fallito a metà non si ripristina da solo: il
+# processi, e quelli della CLI di prima dell'utente del ruolo venuti da lei, con la sua
+# DEVLOOP_ROLE_SESSION nell'ambiente (start-role.sh la mette nella sessione, e i demoni la
+# ereditano). Quelli venuti da un'altra sessione dei ruoli restano: un utente per insieme di app
+# può servire più progetti. Un processo della CLI senza la sessione da cui viene ha
+# un'appartenenza incerta, anche quando l'utente non ha altre sessioni aperte, e il comando
+# rifiuta prima di cambiare qualcosa, dicendo l'intervento a mano. Un cambio fallito a metà non si ripristina da solo: il
 # comando si ferma, esce con 2 e scrive nell'output e nel journal (logger -t devloop-role) la
 # copia, i passi fatti e quello fallito; start-role.sh lascia aperta la sessione per la diagnosi.
 # I messaggi non stampano token né credenziali (i controlli ne leggono solo la forma), e quelli
@@ -1036,6 +1039,8 @@ esac
 ROLE_SECTION="Il cambio di CLI dei ruoli (#753)"
 # Quanto role aspetta, al più, che escano i processi residui dopo SIGTERM, prima di SIGKILL.
 ROLE_KILL_WAIT=10
+# Dove si legge l'ambiente dei processi (proc_session).
+ROLE_PROC=/proc
 
 # rnote TESTO: una riga dell'output e del journal (logger -t devloop-role), con il progetto.
 rnote() {
@@ -1055,8 +1060,9 @@ rdie() {
 # - set NUOVO CHIAVE=VALORE...: scrive in NUOVO FILE con quelle chiavi della tabella cambiate,
 #   sul posto (i commenti e le altre chiavi restano).
 # - remove NUOVO: scrive in NUOVO FILE senza la tabella.
-# - add NUOVO (CHIAVE=VALORE... | --from COPIA): scrive in NUOVO FILE con la tabella in fondo, dalle
-#   chiavi o da quella di COPIA.
+# - add NUOVO (CHIAVE=VALORE... | --from COPIA [CHIAVE=VALORE...]): scrive in NUOVO FILE con la
+#   tabella in fondo, dalle chiavi o da quella di COPIA, con quelle chiavi cambiate (le altre,
+#   come max_merges_per_day, restano).
 # - latest: stampa la copia più recente (config.local.toml.role-*.bak della directory di FILE)
 #   che ha la tabella; esce con 4 senza.
 # - has-app: esce con 0 se FILE ha [apps.RUOLO].
@@ -1225,6 +1231,8 @@ elif op == 'add':
         expected = table(copy, items[1])
         if expected is None:
             fail(4, f'{items[1]} non ha [roles.{role}]')
+        expected = dict(expected)
+        expected.update(pairs(items[2:]))
     else:
         expected = pairs(items)
     if lines and not lines[-1].endswith('\n'):
@@ -1255,10 +1263,37 @@ has_session() {
     sudo -u "$1" -H -- tmux has-session -t "=$2" >/dev/null 2>&1
 }
 
-# other_sessions UTENTE SESSIONE: le altre sessioni tmux di UTENTE, separate da spazi.
-other_sessions() {
-    { sudo -u "$1" -H -- tmux list-sessions -F '#{session_name}' 2>/dev/null || true; } \
-        | { grep -vxF -- "$2" || true; } | tr '\n' ' ' | sed 's/ *$//'
+# proc_session PID: la sessione dei ruoli da cui viene il processo PID, DEVLOOP_ROLE_SESSION del
+# suo ambiente (ROLE_PROC/PID/environ), che start-role.sh mette nella sessione e che la CLI e i
+# suoi demoni ereditano; nulla se non ce l'ha o non si legge.
+proc_session() {
+    local file=$ROLE_PROC/$1/environ
+    [ -r "$file" ] || return 0
+    { tr '\0' '\n' <"$file" 2>/dev/null \
+        | awk '/^DEVLOOP_ROLE_SESSION=/ { sub(/^[^=]*=/, ""); print; exit }'; } || true
+}
+
+# classify_procs UTENTE SESSIONE CLI: i processi di CLI di UTENTE fuori dalla sessione (quelli di
+# in_session esclusi), per appartenenza, separati da spazi: in mine quelli venuti dalla SESSIONE
+# del progetto, in foreign quelli venuti da un'altra sessione dei ruoli (un altro progetto dello
+# stesso utente: restano), in unknown quelli senza la sessione da cui vengono (appartenenza
+# incerta). L'assenza di altre sessioni tmux non prova nulla: i demoni sopravvivono alla loro.
+classify_procs() {
+    local user=$1 session=$2 cli=$3 pid mark
+    mine='' foreign='' unknown=''
+    [ -n "$cli" ] || return 0
+    for pid in $(cli_procs "$user" "$cli"); do
+        [[ " $in_session " == *" $pid "* ]] && continue
+        mark=$(proc_session "$pid")
+        if [ "$mark" = "$session" ]; then
+            mine="$mine $pid"
+        elif [ -n "$mark" ]; then
+            foreign="$foreign $pid"
+        else
+            unknown="$unknown $pid"
+        fi
+    done
+    mine=${mine# } foreign=${foreign# } unknown=${unknown# }
 }
 
 # cli_procs UTENTE CLI: i processi di UTENTE il cui programma, o il primo argomento (node …/claude),
@@ -1301,32 +1336,34 @@ session_pids() {
 }
 
 # cleanup_check UTENTE SESSIONE CLI: prima di cambiare qualcosa, i processi residui della CLI di
-# prima sono attribuibili alla sessione del progetto. In_session i processi della sessione. Un
-# processo di CLI fuori dalla sessione, con altre sessioni tmux di UTENTE, ha un'appartenenza
-# incerta (può servire un altro progetto): rifiuta, senza nessuna modifica, con l'intervento.
+# prima sono attribuibili. In_session i processi della sessione; fuori, classify_procs. Un
+# processo di CLI fuori dalla sessione senza la sessione da cui viene ha un'appartenenza incerta
+# (può servire un altro progetto dello stesso utente, o venire da una sessione avviata prima di
+# #753): rifiuta, senza nessuna modifica, con l'intervento. Quelli di un'altra sessione restano.
 cleanup_check() {
-    local user=$1 session=$2 cli=$3 pid outside='' others
+    local user=$1 session=$2 cli=$3
     in_session=$(session_pids "$user" "$session")
-    [ -n "$cli" ] || return 0
-    for pid in $(cli_procs "$user" "$cli"); do
-        [[ " $in_session " == *" $pid "* ]] || outside="$outside $pid"
-    done
-    outside=${outside# }
-    [ -n "$outside" ] || return 0
-    others=$(other_sessions "$user" "$session")
-    if [ -n "$others" ]; then
-        rdie "processi di $cli di $user fuori dalla sessione $session ($outside), con altre sessioni di $user aperte ($others): non si sa di quale sessione siano, e il comando non li termina. Nessuna modifica: overlay, servizio e sessioni restano come sono. A mano: vedere i processi (ps -o pid,args -p ${outside// /,}), terminare quelli residui di questo ruolo (sudo kill <pid>), poi ripetere il comando (ops/README.md, \"$ROLE_SECTION\")"
+    classify_procs "$user" "$session" "$cli"
+    if [ -n "$unknown" ]; then
+        rdie "processi di $cli di $user fuori dalla sessione $session, senza la sessione dei ruoli da cui vengono ($unknown): possono servire un altro progetto di $user, o venire da una sessione avviata prima di #753, e il comando non li termina. Nessuna modifica: overlay, servizio e sessioni restano come sono. A mano: vedere i processi (ps -o pid,args -p ${unknown// /,}), terminare quelli residui di questo ruolo (sudo kill <pid>), poi ripetere il comando (ops/README.md, \"$ROLE_SECTION\")"
     fi
-    printf 'devloop: processi di %s di %s fuori dalla sessione %s (%s), senza altre sessioni di %s: residui di questo ruolo, si terminano dopo la chiusura della sessione\n' \
-        "$cli" "$user" "$session" "$outside" "$user"
+    if [ -n "$foreign" ]; then
+        printf 'devloop: processi di %s di %s venuti da un'"'"'altra sessione dei ruoli (%s): non sono di questo progetto, restano\n' \
+            "$cli" "$user" "$foreign"
+    fi
+    if [ -n "$mine" ]; then
+        printf 'devloop: processi di %s di %s fuori dalla sessione %s, venuti da lei (%s): residui di questo ruolo, si terminano dopo la chiusura della sessione\n' \
+            "$cli" "$user" "$session" "$mine"
+    fi
 }
 
 # close_role UTENTE SESSIONE CLI: chiude la sessione (tmux kill-session) e termina i processi
-# residui attribuibili: quelli della sessione rimasti, e quelli della CLI di prima se UTENTE non ha
-# altre sessioni (SIGTERM, poi SIGKILL dopo ROLE_KILL_WAIT secondi). 1, con il motivo in
-# close_why, se la sessione non si chiude o restano processi.
+# residui attribuibili: quelli della sessione rimasti, e quelli della CLI di prima venuti dalla
+# sessione (classify_procs), mai quelli di un'altra (SIGTERM, poi SIGKILL dopo ROLE_KILL_WAIT
+# secondi). 1, con il motivo in close_why, se la sessione non si chiude, se un processo ha
+# un'appartenenza incerta o se restano processi.
 close_role() {
-    local user=$1 session=$2 cli=$3 pid pids='' left='' others deadline
+    local user=$1 session=$2 cli=$3 pids='' left='' deadline
     close_why=''
     if has_session "$user" "$session"; then
         sudo -u "$user" -H -- tmux kill-session -t "=$session" >/dev/null 2>&1 || true
@@ -1340,22 +1377,14 @@ close_role() {
     fi
     # shellcheck disable=SC2086  # i pid, separati da spazi
     [ -z "$in_session" ] || pids=$(alive "$user" $in_session)
-    if [ -n "$cli" ]; then
-        others=$(other_sessions "$user" "$session")
-        for pid in $(cli_procs "$user" "$cli"); do
-            [[ " $pids " == *" $pid "* ]] && continue
-            if [ -z "$others" ]; then
-                pids="$pids $pid"
-            else
-                left="$left $pid"
-            fi
-        done
-    fi
-    pids=${pids# }
-    if [ -n "$left" ]; then
-        close_why="processi di $cli di $user fuori dalla sessione ($left), con altre sessioni di $user aperte ($others): appartenenza incerta, non terminati"
+    classify_procs "$user" "$session" "$cli"
+    if [ -n "$unknown" ]; then
+        close_why="processi di $cli di $user fuori dalla sessione, senza la sessione dei ruoli da cui vengono ($unknown): appartenenza incerta, non terminati"
         return 1
     fi
+    pids="$pids $mine"
+    pids=${pids# }
+    pids=${pids% }
     if [ -z "$pids" ]; then
         printf 'devloop: nessun processo residuo di %s\n' "$user"
         return 0
@@ -1747,9 +1776,14 @@ if [ "$1" = role ]; then
             fi
             overlay_tool has-app "$overlay" coordinator >/dev/null \
                 || die "l'overlay non ha [apps.coordinator]: il coordinatore firma con la sua app, che va preparata prima (ops/README.md, passo 10: setup-coordinator.sh)"
-            source=''
+            # La tabella dell'ultima copia dell'overlay che ce l'ha, quella che disable ha salvato:
+            # enable la ripristina, anche con --cli e --model, che ne cambiano solo name, kind,
+            # provider e model; le altre chiavi, come max_merges_per_day, restano come
+            # l'operatore le aveva (finding R1-3 della PR #772). Senza copia, le quattro chiavi.
+            source=$(overlay_tool latest "$overlay" coordinator) || source=''
+            keys=()
             if [ -z "$cli" ]; then
-                source=$(overlay_tool latest "$overlay" coordinator) \
+                [ -n "$source" ] \
                     || die "nessuna copia dell'overlay con [roles.coordinator]: indicare --cli e --model"
                 line=$(overlay_tool get "$source" coordinator) \
                     || die "la copia $source: [roles.coordinator] non si legge: indicare --cli e --model"
@@ -1759,6 +1793,10 @@ if [ "$1" = role ]; then
                     *) die "l'ultima copia dell'overlay ($source) ha il coordinatore con $cli, non ammessa: indicare --cli claude|codex e --model" ;;
                 esac
                 printf 'devloop: la tabella dell'"'"'ultima copia dell'"'"'overlay, %s: CLI %s, modello %s\n' "$source" "$cli" "$model"
+            elif [ -n "$source" ]; then
+                keys=("name=$cli-coordinator" "kind=$cli" "provider=$provider" "model=$model")
+                printf 'devloop: la tabella dell'"'"'ultima copia dell'"'"'overlay, %s, con CLI %s, modello %s, fornitore %s; le altre chiavi restano\n' \
+                    "$source" "$cli" "$model" "$provider"
             fi
             if session_open coordinator; then
                 die "la sessione $session di $user è aperta, con il coordinatore spento: chiuderla (sudo -u $user -H tmux kill-session -t =$session) e ripetere"
@@ -1767,7 +1805,7 @@ if [ "$1" = role ]; then
             [ -z "$why" ] || die "$why"
             role_check coordinator "$cli"
             if [ "$dry" = 1 ]; then
-                printf 'devloop: [dry-run] salverei una copia di %s e rimetterei [roles.coordinator]: CLI %s, modello %s, fornitore %s\n' "$overlay" "$cli" "$model" "$provider"
+                printf 'devloop: [dry-run] salverei una copia di %s e rimetterei [roles.coordinator]: CLI %s, modello %s, fornitore %s%s\n' "$overlay" "$cli" "$model" "$provider" "${source:+, le altre chiavi dalla copia $source}"
                 printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start)\n' "$SERVICE_NAME"
                 printf 'devloop: [dry-run] avvierei la sessione con %s --params %s coordinator, aspettando il primo battito\n' "$script" "$params"
                 printf 'devloop: [dry-run] scriverei al supervisore che il coordinamento torna condiviso\n'
@@ -1775,7 +1813,7 @@ if [ "$1" = role ]; then
             fi
             rnote "role enable coordinator ($author): rimetto [roles.coordinator] (CLI $cli, modello $model)"
             if [ -n "$source" ]; then
-                overlay_change add --from "$source"
+                overlay_change add --from "$source" "${keys[@]}"
             else
                 overlay_change add "name=$cli-coordinator" "kind=$cli" "provider=$provider" "model=$model"
             fi

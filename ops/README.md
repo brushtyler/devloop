@@ -260,7 +260,9 @@ utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso co
      `profile`): `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"` e
      `sandbox_mode = "workspace-write"`, con `[sandbox_workspace_write] writable_roots` solo
      dentro il perimetro; mai `--dangerously-bypass-approvals-and-sandbox` né una configurazione
-     che spenga la sandbox;
+     che spenga la sandbox. Vale la configurazione che Codex carica nel clone: un
+     `.codex/config.toml` del repository gestito prevale su quello della home, e il controllo lo
+     legge;
    - agy non è ammessa per supervisore e coordinatore finché non è provata: `role switch --cli agy`
      rifiuta. Per l'agent dell'host se ne verifica solo l'installazione.
 
@@ -289,10 +291,14 @@ utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso co
 `--dry-run` esegue i soli controlli, che non cambiano nulla, e mostra i passi senza eseguirli.
 
 **Processi residui.** Si terminano solo i processi attribuibili alla sessione del progetto: i suoi,
-e quelli della CLI di prima dell'utente del ruolo quando l'utente non ha altre sessioni tmux. Un
-utente di ruolo può servire più progetti dello stesso insieme di app (#643): con un'altra sessione
-aperta, un processo della CLI fuori dalla sessione ha un'appartenenza incerta, e il comando
-rifiuta il cambio prima di modificare overlay, servizio o sessioni, dicendo l'intervento a mano.
+e quelli della CLI di prima dell'utente del ruolo venuti da lei. `start-role.sh` mette nell'ambiente
+della sessione `DEVLOOP_ROLE_SESSION`, il suo nome, che la CLI e i suoi demoni ereditano e
+conservano anche dopo la chiusura della sessione; il comando lo legge nell'ambiente di ogni
+processo. Un utente di ruolo può servire più progetti dello stesso insieme di app (#643): i
+processi venuti dalla sessione di un altro progetto restano, anche quando quella sessione è già
+chiusa, e un processo della CLI senza la sessione da cui viene (avviato a mano, o da una sessione
+avviata prima di #753) ha un'appartenenza incerta: il comando rifiuta il cambio prima di modificare
+overlay, servizio o sessioni, dicendo l'intervento a mano.
 Per `role switch host` si chiude solo la sessione dell'agent dell'host: i processi dell'utente
 dell'operatore restano.
 
@@ -344,8 +350,10 @@ Sono due cose diverse:
   senza coordinatore e da quando, con i messaggi archiviati, rimandando alla sezione del suo
   runbook *Without the coordinator*; il riepilogo all'operatore nell'output e nel journal. Da quel
   momento il watchdog e la sentinella non si aspettano più il coordinatore. **`role enable
-  coordinator`** fa l'inverso: rimette `[roles.coordinator]` con `--cli` e `--model`, o con la
-  tabella dell'ultima copia che la contiene, riavvia il servizio, avvia la sessione aspettando il
+  coordinator`** fa l'inverso: rimette `[roles.coordinator]` dalla tabella dell'ultima copia che la
+  contiene, con `--cli` e `--model` che ne cambiano solo `name`, `kind`, `provider` e `model` (le
+  altre chiavi, come `max_merges_per_day`, restano come erano; senza copia, le sole quattro
+  chiavi, e servono `--cli` e `--model`), riavvia il servizio, avvia la sessione aspettando il
   primo battito e avvisa il supervisore che il coordinamento torna condiviso. Valgono solo per il
   coordinatore: un progetto senza il supervisore non c'è. Togliere la tabella a mano resta
   possibile, ma il comando è la via raccomandata.

@@ -1862,6 +1862,13 @@ al tag successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-
    devloop --project <progetto> role status
    ```
 
+Le sessioni dei ruoli aperte prima di questo passo restano: le sessioni che `start-role.sh` avvia da
+qui in poi portano nell'ambiente la sessione da cui vengono i loro processi, e `role` termina solo
+i processi residui della CLI che la portano. Al primo `role` su un ruolo avviato prima, un demone
+della CLI rimasto fuori dalla sessione (per esempio `codex app-server`) ha un'appartenenza incerta:
+il comando rifiuta senza cambiare nulla e dice i processi, che l'operatore controlla e termina a
+mano prima di ripetere.
+
 I ruoli li sposta, li ferma e li spegne solo l'operatore, di persona: l'agent dell'host non esegue
 `role switch`, `stop`, `start`, `disable` né `enable`, nemmeno per provarli, salvo `--dry-run`, che
 non cambia nulla, e `role status`.

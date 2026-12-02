@@ -456,9 +456,11 @@ EOF
 #   del progetto e locali della DIRECTORY, l'ultima che lo dice vince), mai bypassPermissions, e
 #   additionalDirectories solo dentro il PERIMETRO; codex Auto-review con la sandbox attiva
 #   (approval_policy = "on-request", approvals_reviewer = "auto_review", o "guardian_subagent"
-#   nelle versioni che lo chiamano così, sandbox_mode = "workspace-write", dal profilo di
-#   `profile` se c'è), mai danger-full-access né il bypass di approvazioni e sandbox, e
-#   [sandbox_workspace_write] writable_roots solo dentro il PERIMETRO.
+#   nelle versioni che lo chiamano così, sandbox_mode = "workspace-write"), mai
+#   danger-full-access né il bypass di approvazioni e sandbox, e [sandbox_workspace_write]
+#   writable_roots solo dentro il PERIMETRO, nella configurazione che Codex carica nella
+#   DIRECTORY: ~/.codex/config.toml, poi i .codex/config.toml del progetto dalla sua radice (la
+#   directory con .git più vicina) alla DIRECTORY, che prevalgono, poi il profilo di `profile`.
 # Il PERIMETRO sono le directory in cui il ruolo può scrivere: la directory di lavoro, il clone
 # dei token, la casella fra i ruoli. agy non è ammessa per supervisore e coordinatore finché non è
 # provata; per l'agent dell'host se ne verifica solo l'installazione. Stampa una riga per
@@ -612,39 +614,90 @@ else:
     else:
         todo(f'la fiducia nella directory di lavoro: in ~/.codex/config.toml, [projects."{workdir}"] '
              'trust_level = "trusted"')
-    effective = dict(config)
-    profile = config.get('profile')
-    profiles = config.get('profiles')
+    # The configuration Codex loads in the working directory, not only the home's: the
+    # .codex/config.toml of the project, from its root (the nearest directory with .git, else the
+    # working directory alone) down to the working directory, override the home's, the closest
+    # last; then the profile of `profile` (#753, finding R1-1 of PR #772). The trust stays in the
+    # home's file alone, where Codex reads it.
+    origin = {}
+
+    def merge(base, over, label):
+        for key, value in over.items():
+            if isinstance(value, dict) and isinstance(base.get(key), dict):
+                base[key] = merge(dict(base[key]), value, None)
+            else:
+                base[key] = value
+            if label:
+                origin[key] = label
+        return base
+
+    effective = merge({}, config, '~/.codex/config.toml')
+    real_workdir = os.path.realpath(workdir)
+    chain, directory = [], real_workdir
+    while True:
+        chain.append(directory)
+        if os.path.lexists(os.path.join(directory, '.git')):
+            break
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            chain = [real_workdir]
+            break
+        directory = parent
+    project_files = []
+    for directory in reversed(chain):
+        if directory == os.path.realpath(home):
+            continue
+        path = os.path.join(directory, '.codex/config.toml')
+        layer = load(path, 'toml')
+        if layer is None:
+            continue
+        label = short(os.path.join(workdir, os.path.relpath(path, real_workdir))) \
+            if directory == real_workdir else short(path)
+        if isinstance(layer, str):
+            todo(f'{label} {layer}: correggerlo')
+            sys.exit(1)
+        project_files.append(label)
+        merge(effective, layer, label)
+    profile = effective.get('profile')
+    profiles = effective.get('profiles')
     if isinstance(profile, str) and isinstance(profiles, dict) \
             and isinstance(profiles.get(profile), dict):
-        effective.update(profiles[profile])
+        merge(effective, profiles[profile], f'il profilo {profile} di {origin.get("profiles")}')
+
+    def source(key):
+        return f' ({origin[key]})' if key in origin else ''
+
     problems = []
     if effective.get('approval_policy') != 'on-request':
         problems.append(f'approval_policy è {json.dumps(effective.get("approval_policy"))}, non '
-                        '"on-request"')
+                        f'"on-request"{source("approval_policy")}')
     if effective.get('approvals_reviewer') not in ('auto_review', 'guardian_subagent'):
         problems.append(f'approvals_reviewer è {json.dumps(effective.get("approvals_reviewer"))}, '
-                        'non "auto_review" (Auto-review)')
+                        f'non "auto_review" (Auto-review){source("approvals_reviewer")}')
     if effective.get('sandbox_mode') != 'workspace-write':
         problems.append(f'sandbox_mode è {json.dumps(effective.get("sandbox_mode"))}, non '
-                        '"workspace-write"')
+                        f'"workspace-write"{source("sandbox_mode")}')
     for key, value in effective.items():
         if 'dangerously' in key and value:
-            problems.append(f'{key} è attivo')
+            problems.append(f'{key} è attivo{source(key)}')
     write = effective.get('sandbox_workspace_write')
     write = write if isinstance(write, dict) else {}
     extra = write.get('writable_roots') or []
     for entry in (extra if isinstance(extra, list) else [extra]):
         if not isinstance(entry, str) or not entry.startswith('/') or not inside(entry, roots):
             problems.append(f'writable_roots concede la scrittura fuori dal perimetro del ruolo: '
-                            f'{entry!r}')
+                            f'{entry!r}{source("sandbox_workspace_write")}')
+    where = '~/.codex/config.toml'
+    if project_files:
+        where += ', e in ' + ', '.join(project_files) + ' del progetto, che prevale,'
     if problems:
-        todo('il modo di approvazione: Auto-review con la sandbox attiva, in ~/.codex/config.toml '
+        todo(f'il modo di approvazione: Auto-review con la sandbox attiva, in {where} '
              'approval_policy = "on-request", approvals_reviewer = "auto_review" e sandbox_mode = '
              '"workspace-write", con [sandbox_workspace_write] writable_roots solo dentro il '
              'perimetro (' + '; '.join(problems) + ')')
     else:
-        ok('modo di approvazione: Auto-review con la sandbox attiva')
+        ok('modo di approvazione: Auto-review con la sandbox attiva'
+           + (f' (con {", ".join(project_files)} del progetto)' if project_files else ''))
 sys.exit(1 if missing else 0)
 EOF
 }

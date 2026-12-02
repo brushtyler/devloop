@@ -7171,9 +7171,13 @@ done''')
     is-active) [ ! -e {q(str(self.tmp / 'inactive'))} ] ;;
     *) echo "systemctl $*" >> "$OPS_TEST_CALLS" ;;
 esac''')
+        # The environment of the processes (DEVLOOP_ROLE_SESSION), in self.proc/<pid>/environ.
+        self.proc = self.tmp / 'proc'
+        self.proc.mkdir()
         text = self.command.read_text()
         for old, new in (('\nSTART_CHECK=5\n', '\nSTART_CHECK=0\n'),
-                         ('\nROLE_KILL_WAIT=10\n', '\nROLE_KILL_WAIT=1\n')):
+                         ('\nROLE_KILL_WAIT=10\n', '\nROLE_KILL_WAIT=1\n'),
+                         ('\nROLE_PROC=/proc\n', f'\nROLE_PROC={q(str(self.proc))}\n')):
             self.assertIn(old, text)
             text = text.replace(old, new)
         self.command.write_text(text)
@@ -7187,6 +7191,14 @@ esac''')
     def processes(self, user, *lines):
         """The processes of ``user``, "pid ppid args"."""
         (self.procs / user).write_text(''.join(f'{line}\n' for line in lines))
+
+    def came_from(self, session, *pids):
+        """The processes ``pids`` came from the tmux session ``session``: DEVLOOP_ROLE_SESSION
+        in their environment, as start-role.sh puts it in the session (#753)."""
+        for pid in pids:
+            (self.proc / str(pid)).mkdir(exist_ok=True)
+            (self.proc / str(pid) / 'environ').write_bytes(
+                b'PATH=/usr/bin:/bin\0DEVLOOP_ROLE_SESSION=' + session.encode() + b'\0HOME=/x\0')
 
     def backups(self):
         return sorted(self.state_dir.glob('config.local.toml.role-*.bak'))
@@ -7230,11 +7242,12 @@ esac''')
     def test_role_switch_moves_the_role_waiting_for_the_actions_in_progress(self):
         self.role_project()
         # The session of the supervisor with Claude Code, and a process of claude of its user
-        # left outside it: the user has no other session, so it is the role's.
+        # left outside it, which came from the session: it is the role's.
         (self.sessions / 'supervisor-set').mkdir()
         (self.sessions / 'supervisor-set/devloop-supervisor-widget').write_text('101\n')
         self.processes('supervisor-set', '101 1 bash -c role-wait', '102 101 claude --model x',
                        '200 1 /home/s/.local/bin/claude --resume', '300 1 bash other')
+        self.came_from('devloop-supervisor-widget', 200)
         # An action of devloop in progress, which the stop waits for.
         self.action.write_text('running')
         timer = threading.Timer(1.0, self.action.write_text, ('finita',))
@@ -7288,6 +7301,7 @@ esac''')
         # the processes of the CLI it leaves.
         self.processes('coordinator-set', '400 1 codex app-server --listen unix://',
                        '402 1 bash other')
+        self.came_from('devloop-coordinator-widget', 400, 401)
         done = self.role('switch', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.table('coordinator'), {
@@ -7350,20 +7364,47 @@ esac''')
     def test_role_switch_refuses_processes_of_uncertain_membership_before_any_change(self):
         self.role_project()
         self.open_session('supervisor')
-        # The same user serves another project too: a claude outside the session may be its.
-        self.open_session('supervisor', name='gadget')
-        self.processes('supervisor-set', '500 1 claude --model x')
+        # The same user serves another project too: a claude outside the session, without the
+        # session it came from, may be its; with or without the session of the other project
+        # open (finding R1-2 of PR #772: its daemons outlive it).
+        for gadget_open in (True, False):
+            with self.subTest(gadget_open=gadget_open):
+                gadget = self.open_session('supervisor', name='gadget')
+                if not gadget_open:
+                    gadget.unlink()
+                self.processes('supervisor-set', '500 1 claude --model x')
+                done = self.role('switch', 'supervisor', '--cli', 'codex', '--model',
+                                 'gpt-6.1-sol')
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn('processi di claude di supervisor-set fuori dalla sessione '
+                              'devloop-supervisor-widget, senza la sessione dei ruoli da cui '
+                              'vengono (500): possono servire un altro progetto di '
+                              'supervisor-set', done.stderr)
+                self.assertIn('Nessuna modifica', done.stderr)
+                self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+                self.assertEqual(self.backups(), [])
+                self.assertEqual(self.mutating_calls(), [
+                    f'start-role --params {self.copy}/params.env --check --cli codex supervisor'])
+                self.calls.unlink()
+
+    def test_role_switch_leaves_the_processes_of_another_project(self):
+        # Finding R1-2 of PR #772: widget and gadget share the user of the supervisor, and only
+        # the session of widget is open; a claude that came from the session of gadget, closed
+        # since, is not widget's: the switch of widget leaves it, and terminates only its own.
+        self.role_project()
+        self.open_session('supervisor')
+        self.processes('supervisor-set', '502 1 claude --model x', '503 1 claude --resume')
+        self.came_from('devloop-supervisor-gadget', 502)
+        self.came_from('devloop-supervisor-widget', 503)
         done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
-        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-        self.assertIn('processi di claude di supervisor-set fuori dalla sessione '
-                      'devloop-supervisor-widget (500), con altre sessioni di supervisor-set '
-                      'aperte (devloop-supervisor-gadget): non si sa di quale sessione siano',
-                      done.stderr)
-        self.assertIn('Nessuna modifica', done.stderr)
-        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
-        self.assertEqual(self.backups(), [])
-        self.assertEqual(self.mutating_calls(), [
-            f'start-role --params {self.copy}/params.env --check --cli codex supervisor'])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("processi di claude di supervisor-set venuti da un'altra sessione dei ruoli "
+                      '(502): non sono di questo progetto, restano', done.stdout)
+        self.assertIn('kill -TERM 503', self.mutating_calls())
+        self.assertNotIn('502', ' '.join(c for c in self.mutating_calls()
+                                         if c.startswith('kill ')))
+        self.assertEqual((self.procs / 'supervisor-set').read_text(),
+                         '502 1 claude --model x\n')
 
     def test_role_switch_failed_half_way_is_not_rolled_back_and_says_the_steps(self):
         self.role_project()
@@ -7384,6 +7425,7 @@ esac''')
         self.role_project()
         self.open_session('coordinator')
         self.processes('coordinator-set', '600 1 codex app-server')
+        self.came_from('devloop-coordinator-widget', 600)
         before = int(time.time())
         done = self.role('stop', 'coordinator')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -7476,6 +7518,42 @@ esac''')
         done = self.role('disable', 'coordinator')
         self.assertEqual(done.returncode, 2)
         self.assertIn('dopo devloop --project widget resume, ripetere', done.stderr)
+
+    def test_role_enable_with_cli_and_model_keeps_the_rest_of_the_saved_table(self):
+        # Finding R1-3 of PR #772: enable restores the table disable saved, and --cli and
+        # --model change only its four keys: the limit the operator lowered stays.
+        self.role_project()
+        done = self.role('disable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
+        done = self.role('enable', 'coordinator', '--cli', 'claude', '--model',
+                         'claude-opus-5-5', '--dry-run')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        [backup] = self.backups()
+        self.assertIn('[dry-run] salverei una copia di '
+                      f'{self.overlay} e rimetterei [roles.coordinator]: CLI claude, modello '
+                      'claude-opus-5-5, fornitore anthropic, le altre chiavi dalla copia '
+                      f'{backup}', done.stdout)
+        done = self.role('enable', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('le altre chiavi restano', done.stdout)
+        self.assertEqual(self.table('coordinator'), {
+            'name': 'claude-coordinator', 'kind': 'claude', 'provider': 'anthropic',
+            'model': 'claude-opus-5-5', 'max_merges_per_day': 5})
+        expected = tomllib.loads(self.ROLE_OVERLAY)
+        expected['roles']['coordinator'] = self.table('coordinator')
+        self.assertEqual(tomllib.loads(self.overlay.read_text()), expected)
+        # Without a copy, the four keys alone.
+        (self.sessions / 'coordinator-set/devloop-coordinator-widget').unlink()
+        self.overlay.write_text(self.ROLE_OVERLAY.split('[roles.coordinator]')[0]
+                                + '[apps.coordinator]\napp_id = 1\nslug = "c"\n')
+        for backup in self.backups():
+            backup.unlink()
+        done = self.role('enable', 'coordinator', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.table('coordinator'), {
+            'name': 'codex-coordinator', 'kind': 'codex', 'provider': 'openai',
+            'model': 'gpt-6.1-sol'})
 
     def test_role_switch_host_replaces_only_the_session_of_the_operator(self):
         self.role_project()
@@ -13753,6 +13831,8 @@ echo "$2:x:1000:"''')
         self.assertEqual(self.cli_args(self.clone)[0], 'claude')
         self.assertEqual((self.clone / 'cli-reap').read_text(), '1')
         self.assertIn(f' {reap} sh -c ', done.stdout)
+        # The session the processes came from (#753), which devloop role reads in them.
+        self.assertIn(' DEVLOOP_ROLE_SESSION=devloop-supervisor ', done.stdout)
         done = self.start('coordinator')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.cli_args(self.coordinator_clone)[0], 'codex')
@@ -14536,7 +14616,55 @@ class CliReadinessTests(unittest.TestCase):
         self.assertIn("writable_roots concede la scrittura fuori dal perimetro del ruolo: '/etc'",
                       done.stdout)
         self.assertIn(f'[projects."{self.workdir}"] trust_level = "trusted"', done.stdout)
+        # The .codex/config.toml of the project overrides the home's (finding R1-1 of PR #772):
+        # the check reads the configuration Codex loads in the working directory.
+        self.codex_ready()
+        project = self.workdir / '.codex/config.toml'
+        project.parent.mkdir()
+        for text, why in (
+                ('sandbox_mode = "danger-full-access"\napproval_policy = "never"\n',
+                 'sandbox_mode è "danger-full-access", non "workspace-write" '
+                 '(~/devloop/.codex/config.toml)'),
+                ('approval_policy = "never"\n',
+                 'approval_policy è "never", non "on-request" (~/devloop/.codex/config.toml)'),
+                ('[sandbox_workspace_write]\nwritable_roots = ["/etc"]\n',
+                 "writable_roots concede la scrittura fuori dal perimetro del ruolo: '/etc' "
+                 '(~/devloop/.codex/config.toml)'),
+                ('profile = "free"\n[profiles.free]\nsandbox_mode = "danger-full-access"\n',
+                 'sandbox_mode è "danger-full-access", non "workspace-write" (il profilo free '
+                 'di ~/devloop/.codex/config.toml)'),
+                ('approval_policy = [', '~/devloop/.codex/config.toml non è un TOML valido')):
+            with self.subTest(project=text):
+                project.write_text(text)
+                done = self.ready('codex')
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(why, done.stdout)
+                self.assertNotIn('ok: modo di approvazione', done.stdout)
+        # From the root of the project (the directory with .git) down to the working directory.
+        (self.workdir / '.git').mkdir()
+        sub = self.workdir / 'sub'
+        (sub / '.codex').mkdir(parents=True)
+        (sub / '.codex/config.toml').write_text('approvals_reviewer = "user"\n')
+        project.write_text('sandbox_mode = "workspace-write"\n')
+        self.workdir, workdir = sub, self.workdir
+        config = self.codex_ready()
+        done = self.ready('codex')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('approvals_reviewer è "user", non "auto_review" (Auto-review) '
+                      '(~/devloop/sub/.codex/config.toml)', done.stdout)
+        self.assertIn('in ~/.codex/config.toml, e in ~/devloop/.codex/config.toml, '
+                      '~/devloop/sub/.codex/config.toml del progetto, che prevale,', done.stdout)
+        # A project file with the admitted values is no problem.
+        (sub / '.codex/config.toml').write_text('approvals_reviewer = "auto_review"\n')
+        done = self.ready('codex')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('ok: modo di approvazione: Auto-review con la sandbox attiva (con '
+                      '~/devloop/.codex/config.toml, ~/devloop/sub/.codex/config.toml del '
+                      'progetto)', done.stdout)
+        self.workdir = workdir
+        config.unlink()
         # Without the login.
+        self.codex_ready()
         (self.home / '.codex/auth.json').unlink()
         self.assertIn('il login, interattivo: sudo -iu opsdry-supervisor, poi codex login',
                       self.ready('codex').stdout)
@@ -14646,7 +14774,13 @@ class RoleRunbookTests(unittest.TestCase):
             'i demoni di Codex (`codex app-server`)', 'aspettando il primo battito',
             '`journalctl -t devloop-role`',
             '`--dry-run` esegue i soli controlli, che non cambiano nulla',
-            'un processo della CLI fuori dalla sessione ha un\'appartenenza incerta',
+            '`start-role.sh` mette nell\'ambiente della sessione `DEVLOOP_ROLE_SESSION`',
+            'i processi venuti dalla sessione di un altro progetto restano',
+            'un processo della CLI senza la sessione da cui viene',
+            'ha un\'appartenenza incerta',
+            'dalla tabella dell\'ultima copia che la contiene, con `--cli` e `--model` che ne '
+            'cambiano solo `name`, `kind`, `provider` e `model`',
+            'Vale la configurazione che Codex carica nel clone',
             'rifiuta il cambio prima di modificare overlay, servizio o sessioni',
             'la sessione nuova non conosce la conversazione della precedente',
             '### Tornare alla CLI di prima',
