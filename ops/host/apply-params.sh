@@ -28,9 +28,10 @@ usage() {
     say "Uso: sudo bash $0 --params NUOVI --previous PRECEDENTI [--dry-run] [--yes]"
     say "     sudo bash $0 --params PARAMETRI --adopt FILE --revision REVISIONE [--dry-run] [--yes]"
     say
-    say '  --previous FILE    i parametri con cui sono installati i file (per esempio la copia di'
-    say '                     root WATCHDOG_OPS_DIR/params.env): rigenera i file che dipendono dai'
-    say '                     parametri, con i parametri di --params, dalla revisione registrata'
+    say '  --previous FILE    i parametri con cui sono installati i file, in una copia a parte che'
+    say '                     resta per il rollback (non una copia di root params.env, che lo'
+    say '                     script sostituisce): rigenera i file che dipendono dai parametri,'
+    say '                     con i parametri di --params, dalla revisione registrata'
     say '  --adopt FILE       registra la revisione di FILE, già installato, senza reinstallarlo:'
     say '                     con --revision, il commit da cui era stato installato, e con i'
     say '                     parametri di --params, quelli con cui era stato installato'
@@ -150,6 +151,14 @@ if [ -n "$ADOPT" ]; then
     step 'Fatto'
     exit 0
 fi
+
+# I parametri precedenti restano dopo la scrittura, per il rollback: non possono essere una delle
+# copie di root che lo script sostituisce con i parametri nuovi (né un link o un hard link a una).
+while IFS=$'\t' read -r dest _ source; do
+    [ "$source" = params ] && [ -e "$dest" ] || continue
+    ! [ "$PREVIOUS" -ef "$dest" ] \
+        || die "--previous $PREVIOUS è $dest, che lo script sostituisce con i parametri nuovi: il rollback non avrebbe più i parametri di prima. Usare una copia a parte (cp $dest <copia>; --previous <copia>): niente cambiato"
+done < <(ops_param_files)
 
 step "Parametri cambiati: da $PREVIOUS a $PARAMS_FILE"
 params_values "$PREVIOUS" >"$WORK/previous" || die "non riesco a leggere i parametri $PREVIOUS"

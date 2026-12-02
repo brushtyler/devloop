@@ -1899,8 +1899,10 @@ dell'installazione](#regole-degli-script):
 
 Un file che non è installato (per esempio i sudoers del coordinatore di un progetto che non lo ha)
 si salta. Come root, dal checkout dell'operatore, con il file dei parametri nuovi e quello con cui
-i file sono installati (per esempio la copia di root `WATCHDOG_OPS_DIR/params.env`, che è ancora
-quella di prima), prima con `--dry-run`:
+i file sono installati, prima con `--dry-run`. I parametri di prima vanno in una **copia a parte**,
+fatta prima di cambiare il parametro (per esempio `cp WATCHDOG_OPS_DIR/params.env <parametri di
+prima>`), che resta per il rollback: lo script rifiuta come `--previous` una delle copie di root
+`params.env`, che sostituisce con i parametri nuovi.
 
 ```bash
 sudo bash ops/host/apply-params.sh --params ops/params.env --previous <parametri di prima> --dry-run

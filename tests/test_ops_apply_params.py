@@ -215,6 +215,64 @@ class InstallRecordTests(ApplyParamsCase):
                   '"$OPS_DIR/host/sudoers-agent" || true', self.old)
         self.assertEqual(self.records()[str(self.files['agent'])][1], self.rev_a)
 
+    def agent_setup_block(self, start, end):
+        """The lines of setup-agent-user.sh of the checkout from the one that holds ``start`` to
+        the one before the next that holds ``end``, unchanged."""
+        lines = (self.checkout / 'ops/host/setup-agent-user.sh').read_text().splitlines()
+        first = next(i for i, line in enumerate(lines) if start in line)
+        last = next(i for i in range(first + 1, len(lines)) if end in lines[i])
+        return '\n'.join(lines[first:last])
+
+    def agent_setup(self, *blocks, then=''):
+        """The blocks of setup-agent-user.sh, run as the setup runs them, then ``then``."""
+        home = self.tmp / 'home/agent'
+        for sub in ('.codex', '.gemini/antigravity-cli'):
+            (home / sub).mkdir(parents=True, exist_ok=True)
+        script = '\n'.join(self.agent_setup_block(*block) for block in blocks)
+        return self.bash(f'AGENT_GROUP=agent\nSTATE=$STATE_PATH\n{script}\n{then}', self.old)
+
+    def test_the_direct_installs_of_the_agent_setup_are_recorded(self):
+        home = self.tmp / 'home/agent'
+        placeholder = ('    placeholder() {', '    for entry in "${AGENT_CLI_SEALED[@]}"; do')
+        codex = ('    CODEX_CONFIG=', 'step "codex: le skill di sistema')
+        agy = ('    AGY_SETTINGS=', 'step "Processi di')
+        # The placeholders, then codex's and agy's settings written over them, as on a home
+        # without them: the record follows the file to its final content.
+        self.agent_setup(placeholder,
+                         then='placeholder .codex/AGENTS.md\nplaceholder .gemini/settings.json\n'
+                              'placeholder .codex/config.toml\n'
+                              'placeholder .gemini/antigravity-cli/settings.json')
+        records = self.records()
+        for path, source in [('.codex/AGENTS.md', 'ops/host/setup-agent-user.sh'),
+                             ('.gemini/settings.json', 'ops/host/placeholder.json'),
+                             ('.codex/config.toml', 'ops/host/setup-agent-user.sh')]:
+            self.assertEqual(records[str(home / path)][1:4],
+                             [self.rev_a, source,
+                              hashlib.sha256((home / path).read_bytes()).hexdigest()], path)
+        self.agent_setup(codex, agy)
+        records = self.records()
+        for path in ('.codex/config.toml', '.gemini/antigravity-cli/settings.json'):
+            content = (home / path).read_bytes()
+            self.assertTrue(content, path)
+            self.assertEqual(records[str(home / path)][1:4],
+                             [self.rev_a, 'ops/lib.sh', hashlib.sha256(content).hexdigest()],
+                             path)
+        self.assertIn(b'memories = false', (home / '.codex/config.toml').read_bytes())
+        # A codex configuration that the setup does not write is not recorded.
+        (home / '.codex/config.toml').unlink()
+        self.record.unlink()
+        (home / '.codex/config.toml').write_text('[features]\nmemories = false\n')
+        self.agent_setup(codex)
+        self.assertNotIn(str(home / '.codex/config.toml'), self.records())
+
+    def test_the_codex_configuration_written_on_a_home_without_it_is_recorded(self):
+        home = self.tmp / 'home/agent'
+        self.agent_setup(('    CODEX_CONFIG=', 'step "codex: le skill di sistema'))
+        path = home / '.codex/config.toml'
+        self.assertIn(b'memories = false', path.read_bytes())
+        self.assertEqual(self.records()[str(path)][1:4],
+                         [self.rev_a, 'ops/lib.sh', hashlib.sha256(path.read_bytes()).hexdigest()])
+
     def test_dry_run_records_nothing(self):
         self.bash('DRY_RUN=1\nmkdir -p "$DEVLOOP_PROJECTS_DIR"\n'
                   'put_template "$DEVLOOP_PROJECT_FILE" 644 root devloop-command-project || true',
@@ -314,6 +372,41 @@ class ApplyParamsTests(ApplyParamsCase):
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn('è cambiato dopo l\'installazione', done.stdout)
         self.assertEqual(self.installed(), before)
+
+    def test_the_rollback_with_a_separate_copy_restores_the_files(self):
+        self.install()
+        before = self.installed()
+        previous = self.tmp / 'previous-copy.env'
+        shutil.copyfile(self.files['params'], previous)
+        new = self.new_params()
+        done = self.apply('--params', str(new), '--previous', str(previous), '--yes')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.files['params'].read_bytes(), new.read_bytes())
+        self.assertNotEqual(self.installed(), before)
+        # The rollback: the same command with the two files swapped.
+        done = self.apply('--params', str(previous), '--previous', str(new), '--yes')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn('nessun parametro cambiato', done.stdout)
+        self.assertEqual(self.installed(), before)
+        for key in ('project', 'dropin', 'supervisor', 'agent'):
+            self.assertEqual(self.records()[str(self.files[key])][3],
+                             hashlib.sha256(self.files[key].read_bytes()).hexdigest(), key)
+
+    def test_a_root_copy_of_the_parameters_as_previous_is_refused(self):
+        self.install()
+        link = self.tmp / 'previous-link.env'
+        link.symlink_to(self.files['params'])
+        hard = self.tmp / 'previous-hard.env'
+        os.link(self.files['params'], hard)
+        for previous in (self.files['params'], link, hard):
+            with self.subTest(str(previous)):
+                before = self.installed()
+                done = self.apply('--params', str(self.new_params()), '--previous',
+                                  str(previous), '--yes')
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn('copia a parte', done.stderr)
+                self.assertIn('niente cambiato', done.stderr)
+                self.assertEqual(self.installed(), before)
 
     def test_previous_parameters_that_are_not_the_installed_ones_are_refused(self):
         self.install()

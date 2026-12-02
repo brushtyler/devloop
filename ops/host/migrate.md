@@ -1924,9 +1924,12 @@ il file, sapendo che installa tutto dal suo checkout. Le copie dei parametri non
 **L'applicazione di un parametro cambiato**, dentro la manutenzione dell'host ([Ogni cambio con un
 passo sull'host](#ogni-cambio-con-un-passo-sullhost)), per il progetto i cui parametri cambiano:
 
-1. **i parametri nuovi**: una copia del file dei parametri in uso resta come `<parametri di
-   prima>` (oppure si usa la copia di root `WATCHDOG_OPS_DIR/params.env`, che è ancora quella di
-   prima), e il parametro si cambia in `<parametri>`;
+1. **i parametri nuovi**: prima di cambiare il parametro, una copia a parte del file dei
+   parametri in uso (`cp <parametri> <parametri di prima>`, fuori dalle copie di root dei
+   parametri) resta come `<parametri di prima>`, per la prova, la scrittura e il rollback; poi il
+   parametro si cambia in `<parametri>`. Non si usa come `<parametri di prima>` una copia di root
+   `params.env` (per esempio `WATCHDOG_OPS_DIR/params.env`): lo script la sostituisce con i
+   parametri nuovi, e il rollback non avrebbe più quelli di prima; lo script la rifiuta;
 
 2. **la prova**: le righe `ok: <file>: da <modello> della revisione <commit>, con i parametri
    nuovi` e il contenuto che scriverebbe, solo nei file che cambiano. Un `ERRORE` o un rifiuto
@@ -1948,7 +1951,7 @@ passo sull'host](#ogni-cambio-con-un-passo-sullhost)), per il progetto i cui par
 
 **Rollback**: lo stesso comando con i due file scambiati (`--params <parametri di prima>
 --previous <parametri>`), che rimette i file di prima dalla stessa revisione; poi gli stessi
-riavvii.
+riavvii. `<parametri di prima>` è la copia a parte del passo 1, rimasta com'era.
 
 ## Configurazione di ssdlc nel suo file di progetto
 

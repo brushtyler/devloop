@@ -291,10 +291,11 @@ class EquivalenceTests(unittest.TestCase):
 
         def before(paths):
             # Since #615 a file under ops/ or docs/devloop/roles/ selects test_ops.py too: a
-            # change of ssdlc's values, not of the code.
+            # change of ssdlc's values, not of the code. The rule is a prefix, so it selects
+            # every module named test_ops*.py (test_ops_apply_params.py since #740).
             chosen = set(old.select_modules(paths, modules))
             if any(p.startswith(('ops/', 'docs/devloop/roles/')) for p in paths):
-                chosen.add('test_ops.py')
+                chosen.update(m for m in modules if m.startswith('test_ops'))
             return sorted(chosen)
 
         for path in files:
