@@ -73,7 +73,9 @@ class ReadmeStructureTests(unittest.TestCase):
         ci = docs.plan_section(DEVELOPMENT, 'CI', root=docs.ROOT)
         docs.assert_documented(self, ci, ['The minimum supported version is Python 3.11',
                                           '`shutil.rmtree` with `onerror`',
-                                          'Both workflows run on Python 3.12 only'],
+                                          '`test.yml` runs the suite on Python 3.12 and on '
+                                          'Python 3.11, with the job `Unit Tests (Python 3.11)`',
+                                          '`devloop.yml` stays on Python 3.12'],
                                issues=[736])
 
     def test_every_documentation_page_stays_reachable_from_the_readme(self):
