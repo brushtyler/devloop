@@ -1,42 +1,147 @@
-"""The README is a compact index of the product (issue #242, ADR 0003 I6). Since R1 of ADR 0007
-(#538) the product is devloop: the local engine, its getting-started guide and its documents left
-``main``."""
+"""The README presents devloop to newcomers and indexes its documentation (ADR 0009, Q16, #790).
+
+Its length is guarded by ADR 0009's dual word limit (section 4.5, P10 and P12): passing with a
+warning line above ``SOFT_WORD_LIMIT``, and failing above ``HARD_WORD_LIMIT``.
+"""
+import io
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
+from pathlib import Path
 
 import doc_contracts as docs
 
 README = docs.ROOT / 'README.md'
 DEVELOPMENT = 'docs/development.md'
+SOFT_WORD_LIMIT = 1500
+HARD_WORD_LIMIT = 2000
+_HOST_PATH = re.compile(r'(?:^|[\s`("\'])/(?:home|etc|var/lib|usr/local/lib|run|root)/')
+
+
+def word_count(text):
+    """Count whitespace-separated tokens in ``text``, as ``wc -w`` does (ADR 0009, section 4.5)."""
+    return len(text.split())
+
+
+def check_word_limit(case, text, *, soft=SOFT_WORD_LIMIT, hard=HARD_WORD_LIMIT,
+                     name='README.md', stream=None):
+    """Enforce the dual word limit: warn over ``soft`` without failing, fail over ``hard``."""
+    words = word_count(text)
+    if words > hard:
+        case.fail(f'{name}: {words} words, over the hard limit of {hard} (soft {soft})')
+    if words > soft:
+        out = sys.stderr if stream is None else stream
+        print(f'{name}: {words} words, over the soft limit of {soft} (hard {hard})', file=out)
+    return words
+
+
+class WordLimitTests(unittest.TestCase):
+    def test_under_or_at_soft_limit_passes_quietly(self):
+        for count in (1, SOFT_WORD_LIMIT):
+            buf = io.StringIO()
+            words = check_word_limit(self, ' '.join(['word'] * count), stream=buf)
+            self.assertEqual(words, count)
+            self.assertEqual(buf.getvalue(), '')
+
+    def test_between_soft_and_hard_limit_warns_without_failing(self):
+        for count in (SOFT_WORD_LIMIT + 1, HARD_WORD_LIMIT):
+            buf = io.StringIO()
+            words = check_word_limit(self, ' '.join(['word'] * count), stream=buf)
+            self.assertEqual(words, count)
+            self.assertIn(f'README.md: {count} words, over the soft limit of {SOFT_WORD_LIMIT} '
+                          f'(hard {HARD_WORD_LIMIT})', buf.getvalue())
+
+    def test_over_hard_limit_fails(self):
+        buf = io.StringIO()
+        with self.assertRaises(AssertionError) as ctx:
+            check_word_limit(self, ' '.join(['word'] * (HARD_WORD_LIMIT + 1)), stream=buf)
+        self.assertIn(f'README.md: {HARD_WORD_LIMIT + 1} words, over the hard limit of '
+                      f'{HARD_WORD_LIMIT} (soft {SOFT_WORD_LIMIT})', str(ctx.exception))
+        self.assertEqual(buf.getvalue(), '')
+
+    def test_soft_limit_warning_is_visible_in_unittest_and_run_tests(self):
+        expected = (f'README.md: {SOFT_WORD_LIMIT + 1} words, over the soft limit of '
+                    f'{SOFT_WORD_LIMIT} (hard {HARD_WORD_LIMIT})')
+        tests_dir = str(Path(__file__).resolve().parent)
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            (tmp / 'scripts').mkdir()
+            (tmp / 'tests').mkdir()
+            shutil.copy(docs.ROOT / 'scripts' / 'run-tests.py', tmp / 'scripts' / 'run-tests.py')
+            (tmp / 'tests' / 'test_soft_limit.py').write_text(textwrap.dedent(f'''\
+                import sys, unittest
+                class SoftLimitNoticeTest(unittest.TestCase):
+                    def test_over_soft_limit_warns_and_passes(self):
+                        sys.path.insert(0, {tests_dir!r})
+                        from test_readme_structure import SOFT_WORD_LIMIT, check_word_limit
+                        check_word_limit(self, ' '.join(['word'] * (SOFT_WORD_LIMIT + 1)))
+            '''), encoding='utf-8')
+            serial = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'],
+                                    cwd=tmp, capture_output=True, text=True, timeout=60)
+            parallel = subprocess.run([sys.executable, 'scripts/run-tests.py', '-j', '1'],
+                                      cwd=tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertIn(expected, serial.stderr)
+        self.assertEqual(parallel.returncode, 0, parallel.stdout)
+        self.assertIn(expected, parallel.stdout)
 
 
 class ReadmeStructureTests(unittest.TestCase):
-    def test_the_readme_is_compact(self):
-        lines = README.read_text().splitlines()
-        self.assertLessEqual(len(lines), 120)
+    def test_the_readme_stays_within_its_word_limits(self):
+        check_word_limit(self, README.read_text(encoding='utf-8'))
 
-    def test_the_readme_presents_devloop_with_an_explicit_status(self):
-        components = docs.plan_section('README.md', 'Components', root=docs.ROOT)
-        docs.assert_documented(self, components, ['devloop', '`devloop/`', '`core/`'])
-        self.assertEqual(components.missing(['Local engine', '`orchestrator.py`']),
-                         ['Local engine', '`orchestrator.py`'])
-        intro = README.read_text().split('\n## ', 1)[0]
-        for phrase in ('ssdlc-engine-final', '(docs/adr/0007-da-ssdlc-a-devloop.md)'):
+    def test_the_readme_presents_devloop_without_history(self):
+        text = README.read_text(encoding='utf-8')
+        self.assertEqual(text.splitlines()[0], '# devloop')
+        for forbidden in ('github.com/brushtyler/ssdlc', '**History.**',
+                          'The project started as **ssdlc**', 'ssdlc-engine-final',
+                          '.ssdlc/', '## Direction', '## Components'):
+            self.assertNotIn(forbidden, text)
+        self.assertIsNone(_HOST_PATH.search(text), 'README.md must not contain real host paths')
+
+        intro = text.split('\n## ', 1)[0]
+        for phrase in ('explicit authority of an operator', 'independent reviewers',
+                       '`SOURCE_REPO=brushtyler/devloop`', '(docs/devloop/quickstart.md)'):
             self.assertIn(phrase, intro)
-        status = docs.plan_section('README.md', 'Status', root=docs.ROOT)
+
+        loop = docs.plan_section('README.md', 'How an issue becomes a merged PR', root=docs.ROOT)
+        self.assertIn('```mermaid', text)
+        docs.assert_documented(self, loop, [
+            'mermaid', 'agent:ready', 'agent:working', 'agent:review', 'agent:changes',
+            'agent:ready-to-merge', 'agent:needs-operator', 'operator'])
+
+        controls = docs.plan_section('README.md', 'What you control', root=docs.ROOT)
+        docs.assert_documented(self, controls, [
+            'agent:ready', 'agent:review', 'agent:changes', 'agent:ready-to-merge',
+            'agent:needs-operator', '/devloop approve', '/devloop fix', '/devloop rereview',
+            '/devloop retry', '/devloop grant-round', '(docs/devloop/guide.md'])
+
+        setup = docs.plan_section('README.md', 'Set up devloop on a new project', root=docs.ROOT)
+        docs.assert_documented(self, setup, [
+            'SOURCE_REPO=brushtyler/devloop', 'ops/params.env.example', 'STATE_DIR',
+            '(docs/devloop/quickstart.md#1-parameters)', '(docs/devloop/quickstart.md#9-start)'])
+
+        trouble = docs.plan_section('README.md', 'When something goes wrong', root=docs.ROOT)
+        docs.assert_documented(self, trouble, [
+            'agent:needs-operator', '/devloop retry', '/devloop grant-round', '/devloop fix',
+            '/devloop rereview', 'resume', '(docs/devloop/guide.md#'])
+
+        status = docs.plan_section('README.md', 'Status and limits', root=docs.ROOT)
         docs.assert_documented(self, status, [
-            'devloop is how this repository is developed, and it is configured for it',
-            'Merges are explicit',
-            'Cost accounting is partial'])
-        # ADR 0007, R4 (#541): the README is devloop's, with a paragraph on the history.
-        self.assertEqual(README.read_text().splitlines()[0], '# devloop')
-        self.assertNotIn('github.com/brushtyler/ssdlc', README.read_text())
-        for phrase in ('`SOURCE_REPO=brushtyler/devloop`', '**History.**',
-                       'The project started as **ssdlc**',
-                       'renamed from `brushtyler/ssdlc` to `brushtyler/devloop`'):
-            self.assertIn(phrase, intro)
-        direction = docs.plan_section('README.md', 'Direction', root=docs.ROOT)
-        docs.assert_documented(self, direction, ['ADR 0007', 'R1', 'ssdlc-engine-final',
-                                                 'brushtyler/devloop'])
+            'Agent reviews do not replace operator judgment',
+            'Merges are explicit by default',
+            'Single Linux host',
+            'Cost accounting is partial',
+            'ops/host/ssdlc/project.toml'], issues=[14, 43])
+
+        audience = docs.plan_section('README.md', 'Documentation by audience', root=docs.ROOT)
+        docs.assert_documented(self, audience, [
+            'devloop/', 'core/', 'Operator', 'Installer', 'Roles', 'Developers', 'Decisions',
+            '(docs/adr/README.md)', '(docs/devloop.md)'])
 
     def test_the_development_guide_is_linked_and_covers_its_scope(self):
         # Issue #246 (ADR 0003, I9): tests, documentation tests, devloop CI, map, pinned controller.
@@ -64,7 +169,7 @@ class ReadmeStructureTests(unittest.TestCase):
     def test_the_minimum_python_version_is_declared(self):
         # Issue #736: Python 3.11 is the minimum supported version, in the README, in the
         # installation guide and in the development guide, with the workflows that test it.
-        status = docs.plan_section('README.md', 'Status', root=docs.ROOT)
+        status = docs.plan_section('README.md', 'Status and limits', root=docs.ROOT)
         docs.assert_documented(self, status, ['with Python 3.11 or later, the minimum supported '
                                               'version'])
         platform = docs.plan_section('ops/README.md', 'Piattaforma verificata', root=docs.ROOT)

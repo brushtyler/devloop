@@ -12,7 +12,7 @@ those of the versioned ``tests/durations.json``, written from a full run: a fres
 in CI, has no local history. A module whose duration is above SPLIT_SECONDS is split by test class when ``units``
 allows it, so its classes run in different workers. A module with no duration in either file stays
 whole, since each class would repeat the imports and fixtures of the module, and is estimated at
-0.5 seconds per test. Each worker repeats the same discover and runs only its parts. The summary at the end gives the total, the slowest modules and the output of every
+0.5 seconds per test. Each worker repeats the same discover and runs only its parts. The summary at the end gives the total, the slowest modules, any ``stderr`` written by a module (such as soft-limit warnings from passing tests) and the output of every
 failed module, aggregated per module even when it was split; the exit code is non-zero if any test
 failed or a worker did not finish.
 
@@ -130,6 +130,29 @@ def units(child):
     return groups if len(groups) > 1 else None
 
 
+class _Tee:
+    """Forward writes to ``target`` while recording a copy in ``buf``."""
+
+    def __init__(self, target, buf):
+        self._target = target
+        self._buf = buf
+
+    def write(self, data):
+        self._buf.write(data)
+        return self._target.write(data)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        self._buf.flush()
+        self._target.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._target, name)
+
+
 def worker(children, parts, results_file, expected_file):
     """Run each part: ``(i, None)`` is ``children[i]``, ``(i, u)`` its class ``units(...)[u]``.
     ``children`` comes from the discover in WORKER_BOOT."""
@@ -144,14 +167,20 @@ def worker(children, parts, results_file, expected_file):
     suites = [children[i] if u is None else unittest.TestSuite(split[i][u]) for i, u in parts]
     with open(results_file, 'a', encoding='utf-8') as out:
         for (index, unit), suite in zip(parts, suites):
-            stream = io.StringIO()
+            stream, stderr = io.StringIO(), io.StringIO()
             start = time.monotonic()
-            result = unittest.TextTestRunner(stream=stream, verbosity=1).run(suite)
+            saved_stderr = sys.stderr
+            sys.stderr = _Tee(saved_stderr, stderr)
+            try:
+                result = unittest.TextTestRunner(stream=stream, verbosity=1).run(suite)
+            finally:
+                sys.stderr = saved_stderr
             # One Python literal per line, read back with ast.literal_eval: json is not loaded yet.
             out.write(repr(dict(index=index, unit=unit, run=result.testsRun,
                                 ok=result.wasSuccessful(), skipped=len(result.skipped),
                                 seconds=round(time.monotonic() - start, 1),
-                                output=stream.getvalue())) + '\n')
+                                output=stream.getvalue(),
+                                stderr=stderr.getvalue())) + '\n')
             out.flush()
     return 0
 
@@ -260,7 +289,8 @@ def main(argv):
         return dict(run=sum(r['run'] for r in found), ok=all(r['ok'] for r in found),
                     skipped=sum(r.get('skipped', 0) for r in found),
                     seconds=round(sum(r['seconds'] for r in found), 1),
-                    output='\n'.join(r['output'].rstrip() for r in found))
+                    output='\n'.join(r['output'].rstrip() for r in found),
+                    stderr='\n'.join(s for r in found if (s := r.get('stderr', '').rstrip())))
 
     start = time.monotonic()
     rows, problems, printed = {}, [], set()
@@ -324,6 +354,9 @@ def main(argv):
     # keeps one FAILED MODULE line per failed module (devloop/localtests.py reads them).
     # A module with only some parts done (its worker died) is reported if one of them failed.
     reported = {i: m for i in range(len(children)) if (m := module(i, partial=True)) is not None}
+    noted = [i for i, m in sorted(reported.items()) if m['stderr']]
+    for i in noted:
+        print(f'\n{"-" * 70}\nMODULE STDERR {labels[i]}\n{"-" * 70}\n{reported[i]["stderr"]}')
     failed = [i for i, m in sorted(reported.items()) if not m['ok']]
     for i in failed:
         print(f'\n{"=" * 70}\nFAILED MODULE {labels[i]}\n{"=" * 70}\n{reported[i]["output"].rstrip()}')

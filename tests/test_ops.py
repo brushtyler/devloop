@@ -622,7 +622,8 @@ class DevloopPathsGuideTests(unittest.TestCase):
         return commands.index(command)
 
     def test_the_guides_link_it_and_it_has_its_parts(self):
-        for path in ('README.md', 'ops/README.md', 'docs/devloop/guide.md',
+        # ADR 0009 Q16 (#790) moved the host-path migration history out of README.md.
+        for path in ('ops/README.md', 'docs/devloop/guide.md',
                      'docs/devloop/reference.md', 'docs/adr/0007-da-ssdlc-a-devloop.md'):
             with self.subTest(path=path):
                 self.assertIn('migrate.md#percorsi-devloop-e-istanza-devloopdevloop-563',
