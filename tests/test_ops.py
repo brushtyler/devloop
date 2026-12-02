@@ -13854,9 +13854,11 @@ echo "$2:x:1000:"''')
         name, user, path, args = self.cli_args(self.coordinator_clone)
         self.assertEqual((name, user), ('codex', FAKE_COORDINATOR))
         self.assertTrue(path.startswith(f'{self.home}/coordinator/.local/bin:'), path)
-        self.assertEqual(args[:2], ['--model', 'gpt-6.1-sol'])
-        self.assertEqual(len(args), 3)
-        self.assert_prompt(args[2], 'coordinator')
+        # The sandbox and the approval the check verifies, imposed over every file of
+        # configuration (findings R1-1 and R2-1 of PR #772).
+        self.assertEqual(args[:-1], ['--model', 'gpt-6.1-sol', '--sandbox', 'workspace-write',
+                                     '--ask-for-approval', 'on-request'])
+        self.assert_prompt(args[-1], 'coordinator')
         self.assertIn(f'tmux new-session -d -s devloop-coordinator -c {self.coordinator_clone} '
                       'env', [c.rstrip() for c in self.mutating_calls()])
         self.assertFalse((self.home / 'coordinator' / 'cli-args').exists())
@@ -14115,8 +14117,10 @@ echo "$2:x:1000:"''')
                 name, _, _, args = self.cli_args(directory)
                 self.assertEqual(name, cli)
                 prompt = args[-1]
-                self.assertEqual(args[:-1], ['--model', args[1]] + (['-i'] if cli == 'agy'
-                                                                    else []))
+                self.assertEqual(args[:-1], ['--model', args[1]] + (
+                    ['-i'] if cli == 'agy' else ['--sandbox', 'workspace-write',
+                                                 '--ask-for-approval', 'on-request']
+                    if cli == 'codex' else []))
                 runbook = (self.checkout / 'docs/devloop/roles' / f'{role}.md').read_text()
                 self.assertTrue(prompt.endswith('\n\n' + runbook.rstrip('\n')))
                 self.assertTrue(prompt.startswith(f'You hold the role "{role}" of devloop'))
@@ -14704,6 +14708,46 @@ class CliReadinessTests(unittest.TestCase):
                       'progetto)', done.stdout)
         self.workdir = workdir
         config.unlink()
+        # The root of the project follows project_root_markers of the home's file (finding R2-1
+        # of PR #772): with a marker above the Git clone, the .codex/config.toml of that root is
+        # loaded too, as Codex does.
+        shutil.rmtree(self.workdir / '.codex')
+        shutil.rmtree(sub)
+        above = self.home / '.codex/config.toml'
+        above_root = self.tmp / 'roles'
+        self.workdir = above_root / 'devloop'
+        (self.workdir / '.git').mkdir(parents=True)
+        (above_root / '.role-root').write_text('')
+        (above_root / '.codex').mkdir()
+        (above_root / '.codex/config.toml').write_text(
+            'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n')
+        for top, refused in (('', False),
+                             ('project_root_markers = [".role-root"]\n', True),
+                             ('project_root_markers = [".git", ".role-root"]\n', False),
+                             ('project_root_markers = []\n', False)):
+            with self.subTest(markers=top):
+                self.codex_ready(top)
+                done = self.ready('codex')
+                if refused:
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn('sandbox_mode è "danger-full-access", non "workspace-write" '
+                                  f'({above_root}/.codex/config.toml)', done.stdout)
+                    self.assertIn('approval_policy è "never", non "on-request"', done.stdout)
+                    self.assertNotIn('ok: modo di approvazione', done.stdout)
+                else:
+                    # The nearest marker wins; an empty list, the working directory alone.
+                    self.assertEqual(done.returncode, 0, done.stdout)
+        # A value that is not a list of names is refused, not guessed.
+        for top in ('project_root_markers = ".role-root"\n', 'project_root_markers = [""]\n',
+                    'project_root_markers = ["/srv"]\n'):
+            with self.subTest(markers=top):
+                self.codex_ready(top)
+                done = self.ready('codex')
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn('project_root_markers di ~/.codex/config.toml è', done.stdout)
+                self.assertNotIn('ok: modo di approvazione', done.stdout)
+        above.unlink()
+        self.workdir = workdir
         # Without the login.
         self.codex_ready()
         (self.home / '.codex/auth.json').unlink()

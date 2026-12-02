@@ -321,6 +321,14 @@ case $CLI in
     codex) COMMAND=(codex --model "$MODEL") ;;
     agy) COMMAND=(agy --model "$MODEL" -i) ;;
 esac
+# Supervisore e coordinatore con Codex (#753, finding R1-1 e R2-1 della PR #772): la sandbox e
+# l'approvazione che il controllo dei prerequisiti verifica si impongono anche all'avvio, con le
+# opzioni della CLI, che prevalgono su ogni file di configurazione (della home, del progetto, dei
+# profili): un file che il controllo non vede non spegne la sandbox né le approvazioni.
+# L'approvazione la decide ancora Auto-review (approvals_reviewer) della configurazione.
+if [ "$CLI" = codex ] && [ "$ROLE" != host ]; then
+    COMMAND+=(--sandbox workspace-write --ask-for-approval on-request)
+fi
 
 # Una sessione per ruolo e per progetto (#629): con PROJECT devloop-<ruolo>-<progetto>, così le
 # sessioni dello stesso ruolo di due progetti dell'host hanno nomi distinti; senza PROJECT

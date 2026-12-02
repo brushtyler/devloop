@@ -460,7 +460,10 @@ EOF
 #   danger-full-access né il bypass di approvazioni e sandbox, e [sandbox_workspace_write]
 #   writable_roots solo dentro il PERIMETRO, nella configurazione che Codex carica nella
 #   DIRECTORY: ~/.codex/config.toml, poi i .codex/config.toml del progetto dalla sua radice (la
-#   directory con .git più vicina) alla DIRECTORY, che prevalgono, poi il profilo di `profile`.
+#   directory più vicina con uno dei project_root_markers di ~/.codex/config.toml, per default
+#   .git; con la lista vuota la DIRECTORY sola) alla DIRECTORY, che prevalgono, poi il profilo di
+#   `profile`. start-role.sh impone comunque sandbox e approvazione all'avvio di codex per
+#   supervisore e coordinatore, sopra ogni file.
 # Il PERIMETRO sono le directory in cui il ruolo può scrivere: la directory di lavoro, il clone
 # dei token, la casella fra i ruoli. agy non è ammessa per supervisore e coordinatore finché non è
 # provata; per l'agent dell'host se ne verifica solo l'installazione. Stampa una riga per
@@ -615,8 +618,8 @@ else:
         todo(f'la fiducia nella directory di lavoro: in ~/.codex/config.toml, [projects."{workdir}"] '
              'trust_level = "trusted"')
     # The configuration Codex loads in the working directory, not only the home's: the
-    # .codex/config.toml of the project, from its root (the nearest directory with .git, else the
-    # working directory alone) down to the working directory, override the home's, the closest
+    # .codex/config.toml of the project, from its root (below; without one, the working
+    # directory alone) down to the working directory, override the home's, the closest
     # last; then the profile of `profile` (#753, finding R1-1 of PR #772). The trust stays in the
     # home's file alone, where Codex reads it.
     origin = {}
@@ -632,11 +635,23 @@ else:
         return base
 
     effective = merge({}, config, '~/.codex/config.toml')
+    # The root of the project as Codex finds it (finding R2-1 of PR #772): the nearest directory,
+    # from the working directory up, with one of project_root_markers of the home's file (by
+    # default .git); with an empty list, the working directory alone. A value Codex would not
+    # take as a list of names is refused, rather than guessed.
+    markers = config.get('project_root_markers', ['.git'])
+    if not isinstance(markers, list) or not all(
+            isinstance(m, str) and m and not m.startswith('/') for m in markers):
+        todo(f'project_root_markers di ~/.codex/config.toml è {json.dumps(markers)}: una lista di '
+             'nomi di file o directory (per default [".git"]), correggerlo')
+        sys.exit(1)
     real_workdir = os.path.realpath(workdir)
     chain, directory = [], real_workdir
     while True:
         chain.append(directory)
-        if os.path.lexists(os.path.join(directory, '.git')):
+        if not markers:
+            break
+        if any(os.path.lexists(os.path.join(directory, m)) for m in markers):
             break
         parent = os.path.dirname(directory)
         if parent == directory:

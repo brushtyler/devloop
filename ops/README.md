@@ -261,8 +261,11 @@ utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso co
      `sandbox_mode = "workspace-write"`, con `[sandbox_workspace_write] writable_roots` solo
      dentro il perimetro; mai `--dangerously-bypass-approvals-and-sandbox` né una configurazione
      che spenga la sandbox. Vale la configurazione che Codex carica nel clone: un
-     `.codex/config.toml` del repository gestito prevale su quello della home, e il controllo lo
-     legge;
+     `.codex/config.toml` del progetto, dalla sua radice (la directory più vicina con uno dei
+     `project_root_markers` di `~/.codex/config.toml`, per default `.git`) al clone, prevale su
+     quello della home, e il controllo lo legge. In più `start-role.sh` avvia codex per
+     supervisore e coordinatore con `--sandbox workspace-write --ask-for-approval on-request`,
+     che prevalgono su ogni file;
    - agy non è ammessa per supervisore e coordinatore finché non è provata: `role switch --cli agy`
      rifiuta. Per l'agent dell'host se ne verifica solo l'installazione.
 
