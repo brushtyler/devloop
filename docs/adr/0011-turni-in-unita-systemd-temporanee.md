@@ -1,4 +1,4 @@
-# ADR 0010: ogni turno in un'unità systemd temporanea, con un limite di memoria per turno
+# ADR 0011: ogni turno in un'unità systemd temporanea, con un limite di memoria per turno
 
 - **Stato:** proposto.
 - **Fase:** design (#747), per l'attuazione di #742.
