@@ -52,6 +52,11 @@
 # manutenzione dal …, sezioni …, scadenza …»; alla scadenza, se nessuno l'ha chiusa, una volta,
 # la riga "allarme all'operatore:" (l'avviso con devloop notify lo manda il timer
 # devloop-maintenance@<progetto>.timer, come root, che sopravvive a un riavvio).
+# Un ruolo fermato dall'operatore con `devloop role stop` (#753: COORDINATION_DIR/rest/<ruolo>.stopped,
+# di root, ops_role_stopped di lib.sh) resta fermo, e si segnala come gli altri: il ruolo serve, e
+# qualcuno deve riavviarlo. L'avviso dice però la causa, «fermato dall'operatore» con l'ora e
+# l'autore, invece di un ruolo caduto; il file conta solo se è stato scritto non prima dell'ultimo
+# battito e dell'ultimo riposo del ruolo.
 # Controlla solo i ruoli accesi (#751): il supervisore con [roles.supervisor] come tabella, il
 # coordinatore con [roles.coordinator]. Non legge l'overlay: i due flag li legge dal file roles del
 # flusso degli eventi (ops_enabled_roles), che scrivono devloop run al suo avvio e
@@ -376,10 +381,30 @@ state() {
         return 0
     fi
     if rest "$1"; then
+        stopped "$1"
         return 0
     fi
     beat "$1" || return 1
     BEAT_KEY=$BEAT_STATE
+    stopped "$1"
+}
+
+# stopped ROLE: ROLE fermo o in anomalia, fermato dall'operatore con `devloop role stop` (#753):
+# il file di root rest/ROLE.stopped, scritto non prima dell'ultimo battito e dell'ultimo riposo
+# del ruolo (un ruolo riavviato a mano dopo lo stop ha battuto dopo, e il file è vecchio). Il
+# ruolo resta fermo, un'anomalia fuori dalla pausa: cambia solo la causa nell'avviso.
+stopped() {
+    local mark at who last=0 beat_at='' rest_at
+    [ "$BEAT_STATE" = fermo ] || [ "$BEAT_STATE" = anomalia ] || return 0
+    mark=$(ops_role_stopped "$1") || return 0
+    read -r at who <<<"$mark"
+    [ -f "$BEATS/$1" ] && read -r beat_at _ <"$BEATS/$1" 2>/dev/null \
+        && [[ $beat_at =~ ^[0-9]{1,12}$ ]] && last=$beat_at
+    rest_at=$(ops_rest_start "$1") && [ "$rest_at" -gt "$last" ] && last=$rest_at
+    [ "$at" -ge "$last" ] || return 0
+    BEAT_STATE=fermo
+    BEAT_KEY="fermo@operatore-$at"
+    BEAT_WHY="fermato dall'operatore con devloop role stop alle $(utc "$at") ($who), non caduto; lo riavvia l'operatore con devloop role start"
 }
 
 # I ruoli accesi (#751), dal flusso degli eventi: senza, un errore dell'installazione.
@@ -426,8 +451,9 @@ fi
 OLD=$(cat "$STATE/last" 2>/dev/null || printf 'supervisor=ok coordinator=ok')
 say "$WHO: supervisore $SUPERVISOR_STATE ($SUPERVISOR_WHY), coordinatore $COORDINATOR_STATE ($COORDINATOR_WHY)"
 
-# bad KEY: lo stato di chiave KEY è da segnalare (fermo, o a riposo con un'anomalia).
-bad() { [[ $1 == fermo || $1 == anomalia@* ]]; }
+# bad KEY: lo stato di chiave KEY è da segnalare (fermo, anche dall'operatore, #753, o a riposo
+# con un'anomalia).
+bad() { [[ $1 == fermo || $1 == fermo@* || $1 == anomalia@* ]]; }
 # alarms STATO: la parte da segnalare di uno stato salvato ("supervisor=… coordinator=…"): la
 # chiave di ogni ruolo fermo o in anomalia, "ok" per gli altri. Un ruolo che entra in riposo, o
 # ne esce, non ripete l'avviso dell'altro.

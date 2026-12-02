@@ -2617,6 +2617,17 @@ service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md
 A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
 next start of `devloop run` or the next setup.
 
+The operator does it with one command of the host (#753): `devloop --project <project> role
+disable coordinator` and `role enable coordinator` change the overlay with a copy of it, restart
+the service, close or start the session and tell the supervisor. The same command moves the
+supervisor or the coordinator to another CLI (`role switch`, after checking that the CLI is
+ready for the user of the role: installed, logged in, trusted in the working directory, with an
+approval mode the operator admitted), and stops or starts a role without touching the
+configuration (`role stop`, `role start`: a role stopped so is still expected, and the watchdog
+reports it stopped «by the operator»). The role keeps its GitHub app whatever CLI runs it; the
+internal roles of devloop are not the command's. The procedure is in [ops/README.md, «Il cambio
+di CLI dei ruoli»](../../ops/README.md#il-cambio-di-cli-dei-ruoli-753).
+
 ## Notices to the operator
 
 Without them the operator learns that devloop needs them only by looking at GitHub (#593).

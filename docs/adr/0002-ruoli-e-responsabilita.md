@@ -341,6 +341,48 @@ Fino a quelle implementazioni devloop si comporta come in modalità `off`: non m
 
 - L'approvazione di questo ADR, con il merge della sua PR.
 - L'assegnazione dei ruoli, compresi il coordinatore e il cambio dell'agent che fa da supervisore.
+  Il cambio della CLI di supervisore e coordinatore, e l'accensione e lo spegnimento del
+  coordinatore, li fa l'operatore con il comando dell'host, alle condizioni del punto sotto.
+- **Il comando dell'host per i ruoli e i modi di approvazione ammessi** (modificata il 2026-12-01 da
+  #753, con le decisioni dell'operatore nei commenti
+  [dei default](https://github.com/brushtyler/devloop/issues/753#issuecomment-7311610093),
+  [della policy di fiducia e dei modi di approvazione](https://github.com/brushtyler/devloop/issues/753#issuecomment-7311772525)
+  e [di `role stop`, `disable` ed `enable`](https://github.com/brushtyler/devloop/issues/753#issuecomment-7311893207),
+  approvate con i `/devloop approve`
+  [del 2026-12-01](https://github.com/brushtyler/devloop/issues/753#issuecomment-7320479853) e
+  [di `disable` ed `enable`](https://github.com/brushtyler/devloop/issues/753#issuecomment-7329826716)):
+  - `devloop --project <progetto> role switch`, con `role start`, `role stop`, `role disable` e
+    `role enable`, cambia `[roles.supervisor]` e `[roles.coordinator]` dell'overlay del
+    progetto: identità del ruolo (`name`), CLI (`kind`), `model` e `provider`; `disable` toglie la
+    tabella e `enable` la rimette. Lo esegue solo root, come `pause`, `resume` e `maintenance`,
+    mai un ruolo o un agent. Le autorità del ruolo (`parse_supervisor`, `parse_coordinator`)
+    seguono la presenza della tabella;
+  - l'app GitHub del ruolo non cambia: il ruolo firma sempre con la sua app, qualunque CLI lo
+    esegua;
+  - ogni cambio salva prima una copia dell'overlay e scrive nel journal valori vecchi e nuovi; il
+    dispatcher lo registra comunque come cambio di chiavi di fiducia al riavvio;
+  - i ruoli interni del servizio (implementer, reviewer, controllo di prontezza, advisory,
+    conclave) restano fuori dal comando;
+  - la sessione del ruolo approva da sola i comandi solo entro questo perimetro: la directory di
+    lavoro del ruolo (il suo clone), la casella fra i ruoli, dove il ruolo scrive anche in
+    `to-operator/` ma non la legge (la lettura di `to-operator/` resta a root), gli script dei
+    token del ruolo (`scripts/supervisor-token.py`, `scripts/coordinator-token.py`) e i comandi
+    che il runbook del ruolo prevede. Modi ammessi: per Claude Code la modalità auto; per Codex
+    Auto-review con la sandbox attiva, mai `--dangerously-bypass-approvals-and-sandbox` né una
+    configurazione che spenga la sandbox; agy non è ammessa per i ruoli finché non è provata, e
+    `role switch --cli agy` per supervisore e coordinatore rifiuta. Nessun modo ammesso spegne del
+    tutto la sandbox o concede scritture fuori dal perimetro; il controllo dei prerequisiti del
+    comando verifica la configurazione dell'utente del ruolo e rifiuta un modo non ammesso;
+  - `role stop` ferma il ruolo senza toccare la configurazione: il ruolo resta atteso, e il
+    watchdog lo riporta fermo, con la causa «fermato dall'operatore»; `role disable` e `role
+    enable` cambiano l'assetto del progetto (#751) e avvisano il ruolo che resta;
+  - default: `role switch host` sostituisce la sola sessione dell'agent dell'host, dell'utente
+    dell'operatore, senza toccare overlay e servizio; si terminano solo i processi attribuibili
+    alla sessione del progetto, e con un processo di appartenenza incerta il comando rifiuta prima
+    di cambiare qualcosa; un cambio fallito a metà non si ripristina da solo, e il comando dice la
+    copia, i passi fatti e lo stato.
+
+  La procedura è in [ops/README.md](../../ops/README.md#il-cambio-di-cli-dei-ruoli-753).
 - La scelta della modalità di merge e la sua attivazione, globale o per livello.
 - Restano valide tutte le decisioni riservate dell'ADR 0001.
 
