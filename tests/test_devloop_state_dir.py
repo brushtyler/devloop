@@ -121,9 +121,9 @@ class OldEngineTests(unittest.TestCase):
         return text[start:] if end < 0 else text[start:end]
 
     def test_the_documentation_says_so(self):
+        # ADR 0009 Q16 (#790) moved the ssdlc -> devloop history out of README.md; the guarantee
+        # stays in ops/README.md, ADR 0007, ops/host/migrate.md and docs/devloop/reference.md.
         for path, phrases in (
-                ('README.md', ('`ssdlc-engine-final`', 'devloop neither reads nor writes `.ssdlc/`',
-                               'are not touched')),
                 ('ops/README.md', ('`ssdlc-engine-final`', 'devloop non legge né scrive `.ssdlc/`',
                                    'nessuno script e nessun passo li tocca')),
                 ('docs/adr/0007-da-ssdlc-a-devloop.md', (
