@@ -2086,7 +2086,15 @@ dell'host"), per ogni progetto che tocca. La regola vale per ogni sezione, anche
 non la ripetono:
 
 - **passo zero**, come root, prima del primo comando della sezione: `devloop --project <progetto>
-  maintenance start "<sezioni>"`, con i titoli delle sezioni che si eseguono. Ferma il servizio
+  maintenance start "<sezioni>"`, con i titoli delle sezioni che si eseguono. `<sezioni>` è **un
+  solo argomento, su una riga, di al massimo 300 caratteri**, senza caratteri di controllo
+  (#734): i titoli senza il prefisso `## `, uniti su una riga (per esempio separati da virgole).
+  Con una locale non UTF-8 la shell conta i byte, e una lettera accentata o un trattino lungo
+  valgono più di un carattere. Fra virgolette doppie la shell esegue un titolo con backtick come
+  sostituzione di comando ed espande `$`: se i titoli contengono backtick o `$`, l'argomento va
+  fra virgolette singole (`'<sezioni>'`), con ogni apostrofo dei titoli scritto `'\''`. Oltre il
+  limite `start` si rifiuta: non si accorciano i titoli e non si divide il passo in più
+  manutenzioni, ci si ferma e si chiede all'operatore. Ferma il servizio
   (il `systemctl stop <SERVICE_NAME>` della sezione trova il servizio già fermo) e i ruoli
   aspettano in manutenzione. Se `start` si rifiuta (una manutenzione o una pausa già aperte, o
   l'overlay del progetto senza `rest_dir = "<COORDINATION_DIR>/rest"` in `[run]`, #729) o non
