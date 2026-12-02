@@ -1,6 +1,6 @@
 # ADR 0009: secondo audit della documentazione di devloop e struttura con limiti di crescita
 
-- **Stato:** proposto. Le decisioni riservate le ha prese l'operatore il 2026-12-01 e il 2026-12-02 ([sotto](#decisioni-riservate-alloperatore)), salvo i punti aperti; l'approvazione è il merge (modificata il 2026-12-02 da #789).
+- **Stato:** approvato dall'operatore con il merge della PR #756 (2026-12-01), modificato il 2026-12-02 da #789 con le decisioni P9-P13 ([sotto](#decisioni-riservate-alloperatore)); resta aperto il criterio di Q8 (P4) (modificata il 2026-12-02 da #789).
 - **Sostituisce:** l'[ADR 0003](0003-struttura-della-documentazione.md), che all'approvazione riceve solo la riga di stato «superato dall'ADR 0009».
 - **Fase:** design (#755).
 - **Data:** 2026-12-01.
@@ -29,7 +29,7 @@
   - **per i ruoli** il runbook intero è il primo messaggio di ogni sessione (ops/host/start-role.sh:226-254): il coordinatore parte con 59 KB di istruzioni, quasi metà del limite del kernel oltre il quale `start-role.sh` rifiuta di avviare la sessione (ops/host/start-role.sh:256-264, 128 KiB);
   - **per la coerenza** convivono frasi valide e superate, la stessa regola scritta in più posti con parole diverse, e descrizioni che presuppongono un solo assetto dei ruoli (#751).
 
-Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. **Sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera della documentazione, e riprende dall'ADR 0003 ciò che resta valido. Le scelte che spettano all'operatore sono in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore), decise il 2026-12-01 e il 2026-12-02, salvo i punti aperti (modificata il 2026-12-02 da #789). L'attuazione si fa dopo, con issue separate (sezione 5).
+Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. **Sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera della documentazione, e riprende dall'ADR 0003 ciò che resta valido. Le scelte che spettano all'operatore sono in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore), decise il 2026-12-01, con l'approvazione dell'ADR nel merge della PR #756, e il 2026-12-02 (P9-P13, con #789), salvo il criterio di Q8 (P4), ancora aperto (modificata il 2026-12-02 da #789). L'attuazione si fa dopo, con issue separate (sezione 5).
 
 ## Metodo
 
@@ -204,7 +204,7 @@ Non restano: i nomi pubblici (decisione 3), che ha deciso l'ADR 0007; le righe s
 
 | Pubblico | Documento | Contenuto | Limite | Oggi |
 |---|---|---|---:|---:|
-| Chi arriva | `README.md` | Cos'è devloop e perché (il problema che risolve, in poche righe); il disegno del ciclo; cosa controlla l'operatore (label e comandi principali in una tabella); avvio rapido, con il rimando alla guida rapida per un progetto nuovo; "quando qualcosa va storto" (escalation, `agent:needs-operator`, i comandi che sbloccano); stato e limiti; indice per pubblico. Niente storia (P8) (modificata il 2026-12-02 da #789) | Doppio, in parole (sezione 4.5): soft 1.500, hard 2.000 (proposta, P12) | 68 righe, 738 parole |
+| Chi arriva | `README.md` | Cos'è devloop e perché (il problema che risolve, in poche righe); il disegno del ciclo; cosa controlla l'operatore (label e comandi principali in una tabella); avvio rapido, con il rimando alla guida rapida per un progetto nuovo; "quando qualcosa va storto" (escalation, `agent:needs-operator`, i comandi che sbloccano); stato e limiti; indice per pubblico. Niente storia (P8) (modificata il 2026-12-02 da #789) | Doppio, in parole (sezione 4.5): soft 1.500, hard 2.000 | 68 righe, 738 parole |
 | Chi arriva, operatore | `docs/devloop.md` | Indice delle pagine di `docs/devloop/` | 30 righe (già nel test) | 29 righe |
 | Ogni agent | `AGENTS.md` | Solo le regole che valgono per tutti gli agent, con i rimandi | 1.500 parole | 1.994 |
 | Operatore | `docs/devloop/guide.md`, guida breve | Il ciclo, le label, i comandi `/devloop` in una tabella, cosa decide l'operatore, cosa fare a un'escalation o a un avviso, pausa e manutenzione dal suo lato. Ogni dettaglio è un rimando alla reference; niente installazione, chiavi o record. Scritta con il criterio di stile della sezione 4.4 (modificata il 2026-12-02 da #789) | 10.000 parole (la dimensione di nascita) | 51.544 |
@@ -293,7 +293,8 @@ Il limite del README è in parole e doppio (P10): **spazio per essere chiari, no
   1. il test, oltre il soft limit, passa e scrive nel suo output una riga con il numero di parole e i due limiti (per esempio `README.md: 1.640 parole, oltre il soft limit di 1.500 (hard 2.000)`);
   2. la PR che porta il README oltre il soft limit, o che lo fa crescere quando è già oltre, lo dice nella descrizione e motiva il testo in più;
   3. il reviewer verifica che il testo in più serva alla chiarezza (un esempio, una riga di tabella, una risposta a una domanda frequente) e non ripeta la guida o la reference; se no, un finding chiede la sintesi. Una PR oltre il soft limit senza la motivazione nella descrizione riceve lo stesso finding.
-- **I valori** sono in [P12](#decisioni-riservate-alloperatore); si cambiano solo con una modifica di questo ADR, come gli altri limiti della sezione 3. Se lo stesso schema valga anche per gli altri documenti è P13.
+- **I valori**: soft limit 1.500 parole, hard limit 2.000 ([P12](#decisioni-riservate-alloperatore)); si cambiano solo con una modifica di questo ADR, come gli altri limiti della sezione 3.
+- **Gli altri documenti** ([P13](#decisioni-riservate-alloperatore)). Lo schema non vale per i tetti di Q1, che sono le dimensioni di oggi e possono solo scendere: restano singoli e bloccanti. Vale per i limiti finali di Q11: l'hard limit è il valore della sezione 3 e fa fallire la suite, il soft limit è l'80% di esso e fa scattare la revisione di sintesi con lo stesso meccanismo del README.
 
 ## 5. Piano a passi
 
@@ -311,7 +312,7 @@ Ogni passo è un'issue con una PR di dimensione rivedibile, aperta dopo l'approv
 | Q8 | ops: procedure dell'host in un solo posto | D7, D8, D11; la preparazione degli avvisi solo in migrate.md (D3); ops/README.md:1609-1631 come rimandi; riposo, pausa, manutenzione e watchdog fuori dal passo 10 (D2); lo schema delle sezioni di migrate.md e, secondo P4, la riduzione dei passi vecchi | P4 | Livello 1; nessun passo |
 | Q9 | docs: compatibilità dei record nel protocollo | Sezione 2.4, protocollo: le frasi "Since #N" diventano descrizione presente più sottosezioni di compatibilità | Q6 | Livello 1 |
 | Q10 | docs: AGENTS.md entro il suo limite | D4, D5: le regole restano, i dettagli degli script passano alla reference | Q6 | `sensitive_paths` (livello 2) e `operator_only_paths`: merge dell'operatore |
-| Q11 | test: limiti finali | I tetti di Q1 diventano i limiti della sezione 3 | Q2-Q10 | Livello 1 |
+| Q11 | test: limiti finali | I tetti di Q1 diventano i limiti della sezione 3, doppi come quello del README (sezione 4.5, P13): l'hard limit è il valore della sezione 3, il soft limit l'80% di esso (modificata il 2026-12-02 da #789) | Q2-Q10 | Livello 1 |
 | Q12 | docs(adr): ciclo degli ADR con la riscrittura sul posto | Il [ciclo](README.md#ciclo-di-un-adr) di `docs/adr/README.md` con la regola della sezione 4.1: le decisioni in vigore si riscrivono, con la riga «modificata il … da #NNN»; un ADR nuovo sostituisce il vecchio, che riceve la riga di stato; niente "Domande come proposte" dopo l'approvazione. Resta la formula "Decise dall'operatore il <data>", che il controllo di prontezza riconosce (tests/test_devloop_supervision.py:1068-1070) | — | Merge dell'operatore (`docs/adr/`) |
 | Q13 | docs(adr): ADR 0002 riscritto sul posto | Sezione 2.5: le decisioni in vigore al posto delle dieci precisazioni, con le ancore citate da documenti e test (sezione 1, vincoli) tenute con `<a id="…">` o aggiornate nella stessa PR; i test che leggono il testo (tests/test_ops.py, tests/test_devloop_coordinator_perimeter.py, tests/test_devloop_supervisor_own_prs.py) | Q12 | Merge dell'operatore (`docs/adr/`) |
 | Q14 | docs(adr): ADR 0005 riscritto sul posto | Sezione 2.5: D2-D10 con le precisazioni fuse nel testo, la policy di fiducia in una sezione sua; le ancore citate (`#4-decisioni-riservate-alloperatore`, `#round-di-review`, `#capacità`, `#budget-dopo-365`); tests/test_devloop_trust_policy.py:266, :460 e :551 | Q12 | Merge dell'operatore (`docs/adr/`) |
@@ -335,27 +336,18 @@ Decise dall'operatore il 2026-12-01, con la [richiesta sulla PR #756](https://gi
 7. **P7, la sezione "Developing SSDLC" del README.** Diventa "Developing devloop", con il passo sull'host per `[prompts]` (Q3). Scartato: tenere il nome.
 8. **P8, la storia.** Fuori da guida, reference e runbook: nelle PR, nel diario e, per gli ADR, nella riga «modificata il … da #NNN»; nel protocollo solo come compatibilità dei record. Scartato: una sezione "Cronologia" in fondo a ogni documento.
 
-Decise dall'operatore il 2026-12-02, con l'[issue #789](https://github.com/brushtyler/devloop/issues/789) (modificata il 2026-12-02 da #789):
+Decise dall'operatore il 2026-12-02, con l'[issue #789](https://github.com/brushtyler/devloop/issues/789) (P9-P11) e con la [richiesta sulla PR #791](https://github.com/brushtyler/devloop/pull/791#issuecomment-7357539065) (P12, P13) (modificata il 2026-12-02 da #789):
 
 9. **P9, il criterio di stile.** Entra in questo ADR, modificato sul posto (sezione 4.4), con il passo di riscrittura del README (Q16).
 10. **P10, il limite del README.** In parole, con un soft limit che serve solo a far scattare la revisione e un hard limit che blocca (sezione 4.5): spazio per essere chiari, non per essere prolissi. Scartato: il limite in righe.
 11. **P11, l'implementer della riscrittura del README.** Q16 è la prova di un implementer diverso per la documentazione, scelto con la label `impl:` sulla sua issue; l'esito decide se usarlo anche per Q7.
 
+12. **P12, i valori del limite del README.** Soft limit 1.500 parole, hard limit 2.000 (sezione 4.5): il doppio del README di oggi (738 parole) per il contenuto che la sua riga nella sezione 3 chiede, e un margine di un terzo fra i due limiti. Scartati: soft 1.200 e hard 1.600, che rischiano la revisione già alla prima riscrittura; soft 2.000 e hard 3.000, che porterebbero il README a quasi un terzo della guida breve.
+13. **P13, lo schema soft/hard per gli altri documenti.** Non vale per i tetti di Q1, che possono solo scendere; vale per i limiti finali di Q11, con l'hard limit uguale al valore della sezione 3 e il soft limit all'80% di esso (sezione 4.5). Scartati: lo schema solo per il README; un soft limit anche sotto i tetti di Q1, che segnalerebbe ogni PR.
+
 Restano **aperti**, e chi li incontra li tratta come decisioni dell'operatore ancora da prendere (modificata il 2026-12-02 da #789):
 
-- il criterio con cui Q8 stabilisce che un passo di `ops/host/migrate.md` è applicato su ogni host servito (P4);
-- **P12, i valori del limite del README.** Il README di oggi ha 738 parole senza disegno, tabella dei comandi né sezione sui guasti, che la sua riga nella sezione 3 chiede.
-  - (a) soft 1.500, hard 2.000: il doppio di oggi per il contenuto nuovo prima della revisione, e un margine di un terzo fra i due limiti;
-  - (b) soft 1.200, hard 1.600: più stretto, obbliga a lasciare quasi ogni dettaglio alla guida, ma rischia la revisione già alla prima riscrittura;
-  - (c) soft 2.000, hard 3.000: più spazio, ma il README potrebbe arrivare a quasi un terzo della guida breve (10.000 parole).
-
-  **Raccomandazione: (a)**, l'ordine di grandezza della richiesta; Q16 verifica i valori sulla riscrittura, e se il testo necessario supera 1.500 parole la sua PR lo motiva, come per ogni superamento del soft limit.
-- **P13, lo schema soft/hard per gli altri documenti.**
-  - (a) solo il README: gli altri limiti della sezione 3 restano singoli e bloccanti;
-  - (b) anche i tetti di Q1 e i limiti finali di Q11, con un soft limit sotto ciascun limite;
-  - (c) non i tetti di Q1, che sono le dimensioni di oggi e possono solo scendere (un soft limit sotto un tetto che scende segnalerebbe ogni PR); sì i limiti finali di Q11, con l'hard limit uguale al valore della sezione 3 e il soft limit all'80% di esso.
-
-  **Raccomandazione: (c)**: i limiti della sezione 3 non cambiano, e il soft limit anticipa la revisione di sintesi prima che un documento si fermi al suo limite (sezione 4.2, regola 5). Q1 resta un freno alla crescita, senza eccezioni motivate.
+- il criterio con cui Q8 stabilisce che un passo di `ops/host/migrate.md` è applicato su ogni host servito (P4).
 
 Dell'ADR 0003 restano in vigore le decisioni riprese nella sezione 3. Restano valide le decisioni riservate degli ADR 0001, 0002, 0006 e 0007.
 
