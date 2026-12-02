@@ -246,6 +246,40 @@ class RunTestsEquivalenceTests(ProjectMixin, unittest.TestCase):
         self.assertNotEqual(parallel.returncode, 0)
         self.assertIn('does_not_exist_anywhere', parallel.stdout)
 
+    def test_stderr_from_passing_tests_is_visible_in_the_summary(self):
+        # Issue #790 / ADR 0009 section 4.5: soft-limit warnings and warnings.warn() written to
+        # stderr by passing tests must stay visible in scripts/run-tests.py as in unittest.
+        root = self.project({
+            'tests/test_warns.py': '''
+                import sys, unittest, warnings
+                class T(unittest.TestCase):
+                    def test_stderr_notice(self):
+                        print('README.md: 1501 words, over the soft limit of 1500 (hard 2000)',
+                              file=sys.stderr)
+                    def test_python_warning(self):
+                        warnings.warn('advisory warning')
+            ''',
+            'tests/test_quiet.py': '''
+                import unittest
+                class T(unittest.TestCase):
+                    def test_ok(self):
+                        pass
+            ''',
+        })
+        serial, parallel = self.both(root)
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertEqual(parallel.returncode, 0, parallel.stdout)
+        self.assertEqual(ran(parallel.stdout), ran(serial.stderr))
+        self.assertEqual(ran(parallel.stdout), 3)
+        for text in (serial.stderr, parallel.stdout):
+            self.assertIn('README.md: 1501 words, over the soft limit of 1500 (hard 2000)', text)
+            self.assertIn('advisory warning', text)
+        self.assertIn('MODULE STDERR test_warns', parallel.stdout)
+        self.assertNotIn('MODULE STDERR test_quiet', parallel.stdout)
+        self.assertLess(parallel.stdout.index('MODULE STDERR test_warns'),
+                        parallel.stdout.index('\nSlowest:'))
+        self.assertTrue(parallel.stdout.rstrip().endswith('\nOK'), parallel.stdout)
+
 
 # A helper the test modules below import (tests/ is on sys.path in the discover): each call
 # appends `<what> <pid>` to log.txt at the project root.
@@ -434,6 +468,34 @@ class RunTestsDistributionTests(ProjectMixin, unittest.TestCase):
         # A failed module still records its total time.
         durations = json.loads((root / '.devloop' / 'test-durations.json').read_text())
         self.assertLess(durations['test_slow'], 100)
+
+    def test_stderr_from_a_split_module_is_reported_once_for_the_module(self):
+        root = self.project({
+            'tests/recorder.py': RECORDER,
+            'tests/test_slow.py': '''
+                import sys, unittest
+                from recorder import record
+                class A(unittest.TestCase):
+                    def test_one(self):
+                        record('slow.A')
+                        print('warning from class A', file=sys.stderr)
+                class B(unittest.TestCase):
+                    def test_one(self):
+                        record('slow.B')
+                        print('warning from class B', file=sys.stderr)
+            ''',
+        })
+        self.history(root, {'test_slow': 100})
+        serial, parallel = self.both(root)
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertEqual(parallel.returncode, 0, parallel.stdout)
+        self.assertEqual(ran(parallel.stdout), ran(serial.stderr))
+        self.assertIn('1 split by class', parallel.stdout)
+        self.assertEqual(parallel.stdout.count('MODULE STDERR test_slow'), 1, parallel.stdout)
+        self.assertIn('warning from class A', parallel.stdout)
+        self.assertIn('warning from class B', parallel.stdout)
+        log = self.log(root)
+        self.assertNotEqual(log['slow.A'][0], log['slow.B'][0], log)
 
     def fake_git(self, root, code):
         """A `git` on PATH that logs its arguments to log.txt and exits with ``code``."""

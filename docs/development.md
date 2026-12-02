@@ -31,8 +31,9 @@ class across the processes; a module in neither file stays whole; a module with
 reported per module. Before starting, it runs `git update-index -q --refresh` once if the root is a
 git repository, so the tests' `git status` calls do not rehash every file of a fresh checkout; a
 failure there is only reported. The summary at the end gives the total, the slowest
-modules and the output of every failed module, each under a `FAILED MODULE` line; the exit code is
-non-zero when a test failed or a worker did not finish.
+modules, any `stderr` written by a module (such as soft-limit warnings from passing tests, under a
+`MODULE STDERR` line) and the output of every failed module, each under a `FAILED MODULE` line;
+the exit code is non-zero when a test failed or a worker did not finish.
 
 ### A single module
 

@@ -5,8 +5,13 @@ warning line above ``SOFT_WORD_LIMIT``, and failing above ``HARD_WORD_LIMIT``.
 """
 import io
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
+from pathlib import Path
 
 import doc_contracts as docs
 
@@ -57,6 +62,32 @@ class WordLimitTests(unittest.TestCase):
         self.assertIn(f'README.md: {HARD_WORD_LIMIT + 1} words, over the hard limit of '
                       f'{HARD_WORD_LIMIT} (soft {SOFT_WORD_LIMIT})', str(ctx.exception))
         self.assertEqual(buf.getvalue(), '')
+
+    def test_soft_limit_warning_is_visible_in_unittest_and_run_tests(self):
+        expected = (f'README.md: {SOFT_WORD_LIMIT + 1} words, over the soft limit of '
+                    f'{SOFT_WORD_LIMIT} (hard {HARD_WORD_LIMIT})')
+        tests_dir = str(Path(__file__).resolve().parent)
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            (tmp / 'scripts').mkdir()
+            (tmp / 'tests').mkdir()
+            shutil.copy(docs.ROOT / 'scripts' / 'run-tests.py', tmp / 'scripts' / 'run-tests.py')
+            (tmp / 'tests' / 'test_soft_limit.py').write_text(textwrap.dedent(f'''\
+                import sys, unittest
+                class SoftLimitNoticeTest(unittest.TestCase):
+                    def test_over_soft_limit_warns_and_passes(self):
+                        sys.path.insert(0, {tests_dir!r})
+                        from test_readme_structure import SOFT_WORD_LIMIT, check_word_limit
+                        check_word_limit(self, ' '.join(['word'] * (SOFT_WORD_LIMIT + 1)))
+            '''), encoding='utf-8')
+            serial = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'],
+                                    cwd=tmp, capture_output=True, text=True, timeout=60)
+            parallel = subprocess.run([sys.executable, 'scripts/run-tests.py', '-j', '1'],
+                                      cwd=tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertIn(expected, serial.stderr)
+        self.assertEqual(parallel.returncode, 0, parallel.stdout)
+        self.assertIn(expected, parallel.stdout)
 
 
 class ReadmeStructureTests(unittest.TestCase):
