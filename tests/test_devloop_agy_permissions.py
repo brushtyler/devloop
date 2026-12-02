@@ -234,6 +234,38 @@ class AgyModelLevelTests(unittest.TestCase):
             self.profile(cfg.agent('agy-reviewer')),
             self.profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write')))
 
+    def test_a_profile_recorded_before_763_is_read_as_one_after(self):
+        # Before #763 a profile recorded agy's full id and the configured effort: read so, it is
+        # the same model as one recorded after, with the name and the level apart.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': HYDROGEN},
+                                          {'model': NEON}))
+        review = self.profile(cfg.agent('agy-reviewer'))
+        author = dict(self.profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write'),
+                      model=NEON, effort='high')
+        self.assertFalse(policy.independent(review, author))
+        self.assertFalse(policy.another_model(review, author))
+        old = dict(review, identity='other[bot]', model=NEON, effort='high')
+        self.assertFalse(policy.distinct(review, old))
+        # At another level, the same model: independent, never another model.
+        author = dict(author, model='gemini-4-neon-medium', effort='medium')
+        self.assertTrue(policy.independent(review, author))
+        self.assertFalse(policy.another_model(review, author))
+        # Another model, recorded before #763, is another model.
+        author = dict(author, model=HYDROGEN, effort='high')
+        self.assertTrue(policy.another_model(review, author))
+        # An id without a level: the effort once passed to agy is not known to differ from
+        # agy's own level, which the profiles record as ''.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': HYDROGEN},
+                                          {'model': PLAIN}))
+        review = self.profile(cfg.agent('agy-reviewer'))
+        author = dict(author, model=PLAIN, effort='high')
+        self.assertFalse(policy.independent(review, author))
+        self.assertFalse(policy.distinct(review, dict(review, identity='other[bot]',
+                                                      effort='high')))
+        # The other CLIs compare their effort as before.
+        base = {'identity': 'a[bot]', 'kind': 'codex', 'model': 'm', 'effort': '', 'args': []}
+        self.assertTrue(policy.independent(base, dict(base, identity='b[bot]', effort='high')))
+
     def test_the_fallbacks_take_the_same_two_forms(self):
         raw = agy_reviewer(ssdlc_project.by_role(), model='gemini-4-neon', effort='xhigh',
                            fallback_models=[

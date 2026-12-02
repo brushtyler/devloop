@@ -31,7 +31,11 @@ author, for two reviewers that count as two and for the conclave, and one model 
 [findings-only reviewer](#findings-only-reviewer), which needs a model of another name. An id
 that ends with no level, without `effort` (`gemini-pro-orchestrator`), keeps its name at agy's
 own level, which devloop does not know: the effort is empty, the header says the level is
-unknown and the turn record does not report it. The other CLIs get `effort` as configured. Pass
+unknown and the turn record does not report it, and those checks count it as the same level as
+any other of the same model. The profiles of the markers recorded before, with agy's whole id
+and the effort then configured, are read the same way: `(agy, gemini-4-neon-high, high)` is the
+model `gemini-4-neon` at `high`, so a PR written then on Neon is never reviewed by agy on Neon
+now. The other CLIs get `effort` as configured. Pass
 another file with `--config`. `preflight` (absent by default) names the agent of the
 [readiness check](guide.md#readiness-check-before-implementation); it must be a configured agent other
 than every key that implements, a reviewer key (`codex-reviewer`) or a key without a role, never

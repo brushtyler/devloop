@@ -386,29 +386,47 @@ def profile_of(record):
 
 
 def _model(p):
-    return (p['kind'], p['model'], p['effort'])
+    """``(kind, name, effort)`` of the profile ``p``, with agy's model by its name and the
+    level its id ends with as the effort (#763). The profiles recorded before #763 carry agy's
+    full id (``gemini-4-neon-high``) and the configured effort: read so, they are the same
+    model as the profiles recorded after, which carry the name and the level apart. An id
+    without a level keeps the recorded effort."""
+    name, level = split_model(p['kind'], p['model'])
+    return p['kind'], name, level or p['effort']
+
+
+def same_model(a, b):
+    """Whether the profiles ``a`` and ``b`` act with one ``(kind, model, effort)``, read by
+    ``_model``. An agy profile with an empty effort ran at a level devloop does not know (its
+    id ends with none): it may be any, so it counts as the same as any effort of the same agy
+    model. That keeps a profile recorded before #763, with the effort then passed to agy, from
+    looking independent of one recorded after, without it."""
+    (kind, name, effort), (other_kind, other_name, other_effort) = _model(a), _model(b)
+    return (kind == other_kind and name == other_name
+            and (effort == other_effort or (kind == 'agy' and '' in (effort, other_effort))))
 
 
 def distinct(a, b):
     """Whether two reviewers count as two: different identity and different tuple."""
     return (a['identity'] != b['identity']
-            and (*_model(a), tuple(a['args'])) != (*_model(b), tuple(b['args'])))
+            and (not same_model(a, b) or tuple(a['args']) != tuple(b['args'])))
 
 
 def independent(reviewer, author):
     """Whether ``reviewer`` may review code ``author`` wrote: different identity and different
-    ``(kind, model, effort)``. Writing and reviewing arguments differ anyway, so they do not
-    count."""
-    return reviewer['identity'] != author['identity'] and _model(reviewer) != _model(author)
+    ``(kind, model, effort)`` (``same_model``). Writing and reviewing arguments differ anyway,
+    so they do not count."""
+    return reviewer['identity'] != author['identity'] and not same_model(reviewer, author)
 
 
 def another_model(reviewer, author):
     """Whether the findings-only reviewer (#416) may review code ``author`` wrote: independent
     of it (``independent``) and with a model of another name, whatever its effort. The issue
     asks for another model than the implementer's: the same model with another effort has the
-    same blind spots. The profiles record agy's model by its name, without the level its id
-    ends with (#763): ``gemini-4-neon-high`` and ``gemini-4-neon-medium`` are one model."""
-    return independent(reviewer, author) and reviewer['model'] != author['model']
+    same blind spots. agy's model by its name, without the level its id ends with (#763):
+    ``gemini-4-neon-high`` and ``gemini-4-neon-medium`` are one model, also when a profile
+    recorded before #763 carries the full id."""
+    return independent(reviewer, author) and _model(reviewer)[1] != _model(author)[1]
 
 
 def _is_int(value, low, high=None):
