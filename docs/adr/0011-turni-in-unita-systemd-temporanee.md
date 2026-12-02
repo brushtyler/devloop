@@ -1,6 +1,6 @@
 # ADR 0011: ogni turno in un'unità systemd temporanea, con un limite di memoria per turno
 
-- **Stato:** proposto.
+- **Stato:** approvato dall'operatore il 2026-12-02, accettando le raccomandazioni della [sezione 7](#7-decisioni-riservate-alloperatore), [con il comando `/devloop fix` sulla PR #783](https://github.com/brushtyler/devloop/pull/783#issuecomment-7355799762) e il merge. Il resto del documento è il registro della proposta: le alternative e l'analisi restano come scritte prima dell'approvazione.
 - **Fase:** design (#747), per l'attuazione di #742.
 - **Data:** 2026-12-02.
 - **Base verificata:** `main` al commit b57702a.
@@ -39,7 +39,7 @@ Ogni turno di un agent diventa un **servizio temporaneo del gestore di sistema**
 | `User=`, `Group=` | `$AGENT_USER` e il suo gruppo | come oggi con sudo; fissati dall'helper (sezione 3), mai da devloop |
 | `WorkingDirectory=` | il worktree del turno | come oggi |
 | `InaccessiblePaths=` | le voci riservate alla configurazione delle CLI **fuori dal worktree** (sezione 1.2) | un turno non le legge né le scrive, qualunque cosa dicano i permessi |
-| `PrivateTmp=yes` | `/tmp` e `/var/tmp` propri dell'unità, rimossi alla sua fine | ciò che un turno lascia in `/tmp` non arriva al turno dopo né agli altri turni in parallelo |
+| `BindPaths=` per `/tmp` e `/var/tmp` (D8) | due sottodirectory di una directory del turno **su disco**, sotto `$STATE_DIR`, creata dall'helper (sezione 3) e di proprietà dell'utente degli agent, montate come `/tmp` e `/var/tmp` dell'unità e rimosse dall'helper alla sua fine | ciò che un turno lascia in `/tmp` non arriva al turno dopo né agli altri turni in parallelo; il `/tmp` del turno non è memoria e non porta il turno verso `MemoryMax=` (sezione 2.1), come farebbe `PrivateTmp=yes` su un `/tmp` dell'host in tmpfs |
 | `NoNewPrivileges=yes` | sì | `crontab`, `at`, `sudo` e ogni binario setuid o setgid non danno privilegi nel turno (sezione 1.4) |
 | `KillMode=control-group`, `SendSIGKILL=yes`, `TimeoutStopSec=` breve | il default di systemd, scritto in modo esplicito | alla fine del turno ogni processo del cgroup riceve il segnale, anche chi ha aperto una sessione sua |
 | `MemoryHigh=`, `MemoryMax=`, `MemorySwapMax=` | sezione 2 | limite di memoria per turno |
@@ -79,7 +79,7 @@ Il cgroup chiude i processi; non chiude ciò che un turno lascia **scritto** e c
 - **`cron`.** `crontab` è setgid: con `NoNewPrivileges=yes` non scrive la coda di cron dall'unità. Fuori dall'unità l'utente degli agent non esegue nulla. Come secondo strato, `$AGENT_USER` in `/etc/cron.deny` (o un `/etc/cron.allow` che non lo nomina), messo da `setup-agent-user.sh` e verificato da `check-host.sh`, che controlla anche che la coda non abbia già una crontab dell'utente degli agent.
 - **`at`.** Come `cron`: `at` è setuid, bloccato da `NoNewPrivileges=yes`; `$AGENT_USER` in `/etc/at.deny` se `at` è installato; `check-host.sh` controlla che la coda non abbia lavori dell'utente degli agent. Un host senza `atd` non ha nulla da fare.
 - **Gestore utente di systemd e timer utente.** `systemd-run --user` e i timer utente richiedono il gestore utente, che parte solo con una sessione di logind o con il *linger*. L'unità non apre sessioni (niente `PAMName=`), e attivare il linger per sé richiede, con la policy di default, un'autenticazione da amministratore fuori da una sessione attiva. `check-host.sh` verifica `Linger=no` per l'utente degli agent.
-- **Memoria condivisa e code IPC.** `PrivateTmp=` non copre `/dev/shm`. Proposta: un `/dev/shm` privato dell'unità, montato da `TemporaryFileSystem=/dev/shm:mode=1777` (scrivibile, perché la memoria condivisa POSIX e i semafori con nome, usati per esempio da `multiprocessing` nei test, vi creano i loro file), che sparisce con l'unità. In più, come protezione complementare, `PrivateIPC=yes` per gli oggetti IPC System V e le code di messaggi POSIX: da solo non basta, perché il namespace IPC non ha effetto sulla memoria condivisa POSIX, che resta nel `/dev/shm` dell'host ([systemd.exec, `PrivateIPC=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#PrivateIPC=)). `RemoveIPC=yes` no: con più turni in parallelo dello stesso utente toglierebbe gli oggetti degli altri.
+- **Memoria condivisa e code IPC.** Il `/tmp` del turno (D8) non copre `/dev/shm`. Proposta: un `/dev/shm` privato dell'unità, montato da `TemporaryFileSystem=/dev/shm:mode=1777` (scrivibile, perché la memoria condivisa POSIX e i semafori con nome, usati per esempio da `multiprocessing` nei test, vi creano i loro file), che sparisce con l'unità. In più, come protezione complementare, `PrivateIPC=yes` per gli oggetti IPC System V e le code di messaggi POSIX: da solo non basta, perché il namespace IPC non ha effetto sulla memoria condivisa POSIX, che resta nel `/dev/shm` dell'host ([systemd.exec, `PrivateIPC=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#PrivateIPC=)). `RemoveIPC=yes` no: con più turni in parallelo dello stesso utente toglierebbe gli oggetti degli altri.
 
 ### 1.5 Ciò che cambia per devloop
 
@@ -97,6 +97,7 @@ Per l'attuazione, non decisioni:
 - `MemoryHigh=`: sopra questa soglia il kernel rallenta il turno e recupera memoria; non lo ferma.
 - `MemoryMax=`: sopra questa soglia l'OOM killer del kernel agisce **dentro il cgroup del turno**, non sull'host.
 - `MemorySwapMax=`: senza un limite, un turno sopra `MemoryMax=` passa allo swap e rallenta tutto l'host, che è proprio il problema di #746.
+- **Il `/tmp` del turno non conta nella memoria** (D8). Sta su disco, non in un tmpfs: i file che il turno e i suoi test vi scrivono, per esempio una cache dei test che cresce (#787), non occupano la memoria del turno e non lo portano verso `MemoryMax=`. La cache delle pagine di quei file conta nel cgroup come per ogni file che il turno legge o scrive, ma il kernel la recupera sotto `MemoryHigh=` e prima dell'OOM killer; le pagine di un tmpfs, con `TURN_SWAP_MAX=0`, no.
 
 I valori si esprimono in byte con suffisso (`4G`) o in **percentuale della RAM fisica** (`40%`), che systemd accetta: la percentuale si adatta all'host e non ne rivela la dimensione.
 
@@ -133,12 +134,14 @@ Descritto, non eseguito. L'attuazione (#742) lo aggiunge a `ops/host/migrate.md`
    - `stop`, `status` (con `Result=` e il cgroup vuoto) e `sweep` (le unità rimaste del progetto), solo su unità del suo prefisso e del suo progetto.
 
    Utente, gruppo, limiti di memoria, slice, `PartOf=`, `InaccessiblePaths=` e le altre proprietà le fissa l'helper dai parametri, mai dagli argomenti.
+
+   **Il `/tmp` del turno** (D8). Prima di avviare l'unità, `start` crea la directory del turno, con il nome dell'unità, sotto una directory di root dello `state_dir` (nome provvisorio `$STATE_DIR/turn-tmp`, `0700`, di root): dentro, le sottodirectory per `/tmp` e `/var/tmp`, di proprietà dell'utente degli agent e `0700`, che l'unità monta con `BindPaths=`. Con la directory madre di root e chiusa, né gli altri turni, che sono lo stesso utente, né l'utente di devloop la raggiungono dal percorso dell'host; nell'unità resta visibile solo come `/tmp` e `/var/tmp`. L'helper la rimuove alla fine dell'unità, qualunque sia `Result=`, anche per un turno fermato per memoria o per timeout; `sweep` rimuove quelle rimaste senza un'unità attiva (un helper ucciso a metà).
 2. **Il sudoers**: `$AGENT_SUDOERS_FILE` concede a `$DEVLOOP_USER` l'helper come root, **senza `SETENV`** (l'ambiente arriva come argomenti controllati, non attraverso sudo). La regola `($AGENT_USER)` di oggi resta solo per ciò che D2 lascia fuori dalle unità.
 3. **La slice** `devloop-turns.slice` in `$SYSTEMD_DIR`, con `TURNS_MEMORY_MAX`, poi `systemctl daemon-reload`.
 4. **I parametri nuovi** in `ops/params.env.example`, con i default della sezione 2.1 (o la decisione D3), applicati con [Applicare un parametro cambiato](../../ops/host/migrate.md#applicare-un-parametro-cambiato-740).
 5. **`cron`, `at` e il linger** (sezione 1.4): `setup-agent-user.sh` mette `$AGENT_USER` nei file `deny`; `check-host.sh` verifica i file, le code vuote e `Linger=no`.
 6. **La home** (D6): i segnaposto di root per i file della shell e di avvio, e la lista delle voci ammesse, in `setup-agent-user.sh` e `ops/lib.sh`, come per le directory delle CLI.
-7. **La verifica**: `check-host.sh` avvia con l'helper un turno di prova per ogni CLI e un comando dei test, e verifica che partano, che la sandbox di codex si attivi, che un processo staccato con `setsid` non sopravviva all'unità, che `/tmp` non sia condiviso fra due unità, che un file creato in `/dev/shm` da un'unità non sia visibile da un'unità successiva né dall'host dopo la sua fine, che `crontab` e `at` siano rifiutati, e che un'allocazione oltre `TURN_MEMORY_MAX` dia `Result=oom-kill`.
+7. **La verifica**: `check-host.sh` avvia con l'helper un turno di prova per ogni CLI e un comando dei test, e verifica che partano, che la sandbox di codex si attivi, che un processo staccato con `setsid` non sopravviva all'unità, che `/tmp` non sia condiviso fra due unità e che la sua directory sparisca alla fine dell'unità, anche fermata per memoria, che un file creato in `/dev/shm` da un'unità non sia visibile da un'unità successiva né dall'host dopo la sua fine, che `crontab` e `at` siano rifiutati, e che un'allocazione oltre `TURN_MEMORY_MAX` dia `Result=oom-kill`. A ogni esecuzione, `check-host.sh` verifica anche che sotto la directory dei `/tmp` dei turni non restino directory di turni finiti, cioè senza un'unità attiva.
 
 **Alternativa respinta: polkit.** Una regola polkit su `org.freedesktop.systemd1.manage-units` per le unità con il prefisso di devloop non controlla le proprietà dell'unità: `$DEVLOOP_USER` potrebbe avviare un'unità temporanea con `User=root`. L'helper invece fissa le proprietà.
 
@@ -146,7 +149,7 @@ Descritto, non eseguito. L'attuazione (#742) lo aggiunge a `ops/host/migrate.md`
 
 ## 4. Gli altri limiti di #728
 
-Il corpo di #747 nomina altri limiti dichiarati in #728. Nessuno è un limite del confine dei processi fra i turni: restano a issue separate, salvo ciò che questo ADR cambia per loro.
+Il corpo di #747 nomina altri limiti dichiarati in #728. Nessuno è un limite del confine dei processi fra i turni: restano a issue separate, salvo ciò che questo ADR cambia per loro. L'operatore ha confermato questa divisione in issue separate il 2026-12-02, [con il comando `/devloop fix` sulla PR #783](https://github.com/brushtyler/devloop/pull/783#issuecomment-7355799762).
 
 | Limite | Qui o separato | Nota |
 |---|---|---|
@@ -174,7 +177,15 @@ Il corpo di #747 nomina altri limiti dichiarati in #728. Nessuno è un limite de
 
 ## 7. Decisioni riservate all'operatore
 
-Le presenta questo ADR con le alternative e una raccomandazione, senza prenderle.
+Decise dall'operatore il 2026-12-02, accettando le raccomandazioni di questa sezione, [con il comando `/devloop fix` sulla PR #783](https://github.com/brushtyler/devloop/pull/783#issuecomment-7355799762) e il merge:
+
+- **D0.** ADR approvato.
+- **D1** (a), **D2** (b), **D3** (a) con i default raccomandati (i valori esatti restano parametri dell'host che l'operatore può cambiare), **D4** (a), **D5** (a), **D6** (a), **D7** (a).
+- **D8** (b), la decisione nuova sul `/tmp` del turno, aggiunta con l'approvazione.
+
+### Domande come proposte
+
+Registro storico: le domande con le alternative e le raccomandazioni, come le poneva la versione proposta di questo ADR, prima delle decisioni qui sopra, più D8, che l'operatore ha posto e deciso con l'approvazione.
 
 - **D0. Approvazione di questo ADR,** con il merge della sua PR.
 - **D1. Come devloop avvia l'unità** (sezione 3).
@@ -198,6 +209,10 @@ Le presenta questo ADR con le alternative e una raccomandazione, senza prenderle
 - **D7. `cron` e `at`** (sezione 1.4).
   - Alternative: (a) `NoNewPrivileges=yes` nell'unità, l'utente degli agent nei file `deny`, code vuote e `Linger=no` verificati da `check-host.sh`; (b) solo i file `deny`; (c) togliere `cron` e `at` dall'host.
   - Raccomandazione: **(a)**. Due strati indipendenti, nessun cambio per gli altri utenti dell'host; (c) tocca servizi che l'host può usare per altro.
+- **D8. Dove sta il `/tmp` del turno** (sezioni 1.1 e 2.1).
+  - Contesto: con `PrivateTmp=yes` systemd crea il `/tmp` privato dell'unità sotto il `/tmp` dell'host. Se il `/tmp` dell'host è un tmpfs, le sue pagine sono memoria e contano nel cgroup del turno: una cache dei test che cresce (per esempio quella di Jest, che ha riempito un `/tmp` tmpfs dell'host il 2026-12-02, #787) porta il turno verso `MemoryMax=` e lo fa fermare «per memoria», anche se il turno in sé non usa quella memoria.
+  - Alternative: (a) `PrivateTmp=yes` come scritto, sul `/tmp` dell'host qualunque sia; (b) il `/tmp` del turno su disco, in una directory per turno sotto `$STATE_DIR` creata dall'helper di root, montata come `/tmp` (e `/var/tmp`) dell'unità con `BindPaths=` (o `TemporaryFileSystem=` + `BindPaths=`), di proprietà dell'utente degli agent e rimossa dall'helper alla fine dell'unità, anche quando il turno è fermato per memoria o per timeout; (c) un tmpfs per turno con un tetto (`TemporaryFileSystem=/tmp:size=…`), che conta comunque nella memoria del turno.
+  - Raccomandazione: **(b)**. La memoria è la risorsa scarsa dell'host; il disco no. La cartella non deve essere leggibile da altri turni né dall'utente di devloop oltre al necessario, e `check-host.sh` verifica che non restino cartelle di turni finiti. La decisione assorbe il punto 1 di #787.
 
 Restano valide tutte le decisioni riservate degli ADR in vigore.
 
@@ -209,5 +224,5 @@ Restano valide tutte le decisioni riservate degli ADR in vigore.
 - [ADR 0008](0008-pool-di-esecuzione.md): isolamento per job e prova di terminazione (sezione 3.5).
 - #415, #438, #517: utente degli agent e sigillatura delle CLI.
 - #374: lavoro di un turno scaduto salvato come patch.
-- #728: limiti dichiarati dell'advisory GHSA-3xpr-v9h8-27jh; #742: il suo punto 2; #746: memoria dell'host.
+- #728: limiti dichiarati dell'advisory GHSA-3xpr-v9h8-27jh; #742: il suo punto 2; #746: memoria dell'host; #787: il `/tmp` tmpfs dell'host riempito da una cache dei test (il suo punto 1 è D8).
 - #747: richiesta di questo ADR.
