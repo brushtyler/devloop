@@ -1895,8 +1895,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'(?=[^.!?]*\bricavare i titoli\b)'
                          r'(?=[^.!?]*\bprima del passo 1\b)'
                          r'(?=[^.!?]*\bprocedura del tag\b)'
-                         r'[^.!?]*\bcomando del (?:suo )?passo 3\b',
-                         'Get the section titles from the step 3 command before tag step 1')
+                         r'[^.!?]*\bcomando che la procedura dà prima del suo passo 1\b',
+                         'Get the section titles from the command before tag step 1 (#730)')
         self.assertRegex(before_start,
                          r'(?i)(?:^|[.!?] )(?=[^.!?]*\btitoli\b)'
                          r'(?=[^.!?]*\bsenza (?:il prefisso )?`## `)'
@@ -1905,10 +1905,18 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'(?:al massimo|al più|non più di) 300 caratteri\b',
                          'Pass the titles without heading markers on one line in one argument '
                          'of at most 300 characters')
-        self.assertRegex(upgrade, r'(?i)\bcome root, aprire la manutenzione con '
-                         rf'`{re.escape(start)} "[^"]+"` '
-                         r'prima del passo 1 della procedura del tag\b',
-                         'Open maintenance as root before step 1 of the tag procedure')
+        # #730: step 1 of the tag procedure opens the maintenance itself, so this section
+        # delegates the opening to it and does not open it a second time before step 1.
+        self.assertRegex(upgrade, r'(?i)\bla manutenzione si apre una sola volta: la apre come '
+                         r'root il passo 1 della procedura del tag, con '
+                         rf'`{re.escape(start)} "<sezioni>"`',
+                         'Open maintenance once, at step 1 of the tag procedure')
+        self.assertRegex(upgrade, r'(?i)\bnon aprirla anche prima del passo 1\b',
+                         'Do not open maintenance a second time before tag step 1')
+        self.assertNotRegex(upgrade, r'(?i)(?<!non )\baprire la manutenzione con `'
+                            rf'{re.escape(start)}[^`]*`[^.!?]*\bprima del passo 1\b',
+                            'Do not prescribe opening maintenance before tag step 1')
+        self.assertEqual(upgrade.count(start), 1)
         self.assertNotIn('rm <COORDINATION_DIR>/rest/maintenance', self.prose)
         self.assertNotRegex(self.prose, r'(?i)(?=[^.!?]*\bsupervisore\b)'
                             r'[^.!?]*\b(?:concord\w*|accord\w*)\b')
@@ -2139,6 +2147,89 @@ class TagUpgradeGuideTests(unittest.TestCase):
                  'ops/host/start-role.sh --params <parametri> coordinator', '**Rollback.**']
         positions = [section.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
+
+    def test_the_sections_are_listed_before_step_1_for_the_maintenance(self):
+        # #730: the maintenance opens with the titles of the sections (#705), so the command that
+        # lists them runs before the service stops, with the checkout of the new tag ready.
+        section = ' '.join(self.section().split())
+        listing = "git -C <checkout> show '<tag nuovo>:ops/host/migrate.md' | grep '^## '"
+        worktree = "git -C <checkout> worktree add --detach <checkout del tag> '<tag nuovo>'"
+        start = 'devloop --project <progetto> maintenance start "<sezioni>"'
+        step1 = section.index('1. **Fermare il loop**')
+        step3 = section.index('3. **Le sezioni introdotte fra i due tag.**')
+        step4 = section.index('4. **La verifica**')
+        self.assertEqual(section.count(listing), 1)
+        self.assertLess(section.index(worktree), section.index(listing))
+        self.assertLess(section.index(listing), step1)
+        self.assertNotIn('prima del passo 3', section)
+        before = section[:step1]
+        for phrase in ('**Le sezioni da eseguire, prima del passo 1 (#730).**',
+                       'prima di fermare il servizio', 'senza il prefisso `## `',
+                       'su una sola riga', 'al massimo 300 caratteri',
+                       '`Un progetto con la sorgente a un tag nuovo (#666)`',
+                       "grep -xF \"## La manutenzione dell'host (#705)\"",
+                       '(#ogni-cambio-con-un-passo-sullhost)', start,
+                       "ci si ferma e si chiede all'operatore"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, before)
+        self.assertIn(start, section[step1:section.index('2. **Il tag nuovo nei parametri**')])
+        self.assertIn('il comando prima del passo 1', section[step3:step4])
+        step6 = section[section.index("6. **L'avvio del servizio**"):
+                        section.index('7. **Le sessioni dei ruoli**')]
+        self.assertIn('al posto di `systemctl start` si chiude con `devloop --project <progetto> '
+                      'maintenance end`', step6)
+        rollback = section[section.index('**Rollback.**'):]
+        self.assertIn('nella manutenzione del passo 1', rollback)
+
+    def test_a_tag_with_705_runs_inside_one_maintenance_rollback_included(self):
+        # #731: with an earlier tag that has #705, step 1 opens the maintenance in place of
+        # `systemctl stop`, the sections of step 3 neither open nor close it, step 6 closes it with
+        # `maintenance end` in place of `systemctl start`, and so does the rollback; with an earlier
+        # tag without #705 the steps keep `systemctl stop` and `systemctl start`.
+        section = ' '.join(self.section().split())
+        start = 'devloop --project <progetto> maintenance start "<sezioni>"'
+        end = 'devloop --project <progetto> maintenance end'
+        step = lambda n, m: section[section.index(f'{n}. **'):section.index(f'{m}. **')]
+        step1 = step(1, 2)
+        self.assertLess(step1.index('systemctl stop <SERVICE_NAME>'),
+                        step1.index('con un tag di prima che contiene #705'))
+        self.assertLess(step1.index('con un tag di prima che contiene #705'), step1.index(start))
+        self.assertIn('la manutenzione resta aperta fino al passo 6', step1)
+        step3 = step(3, 4)
+        rule = step3[step3.index('**La manutenzione delle sezioni** (#731)'):]
+        rule = rule[:rule.index('Da v0.2.0 a v0.3.0')]
+        for phrase in ('non si fanno lì', '`maintenance start`', '`maintenance end`',
+                       '`systemctl stop` e il `systemctl start`',
+                       'nella manutenzione aperta al passo 1, che chiude solo il passo 6',
+                       'un secondo `maintenance start` si rifiuta', 'prima del pin del passo 5'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rule)
+        step6 = step(6, 7)
+        self.assertLess(step6.index('systemctl start <SERVICE_NAME>'), step6.index(end))
+        self.assertIn('Con la manutenzione aperta al passo 1, al posto di `systemctl start`', step6)
+        rollback = section[section.index('**Rollback.**'):]
+        for phrase in ('nella manutenzione del passo 1 se è stata aperta',
+                       '`maintenance start` e le stesse `<sezioni>` se è già chiusa',
+                       'il rollback di una sezione non apre né chiude la manutenzione',
+                       f'il passo 6 del rollback la chiude con `{end}` al posto di '
+                       '`systemctl start <SERVICE_NAME>` (#731)',
+                       'con un tag di prima senza #705 resta `systemctl start <SERVICE_NAME>`'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rollback)
+        self.assertLess(rollback.index('pin <tag di prima>'), rollback.index(end))
+        # The general rule points a project with SOURCE_REF to the procedure, and so does the
+        # guide.
+        rule = RootStepsGuideTests().section('### Ogni cambio con un passo sull\'host')
+        rule = ' '.join(rule.split())
+        self.assertIn('Con un tag che la contiene, la [procedura del '
+                      'tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) apre la manutenzione '
+                      'al passo 1 e la chiude al passo 6, rollback compreso (#731).', rule)
+        guide = (ROOT / 'docs/devloop/guide.md').read_text(encoding='utf-8')
+        source = guide[guide.index('\n#### Installation source\n'):]
+        source = ' '.join(source[:source.index('\n#### ', 1)].split())
+        self.assertIn('all of it runs inside one maintenance, opened in place of the stop and '
+                      'closed with `maintenance end` in place of the start, rollback included '
+                      '(#731)', source)
 
     def test_the_sections_of_step_3_are_brought_to_the_project(self):
         # The sections written for the installation of devloop (#583, #607) are not run as they
