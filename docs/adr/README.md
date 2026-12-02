@@ -13,6 +13,7 @@ Questa directory contiene gli ADR del repository: le decisioni di progetto, con 
 | [0007](0007-da-ssdlc-a-devloop.md) | Da ssdlc a devloop, motore SSDLC congelato e rinomina del repository |
 | [0008](0008-pool-di-esecuzione.md) | Pool di esecuzione condiviso fra progetti (worker, budget comune, isolamento per job) |
 | [0009](0009-documentazione-audit-e-limiti-di-crescita.md) | Secondo audit della documentazione di devloop e struttura con limiti di crescita |
+| [0010](0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md) | Quota per gruppi di modelli e scelta di modello ed effort secondo il lavoro |
 
 ## Ciclo di un ADR
 
