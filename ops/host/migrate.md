@@ -2031,7 +2031,9 @@ non tocca la pausa dell'operatore: una pausa in corso ferma la sezione, come pri
 manutenzione non aggiunge messaggi nelle caselle: i ruoli la leggono dal suo stato (scelta M1).
 Fanno eccezione la sezione [La manutenzione dell'host (#705)](#la-manutenzione-dellhost-705),
 che installa il comando e si esegue senza, e un progetto con `SOURCE_REF` il cui tag non contiene
-ancora #705, per cui i passi si fanno come prima.
+ancora #705, per cui i passi si fanno come prima. Con un tag che la contiene, la [procedura del
+tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) apre la manutenzione al passo 1 e la chiude
+al passo 6, rollback compreso (#731).
 
 Dal #462 il passo è anche dichiarato nell'output strutturato dell'implementer (`host_step`: un
 testo breve con il rimando a questa guida), e il reviewer controlla che ci sia. Dal #531 il
@@ -5158,6 +5160,13 @@ chiede all'operatore.
      passi 5 e 6. Un comando del launcher dal clone di devloop (`python3 scripts/devloop-pinned
      <sottocomando>`) diventa `devloop --project <progetto> <sottocomando>` e, se vuole la copia
      nuova, si esegue dopo il passo 5 e prima del 6.
+   - **La manutenzione delle sezioni** (#731): l'apertura e la chiusura che una sezione dà (il suo
+     `maintenance start`, il suo `maintenance end`, o il `systemctl stop` e il `systemctl start`
+     che li fanno nella forma di prima) non si fanno lì. Con un tag di prima che contiene #705 le
+     sezioni si eseguono tutte nella manutenzione aperta al passo 1, che chiude solo il passo 6:
+     un secondo `maintenance start` si rifiuta, e un `maintenance end` a metà riavvierebbe il
+     servizio sul tag di prima, prima del pin del passo 5. Senza, il servizio resta fermo dal
+     passo 1 al passo 6.
    - **Una chiave nuova dell'overlay** che una sezione fa scrivere (come `rest_dir` di [Il riposo
      dei ruoli](#il-riposo-dei-ruoli-684)) non si scrive lì: il loop fissato è ancora quello del
      tag di prima, che rifiuta le chiavi che non conosce, e il pin del passo 5 si fermerebbe con
@@ -5244,4 +5253,8 @@ come ai passi 3 e 4, che rimettono le copie di root di `ops/` del tag di prima; 
 prima (`devloop --project <progetto> pin <tag di prima>`, che riusa la sua copia se c'è ancora,
 [Rollback](../../docs/devloop/guide.md#rollback)); poi il passo 6, senza chiavi nuove (il
 rollback delle sezioni le ha già tolte, prima del pin), e il passo 7 con `<tag di prima>` al posto
-di `<tag nuovo>`, perché le sessioni tornino ai runbook del tag di prima.
+di `<tag nuovo>`, perché le sessioni tornino ai runbook del tag di prima. Come al passo 3, il
+rollback di una sezione non apre né chiude la manutenzione; con la manutenzione del passo 1, il
+passo 6 del rollback la chiude con `devloop --project <progetto> maintenance end` al posto di
+`systemctl start <SERVICE_NAME>` (#731), e si verifica che il loop sia partito; con un tag di
+prima senza #705 resta `systemctl start <SERVICE_NAME>`.

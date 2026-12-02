@@ -4035,7 +4035,10 @@ state_dir = "/var/lib/devloop/widget"
 - A [new tag](#releases-of-devloop) is more than a pin: with the loop stopped, the new tag goes
   in `SOURCE_REF`, the sections of `ops/host/migrate.md` added since the earlier tag run, and
   `setup-project.sh` moves the launcher and the clones of the roles to the tag, before the pin;
-  then the service starts and the sessions of the roles restart. The steps, in their order, are
+  then the service starts and the sessions of the roles restart. When the earlier tag has the
+  maintenance of the host (#705), all of it runs inside one maintenance, opened in place of the
+  stop and closed with `maintenance end` in place of the start, rollback included (#731). The
+  steps, in their order, are
   in [Un progetto con la sorgente a un tag nuovo](../../ops/host/migrate.md#un-progetto-con-la-sorgente-a-un-tag-nuovo-666),
   with its rollback.
 - **Everything from the checkout of the tag** (#687). For such a project every script of
