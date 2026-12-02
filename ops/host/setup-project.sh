@@ -8,7 +8,9 @@
 # script, con i passi interattivi che restano sempre (login delle CLI, app, avvio). Dentro una
 # manutenzione dell'host (#705) al posto dell'avvio dice di chiuderla con maintenance end (#741).
 # Gli script singoli restano, e fanno lo stesso: questo li compone soltanto. Idempotente come
-# loro: dopo una modifica dei parametri (per esempio APPS) basta rieseguirlo. Non scrive segreti.
+# loro: dopo una modifica dei parametri (per esempio APPS) si può rieseguire, ma installa tutto
+# dal checkout da cui gira; un parametro che cambia solo il contenuto dei file si applica con
+# apply-params.sh, dalla revisione già installata (#740). Non scrive segreti.
 # Con --dry-run fa solo il primo giro.
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

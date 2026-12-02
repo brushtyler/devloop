@@ -393,6 +393,9 @@ ops/
     setup-project.sh         un progetto con un solo comando: i quattro setup-*.sh nell'ordine,
                              prima tutti con --dry-run, poi con una sola conferma, e i passi a
                              mano rimasti in un solo blocco (#643)
+    apply-params.sh          un parametro cambiato senza rieseguire i setup: rigenera solo i file
+                             che dipendono dai parametri, dalla revisione registrata da cui sono
+                             installati; --adopt registra quella di un file di prima (#740)
     role-wait.sh             il risveglio di supervisore e coordinatore (--role): esce sui loro
                              eventi del flusso degli eventi, su un messaggio nella casella o
                              alla fine del periodo, e a ogni avvio scrive il battito del ruolo;
@@ -479,6 +482,15 @@ ops/
 - **Idempotenti.** Ogni passo controlla lo stato prima di agire: un utente, un clone, un overlay o
   delle impostazioni già presenti non si toccano; directory e file con modo o contenuto diversi si
   correggono. Rieseguirli non cambia un'installazione già a posto.
+- **Registro dell'installazione** (#740). Ogni file che installano (unità, drop-in, sudoers, file
+  del comando `devloop`, copie di root di `ops/`, …), scritto o già aggiornato, entra nel registro
+  `INSTALL_RECORD` (per default `/var/lib/devloop-install/installed.tsv`, di root, uno per host):
+  una riga con il file, la revisione del checkout da cui è stato installato, il file d'origine
+  (il modello di `ops/host/`, o lo script), lo sha256 del contenuto e l'ora. La revisione è il
+  commit `HEAD` del checkout solo se il file d'origine è uguale alla sua versione in `HEAD`;
+  altrimenti (un checkout cambiato localmente, o un file fuori dal checkout, come i parametri) è
+  `-`: mai una revisione presunta. Con `--dry-run` non registrano nulla. Il registro serve a
+  [un parametro cambiato](#un-parametro-cambiato-740).
 - **Avvio.** Si avviano con `bash` (`sudo bash ops/host/setup-devloop.sh`), come il launcher di
   devloop con `python3`: non serve il bit di esecuzione.
 - **Root.** `setup-*.sh` vanno eseguiti come root (`sudo`), tranne con `--dry-run`.
@@ -547,7 +559,9 @@ Il coordinatore entra se l'overlay lo dichiara (`[apps.coordinator]` o `[roles.c
 con `--coordinator`. Un `--dry-run` che fallisce ferma tutto prima di cambiare qualcosa; un errore
 di un'esecuzione vera ferma gli script dopo. Gli script singoli restano, e fanno lo stesso. Dopo
 una modifica dei parametri (per esempio `APPS`), che rende diverse le copie di root dei parametri
-dei ruoli, basta rieseguire `setup-project.sh`. Rilanciato dentro una manutenzione dell'host
+dei ruoli, si può rieseguire `setup-project.sh`, che però installa tutto dal checkout da cui gira:
+un parametro che cambia solo il contenuto dei file si applica invece con `apply-params.sh`, dalla
+revisione già installata ([Un parametro cambiato](#un-parametro-cambiato-740)). Rilanciato dentro una manutenzione dell'host
 (#705), al posto dell'avvio del servizio e dei ruoli il blocco dice di chiuderla, finito il passo,
 con `devloop --project <progetto> maintenance end`, che riavvia il servizio (#741). La [guida
 rapida](../docs/devloop/quickstart.md) usa questo script.
@@ -1866,6 +1880,70 @@ avviso. `check-host.sh` verifica, come l'utente di ogni ruolo, che il suo clone 
   worktree gira come l'utente degli agent, senza credenziali di rete.
 - **La sorgente di devloop** resta pubblica: i suoi clone (`SOURCE_CLONE` e quelli dei ruoli) non
   cambiano.
+
+## Un parametro cambiato (#740)
+
+Su un host che segue `main` i setup girano a revisioni diverse, e rieseguire `setup-project.sh` per
+un parametro cambiato installerebbe tutto dal checkout da cui gira: sudoers, copie di root di
+`ops/` e comando condiviso dell'host potrebbero tornare indietro o andare avanti.
+`ops/host/apply-params.sh` rigenera invece **solo i file che contengono i parametri**, ciascuno dal
+modello della revisione da cui è stato installato, quella del [registro
+dell'installazione](#regole-degli-script):
+
+- il file del progetto del comando `devloop` (`DEVLOOP_PROJECTS_DIR/params-<progetto>.env`);
+- l'unità del servizio (`devloop.service`) o, con `PROJECT`, la sua drop-in;
+- i sudoers del progetto (`SUDOERS_FILE`, `AGENT_SUDOERS_FILE`, `COORDINATOR_SUDOERS_FILE`),
+  validati con `visudo -c` prima di scriverli;
+- le copie di root dei parametri (`params.env` in `COORDINATOR_OPS_DIR`, `SUPERVISOR_OPS_DIR` e
+  `WATCHDOG_OPS_DIR`), che diventano il file dei parametri nuovi.
+
+Un file che non è installato (per esempio i sudoers del coordinatore di un progetto che non lo ha)
+si salta. Come root, dal checkout dell'operatore, con il file dei parametri nuovi e quello con cui
+i file sono installati (per esempio la copia di root `WATCHDOG_OPS_DIR/params.env`, che è ancora
+quella di prima), prima con `--dry-run`:
+
+```bash
+sudo bash ops/host/apply-params.sh --params ops/params.env --previous <parametri di prima> --dry-run
+sudo bash ops/host/apply-params.sh --params ops/params.env --previous <parametri di prima>
+```
+
+Lo script fa tutte le verifiche prima di scrivere, e alla prima che non passa si ferma senza
+cambiare nulla:
+
+- **solo il contenuto dei file.** I parametri cambiati devono essere fra `DEVLOOP_PATH`,
+  `AGENT_PATH`, `MAINTENANCE_TIMEOUT`, `MAINTENANCE_ACK_TIMEOUT`, `ROLES_CHECKOUT`,
+  `ROLE_WAIT_PERIOD`, `COORDINATOR_WAIT_PERIOD`, `EVENTS_STALE_AFTER`, `REST_DAILY_CHECK`,
+  `REST_WAKE_TIMEOUT`, `REST_MAILBOX_AGE` e `MAILBOX_DONE_DAYS` (confrontati dopo i default). Un
+  parametro che cambia una destinazione, un utente o un percorso dell'installazione (per esempio
+  `SYSTEMD_DIR`, `DEVLOOP_PROJECTS_DIR`, `STATE_DIR`, `REPO` o gli utenti) vuole uno spostamento,
+  una rimozione o un'altra migrazione, che lo script non fa: lo rifiuta, e il cambio si fa con il
+  setup o con la sezione di [host/migrate.md](host/migrate.md) che lo descrive;
+- **la revisione registrata.** Ogni file da rigenerare ha nel registro una revisione nota, il suo
+  contenuto è ancora quello registrato (sha256: nessuna modifica a mano dopo l'installazione), e
+  il modello di quella revisione, con i parametri di prima, lo riproduce byte per byte. Il modello
+  si legge dal checkout (`git cat-file`), che deve avere quel commit (`git fetch`);
+- **le copie dei parametri** sono uguali al file dei parametri di prima.
+
+I file nuovi entrano nel registro con la stessa revisione. Lo script non riavvia nulla: con
+l'unità o la drop-in cambiata esegue `systemctl daemon-reload` e dice di riavviare il servizio, e
+con la copia dei parametri del watchdog cambiata di riavviare la sentinella; i sudoers valgono
+subito, le sveglie dei ruoli e il watchdog leggono le copie dei parametri alla loro prossima
+esecuzione. Sull'host in servizio il passo si fa dentro la manutenzione dell'host, con la procedura
+di [host/migrate.md](host/migrate.md#applicare-un-parametro-cambiato-740).
+
+**I file installati prima del registro** non hanno una revisione: lo script li rifiuta. Non la
+deduce da `HEAD`, da `SOURCE_REF` o dal pin, perché i setup possono essere girati a revisioni
+diverse. L'operatore la dà, file per file, con i parametri con cui il file è stato installato, e
+lo script la registra **senza reinstallare il file**, solo se il modello di quella revisione, con
+quei parametri, riproduce il file byte per byte; altrimenti si ferma e non registra nulla:
+
+```bash
+sudo bash ops/host/apply-params.sh --params <parametri del file> --adopt <file> --revision <commit> --dry-run
+sudo bash ops/host/apply-params.sh --params <parametri del file> --adopt <file> --revision <commit>
+```
+
+Le copie dei parametri non vanno adottate: non vengono da una revisione. Rieseguire un setup
+registra i file che installa, alla revisione del suo checkout.
 
 ## Migrazione su un'altra macchina
 

@@ -437,7 +437,7 @@ if [ "$DRY_RUN" != 1 ]; then
     fi
     rm -f "$candidate"
 fi
-put_file "$AGENT_SUDOERS_FILE" 440 root "$SUDOERS" || true
+put_file "$AGENT_SUDOERS_FILE" 440 root "$SUDOERS" "$OPS_DIR/host/sudoers-agent" || true
 
 step 'CLI degli agent (passi manuali, ops/README.md)'
 for cli in "${AGENT_CLIS[@]}"; do

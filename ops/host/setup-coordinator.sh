@@ -178,7 +178,7 @@ if [ "$DRY_RUN" != 1 ]; then
     fi
     rm -f "$candidate"
 fi
-put_file "$COORDINATOR_SUDOERS_FILE" 440 root "$SUDOERS" || true
+put_file "$COORDINATOR_SUDOERS_FILE" 440 root "$SUDOERS" "$OPS_DIR/host/sudoers-coordinator" || true
 
 # Il watchdog dei ruoli (#602): le unità template, una volta per host, e l'istanza del progetto
 # quando c'è anche il supervisore.
