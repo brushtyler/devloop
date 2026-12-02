@@ -713,14 +713,14 @@ def run_pin(args):
         refused = rest.maintenance_refusal(cfg.run.rest_dir)
         if refused:
             raise pin.PinError(f'pin refused: {refused}')
-    # A project that follows its base branch (no source, i.e. no SOURCE_REF on the host) pins
-    # only a commit of the first-parent history of origin/<base_branch> (#737), along which the
-    # steps on the host are read; --allow-non-first-parent skips this check alone, logged.
-    first_parent = not cfg.source
+    # A project whose source is the managed repository (no source, i.e. no SOURCE_REF on the
+    # host, or a source naming that very checkout, as for auto_pinner) pins only a commit of the
+    # first-parent history of origin/<base_branch> (#737), along which the steps on the host are
+    # read; --allow-non-first-parent skips this check alone, logged.
 
     def check(sha):
         maintenance_guard(sha)
-        if not first_parent:
+        if source.resolve() != Path(root).resolve():
             return
         if args.allow_non_first_parent:
             log(f'first-parent check of {sha[:12]} on origin/{cfg.base_branch} skipped '

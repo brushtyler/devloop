@@ -1645,8 +1645,19 @@ class FirstParentTests(GitCase):
         self.assertIn('is not reachable from the refs of origin', str(raised.exception.code))
         self.assertEqual(self.pointed(), (self.state / f'pinned-{self.inner[:12]}').resolve())
 
+    def test_a_source_naming_the_managed_repository_keeps_the_check(self):
+        # As for auto_pinner: '.' or the managed checkout itself is the managed repository.
+        for source in ('.', str(self.root)):
+            with self.subTest(source=source), self.assertRaises(SystemExit) as raised:
+                self.run_pin(self.inner, source=source)
+            self.assertIn(f'{self.inner[:12]} is not on the first-parent history of origin/main',
+                          str(raised.exception.code))
+            self.assertIsNone(self.pointed())
+
     def test_a_project_with_its_own_source_has_no_such_check(self):
-        self.run_pin(self.inner, source=str(self.root))
+        other = self.tmp / 'source'
+        git(self.tmp, 'clone', '--quiet', str(self.tmp / 'origin.git'), str(other))
+        self.run_pin(self.inner, source=str(other))
         self.assertEqual(self.pointed(), (self.state / f'pinned-{self.inner[:12]}').resolve())
         self.assertFalse(any('first-parent' in line for line in self.logs))
 
