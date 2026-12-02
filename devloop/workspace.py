@@ -1231,7 +1231,8 @@ class Workspace:
 
     def head_instructions(self, path, state):
         """After the turn :meth:`base_instructions` prepared (``state``): the instruction files
-        the turn changed, wrote or removed on disk (in name order), those git ignores included,
+        the turn changed, wrote or removed on disk (in name order), those git ignores and those
+        of a repository nested in the worktree included,
         then every instruction file of ``path`` set back as the turn found it (``saved``), in
         the index and on disk, whatever the turn did. The commits the turn made on ``head`` that
         touch an instruction file are taken back first, their changes left in the index and on
@@ -1246,11 +1247,12 @@ class Workspace:
 
     def _instructions_on_disk(self, path):
         """``{name: what}`` of the instruction files of ``path`` that the index has or that are
-        on disk, those git ignores too, but none under ``CLI_CONFIG``: a link with its target, a
+        on disk, those git ignores and those of a nested repository too
+        (:meth:`_listed_instructions`), but none under ``CLI_CONFIG``: a link with its target, a
         file with its executable bit and the SHA-256 of its content, read without following a
         link, ``elsewhere`` beyond a link in its path, ``unreadable`` with the error of its
-        read, or ``other`` with its type. One that is missing is left out. Read
-        from the disk, not the index: valid in the middle of a merge too."""
+        read, or ``other`` with its type. One that is missing is left out. Read from the disk,
+        not the index: valid in the middle of a merge too."""
         root = os.path.realpath(path)
         found = {}
         for name in self._listed_instructions(path):
@@ -1279,10 +1281,52 @@ class Workspace:
 
     def _listed_instructions(self, path):
         """The instruction files of the index of ``path`` and the new files on disk, those git
-        ignores too, but none under ``CLI_CONFIG``, which the sparse checkout leaves out."""
-        out = self._git('ls-files', '-z', '--cached', '--others', cwd=path)
-        return {name for name in out.split('\0')
-                if name and instruction_file(name) and not cli_config_path(name)}
+        ignores too, but none under ``CLI_CONFIG``, which the sparse checkout leaves out: the
+        union of :meth:`_instruction_inventory`."""
+        listed, nested = self._instruction_inventory(path)
+        return listed | nested
+
+    def _instruction_inventory(self, path):
+        """``(listed, nested)``: the instruction files of ``path`` that git lists, those of the
+        index and the new files on disk, those it ignores too; and those on disk in a repository
+        nested in the worktree, which git lists as one entry without its files: a new one
+        (``ls-files --others``, ignored or not) or a submodule of the index. None under
+        ``CLI_CONFIG``, which the sparse checkout leaves out."""
+        listed, nested = set(), set()
+        for line in self._git('ls-files', '-s', '-z', cwd=path).split('\0'):
+            info, _, name = line.partition('\t')
+            if not name or cli_config_path(name):
+                continue
+            if info.split()[:1] == ['160000']:
+                nested |= self._nested_instructions(path, name)
+            elif instruction_file(name):
+                listed.add(name)
+        for name in self._git('ls-files', '-z', '--others', cwd=path).split('\0'):
+            if not name or cli_config_path(name):
+                continue
+            if name.endswith('/'):
+                nested |= self._nested_instructions(path, name)
+            elif instruction_file(name):
+                listed.add(name)
+        return listed, nested
+
+    @staticmethod
+    def _nested_instructions(path, directory):
+        """The instruction files on disk under ``directory`` of the worktree ``path``, a
+        repository nested in it, at any depth, its own nested ones included: files, links and
+        entries of any other type, read without following a link, and none in a ``.git``
+        directory. Nothing when a link in the path of ``directory`` leads elsewhere."""
+        root = os.path.realpath(path)
+        top = os.path.join(root, directory.strip('/'))
+        if os.path.realpath(top) != top:
+            return set()
+        found = set()
+        for current, dirs, files in os.walk(top):
+            for entry in dirs + files:
+                if instruction_file(entry):
+                    found.add(os.path.relpath(os.path.join(current, entry), root))
+            dirs[:] = [entry for entry in dirs if entry != '.git']
+        return found
 
     def saved_instructions(self, path):
         """``{name: (mode, object)}`` of the instruction files in the index of ``path`` (stage
@@ -1326,9 +1370,11 @@ class Workspace:
         """Set every instruction file of the worktree ``path`` as ``entries`` (``{name: (mode,
         object)}``) has it, in the index and on disk: those of ``entries``, of the index and the
         new files, those git ignores too, but none under ``CLI_CONFIG``, which the sparse
-        checkout leaves out. One that ``entries`` lacks leaves the index and the disk; on disk
-        only a file or a link is removed, and none that a link in its path leads elsewhere."""
-        current = self._listed_instructions(path)
+        checkout leaves out, and those of a repository nested in it. One that ``entries`` lacks
+        leaves the index and the disk; on disk only a file or a link is removed, and none that a
+        link in its path leads elsewhere."""
+        listed, nested = self._instruction_inventory(path)
+        current = listed | nested
         if entries:
             names = sorted(entries)
             self._git('update-index', '-z', '--index-info', cwd=path,
@@ -1337,10 +1383,12 @@ class Workspace:
             self._git('checkout-index', '-f', '-z', '--stdin', cwd=path,
                       stdin=''.join(f'{name}\0' for name in names))
         gone = sorted(current - set(entries))
-        if not gone:
-            return
-        self._git('rm', '-q', '-f', '--cached', '--ignore-unmatch', '--', *gone, cwd=path,
-                  env={'GIT_LITERAL_PATHSPECS': '1'})
+        # Those of a nested repository are never in the index, and git refuses a path in a
+        # submodule.
+        indexed = [name for name in gone if name in listed]
+        if indexed:
+            self._git('rm', '-q', '-f', '--cached', '--ignore-unmatch', '--', *indexed,
+                      cwd=path, env={'GIT_LITERAL_PATHSPECS': '1'})
         for name in gone:
             self._unlink_instruction(path, name)
 

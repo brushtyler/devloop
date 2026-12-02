@@ -4,7 +4,8 @@ The turns of review, advisory review, conclave, fix and sync find the instructio
 agent CLIs (``workspace.INSTRUCTION_FILES``, at any depth, the name compared without case) as
 they are in the base commit of the branch, the merge base with ``origin/<base>``, and not as the
 PR changes them: a PR does not instruct the turns that judge it. One that the base has as a link
-is read as its target is in the base; those git ignores are left out too. After each invocation
+is read as its target is in the base; those git ignores and those of a repository nested in the
+worktree are left out too. After each invocation
 of a CLI they are set back as the turn found them, the merge of a sync included, and the commits
 an agent made with them are taken back, so that no commit of a fix holds another version of
 them; a fix or a sync that changed one of them goes to the operator (``instruction_files``) with
@@ -237,6 +238,49 @@ class WorkspaceTests(Repository):
         self.assertFalse(os.path.lexists(path / 'generated' / 'AGENTS.md'))
         self.assert_head(path)
 
+    def test_those_of_a_nested_repository_are_left_out_and_those_of_the_turn_found(self):
+        path = self.ws.existing_branch('pr-9', 'agent/issue-7')
+        exclude = self.repo / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('generated/\n')
+        # A repository nested in the worktree, ignored or not, which git lists as one entry.
+        for nested in ('generated', 'vendor/lib'):
+            self.git('init', '-q', str(path / nested))
+        self.write(path, {'generated/AGENTS.md': 'prepared\n', 'generated/sub/CLAUDE.md': 'p\n',
+                          'generated/data.txt': 'data\n', 'vendor/lib/GEMINI.md': 'p\n',
+                          'generated/.git/AGENTS.md': 'git dir\n'})
+        state = self.ws.base_instructions(path)
+        for name in ('generated/AGENTS.md', 'generated/sub/CLAUDE.md', 'vendor/lib/GEMINI.md'):
+            with self.subTest(name=name):
+                self.assertFalse(os.path.lexists(path / name))
+        self.assertTrue((path / 'generated' / 'data.txt').exists())
+        self.assertTrue((path / 'generated' / '.git' / 'AGENTS.md').exists())
+        # The turn writes some in them, and a new nested repository with one.
+        self.git('init', '-q', str(path / 'tool'))
+        self.write(path, {'generated/AGENTS.md': 'turn\n', 'vendor/lib/x/CLAUDE.md': 'turn\n',
+                          'tool/AGENTS.md': 'turn\n'})
+        self.assertEqual(self.ws.head_instructions(path, state),
+                         ['generated/AGENTS.md', 'tool/AGENTS.md', 'vendor/lib/x/CLAUDE.md'])
+        for name in ('generated/AGENTS.md', 'tool/AGENTS.md', 'vendor/lib/x/CLAUDE.md'):
+            with self.subTest(name=name):
+                self.assertFalse(os.path.lexists(path / name))
+        self.assert_head(path)
+
+    def test_those_of_a_submodule_of_the_index_are_left_out_too(self):
+        path = self.ws.existing_branch('pr-9', 'agent/issue-7')
+        sub = path / 'sub'
+        self.git('init', '-q', str(sub))
+        self.write(sub, {'AGENTS.md': 'sub\n'})
+        commit = self.commit('sub', cwd=sub)
+        self.git('update-index', '--add', '--cacheinfo', f'160000,{commit},sub', cwd=path)
+        state = self.ws.base_instructions(path)
+        self.assertFalse(os.path.lexists(sub / 'AGENTS.md'))
+        self.write(sub, {'AGENTS.md': 'turn\n'})
+        self.assertEqual(self.ws.head_instructions(path, state), ['sub/AGENTS.md'])
+        self.assertFalse(os.path.lexists(sub / 'AGENTS.md'))
+        self.assertIn('sub', self.git('ls-files', '-s', 'sub', cwd=path))
+        self.assert_head(path)
+
     def test_without_a_change_to_them_nothing_changes(self):
         self.git('checkout', '-q', '-b', 'agent/issue-8', self.base)
         self.write(self.repo, {'x.py': 'only code\n'})
@@ -323,6 +367,24 @@ class DispatcherTurnTests(Repository):
         exclude.write_text('generated/\n')
 
         def fix(path):
+            self.write(path, {'generated/AGENTS.md': 'turn\n', 'x.py': 'fix code\n'})
+            return fixed()
+        self.make(fix)
+        path = self.ws.existing_branch('pr-9', 'agent/issue-7')
+        with mock.patch.object(self.ws, 'run_tests', return_value=(True, 'ok')):
+            _, failure, *_ = self.d._write_turn(CFG.agent('claude'), 'fix it', 'fix', path,
+                                                'pr-9-fix-r1', instructions=True)
+        self.assertIsInstance(failure, InstructionsChanged)
+        self.assertIn('`generated/AGENTS.md`', failure[0])
+        self.assertFalse(os.path.lexists(path / 'generated' / 'AGENTS.md'))
+
+    def test_a_fix_that_writes_one_in_a_nested_repository_fails_too(self):
+        exclude = self.repo / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('generated/\n')
+
+        def fix(path):
+            self.git('init', '-q', str(path / 'generated'))
             self.write(path, {'generated/AGENTS.md': 'turn\n', 'x.py': 'fix code\n'})
             return fixed()
         self.make(fix)
