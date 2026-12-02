@@ -1895,8 +1895,8 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'(?=[^.!?]*\bricavare i titoli\b)'
                          r'(?=[^.!?]*\bprima del passo 1\b)'
                          r'(?=[^.!?]*\bprocedura del tag\b)'
-                         r'[^.!?]*\bcomando del (?:suo )?passo 3\b',
-                         'Get the section titles from the step 3 command before tag step 1')
+                         r'[^.!?]*\bcomando che la procedura dà prima del suo passo 1\b',
+                         'Get the section titles from the command before tag step 1 (#730)')
         self.assertRegex(before_start,
                          r'(?i)(?:^|[.!?] )(?=[^.!?]*\btitoli\b)'
                          r'(?=[^.!?]*\bsenza (?:il prefisso )?`## `)'
@@ -2139,6 +2139,39 @@ class TagUpgradeGuideTests(unittest.TestCase):
                  'ops/host/start-role.sh --params <parametri> coordinator', '**Rollback.**']
         positions = [section.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
+
+    def test_the_sections_are_listed_before_step_1_for_the_maintenance(self):
+        # #730: the maintenance opens with the titles of the sections (#705), so the command that
+        # lists them runs before the service stops, with the checkout of the new tag ready.
+        section = ' '.join(self.section().split())
+        listing = "git -C <checkout> show '<tag nuovo>:ops/host/migrate.md' | grep '^## '"
+        worktree = "git -C <checkout> worktree add --detach <checkout del tag> '<tag nuovo>'"
+        start = 'devloop --project <progetto> maintenance start "<sezioni>"'
+        step1 = section.index('1. **Fermare il loop**')
+        step3 = section.index('3. **Le sezioni introdotte fra i due tag.**')
+        step4 = section.index('4. **La verifica**')
+        self.assertEqual(section.count(listing), 1)
+        self.assertLess(section.index(worktree), section.index(listing))
+        self.assertLess(section.index(listing), step1)
+        self.assertNotIn('prima del passo 3', section)
+        before = section[:step1]
+        for phrase in ('**Le sezioni da eseguire, prima del passo 1 (#730).**',
+                       'prima di fermare il servizio', 'senza il prefisso `## `',
+                       'su una sola riga', 'al massimo 300 caratteri',
+                       '`Un progetto con la sorgente a un tag nuovo (#666)`',
+                       "grep -xF \"## La manutenzione dell'host (#705)\"",
+                       '(#ogni-cambio-con-un-passo-sullhost)', start,
+                       "ci si ferma e si chiede all'operatore"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, before)
+        self.assertIn(start, section[step1:section.index('2. **Il tag nuovo nei parametri**')])
+        self.assertIn('il comando prima del passo 1', section[step3:step4])
+        step6 = section[section.index("6. **L'avvio del servizio**"):
+                        section.index('7. **Le sessioni dei ruoli**')]
+        self.assertIn('al posto di `systemctl start` si chiude con `devloop --project <progetto> '
+                      'maintenance end`', step6)
+        rollback = section[section.index('**Rollback.**'):]
+        self.assertIn('nella manutenzione del passo 1', rollback)
 
     def test_the_sections_of_step_3_are_brought_to_the_project(self):
         # The sections written for the installation of devloop (#583, #607) are not run as they
