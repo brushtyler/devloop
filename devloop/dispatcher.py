@@ -218,7 +218,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
-                     PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note)
+                     PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
+                     turn_effort)
 from .apps import COORDINATOR, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
 from .authorization import (AUTHORIZE, AUTHORIZE_COMMAND, authorize_arguments, changed_since,
                             text_hash, valid_authorization)
@@ -233,7 +234,8 @@ from .context import (_cli_state_refused, _describe_bases, _failure_text, label_
                       label_transition, refused_approvals, transition_labels)
 from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approval, rerun_of
 from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
-from .dispatch_base import BaseMixin, MainAlerts, _of_check
+from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, MainAlerts,
+                            _of_check)
 from .dispatch_conclave import ConclaveMixin
 from .dispatch_merge import MergeMixin
 from .dispatch_preflight import PreflightMixin
@@ -265,8 +267,8 @@ from .planning import (BASE_CHANGED, MERGE_LANE, MERGING, PREREQUISITES_CLOSED,
                        label_names, numbers_of, operator_blocked, operator_held,
                        pending_reviewers, plan, pr_counts, queue_lines, round_reasons,
                        runs_issue_step, schedule, waived_rounds, waiver, zero_labels_hold)
-from .policy import (BINDING, MAX_LISTED_PATHS, agent_profile, differences, profile_of,
-                     receipt_of)
+from .policy import (BINDING, MAX_LISTED_PATHS, agent_profile, differences, model_name,
+                     profile_of, receipt_of)
 from .ports import Backend, Tracker, summarize_checks
 from .review import (CI, OPERATOR, UNPROVEN, current_round, finding_commands, finding_key,
                      flow_verdict, open_findings, owner_of, round_verdict, trust_policy_parts)
@@ -452,6 +454,11 @@ TEXTS = Catalog(
         'tests_failed': 'The local tests fail even after the attempts of correction.',
         'merge_unmerged': ('After the resolution of the conflicts the index still has unmerged '
                            'files: {files}.'),
+        'instructions_changed': ('The turn changed instruction files of the agent CLIs: '
+                                 '{files}. In a fix or a sync they are only data of the diff, '
+                                 'and only the operator changes them: devloop set them back as '
+                                 'the turn found them and published nothing of this turn. The '
+                                 'operator changes them by hand on the branch, if needed.'),
         'blocked_title': 'Work blocked',
         'protected': ('The change touches protected paths (`protected_paths`), which devloop '
                       'does not publish: a workflow or a local action on a branch of this '
@@ -682,6 +689,12 @@ TEXTS = Catalog(
         'tests_failed': 'I test locali falliscono anche dopo i tentativi di correzione.',
         'merge_unmerged': ('Dopo la risoluzione dei conflitti restano nell\'indice file non '
                            'risolti: {files}.'),
+        'instructions_changed': ('Il turno ha modificato file di istruzioni delle CLI degli '
+                                 'agent: {files}. In un fix o in una sync sono solo dati del '
+                                 'diff, e li modifica solo l\'operatore: devloop li ha rimessi '
+                                 'come il turno li aveva trovati e non ha pubblicato niente di '
+                                 'questo turno. L\'operatore li corregge a mano sul branch, se '
+                                 'serve.'),
         'blocked_title': 'Lavoro bloccato',
         'protected': ('La modifica tocca percorsi protetti (`protected_paths`), che devloop non '
                       'pubblica: un workflow o una action locale su un branch di questo '
@@ -3313,8 +3326,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         try:
             return self.ledger.open_turn(
                 number, kind=kind, agent=candidate.key, identity=self._app_login(candidate.key),
-                mode=mode, model=candidate.model, effort=candidate.effort,
-                fallback_for=candidate.fallback_for, label=label,
+                # The model by its name and its effort apart, as the profiles (#763): for agy the
+                # level its id ends with, None, "not reported", for an id without one.
+                mode=mode, model=model_name(candidate.kind, candidate.model),
+                effort=turn_effort(candidate) or None,
+                fallback_for=model_name(candidate.kind, candidate.fallback_for), label=label,
                 round_no=place[0] if place and fix is None else None, register=fix,
                 issue=issue, repo=self.cfg.repo, attempt=self._turn_attempt(number, issue, kind),
                 reserve=reserve, measure=budget.enabled, **({'role': role} if role else {}))
@@ -4118,7 +4134,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.log(f'  {candidate.key}: model {candidate.model} not forgotten: {error}')
 
     def _turn(self, models, mode, prompt, schema, path, label, allowed=None, where=None,
-              note=None, role=None, attempt=1):
+              note=None, role=None, attempt=1, instructions=None):
         """Run one agent turn on the first of ``models`` (``Models``) that is available, and
         return its output and the agent configuration it ran with.
 
@@ -4164,7 +4180,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         invocation without a result, the worktree ``path`` is prepared when it is due
         (``_prepare``, #696, recorded as of ``attempt``): with ``[prepare] cmd``, a worktree
         gets its dependencies before its first turn, whatever the step, and an invocation that
-        changed one of ``[prepare] inputs`` has them repaired before the next one."""
+        changed one of ``[prepare] inputs`` has them repaired before the next one.
+
+        With ``instructions`` (``BaseInstructions``, #759: a review, an advisory review, a
+        conclave, a fix or a sync) each invocation finds the instruction files of the agent CLIs
+        as they are in the base commit of the branch, and they are set back as the turn found
+        them right after it, whatever its outcome (``_base_instructions``)."""
         failed = None
         refused = None
 
@@ -4214,7 +4235,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 self._prepare(path, where, attempt)
                 entry = self._open_turn(where, candidate, mode, label + suffix, role)
             try:
-                with keep_refusal():
+                with keep_refusal(), self._base_instructions(path, instructions):
                     output = self.runner.run(candidate, mode, text, schema, path, label + suffix)
             except TurnCancelled as exc:
                 # No longer needed (#521): no other model runs, and the turn is not a failure.
@@ -4302,6 +4323,28 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             error.worktree_refused = refused
         raise error
 
+    @contextmanager
+    def _base_instructions(self, path, instructions):
+        """Around one invocation of a CLI in ``path`` with ``instructions``
+        (``BaseInstructions``, #759): the instruction files of the agent CLIs, at any depth, as
+        they are in the base commit of the branch before it, so that a PR does not instruct the
+        turns that judge, fix or sync it; after it, whatever its outcome, the ones it changed
+        are added to ``instructions.changed`` and all of them are set back as the first
+        invocation found them in the index (``instructions.saved``), before anything is tested,
+        committed or pushed. Nothing without ``instructions``."""
+        if instructions is None:
+            yield
+            return
+        if instructions.saved is None:
+            instructions.saved = self.ws.saved_instructions(path)
+        state = self.ws.base_instructions(path, instructions.head, instructions.saved)
+        try:
+            yield
+        finally:
+            for name in self.ws.head_instructions(path, state):
+                if name not in instructions.changed:
+                    instructions.changed.append(name)
+
     def _mapped_docs(self, path):
         """``{document: [paths]}`` of ``[docs] map`` for the diff of the worktree ``path``
         (#203): the same diff as the local tests (``worktree_changes``, #169), read now. A
@@ -4331,7 +4374,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                      'prompt')
         return missing
 
-    def _write_turn(self, agent, prompt, schema, path, label, where=None, base_check=False):
+    def _write_turn(self, agent, prompt, schema, path, label, where=None, base_check=False,
+                    instructions=False):
         """Run a writing agent, then the local tests (``_verify``); retry with the failures.
         With ``base_check`` (an implementation or a fix, #459) a failure whose failed tests all
         fail on the base commit of the branch too is not retried: the reason to escalate is then
@@ -4352,11 +4396,23 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         An implementation or a fix (``KEEPS_WORK``) whose turn times out with uncommitted work
         saves it as evidence (``_keep_timed_out``), never committed, for the escalation and the
         retry of the same step (#374): that retry, before its first turn, applies it to its new
-        worktree, or passes it in the prompt (``_resume_kept``)."""
+        worktree, or passes it in the prompt (``_resume_kept``).
+
+        With ``instructions`` (a fix or a sync, #759) every invocation finds the instruction
+        files of the agent CLIs of the base commit of the branch, and after it they are set back
+        as the step found them, in the head it started from or in the merge in progress
+        (``_base_instructions``), before the local tests and any commit; the commits an agent
+        made that touch them are taken back, their changes left for the commit of the
+        dispatcher. A turn that changed one of them, wrote a new one or removed one, did what a
+        fix or a sync may not do: its reason to escalate is then an ``InstructionsChanged``,
+        after a blocked agent, and nothing of the turn is pushed."""
         models = Models(agent)
         failures = ''
         keep = schema in KEEPS_WORK
-        start = self.ws.head(path) if keep else None
+        start = self.ws.head(path) if keep or instructions else None
+        # The base of the head the step started from, not of a commit an agent may have made
+        # in between.
+        own = BaseInstructions(start) if instructions else None
         resumed = self._resume_kept(path, label) if keep else ''
         for attempt in range(1 + self.cfg.implement_test_retries):
             text = (prompt(attempt) if callable(prompt) else prompt) + resumed + failures
@@ -4365,7 +4421,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             try:
                 result, used = self._turn(models, 'write', text, schema, path,
                                           f'{label}-{attempt + 1}', where=where,
-                                          attempt=attempt + 1)
+                                          attempt=attempt + 1, instructions=own)
             except AgentError as exc:
                 if keep and exc.timed_out:
                     self._keep_timed_out(exc, path, start, label)
@@ -4377,6 +4433,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     raise AgentError(f'{used.key} stopped while background work was still '
                                      f'running: {result["blocked_reason"].strip()}')
                 return result, None, used, None, None
+            if own is not None and own.changed:
+                listed = ', '.join(f'`{name}`' for name in own.changed[:MAX_KEPT_LISTED])
+                self.log(f'  the turn changed instruction files of the agent CLIs, set back as in '
+                         f'the head: {", ".join(own.changed)}')
+                return (result, InstructionsChanged((TEXTS.texts(self.cfg.language)(
+                    'instructions_changed', files=listed), '')), used, None, None)
             if schema == 'implement' and not self.ws.has_changes(path):
                 return result, ('Implementazione senza modifiche ai file.', ''), used, None, None
             # A merge in progress (a sync): the agent's resolution enters the index before the

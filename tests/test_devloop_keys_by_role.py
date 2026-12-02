@@ -156,6 +156,29 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(d._select(change(cfg, 'agy-reviewer'), 2, fresh=True),
                              (['agy-reviewer', 'claude-reviewer'], ''))
 
+    def test_a_profile_recorded_before_763_is_the_same_agy_model(self):
+        # A PR written by agy on Neon high, as devloop recorded it before #763: the full id and
+        # the configured effort. agy-implementer has moved to Hydrogen since; agy-reviewer, on
+        # Neon high, now records ('agy', 'gemini-4-neon', 'high'): the same model, so not a
+        # reviewer of this PR, and claude-reviewer takes its place beside codex.
+        cfg = ssdlc(self, '[agents.agy-implementer]\nkind = "agy"\napp = "implementer"\n'
+                          'provider = "google"\ndisplay_name = "Antigravity"\n'
+                          'model = "gemini-4-hydrogen-high"\nmodel_label = "Gemini 4 Hydrogen"\n')
+        self.assertEqual(cfg.agent('agy-reviewer').model, 'gemini-4-neon-high')
+        made = change(cfg)
+        made.meta = dict(role_meta(cfg, 'agy-implementer'), reviewer='codex-reviewer')
+        made.meta['profile'] = dict(made.meta['profile'], model='gemini-4-neon-high',
+                                    effort='high')
+        d = self.make(cfg)
+        self.assertEqual(d._select(made, 2), (['codex-reviewer', 'claude-reviewer'], ''))
+        # The same PR recorded after #763: the same pair.
+        made.meta['profile'] = dict(made.meta['profile'], model='gemini-4-neon')
+        self.assertEqual(d._select(made, 2), (['codex-reviewer', 'claude-reviewer'], ''))
+        # Written on Hydrogen, before or after #763: agy-reviewer, on Neon, reviews it.
+        for model in ('gemini-4-hydrogen-high', 'gemini-4-hydrogen'):
+            made.meta['profile'] = dict(made.meta['profile'], model=model)
+            self.assertEqual(d._select(made, 2), (['codex-reviewer', 'agy-reviewer'], ''))
+
     def test_without_the_rules_claude_reviewer_never_reviews_claude(self):
         # provider_quorum off (the default): claude-reviewer is the same agent as the
         # implementer, and with agy unavailable the pair is codex and agy all the same.

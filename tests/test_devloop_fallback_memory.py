@@ -16,7 +16,12 @@ from devloop.dispatcher import Dispatcher
 from helpers import ssdlc_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, implemented, pr
-from test_devloop_fallback import ARGON, DATA, HYDROGEN, QUOTA, FakeCLI, unavailable, with_agent
+from test_devloop_fallback import (NEON, DATA, HYDROGEN, QUOTA, RETIRED, FakeCLI, unavailable,
+                                   with_agent)
+
+# The profiles record agy's model by its name, without the level its id ends with (#763); the
+# memory of the unavailable models keeps the id the CLI got.
+HYDROGEN_NAME = 'gemini-4-hydrogen'
 
 # The real output of agy 1.5.9 on gemini-4-argon-high with its quota exhausted, without the
 # error_id: exit code 3, empty stdout, this stderr.
@@ -62,7 +67,7 @@ class ResetFormatTests(unittest.TestCase):
                 self.assertIsNone(unavailability.reset_seconds(text))
 
     def test_the_runner_dates_the_reset_from_the_real_fixture(self):
-        cli = FakeCLI(gemini_4_argon_high=FIXTURE)
+        cli = FakeCLI(gemini_4_neon_high=FIXTURE)
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(
                 agents.ModelUnavailable) as ctx:
             agents.AgentRunner(tmp, 10, run=cli, clock=Clock()).run(
@@ -72,7 +77,7 @@ class ResetFormatTests(unittest.TestCase):
         self.assertEqual(exc.resets_at, T0 + FIXTURE_RESET)
         self.assertIn('RESOURCE_EXHAUSTED', exc.reason)
         # Without a recognised reset the field is empty: the dispatcher uses its default.
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(
                 agents.ModelUnavailable) as ctx:
             agents.AgentRunner(tmp, 10, run=cli, clock=Clock()).run(
@@ -105,7 +110,7 @@ class DelimitedPatternTests(unittest.TestCase):
         self.assertIsNone(agents.unavailable_reason(agy, 3, INVALID_ARGUMENT_STDOUT))
         self.assertEqual(agents.unavailable_reason(agy, 3, 'try later'), 'exit code 3')
         # Through the runner: no ModelUnavailable, so no fallback and no memory.
-        cli = FakeCLI(gemini_4_argon_high=(3, '', INVALID_ARGUMENT_STDOUT))
+        cli = FakeCLI(gemini_4_neon_high=(3, '', INVALID_ARGUMENT_STDOUT))
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(
                 agents.AgentError) as ctx:
             agents.AgentRunner(tmp, 10, run=cli, clock=Clock()).run(
@@ -115,7 +120,7 @@ class DelimitedPatternTests(unittest.TestCase):
     def test_the_real_400_output_neither_falls_back_nor_is_remembered(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / 'state'
-            cli = FakeCLI(gemini_4_argon_high=INVALID_ARGUMENT)
+            cli = FakeCLI(gemini_4_neon_high=INVALID_ARGUMENT)
             with self.assertRaises(agents.AgentError) as ctx:
                 agents.AgentRunner(tmp, 10, run=cli, clock=Clock()).run(
                     CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
@@ -134,7 +139,7 @@ class DelimitedPatternTests(unittest.TestCase):
                 d._do_review(p)
             self.assertNotIsInstance(ctx.exception, agents.ModelsUnavailable)
             self.assertNotIsInstance(ctx.exception, agents.ModelUnavailable)
-            self.assertEqual(cli.models(), [ARGON])
+            self.assertEqual(cli.models(), [NEON])
             self.assertEqual(memory.entries(), [])
             self.assertFalse((state / unavailability.FILE).exists())
 
@@ -160,7 +165,7 @@ class DelimitedPatternTests(unittest.TestCase):
         self.assertIsNotNone(agents.unavailable_reason(
             agy, 1, 'INVALID_ARGUMENT (code 400)\nRESOURCE_EXHAUSTED (code 429)'))
         # The real fixture through the runner: a ModelUnavailable, as before.
-        cli = FakeCLI(gemini_4_argon_high=FIXTURE)
+        cli = FakeCLI(gemini_4_neon_high=FIXTURE)
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(
                 agents.ModelUnavailable) as ctx:
             agents.AgentRunner(tmp, 10, run=cli, clock=Clock()).run(
@@ -242,39 +247,39 @@ class MemoryTests(unittest.TestCase):
         return markdown.read_marker(self.gh.comments[0][1], 'review')
 
     def test_a_recognised_reset_skips_the_primary_until_then_across_restarts(self):
-        cli = FakeCLI(gemini_4_argon_high=FIXTURE)
+        cli = FakeCLI(gemini_4_neon_high=FIXTURE)
         self.review(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         until = unavailability.iso(T0 + FIXTURE_RESET)
-        self.assertIn(f'agy: model {ARGON} unavailable: `RESOURCE_EXHAUSTED`', self.logs[0])
+        self.assertIn(f'agy: model {NEON} unavailable: `RESOURCE_EXHAUSTED`', self.logs[0])
         self.assertIn(f'skipped until {until}', self.logs[0])
         saved = json.loads((self.state / unavailability.FILE).read_text())
-        self.assertEqual(saved['agy'][ARGON]['until'], until)
-        self.assertEqual(saved['agy'][ARGON]['since'], unavailability.iso(T0))
-        self.assertIn('RESOURCE_EXHAUSTED', saved['agy'][ARGON]['reason'])
+        self.assertEqual(saved['agy'][NEON]['until'], until)
+        self.assertEqual(saved['agy'][NEON]['since'], unavailability.iso(T0))
+        self.assertIn('RESOURCE_EXHAUSTED', saved['agy'][NEON]['reason'])
 
         # A day later, after a restart: the turn starts from Hydrogen and says why.
         self.clock.now = T0 + 86400
-        cli = FakeCLI(gemini_4_argon_high=FIXTURE)
+        cli = FakeCLI(gemini_4_neon_high=FIXTURE)
         record = self.review(cli)
         self.assertEqual(cli.models(), [HYDROGEN])
         self.assertNotIn('Previous attempt on another model', cli.calls[0][1])
         log = '\n'.join(self.logs)
-        self.assertIn(f'agy: model {ARGON} skipped: unavailable until {until} '
+        self.assertIn(f'agy: model {NEON} skipped: unavailable until {until} '
                       '(`RESOURCE_EXHAUSTED`', log)
-        self.assertEqual(record['profile']['model'], HYDROGEN)
+        self.assertEqual(record['profile']['model'], HYDROGEN_NAME)
         (skipped,) = record['skipped_models']
-        self.assertEqual((skipped['model'], skipped['until']), (ARGON, until))
+        self.assertEqual((skipped['model'], skipped['until']), (NEON, until))
         self.assertIn('RESOURCE_EXHAUSTED', skipped['reason'])
         (line,) = unavailability.describe(self.state, now=self.clock.now)
-        self.assertIn(f'agy skips model {ARGON} until {until}', line)
+        self.assertIn(f'agy skips model {NEON} until {until}', line)
         self.assertIn('RESOURCE_EXHAUSTED', line)
 
         # At the reset the primary is tried again; it answers and is forgotten.
         self.clock.now = T0 + FIXTURE_RESET
         cli = FakeCLI()
         record = self.review(cli)
-        self.assertEqual(cli.models(), [ARGON])
+        self.assertEqual(cli.models(), [NEON])
         self.assertNotIn('skipped_models', record)
         self.assertFalse((self.state / unavailability.FILE).exists())
         self.assertEqual(unavailability.describe(self.state, now=self.clock.now), [])
@@ -291,53 +296,76 @@ class MemoryTests(unittest.TestCase):
         self.assertIsNone(agents.unavailable_reason(
             agy, 3, '\nerror: failed to read the workspace settings\n'))
         # A fake agy exiting 3 with that stderr: the turn reruns on Hydrogen.
-        cli = FakeCLI(gemini_4_argon_high=FIXTURE)
+        cli = FakeCLI(gemini_4_neon_high=FIXTURE)
         self.review(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertIn('Previous attempt on another model', cli.calls[1][1])
-        self.assertIn(f'agy: model {ARGON} unavailable: {reason}', self.logs[0])
+        self.assertIn(f'agy: model {NEON} unavailable: {reason}', self.logs[0])
         self.assertIn(f'agy ran on fallback model {HYDROGEN}', '\n'.join(self.logs))
-        self.assertEqual(self.memory().active('agy', ARGON)['reason'], reason)
-        # The next turn skips Argon and its marker records the same reason.
+        self.assertEqual(self.memory().active('agy', NEON)['reason'], reason)
+        # The next turn skips Neon and its marker records the same reason.
         self.clock.now = T0 + 60
-        record = self.review(FakeCLI(gemini_4_argon_high=FIXTURE))
-        self.assertEqual(record['profile']['model'], HYDROGEN)
+        record = self.review(FakeCLI(gemini_4_neon_high=FIXTURE))
+        self.assertEqual(record['profile']['model'], HYDROGEN_NAME)
         self.assertEqual(record['skipped_models'],
-                         [{'model': ARGON, 'reason': reason,
+                         [{'model': NEON, 'reason': reason,
                            'until': unavailability.iso(T0 + FIXTURE_RESET)}])
+
+    def test_a_model_agy_no_longer_knows_falls_back_and_is_remembered(self):
+        # #763: agy's errors for a retired model are an unavailable model, as an exhausted
+        # quota: the turn reruns on Hydrogen instead of escalating, and the next turns skip the
+        # primary for fallback_memory_seconds (the error gives no reset).
+        for pattern, err in RETIRED.items():
+            with self.subTest(pattern):
+                self.state = Path(self.tmp.name) / pattern.replace(' ', '-')
+                self.clock.now = T0
+                cli = FakeCLI(gemini_4_neon_high=(1, '', err))
+                record = self.review(cli)
+                self.assertEqual(cli.models(), [NEON, HYDROGEN])
+                self.assertEqual((record['verdict'], record['profile']['model']),
+                                 ('approve', HYDROGEN_NAME))
+                self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+                self.assertIn(f'agy: model {NEON} unavailable: `{pattern}` in', self.logs[0])
+                remembered = self.memory().active('agy', NEON)
+                self.assertEqual(remembered['until'], unavailability.iso(T0 + 3600))
+                self.assertTrue(remembered['reason'].startswith(f'`{pattern}` in "'))
+                self.clock.now = T0 + 60
+                cli = FakeCLI(gemini_4_neon_high=(1, '', err))
+                self.assertEqual(self.review(cli)['profile']['model'], HYDROGEN_NAME)
+                self.assertEqual(cli.models(), [HYDROGEN])
 
     def test_without_a_reset_the_memory_lasts_fallback_memory_seconds(self):
         cfg = config.parse_config(with_agent('agy', fallback_memory_seconds=600))
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         self.review(cli, cfg)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         until = unavailability.iso(T0 + 600)
-        self.assertEqual(self.memory().active('agy', ARGON)['until'], until)
+        self.assertEqual(self.memory().active('agy', NEON)['until'], until)
 
         self.clock.now = T0 + 599
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         self.review(cli, cfg)
         self.assertEqual(cli.models(), [HYDROGEN])
 
         # Expired: the primary is tried again, and a new error renews the memory.
         self.clock.now = T0 + 600
-        self.assertIsNone(self.memory().active('agy', ARGON))
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+        self.assertIsNone(self.memory().active('agy', NEON))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         self.review(cli, cfg)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
-        self.assertEqual(self.memory().active('agy', ARGON)['until'],
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
+        self.assertEqual(self.memory().active('agy', NEON)['until'],
                          unavailability.iso(T0 + 1200))
 
     def test_the_default_is_an_hour(self):
         d = self.make(FakeRunner(unavailable(), {'status': 'ok'}))
         d._turn(Models(CFG.agent('agy')), 'review', 'p', 'review', '/wt', 'x')
-        self.assertEqual(self.memory().active('agy', ARGON)['until'],
+        self.assertEqual(self.memory().active('agy', NEON)['until'],
                          unavailability.iso(T0 + 3600))
 
     def test_an_implementer_records_the_skip_in_the_pr_marker(self):
         cfg = config.parse_config(dict(DATA, roles={'implementer': 'agy',
                                                     'reviewers': ['codex']}))
-        self.memory().record('agy', ARGON, 'quota', T0 + 60)
+        self.memory().record('agy', NEON, 'quota', T0 + 60)
         runner = FakeRunner(implemented())
         seen = []
         run = runner.run
@@ -346,13 +374,13 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(seen, [HYDROGEN])
         (created,) = self.gh.created
         meta = markdown.read_marker(created['body'], 'pr')
-        self.assertEqual(meta['profile']['model'], HYDROGEN)
-        self.assertEqual(meta['skipped_models'], [{'model': ARGON, 'reason': 'quota',
+        self.assertEqual(meta['profile']['model'], HYDROGEN_NAME)
+        self.assertEqual(meta['skipped_models'], [{'model': NEON, 'reason': 'quota',
                                                    'until': unavailability.iso(T0 + 60)}])
 
     def test_a_chain_remembered_whole_runs_no_cli_until_the_resets(self):
         memory = self.memory()
-        memory.record('agy', ARGON, 'quota', T0 + 60)
+        memory.record('agy', NEON, 'quota', T0 + 60)
         memory.record('agy', HYDROGEN, 'limit', T0 + 120)
         runner = FakeRunner({'status': 'ok'})
         d = self.make(runner)
@@ -360,7 +388,7 @@ class MemoryTests(unittest.TestCase):
             d._turn(Models(CFG.agent('agy')), 'review', 'p', 'review', '/wt', 'x')
         self.assertEqual(runner.calls, [])
         self.assertEqual(ctx.exception.tried, [
-            (ARGON, f'skipped: unavailable until {unavailability.iso(T0 + 60)} (quota)'),
+            (NEON, f'skipped: unavailable until {unavailability.iso(T0 + 60)} (quota)'),
             (HYDROGEN, f'skipped: unavailable until {unavailability.iso(T0 + 120)} (limit)')])
         self.assertIn('no model of `agy` was available', str(ctx.exception))
         # Once the first reset has passed, the primary is tried again; Hydrogen stays skipped.
@@ -368,22 +396,22 @@ class MemoryTests(unittest.TestCase):
         runner = FakeRunner({'status': 'ok'})
         output, used = self.make(runner)._turn(Models(CFG.agent('agy')), 'review', 'p',
                                                'review', '/wt', 'x')
-        self.assertEqual((output, used.model, used.skipped), ({'status': 'ok'}, ARGON, ()))
+        self.assertEqual((output, used.model, used.skipped), ({'status': 'ok'}, NEON, ()))
         self.assertEqual(len(runner.calls), 1)
-        self.assertIsNone(self.memory().active('agy', ARGON))
+        self.assertIsNone(self.memory().active('agy', NEON))
         self.assertIsNotNone(self.memory().active('agy', HYDROGEN))
 
     def test_a_chain_found_unavailable_whole_is_not_run_again_before_the_resets(self):
-        # Both models of the chain fail, Argon with the real fixture and Hydrogen without a
+        # Both models of the chain fail, Neon with the real fixture and Hydrogen without a
         # reset: a second later, after a restart, the next turn runs no CLI at all.
         cfg = config.parse_config(with_agent('agy', fallback_memory_seconds=600))
-        replies = {'gemini_4_argon_high': FIXTURE, 'gemini_4_hydrogen_high': (1, '', QUOTA)}
+        replies = {'gemini_4_neon_high': FIXTURE, 'gemini_4_hydrogen_high': (1, '', QUOTA)}
         cli = FakeCLI(**replies)
         runner = agents.AgentRunner(Path(self.tmp.name) / 'logs', 10, run=cli, clock=self.clock)
         with self.assertRaises(agents.ModelsUnavailable):
             self.make(runner, cfg)._turn(Models(cfg.agent('agy')), 'review', 'p', 'review',
                                          self.tmp.name, 'x')
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
 
         self.clock.now = T0 + 1
         cli = FakeCLI(**replies)
@@ -392,22 +420,22 @@ class MemoryTests(unittest.TestCase):
             self.make(runner, cfg)._turn(Models(cfg.agent('agy')), 'review', 'p', 'review',
                                          self.tmp.name, 'x')
         self.assertEqual(cli.models(), [])
-        (argon, why_argon), (hydrogen, why_hydrogen) = ctx.exception.tried
-        self.assertEqual((argon, hydrogen), (ARGON, HYDROGEN))
-        self.assertIn(f'until {unavailability.iso(T0 + FIXTURE_RESET)}', why_argon)
-        self.assertIn('RESOURCE_EXHAUSTED', why_argon)
+        (neon, why_neon), (hydrogen, why_hydrogen) = ctx.exception.tried
+        self.assertEqual((neon, hydrogen), (NEON, HYDROGEN))
+        self.assertIn(f'until {unavailability.iso(T0 + FIXTURE_RESET)}', why_neon)
+        self.assertIn('RESOURCE_EXHAUSTED', why_neon)
         self.assertIn(f'until {unavailability.iso(T0 + 600)}', why_hydrogen)
         log = '\n'.join(self.logs)
         self.assertIn(f'agy: model {HYDROGEN} skipped: unavailable until '
                       f'{unavailability.iso(T0 + 600)}', log)
 
     def test_a_failure_after_a_skip_lists_the_skipped_model(self):
-        self.memory().record('agy', ARGON, 'quota', T0 + 60)
+        self.memory().record('agy', NEON, 'quota', T0 + 60)
         d = self.make(FakeRunner(agents.AgentError('agy exited with 1')))
         with self.assertRaises(agents.ModelsUnavailable) as ctx:
             d._turn(Models(CFG.agent('agy')), 'review', 'p', 'review', '/wt', 'x')
         self.assertEqual(ctx.exception.tried[0],
-                         (ARGON, f'skipped: unavailable until {unavailability.iso(T0 + 60)} '
+                         (NEON, f'skipped: unavailable until {unavailability.iso(T0 + 60)} '
                                  '(quota)'))
         self.assertEqual(ctx.exception.tried[1], (HYDROGEN, 'agy exited with 1'))
 
@@ -436,14 +464,14 @@ class MemoryTests(unittest.TestCase):
 
     def test_records_are_per_agent_and_model(self):
         memory = self.memory()
-        memory.record('agy', ARGON, 'quota', T0 + 60)
-        memory.record('other', ARGON, 'quota', T0 + 120)
-        self.assertEqual(self.memory().active('other', ARGON)['until'],
+        memory.record('agy', NEON, 'quota', T0 + 60)
+        memory.record('other', NEON, 'quota', T0 + 120)
+        self.assertEqual(self.memory().active('other', NEON)['until'],
                          unavailability.iso(T0 + 120))
         self.assertIsNone(self.memory().active('agy', HYDROGEN))
-        self.assertEqual(self.memory().reset('agy'), [ARGON])
-        self.assertIsNone(self.memory().active('agy', ARGON))
-        self.assertIsNotNone(self.memory().active('other', ARGON))
+        self.assertEqual(self.memory().reset('agy'), [NEON])
+        self.assertIsNone(self.memory().active('agy', NEON))
+        self.assertIsNotNone(self.memory().active('other', NEON))
 
     def test_an_unreadable_file_counts_as_empty(self):
         self.state.mkdir(parents=True)
@@ -456,7 +484,7 @@ class MemoryTests(unittest.TestCase):
 
 class FixMarkerTests(unittest.TestCase):
     def test_the_fix_marker_keeps_the_skipped_models(self):
-        skipped = [{'model': ARGON, 'reason': 'quota', 'until': '2027-01-15T08:01:00Z'}]
+        skipped = [{'model': NEON, 'reason': 'quota', 'until': '2027-01-15T08:01:00Z'}]
         fix = {'summary': 's', 'responses': [], 'head_sha': 'a' * 40}
         self.assertNotIn('skipped_models',
                          markdown.read_marker(markdown.render_fix(fix, 'h', 1), 'fix'))
@@ -483,14 +511,14 @@ class ResetCommandTests(unittest.TestCase):
             memory = unavailability.Memory(state)
             far = memory.now() + 86400
             # The keys of the installation's config.toml: by role since #499.
-            memory.record('agy-reviewer', ARGON, 'quota', far)
+            memory.record('agy-reviewer', NEON, 'quota', far)
             memory.record('agy-reviewer', HYDROGEN, 'quota', far)
-            memory.record('codex-reviewer', ARGON, 'quota', far)
+            memory.record('codex-reviewer', NEON, 'quota', far)
             out = self.run_main(root, 'fallback', 'reset', 'agy-reviewer')
-            self.assertIn(f'agy-reviewer: forgot the unavailability of {ARGON}, {HYDROGEN}', out)
+            self.assertIn(f'agy-reviewer: forgot the unavailability of {HYDROGEN}, {NEON}', out)
             memory = unavailability.Memory(state)
             self.assertEqual([(k, m) for k, m, _ in memory.entries()],
-                             [('codex-reviewer', ARGON)])
+                             [('codex-reviewer', NEON)])
             out = self.run_main(root, 'fallback', 'reset', 'agy-reviewer')
             self.assertIn('agy-reviewer: no model remembered unavailable', out)
             with self.assertRaises(SystemExit) as ctx:

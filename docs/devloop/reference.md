@@ -17,8 +17,26 @@ the `implementer` and the `reviewers` pool (none of them a key that implements, 
 the implementers of the area labels (`[roles.implementers]`, #407)
 and, for each agent, the app it signs with (`app`,
 [the keys by role](#the-implementer-app-and-the-keys-by-role)), the
-model, reasoning effort and extra CLI arguments for writing and reviewing turns. Pass another file
-with `--config`. `preflight` (absent by default) names the agent of the
+model, reasoning effort and extra CLI arguments for writing and reviewing turns. agy gets no `--effort`, which it refuses for some models: its reasoning level is in the model
+id, as `agy models` lists it (#763). An agy agent, and each of its fallback models, takes one of
+two equivalent forms: the id, `model = "gemini-4-neon-high"`, with `effort` optional, or the
+model's name with the level apart, `model = "gemini-4-neon"` with `effort = "high"`, from which
+devloop composes the same id. The level is one of `minimal`, `low`, `medium`, `high`, `xhigh`
+and `max`; an `effort` other than the level the id ends with, or one that is not a level, stops
+devloop at startup. The CLI always gets the whole id with `--model`. devloop splits it into the
+name and the level, and the profiles, the policy version, the turn records and the checks that
+compare `(kind, model, effort)` see `(agy, gemini-4-neon, high)`: the same model at two levels,
+`gemini-4-neon-high` and `gemini-4-neon-medium`, is two tuples for a reviewer independent of the
+author, for two reviewers that count as two and for the conclave, and one model for the
+[findings-only reviewer](#findings-only-reviewer), which needs a model of another name. An id
+that ends with no level, without `effort` (`gemini-pro-orchestrator`), keeps its name at agy's
+own level, which devloop does not know: the effort is empty, the header says the level is
+unknown and the turn record does not report it, and those checks count it as the same level as
+any other of the same model. The profiles of the markers recorded before, with agy's whole id
+and the effort then configured, are read the same way: `(agy, gemini-4-neon-high, high)` is the
+model `gemini-4-neon` at `high`, so a PR written then on Neon is never reviewed by agy on Neon
+now. The other CLIs get `effort` as configured. Pass
+another file with `--config`. `preflight` (absent by default) names the agent of the
 [readiness check](guide.md#readiness-check-before-implementation); it must be a configured agent other
 than every key that implements, a reviewer key (`codex-reviewer`) or a key without a role, never
 an implementer key (#499), and the implementer chosen for an issue must not be the same agent
@@ -1523,14 +1541,13 @@ their permissions is the operator's choice.
 ### Fallback models
 
 An agent may list `fallback_models`, in order, for when its model is unavailable (#121). agy runs
-on `gemini-4-argon-high`, which has a budget of its own, and falls back to
+on `gemini-4-neon-high`, which has a budget of its own, and falls back to
 `gemini-4-hydrogen-high`:
 
 ```toml
 [agents.agy-reviewer]
-model = "gemini-4-argon-high"
-model_label = "Gemini 4 Argon"
-effort = "high"
+model = "gemini-4-neon-high"
+model_label = "Gemini 4 Neon"
 fallback_models = [
     { model = "gemini-4-hydrogen-high", model_label = "Gemini 4 Hydrogen", provider = "google" },
 ]
@@ -1538,15 +1555,21 @@ fallback_models = [
 
 - **Schema.** Each entry has `model`, `model_label` and optionally `effort`, which otherwise is
   the agent's, and `provider`, never the agent's
-  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). A fallback reasons at `high`, `xhigh` or `max`: any other level, or for agy a
-  model whose name ends with `-minimal`, `-low` or `-medium`, stops devloop at startup, as does a
-  model listed twice or equal to the agent's own. The list is optional: an agent without it
+  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). For agy an
+  entry takes the agent's two forms, the id or the name with its own `effort`
+  (`{ model = "gemini-4-hydrogen", effort = "high", … }` is the entry above), never the agent's
+  `effort`: an id that ends with no level, without `effort`, runs at agy's own level (#763). A
+  fallback reasons at `high`, `xhigh` or `max`: any other level, in `effort` or at the end of an
+  agy id (`-minimal`, `-low`, `-medium`), stops devloop at startup, as does a model listed twice
+  or equal to the agent's own. The list is optional: an agent without it
   behaves as before.
 - **When.** Only when the turn failed because the model is unavailable: the CLI exited with a
   non-zero code, or its JSON envelope is explicitly an error (claude `is_error`, agy `status`
   other than `SUCCESS`), and its stdout or stderr matches one of `unavailable_patterns`
   (regular expressions, case-insensitive; default `RESOURCE_EXHAUSTED`, `quota`, `429`,
-  `model .* not available`), or the exit code is in `unavailable_exit_codes` (default none).
+  `model .* not available`, and agy's errors for a model it does not know, retired or never
+  there, `invalid model selection` and `not recognized as a known model`, #763), or the exit
+  code is in `unavailable_exit_codes` (default none).
   A pattern matches only as a delimited word or code, never next to a letter or a digit: `429`
   matches `HTTP 429` and `(code 429)`, not the `…1c42429607c6` of an identifier (#443); a
   pattern that does not compile so, such as one opening with the global flag `(?i)`, stops
@@ -2017,9 +2040,10 @@ window is recorded for the SHA sent. The checks compare trees at the ends of eac
 Such a change goes to `agent:needs-operator`
 and is applied by a person: the notice lists the paths it touches and, when the implementer or
 the fixer declared them, the actions of the operator (`operator_step`,
-[Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
-like any other file: a PR that changes them is operator-only, in the delegation of the
-coordinator's reserved merge.
+[Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...,
+in any directory) are pushed like any other file and do not belong in `protected_paths`: a PR
+that changes them is operator-only, in the delegation of the coordinator's reserved merge, and
+the turns that judge or fix it read them as the base has them ([Agent user](#agent-user)).
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2464,13 +2488,38 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     but its agents do not see them on disk, and do not change them: an issue that asks to change
     them is the operator's, and a `[prepare]` step or a test that needs them as data fails in
     the worktrees of devloop. An agent can still read their content from the objects of the
-    repository (`git show`): what it reads is text, never configuration a CLI loads. The
-    instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) are text for
-    the model and stay in the worktree: whether they reach a turn depends on the CLI and on
-    `[prompts] instructions` (see the settings of claude above). devloop pushes changes to
-    them like any other file, and a PR that changes them is operator-only, whatever
-    `operator_only_paths` says: devloop never merges it by itself, and it stays in the
-    delegation of the coordinator's reserved merge, unlike the configuration of the CLIs.
+    repository (`git show`): what it reads is text, never configuration a CLI loads.
+  - **Instruction files** (#759). The instruction files (`workspace.INSTRUCTION_FILES`: a file
+    named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `AGENTS.override.md`, in any directory, the
+    name compared without case) are text for the model and stay in the worktree: whether they
+    reach a turn depends on the CLI and on `[prompts] instructions` (see the settings of claude
+    above). An implementation finds them as the base has them. The turns that judge, fix or
+    sync a PR, review, advisory review, conclave, fix and sync, find them as they are in the
+    base commit of the branch, the merge base of its head with `origin/<base>`, not as the PR
+    changes them: before each start of a CLI devloop writes them there, in the index and on
+    disk, and removes the ones the base does not have, those git ignores and those of a
+    repository nested in the worktree too, such as one a `[prepare]` step or an earlier turn
+    left (`Workspace.base_instructions`). One the base has as a link is written on disk as a
+    file with the content its target has in the base, since the PR may change the target; one
+    whose link leads out of the base, or nowhere, stays off the disk for the turn. Right after
+    the start, whatever its outcome, devloop sets every one of them back as the turn found them
+    in the index, the head or the merge in progress of a sync, and takes back the commits the
+    agent made that touch them, leaving their changes for its own commit
+    (`Workspace.head_instructions`), before the local tests, a commit or a push: no commit of
+    the step holds the version of the base. The prompts say that the instructions in force are
+    those of the base, and that a change of the PR to them is data of the diff, to judge more
+    strictly than any other. A fix or a sync does not change them: a turn that changed, added
+    or removed one, an ignored one or one in a nested repository included, is not published,
+    and the PR goes to the operator (`instruction_files`), who changes them by hand on the
+    branch; a finding or a `/devloop fix` that asks to change them is answered with `blocked`,
+    and a sync whose conflicts touch one goes to the operator without a turn
+    (`sync_sensitive`).
+    devloop pushes changes to them like any other file, and a PR that changes them is
+    operator-only, whatever `operator_only_paths` says (`MergePolicy.operator_only`, at any
+    depth as level 0): devloop never merges it by itself, and it stays in the delegation of the
+    coordinator's reserved merge, unlike the configuration of the CLIs. They need no entry in
+    `protected_paths`, which would keep their change out of the PR, for the operator to apply
+    by hand without a diff to read: the reserved merge is enough.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no
@@ -3074,7 +3123,9 @@ round besides the quorum, **for its findings only**. **Off by default** (D10):
   the same agent in effect as the key (the same kind, model or provider): claude-findings with
   Sonnet on the code of claude-implementer with Opus. Every model its turn runs, fallbacks
   included, must differ from every author of the PR by GitHub identity and by model: the same
-  model with another effort does not count as another model. Otherwise it does not review, or
+  model with another effort does not count as another model, nor, for agy, the same name with
+  another level at the end of its id (`gemini-4-neon-medium` after `gemini-4-neon-high`, #763).
+  Otherwise it does not review, or
   its turn fails. With `fallback_provider_ban` its
   fallbacks on an author's provider never run, as for any reviewer. Its review is blind to the
   author like the others' (#389), and its prompt adds that its role is findings only.

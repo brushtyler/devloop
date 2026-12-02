@@ -6,14 +6,17 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from devloop import agents, config, markdown, policy, schema
+from devloop.dispatch_conclave import ConclaveMixin
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
+from helpers import ssdlc_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, norm, pr, raw_review
-from test_devloop_fallback import ARGON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
+from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
 from test_devloop_preflight import IssueGH, checked
 
 JETSKI = ('jetski: no output produced — a tool required the "command" permission that headless '
@@ -55,6 +58,45 @@ class AgyArgumentsTests(unittest.TestCase):
         self.assertEqual(settings(self.build('review', fallback)),
                          {'permissions': {'allow': DEFAULT_RULES}})
 
+    def test_agy_gets_no_effort_argument(self):
+        # #763: agy's reasoning level is in the model name; agy rejected --effort for a model
+        # (`--effort is not supported for model …`). Not for the primary, a fallback, a model
+        # without a level in its name, nor a configured effort other than the name's.
+        primary, fallback = CFG.agent('agy').chain()
+        others = (dataclasses.replace(primary, effort='xhigh'),
+                  dataclasses.replace(primary, model='claude-sonnet-5-5'))
+        for agent in (primary, fallback, *others):
+            for mode in agents.MODES:
+                with self.subTest(model=agent.model, effort=agent.effort, mode=mode):
+                    argv = self.build(mode, agent)
+                    self.assertNotIn('--effort', argv)
+                    self.assertFalse([a for a in argv if a.startswith('--effort')], argv)
+                    self.assertEqual(argv[argv.index('--model') + 1], agent.model)
+        # claude and codex still get the configured effort.
+        claude, _ = agents.build_command(CFG.agent('claude'), 'review', 'p',
+                                         schema_file=schema.schema_path('review'), out_file='o')
+        self.assertEqual(claude[claude.index('--effort') + 1], CFG.agent('claude').effort)
+        codex, _ = agents.build_command(CFG.agent('codex'), 'review', 'p',
+                                        schema_file=schema.schema_path('review'), out_file='o')
+        self.assertIn(f'model_reasoning_effort="{CFG.agent("codex").effort}"', codex)
+
+    def test_the_effort_of_an_agy_turn_is_the_level_of_its_model_name(self):
+        # #763: the level the model name ends with; without one, none (agy's own, unknown to
+        # devloop), whatever the configured effort. The other CLIs: the configured effort.
+        agy = CFG.agent('agy')
+        cases = {(NEON, 'high'): 'high', (NEON, 'xhigh'): 'high',
+                 ('gemini-4-neon-xhigh', 'high'): 'xhigh', ('Gemini-4-Neon-MAX', 'high'): 'max',
+                 ('claude-sonnet-5-5', 'xhigh'): '', ('claude-sonnet-5-5', 'high'): '',
+                 ('gemini-4-neon', 'max'): ''}
+        for (model, effort), expected in cases.items():
+            with self.subTest(model=model, effort=effort):
+                agent = dataclasses.replace(agy, model=model, effort=effort)
+                self.assertEqual(agents.turn_effort(agent), expected)
+        self.assertEqual(agents.turn_effort(agy.chain()[1]), 'high')
+        for key in ('claude', 'codex'):
+            agent = dataclasses.replace(CFG.agent(key), model='gpt-6-high', effort='xhigh')
+            self.assertEqual(agents.turn_effort(agent), 'xhigh')
+
     def test_no_global_permission_nor_bypass(self):
         for mode in agents.MODES:
             argv = self.build(mode)
@@ -77,6 +119,232 @@ class AgyArgumentsTests(unittest.TestCase):
             given = [json.loads(argv[i + 1]) for i, a in enumerate(argv) if a == '--settings']
             self.assertEqual(given, [agents.CLAUDE_TURN_SETTINGS] if key == 'claude' else [])
             self.assertNotIn('permissions', agents.CLAUDE_TURN_SETTINGS)
+
+
+def _table(base, over):
+    """``base`` set over with ``over``, whose None values remove the key."""
+    return {k: v for k, v in dict(base, **over).items() if v is not None}
+
+
+def agy_reviewer(raw, **table):
+    """``raw`` (``ssdlc_project.by_role``) with ``agy-reviewer`` set over with ``table``."""
+    raw['agents'] = dict(raw['agents'],
+                         **{'agy-reviewer': _table(raw['agents']['agy-reviewer'], table)})
+    return raw
+
+
+def two_agy(raw, implementer, reviewer):
+    """``raw`` (``ssdlc_project.by_role``) with ``agy-implementer`` and ``agy-reviewer``, each
+    the table of ``agy-reviewer`` without fallbacks set over with ``implementer`` and
+    ``reviewer``."""
+    base = dict(raw['agents']['agy-reviewer'], fallback_models=[])
+    raw['agents'] = dict(raw['agents'],
+                         **{'agy-implementer': _table(base, dict(implementer, app='implementer')),
+                            'agy-reviewer': _table(base, reviewer)})
+    return raw
+
+
+# A model of agy whose id ends with no reasoning level.
+PLAIN = 'gemini-pro-orchestrator'
+
+
+class AgyModelLevelTests(unittest.TestCase):
+    """#763, the operator's decision: agy takes its reasoning level in the model id, never
+    with --effort, and devloop splits the id into the model's name and its level. The two forms
+    of the configuration are one; the profiles, the checks and the policy version see
+    ``(agy, gemini-4-neon, high)``; one model at two levels is one model for the findings-only
+    reviewer, and two tuples for the other checks."""
+
+    def profile(self, agent, identity='agy[bot]', mode='review'):
+        return policy.agent_profile(agent, identity, mode)
+
+    def test_the_id_and_the_name_with_its_effort_are_one_configuration(self):
+        forms = {'id': {'model': NEON, 'effort': None},
+                 'id and effort': {'model': NEON, 'effort': 'high'},
+                 'name and effort': {'model': 'gemini-4-neon', 'effort': 'high'}}
+        versions = set()
+        runner = agents.AgentRunner(Path(tempfile.mkdtemp()), 60)
+        for name, form in forms.items():
+            with self.subTest(name):
+                cfg = config.parse_config(agy_reviewer(ssdlc_project.by_role(), **form))
+                agent = cfg.agent('agy-reviewer')
+                self.assertEqual((agent.model, agent.effort), (NEON, 'high'))
+                for mode in agents.MODES:
+                    argv = agents.build_command(agent, mode, 'p', schema_file='s',
+                                                out_file='o')[0]
+                    self.assertEqual(argv[argv.index('--model') + 1], NEON)
+                    self.assertFalse([a for a in argv if a.startswith('--effort')], argv)
+                profile = self.profile(agent)
+                self.assertEqual((profile['kind'], profile['model'], profile['effort']),
+                                 ('agy', 'gemini-4-neon', 'high'))
+                row = next(r for r in cfg.review_policy.reviewers if r[0] == 'agy-reviewer')
+                self.assertEqual(row[2:5], ('agy', 'gemini-4-neon', 'high'))
+                versions.add(cfg.review_policy.version())
+                with mock.patch.object(runner, 'version', return_value='1.4.2'):
+                    self.assertIn('**Reasoning Level:** High\n', runner.header(agent))
+        self.assertEqual(len(versions), 1)
+
+    def test_an_effort_other_than_the_level_of_the_id_stops_devloop(self):
+        cases = {
+            'agent': ({'model': NEON, 'effort': 'xhigh'},
+                      r"agents\.agy-reviewer\.effort: 'xhigh' contradicts the level 'high' the "
+                      r"model id 'gemini-4-neon-high' ends with"),
+            'not a level': ({'model': 'gemini-4-neon', 'effort': 'turbo'},
+                            r"agents\.agy-reviewer\.effort: 'turbo' is not a reasoning level"),
+            'fallback': ({'fallback_models': [{'model': HYDROGEN, 'effort': 'max',
+                                               'model_label': 'H'}]},
+                         r"agents\.agy-reviewer\.fallback_models\[0\]\.effort: 'max' "
+                         r"contradicts the level 'high'"),
+        }
+        for name, (table, message) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(config.ConfigError, message):
+                config.parse_config(agy_reviewer(ssdlc_project.by_role(), **table))
+
+    def test_one_model_at_two_levels_is_one_model_and_two_tuples(self):
+        # The implementer on gemini-4-neon-high, the reviewer on gemini-4-neon-medium, in
+        # either form.
+        for reviewer in ({'model': 'gemini-4-neon-medium', 'effort': None},
+                         {'model': 'gemini-4-neon', 'effort': 'medium'}):
+            with self.subTest(reviewer):
+                cfg = config.parse_config(two_agy(ssdlc_project.by_role(),
+                                                  {'model': NEON}, reviewer))
+                implementer, agent = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
+                self.assertEqual(agent.model, 'gemini-4-neon-medium')
+                author = self.profile(implementer, 'implementer[bot]', 'write')
+                review = self.profile(agent)
+                self.assertEqual((author['model'], author['effort']), ('gemini-4-neon', 'high'))
+                self.assertEqual((review['model'], review['effort']),
+                                 ('gemini-4-neon', 'medium'))
+                self.assertTrue(policy.independent(review, author))
+                self.assertFalse(policy.another_model(review, author))
+                self.assertTrue(policy.distinct(review,
+                                                self.profile(implementer, 'implementer[bot]')))
+        # At one level, in the two forms: one tuple.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': NEON},
+                                          {'model': 'gemini-4-neon', 'effort': 'high'}))
+        implementer = cfg.agent('agy-implementer')
+        review = self.profile(cfg.agent('agy-reviewer'))
+        self.assertFalse(policy.independent(
+            review, self.profile(implementer, 'implementer[bot]', 'write')))
+        self.assertFalse(policy.distinct(review, self.profile(implementer, 'implementer[bot]')))
+        # Another model is another model.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': NEON},
+                                          {'model': HYDROGEN}))
+        self.assertTrue(policy.another_model(
+            self.profile(cfg.agent('agy-reviewer')),
+            self.profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write')))
+
+    def test_a_profile_recorded_before_763_is_read_as_one_after(self):
+        # Before #763 a profile recorded agy's full id and the configured effort: read so, it is
+        # the same model as one recorded after, with the name and the level apart.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': HYDROGEN},
+                                          {'model': NEON}))
+        review = self.profile(cfg.agent('agy-reviewer'))
+        author = dict(self.profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write'),
+                      model=NEON, effort='high')
+        self.assertFalse(policy.independent(review, author))
+        self.assertFalse(policy.another_model(review, author))
+        old = dict(review, identity='other[bot]', model=NEON, effort='high')
+        self.assertFalse(policy.distinct(review, old))
+        # At another level, the same model: independent, never another model.
+        author = dict(author, model='gemini-4-neon-medium', effort='medium')
+        self.assertTrue(policy.independent(review, author))
+        self.assertFalse(policy.another_model(review, author))
+        # Another model, recorded before #763, is another model.
+        author = dict(author, model=HYDROGEN, effort='high')
+        self.assertTrue(policy.another_model(review, author))
+        # An id without a level: the effort once passed to agy is not known to differ from
+        # agy's own level, which the profiles record as ''.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': HYDROGEN},
+                                          {'model': PLAIN}))
+        review = self.profile(cfg.agent('agy-reviewer'))
+        author = dict(author, model=PLAIN, effort='high')
+        self.assertFalse(policy.independent(review, author))
+        self.assertFalse(policy.distinct(review, dict(review, identity='other[bot]',
+                                                      effort='high')))
+        # The other CLIs compare their effort as before.
+        base = {'identity': 'a[bot]', 'kind': 'codex', 'model': 'm', 'effort': '', 'args': []}
+        self.assertTrue(policy.independent(base, dict(base, identity='b[bot]', effort='high')))
+
+    def test_the_fallbacks_take_the_same_two_forms(self):
+        raw = agy_reviewer(ssdlc_project.by_role(), model='gemini-4-neon', effort='xhigh',
+                           fallback_models=[
+                               {'model': HYDROGEN, 'model_label': 'H'},
+                               {'model': 'gemini-4-helium', 'effort': 'max', 'model_label': 'He'},
+                               {'model': PLAIN, 'model_label': 'O'}])
+        cfg = config.parse_config(raw)
+        chain = cfg.agent('agy-reviewer').chain()
+        # The agent's effort is not a fallback's: an id without a level stays as it is.
+        self.assertEqual([(a.model, a.effort) for a in chain],
+                         [('gemini-4-neon-xhigh', 'xhigh'), (HYDROGEN, 'high'),
+                          ('gemini-4-helium-max', 'max'), (PLAIN, '')])
+        self.assertEqual([(p['model'], p['effort']) for p in map(self.profile, chain)],
+                         [('gemini-4-neon', 'xhigh'), ('gemini-4-hydrogen', 'high'),
+                          ('gemini-4-helium', 'max'), (PLAIN, '')])
+        row = next(r for r in cfg.review_policy.reviewers if r[0] == 'agy-reviewer')
+        self.assertEqual([tuple(f) for f in row[6]],
+                         [('gemini-4-hydrogen', 'high'), ('gemini-4-helium', 'max'), (PLAIN, '')])
+        # The default fallback in the form of its name and its effort: the same configuration.
+        default = config.parse_config(ssdlc_project.by_role())
+        named = config.parse_config(agy_reviewer(ssdlc_project.by_role(), fallback_models=[
+            {'model': 'gemini-4-hydrogen', 'effort': 'high', 'model_label': 'Gemini 4 Hydrogen',
+             'provider': 'google'}]))
+        self.assertEqual(named.agent('agy-reviewer').fallback_models,
+                         default.agent('agy-reviewer').fallback_models)
+        self.assertEqual(named.review_policy.version(), default.review_policy.version())
+        # Below high, in either form, stops devloop.
+        for fallback in ({'model': 'gemini-4-hydrogen', 'effort': 'medium'},
+                         {'model': 'gemini-4-hydrogen-medium'}):
+            with self.subTest(fallback), self.assertRaises(config.ConfigError):
+                config.parse_config(agy_reviewer(ssdlc_project.by_role(), fallback_models=[
+                    dict(fallback, model_label='H')]))
+
+    def test_an_id_without_a_level_keeps_its_name_at_a_level_not_known(self):
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': PLAIN},
+                                          {'model': PLAIN}))
+        implementer, reviewer = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
+        self.assertEqual([(a.model, a.effort) for a in (implementer, reviewer)],
+                         [(PLAIN, ''), (PLAIN, '')])
+        argv = agents.build_command(reviewer, 'review', 'p', schema_file='s', out_file='o')[0]
+        self.assertEqual(argv[argv.index('--model') + 1], PLAIN)
+        self.assertNotIn('--effort', argv)
+        author = self.profile(implementer, 'implementer[bot]', 'write')
+        review = self.profile(reviewer)
+        self.assertTrue(policy.valid_profile(review))
+        self.assertEqual((review['model'], review['effort']), (PLAIN, ''))
+        self.assertFalse(policy.independent(review, author))
+        self.assertFalse(policy.distinct(review, self.profile(implementer, 'implementer[bot]')))
+        runner = agents.AgentRunner(Path(tempfile.mkdtemp()), 60)
+        with mock.patch.object(runner, 'version', return_value='1.4.2'):
+            # A configuration built otherwise still does not claim a level.
+            for agent in (reviewer, dataclasses.replace(reviewer, effort='xhigh')):
+                text = runner.header(agent)
+                self.assertIn(f'**Reasoning Level:** {markdown.UNKNOWN}', text)
+                self.assertNotIn('High', text)
+        # With an effort, devloop composes the id: the Claude models of agy end with a level.
+        cfg = config.parse_config(agy_reviewer(
+            ssdlc_project.by_role(), model='claude-opus-5-5', effort='high', provider='anthropic',
+            fallback_models=[]))
+        agent = cfg.agent('agy-reviewer')
+        self.assertEqual((agent.model, agent.effort), ('claude-opus-5-5-high', 'high'))
+        self.assertEqual(self.profile(agent)['model'], 'claude-opus-5-5')
+
+    def test_the_conclave_compares_the_name_and_the_level(self):
+        raw = ssdlc_project.data()
+        agy = _table(raw['agents']['agy'], {'effort': None})
+        raw['agents'] = dict(raw['agents'], agy=dict(agy, model=NEON),
+                             other=dict(agy, model='gemini-4-neon', effort='high'))
+        raw['conclave'] = ['agy', 'other', 'codex']
+        with self.assertRaisesRegex(config.ConfigError, r'conclave: the agents must differ'):
+            config.parse_config(raw)
+        raw['agents']['other'] = dict(raw['agents']['other'], effort='xhigh')
+        self.assertEqual(config.parse_config(raw).conclave, ('agy', 'other', 'codex'))
+        # The coordinator's substitute vote: an agy model by its name and its level too.
+        for model, expected in ((NEON, ('gemini-4-neon', 'high')), (PLAIN, (PLAIN, ''))):
+            actor = SimpleNamespace(kind='agy', model=model, provider='google')
+            host = SimpleNamespace(cfg=SimpleNamespace(coordinator=actor))
+            profile = ConclaveMixin._coordinator_profile(host, 'coordinator[bot]')
+            self.assertEqual((profile['model'], profile['effort']), expected)
 
 
 class AgyConfigTests(unittest.TestCase):
@@ -197,7 +465,7 @@ class ApprovalBindingTests(unittest.TestCase):
                          list(before.agent('agy').write_commands))
         # The other agents, and a pool without agy commands, keep their profile and version.
         self.assertNotIn('commands', policy.agent_profile(CFG.agent('codex'), None, 'review'))
-        row = ('agy', None, 'agy', ARGON, 'high', ())
+        row = ('agy', None, 'agy', NEON, 'high', ())
         self.assertEqual(policy.ReviewPolicy(reviewers=(row + ((), ()),)).version(),
                          policy.ReviewPolicy(reviewers=(row,)).version())
         self.assertNotEqual(policy.ReviewPolicy(reviewers=(row + ((), ('git diff',)),)).version(),
@@ -298,7 +566,7 @@ class NoOutputTests(unittest.TestCase):
                     json.dumps({'status': 'SUCCESS', 'structured_output': answer}, indent=2)):
             with self.subTest(indent='\n' in out):
                 self.assertIsNone(agents.no_output_reason('agy', out, ''))
-                cli = FakeCLI(gemini_4_argon_high=(0, out, ''))
+                cli = FakeCLI(gemini_4_neon_high=(0, out, ''))
                 with tempfile.TemporaryDirectory() as tmp:
                     result = agents.AgentRunner(tmp, 10, run=cli).run(
                         CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
@@ -308,7 +576,7 @@ class NoOutputTests(unittest.TestCase):
         self.assertEqual(agents.no_output_reason('agy', f'  {JETSKI}\n', ''), JETSKI)
 
     def test_the_escalation_comment_gives_the_reason(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, '', JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, '', JETSKI))
         gh = FakeGH()
         with tempfile.TemporaryDirectory() as tmp:
             d = Dispatcher(NO_FALLBACK, gh, FakeWS(), agents.AgentRunner(tmp, 10, run=cli),
@@ -319,7 +587,7 @@ class NoOutputTests(unittest.TestCase):
             d.snapshot = lambda: Snapshot([p], [], [])
             self.assertEqual(d.tick(), [Action('review', 100)])
         # Not an unavailable model: no fallback, one retry on the same model (#180).
-        self.assertEqual(cli.models(), [ARGON, ARGON])
+        self.assertEqual(cli.models(), [NEON, NEON])
         self.assertNotIn(HYDROGEN, gh.comments[-1][1])
         self.assertEqual(gh.labels[100], {'agent:needs-operator'})
         self.assertIn(f'agy stopped without output: {JETSKI}', gh.comments[-1][1])
@@ -335,12 +603,12 @@ class DeniedActionsTests(unittest.TestCase):
     """A turn stopped on a denied command says which action was denied (#155)."""
 
     def run_cli(self, code, out, err):
-        cli = FakeCLI(gemini_4_argon_high=(code, out, err))
+        cli = FakeCLI(gemini_4_neon_high=(code, out, err))
         with tempfile.TemporaryDirectory() as tmp, \
                 self.assertRaises(agents.AgentError) as ctx:
             agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p', 'review',
                                                      tmp, 'pr-1')
-        self.assertEqual(cli.models(), [ARGON])
+        self.assertEqual(cli.models(), [NEON])
         return ctx.exception
 
     def test_the_real_envelope_gives_the_denied_actions(self):
@@ -364,7 +632,7 @@ class DeniedActionsTests(unittest.TestCase):
         self.assertEqual(agents.denied_actions('agy', DENIED_ENVELOPE), DENIED)
 
     def test_the_escalation_cites_them_without_fallback(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, DENIED_ENVELOPE, JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, DENIED_ENVELOPE, JETSKI))
         gh = FakeGH()
         with tempfile.TemporaryDirectory() as tmp:
             d = Dispatcher(NO_FALLBACK, gh, FakeWS(), agents.AgentRunner(tmp, 10, run=cli),
@@ -374,7 +642,7 @@ class DeniedActionsTests(unittest.TestCase):
             gh.labels[100] = set(p.labels)
             d.snapshot = lambda: Snapshot([p], [], [])
             self.assertEqual(d.tick(), [Action('review', 100)])
-        self.assertEqual(cli.models(), [ARGON, ARGON])  # one retry (#180), no fallback
+        self.assertEqual(cli.models(), [NEON, NEON])  # one retry (#180), no fallback
         self.assertEqual(gh.labels[100], {'agent:needs-operator'})
         self.assertIn(f'denied_actions: {DENIED}', gh.comments[-1][1])
 
@@ -424,14 +692,14 @@ class PermissionRetryTests(unittest.TestCase):
         return '\n'.join(self.logs)
 
     def test_the_runner_classifies_the_denial(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, '', READ_JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, '', READ_JETSKI))
         with tempfile.TemporaryDirectory() as tmp, \
                 self.assertRaises(agents.PermissionDenied) as ctx:
             agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p', 'review',
                                                      tmp, 'pr-1')
         self.assertEqual((ctx.exception.permission, ctx.exception.target), ('read_file', None))
         self.assertEqual(str(ctx.exception), f'agy stopped without output: {READ_JETSKI}')
-        cli = FakeCLI(gemini_4_argon_high=(0, READ_ENVELOPE, READ_JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, READ_ENVELOPE, READ_JETSKI))
         with tempfile.TemporaryDirectory() as tmp, \
                 self.assertRaises(agents.PermissionDenied) as ctx:
             agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p', 'review',
@@ -442,9 +710,9 @@ class PermissionRetryTests(unittest.TestCase):
         self.assertIsNone(agents.denied_target('claude', READ_ENVELOPE))
 
     def test_a_denied_permission_is_retried_once_on_the_same_model(self):
-        cli = SequenceCLI(gemini_4_argon_high=[(0, '', READ_JETSKI)])
+        cli = SequenceCLI(gemini_4_neon_high=[(0, '', READ_JETSKI)])
         log = self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, ARGON])
+        self.assertEqual(cli.models(), [NEON, NEON])
         # The same prompt, with what was denied before the command block (#319).
         first, again = cli.calls[0][1], cli.calls[1][1]
         base = first[:first.index('\n\n## Shell commands\n')]
@@ -456,32 +724,32 @@ class PermissionRetryTests(unittest.TestCase):
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         body = self.gh.comments[0][1]
         self.assertEqual(markdown.read_marker(body, 'review')['verdict'], 'approve')
-        self.assertIn('> **Model:** Gemini 4 Argon\n', body)
-        self.assertIn(f'agy: model {ARGON} denied the "read_file" permission '
+        self.assertIn('> **Model:** Gemini 4 Neon\n', body)
+        self.assertIn(f'agy: model {NEON} denied the "read_file" permission '
                       '(target not reported by agy); retrying once', log)
         # Each attempt keeps its own log.
         self.assertEqual(len(self.log_files), 2)
         self.assertEqual(sum('-retry-' in name for name in self.log_files), 1)
 
     def test_a_second_denial_escalates_citing_the_permission(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, READ_ENVELOPE, READ_JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, READ_ENVELOPE, READ_JETSKI))
         log = self.tick(cli, NO_FALLBACK)
-        self.assertEqual(cli.models(), [ARGON, ARGON])  # once more, then no fallback
+        self.assertEqual(cli.models(), [NEON, NEON])  # once more, then no fallback
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertIn(f'Il passo `review` è fallito: agy stopped without output: {READ_JETSKI}',
                       body)
         self.assertIn('permission `read_file` denied again after one retry; model '
-                      f'`{ARGON}`; target {READ_TARGET}', body)
+                      f'`{NEON}`; target {READ_TARGET}', body)
         self.assertNotIn(HYDROGEN, body)
         self.assertIn(f'denied the "read_file" permission ({READ_TARGET}); retrying once', log)
         self.assertIn(f'denied the "read_file" permission again ({READ_TARGET})', log)
 
     def test_a_denial_on_the_fallback_model_is_retried_too(self):
-        cli = SequenceCLI(gemini_4_argon_high=(1, '', QUOTA),
+        cli = SequenceCLI(gemini_4_neon_high=(1, '', QUOTA),
                           gemini_4_hydrogen_high=[(0, '', READ_JETSKI), (0, '', READ_JETSKI)])
         self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertIn('the last model tried for `agy` failed', body)
@@ -490,9 +758,9 @@ class PermissionRetryTests(unittest.TestCase):
 
     def test_other_failures_keep_todays_path(self):
         # Quota: the fallback, no retry on the model.
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         log = self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         self.assertNotIn('retrying once', log)
         # A non-zero exit, even with the denial on stderr, or a stop without a named permission:
@@ -502,9 +770,9 @@ class PermissionRetryTests(unittest.TestCase):
                  'silent': ((0, '', ''), 'agy stopped without output: no output.')}
         for name, (reply, message) in cases.items():
             with self.subTest(name):
-                cli = FakeCLI(gemini_4_argon_high=reply)
+                cli = FakeCLI(gemini_4_neon_high=reply)
                 log = self.tick(cli)
-                self.assertEqual(cli.models(), [ARGON])
+                self.assertEqual(cli.models(), [NEON])
                 self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
                 body = self.gh.comments[-1][1]
                 self.assertIn(f'Il passo `review` è fallito: {message}', body)

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from devloop import agents, config, markdown, report, unavailability
+from devloop import agents, config, markdown, policy, report, unavailability
 from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
 from devloop.planning import Action, Snapshot
@@ -15,7 +15,7 @@ from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeWS, pr
 from test_devloop_agy_permissions import (DENIED, DENIED_ENVELOPE, JETSKI, NO_FALLBACK,
                                           SequenceCLI, block_commands)
-from test_devloop_fallback import ARGON, HYDROGEN, QUOTA, FakeCLI, with_agent
+from test_devloop_fallback import NEON, HYDROGEN, QUOTA, FakeCLI, with_agent
 from test_devloop_fallback_memory import T0, Clock
 
 HELIUM = 'gemini-4-helium-high'
@@ -54,7 +54,7 @@ class DeniedCommandTests(unittest.TestCase):
 
     def test_the_runner_attaches_it_to_the_denial(self):
         for out, command in ((COMMAND_ENVELOPE, COMMAND), (DENIED_ENVELOPE, None)):
-            cli = FakeCLI(gemini_4_argon_high=(0, out, JETSKI))
+            cli = FakeCLI(gemini_4_neon_high=(0, out, JETSKI))
             with tempfile.TemporaryDirectory() as tmp, \
                     self.assertRaises(agents.PermissionDenied) as ctx:
                 agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p',
@@ -91,17 +91,12 @@ class Base(unittest.TestCase):
         self.assertEqual(d.tick(), [Action('review', 100)])
         return self.gh.comments[0][1]
 
-
-class DeniedRecordTests(Base):
-    """The command agy reports as denied reaches the dispatcher's log and the turn's ledger
-    record (#479); without it neither makes one up."""
-
-    def records(self, cli):
+    def records(self, cli, cfg=CFG):
         """The ledger records of the turns of one review tick, as last written, and the log."""
         self.gh, self.logs = FakeGH(), []
         self.gh.with_ids = True
         runner = agents.AgentRunner(Path(self.tmp.name) / 'logs', 10, run=cli, clock=self.clock)
-        d = Dispatcher(CFG, self.gh, FakeWS(), runner, log=self.logs.append,
+        d = Dispatcher(cfg, self.gh, FakeWS(), runner, log=self.logs.append,
                        memory=self.memory(), ledger=Ledger(self.gh))
         p = pr()
         p.meta['reviewer'] = 'agy'
@@ -115,8 +110,37 @@ class DeniedRecordTests(Base):
                       if r.get('type') == 'turn']
         return turns, '\n'.join(self.logs)
 
+
+class TurnEffortTests(Base):
+    """#763: agy gets no --effort; its turn records the model by its name and the level its id
+    ends with apart, and no effort for an id without one, whose level devloop does not know."""
+
+    def test_the_record_holds_the_name_and_the_level_of_the_model_that_ran(self):
+        # The primary as a name with its effort, a fallback likewise, one whose id ends with no
+        # level and that sets no effort. The first two are out of quota, the last answers.
+        plain = 'gemini-pro-orchestrator'
+        cfg = config.parse_config(with_agent('agy', model='gemini-4-neon', effort='high',
+                                             fallback_models=[
+            {'model': 'gemini-4-hydrogen', 'effort': 'xhigh', 'model_label': 'Gemini 4 Hydrogen',
+             'provider': 'google'},
+            {'model': plain, 'model_label': 'Orchestrator', 'provider': 'google'}]))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA), gemini_4_hydrogen_xhigh=(1, '', QUOTA))
+        turns, _ = self.records(cli, cfg)
+        self.assertEqual([(r['model'], r['effort'], r['fallback_for'], r['outcome'])
+                          for r, _ in turns],
+                         [('gemini-4-neon', 'high', None, 'unavailable'),
+                          ('gemini-4-hydrogen', 'xhigh', 'gemini-4-neon', 'unavailable'),
+                          (plain, None, 'gemini-4-neon', 'success')])
+        # The CLI gets the whole id, never --effort.
+        self.assertEqual(cli.models(), [NEON, 'gemini-4-hydrogen-xhigh', plain])
+
+
+class DeniedRecordTests(Base):
+    """The command agy reports as denied reaches the dispatcher's log and the turn's ledger
+    record (#479); without it neither makes one up."""
+
     def test_the_denied_command_is_in_the_record_and_in_the_log(self):
-        cli = SequenceCLI(gemini_4_argon_high=[(0, COMMAND_ENVELOPE, JETSKI)])
+        cli = SequenceCLI(gemini_4_neon_high=[(0, COMMAND_ENVELOPE, JETSKI)])
         turns, log = self.records(cli)
         self.assertEqual([r['outcome'] for r, _ in turns], ['failure', 'success'])
         denied, body = turns[0]
@@ -126,37 +150,39 @@ class DeniedRecordTests(Base):
         self.assertNotIn('denied_command', turns[1][0])  # the retry was not denied
         self.assertNotIn('denied_permission', turns[1][0])
         target = agents.denied_target('agy', COMMAND_ENVELOPE)
-        self.assertIn(f'agy: model {ARGON} denied the "command" permission (command '
+        self.assertIn(f'agy: model {NEON} denied the "command" permission (command '
                       f'`{COMMAND}`; {target}); retrying once', log)
 
     def test_without_the_command_nothing_is_made_up(self):
-        cli = SequenceCLI(gemini_4_argon_high=[(0, DENIED_ENVELOPE, JETSKI)])
+        cli = SequenceCLI(gemini_4_neon_high=[(0, DENIED_ENVELOPE, JETSKI)])
         turns, log = self.records(cli)
         self.assertEqual([r['outcome'] for r, _ in turns], ['failure', 'success'])
         self.assertNotIn('denied_command', turns[0][0])
         self.assertNotIn('Comando negato', turns[0][1])
         # The denial is still recorded, for the daily summary to count it.
         self.assertEqual(turns[0][0]['denied_permission'], 'command')
-        self.assertIn(f'agy: model {ARGON} denied the "command" permission '
+        self.assertIn(f'agy: model {NEON} denied the "command" permission '
                       f'({DENIED[1:-1]}); retrying once', log)
 
     def test_the_daily_summary_counts_the_denials_per_model(self):
-        # Issue #479, point 3: Argon denied twice (the second time without the command), then
+        # Issue #479, point 3: Neon denied twice (the second time without the command), then
         # Hydrogen once, then Hydrogen succeeds; the summary of the day counts three denials, two
-        # for Argon and one for Hydrogen, and the turns stay in the actions as failures.
-        cli = SequenceCLI(gemini_4_argon_high=[(0, COMMAND_ENVELOPE, JETSKI),
-                                               (0, DENIED_ENVELOPE, JETSKI)],
+        # for Neon and one for Hydrogen, and the turns stay in the actions as failures.
+        cli = SequenceCLI(gemini_4_neon_high=[(0, COMMAND_ENVELOPE, JETSKI),
+                                              (0, DENIED_ENVELOPE, JETSKI)],
                           gemini_4_hydrogen_high=[(0, DENIED_ENVELOPE, JETSKI)])
         turns, _ = self.records(cli)
-        self.assertEqual([(r['model'], r['outcome']) for r, _ in turns],
-                         [(ARGON, 'failure'), (ARGON, 'failure'), (HYDROGEN, 'failure'),
-                          (HYDROGEN, 'success')])
+        # The records name agy's models without the level their ids end with (#763).
+        neon, hydrogen = 'gemini-4-neon', 'gemini-4-hydrogen'
+        self.assertEqual([(r['model'], r['effort'], r['outcome']) for r, _ in turns],
+                         [(neon, 'high', 'failure'), (neon, 'high', 'failure'),
+                          (hydrogen, 'high', 'failure'), (hydrogen, 'high', 'success')])
         day = turns[0][0]['started_at'][:10]
         out = report.Summary(day, 'Italian')
         for record, _ in turns:
             report.Records._ledger(out, day, 100, record, None)
-        self.assertEqual(out.denied, {ARGON: 2, HYDROGEN: 1})
-        self.assertIn(f'- Permessi negati per modello: 3 (`{ARGON}`: 2, `{HYDROGEN}`: 1)',
+        self.assertEqual(out.denied, {neon: 2, hydrogen: 1})
+        self.assertIn(f'- Permessi negati per modello: 3 (`{hydrogen}`: 1, `{neon}`: 2)',
                       report.render(out))
 
 
@@ -164,9 +190,9 @@ class RetryPromptTests(Base):
     """The retry is told what was denied and which prefixes it may run (#319)."""
 
     def test_the_retry_names_the_denied_command_and_the_allowed_prefixes(self):
-        cli = SequenceCLI(gemini_4_argon_high=[(0, COMMAND_ENVELOPE, JETSKI)])
+        cli = SequenceCLI(gemini_4_neon_high=[(0, COMMAND_ENVELOPE, JETSKI)])
         self.review(cli)
-        self.assertEqual(cli.models(), [ARGON, ARGON])
+        self.assertEqual(cli.models(), [NEON, NEON])
         self.assertNotIn(NOTE, cli.calls[0][1])
         note = retry_note(cli.calls[1][1])
         self.assertIn(f'headless mode denied the `command` permission (command `{COMMAND}`)',
@@ -180,7 +206,7 @@ class RetryPromptTests(Base):
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
 
     def test_without_the_command_the_retry_says_so_and_still_lists_the_prefixes(self):
-        cli = SequenceCLI(gemini_4_argon_high=[(0, DENIED_ENVELOPE, JETSKI)])
+        cli = SequenceCLI(gemini_4_neon_high=[(0, DENIED_ENVELOPE, JETSKI)])
         self.review(cli)
         note = retry_note(cli.calls[1][1])
         self.assertIn('denied the `command` permission (command not reported by agy (action: '
@@ -210,12 +236,13 @@ class NextFallbackTests(Base):
 
     def test_a_second_denial_moves_to_the_next_fallback_and_remembers_the_model(self):
         cfg = two_fallbacks(denied_cooldown_hours=2)
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA),
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA),
                       gemini_4_hydrogen_high=(0, COMMAND_ENVELOPE, JETSKI))
         body = self.review(cli, cfg)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN, HYDROGEN, HELIUM])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN, HELIUM])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
-        self.assertEqual(markdown.read_marker(body, 'review')['profile']['model'], HELIUM)
+        self.assertEqual(markdown.read_marker(body, 'review')['profile']['model'],
+                         policy.model_name('agy', HELIUM))
         self.assertIn('Previous attempt on another model', cli.calls[3][1])
         self.assertNotIn(NOTE, cli.calls[3][1])  # the note is for the denied model only
         until = unavailability.iso(T0 + 2 * 3600)
@@ -234,21 +261,21 @@ class NextFallbackTests(Base):
         self.assertEqual(cli.models(), [HELIUM])
         self.assertIn(f'agy: model {HYDROGEN} skipped: unavailable until {until} (permission '
                       '`command` denied twice', '\n'.join(self.logs))
-        self.assertEqual([s['model'] for s in record['skipped_models']], [ARGON, HYDROGEN])
+        self.assertEqual([s['model'] for s in record['skipped_models']], [NEON, HYDROGEN])
 
         # Once it has passed, the model is tried again.
         self.clock.now = T0 + 2 * 3600
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
         self.review(cli, cfg)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertIsNone(self.memory().active('agy', HYDROGEN))
 
     def test_the_configured_model_denied_twice_moves_to_its_fallback(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, DENIED_ENVELOPE, JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, DENIED_ENVELOPE, JETSKI))
         self.review(cli)  # the default configuration: six hours
-        self.assertEqual(cli.models(), [ARGON, ARGON, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, NEON, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
-        self.assertEqual(self.memory().active('agy', ARGON)['until'],
+        self.assertEqual(self.memory().active('agy', NEON)['until'],
                          unavailability.iso(T0 + 6 * 3600))
 
 
@@ -257,10 +284,10 @@ class EscalationTests(Base):
     model (#319)."""
 
     def test_the_last_fallback_escalates_naming_the_model_and_the_command(self):
-        cli = FakeCLI(gemini_4_argon_high=(1, '', QUOTA),
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA),
                       gemini_4_hydrogen_high=(0, COMMAND_ENVELOPE, JETSKI))
         body = self.review(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         self.assertEqual(markdown.read_marker(body, 'notice')['class'], 'tool_failure')
         self.assertIn('the last model tried for `agy` failed', body)
@@ -270,11 +297,11 @@ class EscalationTests(Base):
         self.assertIsNone(self.memory().active('agy', HYDROGEN))
 
     def test_without_the_command_the_escalation_says_so(self):
-        cli = FakeCLI(gemini_4_argon_high=(0, DENIED_ENVELOPE, JETSKI))
+        cli = FakeCLI(gemini_4_neon_high=(0, DENIED_ENVELOPE, JETSKI))
         body = self.review(cli, NO_FALLBACK)
-        self.assertEqual(cli.models(), [ARGON, ARGON])
+        self.assertEqual(cli.models(), [NEON, NEON])
         self.assertEqual(markdown.read_marker(body, 'notice')['class'], 'tool_failure')
-        self.assertIn(f'permission `command` denied again after one retry; model `{ARGON}`; '
+        self.assertIn(f'permission `command` denied again after one retry; model `{NEON}`; '
                       f'command not reported by agy (action: {DENIED[1:-1]})', body)
 
 
