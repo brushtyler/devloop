@@ -199,6 +199,18 @@ class WorkspaceMeasureTests(unittest.TestCase):
             self.assertFalse(ws.run_tests(tmp, 'sleep 5', 1)[0])
             self.assertTrue(ws.measures(tmp)['timeout'])
 
+    def test_the_children_a_timeout_kills_are_no_signal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(tmp, '.state', 'main')
+            self.assertFalse(ws.run_tests(tmp, "bash -c 'sleep 5; true'", 1)[0])
+            measures = ws.measures(tmp)
+            self.assertEqual((measures['timeout'], measures['signal'],
+                              measures['child_signal'], measures['shell_signal']),
+                             (True, None, None, None))
+            found = exceeded(dict(QUIET, **measures), [], Thresholds(), 100)
+            self.assertIn('timeout', found)
+            self.assertNotIn('signal', found)
+
     def runner(self, collect_after):
         """A runner that starts a worker, kills it with SIGKILL, collects it ``collect_after``
         seconds later and fails with a plain exit status 1."""
@@ -311,6 +323,20 @@ class PidfdTests(unittest.TestCase):
         self.assertEqual((measures['signal'], measures['child_signal'],
                           measures['shell_signal']), (None, 'SIGKILL', None))
         self.assertEqual(self.open_fds(), [])
+
+    def test_the_processes_killed_by_a_timeout_are_no_signal(self):
+        # 101 is still running at the last sample; the timeout kills the group with SIGKILL.
+        proc = fake_proc(self.tmp / 'proc', processes=[(100, 1, 10), (101, 100, 10)])
+        with self.patched():
+            meter = Meter(proc, pidfds=True)
+            meter.sample(100)
+            self.exits[101] = 9
+            measures = meter.finish(None, timeout=True)
+        self.assertEqual((measures['timeout'], measures['signal'], measures['child_signal']),
+                         (True, None, None))
+        self.assertEqual(self.open_fds(), [])
+        self.assertEqual(list(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)),
+                         ['timeout'])
 
     def test_at_most_watch_limit_pidfds(self):
         proc = fake_proc(self.tmp / 'proc', processes=[(100, 1, 10)] + [

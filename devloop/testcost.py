@@ -316,7 +316,9 @@ class Meter:
     def finish(self, returncode=None, timeout=False):
         """The measures, relative: see the module."""
         try:
-            for pid in list(self._pidfds or ()):
+            # After a timeout the processes still watched were killed by ``run_in_group``
+            # (SIGKILL to the group), not by the tests: only the ones seen ended before count.
+            for pid in list(self._pidfds or ()) if not timeout else ():
                 self._collect(pid)
         except Exception:  # never lose the measures, nor a descriptor, for one of them
             pass
