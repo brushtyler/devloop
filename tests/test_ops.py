@@ -2181,6 +2181,56 @@ class TagUpgradeGuideTests(unittest.TestCase):
         rollback = section[section.index('**Rollback.**'):]
         self.assertIn('nella manutenzione del passo 1', rollback)
 
+    def test_a_tag_with_705_runs_inside_one_maintenance_rollback_included(self):
+        # #731: with an earlier tag that has #705, step 1 opens the maintenance in place of
+        # `systemctl stop`, the sections of step 3 neither open nor close it, step 6 closes it with
+        # `maintenance end` in place of `systemctl start`, and so does the rollback; with an earlier
+        # tag without #705 the steps keep `systemctl stop` and `systemctl start`.
+        section = ' '.join(self.section().split())
+        start = 'devloop --project <progetto> maintenance start "<sezioni>"'
+        end = 'devloop --project <progetto> maintenance end'
+        step = lambda n, m: section[section.index(f'{n}. **'):section.index(f'{m}. **')]
+        step1 = step(1, 2)
+        self.assertLess(step1.index('systemctl stop <SERVICE_NAME>'),
+                        step1.index('con un tag di prima che contiene #705'))
+        self.assertLess(step1.index('con un tag di prima che contiene #705'), step1.index(start))
+        self.assertIn('la manutenzione resta aperta fino al passo 6', step1)
+        step3 = step(3, 4)
+        rule = step3[step3.index('**La manutenzione delle sezioni** (#731)'):]
+        rule = rule[:rule.index('Da v0.2.0 a v0.3.0')]
+        for phrase in ('non si fanno lì', '`maintenance start`', '`maintenance end`',
+                       '`systemctl stop` e il `systemctl start`',
+                       'nella manutenzione aperta al passo 1, che chiude solo il passo 6',
+                       'un secondo `maintenance start` si rifiuta', 'prima del pin del passo 5'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rule)
+        step6 = step(6, 7)
+        self.assertLess(step6.index('systemctl start <SERVICE_NAME>'), step6.index(end))
+        self.assertIn('Con la manutenzione aperta al passo 1, al posto di `systemctl start`', step6)
+        rollback = section[section.index('**Rollback.**'):]
+        for phrase in ('nella manutenzione del passo 1 se è stata aperta',
+                       '`maintenance start` e le stesse `<sezioni>` se è già chiusa',
+                       'il rollback di una sezione non apre né chiude la manutenzione',
+                       f'il passo 6 del rollback la chiude con `{end}` al posto di '
+                       '`systemctl start <SERVICE_NAME>` (#731)',
+                       'con un tag di prima senza #705 resta `systemctl start <SERVICE_NAME>`'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rollback)
+        self.assertLess(rollback.index('pin <tag di prima>'), rollback.index(end))
+        # The general rule points a project with SOURCE_REF to the procedure, and so does the
+        # guide.
+        rule = RootStepsGuideTests().section('### Ogni cambio con un passo sull\'host')
+        rule = ' '.join(rule.split())
+        self.assertIn('Con un tag che la contiene, la [procedura del '
+                      'tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) apre la manutenzione '
+                      'al passo 1 e la chiude al passo 6, rollback compreso (#731).', rule)
+        guide = (ROOT / 'docs/devloop/guide.md').read_text(encoding='utf-8')
+        source = guide[guide.index('\n#### Installation source\n'):]
+        source = ' '.join(source[:source.index('\n#### ', 1)].split())
+        self.assertIn('all of it runs inside one maintenance, opened in place of the stop and '
+                      'closed with `maintenance end` in place of the start, rollback included '
+                      '(#731)', source)
+
     def test_the_sections_of_step_3_are_brought_to_the_project(self):
         # The sections written for the installation of devloop (#583, #607) are not run as they
         # are: the scripts with --params, the values of the parameters, no pin or start there.
