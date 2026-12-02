@@ -270,7 +270,7 @@ Le regole 1-4 e 6 valgono anche per gli ADR: una PR che cambia una decisione ris
 
 Le sezioni 3 e 4.1 dicono dove va un contenuto e quanto può crescere un documento; questo criterio dice come si legge. Oggi il README si apre con la storia del progetto, e la guida è ordinata per meccanismo ("The loop", "Merge modes", "Notices to the operator"), non per quello che l'operatore deve fare; nessuna pagina mostra il ciclo in un disegno.
 
-Il criterio vale per il README, per la guida dell'operatore e per le pagine di `docs/devloop/` rivolte all'operatore (P9). Non vale per reference, protocollo, runbook e procedure dell'host, che restano sotto le regole delle sezioni 4.1 e 4.2.
+Il criterio vale per il README e per ogni pagina di `docs/devloop/` rivolta all'operatore (P9), cioè con l'operatore fra i pubblici della sezione 3: la guida, la guida rapida (`docs/devloop/quickstart.md`) e le pagine della reference. Nella reference un titolo che nomina la chiave o il comando che il lettore cerca è già la sua domanda, e le tabelle restano complete, perché il dettaglio sta lì. Fuori dal perimetro restano solo le pagine di `docs/devloop/` senza l'operatore fra i pubblici (il protocollo e i runbook di `docs/devloop/roles/`) e i documenti fuori da `docs/devloop/`, che seguono le regole delle sezioni 4.1 e 4.2.
 
 - **Prima a cosa serve, poi come funziona.** Ogni pagina si apre con due o tre frasi: per chi è, cosa permette di fare, cosa resta all'operatore.
 - **Titoli come compiti o domande del lettore**: "Start work on an issue", "Unblock a PR", "What happens during a round?", "When something goes wrong"; non nomi di meccanismi. Un titolo che è una chiave (test, codice, ancore citate dagli ADR, sezione 1, vincoli) cambia solo con il suo `<a id="…">` o con i riferimenti aggiornati nella stessa PR.
@@ -280,7 +280,7 @@ Il criterio vale per il README, per la guida dell'operatore e per le pagine di `
 - **Onestà sui limiti.** Cosa devloop non garantisce si dice in chiaro: per esempio, la review degli agent non sostituisce la decisione dell'operatore.
 - **Niente storia**, anche nel README, come P8 già chiede per guida, reference e runbook.
 
-Il criterio lo applicano la riscrittura del README (Q16) e la guida breve (Q7); ogni pagina nuova per l'operatore nasce così.
+Il criterio lo applicano la riscrittura del README (Q16) e la guida breve (Q7); la guida rapida e le pagine della reference lo seguono dalla prima PR che le riscrive (Q6 divide la reference senza riscriverla); ogni pagina nuova per l'operatore nasce così.
 
 ### 4.5 Il limite doppio del README
 
