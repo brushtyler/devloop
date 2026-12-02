@@ -1291,10 +1291,12 @@ Which modes exist, and that choosing one is the operator's decision, is set by
   configuration of the CLIs (`.claude`, `.mcp.json`, `.agents`, ...) count as operator-only
   whatever the list says (advisory GHSA-3xpr-v9h8-27jh, #759). A PR that changes instruction
   files does not instruct the agents that judge it: the turns of review, advisory review,
-  conclave and fix find them as they are in the base of the branch, and read the change as data
-  of the diff. A fix never changes them: devloop sets them back as they are in the head before
-  any commit, and a fix that changed them goes to the operator (`instruction_files`), who
-  changes them by hand on the branch. So the instruction files are published like any other
+  conclave, fix and sync find them as they are in the base of the branch, a link as its target
+  is in the base, and read the change as data of the diff. A fix or a sync never changes them:
+  devloop sets them back as the turn found them before any commit, takes back the commits of
+  the agent that touch them, and a turn that changed them goes to the operator
+  (`instruction_files`), who changes them by hand on the branch, as a sync conflict on them
+  does (`sync_sensitive`). So the instruction files are published like any other
   file and need no entry in `protected_paths`, which would keep their change out of the PR: the
   reserved merge is enough ([reference](reference.md#agent-user)).
 - **The coordinator's exception.** With `[roles.coordinator]`, a PR whose merge is the
@@ -1526,7 +1528,7 @@ next to the review; one for the trust policy gets none (#434, see
 | `reviewer_decision`, `open_findings` | A reviewer asks for a decision; an approval leaves open findings no agent can close any more, which the operator closes, or the coordinator but for those on the trust policy ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) (`ci` findings with the head's CI still running, or passed during the review, wait for it instead) | Yes |
 | `review_level`, `level_zero` | Not enough independent reviewers; a level-0 head that cannot be promoted | Yes |
 | `sync_sensitive`, `protected_paths` | A sync conflict on a sensitive or operator-only path; a change to `protected_paths` | Yes |
-| `instruction_files` | A fix whose turn changed, added or removed an [instruction file of the agent CLIs](#merge-modes): devloop set them back as they are in the head and pushed nothing of the turn | Yes |
+| `instruction_files` | A fix or a sync whose turn changed, added or removed an [instruction file of the agent CLIs](#merge-modes): devloop set them back as the turn found them and pushed nothing of the turn | Yes |
 | `tests_failed`, `blocked`, `interrupted`, `unattributable`, `lost_meta`, `inconsistent`, `configuration`, `failure` | Tests still failing (or no change), an agent that declared itself blocked, an interrupted implementation, findings without an owner, a lost PR marker, an inconsistent PR state, a configuration to decide (a turn refused for an entry of the directories of the CLIs that is not in the [list](#agent-user), #517, also in a sync), a `gh`, git or dispatcher error (a push the remote refused, for its permissions, the rules of the branch or a conflict, included) | Yes |
 | `host_tests` | Local tests that fail on the base commit of the branch too, but pass in the CI of that commit: a [failure of the host](#tests-red-on-the-base-too), not of `main` | Yes |
 | `prepare_failed` | The step that [prepares a worktree](reference.md#preparing-the-worktree) (`[prepare] cmd`, #696) failed or reached its time limit, before a turn or a test | Yes |

@@ -2239,7 +2239,10 @@ class FakeWS:
     # test_devloop_instructions.
     instruction_changes = ()
 
-    def base_instructions(self, path, head=None):
+    def saved_instructions(self, path):
+        return {}
+
+    def base_instructions(self, path, head=None, saved=None):
         self.instruction_calls = getattr(self, 'instruction_calls', []) + [
             ('base', Path(path).name, head)]
         return head or self._head

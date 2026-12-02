@@ -162,7 +162,7 @@ class WithoutDataTests(unittest.TestCase):
         self.assertIn('fresh branch from `<base_branch>`.\n\n## Rules', text['implement'])
         # After the instruction files of the base (#759).
         self.assertIn('the operator changes it on the\nbranch.\n\n## Rules', text['fix'])
-        self.assertIn('git\nconflict markers.\n\n## Rules', text['sync'])
+        self.assertIn('git\nconflict markers.\nThe instruction files', text['sync'])
         self.assertIn('Read the code and docs the issue touches.', text['preflight'])
         self.assertIn('removed afterwards. Read\nthe code and docs the issue touches.',
                       text['conclave_proposal'])

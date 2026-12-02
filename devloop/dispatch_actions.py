@@ -57,7 +57,7 @@ from .review import (FINDINGS_ONLY, ci_failure_review, current_round, findings_o
                      round_verdict)
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
-from .workspace import PrepareFailed, TransientPushError, WorkspaceError
+from .workspace import PrepareFailed, TransientPushError, WorkspaceError, instruction_file
 
 
 # The texts of the actions the dispatcher composes itself (implementation, CI rerun, full suite
@@ -132,6 +132,10 @@ TEXTS = Catalog(
         'sync_cli_config': ('The conflicts touch the configuration of the agent CLIs ({files}), '
                             'which the worktrees of devloop leave out (advisory '
                             'GHSA-3xpr-v9h8-27jh): no agent resolves them, the operator does.'),
+        'sync_instructions': ('The conflicts touch instruction files of the agent CLIs '
+                              '({files}), which the turn of the sync finds as they are in the '
+                              'base of the branch (#759): no agent resolves them, the operator '
+                              'does.'),
         'sync_review': 'The PR goes back to review on the new head',
         'sync_fix': 'The waiting correction starts from the new head at the next tick',
         'sync_title': 'Synchronisation with `{branch}`',
@@ -210,6 +214,10 @@ TEXTS = Catalog(
                             '({files}), che i worktree di devloop lasciano fuori (advisory '
                             'GHSA-3xpr-v9h8-27jh): nessun agent li risolve, li risolve '
                             'l\'operatore.'),
+        'sync_instructions': ('I conflitti toccano file di istruzioni delle CLI degli agent '
+                              '({files}), che il turno della sync trova come sono nella base '
+                              'del branch (#759): nessun agent li risolve, li risolve '
+                              'l\'operatore.'),
         'sync_review': 'La PR torna in review sul nuovo head',
         'sync_fix': 'La correzione in attesa parte dal nuovo head al prossimo tick',
         'sync_title': 'Sincronizzazione con `{branch}`',
@@ -1973,15 +1981,23 @@ class ActionsMixin:
                 # a directory (``.agents~HEAD``) too.
                 return fail(t('sync_cli_config', files=', '.join(f'`{f}`' for f in reserved)),
                             cls='sync_sensitive')
+            # The turn finds the instruction files of the base (#759): one in conflict is the
+            # operator's to resolve.
+            instructed = [f for f in files if instruction_file(f)]
+            if instructed:
+                return fail(t('sync_instructions',
+                              files=', '.join(f'`{f}`' for f in instructed)),
+                            cls='sync_sensitive')
             prompt = _template('sync', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
                                issue_number=pr.issue,
                                issue_title=issue['title'], issue_body=issue.get('body') or '',
                                base_branch=cfg.base_branch, conflicts=listed,
                                test_cmd=cfg.test_cmd, language=cfg.language)
             try:
+                # The instruction files of the base, not those of the PR (#759).
                 result, failure, used, tested, _ = self._write_turn(
                     agent, prompt, 'sync', path, f'pr-{pr.number}-sync',
-                    where=(pr.number, 'sync'))
+                    where=(pr.number, 'sync'), instructions=True)
             except AgentError as exc:
                 # An agent that could not start, even after its retry (#218), is a failure of
                 # the tool, not a conflict to resolve: ``tool_failure`` prevails.
@@ -1995,7 +2011,9 @@ class ActionsMixin:
                                      + listed, remove=remove, on_pr=True, step='sync',
                                      head=pr.head_sha)
             if failure:
-                return fail(failure[0], failure[1])
+                return fail(failure[0], failure[1],
+                            cls=('instruction_files' if isinstance(failure, InstructionsChanged)
+                                 else None))
             # The dispatcher started the merge and concludes it: an agent that committed, reset
             # or aborted it leaves a result that is not the reviewed branch plus the base.
             if self.ws.head(path) != pr.head_sha or self.ws.merge_head(path) != target:

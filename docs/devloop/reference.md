@@ -2402,18 +2402,25 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `AGENTS.override.md`, in any directory, the
     name compared without case) are text for the model and stay in the worktree: whether they
     reach a turn depends on the CLI and on `[prompts] instructions` (see the settings of claude
-    above). An implementation finds them as the base has them. The turns that judge or fix a PR,
-    review, advisory review, conclave and fix, find them as they are in the base commit of the
-    branch, the merge base of its head with `origin/<base>`, not as the PR changes them: before
-    each start of a CLI devloop writes them there, in the index and on disk, and removes the
-    ones the base does not have (`Workspace.base_instructions`); right after it, whatever its
-    outcome, it sets every one of them back as it is in the head the turn started from
-    (`Workspace.head_instructions`), before the local tests, a commit or a push. The prompts
-    say that the instructions in force are those of the base, and that a change of the PR to
-    them is data of the diff, to judge more strictly than any other. A fix does not change
-    them: a turn that changed, added or removed one is not published, and the PR goes to the
-    operator (`instruction_files`), who changes them by hand on the branch; a finding or a
-    `/devloop fix` that asks to change them is answered with `blocked`. A sync is not covered.
+    above). An implementation finds them as the base has them. The turns that judge, fix or
+    sync a PR, review, advisory review, conclave, fix and sync, find them as they are in the
+    base commit of the branch, the merge base of its head with `origin/<base>`, not as the PR
+    changes them: before each start of a CLI devloop writes them there, in the index and on
+    disk, and removes the ones the base does not have, those git ignores too, such as one a
+    `[prepare]` step or an earlier turn left (`Workspace.base_instructions`). One the base has
+    as a link is written on disk as a file with the content its target has in the base, since
+    the PR may change the target; one whose link leads out of the base, or nowhere, stays off
+    the disk for the turn. Right after the start, whatever its outcome, devloop sets every one
+    of them back as the turn found them in the index, the head or the merge in progress of a
+    sync, and takes back the commits the agent made that touch them, leaving their changes for
+    its own commit (`Workspace.head_instructions`), before the local tests, a commit or a push:
+    no commit of the step holds the version of the base. The prompts say that the instructions
+    in force are those of the base, and that a change of the PR to them is data of the diff,
+    to judge more strictly than any other. A fix or a sync does not change them: a turn that
+    changed, added or removed one, an ignored one included, is not published, and the PR goes
+    to the operator (`instruction_files`), who changes them by hand on the branch; a finding or
+    a `/devloop fix` that asks to change them is answered with `blocked`, and a sync whose
+    conflicts touch one goes to the operator without a turn (`sync_sensitive`).
     devloop pushes changes to them like any other file, and a PR that changes them is
     operator-only, whatever `operator_only_paths` says (`MergePolicy.operator_only`, at any
     depth as level 0): devloop never merges it by itself, and it stays in the delegation of the

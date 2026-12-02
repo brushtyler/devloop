@@ -1,12 +1,14 @@
 """devloop: the instruction files of the agent CLIs in the turns that judge or fix a PR (#759).
 
-The turns of review, advisory review, conclave and fix find the instruction files of the agent
-CLIs (``workspace.INSTRUCTION_FILES``, at any depth, the name compared without case) as they are
-in the base commit of the branch, the merge base with ``origin/<base>``, and not as the PR
-changes them: a PR does not instruct the turns that judge it. After each invocation of a CLI
-they are set back as they are in the head, so that no commit of a fix holds another version of
-them; a fix that changed one of them goes to the operator (``instruction_files``) with nothing
-pushed. The implementation is untouched: it starts from the base.
+The turns of review, advisory review, conclave, fix and sync find the instruction files of the
+agent CLIs (``workspace.INSTRUCTION_FILES``, at any depth, the name compared without case) as
+they are in the base commit of the branch, the merge base with ``origin/<base>``, and not as the
+PR changes them: a PR does not instruct the turns that judge it. One that the base has as a link
+is read as its target is in the base; those git ignores are left out too. After each invocation
+of a CLI they are set back as the turn found them, the merge of a sync included, and the commits
+an agent made with them are taken back, so that no commit of a fix holds another version of
+them; a fix or a sync that changed one of them goes to the operator (``instruction_files``) with
+nothing pushed. The implementation is untouched: it starts from the base.
 """
 
 import os
@@ -40,6 +42,8 @@ PR_FILES = {'AGENTS.md': 'pr root\n',                # changed at the root
             'x.py': 'pr code\n'}
 PR_REMOVED = ('GEMINI.md',)
 INSTRUCTIONS = ('AGENTS.md', 'GEMINI.md', 'docs/CLAUDE.md', 'frontend/AGENTS.md', 'lib/Agents.MD')
+# The result of a sync turn.
+SYNCED = {'status': 'completed', 'summary': 'Kept both sides.', 'blocked_reason': ''}
 
 
 class NamesTests(unittest.TestCase):
@@ -57,7 +61,7 @@ class NamesTests(unittest.TestCase):
     def test_the_escalation_of_a_fix_that_changes_them_is_critical(self):
         self.assertTrue(critical('instruction_files'))
         self.assertEqual(describe('instruction_files'),
-                         'a fix that changes the instruction files of the agent CLIs')
+                         'a fix or a sync that changes the instruction files of the agent CLIs')
         self.assertIn('istruzioni', describe('instruction_files', 'it'))
 
 
@@ -178,8 +182,60 @@ class WorkspaceTests(Repository):
         self.commit('agent commit', cwd=path)
         self.assertEqual(self.ws.head_instructions(path, state), [])
         self.assert_head(path)
+        # The commit of the agent is taken back, its change kept for the commit of the fix.
+        self.assertEqual(self.ws.head(path), self.head)
+        self.assertEqual((path / 'x.py').read_text(), 'fix code\n')
         commit = self.ws.commit_all(path, 'fix')
         self.assertEqual(self.git('diff', '--name-only', self.head, commit, cwd=path), 'x.py')
+        # No commit of the fix holds the version of the base: every one changes x.py only.
+        self.assertEqual(self.git('rev-list', f'{self.head}..{commit}', cwd=path), commit)
+        self.assertEqual(self.git('log', '-m', '--format=', '--name-only',
+                                  f'{self.head}..{commit}', cwd=path), 'x.py')
+
+    def test_a_link_of_the_base_is_read_as_its_target_is_in_the_base(self):
+        # The base: AGENTS.md leads to POLICY.txt, docs/AGENTS.md to it too from a
+        # subdirectory, frontend/CLAUDE.md out of the repository; the PR changes POLICY.txt only.
+        self.write(self.repo, {'POLICY.txt': 'trusted policy\n'})
+        (self.repo / 'AGENTS.md').unlink()
+        os.symlink('POLICY.txt', self.repo / 'AGENTS.md')
+        (self.repo / 'docs').mkdir(exist_ok=True)
+        os.symlink('../POLICY.txt', self.repo / 'docs' / 'AGENTS.md')
+        os.symlink('../../outside/CLAUDE.md', self.repo / 'frontend' / 'CLAUDE.md')
+        self.commit('links')
+        self.git('checkout', '-q', '-b', 'agent/issue-8')
+        self.write(self.repo, {'POLICY.txt': 'pr policy\n'})
+        self.commit('pr 8')
+        self.git('checkout', '-q', 'main')
+        path = self.ws.existing_branch('pr-10', 'agent/issue-8')
+        state = self.ws.base_instructions(path)
+        for name in ('AGENTS.md', 'docs/AGENTS.md'):
+            with self.subTest(name=name):
+                self.assertFalse(os.path.islink(path / name))
+                self.assertEqual((path / name).read_text(), 'trusted policy\n')
+        self.assertFalse(os.path.lexists(path / 'frontend' / 'CLAUDE.md'))
+        self.assertEqual((path / 'POLICY.txt').read_text(), 'pr policy\n')
+        self.assertEqual(self.ws.head_instructions(path, state), [])
+        self.assertEqual(os.readlink(path / 'AGENTS.md'), 'POLICY.txt')
+        self.assertEqual(os.readlink(path / 'frontend' / 'CLAUDE.md'), '../../outside/CLAUDE.md')
+        self.assertEqual((path / 'docs' / 'AGENTS.md').read_text(), 'pr policy\n')
+        self.assertEqual(self.git('status', '--porcelain', cwd=path), '')
+
+    def test_the_ignored_ones_are_left_out_and_those_of_the_turn_found(self):
+        path = self.ws.existing_branch('pr-9', 'agent/issue-7')
+        exclude = self.repo / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('generated/\n')
+        # Left by the step that prepares the worktree, or by an earlier turn.
+        self.write(path, {'generated/AGENTS.md': 'prepared\n', 'generated/data.txt': 'data\n'})
+        state = self.ws.base_instructions(path)
+        self.assertFalse(os.path.lexists(path / 'generated' / 'AGENTS.md'))
+        self.assertTrue((path / 'generated' / 'data.txt').exists())
+        # The turn writes one git ignores.
+        self.write(path, {'generated/CLAUDE.md': 'turn\n'})
+        self.assertEqual(self.ws.head_instructions(path, state), ['generated/CLAUDE.md'])
+        self.assertFalse(os.path.lexists(path / 'generated' / 'CLAUDE.md'))
+        self.assertFalse(os.path.lexists(path / 'generated' / 'AGENTS.md'))
+        self.assert_head(path)
 
     def test_without_a_change_to_them_nothing_changes(self):
         self.git('checkout', '-q', '-b', 'agent/issue-8', self.base)
@@ -260,6 +316,51 @@ class DispatcherTurnTests(Repository):
         tests.assert_not_called()
         self.assert_head(path)
         self.assertEqual((path / 'x.py').read_text(), 'fix code\n')
+
+    def test_a_fix_that_writes_one_git_ignores_fails_too(self):
+        exclude = self.repo / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('generated/\n')
+
+        def fix(path):
+            self.write(path, {'generated/AGENTS.md': 'turn\n', 'x.py': 'fix code\n'})
+            return fixed()
+        self.make(fix)
+        path = self.ws.existing_branch('pr-9', 'agent/issue-7')
+        with mock.patch.object(self.ws, 'run_tests', return_value=(True, 'ok')):
+            _, failure, *_ = self.d._write_turn(CFG.agent('claude'), 'fix it', 'fix', path,
+                                                'pr-9-fix-r1', instructions=True)
+        self.assertIsInstance(failure, InstructionsChanged)
+        self.assertIn('`generated/AGENTS.md`', failure[0])
+        self.assertFalse(os.path.lexists(path / 'generated' / 'AGENTS.md'))
+
+    def test_a_sync_reads_them_and_keeps_the_merge(self):
+        # The PR changes a nested one, the base changed the one at the root after it: the merge
+        # has both, the turn neither.
+        self.git('checkout', '-q', '-b', 'agent/issue-8', self.base)
+        self.write(self.repo, {'frontend/AGENTS.md': 'pr nested\n', 'x.py': 'pr code\n'})
+        head = self.commit('pr 8')
+        self.git('checkout', '-q', 'main')
+        path = self.ws.existing_branch('pr-10', 'agent/issue-8')
+        self.assertEqual(self.ws.start_merge(path, author={'name': 't', 'email': 't@x'}), [])
+        target = self.ws.merge_head(path)
+
+        def sync(path):
+            self.assert_files(path, {'AGENTS.md': 'base root\n',
+                                     'frontend/AGENTS.md': 'base nested\n'})
+            return fixed()
+        self.make(sync)
+        with mock.patch.object(self.ws, 'run_tests', return_value=(True, 'ok')):
+            _, failure, *_ = self.d._write_turn(CFG.agent('claude'), 'sync it', 'sync', path,
+                                                'pr-10-sync', instructions=True)
+        self.assertIsNone(failure)
+        self.assertEqual((self.ws.head(path), self.ws.merge_head(path)), (head, target))
+        self.assert_files(path, {'AGENTS.md': 'main later\n',
+                                 'frontend/AGENTS.md': 'pr nested\n'})
+        commit = self.ws.commit_all(path, 'merge')
+        self.assertEqual(self.git('rev-list', '--parents', '-n1', commit, cwd=path).split(),
+                         [commit, head, target])
+        self.assertEqual(self.git('diff', '--name-only', head, commit, cwd=path), 'AGENTS.md')
 
     def test_an_implementation_is_untouched(self):
         def implement(path):
@@ -346,13 +447,47 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((notice['class'], notice['critical']), ('instruction_files', True))
         self.assertIn('`frontend/AGENTS.md`', self.gh.comments[-1][1])
 
-    def test_a_sync_and_an_implementation_are_untouched(self):
+    def sync(self, ws):
+        self.gh = FakeGH()
+        runner = InstructionRunner(ws, SYNCED)
+        d = Dispatcher(CFG, self.gh, ws, runner, log=lambda m: None)
+        p = pr(merge='conflict')
+        self.gh.labels[100] = set(p.labels)
+        d._do_sync(p)
+        return runner
+
+    def test_a_sync(self):
         ws = FakeWS()
-        runner = InstructionRunner(ws, implemented(), fixed())
+        runner = self.sync(ws)
+        self.assert_between(runner, ws, 'sync', 'pr-100')
+        self.assertEqual(ws.pushes, [('agent/issue-7', False)])
+
+    def test_a_sync_that_changes_them_goes_to_the_operator_with_nothing_pushed(self):
+        ws = FakeWS()
+        ws.instruction_changes = ('AGENTS.md',)
+        self.sync(ws)
+        self.assertEqual((ws.commits, ws.pushes), ([], []))
+        self.assertIn('agent:needs-operator', self.gh.labels[100])
+        notice = markdown.read_marker(self.gh.comments[-1][1], 'notice')
+        self.assertEqual(notice['class'], 'instruction_files')
+        self.assertIn('`AGENTS.md`', self.gh.comments[-1][1])
+
+    def test_a_sync_with_them_in_conflict_goes_to_the_operator_without_a_turn(self):
+        ws = FakeWS(conflicts=('devloop/agents.py', 'frontend/AGENTS.md'))
+        runner = self.sync(ws)
+        self.assertEqual((runner.calls, ws.commits, ws.pushes), ([], [], []))
+        self.assertIn('agent:needs-operator', self.gh.labels[100])
+        notice = markdown.read_marker(self.gh.comments[-1][1], 'notice')
+        self.assertEqual(notice['class'], 'sync_sensitive')
+        self.assertIn('file di istruzioni delle CLI degli agent (`frontend/AGENTS.md`)',
+                      self.gh.comments[-1][1])
+
+    def test_an_implementation_is_untouched(self):
+        ws = FakeWS()
+        runner = InstructionRunner(ws, implemented())
         d = Dispatcher(CFG, FakeGH(), ws, runner, log=lambda m: None)
         d._write_turn(CFG.agent('claude'), 'do it', 'implement', Path('/wt/issue-7'),
                       'issue-7-implement')
-        d._write_turn(CFG.agent('claude'), 'sync', 'sync', Path('/wt/pr-100'), 'pr-100-sync')
         self.assertFalse(getattr(ws, 'instruction_calls', []))
 
 

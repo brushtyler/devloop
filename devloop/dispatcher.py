@@ -420,11 +420,11 @@ TEXTS = Catalog(
         'tests_failed': 'The local tests fail even after the attempts of correction.',
         'merge_unmerged': ('After the resolution of the conflicts the index still has unmerged '
                            'files: {files}.'),
-        'instructions_changed': ('The fix changed instruction files of the agent CLIs: '
-                                 '{files}. In a fix they are only data of the diff, and only the '
-                                 'operator changes them: devloop set them back as they are in '
-                                 'the head and published nothing of this turn. The operator '
-                                 'changes them by hand on the branch, if needed.'),
+        'instructions_changed': ('The turn changed instruction files of the agent CLIs: '
+                                 '{files}. In a fix or a sync they are only data of the diff, '
+                                 'and only the operator changes them: devloop set them back as '
+                                 'the turn found them and published nothing of this turn. The '
+                                 'operator changes them by hand on the branch, if needed.'),
         'blocked_title': 'Work blocked',
         'protected': ('The change touches protected paths (`protected_paths`), which devloop '
                       'does not publish: a workflow or a local action on a branch of this '
@@ -624,11 +624,12 @@ TEXTS = Catalog(
         'tests_failed': 'I test locali falliscono anche dopo i tentativi di correzione.',
         'merge_unmerged': ('Dopo la risoluzione dei conflitti restano nell\'indice file non '
                            'risolti: {files}.'),
-        'instructions_changed': ('Il fix ha modificato file di istruzioni delle CLI degli agent: '
-                                 '{files}. In un fix sono solo dati del diff, e li modifica solo '
-                                 'l\'operatore: devloop li ha rimessi come sono nell\'head e non '
-                                 'ha pubblicato niente di questo turno. L\'operatore li corregge '
-                                 'a mano sul branch, se serve.'),
+        'instructions_changed': ('Il turno ha modificato file di istruzioni delle CLI degli '
+                                 'agent: {files}. In un fix o in una sync sono solo dati del '
+                                 'diff, e li modifica solo l\'operatore: devloop li ha rimessi '
+                                 'come il turno li aveva trovati e non ha pubblicato niente di '
+                                 'questo turno. L\'operatore li corregge a mano sul branch, se '
+                                 'serve.'),
         'blocked_title': 'Lavoro bloccato',
         'protected': ('La modifica tocca percorsi protetti (`protected_paths`), che devloop non '
                       'pubblica: un workflow o una action locale su un branch di questo '
@@ -3975,9 +3976,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         changed one of ``[prepare] inputs`` has them repaired before the next one.
 
         With ``instructions`` (``BaseInstructions``, #759: a review, an advisory review, a
-        conclave or a fix) each invocation finds the instruction files of the agent CLIs as they
-        are in the base commit of the branch, and they are set back as they are in its head
-        right after it, whatever its outcome (``_base_instructions``)."""
+        conclave, a fix or a sync) each invocation finds the instruction files of the agent CLIs
+        as they are in the base commit of the branch, and they are set back as the turn found
+        them right after it, whatever its outcome (``_base_instructions``)."""
         failed = None
         refused = None
 
@@ -4120,13 +4121,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """Around one invocation of a CLI in ``path`` with ``instructions``
         (``BaseInstructions``, #759): the instruction files of the agent CLIs, at any depth, as
         they are in the base commit of the branch before it, so that a PR does not instruct the
-        turns that judge or fix it; after it, whatever its outcome, the ones it changed are
-        added to ``instructions.changed`` and all of them are set back as they are in the head,
-        before anything is tested, committed or pushed. Nothing without ``instructions``."""
+        turns that judge, fix or sync it; after it, whatever its outcome, the ones it changed
+        are added to ``instructions.changed`` and all of them are set back as the first
+        invocation found them in the index (``instructions.saved``), before anything is tested,
+        committed or pushed. Nothing without ``instructions``."""
         if instructions is None:
             yield
             return
-        state = self.ws.base_instructions(path, instructions.head)
+        if instructions.saved is None:
+            instructions.saved = self.ws.saved_instructions(path)
+        state = self.ws.base_instructions(path, instructions.head, instructions.saved)
         try:
             yield
         finally:
@@ -4187,18 +4191,20 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         retry of the same step (#374): that retry, before its first turn, applies it to its new
         worktree, or passes it in the prompt (``_resume_kept``).
 
-        With ``instructions`` (a fix, #759) every invocation finds the instruction files of the
-        agent CLIs of the base commit of the branch, and after it they are set back as they are
-        in the head the turn started from (``_base_instructions``), before the local tests and
-        any commit. A turn that changed one of them, wrote a new one or removed one, did what a
-        fix may not do: its reason to escalate is then an ``InstructionsChanged``, after a
-        blocked agent, and nothing of the turn is pushed."""
+        With ``instructions`` (a fix or a sync, #759) every invocation finds the instruction
+        files of the agent CLIs of the base commit of the branch, and after it they are set back
+        as the step found them, in the head it started from or in the merge in progress
+        (``_base_instructions``), before the local tests and any commit; the commits an agent
+        made that touch them are taken back, their changes left for the commit of the
+        dispatcher. A turn that changed one of them, wrote a new one or removed one, did what a
+        fix or a sync may not do: its reason to escalate is then an ``InstructionsChanged``,
+        after a blocked agent, and nothing of the turn is pushed."""
         models = Models(agent)
         failures = ''
         keep = schema in KEEPS_WORK
         start = self.ws.head(path) if keep or instructions else None
-        # Set back after every invocation as they are in the head the step started from, not
-        # in a commit an agent may have made in between.
+        # The base of the head the step started from, not of a commit an agent may have made
+        # in between.
         own = BaseInstructions(start) if instructions else None
         resumed = self._resume_kept(path, label) if keep else ''
         for attempt in range(1 + self.cfg.implement_test_retries):
