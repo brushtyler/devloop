@@ -15589,6 +15589,39 @@ class RoleRunbookTests(unittest.TestCase):
             with self.subTest(rule=phrase):
                 self.assertIn(phrase, rule)
 
+    def test_the_format_of_the_sections_of_the_maintenance(self):
+        # #734: the general rule and the runbook of the agent of the host say what `maintenance
+        # start` accepts (one argument, one line, at most 300 characters, the limits the host
+        # command checks), how the titles are joined, the single quotes for titles with backticks
+        # or `$`, and that beyond the limit the step stops for the operator.
+        command = (OPS / 'host/devloop-command').read_text()
+        self.assertIn('[ $# -eq 3 ]', command)
+        self.assertIn('[ "${#sections}" -le 300 ]', command)
+        rule = ' '.join(RootStepsGuideTests().section("### Ogni cambio con un passo sull'host")
+                        .split())
+        zero = rule[rule.index('**passo zero**'):rule.index('**durante la manutenzione**')]
+        for phrase in ('**un solo argomento, su una riga, di al massimo 300 caratteri**',
+                       'senza caratteri di controllo', '(#734)', 'senza il prefisso `## `',
+                       'uniti su una riga', 'Con una locale non UTF-8 la shell conta i byte',
+                       'come sostituzione di comando', 'se i titoli contengono backtick o `$`',
+                       "fra virgolette singole (`'<sezioni>'`)", "scritto `'\\''`",
+                       'Oltre il limite `start` si rifiuta',
+                       'non si divide il passo in più manutenzioni',
+                       "ci si ferma e si chiede all'operatore"):
+            with self.subTest(rule=phrase):
+                self.assertIn(phrase, zero)
+        host = ' '.join(ROLE_RUNBOOKS['host'].read_text().split())
+        part = self.part(host, 'The maintenance of the host')
+        step = part[part.index('**Step zero**'):part.index('**During it**')]
+        for phrase in ('**one argument, on one line, of at most 300 characters**', '(#734)',
+                       'without the `## ` prefix', 'joined on one line',
+                       'as a command substitution', 'contain backticks or `$`',
+                       "within single quotes (`'<sections>'`)", "as `'\\''`",
+                       'Beyond the limit `start` refuses',
+                       'split the step into several maintenances', 'stop and ask the operator'):
+            with self.subTest(host=phrase):
+                self.assertIn(phrase, step)
+
     def test_the_documents_cite_the_runbooks(self):
         readme = (OPS / 'README.md').read_text()
         guide = (ROOT / 'docs' / 'devloop' / 'guide.md').read_text()

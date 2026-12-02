@@ -90,6 +90,12 @@ sull'host"](../../../ops/host/migrate.md#ogni-cambio-con-un-passo-sullhost):
 
 - **Step zero**: as root, `devloop --project <project> maintenance start "<sections>"`, with the
   titles of the sections you run. It stops the service, and the roles wait in maintenance.
+  `<sections>` is **one argument, on one line, of at most 300 characters** (#734): the titles
+  without the `## ` prefix, joined on one line (for example separated by commas). Within double
+  quotes the shell runs a title with backticks as a command substitution and expands `$`: when
+  the titles contain backticks or `$`, put the argument within single quotes (`'<sections>'`),
+  writing each apostrophe of the titles as `'\''`. Beyond the limit `start` refuses: do not
+  shorten the titles or split the step into several maintenances, stop and ask the operator.
 - **During it**, the pin by hand of the step goes through the `devloop` command of the host, as
   root (`devloop --project <project> pin origin/main`), the only pin devloop accepts while the
   maintenance is on; the `systemctl start` the section gives after the pin is left to the end.
