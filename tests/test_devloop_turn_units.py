@@ -380,6 +380,72 @@ class EscalationTests(unittest.TestCase):
         self.assertIs(_review_failure(failures), unclosed)
 
 
+class KeptWorktreeTests(unittest.TestCase):
+    """A turn or a test command whose unit is not proven closed (ADR 0011, 1.3) leaves its
+    worktree as it is all the way up: no instruction file set back, no copy removed."""
+
+    def owner(self):
+        from devloop.dispatch_base import UNITTEST_MODULES
+        ws, logs = mock.Mock(), []
+        ws.merge_base_copy.return_value = ('pr-1-base', '/w/pr-1-base', 'b' * 40)
+        ws.review_copy.return_value = ('pr-1-review', '/w/pr-1-review')
+        ws.failed_cases.return_value = ['test_x.Case.test_one']
+        ws.base_instructions.return_value = ('h', {}, {})
+        ws.head_instructions.return_value = []
+        cfg = SimpleNamespace(labels=SimpleNamespace(review='agent:review'),
+                              local_tests='selection', test_cmd='make test',
+                              tests=SimpleNamespace(selection=UNITTEST_MODULES))
+        return SimpleNamespace(ws=ws, cfg=cfg, log=logs.append, _prepare=mock.Mock()), logs
+
+    def test_the_instruction_files_are_not_set_back(self):
+        from devloop.dispatch_base import BaseInstructions
+        from devloop.dispatcher import Dispatcher
+        for error, set_back in ((TurnNotClosed('claude: not proven stopped'), False),
+                                (agents.AgentError('claude exited with 1'), True)):
+            with self.subTest(type(error).__name__):
+                owner, _ = self.owner()
+                with self.assertRaises(type(error)):
+                    with Dispatcher._base_instructions(owner, '/w/pr-1', BaseInstructions()):
+                        raise error
+                self.assertEqual(owner.ws.head_instructions.called, set_back)
+
+    def test_the_copy_of_the_full_suite_is_kept(self):
+        from devloop.dispatch_actions import ActionsMixin
+        pr = SimpleNamespace(number=1, head_sha='a' * 40)
+        owner, logs = self.owner()
+        owner._run_tests = mock.Mock(side_effect=TurnNotClosed('the command: not proven'))
+        with self.assertRaises(TurnNotClosed):
+            ActionsMixin._full_suite_without_ci(owner, pr, '/w/pr-1', 'pr-1')
+        owner.ws.remove.assert_not_called()
+        self.assertTrue(any('pr-1-review is kept' in line for line in logs))
+        # Any other end removes it, as before.
+        owner, _ = self.owner()
+        owner._run_tests = mock.Mock(side_effect=workspace.WorkspaceError('no git'))
+        with self.assertRaises(workspace.WorkspaceError):
+            ActionsMixin._full_suite_without_ci(owner, pr, '/w/pr-1', 'pr-1')
+        owner.ws.remove.assert_called_once_with('pr-1-review')
+
+    def test_the_copy_of_the_base_commit_is_kept(self):
+        from devloop.dispatch_base import BaseMixin
+        owner, logs = self.owner()
+        owner._run_each = mock.Mock(side_effect=TurnNotClosed('the command: not proven'))
+        with self.assertRaises(TurnNotClosed):
+            BaseMixin._base_broken(owner, '/w/pr-1')
+        owner.ws.remove.assert_not_called()
+        self.assertTrue(any('pr-1-base of the base commit is kept' in line for line in logs))
+        owner, _ = self.owner()
+        owner._run_each = mock.Mock(side_effect=workspace.WorkspaceError('no git'))
+        self.assertIsNone(BaseMixin._base_broken(owner, '/w/pr-1'))
+        owner.ws.remove.assert_called_once_with('pr-1-base')
+
+    def test_the_copy_of_a_reviewer_is_kept(self):
+        from devloop.context import _worktree_left
+        self.assertTrue(_worktree_left(TurnNotClosed('claude: not proven stopped')))
+        wrapped = agents.ModelsUnavailable('claude', [], None)
+        wrapped.__cause__ = TurnNotClosed('claude: not proven stopped')
+        self.assertTrue(_worktree_left(wrapped))
+
+
 class SweepTests(unittest.TestCase):
     def test_the_units_left_are_swept_and_logged(self):
         host = FakeHost(sweep=(0, marker() + ' swept=yes\n'))
@@ -498,11 +564,70 @@ class HelperScriptTests(unittest.TestCase):
                               text=True, timeout=60)
         self.assertEqual(done.returncode, 2)
 
+    def test_sweep_fails_when_the_units_cannot_be_listed(self):
+        # systemctl as a function of the shell: it comes before the PATH of the helper.
+        def sweep(code):
+            script = (f'systemctl() {{ [ "$1" = list-units ] && return {code}; return 0; }}; '
+                      'source "$0" sweep')
+            return subprocess.run([BASH, '-c', script, str(self.helper)], capture_output=True,
+                                  text=True, timeout=60)
+        done = sweep(1)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stdout, '')
+        self.assertIn('list-units non elenca le unità del progetto (uscita 1)', done.stderr)
+        # A listing that succeeds, empty, goes on to the /tmp of the turns.
+        done = sweep(0)
+        self.assertNotIn('list-units', done.stderr)
+
     def test_a_link_to_a_worktree_is_resolved_before_the_check(self):
         link = self.state / 'worktrees' / 'link'
         link.symlink_to(self.tmp)
         done = self.plan('0123456789ab', str(link), '--', BASH)
         self.assertEqual(done.returncode, 2)
+
+
+class ProcProbeTests(unittest.TestCase):
+    """The verdict of the adversarial probe of /proc in check-host.sh (ADR 0011, step 3.7): only
+    a probe that ran to its end proves the isolation."""
+
+    LINE = ('unit=devloop-turn-widget-0123456789ab.service result=success closed=yes '
+            'memory_max=50%')
+
+    def verdict(self, status, line, out, n=2):
+        text = (OPS / 'host' / 'check-host.sh').read_text(encoding='utf-8')
+        function = re.search(r'^proc_probe_verdict\(\) \{\n.*?^\}\n', text, re.M | re.S)
+        self.assertIsNotNone(function)
+        script = ('ok() { echo "OK: $*"; }; fail() { echo "FAIL: $*"; }; NO_LINE=none\n'
+                  + function.group(0)
+                  + 'TURN_STATUS=$1 TURN_LINE=$2 TURN_OUT=$3; proc_probe_verdict "$4"\n')
+        done = subprocess.run([BASH, '-c', script, 'probe', str(status), line, out, str(n)],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_a_probe_to_its_end_without_access_proves_the_isolation(self):
+        out = self.verdict(0, self.LINE, f'probe-done:2\n\n{MARKER} {self.LINE}')
+        self.assertTrue(out.startswith('OK: '), out)
+
+    def test_an_access_is_a_failure(self):
+        out = self.verdict(0, self.LINE, f'seen:42\nprobe-done:2\n\n{MARKER} {self.LINE}')
+        self.assertIn('FAIL: ', out)
+        self.assertIn('seen:42', out)
+
+    def test_a_probe_that_did_not_run_to_its_end_proves_nothing(self):
+        cases = {
+            'not started': (1, '', 'Failed to start transient service unit'),
+            'exit': (1, self.LINE, f'probe-done:2\n\n{MARKER} {self.LINE}'),
+            'not closed': (0, self.LINE.replace('closed=yes', 'closed=no'),
+                           f'probe-done:2\n\n{MARKER} {self.LINE}'),
+            'interrupted': (0, self.LINE, f'\n{MARKER} {self.LINE}'),
+            'fewer pids': (0, self.LINE, f'probe-done:1\n\n{MARKER} {self.LINE}'),
+        }
+        for name, (status, line, text) in cases.items():
+            with self.subTest(name):
+                out = self.verdict(status, line, text)
+                self.assertIn("FAIL: la prova del /proc fra due unità non è arrivata", out)
+                self.assertNotIn('OK: ', out)
 
 
 class OpsTests(unittest.TestCase):

@@ -1571,6 +1571,24 @@ turn_run() {
     TURN_LINE=$(printf '%s\n' "$TURN_OUT" | sed -n 's/^devloop-turn-unit: //p' | tail -n 1)
 }
 turn_id() { printf '%012x' "$(( (RANDOM << 30) ^ (RANDOM << 15) ^ RANDOM ^ $$ ))"; }
+# proc_probe_verdict N: il giudizio della prova avversaria del /proc (passo 3.7) dall'esito
+# dell'unità A (TURN_STATUS, TURN_LINE, TURN_OUT di turn_run) sugli N PID dell'unità B. Vale solo
+# se A è uscita con 0, la sua unità è chiusa e la sua ultima riga, probe-done:N, attesta i
+# tentativi su tutti gli N PID: senza, l'assenza di accessi riusciti non prova l'isolamento.
+proc_probe_verdict() {
+    local n=$1 out
+    if [ "$TURN_STATUS" != 0 ] || [[ $TURN_LINE != *' closed=yes '* ]] \
+        || ! printf '%s\n' "$TURN_OUT" | grep -qx "probe-done:$n"; then
+        fail "la prova del /proc fra due unità non è arrivata alla fine dei tentativi (uscita $TURN_STATUS; ${TURN_LINE:-$NO_LINE}): l'isolamento non è provato"
+        return
+    fi
+    out=$(printf '%s\n' "$TURN_OUT" | grep -E '^(seen|read-tmp|write-tmp|read-cwd|write-cwd):|^shared-tmp$' | tr '\n' ' ')
+    if [ -n "$out" ]; then
+        fail "un'unità raggiunge i processi, il /tmp o il worktree di un'altra attraverso /proc: $out"
+    else
+        ok "un'unità non vede i processi di un'altra, né il suo /tmp e il suo worktree attraverso /proc"
+    fi
+}
 # turn_dir: un worktree di prova di $DEVLOOP_USER sotto $STATE_DIR/worktrees, con le ACL di
 # default che vi danno la scrittura all'utente degli agent.
 turn_dir() {
@@ -1582,7 +1600,7 @@ turn_dir() {
 }
 TURN_DIRS=()
 turn_probes() {
-    local dir dir_b id id_b unit_b pids out status cli exe line i pid_b shm
+    local dir dir_b id id_b unit_b pids pid_list out status cli exe line i pid_b shm
     # La sandbox di codex e le tre CLI nell'unità (Q1): --version, e per codex un comando nella
     # sua sandbox Linux.
     dir=$(turn_dir) || { fail "non riesce a creare un worktree di prova sotto $STATE/worktrees come $DEVLOOP_USER"; return; }
@@ -1691,13 +1709,9 @@ turn_probes() {
                 { echo x >"/proc/$p/cwd/devloop-probe-a"; } 2>/dev/null && echo "write-cwd:$p"
             done
             [ -e /tmp/devloop-probe-b ] && echo shared-tmp
-            true' probe $pids
-        out=$(printf '%s\n' "$TURN_OUT" | grep -E '^(seen|read-tmp|write-tmp|read-cwd|write-cwd):|^shared-tmp$' | tr '\n' ' ')
-        if [ -n "$out" ]; then
-            fail "un'unità raggiunge i processi, il /tmp o il worktree di un'altra attraverso /proc: $out"
-        else
-            ok "un'unità non vede i processi di un'altra, né il suo /tmp e il suo worktree attraverso /proc"
-        fi
+            echo "probe-done:$#"' probe $pids
+        read -r -a pid_list <<<"$pids"
+        proc_probe_verdict "${#pid_list[@]}"
         if [ "$(cat "$TURN_TMP/$unit_b/tmp/devloop-probe-b" 2>/dev/null)" = marker-b ] \
             && ! [ -e "$TURN_TMP/$unit_b/tmp/devloop-probe-a" ] && ! [ -e "$dir_b/devloop-probe-a" ]; then
             ok "il marcatore dell'altra unità resta intatto"

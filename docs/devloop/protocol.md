@@ -189,6 +189,12 @@ targeted tests before any long suite. The patch is taken once: the file is renam
 `timeout-<label>.diff.used-<time>` and stays as evidence. The retention of the logs (`[gc] logs`,
 off by default) never removes it while its issue or PR is in `agent:needs-operator` or
 `agent:needs-supervisor` ([Cleanup of the state directory](guide.md#cleanup-of-the-state-directory)).
+A turn of an implementation or a fix whose [unit](reference.md#turn-units) the kernel's OOM
+killer stopped (`Result=oom-kill`, `agents.TurnMemoryExceeded`, ADR 0011) keeps
+its uncommitted work in the same way: the same `timeout-<label>.diff`, the same escalation with
+its files, and the same patch reapplied, or carried in the prompt, by the retry of the step,
+whose prompt is the one of a timeout; the escalation itself is a `tool_failure` that says the
+turn was stopped over its memory limit, and that retry is never automatic.
 A turn that fails otherwise, that was
 stopped as stalled, or a sync (whose worktree holds a merge in progress) keeps nothing, and a
 timeout without uncommitted work escalates as before.

@@ -57,6 +57,7 @@ from .review import (FINDINGS_ONLY, ci_failure_review, current_round, findings_o
                      round_verdict)
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
+from .turnunit import TurnNotClosed
 from .workspace import PrepareFailed, TransientPushError, WorkspaceError, instruction_file
 
 
@@ -1590,10 +1591,18 @@ class ActionsMixin:
         self.log(f'  no CI on {pr.head_sha[:12]} with local_tests = {self.cfg.local_tests}: '
                  f'full suite before the {when}')
         copy_name, copy = self.ws.review_copy(path)
+        unclosed = False
         try:
             passed, tail, _ = self._run_tests((pr.number, 'review'), copy, 1, self.cfg.test_cmd)
+        except TurnNotClosed:
+            # Its processes may still write (ADR 0011, 1.3): the copy stays as it is.
+            unclosed = True
+            self.log(f'  the copy {copy_name} is kept: the unit of the full suite is not proven '
+                     'closed')
+            raise
         finally:
-            self.ws.remove(copy_name)
+            if not unclosed:
+                self.ws.remove(copy_name)
         if passed:
             return True
         self.ws.remove(name)

@@ -2626,8 +2626,9 @@ the key everything runs as before.
 - **Sweep.** At the start of `tick` and `run`, under the dispatcher's lock and before any turn,
   devloop runs the helper's `sweep`: the units of the project left by an earlier run (a
   dispatcher killed, a restart of the host stopped halfway) are stopped and removed, with the
-  `/tmp` of the turns without a unit. A helper that cannot run, or a unit it cannot stop, stops
-  devloop with the helper's lines.
+  `/tmp` of the turns without a unit. A helper that cannot run, a list of the units that
+  `systemctl list-units` does not give, or a unit it cannot stop, stops devloop with the
+  helper's lines.
 - **Checks of the host.** `ops/host/check-host.sh` checks systemd 257 or later, the helper and
   the slice as the parameters compose them, `turn-tmp` root's `0700` with no directory of a
   finished turn, and the key in the overlay; without `--read-only` and `--dry-run` it starts
@@ -2635,7 +2636,9 @@ the key everything runs as before.
   process detached with `setsid` that must not survive, `/tmp`, `/var/tmp` and `/dev/shm`
   gone with the unit, `crontab` and `at` refused, an allocation over a small fixed probe limit
   that must end in `Result=oom-kill` (`turn-unit.sh oom-probe`, so that the probe does not take
-  the memory of the host), and the adversarial probe of `/proc` between two units.
+  the memory of the host), and the adversarial probe of `/proc` between two units, which
+  proves the isolation only when the probing unit exits with 0, is closed and reports its
+  attempts on every process of the other one.
 - **Limits.** The home of the agent user (the files of its shell and other start-up files) and
   `cron`/`at` beyond `NoNewPrivileges=` are the decisions D6 and D7 of the ADR, in a separate
   issue. The worktrees of other turns stay reachable by their path on the host (ADR 0011, Q8);

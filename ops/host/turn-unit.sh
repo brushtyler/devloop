@@ -246,15 +246,24 @@ cmd_status() {
 
 cmd_sweep() {
     [ $# -eq 0 ] || die 'sweep'
-    local unit _ failed=0 line active
+    local unit _ failed=0 line active listing code
+    # L'elenco si legge prima, con il suo esito: un gestore che non risponde non è un elenco
+    # vuoto, e senza l'elenco nessuna unità rimasta è provata ferma (ADR 0011, 1.3).
+    listing=$(systemctl list-units --all --plain --no-legend --no-pager --type=service \
+        -- "$PREFIX*.service" 2>/dev/null)
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        printf "turn-unit: systemctl list-units non elenca le unità del progetto (uscita %s)\n" \
+            "$code" >&2
+        exit 1
+    fi
     while read -r unit _; do
         [[ $unit == "$PREFIX"*.service ]] || continue
         line=$(outcome "$unit")
         systemctl reset-failed -- "$unit" >/dev/null 2>&1
         printf '%s %s swept=yes\n' "$MARKER" "$line"
         [[ $line == *' closed=yes '* ]] || failed=1
-    done < <(systemctl list-units --all --plain --no-legend --no-pager --type=service \
-        -- "$PREFIX*.service" 2>/dev/null)
+    done <<< "$listing"
     open_tmp_root
     for unit in "$PREFIX"*.service; do
         [ -e "$unit" ] || [ -L "$unit" ] || continue

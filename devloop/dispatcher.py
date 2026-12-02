@@ -4334,17 +4334,23 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         turns that judge, fix or sync it; after it, whatever its outcome, the ones it changed
         are added to ``instructions.changed`` and all of them are set back as the first
         invocation found them in the index (``instructions.saved``), before anything is tested,
-        committed or pushed. Nothing without ``instructions``."""
+        committed or pushed. Nothing without ``instructions``. Nothing after a turn whose unit is
+        not proven closed (``TurnNotClosed``, ADR 0011, 1.3): its processes may still write, and
+        the worktree stays as it is, neither its commits recomposed nor its files set back."""
         if instructions is None:
             yield
             return
         if instructions.saved is None:
             instructions.saved = self.ws.saved_instructions(path)
         state = self.ws.base_instructions(path, instructions.head, instructions.saved)
+        unclosed = False
         try:
             yield
+        except TurnNotClosed:
+            unclosed = True
+            raise
         finally:
-            for name in self.ws.head_instructions(path, state):
+            for name in () if unclosed else self.ws.head_instructions(path, state):
                 if name not in instructions.changed:
                     instructions.changed.append(name)
 
