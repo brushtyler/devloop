@@ -507,6 +507,10 @@ ops/
 **Ubuntu 26.04 LTS su aarch64**, con `apt`, `systemd` e il Python 3 di sistema (3.14). Su altre
 distribuzioni con `apt` e `systemd` gli script dovrebbero funzionare, ma non sono stati provati.
 
+**Python 3.11 o successivo.** È la versione minima supportata di devloop (#736): su una versione
+precedente devloop non è supportato. Il Python 3 di sistema della piattaforma verificata (3.14) la
+soddisfa; su un'altra distribuzione conta il `python3` che trova il servizio.
+
 **Git 2.38 o successivo.** Devloop usa `git merge-tree --write-tree` per verificare i merge
 e `git sparse-checkout set --no-cone` con `extensions.worktreeConfig` per configurare ogni
 worktree. Conta il git che trova il servizio: `check-host.sh` esegue `git --version` come
