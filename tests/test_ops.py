@@ -1905,10 +1905,18 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                          r'(?:al massimo|al più|non più di) 300 caratteri\b',
                          'Pass the titles without heading markers on one line in one argument '
                          'of at most 300 characters')
-        self.assertRegex(upgrade, r'(?i)\bcome root, aprire la manutenzione con '
-                         rf'`{re.escape(start)} "[^"]+"` '
-                         r'prima del passo 1 della procedura del tag\b',
-                         'Open maintenance as root before step 1 of the tag procedure')
+        # #730: step 1 of the tag procedure opens the maintenance itself, so this section
+        # delegates the opening to it and does not open it a second time before step 1.
+        self.assertRegex(upgrade, r'(?i)\bla manutenzione si apre una sola volta: la apre come '
+                         r'root il passo 1 della procedura del tag, con '
+                         rf'`{re.escape(start)} "<sezioni>"`',
+                         'Open maintenance once, at step 1 of the tag procedure')
+        self.assertRegex(upgrade, r'(?i)\bnon aprirla anche prima del passo 1\b',
+                         'Do not open maintenance a second time before tag step 1')
+        self.assertNotRegex(upgrade, r'(?i)(?<!non )\baprire la manutenzione con `'
+                            rf'{re.escape(start)}[^`]*`[^.!?]*\bprima del passo 1\b',
+                            'Do not prescribe opening maintenance before tag step 1')
+        self.assertEqual(upgrade.count(start), 1)
         self.assertNotIn('rm <COORDINATION_DIR>/rest/maintenance', self.prose)
         self.assertNotRegex(self.prose, r'(?i)(?=[^.!?]*\bsupervisore\b)'
                             r'[^.!?]*\b(?:concord\w*|accord\w*)\b')

@@ -4871,9 +4871,10 @@ Ricavare i titoli prima del passo 1 della procedura del tag con il comando che l
 prima del suo passo 1 (#730).
 Per `<sezioni>`, prendere i titoli senza il prefisso `## `, unirli su una sola riga (per esempio
 separati da virgole) e passarli in un unico argomento di al massimo 300 caratteri.
-Come root, aprire la manutenzione con `devloop --project <progetto> maintenance start "<sezioni>"`
-prima del passo 1 della procedura del tag e tenerla aperta fino al passo 6, come da
-[regola generale](#ogni-cambio-con-un-passo-sullhost).
+La manutenzione si apre una sola volta: la apre come root il passo 1 della procedura del tag, con
+`devloop --project <progetto> maintenance start "<sezioni>"`, e resta aperta fino al passo 6, come
+da [regola generale](#ogni-cambio-con-un-passo-sullhost). Non aprirla anche prima del passo 1: la
+seconda apertura si rifiuta (il progetto è già in manutenzione).
 Eseguire il passo 1 qui sotto dopo l'ultimo `setup-project.sh` o `setup-devloop.sh` del passo 3
 della procedura del tag, a servizio fermo e prima del pin del passo 5, rileggendo
 `<DEVLOOP_PATH>` a quel punto.
