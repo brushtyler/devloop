@@ -172,7 +172,7 @@ class MergeConfigTests(unittest.TestCase):
         for path in ('docs/adr/0002-ruoli.md', 'AGENTS.md', 'CLAUDE.md', 'docs/adr'):
             with self.subTest(path=path):
                 self.assertEqual(auto.mode_for(1, ['x.py', path]), 'off')
-        for path in ('docs/adrx.md', 'docs/AGENTS.md.bak', 'tests/AGENTS.md'):
+        for path in ('docs/adrx.md', 'docs/AGENTS.md.bak', 'tests/AGENTS.md.txt'):
             with self.subTest(path=path):
                 self.assertEqual(auto.mode_for(1, [path]), 'auto')
         custom = MergePolicy(mode='strict', operator_only_paths=('ssdlc_locks.py',))
@@ -187,9 +187,25 @@ class MergeConfigTests(unittest.TestCase):
                 self.assertEqual(custom.mode_for(1, [path]), 'off')
                 self.assertEqual(MergePolicy(mode='auto', operator_only_paths=()).mode_for(
                     1, ['x.py', path]), 'off')
-        for path in ('.mcp.json.example', 'docs/.agents/x', 'src/CLAUDE.md'):
+        for path in ('.mcp.json.example', 'docs/.agents/x', 'src/CLAUDE.md.orig'):
             with self.subTest(path=path):
                 self.assertEqual(custom.mode_for(1, [path]), 'strict')
+
+    def test_instruction_files_are_the_operators_at_any_depth(self):
+        # #759: as level 0 excludes them, at any depth and whatever the case of the name, an
+        # explicit list too.
+        policies = (MergePolicy(mode='auto'), MergePolicy(mode='auto', operator_only_paths=()),
+                    MergePolicy(mode='auto', operator_only_paths=('ssdlc_locks.py',)))
+        for policy in policies:
+            for path in ('frontend/AGENTS.md', 'docs/CLAUDE.md', 'a/b/GEMINI.md',
+                         'pkg/AGENTS.override.md', 'frontend/agents.md', 'docs/Claude.MD',
+                         '/frontend/AGENTS.md/'):
+                with self.subTest(policy=policy, path=path):
+                    self.assertTrue(policy.operator_only(path))
+                    self.assertEqual(policy.mode_for(1, ['x.py', path]), 'off')
+            for path in ('frontend/AGENTS.md.bak', 'docs/MY_CLAUDE.md', 'docs/AGENTS.md/x.py'):
+                with self.subTest(policy=policy, path=path):
+                    self.assertFalse(policy.operator_only(path))
 
     def test_setup_creates_the_hold_label(self):
         created = []

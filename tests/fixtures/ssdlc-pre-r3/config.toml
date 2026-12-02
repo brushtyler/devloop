@@ -431,8 +431,8 @@ kind = "agy"
 app = "agy"
 provider = "google"
 display_name = "Antigravity"
-model = "gemini-4-argon-high"
-model_label = "Gemini 4 Argon"
+model = "gemini-4-neon-high"
+model_label = "Gemini 4 Neon"
 effort = "high"
 # Argon has a budget of its own: when a turn fails because the model is unavailable (quota or
 # budget exhausted, model not available, rate limit), the same turn runs again on the next

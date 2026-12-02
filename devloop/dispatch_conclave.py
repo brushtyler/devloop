@@ -41,6 +41,7 @@ from .conclave import (DONE, MAX_DIFF, MAX_OPTION, MAX_OPTIONS, MAX_RESOLUTION, 
                        vote_command, waiting_substitute)
 from .context import _template, _worktree_left, prompt_values
 from .dispatch_actions import Models
+from .dispatch_base import BaseInstructions
 from .dispatch_supervision import UntrustedChange, _epoch
 from .github import GitHubError
 from .i18n import Catalog
@@ -48,7 +49,7 @@ from .ledger import comment_ref
 from .markdown import carries_record, read_marker
 from .planning import (Action, PullRequest, label_names, operator_blocked, operator_held,
                        preflight_state, waiting_reviewers)
-from .policy import independent
+from .policy import independent, split_model
 from .review import current_round, flow_verdict, owner_of, round_verdict
 from .workspace import WorkspaceError
 
@@ -497,10 +498,12 @@ class ConclaveMixin:
             comment = self._conclave_publish(number, comment, record, pr)
             label = f'{kind}-{number}-conclave-' + ('proposal' if proposal else f'vote{which + 1}')
             try:
+                # The instruction files of the base, not those of a PR (#759).
                 raw, used = self._turn(Models(cfg.agent(member['agent'])), 'review', prompt,
                                        'conclave_proposal' if proposal else 'conclave_vote',
                                        path, label, self._conclave_allowed(record, member),
-                                       where=(number, 'conclave'), note='conclave')
+                                       where=(number, 'conclave'), note='conclave',
+                                       instructions=BaseInstructions())
             except AgentError as exc:
                 keep = _worktree_left(exc)
                 why = t('why_failed', error=_short(exc))
@@ -618,9 +621,11 @@ class ConclaveMixin:
 
     def _coordinator_profile(self, login):
         """The profile of the coordinator's substitute vote: its identity, and the agent and
-        model ``[roles.coordinator]`` declares (devloop does not run it)."""
+        model ``[roles.coordinator]`` declares (devloop does not run it). An agy model by its
+        name, with the level its id ends with as the effort, as the members' profiles (#763)."""
         actor = self.cfg.coordinator
-        return {'identity': login, 'kind': actor.kind, 'model': actor.model, 'effort': '',
+        model, level = split_model(actor.kind, actor.model)
+        return {'identity': login, 'kind': actor.kind, 'model': model, 'effort': level or '',
                 'args': [], 'provider': actor.provider}
 
     def _conclave_substitute(self, number, record, comments):

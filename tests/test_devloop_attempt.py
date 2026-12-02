@@ -55,7 +55,7 @@ def concluded_attempt(state_dir, issue=7, pr=100):
 
 def candidate(cfg):
     agent = cfg.agent(cfg.reviewer)
-    return types.SimpleNamespace(key=agent.key, model=agent.model, effort=None,
+    return types.SimpleNamespace(key=agent.key, kind=agent.kind, model=agent.model, effort=None,
                                  fallback_for=None)
 
 

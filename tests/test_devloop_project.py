@@ -192,7 +192,13 @@ class SchemaTests(FilesCase):
     def test_the_schema_holds_only_the_project_keys(self):
         self.assertEqual(set(config.PROJECT_KEYS), {
             'test_cmd', 'local_tests', 'language', 'priority_labels', 'docs', 'protected_paths',
-            'blocked_labels', 'review_policy', 'merge', 'tests', 'prompts', 'prepare'})
+            'blocked_labels', 'review_policy', 'merge', 'tests', 'prompts', 'prepare',
+            'test_cost'})
+        # #761: the thresholds of the cost of the local tests, a fact the overlay may replace.
+        self.assertEqual(config.PROJECT_KEYS['test_cost'], dict.fromkeys(
+            ('duration_percent', 'growth_percent', 'memory_percent', 'load_per_cpu',
+             'window_hours')))
+        self.assertEqual(config.OVERLAY_KEYS['test_cost'], config.PROJECT_KEYS['test_cost'])
         # #696: the step that prepares a worktree, a fact the overlay may replace key by key.
         self.assertEqual(config.PROJECT_KEYS['prepare'],
                          {'cmd': None, 'inputs': None, 'outputs': None})

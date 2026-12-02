@@ -1267,6 +1267,19 @@ commit; the commit alerted is kept in `state_dir` (`main-ci-alert.json`), so a r
 repeat it. Pending, missing or unreadable checks give no alert, and without `[run].alert_issue`
 nothing is read. It is only a report: merges go on as before.
 
+### Cost of the local tests
+
+The dispatcher measures each local test command it runs, and `[prepare] cmd` (#761): the
+duration, the sampled memory peak of its processes, the load and the memory available of the
+host before and after, a signal that terminated it or one of its processes, the OOM kills of the
+host, a timeout. The measures go in its `verification` record and in a history of the project in
+the `state_dir`, where each command is a run compared on its own. A run beyond a
+threshold of `[test_cost]`, or much slower than the comparable runs, gives one alert per kind of
+problem in a window (24 hours by default) on `[run].alert_issue`, for the supervisor: no ping to
+the operator, and the queue goes on. The supervisor judges it
+([runbook](roles/supervisor.md#tasks)). The measures, the history, the thresholds and their
+defaults are in the [reference](reference.md#cost-of-the-local-tests).
+
 ## Merge modes
 
 This is the only description of the merge modes in this guide; the other sections link here.
@@ -1286,9 +1299,19 @@ Which modes exist, and that choosing one is the operator's decision, is set by
   override never relaxes `mode`.
 - **Operator-only paths.** A PR whose diff touches `operator_only_paths` (default `docs/adr/`,
   `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `AGENTS.override.md`) is merged by a person,
-  whatever the mode. The instruction files of the agent CLIs and the configuration of the CLIs
-  (`.claude`, `.mcp.json`, `.agents`, ...) count as operator-only whatever the list says
-  (advisory GHSA-3xpr-v9h8-27jh).
+  whatever the mode. The instruction files of the agent CLIs, a file of one of those four names
+  in any directory and in any case (`frontend/AGENTS.md` too, as for level 0), and the
+  configuration of the CLIs (`.claude`, `.mcp.json`, `.agents`, ...) count as operator-only
+  whatever the list says (advisory GHSA-3xpr-v9h8-27jh, #759). A PR that changes instruction
+  files does not instruct the agents that judge it: the turns of review, advisory review,
+  conclave, fix and sync find them as they are in the base of the branch, a link as its target
+  is in the base, and read the change as data of the diff. A fix or a sync never changes them:
+  devloop sets them back as the turn found them before any commit, takes back the commits of
+  the agent that touch them, and a turn that changed them goes to the operator
+  (`instruction_files`), who changes them by hand on the branch, as a sync conflict on them
+  does (`sync_sensitive`). So the instruction files are published like any other
+  file and need no entry in `protected_paths`, which would keep their change out of the PR: the
+  reserved merge is enough ([reference](reference.md#agent-user)).
 - **The coordinator's exception.** With `[roles.coordinator]`, a PR whose merge is the
   operator's for any of these reasons (mode `"off"`, a level `"off"`, an operator-only path) may
   also be merged by devloop with the merger app on a `/devloop merge` of the coordinator, under
@@ -1518,6 +1541,7 @@ next to the review; one for the trust policy gets none (#434, see
 | `reviewer_decision`, `open_findings` | A reviewer asks for a decision; an approval leaves open findings no agent can close any more, which the operator closes, or the coordinator but for those on the trust policy ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) (`ci` findings with the head's CI still running, or passed during the review, wait for it instead) | Yes |
 | `review_level`, `level_zero` | Not enough independent reviewers; a level-0 head that cannot be promoted | Yes |
 | `sync_sensitive`, `protected_paths` | A sync conflict on a sensitive or operator-only path; a change to `protected_paths` | Yes |
+| `instruction_files` | A fix or a sync whose turn changed, added or removed an [instruction file of the agent CLIs](#merge-modes): devloop set them back as the turn found them and pushed nothing of the turn | Yes |
 | `tests_failed`, `blocked`, `interrupted`, `unattributable`, `lost_meta`, `inconsistent`, `configuration`, `failure` | Tests still failing (or no change), an agent that declared itself blocked, an interrupted implementation, findings without an owner, a lost PR marker, an inconsistent PR state, a configuration to decide (a turn refused for an entry of the directories of the CLIs that is not in the [list](#agent-user), #517, also in a sync), a `gh`, git or dispatcher error (a push the remote refused, for its permissions, the rules of the branch or a conflict, included) | Yes |
 | `host_tests` | Local tests that fail on the base commit of the branch too, but pass in the CI of that commit: a [failure of the host](#tests-red-on-the-base-too), not of `main` | Yes |
 | `prepare_failed` | The step that [prepares a worktree](reference.md#preparing-the-worktree) (`[prepare] cmd`, #696) failed or reached its time limit, before a turn or a test | Yes |
@@ -2617,6 +2641,17 @@ service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md
 A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
 next start of `devloop run` or the next setup.
 
+The operator does it with one command of the host (#753): `devloop --project <project> role
+disable coordinator` and `role enable coordinator` change the overlay with a copy of it, restart
+the service, close or start the session and tell the supervisor. The same command moves the
+supervisor or the coordinator to another CLI (`role switch`, after checking that the CLI is
+ready for the user of the role: installed, logged in, trusted in the working directory, with an
+approval mode the operator admitted), and stops or starts a role without touching the
+configuration (`role stop`, `role start`: a role stopped so is still expected, and the watchdog
+reports it stopped «by the operator»). The role keeps its GitHub app whatever CLI runs it; the
+internal roles of devloop are not the command's. The procedure is in [ops/README.md, «Il cambio
+di CLI dei ruoli»](../../ops/README.md#il-cambio-di-cli-dei-ruoli-753).
+
 ## Notices to the operator
 
 Without them the operator learns that devloop needs them only by looking at GitHub (#593).
@@ -2663,9 +2698,11 @@ so the phone is never a channel of commands.
   ([Continuous loop](#continuous-loop)), with the number of the issue of its alert; a
   `devloop run` that did not start, or stopped, with its message (a crash names only the class
   of its error), once per interval however often systemd restarts it; a ping with the number of
-  the issue for each other alert published on `[run].alert_issue` (the red CI of the base
-  branch, a refused pin, a step on the host, the dropped publications, the size of the journal,
-  the warnings of the start), one per interval: the alert stays on the issue as before.
+  the issue for each other alert of the operator published on `[run].alert_issue` (the red CI
+  of the base branch, a refused pin, a step on the host, the dropped publications, the size of
+  the journal, the warnings of the start), one per interval, never for the supervisor's alert of
+  the [cost of the local tests](#cost-of-the-local-tests): the alert stays on the issue as
+  before.
 - **A service down.** A dead process cannot warn: the units of the service
   (`ops/host/devloop.service`, `ops/host/devloop@.service`) have an
   `OnFailure=devloop-failed@<project>.service`, which runs `devloop notify --service-failed
@@ -4531,8 +4568,9 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   input: do not label untrusted content.
 - **Failures escalate immediately.** A timeout or a transient error of an agent, `gh` or `git`
   goes to `agent:needs-operator` rather than being retried. The only exception is an unavailable
-  model of an agent with [fallback models](reference.md#fallback-models), which runs the turn again on the
-  next one. The uncommitted work of an implementation or a fix that timed out is saved, never
+  model (quota exhausted, rate limit, or a model the CLI no longer knows, such as one agy
+  retired, #763) of an agent with [fallback models](reference.md#fallback-models), which runs
+  the turn again on the next one. The uncommitted work of an implementation or a fix that timed out is saved, never
   committed, and given back to the retry of the same step
   ([Failed agent turns](protocol.md#failed-agent-turns)).
 - **Single host.** One dispatcher runs at a time. With `max_parallel_actions = 1` (the

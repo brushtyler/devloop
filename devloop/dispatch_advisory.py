@@ -44,6 +44,7 @@ from .budget import BUDGET, BudgetRefused
 from .context import (_template, _worktree_left, format_operator_decisions,
                       format_previous_rounds, prompt_values)
 from .dispatch_actions import Models
+from .dispatch_base import BaseInstructions
 from .i18n import ENGLISH, Catalog
 from .journal import JournalError, TurnBlocked
 from .ledger import timestamp as ledger_timestamp
@@ -604,8 +605,10 @@ class AdvisoryMixin:
                                # The titles the review will have, in the project's language.
                                **advisory_titles(cfg.language),
                                language=cfg.language)
+            # The instruction files of the base, not those of the PR (#759).
             raw, used = self._turn(Models(cfg.agent(key)), 'review', prompt, 'advisory', path,
-                                   name, where=(pr.number, 'advisory'))
+                                   name, where=(pr.number, 'advisory'),
+                                   instructions=BaseInstructions())
             advisory = normalize_advisory(raw)
             header = self.runner.header(used)
         except BaseException as exc:

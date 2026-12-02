@@ -53,6 +53,11 @@ A new session, of any CLI, starts here, without instructions from the operator:
 3. Check the host with `check-host.sh --read-only` (Privileges).
 4. Start the wake-up (Watching).
 
+A new session after the operator moved you to another CLI (`devloop role switch`, #753), or
+turned you on again (`devloop role enable coordinator`), does not know the conversation of the
+session before: it starts here too, from the mailboxes and from GitHub, where the state of the
+work is.
+
 ## Channel with the supervisor
 
 Two ways, each for its use:
@@ -421,7 +426,10 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **Stopped**: no valid rest, and the heartbeat missing or older than two of its periods; or
   (#746) a rest or a pause with a signal of the sentinel written after its start and unanswered
   for more than `REST_WAKE_TIMEOUT` (300 seconds): the wake-up of the role is not running. The
-  notice names only the kind of the signal, not its reason.
+  notice names only the kind of the signal, not its reason. A role the operator stopped with
+  `devloop role stop` (#753) is stopped all the same, since it is still expected: the notice says
+  «fermato dall'operatore», with the time and the author, instead of a role that fell. Outside the
+  pause it is still an anomaly: tell the operator if it does not come back.
 
 - When the supervisor is stopped, or at rest with an anomaly, it leaves a message in
   `to-coordinator/` that names the project (if you are resting, it wakes you through the
@@ -536,6 +544,13 @@ the mailbox.
   that changes the host. Writing in the
   mailbox (Channel with the supervisor) is the only write of yours on the host outside your
   home.
+- Your session approves commands by itself only within your perimeter: your clone, the mailbox
+  between the roles (you write in `to-operator/`, never read it), the token script of your role
+  and the commands of this runbook. The approval modes the operator admitted (ADR 0002, decisions
+  reserved to the operator, changed on 2026-12-01 by #753): with Claude Code the auto mode, with
+  Codex Auto-review with the sandbox on; never a mode that turns the sandbox off or allows writes
+  outside the perimeter. Which CLI runs you is the operator's choice, with `devloop role switch`
+  on the host ([ops/README.md](../../../ops/README.md#il-cambio-di-cli-dei-ruoli-753)).
 
 ## Tasks
 
@@ -784,7 +799,11 @@ the mailbox.
   `finding`; and `authorize`, above), under
   its conditions, each with its reason.
 - Write the problems of the system as issues, each with its evidence.
-- Prepare for the operator the decisions that are theirs, and a periodic summary.
+- Prepare for the operator the decisions that are theirs, and a periodic summary. The summary
+  reports the trend of the [cost of the local tests](../reference.md#cost-of-the-local-tests)
+  (#761): the alerts of the period on `[run].alert_issue`, and what the supervisor made of them
+  (an issue on the suite, a message to the operator, a note in the journal). The judgment of each
+  alert is the supervisor's.
 - **The periodic check of the details of the host**: at each end of the period (`periodo:`), or
   in the periodic summary, scan the texts published on GitHub since your last check (issues,
   comments, pull requests, reviews, the journal), the visible revisions of the edited ones and
@@ -819,6 +838,9 @@ the mailbox.
   `rest/roles-off` (#748).
 - Never open or close the maintenance of the host (#705): never write or remove
   `rest/maintenance`.
+- Never change your own CLI, its model or its approval mode, nor the supervisor's, and never
+  write or remove `rest/<role>.stopped` (#753): moving, stopping and turning off the roles is the
+  operator's, with `devloop role` on the host.
 - Never write to the roles of another project, devloop's repository included, nor read or write
   its mailbox: a defect of devloop goes to the operator, in your summary in `to-operator/` (Other projects).
 - Never read or write GitHub with the operator's `gh` login, with a personal token or with the

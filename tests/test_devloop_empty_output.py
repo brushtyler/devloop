@@ -12,8 +12,8 @@ from devloop.planning import Action, Snapshot
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeWS, pr
 from test_devloop_agy_permissions import DENIED_ENVELOPE, JETSKI, SequenceCLI
-from test_devloop_fallback import ARGON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
-from test_devloop_fallback_memory import T0, Clock
+from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
+from test_devloop_fallback_memory import HYDROGEN_NAME, T0, Clock
 
 # What agy printed on 2026-11-17 for the reviews of PR #217 and PR #220 on Argon: exit 0, empty
 # stdout, this stderr.
@@ -27,7 +27,7 @@ class RunnerTests(unittest.TestCase):
     """The runner tells an empty run from the other stops without output."""
 
     def run_agy(self, reply, agent=None):
-        cli = FakeCLI(gemini_4_argon_high=reply)
+        cli = FakeCLI(gemini_4_neon_high=reply)
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(agents.AgentError) as ctx:
                 agents.AgentRunner(tmp, 10, run=cli).run(agent or CFG.agent('agy'), 'review',
@@ -80,24 +80,24 @@ class EmptyRunTests(unittest.TestCase):
     def test_an_empty_run_on_the_primary_falls_back_and_its_verdict_closes_the_round(self):
         for name, reply in {'empty stdout': EMPTY, 'no structured_output': NO_RESULT}.items():
             with self.subTest(name):
-                cli = FakeCLI(gemini_4_argon_high=reply)
+                cli = FakeCLI(gemini_4_neon_high=reply)
                 log = self.tick(cli)
-                self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+                self.assertEqual(cli.models(), [NEON, HYDROGEN])
                 self.assertIn('Previous attempt on another model', cli.calls[1][1])
                 comment = self.gh.comments[0]
                 record = markdown.read_marker(comment[1], 'review')
                 self.assertEqual((record['verdict'], record['profile']['model']),
-                                 ('approve', HYDROGEN))
+                                 ('approve', HYDROGEN_NAME))
                 self.assertIn('> **Model:** Gemini 4 Hydrogen\n', comment[1])
                 self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
-                self.assertIn(f'agy: model {ARGON} returned no output; trying {HYDROGEN}', log)
+                self.assertIn(f'agy: model {NEON} returned no output; trying {HYDROGEN}', log)
                 self.assertIn(f'agy ran on fallback model {HYDROGEN}', log)
                 self.assertNotIn('unavailable', log)
 
     def test_an_empty_run_on_the_last_model_is_retried_once(self):
-        cli = SequenceCLI(gemini_4_argon_high=EMPTY, gemini_4_hydrogen_high=[EMPTY])
+        cli = SequenceCLI(gemini_4_neon_high=EMPTY, gemini_4_hydrogen_high=[EMPTY])
         log = self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
         self.assertEqual(cli.calls[1][1], cli.calls[2][1])  # the same prompt
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         self.assertIn(f'agy: model {HYDROGEN} returned no output; trying {HYDROGEN} again', log)
@@ -107,14 +107,14 @@ class EmptyRunTests(unittest.TestCase):
                              for name in self.log_files), 1)
 
     def test_a_second_empty_run_on_the_last_model_is_a_tool_failure(self):
-        cli = FakeCLI(gemini_4_argon_high=EMPTY, gemini_4_hydrogen_high=EMPTY)
+        cli = FakeCLI(gemini_4_neon_high=EMPTY, gemini_4_hydrogen_high=EMPTY)
         log = self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertEqual(markdown.read_marker(body, 'notice')['class'], 'tool_failure')
         self.assertIn('Il passo `review` è fallito: the last model tried for `agy` failed', body)
-        self.assertIn(f'- `{ARGON}`: agy returned no output: {WARNING}', body)
+        self.assertIn(f'- `{NEON}`: agy returned no output: {WARNING}', body)
         self.assertIn(f'- `{HYDROGEN}`: agy returned no output: {WARNING}; no output again after '
                       'one retry', body)
         self.assertIn(f'agy: model {HYDROGEN} returned no output again', log)
@@ -122,9 +122,9 @@ class EmptyRunTests(unittest.TestCase):
     def test_an_agent_without_fallbacks_retries_its_model_once(self):
         cfg = config.parse_config(with_agent('agy', fallback_models=None))
         self.assertEqual(cfg.agent('agy').fallback_models, ())
-        cli = FakeCLI(gemini_4_argon_high=EMPTY)
+        cli = FakeCLI(gemini_4_neon_high=EMPTY)
         self.tick(cli, cfg)
-        self.assertEqual(cli.models(), [ARGON, ARGON])
+        self.assertEqual(cli.models(), [NEON, NEON])
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertEqual(markdown.read_marker(body, 'notice')['class'], 'tool_failure')
@@ -133,9 +133,9 @@ class EmptyRunTests(unittest.TestCase):
         self.assertNotIn('models tried', body)
 
     def test_an_unavailable_primary_then_an_empty_fallback(self):
-        cli = SequenceCLI(gemini_4_argon_high=(1, '', QUOTA), gemini_4_hydrogen_high=[EMPTY])
+        cli = SequenceCLI(gemini_4_neon_high=(1, '', QUOTA), gemini_4_hydrogen_high=[EMPTY])
         self.tick(cli)
-        self.assertEqual(cli.models(), [ARGON, HYDROGEN, HYDROGEN])
+        self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
 
 
@@ -147,7 +147,7 @@ class MemoryTests(unittest.TestCase):
             state, clock = Path(tmp) / 'state', Clock()
             for _ in range(2):  # the next review starts from the primary again
                 gh = FakeGH()
-                cli = FakeCLI(gemini_4_argon_high=EMPTY)
+                cli = FakeCLI(gemini_4_neon_high=EMPTY)
                 memory = unavailability.Memory(state, clock=clock)
                 d = Dispatcher(CFG, gh, FakeWS(), agents.AgentRunner(
                     Path(tmp) / 'logs', 10, run=cli, clock=clock), log=lambda _: None,
@@ -156,25 +156,25 @@ class MemoryTests(unittest.TestCase):
                 p.meta['reviewer'] = 'agy'
                 gh.labels[100] = set(p.labels)
                 d._do_review(p)
-                self.assertEqual(cli.models(), [ARGON, HYDROGEN])
+                self.assertEqual(cli.models(), [NEON, HYDROGEN])
                 record = markdown.read_marker(gh.comments[0][1], 'review')
-                self.assertEqual(record['profile']['model'], HYDROGEN)
+                self.assertEqual(record['profile']['model'], HYDROGEN_NAME)
                 self.assertNotIn('skipped_models', record)
                 self.assertFalse((state / unavailability.FILE).exists())
-                self.assertIsNone(memory.active('agy', ARGON))
+                self.assertIsNone(memory.active('agy', NEON))
                 self.assertEqual(unavailability.describe(state, now=T0), [])
 
     def test_a_quota_with_a_reset_is_still_remembered(self):
-        # The same chain, with Argon exhausted instead of empty: recorded as before.
+        # The same chain, with Neon exhausted instead of empty: recorded as before.
         with tempfile.TemporaryDirectory() as tmp:
             state, clock = Path(tmp) / 'state', Clock()
-            cli = FakeCLI(gemini_4_argon_high=(3, '', 'RESOURCE_EXHAUSTED. Resets in 1h.'))
+            cli = FakeCLI(gemini_4_neon_high=(3, '', 'RESOURCE_EXHAUSTED. Resets in 1h.'))
             memory = unavailability.Memory(state, clock=clock)
             d = Dispatcher(config.parse_config(DATA), FakeGH(), FakeWS(), agents.AgentRunner(
                 Path(tmp) / 'logs', 10, run=cli, clock=clock), log=lambda _: None,
                 memory=memory)
             d._turn(Models(CFG.agent('agy')), 'review', 'p', 'review', tmp, 'x')
-            self.assertEqual(memory.active('agy', ARGON)['until'],
+            self.assertEqual(memory.active('agy', NEON)['until'],
                              unavailability.iso(T0 + 3600))
 
 

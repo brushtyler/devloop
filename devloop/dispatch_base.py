@@ -70,6 +70,7 @@ from .notify import TEXTS as NOTIFY_TEXTS
 from .outbox import SENT as PUBLISHED
 from .ports import summarize_checks
 from .supervision import HOST_TESTS, PREFLIGHT_DEFAULT
+from .testcost import BASE
 from .workspace import PrepareFailed, WorkspaceError
 
 # The failed tests a record and its comment list at most; the count is always the whole.
@@ -168,6 +169,28 @@ class HostTests(BaseBroken):
     def __init__(self, base, cases, tail='', ci='', count=None):
         super().__init__(base, cases, tail, count)
         self.ci = ci
+
+
+class BaseInstructions:
+    """The instruction files of the agent CLIs in a turn that judges, fixes or syncs a PR
+    (#759): each invocation of a CLI finds them as they are in the base commit of the branch of
+    ``head`` (None: the HEAD of the worktree before the invocation,
+    ``Workspace.base_instructions``), and after it they are set back as ``saved`` has them: the
+    index of the worktree before the first invocation (``Workspace.saved_instructions``), a
+    merge in progress included. ``changed``: the instruction files the invocations changed,
+    wrote or removed, in the order found."""
+
+    def __init__(self, head=None):
+        self.head = head
+        self.saved = None
+        self.changed = []
+
+
+class InstructionsChanged(tuple):
+    """The failure ``(text, detail)`` of a fix or a sync whose turn changed instruction files of
+    the agent CLIs (#759), which the dispatcher set back as the turn found them: a truthy
+    failure of ``_write_turn``, escalated to the operator as ``instruction_files``, nothing
+    pushed."""
 
 
 class MainAlerts:
@@ -291,7 +314,8 @@ class BaseMixin:
             # test would fail there, and the failure would look like the base's.
             self._prepare(copy, where, attempt)
             for module in modules:
-                self.ws.run_tests(copy, module_command([module]), self.cfg.test_timeout_seconds)
+                # Measured as the other local commands (#761), in a category of its own.
+                self._run_each(copy, [module_command([module])], BASE, where)
                 failed = self.ws.failed_cases(copy)
                 if failed is None:
                     self.log(f'  {module} on the base commit {base[:12]}: its failed tests '

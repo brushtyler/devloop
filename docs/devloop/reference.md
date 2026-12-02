@@ -17,8 +17,26 @@ the `implementer` and the `reviewers` pool (none of them a key that implements, 
 the implementers of the area labels (`[roles.implementers]`, #407)
 and, for each agent, the app it signs with (`app`,
 [the keys by role](#the-implementer-app-and-the-keys-by-role)), the
-model, reasoning effort and extra CLI arguments for writing and reviewing turns. Pass another file
-with `--config`. `preflight` (absent by default) names the agent of the
+model, reasoning effort and extra CLI arguments for writing and reviewing turns. agy gets no `--effort`, which it refuses for some models: its reasoning level is in the model
+id, as `agy models` lists it (#763). An agy agent, and each of its fallback models, takes one of
+two equivalent forms: the id, `model = "gemini-4-neon-high"`, with `effort` optional, or the
+model's name with the level apart, `model = "gemini-4-neon"` with `effort = "high"`, from which
+devloop composes the same id. The level is one of `minimal`, `low`, `medium`, `high`, `xhigh`
+and `max`; an `effort` other than the level the id ends with, or one that is not a level, stops
+devloop at startup. The CLI always gets the whole id with `--model`. devloop splits it into the
+name and the level, and the profiles, the policy version, the turn records and the checks that
+compare `(kind, model, effort)` see `(agy, gemini-4-neon, high)`: the same model at two levels,
+`gemini-4-neon-high` and `gemini-4-neon-medium`, is two tuples for a reviewer independent of the
+author, for two reviewers that count as two and for the conclave, and one model for the
+[findings-only reviewer](#findings-only-reviewer), which needs a model of another name. An id
+that ends with no level, without `effort` (`gemini-pro-orchestrator`), keeps its name at agy's
+own level, which devloop does not know: the effort is empty, the header says the level is
+unknown and the turn record does not report it, and those checks count it as the same level as
+any other of the same model. The profiles of the markers recorded before, with agy's whole id
+and the effort then configured, are read the same way: `(agy, gemini-4-neon-high, high)` is the
+model `gemini-4-neon` at `high`, so a PR written then on Neon is never reviewed by agy on Neon
+now. The other CLIs get `effort` as configured. Pass
+another file with `--config`. `preflight` (absent by default) names the agent of the
 [readiness check](guide.md#readiness-check-before-implementation); it must be a configured agent other
 than every key that implements, a reviewer key (`codex-reviewer`) or a key without a role, never
 an implementer key (#499), and the implementer chosen for an issue must not be the same agent
@@ -463,7 +481,7 @@ names it (a key of the overlay is told so: `set it in the local overlay`):
 
 | Kind | Keys | How it composes |
 |---|---|---|
-| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]` and `[prompts]` merge key by key); the overlay replaces them in turn |
+| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]` and `[prompts]` merge key by key); the overlay replaces them in turn |
 | Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
 
 Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode`, roles, review
@@ -852,6 +870,74 @@ that lies under one of them is admitted; anything else still discards the verdic
 changed, under `outputs` too, a new file git does not ignore, an ignored file elsewhere. The
 diff and the commit never hold what git ignores, so admitting it hides no change of the reviewed
 tree.
+
+### Cost of the local tests
+
+The dispatcher measures every local command it runs (#761): the local tests after a writing
+turn, the full suite before a review, the retry alone of failed tests, the modules run on the
+base commit of a branch, and `[prepare] cmd`. The commands an agent runs in its own turn are not
+measured. The measure, the comparison and the alert are the dispatcher's; the judgment is the
+supervisor's ([runbook](roles/supervisor.md#tasks)).
+
+**The measures.** With the standard library and unprivileged reads of `/proc` and of pidfds only:
+
+| Measure | What it is |
+|---|---|
+| Duration | Of the run, as before |
+| Sampled memory peak | The sum of the RSS of the processes of the command's tree, sampled every 250 ms, as a percentage of the RAM. A sampled peak: a short process, or a peak between two samples, may be missed, and memory shared between processes may count twice. Its coverage says how much was seen: `complete`, `partial` (a process of the tree could not be read), `none` (no sample, such as a command shorter than 250 ms) |
+| Load | The one-minute load average divided by the CPUs available, before, after and the highest sampled during the run |
+| Memory available | `MemAvailable` as a percentage of the RAM, before and after |
+| Timeout | The command reached `test_timeout_seconds` and its process group was killed |
+| Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, even when the runner collects it at once and then ends with a plain failure. At each sample the dispatcher opens a pidfd of each process of the tree it finds (at most 256 at a time) and, once the process is gone, reads its exit status through it, which the kernel keeps for whoever holds the pidfd, of the [agent user](#agent-user) too (`PIDFD_INFO_EXIT`, from Linux 6.15). With an older kernel it reads the exit status the kernel shows while the process waits, a zombie, for its parent to collect it: only for a process of the same user as devloop, since the kernel shows another user's as 0. Either way, a process shorter than a sample may not be seen, and after a timeout only the processes seen terminated before it count: the ones still running are killed by the dispatcher itself, and give only the timeout. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |
+| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one |
+
+A value that could not be read is "not reported", never 0, and never stops the step. The
+measures are relative, percentages and ratios, never paths nor absolute sizes of the host
+([Host details in the published texts](#host-details-in-the-published-texts)): they go in the
+`verification` record of the run ([protocol](protocol.md#evidence-and-telemetry)) and in the
+history; the modules run on the base commit, which have no record of their own, only in the
+history.
+
+**The history.** Each command run is a run of its own, appended to `test-cost.json` of the
+`state_dir`, with its category (`prepare`, `full`, `selection` for the selected modules, `retry`,
+`base`), a digest of its command, its outcome, its duration and its measures: when a step runs
+several commands one after the other, each is compared on its own, and its `verification`
+record holds them together. The file keeps the latest 200 runs of the
+project; one that cannot be read counts as empty, one that cannot be written is a line of the
+log. A duration is compared only with the runs of the same category and the same command: the
+median of the latest 20 successful runs among them, without a timeout, from 5 of them on.
+
+**The thresholds.** `[test_cost]` is a fact of the project: it belongs in the
+[project file](#project-file), the overlay may replace its keys, and the installation sets none.
+Every key is optional, a number above 0; any other value or key stops devloop at startup:
+
+| Key | Default | Alert when |
+|---|---|---|
+| `duration_percent` | `80` | A command lasts more than this percentage of `test_timeout_seconds`, its own time limit |
+| `growth_percent` | `50` | A passing run lasts more than the median of the comparable runs by more than this percentage |
+| `memory_percent` | `75` | The sampled memory peak goes beyond this percentage of the RAM |
+| `load_per_cpu` | `1.0` | The highest load per CPU during the run goes beyond this: contention with something else on the host, not necessarily a problem of the suite |
+| `window_hours` | `24` | How long an alert of a kind silences the next ones of the same kind |
+
+An established signal or a hint of one (`signal`), an OOM kill on the host (`oom`) and a timeout
+(`timeout`) are alerted with no threshold.
+
+**The alert.** Each kind (`duration`, `growth`, `memory`, `signal`, `oom`, `timeout`, `load`) is
+alerted once per project in `window_hours`. An alert due is first kept pending in
+`test-cost.json`, with a key of its own, and a kind pending is not due again; once published it
+is recorded with the time of its run, and the window starts from there, also across a restart. A
+publication that certainly failed stays pending and is published again, with the same key,
+after the next run and at each tick, until it is; with the
+[outbox](protocol.md#publication-outbox), one whose outcome is uncertain is left to the outbox,
+which reconciles it: recorded if it turns out published, published again if it turns out never
+published. The alert is a comment of the dispatcher on
+`[run].alert_issue`, "Cost of the local tests beyond its thresholds" ("Costo dei test locali
+oltre le soglie" in Italian), with the kinds, the category, the number of the issue or PR and the
+measures of the run; it wakes the supervisor as the other alerts of the dispatcher do. It is for
+the supervisor: no ping of `[notify]`, no mention of the operator, and the queue goes on. Without
+`[run].alert_issue` the alert is only in `test-cost.json` and in a `WARNING` line of the log,
+which the supervisor reads at its periodic check: nothing wakes it at once. The load of the host
+given by several projects is outside: devloop sees only its own commands.
 
 ### Generated files in the commits
 
@@ -1455,14 +1541,13 @@ their permissions is the operator's choice.
 ### Fallback models
 
 An agent may list `fallback_models`, in order, for when its model is unavailable (#121). agy runs
-on `gemini-4-argon-high`, which has a budget of its own, and falls back to
+on `gemini-4-neon-high`, which has a budget of its own, and falls back to
 `gemini-4-hydrogen-high`:
 
 ```toml
 [agents.agy-reviewer]
-model = "gemini-4-argon-high"
-model_label = "Gemini 4 Argon"
-effort = "high"
+model = "gemini-4-neon-high"
+model_label = "Gemini 4 Neon"
 fallback_models = [
     { model = "gemini-4-hydrogen-high", model_label = "Gemini 4 Hydrogen", provider = "google" },
 ]
@@ -1470,15 +1555,21 @@ fallback_models = [
 
 - **Schema.** Each entry has `model`, `model_label` and optionally `effort`, which otherwise is
   the agent's, and `provider`, never the agent's
-  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). A fallback reasons at `high`, `xhigh` or `max`: any other level, or for agy a
-  model whose name ends with `-minimal`, `-low` or `-medium`, stops devloop at startup, as does a
-  model listed twice or equal to the agent's own. The list is optional: an agent without it
+  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). For agy an
+  entry takes the agent's two forms, the id or the name with its own `effort`
+  (`{ model = "gemini-4-hydrogen", effort = "high", … }` is the entry above), never the agent's
+  `effort`: an id that ends with no level, without `effort`, runs at agy's own level (#763). A
+  fallback reasons at `high`, `xhigh` or `max`: any other level, in `effort` or at the end of an
+  agy id (`-minimal`, `-low`, `-medium`), stops devloop at startup, as does a model listed twice
+  or equal to the agent's own. The list is optional: an agent without it
   behaves as before.
 - **When.** Only when the turn failed because the model is unavailable: the CLI exited with a
   non-zero code, or its JSON envelope is explicitly an error (claude `is_error`, agy `status`
   other than `SUCCESS`), and its stdout or stderr matches one of `unavailable_patterns`
   (regular expressions, case-insensitive; default `RESOURCE_EXHAUSTED`, `quota`, `429`,
-  `model .* not available`), or the exit code is in `unavailable_exit_codes` (default none).
+  `model .* not available`, and agy's errors for a model it does not know, retired or never
+  there, `invalid model selection` and `not recognized as a known model`, #763), or the exit
+  code is in `unavailable_exit_codes` (default none).
   A pattern matches only as a delimited word or code, never next to a letter or a digit: `429`
   matches `HTTP 429` and `(code 429)`, not the `…1c42429607c6` of an identifier (#443); a
   pattern that does not compile so, such as one opening with the global flag `(?i)`, stops
@@ -1949,9 +2040,10 @@ window is recorded for the SHA sent. The checks compare trees at the ends of eac
 Such a change goes to `agent:needs-operator`
 and is applied by a person: the notice lists the paths it touches and, when the implementer or
 the fixer declared them, the actions of the operator (`operator_step`,
-[Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
-like any other file: a PR that changes them is operator-only, in the delegation of the
-coordinator's reserved merge.
+[Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...,
+in any directory) are pushed like any other file and do not belong in `protected_paths`: a PR
+that changes them is operator-only, in the delegation of the coordinator's reserved merge, and
+the turns that judge or fix it read them as the base has them ([Agent user](#agent-user)).
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2396,13 +2488,38 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     but its agents do not see them on disk, and do not change them: an issue that asks to change
     them is the operator's, and a `[prepare]` step or a test that needs them as data fails in
     the worktrees of devloop. An agent can still read their content from the objects of the
-    repository (`git show`): what it reads is text, never configuration a CLI loads. The
-    instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) are text for
-    the model and stay in the worktree: whether they reach a turn depends on the CLI and on
-    `[prompts] instructions` (see the settings of claude above). devloop pushes changes to
-    them like any other file, and a PR that changes them is operator-only, whatever
-    `operator_only_paths` says: devloop never merges it by itself, and it stays in the
-    delegation of the coordinator's reserved merge, unlike the configuration of the CLIs.
+    repository (`git show`): what it reads is text, never configuration a CLI loads.
+  - **Instruction files** (#759). The instruction files (`workspace.INSTRUCTION_FILES`: a file
+    named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `AGENTS.override.md`, in any directory, the
+    name compared without case) are text for the model and stay in the worktree: whether they
+    reach a turn depends on the CLI and on `[prompts] instructions` (see the settings of claude
+    above). An implementation finds them as the base has them. The turns that judge, fix or
+    sync a PR, review, advisory review, conclave, fix and sync, find them as they are in the
+    base commit of the branch, the merge base of its head with `origin/<base>`, not as the PR
+    changes them: before each start of a CLI devloop writes them there, in the index and on
+    disk, and removes the ones the base does not have, those git ignores and those of a
+    repository nested in the worktree too, such as one a `[prepare]` step or an earlier turn
+    left (`Workspace.base_instructions`). One the base has as a link is written on disk as a
+    file with the content its target has in the base, since the PR may change the target; one
+    whose link leads out of the base, or nowhere, stays off the disk for the turn. Right after
+    the start, whatever its outcome, devloop sets every one of them back as the turn found them
+    in the index, the head or the merge in progress of a sync, and takes back the commits the
+    agent made that touch them, leaving their changes for its own commit
+    (`Workspace.head_instructions`), before the local tests, a commit or a push: no commit of
+    the step holds the version of the base. The prompts say that the instructions in force are
+    those of the base, and that a change of the PR to them is data of the diff, to judge more
+    strictly than any other. A fix or a sync does not change them: a turn that changed, added
+    or removed one, an ignored one or one in a nested repository included, is not published,
+    and the PR goes to the operator (`instruction_files`), who changes them by hand on the
+    branch; a finding or a `/devloop fix` that asks to change them is answered with `blocked`,
+    and a sync whose conflicts touch one goes to the operator without a turn
+    (`sync_sensitive`).
+    devloop pushes changes to them like any other file, and a PR that changes them is
+    operator-only, whatever `operator_only_paths` says (`MergePolicy.operator_only`, at any
+    depth as level 0): devloop never merges it by itself, and it stays in the delegation of the
+    coordinator's reserved merge, unlike the configuration of the CLIs. They need no entry in
+    `protected_paths`, which would keep their change out of the PR, for the operator to apply
+    by hand without a diff to read: the reserved merge is enough.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no
@@ -3006,7 +3123,9 @@ round besides the quorum, **for its findings only**. **Off by default** (D10):
   the same agent in effect as the key (the same kind, model or provider): claude-findings with
   Sonnet on the code of claude-implementer with Opus. Every model its turn runs, fallbacks
   included, must differ from every author of the PR by GitHub identity and by model: the same
-  model with another effort does not count as another model. Otherwise it does not review, or
+  model with another effort does not count as another model, nor, for agy, the same name with
+  another level at the end of its id (`gemini-4-neon-medium` after `gemini-4-neon-high`, #763).
+  Otherwise it does not review, or
   its turn fails. With `fallback_provider_ban` its
   fallbacks on an author's provider never run, as for any reviewer. Its review is blind to the
   author like the others' (#389), and its prompt adds that its role is findings only.
