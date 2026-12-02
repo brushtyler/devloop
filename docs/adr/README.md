@@ -14,6 +14,7 @@ Questa directory contiene gli ADR del repository: le decisioni di progetto, con 
 | [0008](0008-pool-di-esecuzione.md) | Pool di esecuzione condiviso fra progetti (worker, budget comune, isolamento per job) |
 | [0009](0009-documentazione-audit-e-limiti-di-crescita.md) | Secondo audit della documentazione di devloop e struttura con limiti di crescita |
 | [0010](0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md) | Quota per gruppi di modelli e scelta di modello ed effort secondo il lavoro |
+| [0011](0011-turni-in-unita-systemd-temporanee.md) | Ogni turno in un'unità systemd temporanea, con un limite di memoria per turno |
 
 ## Ciclo di un ADR
 
