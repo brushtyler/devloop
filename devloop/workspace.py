@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .agentuser import SHARED_DIR, TMP, SharedDir, with_git_config
 from .localtests import failed_cases, prepared_output
+from .testcost import SAMPLE_SECONDS, Meter
 
 # The opening and closing lines git writes around a conflict (`=======` alone also underlines
 # Markdown and reST headings, so it is not a reliable sign).
@@ -464,6 +465,8 @@ class Workspace:
         # The fingerprint with which each worktree was last prepared (#696, ``prepare_stamp``),
         # forgotten when the worktree is created again or removed.
         self._prepared = {}
+        # The measures of the latest command run in each worktree (#761, ``measures``).
+        self._measures = {}
 
     @property
     def test_env(self):
@@ -1955,18 +1958,33 @@ class Workspace:
             tmp = (self._agent_tmp() if user is not None
                    else tempfile.mkdtemp(prefix='devloop-tests-'))
             kwargs['env'] = dict(os.environ if env is None else env, TMPDIR=tmp)
+        # Its cost (#761): the tree of the command is sampled while it runs, by run_in_group
+        # only; any other runner gives the host before and after, and no sample.
+        self._measures[str(path)] = None
+        meter = Meter()
+        if run is run_in_group:
+            kwargs.update(watch=meter.sample, watch_interval=SAMPLE_SECONDS)
+        done, timed_out = None, False
         try:
             try:
                 done = run(argv, cwd=path, capture_output=True, text=True, timeout=timeout,
                            **kwargs)
             except subprocess.TimeoutExpired:
+                timed_out = True
                 return None
         finally:
+            self._measures[str(path)] = meter.finish(getattr(done, 'returncode', None),
+                                                     timeout=timed_out)
             if tmp is not None and user is not None:
                 self._remove_agent_tmp(tmp)
             elif tmp is not None:
                 shutil.rmtree(tmp, ignore_errors=True)
         return done
+
+    def measures(self, path):
+        """The measures of the latest test or prepare command in ``path`` (#761,
+        ``testcost.Meter``), or None: none ran."""
+        return self._measures.get(str(path))
 
     def failed_cases(self, path):
         """The identities of the tests that failed in the latest ``run_tests`` in ``path``

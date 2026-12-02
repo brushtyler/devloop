@@ -1267,6 +1267,19 @@ commit; the commit alerted is kept in `state_dir` (`main-ci-alert.json`), so a r
 repeat it. Pending, missing or unreadable checks give no alert, and without `[run].alert_issue`
 nothing is read. It is only a report: merges go on as before.
 
+### Cost of the local tests
+
+The dispatcher measures each local test command it runs, and `[prepare] cmd` (#761): the
+duration, the sampled memory peak of its processes, the load and the memory available of the
+host before and after, a signal that terminated it or one of its processes, the OOM kills of the
+host, a timeout. The measures go in its `verification` record and in a history of the project in
+the `state_dir`, where each command is a run compared on its own. A run beyond a
+threshold of `[test_cost]`, or much slower than the comparable runs, gives one alert per kind of
+problem in a window (24 hours by default) on `[run].alert_issue`, for the supervisor: no ping to
+the operator, and the queue goes on. The supervisor judges it
+([runbook](roles/supervisor.md#tasks)). The measures, the history, the thresholds and their
+defaults are in the [reference](reference.md#cost-of-the-local-tests).
+
 ## Merge modes
 
 This is the only description of the merge modes in this guide; the other sections link here.
@@ -2685,9 +2698,11 @@ so the phone is never a channel of commands.
   ([Continuous loop](#continuous-loop)), with the number of the issue of its alert; a
   `devloop run` that did not start, or stopped, with its message (a crash names only the class
   of its error), once per interval however often systemd restarts it; a ping with the number of
-  the issue for each other alert published on `[run].alert_issue` (the red CI of the base
-  branch, a refused pin, a step on the host, the dropped publications, the size of the journal,
-  the warnings of the start), one per interval: the alert stays on the issue as before.
+  the issue for each other alert of the operator published on `[run].alert_issue` (the red CI
+  of the base branch, a refused pin, a step on the host, the dropped publications, the size of
+  the journal, the warnings of the start), one per interval, never for the supervisor's alert of
+  the [cost of the local tests](#cost-of-the-local-tests): the alert stays on the issue as
+  before.
 - **A service down.** A dead process cannot warn: the units of the service
   (`ops/host/devloop.service`, `ops/host/devloop@.service`) have an
   `OnFailure=devloop-failed@<project>.service`, which runs `devloop notify --service-failed

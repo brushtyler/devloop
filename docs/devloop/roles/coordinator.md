@@ -799,7 +799,11 @@ the mailbox.
   `finding`; and `authorize`, above), under
   its conditions, each with its reason.
 - Write the problems of the system as issues, each with its evidence.
-- Prepare for the operator the decisions that are theirs, and a periodic summary.
+- Prepare for the operator the decisions that are theirs, and a periodic summary. The summary
+  reports the trend of the [cost of the local tests](../reference.md#cost-of-the-local-tests)
+  (#761): the alerts of the period on `[run].alert_issue`, and what the supervisor made of them
+  (an issue on the suite, a message to the operator, a note in the journal). The judgment of each
+  alert is the supervisor's.
 - **The periodic check of the details of the host**: at each end of the period (`periodo:`), or
   in the periodic summary, scan the texts published on GitHub since your last check (issues,
   comments, pull requests, reviews, the journal), the visible revisions of the edited ones and

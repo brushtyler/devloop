@@ -22,7 +22,7 @@ default; ``max_requested_fix_rounds`` of #536, the cap of the code by default;
 ``conclave_substitute_timeout_seconds`` of #605, two hours by default; ``notify`` and
 ``operator_mentions`` of #593, none by default; ``run.rest_dir`` and
 ``run.rest_wake_timeout`` of #684, no rest and 300 seconds by default; the ``prepare`` of #696,
-no step by default; the label
+no step by default; the ``test_cost`` of #761, the thresholds of the code by default; the label
 ``needs_coordinator`` of #607, a default of the code with the other labels, which have no table
 in ``config.toml``; the ``state_dir`` ``.devloop`` of #563, which replaces the value of before;
 ``GEMINI.md`` and ``AGENTS.override.md`` in ``operator_only_paths``, advisory GHSA-3xpr-v9h8-27jh;

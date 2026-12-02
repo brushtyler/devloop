@@ -276,6 +276,9 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, COORDINATOR_DELEGAT
                           PREPARE_FAILED, PREREQUISITE_DROPPED, PUSH_FAILED, RETRY,
                           ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN,
                           operator_rounds_text, supervisor_command)
+from .testcost import FULL, PREPARE, RETRY, SELECTION
+from .testcost import merge as merge_measures
+from .testcost import run_record as cost_run
 from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
@@ -401,6 +404,36 @@ TEXTS = Catalog(
                          'accepts no event: no turn starts until the operator raises the limit. '
                          'devloop removes nothing from it and does not compact it. This warning '
                          'is published once per threshold.'),
+        'test_cost_title': 'Cost of the local tests beyond its thresholds',
+        'test_cost_text': ('A local test command of the dispatcher (`{category}`{where}) went '
+                           'beyond thresholds of `[test_cost]`:{lines}\n\n'
+                           'Measures of the run: duration {duration} s; sampled peak of the '
+                           'memory of its processes {peak} of the RAM (coverage `{coverage}`); '
+                           'load per CPU before {load_before}, highest {load_max}, after '
+                           '{load_after}; memory available before {mem_before}, after '
+                           '{mem_after}.\n\n'
+                           'An alert to the supervisor, not a stop: the queue goes on. Each kind '
+                           'is alerted once in {window} hours.'),
+        'test_cost_where': ', #{number}',
+        'test_cost_duration': ('\n- `duration`: {percent}% of its time limit '
+                               '(`test_timeout_seconds`)'),
+        'test_cost_growth': ('\n- `growth`: {percent}% longer than the median of the comparable '
+                             'runs'),
+        'test_cost_memory': '\n- `memory`: sampled peak at {percent}% of the RAM',
+        'test_cost_signal_shell': ('\n- `signal`: `{signal}` terminated the shell of the '
+                                   'command, established'),
+        'test_cost_signal_process': ('\n- `signal`: `{signal}` terminated a process of the '
+                                     'tests, established (its exit status, seen before its '
+                                     'parent collected it)'),
+        'test_cost_signal_hint': ('\n- `signal`: `{signal}`, a hint of the shell (exit status '
+                                  '128 + N), not established'),
+        'test_cost_oom': ('\n- `oom`: the OOM killer of the kernel killed {count} processes on '
+                          'the host during the run, of the tests or not: the count of the kernel '
+                          'does not say whose'),
+        'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
+        'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
+                           'with something else, not necessarily a problem of the suite'),
+        'not_measured': 'not measured',
         'attempt_unreadable': 'the journal of the turns is not readable: {error}',
         'attempt_bound': 'ties it to the attempt `{attempt}`',
         'attempt_unbound': ('has the active attempt `{attempt}` of issue #{issue} without a '
@@ -605,6 +638,37 @@ TEXTS = Catalog(
                          'accetta eventi: nessun turno parte finché l\'operatore non alza il '
                          'limite. devloop non ne rimuove nulla e non lo compatta. Questo avviso '
                          'si pubblica una volta per soglia.'),
+        'test_cost_title': 'Costo dei test locali oltre le soglie',
+        'test_cost_text': ('Un comando di test locale del dispatcher (`{category}`{where}) ha '
+                           'superato soglie di `[test_cost]`:{lines}\n\n'
+                           'Misure dell\'esecuzione: durata {duration} s; picco campionato della '
+                           'memoria dei suoi processi {peak} della RAM (copertura `{coverage}`); '
+                           'load per CPU prima {load_before}, massimo {load_max}, dopo '
+                           '{load_after}; memoria disponibile prima {mem_before}, dopo '
+                           '{mem_after}.\n\n'
+                           'Un avviso al supervisore, non un blocco: la coda prosegue. Ogni tipo '
+                           'si segnala una volta in {window} ore.'),
+        'test_cost_where': ', #{number}',
+        'test_cost_duration': ('\n- `duration`: il {percent}% del suo limite di tempo '
+                               '(`test_timeout_seconds`)'),
+        'test_cost_growth': ('\n- `growth`: il {percent}% più lunga della mediana delle '
+                             'esecuzioni confrontabili'),
+        'test_cost_memory': '\n- `memory`: picco campionato al {percent}% della RAM',
+        'test_cost_signal_shell': ('\n- `signal`: `{signal}` ha terminato la shell del '
+                                   'comando, accertato'),
+        'test_cost_signal_process': ('\n- `signal`: `{signal}` ha terminato un processo dei '
+                                     'test, accertato (il suo stato di uscita, visto prima che '
+                                     'il processo padre lo raccogliesse)'),
+        'test_cost_signal_hint': ('\n- `signal`: `{signal}`, indizio della shell (uscita '
+                                  '128 + N), non accertato'),
+        'test_cost_oom': ('\n- `oom`: l\'OOM killer del kernel ha terminato {count} processi '
+                          'sull\'host durante l\'esecuzione, dei test o no: il conteggio del '
+                          'kernel non dice di chi'),
+        'test_cost_timeout': ('\n- `timeout`: il comando ha raggiunto il suo limite di tempo ed '
+                              'è stato terminato'),
+        'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
+                           'contesa con altro, non necessariamente un problema della suite'),
+        'not_measured': 'non misurato',
         'attempt_unreadable': 'il journal dei turni non è leggibile: {error}',
         'attempt_bound': 'le associa il tentativo `{attempt}`',
         'attempt_unbound': ('ha il tentativo attivo `{attempt}` dell\'issue #{issue} senza PR '
@@ -1103,8 +1167,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def __init__(self, cfg, gh: Backend, ws, runner, log=print, identities=None, activity=None,
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
-                 main_alerts=None, pending_pushes=None, notifier=None):
+                 main_alerts=None, pending_pushes=None, notifier=None, test_cost=None):
         self.cfg = cfg
+        # The history of the cost of the local tests and its alerts (#761,
+        # ``testcost.History``), in ``state_dir`` from ``devloop``; None: no measure is kept nor
+        # compared (``_test_cost``). Its pending alerts are published by one thread at a time
+        # (``_flush_test_cost``).
+        self.test_cost = test_cost
+        self._test_cost_lock = threading.Lock()
         # The notices to the operator outside GitHub (#593, ``notify.Notifier``), or None: the
         # ping of each alert on ``[run].alert_issue`` (``_ping_alert``).
         self.notifier = notifier
@@ -2481,6 +2551,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self._watch_journal()
             self._resume_publications()
             self._signal_dropped()
+            self._flush_test_cost()
             self._watch_main()
         self._transition_labels(dry_run)
         snap = self.snapshot()
@@ -2541,6 +2612,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._watch_journal()
         self._resume_publications()
         self._signal_dropped()
+        self._flush_test_cost()
         self._watch_main()
         self._transition_labels(False)
         snap = self.snapshot()
@@ -3185,29 +3257,38 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """Publish an alert on ``issue`` (#397). With the outbox, its publication names what it
         reports, ``covers`` (``OutboxClient.alert``): an uncertain outcome is never followed by
         a second alert about the same drops or threshold. Without it, a comment as before."""
-        alert = getattr(self.gh, 'alert', None)
-        if getattr(self.identities, 'outbox', None) is None or not callable(alert):
-            published = self.gh.comment(issue, body)
-        else:
-            published = alert(issue, body, covers=covers)
+        published = self._publish_alert(issue, body, covers)
         self._ping_alert(issue)
         return published
+
+    def _publish_alert(self, issue, body, covers):
+        """The comment of an alert on ``issue``, without the ping (``_alert``): with the outbox
+        it names ``covers`` in its publication."""
+        alert = getattr(self.gh, 'alert', None)
+        if getattr(self.identities, 'outbox', None) is None or not callable(alert):
+            return self.gh.comment(issue, body)
+        return alert(issue, body, covers=covers)
 
     def _alert_failed(self, what, issue, exc, covers):
         """Log an alert that raised ``exc``: tried again at the next tick when it certainly was
         not published; only reconciled by the outbox when its outcome is uncertain (its
         publication still pending covers ``covers``)."""
-        outbox = getattr(self.identities, 'outbox', None)
-        try:
-            pending = outbox is not None and any(k in outbox.alerts() for k in covers)
-        except GitHubError:
-            pending = isinstance(exc, GitHubUncertain)
-        if pending:
+        if self._alert_uncertain(exc, covers):
             self.log(f'  {what} on #{issue} has an uncertain outcome ({type(exc).__name__}): '
                      'the outbox reconciles it, and no other alert is published meanwhile')
         else:
             self.log(f'  {what} on #{issue} could not be published ({type(exc).__name__}): '
                      'tried again at the next tick')
+
+    def _alert_uncertain(self, exc, covers):
+        """Whether an alert that raised ``exc`` has an uncertain outcome: its publication,
+        which covers ``covers``, is still pending in the outbox, to reconcile. False: it
+        certainly was not published."""
+        outbox = getattr(self.identities, 'outbox', None)
+        try:
+            return outbox is not None and any(k in outbox.alerts() for k in covers)
+        except GitHubError:
+            return isinstance(exc, GitHubUncertain)
 
     def _signed(self, login):
         """Whether ``login`` signs as the dispatcher, as its other records do."""
@@ -3567,12 +3648,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         again alone (#598), recorded."""
         commands = command if isinstance(command, list) else [command]
         self._prepare(path, where, attempt)
+        category = (RETRY if retried is not None
+                    else FULL if commands == [self.cfg.test_cmd] else SELECTION)
         if self.ledger is None or where is None:
-            return (*self._run_each(path, commands), None)
+            passed, tail, _, _ = self._run_each(path, commands, category, where)
+            return passed, tail, None
         before = self.ws.tree(path)
-        started = time.monotonic()
-        passed, tail = self._run_each(path, commands)
-        duration = int((time.monotonic() - started) * 1000)
+        passed, tail, measures, duration = self._run_each(path, commands, category, where)
         after = self.ws.tree(path)
         # The files the test changed (#627): a tracked bytecode rewritten, a cache created.
         # The commit that follows holds them, and is not the tree tested.
@@ -3584,7 +3666,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                          command=' && '.join(commands), passed=passed,
                                          duration_ms=duration, tree_before=before,
                                          tree_after=after, register=fix_register(where),
-                                         retried=retried, changed_by_tests=changed)
+                                         retried=retried, changed_by_tests=changed,
+                                         measures=measures)
         return passed, tail, entry
 
     def _prepare(self, path, where=None, attempt=1):
@@ -3612,6 +3695,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         passed, tail = self.ws.run_prepare(path, prepare.command, self.cfg.test_timeout_seconds,
                                            self.ws.prepare_cache(self.cfg.repo))
         duration = int((time.monotonic() - started) * 1000)
+        measures = self._measures(path)
+        self._test_cost(where, PREPARE, prepare.command, passed, duration, measures)
         if record:
             after = self.ws.tree(path)
             changed = self.ws.tree_changes(path, before, after) if before != after else []
@@ -3623,21 +3708,139 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.ledger.verification(where[0], kind='prepare', attempt=attempt,
                                      command=prepare.command, passed=passed,
                                      duration_ms=duration, tree_before=before, tree_after=after,
-                                     register=fix_register(where), changed_by_tests=changed)
+                                     register=fix_register(where), changed_by_tests=changed,
+                                     measures=measures)
         if not passed:
             self.log(f'  prepare {name}: failed')
             raise PrepareFailed(f'the step that prepares the worktree {name} ([prepare] cmd) '
                                 'failed', tail)
         self.ws.mark_prepared(path, stamp)
 
-    def _run_each(self, path, commands):
-        """``(passed, tail)`` of ``commands`` run one after the other in ``path``, each with its
-        own ``test_timeout_seconds``, stopping at the first that fails."""
+    def _run_each(self, path, commands, category, where=None):
+        """``(passed, tail, measures, duration_ms)`` of ``commands`` run one after the other in
+        ``path``, each with its own ``test_timeout_seconds``, stopping at the first that fails.
+        The cost of each command, as one run of ``category`` (``testcost.CATEGORIES``), goes to
+        the history and is compared with the thresholds on its own (#761, ``_test_cost``);
+        ``measures`` and ``duration_ms`` are those of all of them, for the ``verification``
+        record."""
+        parts, duration = [], 0
         for command in commands:
+            started = time.monotonic()
             passed, tail = self.ws.run_tests(path, command, self.cfg.test_timeout_seconds)
+            took = int((time.monotonic() - started) * 1000)
+            measured = self._measures(path)
+            parts.append(measured)
+            duration += took
+            self._test_cost(where, category, command, passed, took, measured)
             if not passed:
                 break
-        return passed, tail
+        return passed, tail, merge_measures(parts), duration
+
+    def _measures(self, path):
+        """The measures of the latest command in ``path`` (#761, ``Workspace.measures``), None
+        when the workspace gives none."""
+        read = getattr(self.ws, 'measures', None)
+        return read(path) if callable(read) else None
+
+    def _test_cost(self, where, category, command, passed, duration_ms, measures):
+        """Record a run of one local command in the history of the project (#761,
+        ``testcost.History``); each threshold of ``[test_cost]`` it exceeds whose kind was
+        neither alerted in the window nor pending becomes a pending alert to the supervisor,
+        published at once (``_flush_test_cost``). Never raises, never stops the step: a history
+        that cannot be written is only logged. Nothing without a history."""
+        if self.test_cost is None:
+            return
+        run = cost_run(category, command, passed, duration_ms, measures)
+        issue = self.cfg.run.alert_issue
+        try:
+            due = self.test_cost.add(run, self.cfg.test_cost, self.cfg.test_timeout_seconds,
+                                     where[0] if where else None)
+        except OSError as exc:
+            self.log(f'  the cost of the local tests is not recorded in the state_dir: '
+                     f'{type(exc).__name__}')
+            return
+        if due:
+            self.log(f'  WARNING: the cost of the local tests ({category}) is beyond '
+                     f'[test_cost]: {", ".join(due)}'
+                     + ('' if issue else '; no [run].alert_issue is configured: the alert is '
+                                         'kept only in the state_dir (test-cost.json) and in '
+                                         'this log'))
+        self._flush_test_cost()
+
+    def _flush_test_cost(self):
+        """Publish the pending alerts of the cost of the local tests (#761,
+        ``testcost.History.pending``), each recorded alerted (``settle``) once published:
+        after each run, and at each tick for those whose publication failed. Each keeps its
+        key, named in its publication with the outbox (``_publish_alert``): one found
+        published is only recorded; one whose outcome is uncertain is left to the outbox,
+        which reconciles it, and published again only if it turns out never published; one
+        that certainly failed is published again. Without ``[run].alert_issue`` there is
+        nowhere to publish: the log and the history are all, and each is recorded alerted at
+        once. Never raises."""
+        if self.test_cost is None:
+            return
+        with self._test_cost_lock:
+            issue = self.cfg.run.alert_issue
+            outbox = getattr(self.identities, 'outbox', None)
+            try:
+                pending = self.test_cost.pending()
+                states = outbox.alerts() if pending and outbox is not None and issue else {}
+            except GitHubError as exc:
+                self.log(f'  the alerts of the cost of the local tests are not checked: {exc}')
+                return
+            for entry in pending:
+                state = states.get(entry['key'])
+                if issue and state is not None and state != PUBLISHED:
+                    continue  # uncertain: the outbox reconciles it
+                if issue and state is None:
+                    try:
+                        self._publish_alert(issue, self._test_cost_body(entry), [entry['key']])
+                    except Exception as exc:  # its class, never its output
+                        if self._alert_uncertain(exc, [entry['key']]):
+                            self.log(f'  the alert of the cost of the local tests on #{issue} '
+                                     f'has an uncertain outcome ({type(exc).__name__}): the '
+                                     'outbox reconciles it, and no other alert is published '
+                                     'meanwhile')
+                        else:
+                            self.log(f'  the alert of the cost of the local tests on #{issue} '
+                                     f'could not be published ({type(exc).__name__}): tried '
+                                     'again at the next tick')
+                        continue
+                    self.log(f'  alert of the cost of the local tests published on #{issue}')
+                elif issue:
+                    self.log(f'  alert of the cost of the local tests found published on '
+                             f'#{issue}: recorded in the state_dir')
+                try:
+                    self.test_cost.settle(entry['key'])
+                except OSError as exc:
+                    self.log(f'  the alert of the cost of the local tests is not recorded in '
+                             f'the state_dir: {type(exc).__name__}')
+                    return
+
+    def _test_cost_body(self, entry):
+        """The alert of the pending ``entry`` (``testcost.History.pending``): to the
+        supervisor, on ``[run].alert_issue``, without the ping of the operator nor mentions."""
+        run, due, number = entry['run'], entry['due'], entry.get('number')
+        t = TEXTS.texts(self.cfg.language)
+        lines = ''
+        for kind, detail in due.items():
+            key = (f'test_cost_signal_{detail.get("source")}' if kind == 'signal'
+                   else f'test_cost_{kind}')
+            lines += t(key, **detail)
+
+        def shown(value, unit=''):
+            return t('not_measured') if value is None else f'{value}{unit}'
+        return publishable(dispatcher_header() + f'\n## {t("test_cost_title")}\n\n' + t(
+            'test_cost_text', category=run.get('category'),
+            where=t('test_cost_where', number=number) if number else '', lines=lines,
+            duration=round(run['duration_ms'] / 1000, 1),
+            peak=shown(run.get('peak_memory_pct'), '%'),
+            coverage=run.get('coverage') or 'none',
+            load_before=shown(run.get('load_before')), load_max=shown(run.get('load_max')),
+            load_after=shown(run.get('load_after')),
+            mem_before=shown(run.get('mem_available_before_pct'), '%'),
+            mem_after=shown(run.get('mem_available_after_pct'), '%'),
+            window=f'{self.cfg.test_cost.window_hours:g}'))
 
     def _verify(self, where, path, attempt):
         """Run the local tests (``_local_tests``); returns ``(passed, tail, entry, record)``.
