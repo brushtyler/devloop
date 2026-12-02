@@ -1,6 +1,6 @@
 # ADR 0010: quota per gruppi di modelli e scelta di modello ed effort secondo il lavoro
 
-- **Stato:** proposto. Le decisioni riservate all'operatore sono domande con le alternative e una raccomandazione ([sotto](#domande-riservate-alloperatore)), nessuna già presa. L'approvazione è il merge.
+- **Stato:** approvato dall'operatore con il merge di PR #775 (2026-12-02). Le decisioni riservate le ha prese l'operatore il 2026-12-02, secondo le raccomandazioni ([sotto](#decise-dalloperatore-il-2026-12-02)); le domande con le alternative restano come registro storico.
 - **Fase:** design (#774). Nessuna modifica al codice.
 - **Data:** 2026-12-02.
 - **Base verificata:** `main` al commit 0ab2b5c.
@@ -12,7 +12,7 @@ devloop sceglie modello ed effort per agent, una volta per tutte, nella configur
 1. **La quota è per gruppo di modelli, non per modello.** La memoria dei modelli non disponibili (#151) ricorda la coppia (chiave dell'agent, modello) (devloop/unavailability.py:68-71, :117-125). Quando un modello finisce la quota, devloop passa alla riserva successiva della catena anche se sta nello stesso gruppo: la riserva fallisce per lo stesso motivo, e solo allora la segna. Un turno perso, e nessuna riserva vera.
 2. **Il costo di un lavoro non dipende dal lavoro.** Una correzione di una riga di documentazione e una PR di concorrenza sull'audit usano lo stesso modello con lo stesso effort. Per agy, la cui quota dura meno, si spreca proprio la risorsa che finisce per prima.
 
-Questo ADR propone come dichiarare i gruppi di quota, come leggere l'uso, come scegliere modello ed effort secondo il lavoro per gli agent che lo abilitano, e il piano delle issue di attuazione. Le decisioni riservate all'operatore sono separate, come domande con le alternative e una raccomandazione; le sezioni 5 e 7 descrivono la proposta secondo le raccomandazioni, e dicono cosa cambia con le altre opzioni.
+Questo ADR propone come dichiarare i gruppi di quota, come leggere l'uso, come scegliere modello ed effort secondo il lavoro per gli agent che lo abilitano, e il piano delle issue di attuazione. Le decisioni riservate all'operatore sono separate, come domande con le alternative e una raccomandazione; le sezioni 5 e 7 descrivono la proposta secondo le raccomandazioni, e dicono cosa cambia con le altre opzioni. L'operatore ha scelto le raccomandazioni il 2026-12-02 ([sezione 6](#decise-dalloperatore-il-2026-12-02)).
 
 ## Metodo
 
@@ -26,7 +26,7 @@ Questo ADR propone come dichiarare i gruppi di quota, come leggere l'uso, come s
 L'ADR 0009 (sezione 4.1) chiede di riscrivere sul posto una decisione che cambia, e di scrivere un ADR nuovo per un cambio sostanziale. Qui la proposta è **un ADR nuovo, che non sostituisce l'ADR 0005 e non lo modifica**:
 
 - **D7 dell'ADR 0005 non cambia.** Sceglie quale agent implementa (label `impl:<kind>`, mappa per area, default); questo ADR sceglie con quale modello lavora l'agent già scelto. Le due scelte si compongono senza toccarsi.
-- **D8 non cambia**, se l'operatore accetta la raccomandazione della [domanda D-B](#domande-riservate-alloperatore): le regole su fornitore, quorum e fallback si applicano ai modelli della scala per grado come si applicano oggi ai modelli di fallback. Se l'operatore sceglie un'altra opzione di D-B, la PR che la attua riscrive D8 sul posto nell'ADR 0005, con la riga «modificata il … da #NNN».
+- **D8 non cambia**: l'operatore ha scelto la raccomandazione della [domanda D-B](#domande-riservate-alloperatore), opzione (c) ([sezione 6](#decise-dalloperatore-il-2026-12-02)). Le regole su fornitore, quorum e fallback si applicano ai modelli della scala per grado come si applicano oggi ai modelli di fallback.
 - **L'ADR 0005 è già in attesa di una riscrittura** (ADR 0009, Q14): una riscrittura parziale qui la anticiperebbe a metà.
 - I gruppi di quota e la scelta per lavoro sono una materia nuova, con decisioni proprie dell'operatore: un documento solo le rende leggibili insieme.
 
@@ -91,7 +91,7 @@ Una chiave nuova, `quota_patterns`, con quei default, separa il primo caso; `una
 - **Una quota esaurita rende non disponibile l'intero gruppo**, fino alla ricarica annunciata o, senza annuncio, per `fallback_memory_seconds`. La memoria registra il gruppo accanto alle coppie (chiave, modello), nello stesso file e con lo stesso lock; un file scritto prima, senza gruppi, si legge come oggi.
 - **Le riserve dello stesso gruppo si saltano quando il motivo è la quota**: il turno passa al primo modello della catena di un altro gruppo, oppure fallisce subito con `ModelsUnavailable`, senza consumare un tentativo.
 - **Le riserve dello stesso gruppo restano valide per un modello ritirato** (#763): il motivo "modello" ricorda solo quel modello, come oggi.
-- **La memoria dei gruppi vale per ogni agent**, anche senza `fallback_models`: un `claude-reviewer` senza quota si salta alla scelta del round successivo. Il salto del reviewer alla scelta di un nuovo round, oggi solo con `provider_quorum`, si estende ai reviewer il cui gruppo è ricordato senza quota, a ogni assetto, con la stessa regola: mai a metà round, e mai togliendo il proprietario di un finding aperto se un'alternativa lo tiene. Tocca la scelta dei reviewer (policy di fiducia, punto 4): la approva l'operatore con questo ADR, e la PR che la attua la mergia lui.
+- **La memoria dei gruppi vale per ogni agent**, anche senza `fallback_models`: un `claude-reviewer` senza quota si salta alla scelta del round successivo. Il salto del reviewer alla scelta di un nuovo round, oggi solo con `provider_quorum`, si estende ai reviewer il cui gruppo è ricordato senza quota, a ogni assetto, con la stessa regola: mai a metà round, e mai togliendo il proprietario di un finding aperto se un'alternativa lo tiene. Tocca la scelta dei reviewer (policy di fiducia, punto 4): l'operatore l'ha approvata come scritta il 2026-12-02 ([sezione 6](#decise-dalloperatore-il-2026-12-02)), e la PR che la attua la mergia lui.
 - **`devloop fallback reset`** dimentica anche i gruppi della catena dell'agent; una forma nuova dimentica un gruppo per nome.
 - **Controllo all'avvio:** se tutte le riserve di un agent stanno nel gruppo del suo modello, l'avvio lo scrive fra gli avvisi della partenza, sull'issue degli avvisi (`[run].alert_issue`) o nel log: "le riserve di `agy-reviewer` non sono una riserva contro la quota". Un avviso, non un arresto: le riserve restano utili per un modello ritirato. È il caso di `agy-reviewer` con il profilo di #768 (`gemini-4-neon`) e la riserva Hydrogen, tutti e due nel gruppo "Gemini" della tabella della [sezione 2](#2-quello-che-risulta-oggi).
 
@@ -170,7 +170,7 @@ Solo per gli agent che lo abilitano. Spento per default, per ogni agent: per cla
 
 ### 5.3 Quando il grado piccolo non vale
 
-Se il grado può far scegliere un modello più leggero anche ai reviewer è la [domanda D-F](#domande-riservate-alloperatore). Secondo la sua raccomandazione, il modello più leggero vale anche per i reviewer, solo per il grado `small`, e mai per le PR:
+Se il grado può far scegliere un modello più leggero anche ai reviewer è la [domanda D-F](#domande-riservate-alloperatore). Con la raccomandazione, scelta dall'operatore (opzione (b)), il modello più leggero vale anche per i reviewer, solo per il grado `small`, e mai per le PR:
 
 - **di livello di review 2** (percorsi sensibili, label del livello, livello precedente; devloop/policy.py:280-321);
 - **con implicazioni di sicurezza:** un finding con `security: true` in un round qualunque della PR (devloop/schemas/review.json), oppure un preflight della issue che le dichiara (un campo `security` nuovo dello schema del preflight);
@@ -181,12 +181,13 @@ In questi casi il grado è almeno `normal` per tutti, implementer, fixer e revie
 
 ### 5.4 Quota rimasta
 
-Se la quota rimasta sposta il grado è la [domanda D-H](#domande-riservate-alloperatore), e la soglia la domanda D-D. Secondo le loro raccomandazioni: solo per gli agent con la scala accesa, sotto una soglia della quota settimanale del loro gruppo anche i lavori `normal` passano al modello del grado `small`. Le eccezioni della sezione 5.3 restano. Con l'opzione (a) di D-H questa sezione non si attua.
+Se la quota rimasta sposta il grado è la [domanda D-H](#domande-riservate-alloperatore), e la soglia la domanda D-D. Con le raccomandazioni, scelte dall'operatore: solo per gli agent con la scala accesa, sotto una soglia della quota settimanale del loro gruppo anche i lavori `normal` passano al modello del grado `small`. Le eccezioni della sezione 5.3 restano. Con l'opzione (a) di D-H questa sezione non si attua.
 
 - **Soglia proposta:** `shift_percent = 30`, cioè meno del 30% rimasto della finestra settimanale del gruppo, **e** la ricarica a più di 24 ore. A meno di un giorno dalla ricarica la quota rimasta basta, e risparmiarla non serve.
 - **Senza una lettura valida** del gruppo (assente o più vecchia di `max_age_hours`) la quota non sposta il grado: si usa il grado del lavoro. Una lettura mancante non abbassa mai la forza della review.
 - **Quota esaurita:** non è un grado, è la [sezione 3.3](#33-comportamento): riserve di un altro gruppo, o il reviewer successivo del pool.
 - Il grado `large` non scende per la quota.
+- **«Il grado di una PR non scende mai» ([sezione 5.2](#52-chi-assegna-il-grado)) vale anche per la quota.** La quota sposta il grado solo quando si decide al primo round della PR, e il grado deciso allora resta per la PR: a un head successivo una lettura nuova non lo abbassa né lo rialza. Il grado sale ancora solo per il diff, quando il grado dal diff supera quello del primo round. Così una lettura della quota che oscilla non cambia il profilo dei reviewer né annulla le approvazioni.
 
 ### 5.5 Registrazione
 
@@ -197,11 +198,32 @@ Se la quota rimasta sposta il grado è la [domanda D-H](#domande-riservate-allop
 
 ## 6. Decisioni riservate all'operatore
 
+### Decise dall'operatore il 2026-12-02
+
+Decise dall'operatore il 2026-12-02, con la [richiesta sulla PR #775](https://github.com/brushtyler/devloop/pull/775#issuecomment-7339557388): approva questo ADR e sceglie la raccomandazione per ogni domanda. L'approvazione è il merge della PR #775.
+
+1. **D-A, indipendenza e quorum.** (c): controllo all'avvio e a runtime. Scartate: solo a runtime; solo all'avvio.
+2. **D-B, riserva di `agy-reviewer` nel gruppo "Claude e GPT".** (c): nessuna riserva Claude per agy; D8 dell'ADR 0005 resta invariato. Scartate: D8 com'è con la riserva Claude; un'eccezione a D8 per i gruppi di quota.
+3. **D-C, lettura della quota di agy.** (c), in due tempi: prima (a), nessuna lettura; poi lo script dell'host con l'utente degli agent, dopo il passo dell'host che fa l'onboarding senza consenso alla raccolta dei dati e rimette in sola lettura il `settings.json` di agy (Q10-8). Scartata: lo script con un utente già configurato, come quello dell'operatore.
+4. **D-D, soglia della quota rimasta.** `shift_percent = 30` della finestra settimanale del gruppo, con la ricarica a più di 24 ore, nel file di progetto e rivedibile con i dati. Scartate: una soglia sola senza la condizione sulla ricarica; una soglia sul ritmo.
+5. **D-E, forma.** Un ADR nuovo, questo, che non modifica l'ADR 0005. Scartata: riscrivere sul posto D7 e le riserve dell'ADR 0005.
+6. **D-F, forza della review.** (b): il modello più leggero vale anche per i reviewer, solo per il grado `small`, con le eccezioni della [sezione 5.3](#53-quando-il-grado-piccolo-non-vale). Scartate: solo all'implementer e ai fixer; ai reviewer a ogni grado senza eccezioni.
+7. **D-G, chi mette la label del grado.** (b): gli utenti fidati, il supervisore e il coordinatore, con le regole delle label `agent:ready` e di priorità. Scartate: solo gli utenti fidati; i ruoli che possono solo alzare il grado.
+8. **D-H, la quota sposta il grado.** (b): sì, solo verso il basso e solo per gli agent con la scala accesa, con la soglia di D-D. Il grado deciso al primo round resta per la PR ([sezione 5.4](#54-quota-rimasta)). Scartate: no; in tutte e due le direzioni.
+9. **Sezione 3.3, salto del reviewer senza quota a ogni assetto.** Approvato come scritto. È una scelta sulla scelta dei reviewer (policy di fiducia, punto 4): la PR che lo attua (Q10-1) la mergia l'operatore.
+
+Restano **aperti**, e chi li incontra li tratta come decisioni dell'operatore ancora da prendere:
+
+- se la scala di `agy-reviewer` sta in `devloop/config.toml` o nell'overlay, con quale modello leggero del gruppo "Gemini", e se aggiungere ad agy una riserva GPT con `provider = "openai"` (D-B, opzione (c); Q10-9);
+- l'accensione della scala per ciascun agent: per agy con Q10-9, per claude e codex solo se l'operatore lo vuole.
+
 ### Indicazione dell'operatore nell'issue
 
 Dal testo dell'[issue #774](https://github.com/brushtyler/devloop/issues/774): la scelta del modello in base al lavoro si abilita per agent, spenta per default; per agy va accesa. La proposta la segue ([sezione 5](#5-modello-ed-effort-secondo-il-lavoro)); tutto il resto è nelle domande qui sotto.
 
 ### Domande riservate all'operatore
+
+Le domande come proposte, con le alternative e la raccomandazione: restano come registro storico. Le scelte sono [sopra](#decise-dalloperatore-il-2026-12-02).
 
 **D-A. Indipendenza e quorum con il modello scelto PR per PR** (policy di fiducia, punto 4: quorum e scelta dei reviewer).
 
@@ -273,15 +295,15 @@ Ogni passo è un'issue con una PR di dimensione rivedibile, aperta dopo l'approv
 | Q10-2 | feat(devloop): uso della quota di claude dai turni | `--output-format stream-json --verbose`, risultato dall'evento `result`, finestre dall'ultimo `rate_limit_event`; campo `quota` del record del turno e stato dei gruppi nello `state_dir`; test sugli output registrati | Q10-1 | — |
 | Q10-3 | feat(devloop): uso della quota di codex dai turni | Verifica degli eventi `rate_limits` sullo stdout di `codex exec --json`; lettura da lì o dal file della sessione del turno; campo `quota` e stato dei gruppi | Q10-1 | — |
 | Q10-4 | feat(devloop): soglie della quota e avviso al supervisore | `[quota]` nel file di progetto; avvisi `quota_week`, `quota_short`, `quota_exhausted`, `quota_stale` con il meccanismo di #761; runbook del supervisore | #761; Q10-2 o Q10-3 | — |
-| Q10-5 | feat(devloop): grado del lavoro | `grade` e `security` nello schema e nel prompt del preflight; grado della PR dal diff; label `grade:*` con le regole scelte in D-G; eccezioni della sezione 5.3; grado che non scende; registrazione della sezione 5.5 | approvazione dell'ADR; D-G | Tocca `devloop/prompts/preflight.md`, fra i percorsi della policy di fiducia: merge dell'operatore. Le tre label si creano sul repository |
+| Q10-5 | feat(devloop): grado del lavoro | `grade` e `security` nello schema e nel prompt del preflight; grado della PR dal diff; label `grade:*` con le regole scelte in D-G; eccezioni della sezione 5.3; grado che non scende; registrazione della sezione 5.5 | approvazione dell'ADR; D-F; D-G | Tocca `devloop/prompts/preflight.md`, fra i percorsi della policy di fiducia: merge dell'operatore. Le tre label si creano sul repository |
 | Q10-6 | feat(devloop): modello ed effort per grado | Scala `[agents.<key>.grades.*]`, vincoli all'avvio della sezione 5.1; scelta del profilo per implementer, fixer e, secondo D-F, reviewer; versione della policy; controlli di D-A | Q10-5; #768; D-A; D-F | Merge dell'operatore (quorum e scelta dei reviewer) |
 | Q10-7 | feat(devloop): la quota rimasta sposta il grado | Sezione 5.4 secondo D-H, con la soglia di D-D, solo con la scala accesa e con una lettura valida | Q10-4; Q10-6; D-H; D-D | — |
 | Q10-8 | ops: lettura della quota di agy | Secondo D-C. Con (c): script in `ops/host/`, sezione di `ops/host/migrate.md` per l'onboarding senza consenso, la sola lettura del `settings.json` e il timer, controllo in `check-host.sh`; devloop legge il file con `max_age_hours` | Q10-1; Q10-4; D-C | Passo sull'host (`host_step`), con il loop fermo |
 | Q10-9 | config: scala per grado di `agy-reviewer` | La scala di agy in `devloop/config.toml` (o nell'overlay, scelta dell'operatore), con il modello leggero del gruppo "Gemini"; riserve secondo D-B | Q10-6; Q10-1 | Si accende con nessuna PR vicina al merge (cambia la versione della policy) |
 
-Ordine: Q10-1 subito, perché vale anche senza lettura e senza gradi. Q10-2, Q10-3 e Q10-5 sono indipendenti fra loro. Q10-6 segue Q10-5 e la decisione D-A; Q10-9 la accende per agy. Q10-4 aspetta #761. Q10-8 aspetta D-C, e con (a) non si fa. Q10-7 chiude, e con l'opzione (a) di D-H non si fa.
+Ordine: Q10-1 subito, perché vale anche senza lettura e senza gradi. Q10-2, Q10-3 e Q10-5 sono indipendenti fra loro. Q10-6 segue Q10-5 e la decisione D-A; Q10-9 la accende per agy. Q10-4 aspetta #761. Q10-8 è il secondo tempo di D-C, opzione (c): fino al suo passo sull'host agy resta senza lettura. Q10-7 chiude (D-H, opzione (b)).
 
-Passi riservati all'operatore, fuori dalle PR: il merge di questo ADR (`docs/adr/` è in `operator_only_paths`), le risposte alle domande da D-A a D-H, il merge di Q10-5 e Q10-6, il passo sull'host di Q10-8, e l'accensione della scala per ciascun agent (Q10-9, e per claude e codex solo se lo vuole).
+Passi riservati all'operatore, fuori dalle PR: il merge di questo ADR (`docs/adr/` è in `operator_only_paths`), le risposte alle domande da D-A a D-H (date il 2026-12-02, [sezione 6](#decise-dalloperatore-il-2026-12-02)), il merge di Q10-5 e Q10-6, il passo sull'host di Q10-8, e l'accensione della scala per ciascun agent (Q10-9, e per claude e codex solo se lo vuole).
 
 ## 8. Alternative scartate
 
@@ -294,7 +316,7 @@ Passi riservati all'operatore, fuori dalle PR: il merge di questo ADR (`docs/adr
 - **Grado che scende quando il diff si restringe**: cambierebbe i reviewer a metà, e un'approvazione data con il modello più forte resta valida ([sezione 5.2](#52-chi-assegna-il-grado)).
 - **Effort sotto `high` per il grado piccolo**: contro il limite dell'operatore sull'effort delle review (#123) e delle riserve (devloop/config.py:33). Il risparmio viene dal modello.
 
-Le alternative delle domande D-A–D-H non sono scartate: restano aperte fino alla risposta dell'operatore.
+Le alternative delle domande D-A–D-H che l'operatore non ha scelto sono nella [sezione 6](#decise-dalloperatore-il-2026-12-02).
 
 ## Precedenti
 
