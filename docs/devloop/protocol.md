@@ -520,7 +520,8 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   mode. The default is `docs/adr/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `AGENTS.override.md`;
   an entry is a directory prefix or a file relative to the root, as for `sensitive_paths`. The
   instruction files of the agent CLIs (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
-  `AGENTS.override.md`) and the configuration of the CLIs (`.claude`, `.mcp.json`,
+  `AGENTS.override.md`, in any directory and in any case, as for level 0, #759) and the
+  configuration of the CLIs (`.claude`, `.mcp.json`,
   `CLAUDE.local.md`, `.codex`, `.gemini`, `.agents`, `.agent`, `_agents`, `_agent` as the first
   component of the path) count as operator-only whatever the list says, an explicit one too
   (advisory GHSA-3xpr-v9h8-27jh).

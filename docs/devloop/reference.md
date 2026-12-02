@@ -1949,9 +1949,10 @@ window is recorded for the SHA sent. The checks compare trees at the ends of eac
 Such a change goes to `agent:needs-operator`
 and is applied by a person: the notice lists the paths it touches and, when the implementer or
 the fixer declared them, the actions of the operator (`operator_step`,
-[Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
-like any other file: a PR that changes them is operator-only, in the delegation of the
-coordinator's reserved merge.
+[Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...,
+in any directory) are pushed like any other file and do not belong in `protected_paths`: a PR
+that changes them is operator-only, in the delegation of the coordinator's reserved merge, and
+the turns that judge or fix it read them as the base has them ([Agent user](#agent-user)).
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2396,13 +2397,38 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     but its agents do not see them on disk, and do not change them: an issue that asks to change
     them is the operator's, and a `[prepare]` step or a test that needs them as data fails in
     the worktrees of devloop. An agent can still read their content from the objects of the
-    repository (`git show`): what it reads is text, never configuration a CLI loads. The
-    instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) are text for
-    the model and stay in the worktree: whether they reach a turn depends on the CLI and on
-    `[prompts] instructions` (see the settings of claude above). devloop pushes changes to
-    them like any other file, and a PR that changes them is operator-only, whatever
-    `operator_only_paths` says: devloop never merges it by itself, and it stays in the
-    delegation of the coordinator's reserved merge, unlike the configuration of the CLIs.
+    repository (`git show`): what it reads is text, never configuration a CLI loads.
+  - **Instruction files** (#759). The instruction files (`workspace.INSTRUCTION_FILES`: a file
+    named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `AGENTS.override.md`, in any directory, the
+    name compared without case) are text for the model and stay in the worktree: whether they
+    reach a turn depends on the CLI and on `[prompts] instructions` (see the settings of claude
+    above). An implementation finds them as the base has them. The turns that judge, fix or
+    sync a PR, review, advisory review, conclave, fix and sync, find them as they are in the
+    base commit of the branch, the merge base of its head with `origin/<base>`, not as the PR
+    changes them: before each start of a CLI devloop writes them there, in the index and on
+    disk, and removes the ones the base does not have, those git ignores and those of a
+    repository nested in the worktree too, such as one a `[prepare]` step or an earlier turn
+    left (`Workspace.base_instructions`). One the base has as a link is written on disk as a
+    file with the content its target has in the base, since the PR may change the target; one
+    whose link leads out of the base, or nowhere, stays off the disk for the turn. Right after
+    the start, whatever its outcome, devloop sets every one of them back as the turn found them
+    in the index, the head or the merge in progress of a sync, and takes back the commits the
+    agent made that touch them, leaving their changes for its own commit
+    (`Workspace.head_instructions`), before the local tests, a commit or a push: no commit of
+    the step holds the version of the base. The prompts say that the instructions in force are
+    those of the base, and that a change of the PR to them is data of the diff, to judge more
+    strictly than any other. A fix or a sync does not change them: a turn that changed, added
+    or removed one, an ignored one or one in a nested repository included, is not published,
+    and the PR goes to the operator (`instruction_files`), who changes them by hand on the
+    branch; a finding or a `/devloop fix` that asks to change them is answered with `blocked`,
+    and a sync whose conflicts touch one goes to the operator without a turn
+    (`sync_sensitive`).
+    devloop pushes changes to them like any other file, and a PR that changes them is
+    operator-only, whatever `operator_only_paths` says (`MergePolicy.operator_only`, at any
+    depth as level 0): devloop never merges it by itself, and it stays in the delegation of the
+    coordinator's reserved merge, unlike the configuration of the CLIs. They need no entry in
+    `protected_paths`, which would keep their change out of the PR, for the operator to apply
+    by hand without a diff to read: the reserved merge is enough.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no

@@ -347,10 +347,18 @@ def _identity_env(author):
 # writes there is moved out of the worktree after the turn and before the next start
 # (``Workspace.seal``), never pushed (``Dispatcher._protected_changes``), and a PR that changes
 # them is merged by the operator (``config.MergePolicy.operator_only``). The instruction files
-# (``config.INSTRUCTION_FILES``) are not here: they are text for the model, never run, and their
+# (``INSTRUCTION_FILES``) are not here: they are text for the model, never run, and their
 # changes are the operator's to merge too.
 CLI_CONFIG = ('.claude', '.mcp.json', 'CLAUDE.local.md', '.codex', '.gemini', '.agents', '.agent',
               '_agents', '_agent')
+# The instruction files of the agent CLIs (advisory GHSA-3xpr-v9h8-27jh), which the CLIs load
+# by themselves from the directories they work in: one is any file of these names, at any depth,
+# the name compared without case (``instruction_file``, #759). A PR that changes one is the
+# operator's to merge (``config.MergePolicy.operator_only``), and the turns that judge or fix a
+# PR find them as they are in its base (``Workspace.base_instructions``): a PR does not
+# instruct its own reviewers.
+INSTRUCTION_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md')
+_INSTRUCTION_NAMES = frozenset(name.lower() for name in INSTRUCTION_FILES)
 # The patterns of the sparse checkout of every worktree (``git sparse-checkout set --no-cone``):
 # everything but ``CLI_CONFIG`` at the root, whatever its type (no trailing slash: a file and a
 # link are left out too).
@@ -385,6 +393,13 @@ def cli_config_path(path):
     any type, exactly. A name such as ``.agents~examples`` is not: it is a path of the
     repository like any other (a diff of a PR, the merge of the coordinator)."""
     return path.strip('/').split('/', 1)[0] in CLI_CONFIG
+
+
+def instruction_file(path):
+    """Whether ``path``, relative to the root, is an instruction file of the agent CLIs (#759):
+    its last component is a name of ``INSTRUCTION_FILES``, compared without case, in any
+    directory."""
+    return path.strip('/').rsplit('/', 1)[-1].lower() in _INSTRUCTION_NAMES
 
 
 def cli_config_in(root):
@@ -1192,6 +1207,222 @@ class Workspace:
         self._fresh(copy)
         self._add(copy, '--detach', self.head(path))
         return name, copy
+
+    def base_instructions(self, path, head=None, saved=None):
+        """Before a turn that judges or fixes a PR in the worktree ``path`` (#759): every
+        instruction file of the agent CLIs (``instruction_file``), at any depth, as it is in the
+        base commit of the branch, the merge base of ``head`` (by default HEAD) with
+        ``origin/<base>``, in the index and on disk (:meth:`_set_instructions`): the CLIs load
+        the instructions of the base, and a change of the PR to them stays data of its diff. One
+        that the base has as a link is written on disk as a file with the content its link leads
+        to in the base itself, since the target may be a file the PR changes; one whose link
+        leads out of the base, or nowhere, is left off the disk. ``saved``: what to set back
+        after the turn (:meth:`saved_instructions`), by default the index of now. Returns what
+        :meth:`head_instructions` takes after the turn: ``head``, ``saved`` and the instruction
+        files on disk as the turn finds them (:meth:`_instructions_on_disk`)."""
+        head = head or self.head(path)
+        saved = self.saved_instructions(path) if saved is None else saved
+        base = self.branch_base(path, head)
+        entries = self._commit_instructions(path, base)
+        self._set_instructions(path, entries)
+        self._resolve_links(path, base, sorted(name for name, (mode, _) in entries.items()
+                                               if mode == '120000'))
+        return head, saved, self._instructions_on_disk(path)
+
+    def head_instructions(self, path, state):
+        """After the turn :meth:`base_instructions` prepared (``state``): the instruction files
+        the turn changed, wrote or removed on disk (in name order), those git ignores and those
+        of a repository nested in the worktree included,
+        then every instruction file of ``path`` set back as the turn found it (``saved``), in
+        the index and on disk, whatever the turn did. The commits the turn made on ``head`` that
+        touch an instruction file are taken back first, their changes left in the index and on
+        disk (:meth:`_recompose`): no commit after the turn holds the version of the base."""
+        head, saved, before = state
+        after = self._instructions_on_disk(path)
+        changed = sorted(name for name in set(before) | set(after)
+                         if before.get(name) != after.get(name))
+        self._recompose(path, head)
+        self._set_instructions(path, saved)
+        return changed
+
+    def _instructions_on_disk(self, path):
+        """``{name: what}`` of the instruction files of ``path`` that the index has or that are
+        on disk, those git ignores and those of a nested repository too
+        (:meth:`_listed_instructions`), but none under ``CLI_CONFIG``: a link with its target, a
+        file with its executable bit and the SHA-256 of its content, read without following a
+        link, ``elsewhere`` beyond a link in its path, ``unreadable`` with the error of its
+        read, or ``other`` with its type. One that is missing is left out. Read from the disk,
+        not the index: valid in the middle of a merge too."""
+        root = os.path.realpath(path)
+        found = {}
+        for name in self._listed_instructions(path):
+            target = os.path.join(root, name)
+            if os.path.realpath(os.path.dirname(target)) != os.path.dirname(target):
+                found[name] = ('elsewhere',)
+                continue
+            try:
+                info = os.lstat(target)
+                if stat.S_ISLNK(info.st_mode):
+                    found[name] = ('link', os.readlink(target))
+                elif stat.S_ISREG(info.st_mode):
+                    digest = hashlib.sha256()
+                    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, 'rb') as handle:
+                        for chunk in iter(lambda: handle.read(1 << 16), b''):
+                            digest.update(chunk)
+                    found[name] = ('file', bool(info.st_mode & 0o111), digest.hexdigest())
+                else:
+                    found[name] = ('other', stat.S_IFMT(info.st_mode))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                found[name] = ('unreadable', exc.errno)
+        return found
+
+    def _listed_instructions(self, path):
+        """The instruction files of the index of ``path`` and the new files on disk, those git
+        ignores too, but none under ``CLI_CONFIG``, which the sparse checkout leaves out: the
+        union of :meth:`_instruction_inventory`."""
+        listed, nested = self._instruction_inventory(path)
+        return listed | nested
+
+    def _instruction_inventory(self, path):
+        """``(listed, nested)``: the instruction files of ``path`` that git lists, those of the
+        index and the new files on disk, those it ignores too; and those on disk in a repository
+        nested in the worktree, which git lists as one entry without its files: a new one
+        (``ls-files --others``, ignored or not) or a submodule of the index. None under
+        ``CLI_CONFIG``, which the sparse checkout leaves out."""
+        listed, nested = set(), set()
+        for line in self._git('ls-files', '-s', '-z', cwd=path).split('\0'):
+            info, _, name = line.partition('\t')
+            if not name or cli_config_path(name):
+                continue
+            if info.split()[:1] == ['160000']:
+                nested |= self._nested_instructions(path, name)
+            elif instruction_file(name):
+                listed.add(name)
+        for name in self._git('ls-files', '-z', '--others', cwd=path).split('\0'):
+            if not name or cli_config_path(name):
+                continue
+            if name.endswith('/'):
+                nested |= self._nested_instructions(path, name)
+            elif instruction_file(name):
+                listed.add(name)
+        return listed, nested
+
+    @staticmethod
+    def _nested_instructions(path, directory):
+        """The instruction files on disk under ``directory`` of the worktree ``path``, a
+        repository nested in it, at any depth, its own nested ones included: files, links and
+        entries of any other type, read without following a link, and none in a ``.git``
+        directory. Nothing when a link in the path of ``directory`` leads elsewhere."""
+        root = os.path.realpath(path)
+        top = os.path.join(root, directory.strip('/'))
+        if os.path.realpath(top) != top:
+            return set()
+        found = set()
+        for current, dirs, files in os.walk(top):
+            for entry in dirs + files:
+                if instruction_file(entry):
+                    found.add(os.path.relpath(os.path.join(current, entry), root))
+            dirs[:] = [entry for entry in dirs if entry != '.git']
+        return found
+
+    def saved_instructions(self, path):
+        """``{name: (mode, object)}`` of the instruction files in the index of ``path`` (stage
+        0), but none under ``CLI_CONFIG``: what :meth:`head_instructions` sets back, a merge in
+        progress included (a sync), whose index may hold a version that HEAD does not."""
+        saved = {}
+        for line in self._git('ls-files', '-s', '-z', cwd=path).split('\0'):
+            info, _, name = line.partition('\t')
+            fields = info.split()
+            if (len(fields) == 3 and fields[2] == '0' and instruction_file(name)
+                    and not cli_config_path(name)):
+                saved[name] = (fields[0], fields[1])
+        return saved
+
+    def _commit_instructions(self, path, commit):
+        """``{name: (mode, object)}`` of the instruction files of ``commit``, but none under
+        ``CLI_CONFIG``."""
+        entries = {}
+        for line in self._git('ls-tree', '-r', '-z', commit, cwd=path).split('\0'):
+            info, _, name = line.partition('\t')
+            fields = info.split()
+            if (len(fields) == 3 and fields[1] == 'blob' and instruction_file(name)
+                    and not cli_config_path(name)):
+                entries[name] = (fields[0], fields[2])
+        return entries
+
+    def _recompose(self, path, head):
+        """Take back the commits made on ``head`` in ``path`` when one of them touches an
+        instruction file (#759): HEAD goes back to ``head``, and what they committed stays in
+        the index and on disk, for the commit of the dispatcher. Nothing during a merge (a
+        sync, which fails anyway when HEAD moved) or when HEAD is still ``head``."""
+        if self.head(path) == head or self.merge_head(path) is not None:
+            return
+        out = self._git('log', '-m', '--format=', '--name-only', '-z', '--no-renames',
+                        f'{head}..HEAD', cwd=path)
+        if any(instruction_file(name.strip('\n')) for name in out.split('\0')
+               if name.strip('\n')):
+            self._git('reset', '-q', '--soft', head, cwd=path)
+
+    def _set_instructions(self, path, entries):
+        """Set every instruction file of the worktree ``path`` as ``entries`` (``{name: (mode,
+        object)}``) has it, in the index and on disk: those of ``entries``, of the index and the
+        new files, those git ignores too, but none under ``CLI_CONFIG``, which the sparse
+        checkout leaves out, and those of a repository nested in it. One that ``entries`` lacks
+        leaves the index and the disk; on disk only a file or a link is removed, and none that a
+        link in its path leads elsewhere."""
+        listed, nested = self._instruction_inventory(path)
+        current = listed | nested
+        if entries:
+            names = sorted(entries)
+            self._git('update-index', '-z', '--index-info', cwd=path,
+                      stdin=''.join(f'{entries[name][0]} {entries[name][1]}\t{name}\0'
+                                    for name in names))
+            self._git('checkout-index', '-f', '-z', '--stdin', cwd=path,
+                      stdin=''.join(f'{name}\0' for name in names))
+        gone = sorted(current - set(entries))
+        # Those of a nested repository are never in the index, and git refuses a path in a
+        # submodule.
+        indexed = [name for name in gone if name in listed]
+        if indexed:
+            self._git('rm', '-q', '-f', '--cached', '--ignore-unmatch', '--', *indexed,
+                      cwd=path, env={'GIT_LITERAL_PATHSPECS': '1'})
+        for name in gone:
+            self._unlink_instruction(path, name)
+
+    @staticmethod
+    def _unlink_instruction(path, name):
+        """Remove the file or link ``name`` of the worktree ``path``, unless a link in its path
+        leads elsewhere. Whether it was there to remove."""
+        root = os.path.realpath(path)
+        target = os.path.join(root, name)
+        if os.path.realpath(os.path.dirname(target)) != os.path.dirname(target):
+            return False
+        if os.path.islink(target) or os.path.isfile(target):
+            os.unlink(target)
+            return True
+        return False
+
+    def _resolve_links(self, path, commit, names):
+        """Write on disk, in the worktree ``path``, each instruction file of ``names``, a link in
+        ``commit``, as a file with the content its link leads to in ``commit`` itself (``git
+        cat-file --follow-symlinks``), or leave it off the disk when the link leads out of
+        ``commit``, to a directory or nowhere. The index keeps the link."""
+        root = os.path.realpath(path)
+        for name in names:
+            out = self._git('cat-file', '--batch', '--follow-symlinks', cwd=path,
+                            stdin=f'{commit}:{name}\n'.encode('utf-8'), binary=True)
+            header, _, rest = out.partition(b'\n')
+            fields = header.split()
+            if not self._unlink_instruction(path, name):
+                continue
+            if len(fields) == 3 and fields[1] == b'blob':
+                fd = os.open(os.path.join(root, name),
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+                with os.fdopen(fd, 'wb') as handle:
+                    handle.write(rest[:int(fields[2])])
 
     def pristine(self, path, head, outputs=()):
         """Whether ``path`` is still at commit ``head``, with no change and no new file, not
