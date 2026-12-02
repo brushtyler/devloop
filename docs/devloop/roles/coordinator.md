@@ -53,6 +53,11 @@ A new session, of any CLI, starts here, without instructions from the operator:
 3. Check the host with `check-host.sh --read-only` (Privileges).
 4. Start the wake-up (Watching).
 
+A new session after the operator moved you to another CLI (`devloop role switch`, #753), or
+turned you on again (`devloop role enable coordinator`), does not know the conversation of the
+session before: it starts here too, from the mailboxes and from GitHub, where the state of the
+work is.
+
 ## Channel with the supervisor
 
 Two ways, each for its use:
@@ -348,6 +353,12 @@ In pause you start nothing that the pause stopped: no authorization, no priority
 devloop that waits for the loop; what waits for the loop waits for the resume. The watchdog of
 the roles tells the operator, once per pause, the work that waits.
 
+The operator may also pause the project with the roles off (#748): `devloop --project <project>
+pause --roles-off` waits until your wake-up waits in pause, then closes your session and writes
+`rest/roles-off`. You do nothing for it: wait in pause as above. The `resume` starts your session
+again with `start-role.sh`, still in pause, then ends the pause: begin with "At startup", and
+read the messages that arrived in `to-coordinator/` meanwhile, which the sentinel did not signal.
+
 ## Maintenance of the host
 
 A step on the host (a section of `ops/host/migrate.md`) runs inside the maintenance of the host
@@ -403,6 +414,10 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **In pause** (#685): during the pause of the operator, a role that waits with its state and its
   lock. The work waiting is no anomaly; the others of the rest stay. Once per pause, a line of
   information in its journal: «in pausa per ordine dell'operatore dal …», with the work waiting.
+- **Off** (#748): during a pause with the roles off by order of the operator (`rest/roles-off`
+  of root), every role. Closed sessions, locks not held, old heartbeats, signals of the sentinel
+  and messages in the mailboxes are no anomaly and no notice. Once per state, a line of
+  information in its journal: «ruoli spenti per ordine dell'operatore dal …».
 - **In maintenance** (#705): during the maintenance of the host, a role that waits with its
   state and its lock. The work waiting, the sentinel not active and its signals are no anomaly;
   the lock not held and an old message in its mailbox are. Once per maintenance, a line of
@@ -411,7 +426,10 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **Stopped**: no valid rest, and the heartbeat missing or older than two of its periods; or
   (#746) a rest or a pause with a signal of the sentinel written after its start and unanswered
   for more than `REST_WAKE_TIMEOUT` (300 seconds): the wake-up of the role is not running. The
-  notice names only the kind of the signal, not its reason.
+  notice names only the kind of the signal, not its reason. A role the operator stopped with
+  `devloop role stop` (#753) is stopped all the same, since it is still expected: the notice says
+  «fermato dall'operatore», with the time and the author, instead of a role that fell. Outside the
+  pause it is still an anomaly: tell the operator if it does not come back.
 
 - When the supervisor is stopped, or at rest with an anomaly, it leaves a message in
   `to-coordinator/` that names the project (if you are resting, it wakes you through the
@@ -526,6 +544,13 @@ the mailbox.
   that changes the host. Writing in the
   mailbox (Channel with the supervisor) is the only write of yours on the host outside your
   home.
+- Your session approves commands by itself only within your perimeter: your clone, the mailbox
+  between the roles (you write in `to-operator/`, never read it), the token script of your role
+  and the commands of this runbook. The approval modes the operator admitted (ADR 0002, decisions
+  reserved to the operator, changed on 2026-12-01 by #753): with Claude Code the auto mode, with
+  Codex Auto-review with the sandbox on; never a mode that turns the sandbox off or allows writes
+  outside the perimeter. Which CLI runs you is the operator's choice, with `devloop role switch`
+  on the host ([ops/README.md](../../../ops/README.md#il-cambio-di-cli-dei-ruoli-753)).
 
 ## Tasks
 
@@ -809,9 +834,13 @@ the mailbox.
   stream of the events, nor your cursor by hand.
 - Never run a step on the host: that is the agent of the host's, launched by the operator
   ([host runbook](host.md)).
-- Never open or close the pause of the operator (#685): never write or remove `rest/pause`.
+- Never open or close the pause of the operator (#685): never write or remove `rest/pause`, nor
+  `rest/roles-off` (#748).
 - Never open or close the maintenance of the host (#705): never write or remove
   `rest/maintenance`.
+- Never change your own CLI, its model or its approval mode, nor the supervisor's, and never
+  write or remove `rest/<role>.stopped` (#753): moving, stopping and turning off the roles is the
+  operator's, with `devloop role` on the host.
 - Never write to the roles of another project, devloop's repository included, nor read or write
   its mailbox: a defect of devloop goes to the operator, in your summary in `to-operator/` (Other projects).
 - Never read or write GitHub with the operator's `gh` login, with a personal token or with the

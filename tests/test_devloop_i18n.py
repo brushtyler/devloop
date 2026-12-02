@@ -1184,10 +1184,11 @@ class RemainingTextsLanguageTests(unittest.TestCase):
     def test_the_catalogues_have_every_text_in_italian(self):
         import devloop.__main__ as cli
         from devloop import (acceptance, authorization, context, dispatch_actions, dispatch_base,
-                             dispatch_conclave, dispatcher, generated, hoststep, planning, report,
-                             runloop)
+                             dispatch_conclave, dispatcher, generated, hoststep, operatorstep,
+                             planning, report, runloop)
         for catalog in (report.TEXTS, runloop.TEXTS, dispatch_base.TEXTS, dispatcher.TEXTS,
                         dispatch_actions.TEXTS, planning.TEXTS, generated.TEXTS, hoststep.TEXTS,
+                        operatorstep.TEXTS,
                         markdown.NOTICE_TEXTS, context.LABEL_TEXTS, context.OPEN_FINDINGS_TEXTS,
                         authorization.TEXTS, dispatch_conclave.VETO_TEXTS, cli.WARNING_TEXTS,
                         acceptance.TEXTS, review.TEXTS):

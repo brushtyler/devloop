@@ -7,8 +7,9 @@
 # (sudo -u … -H), nel suo clone, con il suo PATH e il suo LAUNCHER_CMD, quindi la copia fissata del
 # servizio e lo --state-dir del progetto. Sottocomando e argomenti arrivano al launcher così come
 # sono: devloop pin origin/main, devloop status, devloop follow issue-<N>. Gli unici sottocomandi
-# di questo involucro, che ha solo l'opzione --project prima del sottocomando, sono pause, resume
-# e maintenance, e watchdog alarm, che esegue solo un'unità di root (#744, più sotto).
+# di questo involucro, che ha solo l'opzione --project prima del sottocomando, sono pause, resume,
+# maintenance e role (#753, più sotto), e watchdog alarm, che esegue solo un'unità di root (#744,
+# più sotto).
 #
 # pause e resume (#685; scelta R4 (a)): la pausa decisa dall'operatore, anche con issue e PR
 # aperte. pause scrive, come root, la pausa COORDINATION_DIR/rest/pause ("<inizio> pausa", 644 di
@@ -19,6 +20,26 @@
 # finché la pausa c'è, anche se qualcuno avvia il servizio. resume toglie la pausa, poi riavvia il
 # servizio: i ruoli in pausa si svegliano. Solo l'operatore li esegue: sono come root, e nessun
 # ruolo ha una regola di sudo per questo comando.
+#
+# pause --roles-off (#748): la pausa con i ruoli spenti, per un progetto fermo che non deve tenere
+# aperte le sessioni dei ruoli; anche con una pausa già aperta, che resta. Si rifiuta durante la
+# manutenzione. Dopo la pausa e lo stop del servizio aspetta al più ROLES_OFF_WAIT secondi (300)
+# che ogni sessione aperta dei ruoli (devloop-<ruolo>-<progetto>, degli utenti SUPERVISOR_USER e
+# COORDINATOR_USER del file del progetto) aspetti in pausa (lo stato "<ora> pausa" e il lock della
+# sua sveglia), ricontrollandole tutte fino all'ultima conferma, poi le chiude con tmux
+# kill-session, ricontrollando la conferma di ciascuna subito prima; una sessione assente è già
+# chiusa. Prima della prima chiusura scrive, come root, il registro COORDINATION_DIR/rest/roles-off
+# ("<inizio> ruoli-in-chiusura <ruoli da chiudere>"), che nessuno prende per i ruoli spenti ma da
+# cui un nuovo pause --roles-off e resume ritrovano le sessioni già chiuse; a chiusura completata
+# lo stato ("<inizio> ruoli-spenti <ruoli chiusi>", "-" se nessuno; 644 di root, come la pausa): il
+# watchdog dei ruoli non segnala le sessioni chiuse, e la sentinella non scrive segnali di
+# risveglio. Senza una conferma, o con una sessione che non si chiude, la pausa resta, nessuna
+# chiusura forzata, ed esce con 2. resume
+# riavvia, prima di togliere lo stato e la pausa, le sessioni dei ruoli dello stato di root con
+# ops/host/start-role.sh del checkout dell'operatore (ROLES_CHECKOUT del file del progetto, suo o
+# di root e non scrivibile da altri) e i parametri della copia di root WATCHDOG_OPS_DIR/params.env:
+# i ruoli ripartono in pausa, e si svegliano alla ripresa. Se un ruolo non riparte, resume finisce
+# la ripresa, lo dice con il comando per riprovare, ed esce con 2.
 #
 # maintenance start "<sezioni>" e maintenance end (#705): la manutenzione dell'host, che
 # accompagna un passo sull'host (le sezioni di ops/host/migrate.md) e si chiude alla sua fine.
@@ -67,17 +88,44 @@ state_dir), passandogli sottocomando e argomenti così come sono:
   devloop pin origin/main
   devloop --project widget follow issue-12
 
-Tre sottocomandi sono di questo comando (#685, #705), come root:
+Alcuni sottocomandi sono di questo comando (#685, #705, #748, #753), come root:
 
   devloop [--project NOME] pause   la pausa: ferma il servizio e mette in pausa i ruoli
+  devloop [--project NOME] pause --roles-off
+                                   la pausa con i ruoli spenti: dopo la conferma della pausa
+                                   chiude le sessioni dei ruoli (#748)
   devloop [--project NOME] resume  la ripresa: toglie la pausa e riavvia il servizio; i ruoli
-                                   si svegliano
+                                   si svegliano, e le sessioni spente ripartono
   devloop [--project NOME] maintenance start "<sezioni>"
                                    la manutenzione dell'host per le sezioni di migrate.md:
                                    ferma il servizio, i ruoli aspettano in manutenzione
   devloop [--project NOME] maintenance end
                                    la fine della manutenzione: riavvia il servizio (salvo
                                    una pausa)
+
+I ruoli esterni al servizio e la loro CLI (#753), come root:
+
+  devloop [--project NOME] role status
+                                   lo stato di supervisore e coordinatore: la CLI e il
+                                   modello di [roles.<ruolo>], la sessione, lo stop
+  devloop [--project NOME] role start|stop supervisor|coordinator [--dry-run]
+                                   avvia la sessione (e aspetta il primo battito) o la chiude,
+                                   senza toccare la configurazione: il ruolo fermo resta
+                                   un'anomalia, «fermato dall'operatore»
+  devloop [--project NOME] role switch supervisor|coordinator --cli claude|codex
+          --model MODELLO [--provider FORNITORE] [--dry-run]
+                                   sposta il ruolo su un'altra CLI: controlla i prerequisiti,
+                                   salva una copia dell'overlay, cambia [roles.<ruolo>],
+                                   riavvia il servizio, chiude la sessione e i processi
+                                   residui della CLI di prima, avvia la sessione nuova
+  devloop [--project NOME] role switch host --cli claude|codex|agy --model MODELLO
+          [--dry-run]                sostituisce la sola sessione dell'agent dell'host
+  devloop [--project NOME] role disable coordinator [--dry-run]
+  devloop [--project NOME] role enable coordinator [--cli claude|codex --model MODELLO
+          [--provider FORNITORE]] [--dry-run]
+                                   il progetto senza il coordinatore, o di nuovo con lui
+                                   (#751): l'overlay, il servizio, la sessione e un messaggio
+                                   al supervisore
 
   --project NOME  il progetto (params-NOME.env dei progetti installati; _default è
                   l'installazione senza PROJECT). Senza, il solo progetto installato.
@@ -152,12 +200,15 @@ DEVLOOP_USER='' DEVLOOP_CLONE='' DEVLOOP_PATH='' LAUNCHER_CMD='' SERVICE_NAME=''
 STATE_PATH=''
 # I default di ops/lib.sh, per un file scritto prima di #705.
 MAINTENANCE_TIMEOUT=7200 MAINTENANCE_ACK_TIMEOUT=300
+# Per i ruoli spenti (#748): vuoti in un file scritto prima.
+SUPERVISOR_USER='' COORDINATOR_USER='' WATCHDOG_OPS_DIR='' ROLES_CHECKOUT=''
 while IFS= read -r line || [ -n "$line" ]; do
     case $line in '' | '#'*) continue ;; esac
     key=${line%%=*}
     case $key in
         DEVLOOP_USER | DEVLOOP_CLONE | DEVLOOP_PATH | LAUNCHER_CMD | SERVICE_NAME | COORDINATION_DIR \
-            | STATE_PATH | MAINTENANCE_TIMEOUT | MAINTENANCE_ACK_TIMEOUT)
+            | STATE_PATH | MAINTENANCE_TIMEOUT | MAINTENANCE_ACK_TIMEOUT | SUPERVISOR_USER \
+            | COORDINATOR_USER | WATCHDOG_OPS_DIR | ROLES_CHECKOUT)
             printf -v "$key" '%s' "${line#*=}" ;;
         *) die "$file: riga non riconosciuta: $key (rieseguire setup-devloop.sh)" ;;
     esac
@@ -181,6 +232,9 @@ PIN_WAIT=600
 # Quanto maintenance end aspetta, dopo systemctl start, prima di controllare che il servizio sia
 # ancora attivo (#739): l'unità è Type=simple, e start riesce anche se il loop esce subito.
 START_CHECK=5
+# Quanto pause --roles-off aspetta, al più, che le sessioni aperte dei ruoli confermino la pausa
+# prima di chiuderle (#748).
+ROLES_OFF_WAIT=300
 
 # box_ready SOTTOCOMANDO SEZIONE: il servizio e la casella fra i ruoli del file del progetto, che
 # pause, resume (#685) e maintenance (#705) usano; SEZIONE è quella di ops/host/migrate.md che li
@@ -195,6 +249,7 @@ box_ready() {
     rest=$COORDINATION_DIR/rest
     pause_file=$rest/pause
     maintenance_file=$rest/maintenance
+    roles_off_file=$rest/roles-off
 }
 
 # rest_ready COSA SEZIONE: rest/ c'è, e con COORDINATION_DIR ha lo sticky bit (3770): senza, un
@@ -307,14 +362,16 @@ note() {
     logger -t devloop-maintenance -- "progetto $project: $1" 2>/dev/null || true
 }
 
-# role_waits RUOLO INIZIO: RUOLO aspetta in manutenzione, cioè la sua sveglia
-# (ops/host/role-wait.sh) ha scritto lo stato rest/<ruolo>, "<ora> manutenzione", non prima di
-# INIZIO, e tiene il suo lock rest/<ruolo>.lock (un lock condiviso non si ottiene). Il lock si
-# apre solo se è un file regolare: una FIFO di un ruolo fermerebbe il comando.
+# role_waits RUOLO INIZIO [MOTIVO]: RUOLO aspetta in manutenzione (o con MOTIVO: pausa, #748),
+# cioè la sua sveglia (ops/host/role-wait.sh) ha scritto lo stato rest/<ruolo>, "<ora>
+# manutenzione", non prima di INIZIO, e tiene il suo lock rest/<ruolo>.lock (un lock condiviso non
+# si ottiene). Il lock si apre solo se è un file regolare: una FIFO di un ruolo fermerebbe il
+# comando.
 role_waits() {
     local state=$rest/$1 lock=$rest/$1.lock at='' why=''
     [ -f "$state" ] && ! [ -L "$state" ] && read -r at why <"$state" 2>/dev/null || return 1
-    [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$2" ] && [ "$why" = manutenzione ] || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$2" ] && [ "$why" = "${3:-manutenzione}" ] \
+        || return 1
     [ -f "$lock" ] && ! [ -L "$lock" ] || return 1
     ! flock -n -s "$lock" true 2>/dev/null
 }
@@ -575,12 +632,288 @@ EOF
     set -- notify --key "roles-stopped:$project:$a_since" "$a_text"
 fi
 
-# La pausa e la ripresa dell'operatore (#685), come root.
+# I ruoli spenti per ordine dell'operatore (#748), la sezione di ops/host/migrate.md che porta i
+# valori del file del progetto che usano.
+ROLES_OFF_SECTION="I ruoli spenti per ordine dell'operatore (#748)"
+
+# roles_off_valid [MINE]: lo stato dei ruoli spenti (#748) c'è, un file regolare e non un link, di
+# root (MINE: appena scritto da questo comando), "<inizio> ruoli-spenti <ruoli>" ("-" senza
+# ruoli), oppure il registro di una chiusura non finita, "<inizio> ruoli-in-chiusura <ruoli>": i
+# ruoli di cui pause --roles-off chiude la sessione, scritto prima della prima chiusura. Il
+# watchdog dei ruoli, la sentinella e check-host.sh non prendono il registro per i ruoli spenti;
+# un nuovo pause --roles-off e resume vi ritrovano le sessioni già chiuse. In r_start, r_word e
+# r_roles. Il file di un altro utente, un ruolo compreso, non lo è.
+roles_off_valid() {
+    r_start='' r_word='' r_roles=''
+    [ -f "$roles_off_file" ] && ! [ -L "$roles_off_file" ] || return 1
+    [ "${1:-}" = mine ] || [ "$(stat -c %u -- "$roles_off_file")" = 0 ] || return 1
+    read -r r_start r_word r_roles <"$roles_off_file" && [[ $r_start =~ ^[0-9]{1,12}$ ]] \
+        && [[ $r_word =~ ^ruoli-(spenti|in-chiusura)$ ]] \
+        && [[ $r_roles =~ ^(-|(supervisor|coordinator)( (supervisor|coordinator))?)$ ]]
+}
+
+# write_roles_off PAROLA INIZIO RUOLI: scrive come root lo stato dei ruoli spenti (PAROLA
+# ruoli-spenti) o il registro della chiusura (ruoli-in-chiusura), 644, e verifica che sia quello
+# scritto; RUOLI vuoto è "-". mv -T, come per la pausa: un link al suo posto è sostituito, non
+# seguito. 1 se non lo scrive.
+write_roles_off() {
+    local tmp roles=$3
+    [ -n "$roles" ] || roles=-
+    tmp=$(mktemp "$rest/.roles-off-XXXXXX") || return 1
+    if ! { printf '%s %s %s\n' "$2" "$1" "$roles" >"$tmp" \
+            && chmod 644 "$tmp" && mv -f -T -- "$tmp" "$roles_off_file"; }; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    roles_off_valid mine && [ "$r_word" = "$1" ] && [ "$r_start" = "$2" ]
+}
+
+# roles_ready SOTTOCOMANDO: gli utenti dei ruoli nel file del progetto (#748), che SOTTOCOMANDO usa.
+roles_ready() {
+    local key
+    for key in SUPERVISOR_USER COORDINATOR_USER; do
+        [[ ${!key} =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "${!key}" != root ] \
+            || die "$file: manca $key, o non è valido, che $1 usa: rieseguire setup-devloop.sh (ops/host/migrate.md, \"$ROLES_OFF_SECTION\")"
+    done
+}
+
+# role_user RUOLO: l'utente del ruolo, dal file del progetto.
+role_user() {
+    if [ "$1" = supervisor ]; then printf '%s' "$SUPERVISOR_USER"; else printf '%s' "$COORDINATOR_USER"; fi
+}
+
+# role_session RUOLO: la sessione tmux che start-role.sh avvia per il ruolo (#629):
+# devloop-<ruolo>-<progetto>, devloop-<ruolo> per l'installazione senza PROJECT (_default).
+role_session() {
+    if [ "$project" = _default ]; then printf 'devloop-%s' "$1"; else printf 'devloop-%s-%s' "$1" "$project"; fi
+}
+
+# session_open RUOLO: la sessione del ruolo è aperta (tmux has-session, come l'utente del ruolo,
+# che non cambia nulla). Un utente che non esiste non ha sessioni.
+session_open() {
+    local user
+    user=$(role_user "$1")
+    id -u "$user" >/dev/null 2>&1 || return 1
+    sudo -u "$user" -H -- tmux has-session -t "=$(role_session "$1")" >/dev/null 2>&1
+}
+
+# roles_off_now: pause --roles-off (#748), con la pausa già scritta (il suo inizio in start) e il
+# servizio fermo. Aspetta al più ROLES_OFF_WAIT secondi che ogni sessione aperta dei ruoli confermi
+# la pausa (lo stato "<ora> pausa" della sua sveglia, non prima della pausa, e il suo lock tenuto),
+# ricontrollandole tutte a ogni giro: un ruolo che ha confermato può essere svegliato dalla
+# sentinella mentre si aspetta l'altro, e si torna ad aspettarlo. Con tutte le conferme scrive il
+# registro della chiusura (ruoli-in-chiusura, con i ruoli da chiudere e quelli di un registro o di
+# uno stato di prima, di cui tiene l'inizio), poi chiude con tmux kill-session le sole sessioni del
+# progetto, ricontrollando la conferma di ciascuna subito prima, e verifica che non ci siano più;
+# le sessioni assenti sono già chiuse. A chiusura completata scrive lo stato dei ruoli spenti.
+# Senza una conferma, o con una sessione che non si chiude, la pausa resta, nessuna chiusura
+# forzata, ed esce con un errore; il registro resta, e un nuovo pause --roles-off o resume vi
+# ritrovano le sessioni già chiuse.
+roles_off_now() {
+    local role user session open='' pending='' prev='' first=1 remaining left closed='' prior=''
+    local kept='' recorded=0 deadline
+    if roles_off_valid; then
+        kept=$r_start
+        [ "$r_roles" = - ] || prior=$r_roles
+        if [ "$r_word" = ruoli-spenti ]; then
+            printf 'devloop: i ruoli del progetto %s sono già spenti dal %s\n' "$project" "$(utc "$kept")"
+        else
+            printf 'devloop: una chiusura dei ruoli del progetto %s non è finita (dal %s, ruoli: %s): la riprendo\n' \
+                "$project" "$(utc "$kept")" "$r_roles"
+        fi
+    fi
+    [ -n "$kept" ] || kept=$(date +%s)
+    for role in supervisor coordinator; do
+        session=$(role_session "$role")
+        if session_open "$role"; then
+            open="$open $role"
+        else
+            printf 'devloop: nessuna sessione %s di %s: il %s è già spento\n' \
+                "$session" "$(role_user "$role")" "$role"
+        fi
+    done
+    for role in supervisor coordinator; do
+        [[ " $prior $open " == *" $role "* ]] && closed="$closed $role"
+    done
+    closed=${closed# }
+    remaining=$open
+    deadline=$((SECONDS + ROLES_OFF_WAIT))
+    while [ -n "$remaining" ]; do
+        pending=''
+        for role in $remaining; do
+            role_waits "$role" "$start" pausa || pending="$pending $role"
+        done
+        if [ "$first" = 1 ]; then
+            if [ -n "$pending" ]; then
+                printf 'devloop: aspetto al più %ss che%s confermino la pausa (la sveglia in pausa con il suo lock)\n' \
+                    "$ROLES_OFF_WAIT" "$pending"
+            fi
+        else
+            for role in $remaining; do
+                if [[ " $prev " == *" $role "* ]] && [[ " $pending " != *" $role "* ]]; then
+                    printf 'devloop: il %s aspetta in pausa\n' "$role"
+                elif [[ " $prev " != *" $role "* ]] && [[ " $pending " == *" $role "* ]]; then
+                    printf 'devloop: il %s non aspetta più in pausa (svegliato): aspetto che ci torni\n' "$role"
+                fi
+            done
+        fi
+        first=0
+        prev=$pending
+        if [ -z "$pending" ]; then
+            if [ "$recorded" = 0 ]; then
+                write_roles_off ruoli-in-chiusura "$kept" "$closed" \
+                    || die "non scrivo il registro della chiusura $roles_off_file: nessuna sessione chiusa ora, il progetto $project resta in pausa con i ruoli accesi; ripetere devloop --project $project pause --roles-off"
+                recorded=1
+            fi
+            left=''
+            for role in $remaining; do
+                # La conferma subito prima della chiusura: il ruolo può essersi svegliato.
+                if ! role_waits "$role" "$start" pausa; then
+                    printf 'devloop: il %s non aspetta più in pausa (svegliato): aspetto che ci torni\n' "$role"
+                    left="$left $role"
+                    continue
+                fi
+                user=$(role_user "$role")
+                session=$(role_session "$role")
+                sudo -u "$user" -H -- tmux kill-session -t "=$session" >/dev/null 2>&1 || true
+                if session_open "$role"; then
+                    die "la sessione $session di $user non si è chiusa (tmux kill-session): il progetto $project resta in pausa, i ruoli non sono spenti; chiuderla (sudo -u $user -H tmux kill-session -t =$session) e ripetere devloop --project $project pause --roles-off (il registro $roles_off_file tiene le sessioni già chiuse, che anche resume riavvia)"
+                fi
+                printf 'devloop: sessione %s di %s chiusa\n' "$session" "$user"
+            done
+            remaining=$left
+            pending=$left
+            prev=$left
+            [ -n "$remaining" ] || break
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            for role in $pending; do
+                printf 'devloop: il %s non ha confermato la pausa: entrarci con sudo -u %s -H tmux attach -t %s\n' \
+                    "$role" "$(role_user "$role")" "$(role_session "$role")" >&2
+            done
+            if [ "$recorded" = 1 ] || [ -n "$prior" ]; then
+                die "non hanno confermato la pausa entro ${ROLES_OFF_WAIT}s:$pending; il progetto $project resta in pausa, i ruoli non sono spenti, e il registro $roles_off_file tiene le sessioni già chiuse, che anche resume riavvia. Ripetere devloop --project $project pause --roles-off quando aspettano in pausa"
+            fi
+            die "non hanno confermato la pausa entro ${ROLES_OFF_WAIT}s:$pending; nessuna sessione chiusa: il progetto $project resta in pausa con i ruoli accesi. Ripetere devloop --project $project pause --roles-off quando aspettano in pausa"
+        fi
+        sleep 1
+    done
+    write_roles_off ruoli-spenti "$kept" "$closed" \
+        || die "non scrivo lo stato dei ruoli spenti $roles_off_file: le sessioni sono chiuse, ma il watchdog dei ruoli le segnala; ripetere devloop --project $project pause --roles-off"
+    printf 'devloop: ruoli del progetto %s spenti per ordine dell'"'"'operatore dal %s (sessioni chiuse: %s)\n' \
+        "$project" "$(utc "$r_start")" "${closed:-nessuna}"
+}
+
+# operator_owned PERCORSO: PERCORSO è di root o dell'operatore che esegue il comando con sudo
+# (SUDO_UID), e il gruppo e gli altri non lo scrivono: resume vi esegue start-role.sh come root
+# (#748), come l'operatore lo esegue a mano dal suo checkout.
+operator_owned() {
+    local owner mode
+    read -r owner mode < <(stat -c '%u %a' "$1" 2>/dev/null) || return 1
+    { [ "$owner" = 0 ] || { [[ ${SUDO_UID:-} =~ ^[0-9]+$ ]] && [ "$owner" = "$SUDO_UID" ]; }; } \
+        && ! (( 8#$mode & 8#022 ))
+}
+
+# checkout_why [mailbox]: perché root non esegue start-role.sh del checkout dell'operatore
+# (ROLES_CHECKOUT) con i parametri del progetto della copia di root (WATCHDOG_OPS_DIR/params.env),
+# in why; vuoto se lo esegue. Con mailbox, anche mailbox.sh del checkout (#753). Imposta script,
+# params e mailbox.
+checkout_why() {
+    local path extra=()
+    why=''
+    script="${ROLES_CHECKOUT:-<checkout>}/ops/host/start-role.sh"
+    mailbox="${ROLES_CHECKOUT:-<checkout>}/ops/host/mailbox.sh"
+    params="${WATCHDOG_OPS_DIR:-<WATCHDOG_OPS_DIR>}/params.env"
+    [ "${1:-}" != mailbox ] || extra=("$mailbox")
+    if ! [[ $ROLES_CHECKOUT =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+        why="manca ROLES_CHECKOUT, il checkout dell'operatore da cui riavviarle, in $file (ops/params.env e setup-devloop.sh, ops/host/migrate.md, \"$ROLES_OFF_SECTION\")"
+    elif ! [[ $WATCHDOG_OPS_DIR =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+        why="manca WATCHDOG_OPS_DIR, la copia di root dei parametri del progetto, in $file (rieseguire setup-devloop.sh, ops/host/migrate.md, \"$ROLES_OFF_SECTION\")"
+    else
+        for path in "$ROLES_CHECKOUT" "$ROLES_CHECKOUT/ops" "$ROLES_CHECKOUT/ops/host" "$script" \
+            "$ROLES_CHECKOUT/ops/lib.sh" "$params" "${extra[@]}"; do
+            if ! operator_owned "$path"; then
+                why="$path non c'è, o non è di root o dell'operatore, o il gruppo o altri lo scrivono: root non vi esegue start-role.sh"
+                break
+            fi
+        done
+    fi
+}
+
+# start_roles RUOLO...: resume (#748) riavvia le sessioni dei ruoli spenti con start-role.sh del
+# checkout dell'operatore (ROLES_CHECKOUT), con i parametri del progetto della copia di root
+# (WATCHDOG_OPS_DIR/params.env): start-role.sh aspetta il primo battito del ruolo (#745). Una
+# sessione già aperta non si riavvia. In failed i ruoli non riavviati, in retry i comandi per
+# riprovare.
+start_roles() {
+    local role
+    failed='' retry=''
+    checkout_why
+    for role in "$@"; do
+        if [[ $(role_user "$role") =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && session_open "$role"; then
+            printf 'devloop: la sessione %s del %s è già aperta: non la riavvio\n' \
+                "$(role_session "$role")" "$role"
+            continue
+        fi
+        if [ -z "$why" ]; then
+            printf 'devloop: riavvio il %s: %s\n' "$role" "$script"
+            if bash "$script" --params "$params" "$role"; then
+                continue
+            fi
+        else
+            printf 'devloop: non riavvio il %s: %s\n' "$role" "$why" >&2
+        fi
+        failed="$failed $role"
+        retry="$retry
+  sudo bash $script --params $params $role"
+    done
+}
+
+# roles_failed: dopo resume (#748), i ruoli che non ha riavviato e i comandi per riprovare; 1 se
+# ce ne sono. La pausa e lo stato sono già tolti: il watchdog dei ruoli li segnala finché non
+# ripartono.
+roles_failed() {
+    [ -n "$failed" ] || return 0
+    printf 'devloop: le sessioni di%s non sono ripartite: la pausa è tolta, avviarle a mano (il watchdog dei ruoli le segnala finché non ripartono):%s\n' \
+        "$failed" "$retry" >&2
+    return 1
+}
+
+# La pausa e la ripresa dell'operatore (#685), come root; i ruoli spenti (#748).
 case $1 in
     pause | resume)
-        [ $# -eq 1 ] || die "$1 non vuole argomenti"
+        roles_off=0
+        if [ "$1" = pause ] && [ $# -eq 2 ] && [ "$2" = --roles-off ]; then
+            roles_off=1
+        elif [ $# -ne 1 ]; then
+            if [ "$1" = pause ]; then
+                die 'pause non vuole argomenti, salvo --roles-off'
+            fi
+            die "$1 non vuole argomenti"
+        fi
         box_ready "$1" "La pausa dell'operatore (#685)"
         if [ "$1" = resume ]; then
+            # I ruoli spenti (#748): prima le sessioni, con la pausa e lo stato ancora lì, così
+            # i ruoli ripartono in pausa e nessuno segnala il loro avvio; poi lo stato, la pausa
+            # e il servizio, e i ruoli si svegliano come gli altri alla ripresa. Solo i ruoli
+            # dello stato di root: il file di un altro utente non riavvia nulla, e si toglie. Anche
+            # quelli del registro di una chiusura non finita: le sessioni che ha già chiuso.
+            failed='' retry=''
+            if roles_off_valid; then
+                if [ "$r_word" = ruoli-spenti ]; then
+                    printf 'devloop: ruoli del progetto %s spenti dal %s (sessioni chiuse: %s)\n' \
+                        "$project" "$(utc "$r_start")" "$r_roles"
+                else
+                    printf 'devloop: una chiusura dei ruoli del progetto %s non è finita (dal %s, ruoli: %s): riavvio le sessioni chiuse\n' \
+                        "$project" "$(utc "$r_start")" "$r_roles"
+                fi
+                # shellcheck disable=SC2086  # i ruoli, separati da spazi
+                [ "$r_roles" = - ] || start_roles $r_roles
+            fi
+            if [ -e "$roles_off_file" ] || [ -L "$roles_off_file" ]; then
+                rm -f -- "$roles_off_file" || die "non tolgo lo stato dei ruoli spenti $roles_off_file"
+                printf 'devloop: stato dei ruoli spenti del progetto %s tolto\n' "$project"
+            fi
             # Prima la pausa, poi il servizio: devloop run non parte finché la pausa c'è.
             if [ -e "$pause_file" ] || [ -L "$pause_file" ]; then
                 rm -f -- "$pause_file" || die "non tolgo la pausa $pause_file"
@@ -592,12 +925,26 @@ case $1 in
             if maintenance_valid; then
                 printf 'devloop: il progetto %s è in manutenzione (%s): %s resta fermo fino a devloop --project %s maintenance end\n' \
                     "$project" "$(maintenance_text)" "$SERVICE_NAME" "$project"
+                roles_failed || exit 2
                 exit 0
             fi
-            systemctl start "$SERVICE_NAME" \
-                || die "systemctl start $SERVICE_NAME non riuscito: la pausa è tolta, il servizio no (journalctl -u $SERVICE_NAME)"
+            systemctl start "$SERVICE_NAME" || {
+                roles_failed || true
+                die "systemctl start $SERVICE_NAME non riuscito: la pausa è tolta, il servizio no (journalctl -u $SERVICE_NAME)"
+            }
             printf 'devloop: %s avviato; i ruoli in pausa si svegliano\n' "$SERVICE_NAME"
+            roles_failed || exit 2
             exit 0
+        fi
+        # I ruoli spenti (#748): prima di toccare la pausa, ciò che li impedisce.
+        if [ "$roles_off" = 1 ]; then
+            roles_ready 'pause --roles-off'
+            if maintenance_valid; then
+                die "il progetto $project è in manutenzione ($(maintenance_text)): i ruoli aspettano in manutenzione, non in pausa, e non si spengono; dopo devloop --project $project maintenance end, ripetere devloop --project $project pause --roles-off"
+            fi
+            if [ -d "$roles_off_file" ] && ! [ -L "$roles_off_file" ]; then
+                die "$roles_off_file è una directory, non lo stato dei ruoli spenti: toglierla (l'ha creata un altro utente) e ripetere devloop --project $project pause --roles-off"
+            fi
         fi
         rest_ready 'la pausa' "La pausa dell'operatore (#685)"
         # Una directory al posto della pausa (non l'ha scritta root): mv la prenderebbe come
@@ -628,11 +975,863 @@ case $1 in
             "$SERVICE_NAME"
         systemctl stop "$SERVICE_NAME" \
             || die "systemctl stop $SERVICE_NAME non riuscito: la pausa c'è, e devloop run non avvia altri tick (journalctl -u $SERVICE_NAME)"
+        if [ "$roles_off" = 1 ]; then
+            roles_off_now
+            printf 'devloop: %s fermo e i ruoli spenti; per riprendere: devloop --project %s resume, che riavvia le sessioni\n' \
+                "$SERVICE_NAME" "$project"
+            exit 0
+        fi
         printf 'devloop: %s fermo e i ruoli in pausa; per riprendere: devloop --project %s resume\n' \
             "$SERVICE_NAME" "$project"
         exit 0
         ;;
 esac
+
+# I ruoli esterni al servizio e la loro CLI (#753; ADR 0002, decisioni riservate all'operatore,
+# modificata il 2026-12-01 da #753), come root: solo l'operatore, nessun ruolo ha una regola di
+# sudo per questo comando. Supervisore e coordinatore, e la sola sessione dell'agent dell'host; i
+# ruoli interni del servizio (implementer, reviewer, controllo di prontezza, advisory, conclave)
+# restano fuori. Cambia solo [roles.supervisor] e [roles.coordinator] dell'overlay
+# (STATE_PATH/config.local.toml): name, kind, provider e model; l'app GitHub del ruolo non cambia.
+#
+# - status: per ciascun ruolo la CLI e il modello della tabella (o spento), la sessione, lo stop.
+# - stop RUOLO: lo stop deciso dall'operatore, senza toccare la configurazione. Scrive come root
+#   COORDINATION_DIR/rest/<ruolo>.stopped ("<ora> fermato <autore>", 644, come la pausa), poi
+#   chiude la sessione e i processi residui della sua CLI. Il ruolo resta acceso: il watchdog lo
+#   riporta fermo, con la causa «fermato dall'operatore».
+# - start RUOLO: controlla i prerequisiti della CLI della tabella, toglie lo stop e avvia la
+#   sessione con start-role.sh, che aspetta il primo battito (#745).
+# - switch RUOLO --cli --model [--provider]: controlla i prerequisiti della CLI nuova per l'utente
+#   del ruolo (start-role.sh --check: installata, login, fiducia nella directory di lavoro, modo di
+#   approvazione ammesso) e che i processi residui della CLI di prima siano attribuibili alla
+#   sessione del progetto; se manca qualcosa esce senza cambiare nulla, con il passo da fare.
+#   Poi salva una copia dell'overlay (config.local.toml.role-<ora>-<azione>-<ruolo>.bak, accanto),
+#   cambia la tabella, riavvia il servizio (systemctl stop, che aspetta la fine del tick e delle
+#   azioni in corso, poi start; durante la pausa dell'operatore resta fermo e legge l'overlay alla
+#   ripresa), chiude la sessione e i processi residui della CLI di prima e avvia la sessione
+#   nuova, aspettando il primo battito. agy non è ammessa per supervisore e coordinatore.
+# - switch host --cli --model: sostituisce la sola sessione dell'agent dell'host, dell'utente
+#   dell'operatore (SUDO_USER, come start-role.sh), senza toccare overlay e servizio e senza
+#   battiti; si rifiuta se l'utente dell'operatore non si determina. I processi dell'utente
+#   dell'operatore fuori dalla sessione non si terminano.
+# - disable coordinator: salva la copia, toglie [roles.coordinator], riavvia il servizio, chiude
+#   la sessione, archivia (done/) i messaggi non letti di to-coordinator/ e scrive al supervisore
+#   che il progetto gira senza coordinatore (#751, il runbook «Without the coordinator»), con i
+#   messaggi archiviati; il riepilogo all'operatore. enable coordinator fa l'inverso: la tabella da
+#   l'ultima copia che la contiene, con --cli e --model che ne cambiano solo le quattro chiavi (o
+#   le sole quattro chiavi, senza copia), il servizio, la sessione con il
+#   battito, e il messaggio al supervisore. Si rifiutano durante la pausa (il servizio fermo non
+#   scrive i ruoli accesi che il watchdog legge). Solo il coordinatore: un progetto senza il
+#   supervisore non c'è.
+# Tutti si rifiutano durante la manutenzione e con i ruoli spenti (#748). --dry-run mostra i
+# controlli (che girano, e non cambiano nulla) e i passi, senza eseguirli.
+# Processi residui: si terminano solo quelli attribuibili alla sessione del progetto, cioè i suoi
+# processi, e quelli della CLI di prima dell'utente del ruolo venuti da lei, con la sua
+# DEVLOOP_ROLE_SESSION nell'ambiente (start-role.sh la mette nella sessione, e i demoni la
+# ereditano). Quelli venuti da un'altra sessione dei ruoli restano: un utente per insieme di app
+# può servire più progetti. Un processo della CLI senza la sessione da cui viene ha
+# un'appartenenza incerta, anche quando l'utente non ha altre sessioni aperte, e il comando
+# rifiuta prima di cambiare qualcosa, dicendo l'intervento a mano. Un cambio fallito a metà non si ripristina da solo: il
+# comando si ferma, esce con 2 e scrive nell'output e nel journal (logger -t devloop-role) la
+# copia, i passi fatti e quello fallito; start-role.sh lascia aperta la sessione per la diagnosi.
+# I messaggi non stampano token né credenziali (i controlli ne leggono solo la forma), e quelli
+# scritti nelle caselle non hanno percorsi dell'host.
+ROLE_SECTION="Il cambio di CLI dei ruoli (#753)"
+# Quanto role aspetta, al più, che escano i processi residui dopo SIGTERM, prima di SIGKILL.
+ROLE_KILL_WAIT=10
+# Dove si legge l'ambiente dei processi (proc_session).
+ROLE_PROC=/proc
+
+# rnote TESTO: una riga dell'output e del journal (logger -t devloop-role), con il progetto.
+rnote() {
+    printf 'devloop: %s\n' "$1"
+    logger -t devloop-role -- "progetto $project: $1" 2>/dev/null || true
+}
+
+# rdie TESTO: l'errore, anche nel journal; esce con 2.
+rdie() {
+    logger -t devloop-role -- "progetto $project: errore: $1" 2>/dev/null || true
+    die "$1"
+}
+
+# overlay_tool OPERAZIONE FILE RUOLO [ARGOMENTI...]: [roles.RUOLO] di FILE, un overlay o una sua
+# copia, letto come check-host.sh, con tomllib, senza eseguirne nulla.
+# - get: stampa "kind model provider name"; esce con 4 senza la tabella.
+# - set NUOVO CHIAVE=VALORE...: scrive in NUOVO FILE con quelle chiavi della tabella cambiate,
+#   sul posto (i commenti e le altre chiavi restano).
+# - remove NUOVO: scrive in NUOVO FILE senza la tabella.
+# - add NUOVO (CHIAVE=VALORE... | --from COPIA [CHIAVE=VALORE...]): scrive in NUOVO FILE con la
+#   tabella in fondo, dalle chiavi o da quella di COPIA, con quelle chiavi cambiate (le altre,
+#   come max_merges_per_day, restano).
+# - latest: stampa la copia più recente (config.local.toml.role-*.bak della directory di FILE)
+#   che ha la tabella; esce con 4 senza.
+# - has-app: esce con 0 se FILE ha [apps.RUOLO].
+# Ogni scrittura si verifica rileggendo NUOVO: la tabella è quella voluta e il resto è identico;
+# altrimenti esce con 6 e il motivo. Esce con 3 su un file che non si legge, con 5 su roles.RUOLO
+# che non è una tabella; il motivo su stdout.
+overlay_tool() {
+    python3 -I -B - "$@" <<'EOF'
+import glob, json, os, re, sys, tomllib
+op, path, role, *rest = sys.argv[1:]
+
+
+def fail(code, text):
+    print(text)
+    sys.exit(code)
+
+
+def read(where):
+    try:
+        with open(where, 'rb') as fh:
+            raw = fh.read(1 << 20)
+        text = raw.decode('utf-8')
+        return text, tomllib.loads(text)
+    except FileNotFoundError:
+        fail(3, f'{where} non esiste')
+    except OSError as exc:
+        fail(3, f'{where} non si legge ({exc.strerror})')
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        fail(3, f'{where} non è un TOML valido ({exc})')
+
+
+def table(data, where):
+    roles = data.get('roles')
+    if not isinstance(roles, dict) or role not in roles:
+        return None
+    if not isinstance(roles[role], dict):
+        fail(5, f'{where}: roles.{role} non è una tabella; il comando cambia solo la tabella '
+                f'[roles.{role}]: correggerla a mano')
+    return roles[role]
+
+
+def without(data):
+    data = json.loads(json.dumps(data, default=str))
+    roles = data.get('roles')
+    if isinstance(roles, dict):
+        roles.pop(role, None)
+        if not roles:
+            data.pop('roles')
+    return data
+
+
+def toml(value):
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    fail(6, f'roles.{role}: un valore che il comando non scrive ({type(value).__name__}): '
+            'cambiare la tabella a mano')
+
+
+def pairs(items):
+    out = {}
+    for item in items:
+        key, _, value = item.partition('=')
+        out[key] = value
+    return out
+
+
+HEADER = re.compile(r'[ \t]*\[[ \t]*roles[ \t]*\.[ \t]*' + re.escape(role)
+                    + r'[ \t]*\][ \t]*(#.*)?\r?\n?')
+OTHER = re.compile(r'[ \t]*\[')
+
+
+def block(lines):
+    starts = [i for i, line in enumerate(lines) if HEADER.fullmatch(line)]
+    if len(starts) != 1:
+        return None
+    end = starts[0] + 1
+    while end < len(lines) and not OTHER.match(lines[end]):
+        end += 1
+    return starts[0], end
+
+
+def write(new_text, expected, old_data, dest):
+    try:
+        new = tomllib.loads(new_text)
+    except tomllib.TOMLDecodeError as exc:
+        fail(6, f'la modifica di [roles.{role}] non dà un TOML valido ({exc}): cambiarla a mano')
+    if without(new) != without(old_data) or table(new, path) != expected:
+        fail(6, f'la modifica di [roles.{role}] cambierebbe altro, o non dà la tabella voluta: '
+                'cambiarla a mano')
+    with open(dest, 'w', encoding='utf-8') as fh:
+        fh.write(new_text)
+
+
+if op == 'latest':
+    found = sorted(glob.glob(os.path.join(os.path.dirname(path), 'config.local.toml.role-*.bak')),
+                   reverse=True)
+    for copy in found:
+        try:
+            with open(copy, 'rb') as fh:
+                data = tomllib.load(fh)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        value = (data.get('roles') or {}).get(role) if isinstance(data.get('roles'), dict) else None
+        if isinstance(value, dict):
+            print(copy)
+            sys.exit(0)
+    sys.exit(4)
+text, data = read(path)
+current = table(data, path)
+if op == 'has-app':
+    apps = data.get('apps')
+    sys.exit(0 if isinstance(apps, dict) and isinstance(apps.get(role), dict) else 1)
+if op == 'get':
+    if current is None:
+        sys.exit(4)
+    fields = [current.get(key) for key in ('kind', 'model', 'provider', 'name')]
+    if not all(isinstance(f, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@-]*', f)
+               for f in fields):
+        fail(6, f'{path}: [roles.{role}] non ha kind, model, provider e name come il comando li '
+                'scrive: correggerla a mano')
+    print(*fields)
+    sys.exit(0)
+dest, *items = rest
+lines = text.splitlines(keepends=True)
+if op == 'set':
+    if current is None:
+        sys.exit(4)
+    where = block(lines)
+    if where is None:
+        fail(6, f'[roles.{role}] non è una sola tabella con la sua intestazione: cambiarla a mano')
+    start, end = where
+    expected = dict(current)
+    for key, value in pairs(items).items():
+        expected[key] = value
+        line = f'{key} = {toml(value)}\n'
+        key_line = re.compile(r'[ \t]*' + re.escape(key) + r'[ \t]*=')
+        for i in range(start + 1, end):
+            if key_line.match(lines[i]):
+                lines[i] = line
+                break
+        else:
+            lines.insert(start + 1, line)
+            end += 1
+    write(''.join(lines), expected, data, dest)
+elif op == 'remove':
+    if current is None:
+        sys.exit(4)
+    where = block(lines)
+    if where is None:
+        fail(6, f'[roles.{role}] non è una sola tabella con la sua intestazione: toglierla a mano')
+    start, end = where
+    # The comments and blank lines at the end of the block belong to what follows.
+    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')):
+        end -= 1
+    del lines[start:end]
+    write(''.join(lines), None, data, dest)
+elif op == 'add':
+    if current is not None:
+        fail(7, f'[roles.{role}] c\'è già')
+    if items[:1] == ['--from']:
+        _, copy = read(items[1])
+        expected = table(copy, items[1])
+        if expected is None:
+            fail(4, f'{items[1]} non ha [roles.{role}]')
+        expected = dict(expected)
+        expected.update(pairs(items[2:]))
+    else:
+        expected = pairs(items)
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    if lines and lines[-1].strip():
+        lines.append('\n')
+    lines.append(f'[roles.{role}]\n')
+    lines += [f'{key} = {toml(value)}\n' for key, value in expected.items()]
+    write(''.join(lines), expected, data, dest)
+else:
+    fail(2, f'operazione sconosciuta: {op}')
+EOF
+}
+
+# default_provider CLI: il fornitore della CLI, quello di [roles.<ruolo>] provider.
+default_provider() {
+    case $1 in
+        claude) printf anthropic ;;
+        codex) printf openai ;;
+        agy) printf google ;;
+    esac
+}
+
+# has_session UTENTE SESSIONE: la sessione tmux SESSIONE di UTENTE è aperta. Un utente che non
+# esiste non ha sessioni.
+has_session() {
+    id -u "$1" >/dev/null 2>&1 || return 1
+    sudo -u "$1" -H -- tmux has-session -t "=$2" >/dev/null 2>&1
+}
+
+# proc_session PID: la sessione dei ruoli da cui viene il processo PID, DEVLOOP_ROLE_SESSION del
+# suo ambiente (ROLE_PROC/PID/environ), che start-role.sh mette nella sessione e che la CLI e i
+# suoi demoni ereditano; nulla se non ce l'ha o non si legge.
+proc_session() {
+    local file=$ROLE_PROC/$1/environ
+    [ -r "$file" ] || return 0
+    { tr '\0' '\n' <"$file" 2>/dev/null \
+        | awk '/^DEVLOOP_ROLE_SESSION=/ { sub(/^[^=]*=/, ""); print; exit }'; } || true
+}
+
+# classify_procs UTENTE SESSIONE CLI: i processi di CLI di UTENTE fuori dalla sessione (quelli di
+# in_session esclusi), per appartenenza, separati da spazi: in mine quelli venuti dalla SESSIONE
+# del progetto, in foreign quelli venuti da un'altra sessione dei ruoli (un altro progetto dello
+# stesso utente: restano), in unknown quelli senza la sessione da cui vengono (appartenenza
+# incerta). L'assenza di altre sessioni tmux non prova nulla: i demoni sopravvivono alla loro.
+classify_procs() {
+    local user=$1 session=$2 cli=$3 pid mark
+    mine='' foreign='' unknown=''
+    [ -n "$cli" ] || return 0
+    for pid in $(cli_procs "$user" "$cli"); do
+        [[ " $in_session " == *" $pid "* ]] && continue
+        mark=$(proc_session "$pid")
+        if [ "$mark" = "$session" ]; then
+            mine="$mine $pid"
+        elif [ -n "$mark" ]; then
+            foreign="$foreign $pid"
+        else
+            unknown="$unknown $pid"
+        fi
+    done
+    mine=${mine# } foreign=${foreign# } unknown=${unknown# }
+}
+
+# cli_procs UTENTE CLI: i processi di UTENTE il cui programma, o il primo argomento (node …/claude),
+# è CLI, compresi i demoni come `codex app-server`: i pid, uno per riga.
+cli_procs() {
+    { ps -u "$1" -o pid=,args= 2>/dev/null || true; } | awk -v cli="$2" '{
+        for (i = 2; i <= 3 && i <= NF; i++) {
+            name = $i
+            sub(/.*\//, "", name)
+            if (name == cli) { print $1; break }
+        }
+    }'
+}
+
+# alive UTENTE PID...: i PID che sono ancora processi di UTENTE, separati da spazi.
+alive() {
+    local user=$1
+    shift
+    { ps -u "$user" -o pid= 2>/dev/null || true; } | awk -v want=" $* " '
+        { pid = $1 } index(want, " " pid " ") { printf "%s ", pid }' | sed 's/ *$//'
+}
+
+# session_pids UTENTE SESSIONE: i processi della sessione, i pannelli e i loro discendenti,
+# separati da spazi.
+session_pids() {
+    local panes
+    panes=$(sudo -u "$1" -H -- tmux list-panes -s -t "=$2" -F '#{pane_pid}' 2>/dev/null) || return 0
+    [ -n "$panes" ] || return 0
+    { ps -u "$1" -o pid=,ppid= 2>/dev/null || true; } | awk -v panes="$panes" '
+        BEGIN { n = split(panes, p, "\n"); for (i = 1; i <= n; i++) if (p[i] ~ /^[0-9]+$/) keep[p[i]] = 1 }
+        { parent[$1] = $2 }
+        END {
+            changed = 1
+            while (changed) {
+                changed = 0
+                for (c in parent) if (!(c in keep) && (parent[c] in keep)) { keep[c] = 1; changed = 1 }
+            }
+            for (k in keep) printf "%s ", k
+        }' | sed 's/ *$//'
+}
+
+# cleanup_check UTENTE SESSIONE CLI: prima di cambiare qualcosa, i processi residui della CLI di
+# prima sono attribuibili. In_session i processi della sessione; fuori, classify_procs. Un
+# processo di CLI fuori dalla sessione senza la sessione da cui viene ha un'appartenenza incerta
+# (può servire un altro progetto dello stesso utente, o venire da una sessione avviata prima di
+# #753): rifiuta, senza nessuna modifica, con l'intervento. Quelli di un'altra sessione restano.
+cleanup_check() {
+    local user=$1 session=$2 cli=$3
+    in_session=$(session_pids "$user" "$session")
+    classify_procs "$user" "$session" "$cli"
+    if [ -n "$unknown" ]; then
+        rdie "processi di $cli di $user fuori dalla sessione $session, senza la sessione dei ruoli da cui vengono ($unknown): possono servire un altro progetto di $user, o venire da una sessione avviata prima di #753, e il comando non li termina. Nessuna modifica: overlay, servizio e sessioni restano come sono. A mano: vedere i processi (ps -o pid,args -p ${unknown// /,}), terminare quelli residui di questo ruolo (sudo kill <pid>), poi ripetere il comando (ops/README.md, \"$ROLE_SECTION\")"
+    fi
+    if [ -n "$foreign" ]; then
+        printf 'devloop: processi di %s di %s venuti da un'"'"'altra sessione dei ruoli (%s): non sono di questo progetto, restano\n' \
+            "$cli" "$user" "$foreign"
+    fi
+    if [ -n "$mine" ]; then
+        printf 'devloop: processi di %s di %s fuori dalla sessione %s, venuti da lei (%s): residui di questo ruolo, si terminano dopo la chiusura della sessione\n' \
+            "$cli" "$user" "$session" "$mine"
+    fi
+}
+
+# close_role UTENTE SESSIONE CLI: chiude la sessione (tmux kill-session) e termina i processi
+# residui attribuibili: quelli della sessione rimasti, e quelli della CLI di prima venuti dalla
+# sessione (classify_procs), mai quelli di un'altra (SIGTERM, poi SIGKILL dopo ROLE_KILL_WAIT
+# secondi). 1, con il motivo in close_why, se la sessione non si chiude, se un processo ha
+# un'appartenenza incerta o se restano processi.
+close_role() {
+    local user=$1 session=$2 cli=$3 pids='' left='' deadline
+    close_why=''
+    if has_session "$user" "$session"; then
+        sudo -u "$user" -H -- tmux kill-session -t "=$session" >/dev/null 2>&1 || true
+        if has_session "$user" "$session"; then
+            close_why="la sessione $session di $user non si è chiusa (tmux kill-session)"
+            return 1
+        fi
+        rnote "sessione $session di $user chiusa"
+    else
+        printf 'devloop: nessuna sessione %s di %s: già chiusa\n' "$session" "$user"
+    fi
+    # shellcheck disable=SC2086  # i pid, separati da spazi
+    [ -z "$in_session" ] || pids=$(alive "$user" $in_session)
+    classify_procs "$user" "$session" "$cli"
+    if [ -n "$unknown" ]; then
+        close_why="processi di $cli di $user fuori dalla sessione, senza la sessione dei ruoli da cui vengono ($unknown): appartenenza incerta, non terminati"
+        return 1
+    fi
+    pids="$pids $mine"
+    pids=${pids# }
+    pids=${pids% }
+    if [ -z "$pids" ]; then
+        printf 'devloop: nessun processo residuo di %s\n' "$user"
+        return 0
+    fi
+    # Il programma kill, non quello di bash (env): come gli altri comandi, dal PATH.
+    # shellcheck disable=SC2086
+    env kill -TERM $pids 2>/dev/null || true
+    deadline=$((SECONDS + ROLE_KILL_WAIT))
+    # shellcheck disable=SC2086
+    while [ -n "$(alive "$user" $pids)" ] && [ "$SECONDS" -lt "$deadline" ]; do
+        sleep 1
+    done
+    # shellcheck disable=SC2086
+    left=$(alive "$user" $pids)
+    if [ -n "$left" ]; then
+        # shellcheck disable=SC2086
+        env kill -KILL $left 2>/dev/null || true
+        sleep 1
+        # shellcheck disable=SC2086
+        left=$(alive "$user" $left)
+    fi
+    if [ -n "$left" ]; then
+        close_why="processi residui di $user che non escono, neanche con SIGKILL: $left"
+        return 1
+    fi
+    rnote "processi residui di $user terminati: $pids"
+}
+
+# stopped_valid RUOLO: lo stop dell'operatore di RUOLO c'è, un file regolare di root, non un link,
+# "<ora> fermato <autore>" (ops_role_stopped di ops/lib.sh); in s_at e s_who.
+stopped_valid() {
+    local file=$rest/$1.stopped word=''
+    s_at='' s_who=''
+    [ -f "$file" ] && ! [ -L "$file" ] && [ "$(stat -c %u -- "$file")" = 0 ] || return 1
+    read -r s_at word s_who <"$file" && [[ $s_at =~ ^[0-9]{1,12}$ ]] && [ "$word" = fermato ]
+}
+
+# unstop RUOLO: toglie lo stop dell'operatore di RUOLO, se c'è.
+unstop() {
+    if [ -e "$rest/$1.stopped" ] || [ -L "$rest/$1.stopped" ]; then
+        rm -f -- "$rest/$1.stopped" || return 1
+        rnote "stop dell'operatore del $1 tolto"
+    fi
+}
+
+# restart_service: il servizio rilegge l'overlay, come stop + start: systemctl stop aspetta che
+# devloop finisca il tick e le azioni in corso. Durante la pausa dell'operatore resta fermo, e
+# legge l'overlay alla ripresa. 1, con il motivo in service_why, se non riparte.
+restart_service() {
+    service_why=''
+    if pause_valid; then
+        rnote "il progetto $project è in pausa dal $(utc "$start"): $SERVICE_NAME resta fermo, e legge l'overlay nuovo alla ripresa (devloop --project $project resume)"
+        return 0
+    fi
+    printf 'devloop: riavvio %s: devloop finisce il tick e le azioni in corso, poi si ferma e riparte con l'"'"'overlay nuovo\n' \
+        "$SERVICE_NAME"
+    if ! systemctl stop "$SERVICE_NAME"; then
+        service_why="systemctl stop $SERVICE_NAME non riuscito (journalctl -u $SERVICE_NAME)"
+        return 1
+    fi
+    if ! systemctl start "$SERVICE_NAME"; then
+        service_why="systemctl start $SERVICE_NAME non riuscito: il servizio è fermo (journalctl -u $SERVICE_NAME)"
+        return 1
+    fi
+    sleep "$START_CHECK"
+    if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+        service_why="$SERVICE_NAME non è attivo $START_CHECK secondi dopo l'avvio: controllare run.log dello state_dir e journalctl -u $SERVICE_NAME (l'overlay nuovo è valido?)"
+        return 1
+    fi
+    rnote "$SERVICE_NAME riavviato e attivo dopo $START_CHECK secondi, con l'overlay nuovo"
+}
+
+# half_failed TESTO: un cambio fallito dopo l'inizio delle modifiche: nessun ripristino
+# automatico. Scrive la copia, i passi fatti e quello fallito, ed esce con 2.
+half_failed() {
+    rdie "role $action $target interrotto: $1. Passi fatti:${steps:- nessuno}. Copia dell'overlay di prima: $backup. Nessun ripristino automatico: per il recupero a mano, o per tornare alla CLI di prima, ops/README.md, \"$ROLE_SECTION\""
+}
+
+# overlay_change OPERAZIONE [ARGOMENTI...]: salva la copia dell'overlay (in backup), poi lo
+# cambia con overlay_tool, da un temporaneo accanto con il suo proprietario e il suo modo.
+overlay_change() {
+    local tmp out
+    backup="$overlay.role-$(date -u +%Y%m%dT%H%M%SZ)-$action-$target.bak"
+    [ ! -e "$backup" ] || backup="${backup%.bak}-$$.bak"
+    cp -p -- "$overlay" "$backup" || rdie "non salvo la copia dell'overlay in $backup: nessuna modifica"
+    rnote "copia dell'overlay salvata: $backup"
+    tmp=$(mktemp "$STATE_PATH/.config.local.toml.role-XXXXXX") \
+        || rdie "non scrivo in $STATE_PATH: l'overlay resta com'era (copia: $backup)"
+    if out=$(overlay_tool "$1" "$overlay" "$target" "$tmp" "${@:2}") \
+        && chown --reference="$overlay" -- "$tmp" && chmod --reference="$overlay" -- "$tmp" \
+        && mv -f -T -- "$tmp" "$overlay"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    rdie "l'overlay non si cambia${out:+: $out}; resta com'era (copia: $backup)"
+}
+
+# role_check RUOLO [CLI]: i prerequisiti della CLI (della tabella, o CLI) per l'utente del ruolo,
+# con start-role.sh --check del checkout dell'operatore; se manca qualcosa esce senza modifiche.
+role_check() {
+    printf 'devloop: controllo i prerequisiti di %s per il %s\n' "${2:-la CLI di [roles.$1]}" "$1"
+    if ! bash "$script" --params "$params" --check ${2:+--cli "$2"} "$1"; then
+        rdie "nessuna modifica: ${2:-la CLI di [roles.$1]} non è pronta per il $1 ($(role_user "$1")); fare i passi indicati sopra (ops/README.md, \"Preparare una CLI per un ruolo\") e ripetere"
+    fi
+}
+
+# send_to RUOLO TESTO: un messaggio nella casella di RUOLO, con mailbox.sh del checkout
+# dell'operatore come root (il mittente è root, l'operatore). 1 se non lo scrive.
+send_to() {
+    printf '%s\n' "$2" | bash "$mailbox" --params "$params" send --to "$1" >/dev/null
+}
+
+if [ "$1" = role ]; then
+    action=${2:-}
+    [ $# -lt 2 ] || shift 2
+    target='' cli='' model='' provider='' dry=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --cli | --model | --provider)
+                [ $# -ge 2 ] || die "$1 vuole un valore"
+                case $1 in
+                    --cli) cli=$2 ;;
+                    --model) model=$2 ;;
+                    --provider) provider=$2 ;;
+                esac
+                shift 2
+                ;;
+            --dry-run) dry=1; shift ;;
+            supervisor | coordinator | host)
+                [ -z "$target" ] || die "un solo ruolo per volta: $target e $1"
+                target=$1
+                shift
+                ;;
+            *) die "role: argomento sconosciuto: '$1' (devloop --help)" ;;
+        esac
+    done
+    case $action in
+        status)
+            [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] || die 'role status non vuole argomenti'
+            ;;
+        start | stop)
+            [ "$target" = supervisor ] || [ "$target" = coordinator ] \
+                || die "role $action vuole supervisor o coordinator"
+            [ -z "$cli$model$provider" ] \
+                || die "role $action non vuole --cli, --model né --provider: la CLI è quella di [roles.$target] (per cambiarla: role switch)"
+            ;;
+        switch)
+            [ -n "$target" ] || die 'role switch vuole supervisor, coordinator o host'
+            [ -n "$cli" ] && [ -n "$model" ] || die 'role switch vuole --cli e --model'
+            [ "$target" != host ] || [ -z "$provider" ] \
+                || die "role switch host non vuole --provider: l'agent dell'host non ha una tabella"
+            ;;
+        disable | enable)
+            [ "$target" = coordinator ] \
+                || die "role $action vale solo per il coordinatore: il progetto senza coordinatore è quello di #751 (il runbook del supervisore, \"Without the coordinator\"); un progetto senza il supervisore non c'è"
+            if [ "$action" = disable ]; then
+                [ -z "$cli$model$provider" ] || die 'role disable non vuole --cli, --model né --provider'
+            else
+                { [ -n "$cli" ] && [ -n "$model" ]; } || [ -z "$cli$model$provider" ] \
+                    || die 'role enable vuole --cli e --model insieme, o nessuno dei due (la tabella dell'"'"'ultima copia dell'"'"'overlay)'
+            fi
+            ;;
+        '') die 'role vuole status, start, stop, switch, disable o enable (devloop --help)' ;;
+        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, disable o enable)" ;;
+    esac
+    if [ -n "$cli" ]; then
+        case $cli in
+            claude | codex) ;;
+            agy)
+                [ "$target" = host ] \
+                    || die "agy non è ammessa per il $target finché non è provata (ADR 0002, decisioni riservate all'operatore, modificata il 2026-12-01 da #753): scegliere claude o codex"
+                ;;
+            *) die "CLI sconosciuta: '$cli' (claude, codex o agy)" ;;
+        esac
+        [[ $model =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || die "modello non valido: '$model'"
+        [ -n "$provider" ] || provider=$(default_provider "$cli")
+        [[ $provider =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || die "fornitore non valido: '$provider'"
+    fi
+    author=${SUDO_USER:-root}
+    [[ $author =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || author=root
+    steps='' backup=''
+
+    # La sola sessione dell'agent dell'host (#753, punto 1 della decisione dell'operatore): con
+    # l'utente dell'operatore che lancia il comando con sudo, come start-role.sh.
+    if [ "$target" = host ]; then
+        operator=${SUDO_USER:-}
+        [[ $operator =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$operator" != root ] \
+            || die "role switch host: l'utente dell'operatore non si determina (SUDO_USER): lanciare devloop con sudo dal proprio utente, quello della sessione dell'agent dell'host"
+        checkout_why
+        [ -z "$why" ] || die "$why"
+        session=$(role_session host)
+        printf 'devloop: controllo i prerequisiti di %s per l'"'"'agent dell'"'"'host (%s)\n' "$cli" "$operator"
+        bash "$script" --params "$params" --check --cli "$cli" host \
+            || rdie "nessuna modifica: $cli non è pronta per l'agent dell'host ($operator); fare i passi indicati sopra e ripetere"
+        if [ "$dry" = 1 ]; then
+            printf 'devloop: [dry-run] chiuderei la sessione %s di %s, se aperta (i processi di %s fuori dalla sessione restano)\n' "$session" "$operator" "$operator"
+            printf 'devloop: [dry-run] avvierei la sessione con %s --params %s --cli %s --model %s host\n' "$script" "$params" "$cli" "$model"
+            exit 0
+        fi
+        if has_session "$operator" "$session"; then
+            sudo -u "$operator" -H -- tmux kill-session -t "=$session" >/dev/null 2>&1 || true
+            ! has_session "$operator" "$session" \
+                || rdie "la sessione $session di $operator non si è chiusa (tmux kill-session): nessuna sessione nuova avviata"
+            rnote "sessione $session di $operator chiusa"
+        fi
+        bash "$script" --params "$params" --cli "$cli" --model "$model" host \
+            || rdie "role switch host: la sessione con $cli non è partita (la sessione di prima è chiusa): start-role.sh ha detto perché; per riprovare: sudo bash $script --params $params --cli <cli> --model <modello> host"
+        rnote "role switch host ($author): sessione $session di $operator con $cli, modello $model"
+        exit 0
+    fi
+
+    box_ready "role $action" "$ROLE_SECTION"
+    roles_ready "role $action"
+    [[ $STATE_PATH =~ ^/[A-Za-z0-9._/-]+$ ]] \
+        || die "$file: manca STATE_PATH, o non è valido, che role $action usa: rieseguire setup-devloop.sh (ops/host/migrate.md, \"$ROLE_SECTION\")"
+    overlay=$STATE_PATH/config.local.toml
+
+    if [ "$action" = status ]; then
+        for role in supervisor coordinator; do
+            if line=$(overlay_tool get "$overlay" "$role"); then
+                read -r k m p n <<<"$line"
+                conf="[roles.$role] $n: CLI $k, modello $m, fornitore $p"
+            elif [ $? = 4 ]; then
+                conf="spento (l'overlay non ha [roles.$role])"
+            else
+                conf="[roles.$role] non si legge: $line"
+            fi
+            if session_open "$role"; then
+                sess="sessione $(role_session "$role") di $(role_user "$role") aperta"
+            else
+                sess="nessuna sessione $(role_session "$role") di $(role_user "$role")"
+            fi
+            stop=''
+            if [ -d "$rest" ] && stopped_valid "$role"; then
+                stop="; fermato dall'operatore alle $(utc "$s_at") ($s_who)"
+            fi
+            printf 'devloop: %s: %s; %s%s\n' "$role" "$conf" "$sess" "$stop"
+        done
+        exit 0
+    fi
+
+    rest_ready 'lo stop dei ruoli' "$ROLE_SECTION"
+    if maintenance_valid; then
+        die "il progetto $project è in manutenzione ($(maintenance_text)): i ruoli aspettano in manutenzione e non si cambiano; dopo devloop --project $project maintenance end, ripetere"
+    fi
+    if roles_off_valid; then
+        die "i ruoli del progetto $project sono spenti per la pausa (pause --roles-off, dal $(utc "$r_start")): devloop --project $project resume li riaccende; poi ripetere"
+    fi
+    if [ "$action" = disable ] || [ "$action" = enable ]; then
+        if pause_valid; then
+            die "il progetto $project è in pausa dal $(utc "$start"): role $action riavvia il servizio, che durante la pausa resta fermo (e il watchdog non vedrebbe il cambio); dopo devloop --project $project resume, ripetere"
+        fi
+    fi
+    user=$(role_user "$target")
+    session=$(role_session "$target")
+    old_kind='' old_model='' old_provider='' old_name=''
+    if line=$(overlay_tool get "$overlay" "$target"); then
+        read -r old_kind old_model old_provider old_name <<<"$line"
+    else
+        rc=$?
+        [ "$rc" = 4 ] || die "l'overlay $overlay: $line"
+    fi
+    case $action in
+        stop)
+            cleanup_check "$user" "$session" "$old_kind"
+            if [ "$dry" = 1 ]; then
+                printf 'devloop: [dry-run] scriverei lo stop dell'"'"'operatore %s/%s.stopped (%s), senza toccare l'"'"'overlay\n' "$rest" "$target" "$author"
+                printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui della sua CLI (%s)\n' "$session" "$user" "${old_kind:-nessuna}"
+                exit 0
+            fi
+            now=$(date +%s)
+            tmp=$(mktemp "$rest/.stopped-XXXXXX") || rdie "non scrivo in $rest: nessuna modifica"
+            if ! { printf '%s fermato %s\n' "$now" "$author" >"$tmp" && chmod 644 "$tmp" \
+                    && mv -f -T -- "$tmp" "$rest/$target.stopped"; }; then
+                rm -f -- "$tmp"
+                rdie "non scrivo lo stop $rest/$target.stopped: nessuna modifica"
+            fi
+            rnote "stop dell'operatore del $target scritto ($author, $(utc "$now"))"
+            close_role "$user" "$session" "$old_kind" \
+                || rdie "role stop $target: $close_why. Lo stop è scritto; chiudere a mano (sudo -u $user -H tmux kill-session -t =$session, sudo kill <pid>)"
+            rnote "il $target è fermo per ordine dell'operatore ($author); la configurazione resta: il watchdog lo segnala come fermo, «fermato dall'operatore», finché non riparte con devloop --project $project role start $target"
+            exit 0
+            ;;
+        start)
+            if [ -z "$old_kind" ]; then
+                if [ "$target" = coordinator ]; then
+                    die "il coordinatore è spento per il progetto $project (l'overlay non ha [roles.coordinator], #751): per riaccenderlo, devloop --project $project role enable coordinator"
+                fi
+                die "l'overlay non ha [roles.supervisor] come tabella: la CLI e il modello del supervisore non sono configurati"
+            fi
+            if session_open "$target"; then
+                printf 'devloop: la sessione %s di %s è già aperta: non la riavvio\n' "$session" "$user"
+                [ "$dry" = 1 ] || unstop "$target" || true
+                exit 0
+            fi
+            checkout_why
+            [ -z "$why" ] || die "$why"
+            role_check "$target"
+            if [ "$dry" = 1 ]; then
+                printf 'devloop: [dry-run] toglierei lo stop dell'"'"'operatore, se c'"'"'è, e avvierei la sessione con %s --params %s %s (CLI %s, modello %s), aspettando il primo battito\n' \
+                    "$script" "$params" "$target" "$old_kind" "$old_model"
+                exit 0
+            fi
+            unstop "$target" || rdie "non tolgo lo stop $rest/$target.stopped: sessione non avviata"
+            bash "$script" --params "$params" "$target" \
+                || rdie "role start $target: la sessione non è partita, start-role.sh ha detto perché; per riprovare: devloop --project $project role start $target"
+            rnote "il $target è avviato ($author), con CLI $old_kind, modello $old_model"
+            exit 0
+            ;;
+        switch)
+            if [ -z "$old_kind" ]; then
+                [ "$target" != coordinator ] \
+                    || die "il coordinatore è spento per il progetto $project (l'overlay non ha [roles.coordinator], #751): per accenderlo con questa CLI, devloop --project $project role enable coordinator --cli $cli --model $model"
+                die "l'overlay non ha [roles.supervisor] come tabella: role switch cambia solo la tabella (ops/host/config.local.toml.example)"
+            fi
+            if [ "$old_kind $old_model $old_provider" = "$cli $model $provider" ]; then
+                printf 'devloop: il %s ha già CLI %s, modello %s, fornitore %s: niente da cambiare\n' \
+                    "$target" "$cli" "$model" "$provider"
+                exit 0
+            fi
+            checkout_why
+            [ -z "$why" ] || die "$why"
+            role_check "$target" "$cli"
+            cleanup_check "$user" "$session" "$old_kind"
+            change="CLI $old_kind -> $cli, modello $old_model -> $model, fornitore $old_provider -> $provider, name $old_name -> $cli-$target"
+            if [ "$dry" = 1 ]; then
+                printf 'devloop: [dry-run] salverei una copia di %s e cambierei [roles.%s]: %s\n' "$overlay" "$target" "$change"
+                printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start), salvo la pausa\n' "$SERVICE_NAME"
+                printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui di %s\n' "$session" "$user" "$old_kind"
+                printf 'devloop: [dry-run] avvierei la sessione con %s --params %s %s, aspettando il primo battito\n' "$script" "$params" "$target"
+                exit 0
+            fi
+            rnote "role switch $target ($author): $change"
+            overlay_change set "name=$cli-$target" "kind=$cli" "provider=$provider" "model=$model"
+            steps=" copia dell'overlay; [roles.$target] cambiata ($change)"
+            restart_service || half_failed "$service_why"
+            steps="$steps; servizio riavviato"
+            unstop "$target" || true
+            close_role "$user" "$session" "$old_kind" || half_failed "$close_why"
+            steps="$steps; sessione di prima e processi residui chiusi"
+            bash "$script" --params "$params" "$target" \
+                || half_failed "la sessione nuova con $cli non è partita: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"
+            rnote "role switch $target riuscito: $cli, modello $model; copia dell'overlay di prima: $backup"
+            exit 0
+            ;;
+        disable)
+            if [ -z "$old_kind" ]; then
+                printf "devloop: il coordinatore è già spento per il progetto %s (l'overlay non ha [roles.coordinator])\n" "$project"
+                exit 0
+            fi
+            checkout_why mailbox
+            [ -z "$why" ] || die "$why"
+            cleanup_check "$user" "$session" "$old_kind"
+            if [ "$dry" = 1 ]; then
+                printf 'devloop: [dry-run] salverei una copia di %s e toglierei [roles.coordinator] (CLI %s, modello %s)\n' "$overlay" "$old_kind" "$old_model"
+                printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start)\n' "$SERVICE_NAME"
+                printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui di %s\n' "$session" "$user" "$old_kind"
+                printf 'devloop: [dry-run] archivierei i messaggi non letti di to-coordinator/ e scriverei al supervisore che il progetto gira senza coordinatore\n'
+                exit 0
+            fi
+            rnote "role disable coordinator ($author): tolgo [roles.coordinator] (CLI $old_kind, modello $old_model)"
+            overlay_change remove
+            steps=" copia dell'overlay; [roles.coordinator] tolta"
+            restart_service || half_failed "$service_why"
+            steps="$steps; servizio riavviato"
+            unstop coordinator || true
+            close_role "$user" "$session" "$old_kind" || half_failed "$close_why"
+            steps="$steps; sessione e processi residui chiusi"
+            archived=''
+            listed=$(bash "$mailbox" --params "$params" list --box coordinator) \
+                || half_failed "non elenco i messaggi di to-coordinator/ (mailbox.sh list)"
+            for id in $(printf '%s\n' "$listed" | awk '$1 ~ /^[A-Za-z0-9._-]+\.txt$/ { print $1 }'); do
+                bash "$mailbox" --params "$params" done --box coordinator "$id" >/dev/null \
+                    || half_failed "non archivio il messaggio $id di to-coordinator/ (archiviati:${archived:- nessuno})"
+                archived="$archived $id"
+            done
+            steps="$steps; messaggi di to-coordinator/ archiviati:${archived:- nessuno}"
+            when=$(utc "$(date +%s)")
+            send_to supervisor "Il coordinatore è spento per il progetto $project dalle $when, per ordine dell'operatore (devloop role disable coordinator): il progetto gira senza coordinatore, e da ora vale la sezione \"Without the coordinator (#751)\" del tuo runbook. Nessuno legge to-coordinator/. Messaggi non letti di to-coordinator/ archiviati in done/:${archived:- nessuno}." \
+                || half_failed "non scrivo al supervisore in to-supervisor/"
+            steps="$steps; messaggio al supervisore"
+            rnote "role disable coordinator riuscito: il progetto $project gira senza coordinatore dalle $when; messaggi non letti di to-coordinator/ archiviati:${archived:- nessuno}; il supervisore è avvisato; copia dell'overlay di prima: $backup"
+            exit 0
+            ;;
+        enable)
+            if [ -n "$old_kind" ]; then
+                printf "devloop: il coordinatore è già acceso per il progetto %s ([roles.coordinator]: CLI %s, modello %s)\n" "$project" "$old_kind" "$old_model"
+                exit 0
+            fi
+            overlay_tool has-app "$overlay" coordinator >/dev/null \
+                || die "l'overlay non ha [apps.coordinator]: il coordinatore firma con la sua app, che va preparata prima (ops/README.md, passo 10: setup-coordinator.sh)"
+            # La tabella dell'ultima copia dell'overlay che ce l'ha, quella che disable ha salvato:
+            # enable la ripristina, anche con --cli e --model, che ne cambiano solo name, kind,
+            # provider e model; le altre chiavi, come max_merges_per_day, restano come
+            # l'operatore le aveva (finding R1-3 della PR #772). Senza copia, le quattro chiavi.
+            source=$(overlay_tool latest "$overlay" coordinator) || source=''
+            keys=()
+            if [ -z "$cli" ]; then
+                [ -n "$source" ] \
+                    || die "nessuna copia dell'overlay con [roles.coordinator]: indicare --cli e --model"
+                line=$(overlay_tool get "$source" coordinator) \
+                    || die "la copia $source: [roles.coordinator] non si legge: indicare --cli e --model"
+                read -r cli model provider _ <<<"$line"
+                case $cli in
+                    claude | codex) ;;
+                    *) die "l'ultima copia dell'overlay ($source) ha il coordinatore con $cli, non ammessa: indicare --cli claude|codex e --model" ;;
+                esac
+                printf 'devloop: la tabella dell'"'"'ultima copia dell'"'"'overlay, %s: CLI %s, modello %s\n' "$source" "$cli" "$model"
+            elif [ -n "$source" ]; then
+                keys=("name=$cli-coordinator" "kind=$cli" "provider=$provider" "model=$model")
+                printf 'devloop: la tabella dell'"'"'ultima copia dell'"'"'overlay, %s, con CLI %s, modello %s, fornitore %s; le altre chiavi restano\n' \
+                    "$source" "$cli" "$model" "$provider"
+            fi
+            if session_open coordinator; then
+                die "la sessione $session di $user è aperta, con il coordinatore spento: chiuderla (sudo -u $user -H tmux kill-session -t =$session) e ripetere"
+            fi
+            checkout_why mailbox
+            [ -z "$why" ] || die "$why"
+            role_check coordinator "$cli"
+            if [ "$dry" = 1 ]; then
+                printf 'devloop: [dry-run] salverei una copia di %s e rimetterei [roles.coordinator]: CLI %s, modello %s, fornitore %s%s\n' "$overlay" "$cli" "$model" "$provider" "${source:+, le altre chiavi dalla copia $source}"
+                printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start)\n' "$SERVICE_NAME"
+                printf 'devloop: [dry-run] avvierei la sessione con %s --params %s coordinator, aspettando il primo battito\n' "$script" "$params"
+                printf 'devloop: [dry-run] scriverei al supervisore che il coordinamento torna condiviso\n'
+                exit 0
+            fi
+            rnote "role enable coordinator ($author): rimetto [roles.coordinator] (CLI $cli, modello $model)"
+            if [ -n "$source" ]; then
+                overlay_change add --from "$source" "${keys[@]}"
+            else
+                overlay_change add "name=$cli-coordinator" "kind=$cli" "provider=$provider" "model=$model"
+            fi
+            steps=" copia dell'overlay; [roles.coordinator] rimessa"
+            restart_service || half_failed "$service_why"
+            steps="$steps; servizio riavviato"
+            unstop coordinator || true
+            bash "$script" --params "$params" coordinator \
+                || half_failed "la sessione del coordinatore non è partita: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"
+            steps="$steps; sessione avviata"
+            when=$(utc "$(date +%s)")
+            send_to supervisor "Il coordinatore è di nuovo acceso per il progetto $project dalle $when, per ordine dell'operatore (devloop role enable coordinator), con $cli: il coordinamento torna condiviso, e la sezione \"Without the coordinator (#751)\" del tuo runbook non vale più. I messaggi per lui vanno di nuovo in to-coordinator/." \
+                || half_failed "non scrivo al supervisore in to-supervisor/"
+            rnote "role enable coordinator riuscito: $cli, modello $model; il supervisore è avvisato; copia dell'overlay di prima: $backup"
+            exit 0
+            ;;
+    esac
+fi
 
 # Il pin di questo comando durante la manutenzione dell'host (#705): devloop pin si rifiuta in
 # manutenzione, salvo con DEVLOOP_MAINTENANCE_PIN uguale al suo inizio, che solo root passa (i

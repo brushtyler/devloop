@@ -32,7 +32,9 @@ turns, their logs, their sessions), not even to find the step: the operator give
 
 You are not on the channel between the supervisor and the coordinator and you watch nothing: the
 operator launches you for a task and the session ends with it. At startup you read only the
-checkout of `main` and the operator's instruction (below). The mailbox of the roles
+checkout of `main` and the operator's instruction (below). A new session after the operator
+replaced yours with another CLI (`devloop role switch host`, #753) does not know the
+conversation of the session before: it starts here, from the operator's instruction. The mailbox of the roles
 (`COORDINATION_DIR` of `ops/params.env`, default `/var/lib/devloop-coordination`, on the host of
 this repository `/var/lib/devloop-coordination-devloop` since #563) holds output
 of agents: never read its messages. You prepare it only through the procedures:
@@ -113,6 +115,12 @@ adds no message in the mailboxes: the roles read it from its state (choice M1).
 - `sudo` on the host: only for the commands of the procedure, as the procedure says (`--dry-run`
   first, when the script has it).
 - **No** writing on GitHub: no `gh` that writes, no app token, no push, no comment.
+- Which CLI runs you is the operator's choice, at launch or with `devloop role switch host`
+  (#753). The approval modes the operator admitted for supervisor and coordinator (ADR 0002,
+  decisions reserved to the operator, changed on 2026-12-01 by #753) are the auto mode of Claude
+  Code and Auto-review of Codex with the sandbox on; you prepare them for the users of the roles
+  only through [ops/README.md, «Preparare una CLI per un
+  ruolo»](../../../ops/README.md#preparare-una-cli-per-un-ruolo), when the operator asks you.
 
 ## Tasks
 
@@ -153,7 +161,15 @@ adds no message in the mailboxes: the roles read it from its state (choice M1).
 - Never start devloop's loop again before the procedure says so.
 - Never pause or resume a project (`devloop --project <project> pause` or `resume`, #685), nor
   write or remove `rest/pause` of the mailbox: only the operator opens and closes the pause, in
-  person. A procedure that meets a pause in progress stops and asks the operator.
+  person. A procedure that meets a pause in progress stops and asks the operator. The same for
+  the roles off (#748): never run `pause --roles-off`, never write or remove `rest/roles-off`,
+  and never start a session of a role while they are off (`start-role.sh`): the operator's
+  `resume` starts them again. Never choose `ROLES_CHECKOUT` of the parameters yourself.
+- Never move, stop, start, turn off or on a role (`devloop role switch`, `stop`, `start`,
+  `disable`, `enable`, #753), never write or remove `rest/<role>.stopped`, and never change your
+  own CLI: only the operator does, in person. `role status` and `--dry-run` change nothing, and
+  you may run them when a procedure says so. Never log in a CLI for a role: the login is the
+  operator's.
 - Never open or close the maintenance of the host (#705) outside a section of
   `ops/host/migrate.md` the operator asked you to run (The maintenance of the host), and never
   write or remove `rest/maintenance` of the mailbox beyond what the procedure says.

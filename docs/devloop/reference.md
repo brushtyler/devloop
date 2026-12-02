@@ -397,6 +397,14 @@ can be read again. A dry run and `devloop status` show the plan without the hold
 is not an absolute path, or a timeout that is not a whole number of at least 1, stops devloop at
 startup.
 
+Only the rest of a role turned on counts (#751): the supervisor with `[roles.supervisor]` as a
+table, the coordinator with `[roles.coordinator]`. The state of rest that a role turned off left
+in `rest_dir` holds no work, and devloop does not remove it. At its start `devloop run` writes the
+roles turned on to `events/roles` of the `state_dir`, `supervisor=on|off coordinator=on|off`
+(640, like the other files of the stream), for the watchdog and the sentinel of the roles, which
+do not read the overlay ([guide](guide.md#role-setups-of-a-project)); a failed write is logged,
+and the loop goes on.
+
 With `rest_dir`, each tick also writes the queue of its snapshot to `events/queue`, `<since>
 <queue>` (the same items as `queue:` of `events/hold`, the time alone with an empty queue), with
 the time it was first that queue, whether or not a role rests: during the pause of the operator
@@ -2007,7 +2015,9 @@ the second attempt, and a retry after a transient GitHub error all use the check
 second attempt and retry repeat the checks against the same starting commits. The CI waiting
 window is recorded for the SHA sent. The checks compare trees at the ends of each range.
 Such a change goes to `agent:needs-operator`
-and is applied by a person. The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
+and is applied by a person: the notice lists the paths it touches and, when the implementer or
+the fixer declared them, the actions of the operator (`operator_step`,
+[Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...) are pushed
 like any other file: a PR that changes them is operator-only, in the delegation of the
 coordinator's reserved merge.
 
@@ -2141,8 +2151,8 @@ body published. It covers every visible text: the output of the tests in a `host
   through the same substitutions, whatever they hold, spaces or not, and the marker is encoded
   again. They are the reasons (`notice`, `hold`, `supervision`, `recheck`, `authorize`, `pin`,
   the closures of a `finding`), the summary, notes, checks and finding texts of a `review`, the
-  notes and requests of a `fix`, the reasons of an acceptance map, the `host_step` and the
-  reasons of the skipped models of `pr`, `fix`, `sync` and `review`, the gaps, split and trust policy
+  notes and requests of a `fix`, the reasons of an acceptance map, the `host_step`, the
+  `operator_step` and the reasons of the skipped models of `pr`, `fix`, `sync` and `review`, the gaps, split and trust policy
   reason of a `preflight` and of the decisions of a `supervision`, the error, last command,
   denied command, test command and reason of a `ledger` record (in the sections of a register
   too), and the vote reasons, the reserved fields, the missing reasons and `stale` of a

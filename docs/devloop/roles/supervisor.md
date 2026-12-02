@@ -26,6 +26,8 @@ repository (Other projects).
   them.
 - **You talk with** the coordinator, not with the operator (Channel with the coordinator), but
   for the exceptions written there.
+- **Without the coordinator**, in a project that has only you (the first message of your
+  session says so), the section Without the coordinator changes these three points.
 
 ## At startup
 
@@ -39,6 +41,10 @@ A new session, of any CLI, starts here, without instructions from the operator:
    `agent:needs-supervisor` or `agent:needs-operator`. There is no local handoff file: what is
    in progress and what waits for the operator is in the journal and in the issues.
 3. Start watching (below).
+
+A new session after the operator moved you to another CLI (`devloop role switch`, #753) does
+not know the conversation of the session before: it starts here too, from the mailboxes and from
+GitHub, where the state of the work is.
 
 ## Channel with the coordinator
 
@@ -281,6 +287,12 @@ would exit at once all the same, without a tick), no pin, no escalation to decid
 what the message or the alarm asks; what waits for the loop waits for the resume. An alarm of the
 service active during the pause goes to the operator (Notices to the operator).
 
+The operator may also pause the project with the roles off (#748): `devloop --project <project>
+pause --roles-off` waits until your wake-up waits in pause, then closes your session and writes
+`rest/roles-off`. You do nothing for it: wait in pause as above. The `resume` starts your session
+again with `start-role.sh`, still in pause, then ends the pause: begin with "At startup", and
+read the messages that arrived in `to-supervisor/` meanwhile, which the sentinel did not signal.
+
 ## Maintenance of the host
 
 A step on the host (a section of `ops/host/migrate.md`) runs inside the maintenance of the host
@@ -330,7 +342,10 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - **Stopped**: no valid rest, and the heartbeat missing or older than two of its periods; or
   (#746) a rest or a pause with a signal of the sentinel written after its start and unanswered
   for more than `REST_WAKE_TIMEOUT` (300 seconds): the wake-up of the role is not running. The
-  notice names only the kind of the signal, not its reason.
+  notice names only the kind of the signal, not its reason. A role the operator stopped with
+  `devloop role stop` (#753) is stopped all the same, since it is still expected: the notice says
+  «fermato dall'operatore», with the time and the author, instead of a role that fell. Outside the
+  pause it is still an anomaly: tell the operator if it does not come back.
 
 - When the coordinator is stopped, or at rest with an anomaly, it leaves a message in
   `to-supervisor/` that names the project and alerts the operator (#744): the same text in
@@ -344,6 +359,51 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 - When only you were stopped, the active coordinator handles it: no alert to the operator.
 - Its messages to the roles come again only when the state changes. If the watchdog itself
   fails, a message in both mailboxes says so: tell the operator.
+- The watchdog watches only the roles turned on (#751). With the coordinator turned off it
+  does not watch it, and when you are stopped, the only role turned on, it alerts the operator
+  directly (in `to-operator/`, in its journal and with `devloop notify`) and leaves the message
+  in `to-supervisor/` for when you start again. Its own failure is then in your mailbox only.
+
+## Without the coordinator (#751)
+
+A project may have the supervisor alone: `[roles.supervisor]` on and `[roles.coordinator]` not
+in the overlay, even with the coordinator's app still configured
+([Role setups of a project](../guide.md#role-setups-of-a-project)). The first message of your
+session says so. Then nobody reads `to-coordinator/`, and nobody acts as a reserve on your
+escalations: the parts of this runbook that send something to the coordinator change as below;
+the rest holds.
+
+- **Queue and priorities are yours.** You decide which issue goes in the queue and in which
+  order, with the criteria of this runbook (Tasks): the operator's direction, with
+  `priority:high` for what unblocks its first theme and for the critical operational problems,
+  `priority:normal` for its active themes and `priority:low` for the rest that is useful; the
+  dependencies, the free slots, the conflicts with open pull requests. A priority label of the
+  operator always wins: never replace it. devloop does not read `/devloop authorize`, and your
+  `agent:ready` counts by the rules of [Labels from the
+  supervisor](../guide.md#labels-from-the-supervisor): only on the issues of trusted users and of
+  devloop's apps. Every stop of the queue on purpose still goes in the journal, with its reason.
+- **The issues you propose wait for the operator.** An issue you open (a problem seen in the
+  logs, an improvement) stays without `agent:ready` until the operator puts it in the queue, with
+  `agent:ready` in person or by telling you to queue it. Do not mark it
+  `agent:needs-coordinator`: nobody reads it. An urgent case (a defect that stops the loop or
+  all the work, a problem of security) does not wait for the daily summary below: tell the
+  operator at once in `to-operator/`, with the issue and why it is urgent.
+- **A daily summary to the operator**, once a day, at the daily check of your rest (the
+  sentinel wakes you for it) or at the first periodic check after it, in `to-operator/`
+  (`mailbox.sh send --to operator`): the merges of the day, with their pull requests and issues;
+  the work stopped, each with its reason (an escalation waiting, a pull request or an issue that
+  does not move, the queue stopped on purpose); the decisions waiting for the operator, each with
+  its issue or pull request and the command that would close it. It may cite devloop's daily
+  summary (`[report] issue`) instead of repeating it. As every message there, it names your role
+  and the project, and holds no secret, nor the details of a vulnerability.
+- **What you would write to the coordinator goes to the operator.** In `to-operator/`, or in
+  the daily summary when it can wait: never in `to-coordinator/`. A decision reserved to the
+  operator still goes on GitHub, with `agent:needs-operator`. A vulnerability of devloop not yet
+  fixed goes in `to-operator/`, never on GitHub nor on Telegram. A detail of the host in a
+  published text goes to the operator the same way, without quoting it.
+- The prohibitions still hold, except those on the queue and the priorities, which are about the
+  coordinator's decisions: never authorize, never write `/devloop authorize`, never take a
+  decision reserved to the operator.
 
 ## Inputs
 
@@ -378,6 +438,13 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
   ACL), and `systemctl
   start|stop|restart|status` of devloop's service ([ops/README.md](../../../ops/README.md),
   step 7).
+- Your session approves commands by itself only within your perimeter: your clone, the mailbox
+  between the roles (you write in `to-operator/`, never read it), the token script of your role
+  and the commands of this runbook. The approval modes the operator admitted (ADR 0002, decisions
+  reserved to the operator, changed on 2026-12-01 by #753): with Claude Code the auto mode, with
+  Codex Auto-review with the sandbox on; never a mode that turns the sandbox off or allows writes
+  outside the perimeter. Which CLI runs you is the operator's choice, with `devloop role switch`
+  on the host ([ops/README.md](../../../ops/README.md#il-cambio-di-cli-dei-ruoli-753)).
 
 ## GitHub
 
@@ -547,7 +614,9 @@ coordinator in the mailbox.
   hold; `grant-budget` stays the operator's on the pull requests of your own agent. (The
   coordinator uses them within the caps from #595: [coordinator runbook](coordinator.md).)
 - Never set the priorities of the work, never authorize it, and never put in the queue an issue
-  that is not authorized, your own included: those are the coordinator's.
+  that is not authorized, your own included: those are the coordinator's. Without the
+  coordinator the queue and the priorities are yours, and your own issues wait for the operator
+  (Without the coordinator); you still never authorize.
 - Never ask the operator for a decision and never give them a command to run: write to the
   coordinator, but for the two exceptions of the Channel with the coordinator.
 - Never exceed the caps of the delegations ([ADR 0005](../../adr/0005-deleghe-e-ruoli-degli-agent.md),
@@ -565,9 +634,12 @@ coordinator in the mailbox.
   `--allow-host-details`, logged, is only for a case the operator asked for.
 - Never run on the host anything outside the sudoers above, and never a step on the host: those
   are the agent of the host's, launched by the operator ([host runbook](host.md)).
-- Never open or close the pause of the operator (#685): never write or remove `rest/pause`, and
-  never start the service while the pause is on.
+- Never open or close the pause of the operator (#685): never write or remove `rest/pause`, nor
+  `rest/roles-off` (#748), and never start the service while the pause is on.
 - Never open or close the maintenance of the host (#705): never write or remove
   `rest/maintenance`, and while it is on never start, stop or restart the service, nor pin.
+- Never change your own CLI, its model or its approval mode, nor the coordinator's, and never
+  write or remove `rest/<role>.stopped` (#753): moving, stopping and turning off the roles is the
+  operator's, with `devloop role` on the host.
 - Never write to the roles of another project, devloop's repository included, nor read or write
   its mailbox: a defect of devloop goes to the operator (Other projects).

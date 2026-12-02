@@ -28,6 +28,7 @@ from . import receipt as pr_receipt
 from .github import GitHubError
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
+from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
 from .i18n import Catalog
 from .journal import COORDINATOR_MERGE, DELEGATED_MERGE, JournalError
 from .ledger import collect as ledger_collect
@@ -270,6 +271,8 @@ TEXTS = Catalog(
                              'level)'),
         'host_step': ('the PR declares a step on the host (`host_step`), which stays with the '
                       'operator'),
+        'operator_step': ('the PR declares actions of the operator (`operator_step`) that no '
+                          'trusted user confirmed with `{command}`'),
         'no_quorum': 'the PR has no quorum of reviewers for its level',
         'uncovered': 'the change is not covered by a decision of the operator: {what}',
         'missing_review': 'the review of {keys} on `{sha}` is missing',
@@ -540,7 +543,9 @@ TEXTS = Catalog(
                              'livello)'),
         'host_step': ('la PR dichiara un passo sull\'host (`host_step`), che resta '
                       'all\'operatore'),
-        'no_quorum': 'la PR non ha un quorum di reviewer per il suo livello',
+        'operator_step': ('la PR dichiara azioni dell\'operatore (`operator_step`) che nessun '
+                          'utente fidato ha confermato con `{command}`'),
+        'no_quorum':'la PR non ha un quorum di reviewer per il suo livello',
         'uncovered': 'la modifica non risulta coperta da una decisione dell\'operatore: {what}',
         'missing_review': 'manca la review di {keys} su `{sha}`',
         'trust_declared': ('un reviewer del quorum dichiara toccata la policy di fiducia '
@@ -1230,7 +1235,8 @@ class MergeMixin:
         or release command waiting, the head unchanged, ``MERGEABLE`` and ``CLEAN``, CI
         ``pass``, no open finding, the merge mode of the recomputed receipt, no reviewer whose
         ``trust_policy`` still holds the merge (#434, #461, ``trust_policy_parts``), no work of
-        the PR restarted after a conclave (#142, ``_human_merge``), and the conditions
+        the PR restarted after a conclave (#142, ``_human_merge``), no ``operator_step`` that a
+        trusted user did not confirm (#762, ``_operator_step_pending``), and the conditions
         of the promotion: the approvals of every required reviewer with a matching receipt, or
         at level 0 the checks of a level-0 promotion. When one is missing devloop does not
         merge: what the per-tick checks of a ready PR revoke is left to the next tick, a stale
@@ -1271,6 +1277,10 @@ class MergeMixin:
             return skip('findings whose owner cannot be reconstructed')
         if pr.stale_receipt:
             return skip('a policy record found the receipt of the approval stale')
+        if pr.operator_step_pending:
+            # Actions of the operator not confirmed (#762): the merge waits for the operator.
+            return skip('it declares actions of the operator (`operator_step`) not confirmed '
+                        f'with {OPERATOR_STEP_DONE}')
         ci, _ = self._read_ci(head)
         if ci != 'pass':
             return skip(f'CI is {ci}')
@@ -1800,6 +1810,8 @@ class MergeMixin:
           holds the merge (``trust_policy_parts``);
         - an advisory review of ``sha`` (#369) with the opinion ``ok`` or ``dubbi``;
         - no ``host_step``;
+        - no ``operator_step`` without a valid ``/devloop operator-step done`` of a trusted user
+          (#762), from the coordinator too;
         - no path of the trust rule nor of the delegations (``supervision.rule_paths``), no work
           restarted after a conclave, and the merge mode of the PR without its paths under
           ``docs/adr/`` ``auto``: every other operator-only path, or a level ``off``, stays the
@@ -1935,6 +1947,9 @@ class MergeMixin:
             return refuse(t('mode_outside_adr', adr=ADR_DIR, mode=mode))
         if latest_host_step(pr.meta, pr.fixes) and not coordinator:
             return refuse(t('host_step'))
+        if pr.operator_step_pending:
+            # Not even the coordinator's merge (#762): only a trusted user confirms them.
+            return refuse(t('operator_step', command=OPERATOR_STEP_DONE))
         if current['level'] == ZERO_LEVEL or len(current['reviewers']) < current['level']:
             return refuse(t('no_quorum'))
         quorum = self._quorum_records(pr.reviews, current['reviewers'], sha)

@@ -39,7 +39,10 @@ sua sessione, e un utente per ruolo e per insieme di app (#643): i progetti dell
 condividono l'utente del ruolo ([Più progetti sullo stesso host](#più-progetti-sullo-stesso-host)).
 
 **Avvio di una sessione.** `ops/host/start-role.sh` avvia la sessione di un ruolo agent in tmux,
-con l'utente del ruolo e il suo runbook come istruzioni iniziali:
+con l'utente del ruolo e il suo runbook come istruzioni iniziali. Resta lo strumento di base; per
+avviare, fermare o spostare su un'altra CLI supervisore e coordinatore la via raccomandata è il
+comando dell'host `devloop --project <progetto> role` ([Il cambio di CLI dei
+ruoli](#il-cambio-di-cli-dei-ruoli-753)), che lo usa dopo i controlli:
 
 ```bash
 sudo bash ops/host/start-role.sh --dry-run supervisor     # stampa il comando senza avviarlo
@@ -118,7 +121,11 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   recente (più vecchio di due periodi, come per il watchdog) né un riposo vivo: come per il
   watchdog, il riposo vale solo se la sua attesa tiene il lock `$COORDINATION_DIR/rest/<ruolo>.lock`
   o, svegliato dalla sentinella, il ruolo riprende i battiti entro `REST_WAKE_TIMEOUT`; uno stato
-  di riposo rimasto da una sessione finita non nasconde un ruolo fermo.
+  di riposo rimasto da una sessione finita non nasconde un ruolo fermo. Il coordinatore acceso
+  (`[roles.coordinator]`) senza la sua sessione è un errore (#751): dopo `setup-coordinator.sh`,
+  `check-host.sh` lo dà finché la sessione non è avviata con `start-role.sh coordinator`.
+  Senza `[roles.coordinator]` il coordinatore è spento: `start-role.sh coordinator` non avvia
+  nulla, e il primo messaggio del supervisore dice che il coordinatore è spento.
 - Per supervisore e coordinatore il primo messaggio nomina il repository e dice che il ruolo
   serve solo quel progetto, senza canali con i ruoli di altri progetti (#629).
 - Per supervisore e coordinatore, prima del runbook, lo script passa i valori dell'installazione
@@ -186,7 +193,8 @@ sorveglia ciascuno e cosa fa all'avvio:
   riposa (passo 10, "Il riposo dei ruoli");
 - **la pausa** (#685): l'operatore ferma tutto, anche con issue e PR aperte, con `devloop
   --project <progetto> pause`, e lo fa ripartire con `resume`; i ruoli aspettano in pausa (passo
-  10, "La pausa dell'operatore");
+  10, "La pausa dell'operatore"), o con `pause --roles-off` hanno le sessioni chiuse, che `resume`
+  riavvia (#748, passo 10, "I ruoli spenti per ordine dell'operatore");
 - **la manutenzione dell'host** (#705): un passo sull'host si apre con `devloop --project
   <progetto> maintenance start "<sezioni>"` e si chiude con `maintenance end`; nel frattempo
   `devloop run` non fa tick, `devloop pin` si rifiuta e i ruoli aspettano in manutenzione (passo
@@ -200,6 +208,163 @@ verifica che esista e descriva il passo
 ([docs/devloop/guide.md](../docs/devloop/guide.md#step-on-the-host)). Dopo il merge, l'operatore
 lancia l'agent dell'host, che esegue solo quella sezione o quello script, dalla versione su
 `main`.
+
+## Il cambio di CLI dei ruoli (#753)
+
+Supervisore e coordinatore possono passare da una CLI a un'altra, per esempio da Claude Code a
+Codex quando la quota di un fornitore sta finendo, con un comando dell'host, alle condizioni
+dell'[ADR 0002, decisioni riservate all'operatore](../docs/adr/0002-ruoli-e-responsabilita.md#decisioni-riservate-alloperatore)
+(modificata il 2026-12-01 da #753). Il comando lo esegue solo l'operatore, come root (`devloop`
+si riesegue con `sudo`); nessun ruolo ha una regola di sudo per lui, e un ruolo non cambia mai la
+propria CLI. L'app GitHub del ruolo non cambia: il ruolo firma sempre con la sua app, qualunque
+CLI lo esegua. I ruoli interni di devloop (implementer, reviewer, controllo di prontezza,
+advisory, conclave) restano fuori: si cambiano come un blocco unico di configurazione, per i
+vincoli di indipendenza fra autori e reviewer.
+
+```bash
+devloop --project <progetto> role status
+devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol --dry-run
+devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol
+devloop --project <progetto> role switch coordinator --cli claude --model claude-opus-5-5
+devloop --project <progetto> role switch host --cli codex --model gpt-6.1-sol
+devloop --project <progetto> role stop coordinator
+devloop --project <progetto> role start coordinator
+devloop --project <progetto> role disable coordinator
+devloop --project <progetto> role enable coordinator [--cli codex --model gpt-6.1-sol]
+```
+
+### Preparare una CLI per un ruolo
+
+Prima di passare a una CLI, l'utente del ruolo (`SUPERVISOR_USER`, `COORDINATOR_USER`) la prepara
+una volta; se manca un passo, la sessione si ferma su una domanda o non riesce a lavorare. Il
+comando li verifica in locale, senza avviare la CLI né consumare un turno di modello
+(`ops_cli_readiness` di `ops/lib.sh`, con `start-role.sh --check`), e `check-host.sh` dice per ogni
+utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso cosa può passare:
+
+1. **Installata**, nel `PATH` della sessione di `start-role.sh`: `~/.local/bin` dell'utente,
+   `/usr/local/bin`, `/usr/bin` o `/bin`.
+2. **Il login**, interattivo e fatto dall'operatore: `sudo -iu <utente>`, poi `claude` e `/login`, o
+   `codex login`. Il comando ne verifica solo la presenza (`~/.claude/.credentials.json`,
+   `~/.codex/auth.json`), senza leggerne né stamparne i valori.
+3. **La fiducia nella directory di lavoro** del ruolo, il suo clone (`SUPERVISOR_CLONE`,
+   `COORDINATOR_CLONE`): per Claude Code la domanda di fiducia della cartella, confermata una
+   volta nella sessione (#745; `~/.claude.json`, `hasTrustDialogAccepted`); per Codex
+   `[projects."<clone>"] trust_level = "trusted"` in `~/.codex/config.toml`.
+4. **Un modo di approvazione ammesso**: la sessione approva da sola i comandi solo entro il
+   perimetro del ruolo (il suo clone, la casella fra i ruoli, dove scrive anche in `to-operator/`
+   ma non la legge, gli script dei token del ruolo e i comandi del suo runbook):
+   - Claude Code: la modalità auto, `permissions.defaultMode = "auto"` in `~/.claude/settings.json`
+     (le impostazioni del progetto e locali del clone, se ci sono, valgono sopra); mai
+     `bypassPermissions`, e `additionalDirectories` solo dentro il perimetro;
+   - Codex: Auto-review con la sandbox attiva, in `~/.codex/config.toml` (o nel profilo di
+     `profile`): `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"` e
+     `sandbox_mode = "workspace-write"`, con `[sandbox_workspace_write] writable_roots` solo
+     dentro il perimetro; mai `--dangerously-bypass-approvals-and-sandbox` né una configurazione
+     che spenga la sandbox. Vale la configurazione che Codex carica nel clone: un
+     `.codex/config.toml` del progetto, dalla sua radice (la directory più vicina con uno dei
+     `project_root_markers` di `~/.codex/config.toml`, per default `.git`) al clone, prevale su
+     quello della home, e il controllo lo legge. In più `start-role.sh` avvia codex per
+     supervisore e coordinatore con `--sandbox workspace-write --ask-for-approval on-request`,
+     che prevalgono su ogni file;
+   - agy non è ammessa per supervisore e coordinatore finché non è provata: `role switch --cli agy`
+     rifiuta. Per l'agent dell'host se ne verifica solo l'installazione.
+
+### Il cambio
+
+`role switch <ruolo> --cli <claude|codex> --model <modello> [--provider <fornitore>]`:
+
+1. controlla i prerequisiti della CLI nuova per l'utente del ruolo, e che i processi residui della
+   CLI di prima siano attribuibili alla sessione del progetto; se manca qualcosa esce senza
+   cambiare nulla, con il passo da fare;
+2. salva una copia dell'overlay accanto a lui,
+   `config.local.toml.role-<ora UTC>-<azione>-<ruolo>.bak`, con il suo proprietario e il suo modo,
+   e cambia sul posto `name`, `kind`, `provider` (per default `anthropic` per claude, `openai` per
+   codex) e `model` di `[roles.<ruolo>]`; il resto dell'overlay, commenti compresi, non cambia, e
+   la modifica si verifica rileggendolo;
+3. riavvia il servizio del progetto come `systemctl stop` + `start`: lo stop aspetta che devloop
+   finisca il tick e le azioni in corso, senza interromperle; poi controlla che sia attivo. Durante
+   la pausa dell'operatore il servizio resta fermo, e legge l'overlay nuovo alla ripresa. Il
+   dispatcher registra il cambio come cambio di chiavi di fiducia al riavvio;
+4. chiude la sessione del ruolo e i processi residui della CLI di prima dell'utente del ruolo,
+   come i demoni di Codex (`codex app-server`), che sopravvivono alla sessione;
+5. avvia la sessione nuova con `start-role.sh`, aspettando il primo battito (#745);
+6. scrive l'esito, con i valori vecchi e nuovi e la copia, nell'output e nel journal
+   (`journalctl -t devloop-role`).
+
+`--dry-run` esegue i soli controlli, che non cambiano nulla, e mostra i passi senza eseguirli.
+
+**Processi residui.** Si terminano solo i processi attribuibili alla sessione del progetto: i suoi,
+e quelli della CLI di prima dell'utente del ruolo venuti da lei. `start-role.sh` mette nell'ambiente
+della sessione `DEVLOOP_ROLE_SESSION`, il suo nome, che la CLI e i suoi demoni ereditano e
+conservano anche dopo la chiusura della sessione; il comando lo legge nell'ambiente di ogni
+processo. Un utente di ruolo può servire più progetti dello stesso insieme di app (#643): i
+processi venuti dalla sessione di un altro progetto restano, anche quando quella sessione è già
+chiusa, e un processo della CLI senza la sessione da cui viene (avviato a mano, o da una sessione
+avviata prima di #753) ha un'appartenenza incerta: il comando rifiuta il cambio prima di modificare
+overlay, servizio o sessioni, dicendo l'intervento a mano.
+Per `role switch host` si chiude solo la sessione dell'agent dell'host: i processi dell'utente
+dell'operatore restano.
+
+**L'agent dell'host.** `role switch host --cli <claude|codex|agy> --model <modello>` sostituisce
+la sola sessione dell'agent dell'host, dell'utente dell'operatore che lancia `devloop` con `sudo`
+(`SUDO_USER`, come `start-role.sh`), senza toccare overlay e servizio e senza aspettare battiti;
+rifiuta se l'utente dell'operatore non si determina.
+
+**Dopo un cambio** la sessione nuova non conosce la conversazione della precedente: riparte da *At
+startup* del runbook, dalle caselle e da GitHub, dove sta lo stato del lavoro.
+
+### Tornare alla CLI di prima
+
+È un altro cambio: `role switch <ruolo> --cli <CLI di prima> --model <modello di prima>`. La CLI
+di prima è già preparata, e la copia dell'overlay del cambio ne ha i valori. Ogni cambio salva la
+sua copia; le copie restano nello state_dir finché l'operatore non le toglie.
+
+### Recupero a mano dopo un cambio fallito
+
+Un cambio fallito a metà non si ripristina da solo: il comando si ferma, esce con 2 e scrive
+nell'output e nel journal la copia dell'overlay, i passi fatti e quello fallito; se a non partire è
+la sessione nuova, `start-role.sh` la lascia aperta per la diagnosi e dice come entrarci. Il
+recupero:
+
+- **il servizio non riparte** con l'overlay nuovo: leggere `run.log` dello state_dir e
+  `journalctl -u devloop@<progetto>`; per tornare a prima, a servizio fermo, rimettere la copia
+  (`cp -p <copia> <state_dir>/config.local.toml`), poi `systemctl start devloop@<progetto>` e
+  `role start <ruolo>`;
+- **la sessione o i processi non si chiudono**: chiuderli a mano (`sudo -u <utente> -H tmux
+  kill-session -t =<sessione>`, `sudo kill <pid>`), poi `role start <ruolo>`;
+- **la sessione nuova non parte**: entrarci, completare il passo che manca (per esempio la fiducia
+  nella cartella), chiuderla e ripetere `role start <ruolo>`; oppure tornare alla CLI di prima con
+  `role switch`.
+
+### Fermare un ruolo e cambiare assetto
+
+Sono due cose diverse:
+
+- **`role stop <ruolo>`** ferma il ruolo senza toccare la configurazione: scrive come root
+  `$COORDINATION_DIR/rest/<ruolo>.stopped` (con l'ora e l'autore) e chiude la sessione e i processi
+  residui. Il ruolo resta acceso nell'overlay, quindi il progetto si aspetta che ci sia: il watchdog
+  lo riporta **fermo**, con la causa «fermato dall'operatore» invece di un ruolo caduto, e avvisa
+  l'altro ruolo come per ogni ruolo fermo (i runbook, *Stopped roles*). Fuori dalla pausa resta
+  un'anomalia: il ruolo serve, e qualcuno deve riavviarlo con **`role start <ruolo>`**, che
+  controlla i prerequisiti, toglie lo stop e avvia la sessione aspettando il primo battito.
+- **`role disable coordinator`** toglie il coordinatore dal progetto (#751): salva la copia e toglie
+  `[roles.coordinator]`, riavvia il servizio, chiude la sessione, archivia in `done/` i messaggi
+  non letti di `to-coordinator/` e scrive al supervisore, nella sua casella, che il progetto gira
+  senza coordinatore e da quando, con i messaggi archiviati, rimandando alla sezione del suo
+  runbook *Without the coordinator*; il riepilogo all'operatore nell'output e nel journal. Da quel
+  momento il watchdog e la sentinella non si aspettano più il coordinatore. **`role enable
+  coordinator`** fa l'inverso: rimette `[roles.coordinator]` dalla tabella dell'ultima copia che la
+  contiene, con `--cli` e `--model` che ne cambiano solo `name`, `kind`, `provider` e `model` (le
+  altre chiavi, come `max_merges_per_day`, restano come erano; senza copia, le sole quattro
+  chiavi, e servono `--cli` e `--model`), riavvia il servizio, avvia la sessione aspettando il
+  primo battito e avvisa il supervisore che il coordinamento torna condiviso. Valgono solo per il
+  coordinatore: un progetto senza il supervisore non c'è. Togliere la tabella a mano resta
+  possibile, ma il comando è la via raccomandata.
+
+Tutti i sottocomandi si rifiutano durante la manutenzione dell'host e con i ruoli spenti di
+`pause --roles-off`; `disable` ed `enable` anche durante la pausa, che lascia fermo il servizio.
+Il comando nuovo si installa con `setup-devloop.sh` ([host/migrate.md, «Il cambio di CLI dei ruoli
+(#753)»](host/migrate.md#il-cambio-di-cli-dei-ruoli-753)).
 
 ## Contenuto
 
@@ -264,7 +429,8 @@ ops/
     tmpfiles-devloop-repos.conf  directory dei lock per repository, comune all'host
     devloop-command          il comando devloop dell'host: il launcher di un progetto come la
                              sua unità, scelto con --project (con segnaposto); pause e resume,
-                             la pausa dell'operatore (#685); maintenance start e end, la
+                             la pausa dell'operatore (#685), anche con i ruoli spenti (pause
+                             --roles-off, #748); maintenance start e end, la
                              manutenzione dell'host (#705)
     devloop-command-project  il file di un progetto per il comando devloop (con segnaposto)
     sudoers-agent            sudoers con cui devloop avvia CLI e test come utente degli agent
@@ -381,8 +547,10 @@ Il coordinatore entra se l'overlay lo dichiara (`[apps.coordinator]` o `[roles.c
 con `--coordinator`. Un `--dry-run` che fallisce ferma tutto prima di cambiare qualcosa; un errore
 di un'esecuzione vera ferma gli script dopo. Gli script singoli restano, e fanno lo stesso. Dopo
 una modifica dei parametri (per esempio `APPS`), che rende diverse le copie di root dei parametri
-dei ruoli, basta rieseguire `setup-project.sh`. La [guida rapida](../docs/devloop/quickstart.md)
-usa questo script.
+dei ruoli, basta rieseguire `setup-project.sh`. Rilanciato dentro una manutenzione dell'host
+(#705), al posto dell'avvio del servizio e dei ruoli il blocco dice di chiuderla, finito il passo,
+con `devloop --project <progetto> maintenance end`, che riavvia il servizio (#741). La [guida
+rapida](../docs/devloop/quickstart.md) usa questo script.
 
 ### 1. Parametri
 
@@ -622,7 +790,9 @@ la manutenzione dell'host (#705, passo 10, "La manutenzione dell'host"), per cui
 progetto ha anche il nome del servizio (`SERVICE_NAME`), la casella fra i ruoli
 (`COORDINATION_DIR`), lo state_dir con il lock dei pin (`STATE_PATH`), la durata della
 manutenzione (`MAINTENANCE_TIMEOUT`) e l'attesa delle conferme dei ruoli
-(`MAINTENANCE_ACK_TIMEOUT`); ogni altro sottocomando è di devloop. Durante la
+(`MAINTENANCE_ACK_TIMEOUT`), e per i ruoli spenti (`pause --roles-off`, #748) gli utenti dei ruoli
+(`SUPERVISOR_USER`, `COORDINATOR_USER`), la copia di root dei parametri (`WATCHDOG_OPS_DIR`) e il
+checkout dell'operatore (`ROLES_CHECKOUT`); ogni altro sottocomando è di devloop. Durante la
 manutenzione il suo `pin` passa a devloop l'inizio della manutenzione: è il pin del passo
 sull'host, l'unico che devloop accetta finché la manutenzione c'è.
 
@@ -800,6 +970,19 @@ Per ciascuna: login (`claude`, `codex`, `agy` avviati una volta in una sessione 
 verifica con `~/.local/bin/<cli> --version`. Dopo i login, prima di `setup-agent-user.sh` senza
 `--unseal` (#572):
 
+- **codex, una prima esecuzione (#743).** Dopo il login, codex si esegue una volta come
+  `devloop-agent`: le sue skill di sistema (`~/.codex/skills/.system`) le crea alla prima
+  esecuzione vera, non al login, e dopo la chiusura `~/.codex/skills` è di root e codex non può
+  più crearle. Senza, a ogni avvio stampa un errore con `permission denied`, e
+  `check-host.sh` fallisce:
+
+  ```bash
+  sudo -iu devloop-agent /home/devloop-agent/.local/bin/codex exec --skip-git-repo-check -s read-only 'Reply with OK.'
+  ```
+
+  `setup-agent-user.sh` senza `--unseal` segnala un `~/.codex/skills/.system` che manca, con
+  questo comando, e `check-host.sh` lo dice con un errore suo: si riapre con `--unseal`, si
+  esegue il comando e si richiude.
 - **codex.** Il login interattivo lascia acceso un demone di `devloop-agent`
   (`codex app-server --listen unix://`) e cinque voci di `~/.codex` fuori da
   `AGENT_CLI_ALLOWED`: `app-server-control`, `app-server-daemon`, `version.json`, `.tmp` e
@@ -870,8 +1053,10 @@ le loro `done/`, di root, del gruppo, 2770, e `heartbeat/` per i battiti dei ruo
 ruoli](#i-quattro-ruoli)), installa il sudoers minimale dopo averlo validato con `visudo -c`,
 installa la **copia di root del risveglio** `role-wait.sh` con `lib.sh` e i parametri in
 `SUPERVISOR_OPS_DIR` (`/usr/local/lib/devloop-supervisor`, 755 e 644, di root; con `PROJECT`,
-`-<progetto>`) e il **watchdog dei ruoli** (le unità template e, se il progetto ha anche il
-coordinatore, la sua istanza: passo 10, "Watchdog dei ruoli", #602), clona il repository e
+`-<progetto>`) e il **watchdog dei ruoli** (le unità template e, se il progetto ha ruoli da
+sorvegliare, la sua istanza con la sentinella: il supervisore acceso, anche da solo, senza app né
+utente del coordinatore (#751), o il coordinatore dichiarato con il suo utente, o un'istanza già
+installata, che si aggiorna; passo 10, "Watchdog dei ruoli", #602), clona il repository e
 prepara `key_dir` e `~/.claude` (700). Un repository gestito che non si legge senza credenziali
 (privato, #717) lo clona, e se il clone c'è già lo aggiorna, con un token dell'app `supervisor`
 limitato a `contents=read` (`scripts/supervisor-token.py --perm contents=read`, che esegue
@@ -1070,7 +1255,9 @@ ha sull'host **solo lettura**: un utente di sistema suo, `coordinator` (`COORDIN
 diverso da `devloop`, `devloop-agent` e `supervisor`), con un sudoers di soli comandi di lettura.
 Si installa quando l'operatore assegna il ruolo; devloop non lo richiede. È facoltativo per
 progetto: un progetto ha il coordinatore quando il suo overlay dichiara `[apps.coordinator]` o
-`[roles.coordinator]`, e solo allora `check-host.sh` lo verifica (#571). Su un host con più
+`[roles.coordinator]` (#571), ed è acceso solo con `[roles.coordinator]`: solo allora
+`check-host.sh` lo verifica; con la sola app è spento, e `check-host.sh` dice solo che l'app resta
+configurata (#751, "I ruoli accesi" qui sotto). Su un host con più
 progetti lo script si esegue con `--params` di ciascun progetto che lo vuole.
 
 ```bash
@@ -1270,6 +1457,34 @@ istanze (`ops/host/role-watchdog-project.conf`) e il timer abilitato e avviato (
 --now`). `check-host.sh` verifica la copia del supervisore e, con il coordinatore del progetto,
 le unità, le drop-in, il timer abilitato, l'utente fuori dal gruppo e le sue ACL sulla casella.
 
+**I ruoli accesi** (#751; [guida](../docs/devloop/guide.md#role-setups-of-a-project)). Il
+watchdog e la sentinella considerano solo i ruoli accesi: il supervisore con `[roles.supervisor]`
+come tabella dell'overlay, il coordinatore con `[roles.coordinator]`. Un progetto con il solo
+supervisore toglie `[roles.coordinator]` e può tenere `[apps.coordinator]`, l'utente e la sua
+copia, per riaccenderlo. Il watchdog e la sentinella non leggono l'overlay: leggono i due flag nel
+file `roles` del flusso degli eventi (`<state_dir>/events/roles`, `supervisor=on|off
+coordinator=on|off`, 640 di `devloop`, con le ACL di sola lettura del flusso), che `devloop run`
+scrive al suo avvio e `setup-supervisor.sh` e `setup-coordinator.sh` scrivono dall'overlay,
+atomicamente, quando installano il watchdog. Un file che manca o non si legge è un **errore
+dell'installazione**, mai dei ruoli spenti: il controllo del watchdog fallisce, e la sentinella
+esce con 1. Di un ruolo spento non valutano niente e non gli scrivono niente: lo dicono una volta
+nel journal, una riga `informazione: … è spento`; il suo stato di riposo, che `devloop run` non
+conta più, resta dov'è. Con un solo ruolo acceso, fermo o in anomalia, nessun altro ruolo lo
+gestisce: l'avviso va all'operatore come per il coordinatore fermo (`to-operator/`, il journal,
+`devloop notify`), e il messaggio solo nella casella di quel ruolo. Il fallimento del watchdog va
+nelle caselle dei ruoli accesi all'ultimo controllo riuscito (il watchdog ne tiene la lista nel suo
+stato, il file `roles`: l'unità `-failed@` non legge le home), o in `to-operator/` senza un ruolo
+acceso noto. `start-role.sh coordinator` non avvia nulla senza `[roles.coordinator]`.
+`check-host.sh` salta i controlli del coordinatore spento (utente, chiave, overlay, sudoers,
+clone, copia, app su GitHub, sessione) e dice solo che la sua app resta configurata; del
+coordinatore acceso, la sessione che manca è un errore; con il watchdog, verifica che il file
+`roles` ci sia e dica i ruoli dell'overlay. Il watchdog e la sentinella non richiedono il
+coordinatore: `setup-supervisor.sh` li installa, e ne aggiorna le copie, anche con il solo
+supervisore acceso, senza `[apps.coordinator]` né il suo utente, e `check-host.sh` li verifica
+allora come con entrambi i ruoli. Si cambia l'assetto a servizio fermo: l'overlay, poi
+`setup-supervisor.sh` (o `setup-coordinator.sh`), l'avvio e `check-host.sh`
+([host/migrate.md](host/migrate.md#ruoli-accesi-per-progetto-751)).
+
 **Il riposo dei ruoli** (#684; [ADR 0002, precisazione del
 2026-11-26](../docs/adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-26-il-riposo-dei-ruoli-684)).
 A coda vuota ogni risveglio periodico di un ruolo rilegge dalla cache tutto il contesto della
@@ -1392,6 +1607,44 @@ chiude la pausa. In pausa:
 - **`check-host.sh`** dice la pausa, e il servizio fermo non è un avviso.
 
 Su un host già attivo: [host/migrate.md](host/migrate.md#la-pausa-delloperatore-685).
+
+**I ruoli spenti per ordine dell'operatore** (#748). In pausa le sessioni dei ruoli restano
+aperte. Per un progetto senza lavoro che non deve tenere per giorni due sessioni dell'agent,
+l'operatore lo mette in pausa con i ruoli spenti, come root: `devloop --project <progetto> pause
+--roles-off`, anche con una pausa già aperta, che resta; `pause` senza opzioni non cambia. Il
+comando scrive la pausa e ferma il servizio come `pause`, poi aspetta al più 300 secondi che ogni
+sessione aperta dei ruoli (`devloop-<ruolo>-<progetto>`, degli utenti dei ruoli) aspetti in pausa
+(lo stato `pausa` della sua sveglia e il suo lock), ricontrollandole tutte fino all'ultima conferma
+(un ruolo svegliato dalla sentinella mentre si aspetta l'altro si aspetta di nuovo), e chiude le
+sessioni del progetto con `tmux kill-session`, ricontrollando la conferma di ciascuna subito prima;
+una sessione assente è già chiusa. Prima della prima chiusura scrive in
+`COORDINATION_DIR/rest/roles-off` il registro della chiusura ("<inizio> ruoli-in-chiusura <ruoli>",
+644 di root), che nessuno prende per i ruoli spenti; a chiusura completata lo stato ("<inizio>
+ruoli-spenti <ruoli chiusi>"), che vale solo con la pausa e solo il file di root, come la pausa.
+Senza la conferma di un ruolo, o con una sessione che non si chiude, la pausa resta, nessuna
+chiusura forzata, e il comando esce con un errore che dice perché; il registro resta, e un nuovo
+`pause --roles-off` o `resume` vi ritrovano le sessioni già chiuse. Si rifiuta durante la
+manutenzione dell'host. Con i ruoli spenti:
+
+- **il watchdog dei ruoli** vede ogni ruolo **spento**: sessioni chiuse, lock non tenuti, battiti
+  vecchi, segnali della sentinella e messaggi nelle caselle non sono anomalie né avvisi; del
+  progetto scrive nel journal, una volta per stato, «ruoli spenti per ordine dell'operatore dal …»;
+- **la sentinella** non scrive segnali di risveglio: i messaggi restano nelle caselle, e i ruoli li
+  leggono alla ripresa;
+- **`check-host.sh`** dice lo stato, e le sessioni chiuse non sono un avviso né un errore, anche
+  quella del coordinatore acceso.
+
+`devloop --project <progetto> resume` chiude entrambe le modalità: con i ruoli spenti riavvia
+prima, come root, le sessioni che `pause --roles-off` ha chiuso, con `ops/host/start-role.sh` del
+checkout dell'operatore (`ROLES_CHECKOUT` di `params.env`, di root o dell'operatore che esegue il
+comando con sudo, non scrivibile dal gruppo né da altri) e i parametri della copia di root
+`WATCHDOG_OPS_DIR/params.env`; `start-role.sh` aspetta il primo battito (#745), e i ruoli ripartono
+in pausa, senza che nessuno segnali il loro avvio. Poi toglie lo stato e la pausa e avvia il
+servizio, e i ruoli si svegliano con `ripresa:`. Se un ruolo non riparte (o `ROLES_CHECKOUT` manca),
+`resume` finisce comunque la ripresa, lo dice con il comando per riprovare ed esce con 2. Come la
+pausa, lo stato lo apre e lo chiude solo l'operatore: nessun ruolo ha una regola di sudo per il
+comando `devloop`, e un file `roles-off` di un ruolo non conta e non riavvia nulla. Su un host già
+attivo: [host/migrate.md](host/migrate.md#i-ruoli-spenti-per-ordine-delloperatore-748).
 
 **La manutenzione dell'host** (#705). Durante un passo sull'host (le sezioni di
 [host/migrate.md](host/migrate.md)) i ruoli vedrebbero il servizio fermo o fallito senza sapere che

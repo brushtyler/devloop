@@ -9,7 +9,9 @@
 #
 # - supervisor, coordinator: CLI (kind) e modello dalla tabella [roles.<ruolo>] della
 #   configurazione di devloop: devloop/config.toml di questo checkout con sopra l'overlay
-#   <state_dir>/config.local.toml, come devloop li compone. Senza la tabella si ferma.
+#   <state_dir>/config.local.toml, come devloop li compone. Senza la tabella si ferma: senza
+#   [roles.coordinator] il coordinatore è spento (#751), anche con [apps.coordinator], e
+#   `start-role.sh coordinator` non avvia nulla; il primo messaggio del supervisore lo dice.
 # - host: CLI e modello li sceglie l'operatore al lancio (--cli, --model); la sessione gira con
 #   l'utente dell'operatore che lancia lo script con sudo, quello che ha sudo sull'host.
 #
@@ -37,6 +39,12 @@
 # righe del pannello (tmux capture-pane) e il comando per entrare nella sessione, che resta aperta.
 # Per host dichiara solo la creazione della sessione: l'agent dell'host non scrive battiti, e il
 # suo avvio non si verifica.
+#
+# Con --check (#753) non avvia nulla: verifica che la CLI del ruolo (quella di [roles.<ruolo>], o
+# quella di --cli) sia pronta per l'utente del ruolo, con ops_cli_readiness di ops/lib.sh
+# (installata, login, fiducia nella directory di lavoro, modo di approvazione ammesso), e stampa
+# il passo che manca; esce con 0 se è pronta, con 1 se no. Lo usa `devloop role` dell'host prima
+# di cambiare qualcosa.
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ROOT_DIR=$(cd "$OPS_DIR/.." && pwd)
@@ -49,11 +57,14 @@ ROLE_CLIS='claude codex agy'
 usage() {
     say "Uso: sudo bash $0 [opzioni] supervisor|coordinator"
     say "     sudo bash $0 [opzioni] host --cli claude|codex|agy --model MODELLO"
+    say "     sudo bash $0 [opzioni] --check [--cli CLI] supervisor|coordinator|host"
     say
     say 'Avvia la sessione tmux del ruolo, con il suo utente, la sua CLI e il suo modello, e il'
     say 'runbook docs/devloop/roles/<ruolo>.md come istruzioni iniziali.'
     say
-    say '  --cli CLI        solo per host: claude, codex o agy'
+    say '  --cli CLI        per host: claude, codex o agy; con --check, la CLI da verificare'
+    say "  --check          non avvia nulla: verifica che la CLI sia pronta per l'utente del"
+    say '                   ruolo (installata, login, fiducia, approvazione), senza usarla'
     say '  --model MODELLO  solo per host: il modello della CLI'
     say '  --startup-timeout SECONDI'
     say '                   solo per supervisor e coordinator: quanto aspettare il primo battito'
@@ -67,9 +78,11 @@ CLI=''
 MODEL=''
 STARTUP_TIMEOUT=''
 TIMEOUT_GIVEN=0
+CHECK=0
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
+        --check) CHECK=1; shift ;;
         --startup-timeout)
             [ $# -ge 2 ] || die '--startup-timeout vuole un numero di secondi'
             STARTUP_TIMEOUT=$2
@@ -96,7 +109,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$ROLE" ] || { usage >&2; exit 2; }
-if [ "$ROLE" = host ]; then
+if [ "$CHECK" = 1 ]; then
+    [ "$TIMEOUT_GIVEN" = 0 ] || die '--startup-timeout non vale con --check, che non avvia nulla'
+    [ "$ROLE" != host ] || [ -n "$CLI" ] || die "--check host vuole --cli claude|codex|agy"
+elif [ "$ROLE" = host ]; then
     [ "$TIMEOUT_GIVEN" = 0 ] \
         || die "--startup-timeout vale solo per supervisor e coordinator: l'agent dell'host non scrive battiti"
 else
@@ -140,8 +156,14 @@ for path in (installation, overlay):
                  f'modello solo dalla tabella [roles.{role}] (kind, model)')
     table.update(value)
 if not table:
+    off = ''
+    if role == 'coordinator':
+        # #751: senza la tabella il coordinatore è spento, anche con [apps.coordinator].
+        off = ('; il coordinatore è spento per questo progetto (#751): per accenderlo, '
+               '[roles.coordinator] nell\'overlay a servizio fermo, poi setup-coordinator.sh e '
+               'check-host.sh')
     sys.exit(f'manca la tabella [roles.{role}] (in {overlay} o in {installation}): il ruolo '
-             'non è assegnato, e la sua CLI e il suo modello non sono configurati')
+             f'non è assegnato, e la sua CLI e il suo modello non sono configurati{off}')
 kind, model = table.get('kind'), table.get('model')
 if not isinstance(kind, str) or not isinstance(model, str):
     sys.exit(f'[roles.{role}]: servono kind e model, come stringhe')
@@ -152,11 +174,17 @@ PY
 step "Ruolo $ROLE"
 case $ROLE in
     supervisor | coordinator)
-        [ -z "$CLI" ] && [ -z "$MODEL" ] \
-            || die "--cli e --model valgono solo per host: CLI e modello di $ROLE sono quelli di [roles.$ROLE]"
-        table=$(role_table "$ROLE") || die "niente avviato"
-        read -r CLI MODEL <<<"$table"
-        ok "[roles.$ROLE]: CLI $CLI, modello $MODEL"
+        if [ "$CHECK" = 1 ] && [ -n "$CLI" ]; then
+            # La CLI verso cui l'operatore vuole passare (#753): la tabella può non esserci.
+            [ -z "$MODEL" ] || die '--model non vale con --check: si verifica la CLI, non il modello'
+            ok "CLI da verificare: $CLI"
+        else
+            [ -z "$CLI" ] && [ -z "$MODEL" ] \
+                || die "--cli e --model valgono solo per host: CLI e modello di $ROLE sono quelli di [roles.$ROLE]"
+            table=$(role_table "$ROLE") || die "niente avviato"
+            read -r CLI MODEL <<<"$table"
+            ok "[roles.$ROLE]: CLI $CLI, modello $MODEL"
+        fi
         # La sessione parte dal clone del repository gestito del ruolo: è la directory fidata
         # della CLI, la home non lo è (#621, decisione dell'operatore del 2026-11-24). I token
         # dell'app del ruolo si coniano dal clone che contiene gli script dei token (#565): lo
@@ -179,7 +207,7 @@ case $ROLE in
         fi
         ;;
     host)
-        [ -n "$CLI" ] && [ -n "$MODEL" ] \
+        [ -n "$CLI" ] && { [ -n "$MODEL" ] || [ "$CHECK" = 1 ]; } \
             || die "per host CLI e modello li sceglie l'operatore: --cli claude|codex|agy --model MODELLO"
         # L'utente dell'operatore che ha lanciato lo script con sudo: quello che ha sudo
         # sull'host. Mai root, mai l'utente di un altro ruolo.
@@ -193,7 +221,8 @@ case $ROLE in
         done
         ROLE_HOME=''
         ROLE_DIR=$ROOT_DIR
-        ok "CLI $CLI, modello $MODEL, scelti dall'operatore"
+        TOKEN_CLONE=$ROOT_DIR
+        ok "CLI $CLI${MODEL:+, modello $MODEL}, scelti dall'operatore"
         ;;
 esac
 
@@ -202,7 +231,8 @@ case " $ROLE_CLIS " in
     *" $CLI "*) ;;
     *) die "CLI sconosciuta: '$CLI' (claude, codex o agy)" ;;
 esac
-[[ $MODEL =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || die "modello non valido: '$MODEL'"
+{ [ "$CHECK" = 1 ] && [ -z "$MODEL" ]; } || [[ $MODEL =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] \
+    || die "modello non valido: '$MODEL'"
 
 RUNBOOK=docs/devloop/roles/$ROLE.md
 [ -f "$ROOT_DIR/$RUNBOOK" ] || die "manca il runbook $ROOT_DIR/$RUNBOOK"
@@ -221,6 +251,21 @@ if [ "$ROLE" = coordinator ]; then
 fi
 [ -d "$ROLE_DIR" ] || die "manca la directory di lavoro $ROLE_DIR"
 ok "$ROLE_USER, directory di lavoro $ROLE_DIR"
+if [ "$CHECK" = 1 ]; then
+    # I prerequisiti della CLI per l'utente del ruolo (#753): nessuna sessione, nessun turno. Il
+    # perimetro del ruolo: la directory di lavoro, il clone dei token, la casella fra i ruoli.
+    step "Prerequisiti di $CLI per $ROLE_USER"
+    WHO=role
+    [ "$ROLE" != host ] || WHO=host
+    PERIMETER=("$TOKEN_CLONE")
+    [ "$ROLE" = host ] || PERIMETER+=("$COORDINATION_DIR")
+    if ops_cli_readiness "$CLI" "$WHO" "$ROLE_USER" "$ROLE_HOME" "$ROLE_DIR" "${PERIMETER[@]}"; then
+        say "$CLI è pronta per il $ROLE ($ROLE_USER)."
+        exit 0
+    fi
+    say "$CLI non è pronta per il $ROLE ($ROLE_USER): fare i passi indicati (ops/README.md, «Preparare una CLI per un ruolo»)." >&2
+    exit 1
+fi
 command -v tmux >/dev/null 2>&1 || die 'manca tmux: installarlo (apt-get install tmux)'
 
 # Il runbook, intero, è il primo messaggio della sessione: le istruzioni del ruolo, valide per
@@ -243,6 +288,12 @@ if [ -n "$INBOX" ]; then
     CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox between supervisor and coordinator is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/$INBOX/, yours to the other role go in $COORDINATION_DIR/$OUTBOX/; the script of the mailboxes (send, list, show, done) is bash $ROLE_OPS/host/mailbox.sh; the wake-up of the supervisor is bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor, the wake-up of the coordinator is bash $COORDINATOR_OPS_DIR/host/role-wait.sh --role coordinator.$TOKENS Start now with the section \"At startup\".
 
 "
+fi
+# Il supervisore senza il coordinatore (#751): [roles.coordinator] non è nell'overlay. Il primo
+# messaggio lo dice, e rimanda alla sezione del runbook che vale allora.
+if [ "$ROLE" = supervisor ] && ! overlay_coordinator_on "$STATE_PATH/config.local.toml"; then
+    CHANNEL="The coordinator is turned off for this project ([roles.coordinator] is not in the overlay of the state_dir): nobody reads $COORDINATION_DIR/$OUTBOX/, and the section \"Without the coordinator\" of the runbook says who does its part.
+$CHANNEL"
 fi
 # Supervisore e coordinatore sono del progetto (ADR 0002, precisazione del 2026-11-24; #629): il
 # primo messaggio lo dice, con il repository.
@@ -270,6 +321,14 @@ case $CLI in
     codex) COMMAND=(codex --model "$MODEL") ;;
     agy) COMMAND=(agy --model "$MODEL" -i) ;;
 esac
+# Supervisore e coordinatore con Codex (#753, finding R1-1 e R2-1 della PR #772): la sandbox e
+# l'approvazione che il controllo dei prerequisiti verifica si impongono anche all'avvio, con le
+# opzioni della CLI, che prevalgono su ogni file di configurazione (della home, del progetto, dei
+# profili): un file che il controllo non vede non spegne la sandbox né le approvazioni.
+# L'approvazione la decide ancora Auto-review (approvals_reviewer) della configurazione.
+if [ "$CLI" = codex ] && [ "$ROLE" != host ]; then
+    COMMAND+=(--sandbox workspace-write --ask-for-approval on-request)
+fi
 
 # Una sessione per ruolo e per progetto (#629): con PROJECT devloop-<ruolo>-<progetto>, così le
 # sessioni dello stesso ruolo di due progetti dell'host hanno nomi distinti; senza PROJECT
@@ -307,6 +366,11 @@ READ_FIRST='first=$(cat "$1") && rm -f "$1" && shift && exec "$@" "$first"'
 # L'ambiente della sessione: la CLI dalla home dell'utente del ruolo (~/.local/bin), poi dal
 # sistema.
 SESSION_ENV=("PATH=$ROLE_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")
+# La sessione da cui vengono i processi (#753): la CLI e i suoi demoni, come `codex app-server`,
+# la ereditano e la portano anche dopo la chiusura della sessione. `devloop role` dell'host la
+# legge nel loro ambiente per terminare i processi residui di questo ruolo di questo progetto, e
+# solo quelli: l'utente di un ruolo può servire più progetti.
+SESSION_ENV+=("DEVLOOP_ROLE_SESSION=$SESSION")
 # Supervisore e coordinatore con Claude Code (#746): quando la memoria dell'host scarseggia,
 # Claude Code ferma i comandi in background della sessione, e nelle sessioni di questi ruoli quel
 # comando è il risveglio (role-wait.sh), anche a riposo: fermarlo non libera memoria utile (è un

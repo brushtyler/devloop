@@ -587,6 +587,41 @@ same line and cites that link: the missing link is not a gap.
 # among the decisions reserved to the operator.
 _NO_REPLAY_GATE_CONCLAVE = Replaced('- trust rules;\n- revisions of the replay gate baseline;\n',
                                     '- trust rules;\n')
+# #762: the actions of the operator, declared by implementer and fixer (``operator_step``),
+# checked by the reviewer, and the criterion of the issue that asks for one.
+_OPERATOR_STEP_IMPLEMENT = """\
+- `operator_step`: empty, unless the issue or your change needs a change that devloop does not
+  publish or that the project reserves to the operator: a file under a path of
+  `protected_paths` (such as a workflow under `.github/`), another file the project reserves to
+  the operator, or a setting of the repository on GitHub. Then a short text, in $language, of
+  the actions the operator must do (for example: add the command of the new suite to the
+  workflow `Test`). Leave those files unchanged: devloop does not publish a change to a
+  protected path. devloop shows the declaration in the pull request, and does not merge it
+  until the operator confirms that the actions are done. The reviewer checks that the
+  declaration is there when it is needed and empty otherwise.
+"""
+_OPERATOR_STEP_FIX = """\
+- `operator_step`: the declaration of the actions of the operator after your changes, which
+  replaces the current one below: empty, unless the issue or the pull request needs a change
+  that devloop does not publish or that the project reserves to the operator (a file under a
+  path of `protected_paths`, such as a workflow under `.github/`, another file the project
+  reserves to the operator, or a setting of the repository on GitHub). Then a short text, in
+  $language, of the actions the operator must do. Return the current declaration again when it
+  still holds: a declaration whose text changes needs a new confirmation of the operator, and
+  devloop does not merge the pull request until the operator confirms it.
+"""
+_OPERATOR_STEP_REVIEW = """\
+9. The declaration of the actions of the operator (`operator_step`, under "Operator steps"
+   below). A PR needs one when, and only when, the issue or the change needs a change that
+   devloop does not publish or that the project reserves to the operator: a file under a path of
+   `protected_paths`, such as a workflow under `.github/`; another file the project reserves to
+   the operator; or a setting of the repository on GitHub. Then the declaration must be there,
+   with a short text of what the operator must do, consistent with what the issue asks. A
+   declaration missing where one is needed is a blocking finding: without it nothing tells the
+   operator, and devloop may merge a change that is incomplete without it. A declaration where
+   none is needed is only a non-blocking finding: it costs only the confirmation of the operator
+   that devloop waits for before merging the PR.
+"""
 # The changes of the templates since R4, each as ``(anchor, text)``, where ``text`` follows the
 # only occurrence of ``anchor`` in the reference, or as ``Replaced(old, new)``. The frozen files
 # stay as they were; the prompts of now are the reference with these changes, and nothing else.
@@ -598,6 +633,14 @@ SINCE_R4 = {
         Replaced(*_HOST_STEP_REFERENCE_531['implement']),
         ('  the issue explicitly asks for it.\n', _PERMALINK_IMPLEMENT),
         ('- `blocked_reason`: empty unless `status` is `blocked`.\n', _PREREQUISITE_IMPLEMENT),
+        # #762
+        Replaced('  list (`[]`) when the issue has no recognisable acceptance criteria.\n',
+                 '  list (`[]`) when the issue has no recognisable acceptance criteria. A '
+                 'criterion that asks for\n  an action of the operator is met by declaring that '
+                 'action in `operator_step`: its entry has\n  `status` `not_covered`, no tests, '
+                 'and a `reason` that refers to that declaration.\n'),
+        ('  empty otherwise, and that its reference names such a section or script.\n',
+         _OPERATOR_STEP_IMPLEMENT),
     ),
     'fix': (
         # #481
@@ -610,6 +653,16 @@ SINCE_R4 = {
          '$host_step\n\n'),
         ('- Do not commit, push or comment on GitHub. The dispatcher publishes your changes after '
          'you finish.\n', _PERMALINK_FIX),
+        # #762
+        Replaced('  the issue has no recognisable acceptance criteria.\n',
+                 '  the issue has no recognisable acceptance criteria. A criterion that asks for '
+                 'an action of the\n  operator is met by declaring that action in '
+                 '`operator_step`: its entry has `status`\n  `not_covered`, no tests, and a '
+                 '`reason` that refers to that declaration.\n'),
+        ('  after the step.\n', _OPERATOR_STEP_FIX),
+        ('$host_step\n\n',
+         '## Operator steps\n\nCurrent declaration of the pull request (`operator_step`):\n\n'
+         '$operator_step\n\n'),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),
@@ -628,6 +681,28 @@ SINCE_R4 = {
         # #416: the findings of the findings-only reviewer, closed by the quorum.
         ('  A finding opened by CI or by another reviewer stays open whatever you write: assess '
          'it anyway.\n', _FINDINGS_ONLY_REVIEW),
+        # #762
+        Replaced('when the resulting mode is `off`, its diff touches operator-only paths or a '
+                 'reviewer said it\nneeds the operator for the trust policy.\n',
+                 'when the resulting mode is `off`, its diff touches operator-only paths, a '
+                 'reviewer said it\nneeds the operator for the trust policy, or it declares '
+                 'actions of the operator that the\noperator has not confirmed yet.\n'),
+        Replaced('   accept the reason only if it is sound. devloop already adds a blocking finding '
+                 'of its own for\n   a `not_covered` criterion without a reason, for a missing '
+                 'map while the issue has criteria, and\n   for a map that does not list every '
+                 'criterion: you need not repeat those.\n',
+                 '   accept the reason only if it is sound. A criterion that asks for an action '
+                 'of the operator is\n   met by the declaration in `operator_step` (item 9): its '
+                 'entry refers to it, and holds only\n   when the declaration states that action. '
+                 'devloop already adds a blocking finding of its own\n   for a `not_covered` '
+                 'criterion without a reason, for a missing map while the issue has\n   '
+                 'criteria, and for a map that does not list every criterion: you need not '
+                 'repeat those.\n'),
+        ('   declaration only holds the automatic pin until the operator pins by hand.\n',
+         _OPERATOR_STEP_REVIEW),
+        ('$host_step\n\n',
+         '## Operator steps\n\nLatest declaration of the pull request (`operator_step`), from '
+         'the implementer or its latest fix:\n\n$operator_step\n\n'),
     ),
     'advisory': (
         *_TRUST_POLICY_472,

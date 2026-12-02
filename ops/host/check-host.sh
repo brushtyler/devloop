@@ -575,8 +575,19 @@ fi
 OVERLAY_FILE="$STATE_PATH/config.local.toml"
 PROJECT_COORDINATOR=0
 overlay_declares_coordinator "$OVERLAY_FILE" && PROJECT_COORDINATOR=1
+# Il coordinatore acceso (#751): [roles.coordinator] nell'overlay. Dichiarato solo con la sua app
+# ([apps.coordinator]) è spento: i requisiti e le prove del ruolo (l'utente, la chiave, l'overlay,
+# il sudoers, il clone, la copia, l'app su GitHub, la sessione) si saltano, e la sua app resta
+# configurata per riaccenderlo.
+COORDINATOR_ON=0
+[ "$PROJECT_COORDINATOR" = 1 ] && overlay_coordinator_on "$OVERLAY_FILE" && COORDINATOR_ON=1
+# Il watchdog e la sentinella dei ruoli (#602, #684), con le regole dei setup
+# (role_monitors_wanted): il supervisore acceso, anche da solo (#751), o il coordinatore
+# dichiarato con il suo utente, o un'istanza già installata.
+MONITORS=0
+role_monitors_wanted "$OVERLAY_FILE" && MONITORS=1
 roles=$SUPERVISOR_USER
-[ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER" && roles="$roles $COORDINATOR_USER"
+[ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER" && roles="$roles $COORDINATOR_USER"
 for user in $roles; do
     if in_group "$user"; then
         ok "$user è nel gruppo $COORDINATION_GROUP"
@@ -674,6 +685,8 @@ fi
 step "Coordinatore $COORDINATOR_USER (facoltativo per progetto, #530, #571)"
 if [ "$PROJECT_COORDINATOR" != 1 ]; then
     ok "$OVERLAY_FILE non dichiara né [apps.coordinator] né [roles.coordinator]: nessun coordinatore per questo progetto (per aggiungerlo, setup-coordinator.sh)"
+elif [ "$COORDINATOR_ON" != 1 ]; then
+    ok "il coordinatore è spento: $OVERLAY_FILE non ha [roles.coordinator], e la sua app ([apps.coordinator]) resta configurata; i controlli del ruolo (utente, chiave, overlay, sudoers, clone, copia, app su GitHub, sessione) si saltano finché non torna acceso (#751; per riaccenderlo, [roles.coordinator] nell'overlay a servizio fermo, poi setup-coordinator.sh)"
 elif ! user_exists "$COORDINATOR_USER"; then
     fail "$OVERLAY_FILE dichiara il coordinatore, ma l'utente $COORDINATOR_USER non esiste (setup-coordinator.sh)"
 else
@@ -737,12 +750,12 @@ check_acls() {
     done < <("$2")
 }
 
-# Il watchdog dei ruoli (#602), quando il progetto ha sia il supervisore sia il coordinatore: le
-# unità template dell'host, le drop-in dell'istanza del progetto, il timer abilitato, l'utente,
-# fuori dal gruppo dei ruoli e con le sole ACL sulla casella del progetto, e la copia di root.
+# Il watchdog dei ruoli (#602), quando il progetto ha ruoli da sorvegliare (MONITORS): le unità
+# template dell'host, le drop-in dell'istanza del progetto, il timer abilitato, l'utente, fuori
+# dal gruppo dei ruoli e con le sole ACL sulla casella del progetto, e la copia di root.
 step "Watchdog dei ruoli: $WATCHDOG_UNIT (#602)"
-if [ "$PROJECT_COORDINATOR" != 1 ] || ! user_exists "$COORDINATOR_USER"; then
-    ok "il progetto non ha il coordinatore: nessun watchdog dei ruoli"
+if [ "$MONITORS" != 1 ]; then
+    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessun watchdog dei ruoli"
 else
     for unit in $OPS_WATCHDOG_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
@@ -781,6 +794,19 @@ else
     # shellcheck disable=SC2086  # nomi di file senza spazi
     check_root_files "$WATCHDOG_OPS_DIR" 'setup-supervisor.sh o setup-coordinator.sh' fail \
         $OPS_WATCHDOG_FILES
+    # I ruoli accesi (#751), che il watchdog e la sentinella leggono nel flusso degli eventi al
+    # posto dell'overlay: il file c'è, e dice i ruoli dell'overlay.
+    roles_file=$STATE_PATH/$EVENTS_DIR/$EVENTS_ROLES
+    roles_now=''
+    if ! roles_expected=$(overlay_role_flags "$OVERLAY_FILE"); then
+        warn "non leggo $OVERLAY_FILE: i ruoli accesi in $roles_file non si confrontano con l'overlay (#751)"
+    elif ! [ -f "$roles_file" ] || ! IFS= read -r roles_now <"$roles_file" 2>/dev/null; then
+        fail "$roles_file non esiste o non si legge: il watchdog e la sentinella dei ruoli non sanno quali ruoli sono accesi, e si fermano (#751; lo scrivono setup-supervisor.sh o setup-coordinator.sh, e devloop run al suo avvio)"
+    elif [ "$roles_now" = "$roles_expected" ]; then
+        ok "i ruoli accesi in $roles_file sono quelli dell'overlay: $roles_now"
+    else
+        fail "i ruoli accesi in $roles_file ('$roles_now') non sono quelli dell'overlay ($roles_expected): l'overlay è cambiato senza un setup o un riavvio di devloop; rieseguire setup-supervisor.sh (#751)"
+    fi
 fi
 
 # La sentinella dei ruoli a riposo (#684), con il watchdog: le unità template dell'host, la drop-in
@@ -788,8 +814,8 @@ fi
 # ACL sulla casella (in rest/ la scrittura del segnale di risveglio), e l'attraversamento della
 # casella e di rest/ per devloop, che legge lo stato di riposo dei ruoli.
 step "Sentinella dei ruoli a riposo: $SENTINEL_UNIT (#684)"
-if [ "$PROJECT_COORDINATOR" != 1 ] || ! user_exists "$COORDINATOR_USER"; then
-    ok "il progetto non ha il coordinatore: nessuna sentinella dei ruoli"
+if [ "$MONITORS" != 1 ]; then
+    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessuna sentinella dei ruoli"
 else
     for unit in $OPS_SENTINEL_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
@@ -914,13 +940,13 @@ else
         check_events_writer "$file"
     done
     readers="$SUPERVISOR_USER:setup-supervisor.sh"
-    [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER" \
+    [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER" \
         && readers="$readers $COORDINATOR_USER:setup-coordinator.sh"
     # Il watchdog e la sentinella dei ruoli (#684): il lavoro trattenuto da devloop run, e la
     # sentinella anche gli eventi.
     for user in "$WATCHDOG_USER" "$SENTINEL_USER"; do
-        [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER" && user_exists "$user" \
-            && readers="$readers $user:setup-coordinator.sh"
+        [ "$MONITORS" = 1 ] && user_exists "$user" \
+            && readers="$readers $user:setup-supervisor.sh"
     done
     for reader in $readers; do
         user=${reader%%:*}
@@ -1265,6 +1291,11 @@ pause=$(ops_pause_start) || pause=''
 if [ -n "$pause" ]; then
     say "  in pausa per ordine dell'operatore dal $(date -u -d "@$pause" +%Y-%m-%dT%H:%M:%SZ): devloop run non parte finché l'operatore non la toglie (devloop resume)"
 fi
+# I ruoli spenti per ordine dell'operatore (#748): le sessioni dei ruoli chiuse sono lo stato.
+roles_off=$(ops_roles_off) || roles_off=''
+if [ -n "$roles_off" ]; then
+    say "  ruoli spenti per ordine dell'operatore dal $(date -u -d "@${roles_off%% *}" +%Y-%m-%dT%H:%M:%SZ): le loro sessioni sono chiuse finché l'operatore non li riaccende (devloop resume)"
+fi
 # La manutenzione dell'host (#705): il servizio fermo è la manutenzione, finché non la si chiude.
 maintenance=$(ops_maintenance) || maintenance=''
 if [ -n "$maintenance" ]; then
@@ -1408,6 +1439,18 @@ for cli in claude codex agy; do
         cli_version "$AGENT_USER" "$exe"
     fi
 done
+# Le skill di sistema di codex (#743): codex le crea alla prima esecuzione, non al login; con
+# ~/.codex/skills sigillata non può più crearle, e a ogni avvio stampa un errore con `permission
+# denied`, che la prova dello strumento di shell conterebbe come un fallimento generico.
+CODEX_SKILLS_MISSING=0
+if [ -x "$AGENT_HOME/.local/bin/codex" ]; then
+    if [ -d "$AGENT_HOME/$CODEX_SYSTEM_SKILLS" ]; then
+        ok "$AGENT_HOME/$CODEX_SYSTEM_SKILLS esiste"
+    else
+        CODEX_SKILLS_MISSING=1
+        fail "$AGENT_HOME/$CODEX_SYSTEM_SKILLS non esiste: codex non è stato eseguito come $AGENT_USER prima della chiusura, e a ogni avvio si ferma con permission denied creando le sue skill di sistema. A loop fermo: setup-agent-user.sh --unseal, poi codex una volta con: $(codex_first_run_cmd); poi setup-agent-user.sh senza --unseal (ops/README.md, 5. Utente degli agent e CLI)"
+    fi
+fi
 if [ "$READ_ONLY" = 1 ]; then
     say '  prove delle CLI saltate (--read-only): nessuna CLI avviata'
 else
@@ -1415,7 +1458,12 @@ else
         [ -x "$AGENT_HOME/.local/bin/$cli" ] || continue
         case $cli in
             claude) shell_tool claude -p "$SHELL_PROMPT" --allowedTools 'Bash(git --version)' ;;
-            codex) shell_tool codex exec --skip-git-repo-check -s read-only "$SHELL_PROMPT" ;;
+            codex)
+                if [ "$CODEX_SKILLS_MISSING" = 1 ]; then
+                    say "  prova dello strumento di shell di codex saltata: manca $AGENT_HOME/$CODEX_SYSTEM_SKILLS (vedi sopra)"
+                else
+                    shell_tool codex exec --skip-git-repo-check -s read-only "$SHELL_PROMPT"
+                fi ;;
             agy) shell_tool agy -p "$SHELL_PROMPT" --output-format json \
                      --settings '{"permissions": {"allow": ["command(git --version)"]}}' ;;
         esac
@@ -1477,7 +1525,7 @@ if [ "$CHECK_APPS" = 1 ]; then
     [ -z "$SOURCE_REPO" ] || token_clone=$SUPERVISOR_SOURCE_CLONE
     check_role_clone supervisor "$SUPERVISOR_USER" "$SUPERVISOR_CLONE" "$SUPERVISOR_KEY_DIR" \
         "$token_clone"
-    if [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER"; then
+    if [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER"; then
         token_clone=$COORDINATOR_CLONE
         [ -z "$SOURCE_REPO" ] || token_clone=$COORDINATOR_SOURCE_CLONE
         check_role_clone coordinator "$COORDINATOR_USER" "$COORDINATOR_CLONE" \
@@ -1517,7 +1565,7 @@ if [ "$CHECK_APPS" = 1 ]; then
     token_clone=$SUPERVISOR_CLONE
     [ -z "$SOURCE_REPO" ] || token_clone=$SUPERVISOR_SOURCE_CLONE
     check_role_app supervisor "$SUPERVISOR_USER" "$SUPERVISOR_KEY_DIR" "$token_clone"
-    if [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER"; then
+    if [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER"; then
         token_clone=$COORDINATOR_CLONE
         [ -z "$SOURCE_REPO" ] || token_clone=$COORDINATOR_SOURCE_CLONE
         check_role_app coordinator "$COORDINATOR_USER" "$COORDINATOR_KEY_DIR" "$token_clone"
@@ -1567,12 +1615,49 @@ else
     say '  saltato (--no-apps)'
 fi
 
-# check_role_session RUOLO UTENTE: la sessione tmux del ruolo che start-role.sh avvia
+# check_role_clis RUOLO UTENTE HOME CLONE TOKEN_CLONE: per l'utente del ruolo, quali CLI sono
+# pronte (#753): installata, login, fiducia nella directory di lavoro, modo di approvazione
+# ammesso, con ops_cli_readiness di lib.sh, che legge solo file locali, senza avviare la CLI.
+# Un'informazione, non un errore: l'operatore sa in anticipo verso quale CLI può spostare il ruolo
+# con `devloop role switch`, che ripete il controllo e si rifiuta se manca un passo.
+check_role_clis() {
+    local role=$1 user=$2 home=$3 clone=$4 token_clone=$5 cli out
+    if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] $user: claude, codex e agy, pronte o no (installata, login, fiducia in $clone, approvazione)"
+        return 0
+    fi
+    for cli in claude codex agy; do
+        if out=$(ops_cli_readiness "$cli" role "$user" "$home" "$clone" "$token_clone" \
+                "$COORDINATION_DIR" 2>&1); then
+            ok "$user ($role): $cli pronta"
+        else
+            say "  $user ($role): $cli non pronta:"
+            printf '%s\n' "$out" | grep -F 'da fare:' | sed 's/^ */  - /'
+        fi
+    done
+}
+step "CLI pronte per gli utenti dei ruoli (#753, devloop role switch)"
+if user_exists "$SUPERVISOR_USER"; then
+    token_clone=$SUPERVISOR_CLONE
+    [ -z "$SOURCE_REPO" ] || token_clone=$SUPERVISOR_SOURCE_CLONE
+    check_role_clis supervisor "$SUPERVISOR_USER" "$SUPERVISOR_HOME" "$SUPERVISOR_CLONE" \
+        "$token_clone"
+fi
+if [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER"; then
+    token_clone=$COORDINATOR_CLONE
+    [ -z "$SOURCE_REPO" ] || token_clone=$COORDINATOR_SOURCE_CLONE
+    check_role_clis coordinator "$COORDINATOR_USER" "$COORDINATOR_HOME" "$COORDINATOR_CLONE" \
+        "$token_clone"
+fi
+
+# check_role_session RUOLO UTENTE [ACCESO]: la sessione tmux del ruolo che start-role.sh avvia
 # (devloop-<ruolo>-<progetto>, devloop-<ruolo> senza PROJECT) e il suo battito (#745). Una sessione
 # aperta senza battito recente (più vecchio di due periodi, come per il watchdog dei ruoli) né
 # riposo vivo (check_role_rest) è un avviso: la CLI può essere ferma, per esempio sulla domanda di fiducia della
-# cartella. Come l'utente del ruolo, solo `tmux has-session`, che non avvia né cambia nulla; con
-# --dry-run stampa soltanto.
+# cartella. Senza la sessione, una riga; con ACCESO=1 (il coordinatore acceso, #751) un errore:
+# il ruolo è configurato per girare, ma non gira; con i ruoli spenti per ordine dell'operatore
+# (#748, ops_roles_off) è lo stato, non un errore. Come l'utente del ruolo, solo
+# `tmux has-session`, che non avvia né cambia nulla; con --dry-run stampa soltanto.
 SESSION_PROBE='tmux has-session -t "=$1" >/dev/null 2>&1 && echo aperta'
 # rest_lock_held RUOLO: il lock del riposo del ruolo è tenuto (da role-wait.sh, in esclusiva, a
 # riposo, in pausa o in manutenzione): un lock condiviso non si ottiene. Il file si apre in sola
@@ -1624,7 +1709,15 @@ check_role_session() {
     fi
     open=$("${cmd[@]}" 2>/dev/null) || open=''
     if [ "$open" != aperta ]; then
-        say "  nessuna sessione $session di $user: il $role non gira con start-role.sh su questo host"
+        # I ruoli spenti per ordine dell'operatore (#748): la sessione chiusa è lo stato, che solo
+        # devloop resume chiude riavviandola.
+        if ops_roles_off >/dev/null; then
+            ok "nessuna sessione $session di $user: il $role è spento per ordine dell'operatore (devloop resume lo riavvia)"
+        elif [ "${3:-0}" = 1 ]; then
+            fail "nessuna sessione $session di $user: il $role è acceso ([roles.$role]) ma non gira con start-role.sh su questo host (#751): avviarlo (start-role.sh $role), o spegnerlo togliendo [roles.$role] dall'overlay a servizio fermo"
+        else
+            say "  nessuna sessione $session di $user: il $role non gira con start-role.sh su questo host"
+        fi
         return 0
     fi
     if at=$(ops_rest_start "$role"); then
@@ -1647,8 +1740,10 @@ step "Sessioni dei ruoli e battiti (#745)"
 if user_exists "$SUPERVISOR_USER"; then
     check_role_session supervisor "$SUPERVISOR_USER"
 fi
-if [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER"; then
-    check_role_session coordinator "$COORDINATOR_USER"
+if [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER"; then
+    check_role_session coordinator "$COORDINATOR_USER" 1
+elif [ "$PROJECT_COORDINATOR" = 1 ]; then
+    say "  il coordinatore è spento ([roles.coordinator] non è nell'overlay, #751): la sua sessione non si verifica"
 fi
 
 step 'Esito'

@@ -1360,9 +1360,11 @@ In `"auto"` or `"strict"`, `agent:ready-to-merge` usually means that devloop mer
 it does not (#248), because the [merge mode](#merge-modes) of the PR is `"off"`, the dispatcher also adds
 `agent:needs-operator` once the PR is ready, with a comment ("The merge is the operator's", "Il
 merge spetta all'operatore" in Italian) that says why: the reserved paths the diff touches, the mode or the level, the restart of its
-work after a [conclave](#after-a-unanimous-decision) (#142), or a reviewer who said that it
+work after a [conclave](#after-a-unanimous-decision) (#142), a reviewer who said that it
 touches the [trust policy](#changes-to-the-trust-policy) (#434) and whose `trust_policy` a
-later approval did not clear (#461), with the parts each such reviewer named; this last reason is stated with `[merge] mode = "off"` too. The comment
+later approval did not clear (#461), with the parts each such reviewer named, or
+[actions of the operator](#operator-steps) that the PR declares and no trusted user confirmed
+(#762); these last two reasons are stated with `[merge] mode = "off"` too. The comment
 carries a `notice` marker of event `operator_merge` with the head, how many `labeled` events of
 the label came before, and the promotion it belongs to (how many promotions the PR's policy
 records count). There is one comment per head: a head promoted again, after its CI ran again
@@ -1387,19 +1389,66 @@ recorded after it (or after the promotion, for a comment edited), and the label'
 keeps today's behaviour: devloop leaves the PR alone. These PRs are already counted among the
 [parked PRs](#open-pr-limits): the count does not change.
 
-The reasons are recomputed on every tick, on the current configuration (#673). When none is
-left, because the configuration changed and a restart applied it (`[merge] mode` from `"off"` to
-`"strict"` or `"auto"`, a level no longer `"off"` in `[merge.levels]`, a path no longer
-operator-only), devloop removes its own `agent:needs-operator` itself from the tick after the
-restart: there is no need to remove it by hand. It says so in the log and edits the same comment,
+The reasons are recomputed on every tick, on the current configuration (#673) and on the PR's
+conversation. When none is left, because the configuration changed and a restart applied it
+(`[merge] mode` from `"off"` to `"strict"` or `"auto"`, a level no longer `"off"` in
+`[merge.levels]`, a path no longer operator-only) or because a trusted user confirmed the
+actions of the operator (`/devloop operator-step done`, [Operator steps](#operator-steps)),
+devloop removes its own `agent:needs-operator` itself from the next tick: there is no need to
+remove it by hand. It says so in the log and edits the same comment,
 adding a section ("The merge passed to devloop", "Il merge passa a devloop") with the merge mode
 that now lets it merge; the comment's record gets `released`. Then the merge is the normal one,
 on a later tick, with every merge directive checked again. While a reason is left (merge off, a
-level `off`, operator-only paths, the restart after a conclave, a reviewer's `trust_policy`),
-the label stays, and with it the operator's queue, the coordinator's reserved merge and the
-supervisor's delegated merge. A label that is not the dispatcher's (an escalation, an agent, a
+level `off`, operator-only paths, the restart after a conclave, a reviewer's `trust_policy`,
+actions of the operator not confirmed), the label stays, and with it the operator's queue, the
+coordinator's reserved merge and the supervisor's delegated merge, which actions of the operator
+not confirmed refuse too. A label that is not the dispatcher's (an escalation, an agent, a
 person) is never removed. If a reason comes back later on the same head, the dispatcher edits
 the comment again and adds the label back.
+
+### Operator steps
+
+A change may need something that devloop does not publish or that the project reserves to the
+operator (#762): a workflow under `.github/` or another path of `protected_paths`, a file the
+project reserves to the operator, a setting of the repository on GitHub. Implementer and fixer
+declare it in `operator_step`, in their structured output, as they declare a
+[step on the host](#step-on-the-host): a short text of the actions of the operator on the
+repository, for example "add `npm --prefix backend run test:perf` to the workflow `Test`",
+empty when there are none. The latest declaration holds: the PR's, or that of its latest fix.
+devloop shows it:
+
+- in the PR description, under "Operator steps" ("Azioni dell'operatore" in Italian), and in
+  the comment of each fix that declares it;
+- in the notice of `agent:needs-operator` of a change it does not publish: for
+  `protected_paths`, after the list of the paths; when the implementer or the fixer stops as
+  `blocked`, after its reason.
+
+The reviewer gets the declaration and checks it: one is needed when, and only when, the issue
+or the change needs a change to a path that devloop does not publish or that is reserved to the
+operator, or a setting of the repository on GitHub. A missing declaration is a blocking finding,
+a superfluous one only a non-blocking finding. An acceptance criterion that asks for an action
+of the operator is met by the declaration: its entry in the acceptance map is `not_covered`, with
+a reason that refers to it.
+
+devloop does not merge a PR whose declaration is not empty until the operator confirms it
+(decision of the operator on
+[#762](https://github.com/brushtyler/devloop/issues/762#issuecomment-7320502400)): a PR comment
+of a user of `trusted_users` whose first line is
+
+```text
+/devloop operator-step done
+```
+
+when the actions are done, or no longer needed. The supervisor, the coordinator and the apps do
+not confirm, even when `trusted_users` lists them. A confirmation holds while the text of the
+declaration does not change: a later fix that declares another text needs a new one, while a
+fix that declares the same text again keeps it. Until then the merge mode of the PR is `"off"`:
+once ready, the PR gets the dispatcher's `agent:needs-operator` and the comment "The merge is the
+operator's" ([Ready PRs whose merge is the operator's](#ready-prs-whose-merge-is-the-operators)),
+and neither the supervisor's [delegated merge](#delegated-merge) nor the coordinator's
+[reserved merge](#the-reserved-merge-of-the-coordinator) takes it. After the confirmation the
+next tick removes that label, and the merge is the normal one of a later tick. The operator may
+also merge the PR by hand, after the actions.
 
 ### Holding a merge
 
@@ -2003,6 +2052,8 @@ read), the command is refused, the answer says why, and the PR stays with the op
   `dubbi`: `contrario`, a failed one, or none refuses it;
 - the PR declares no [step on the host](#step-on-the-host) (`host_step`): a step on the host as
   root stays the operator's;
+- the PR declares no [actions of the operator](#operator-steps) (`operator_step`) that a trusted
+  user has not confirmed;
 - the diff touches no file of the trust rule: `AGENTS.md`, `CLAUDE.md`,
   `devloop/prompts/review.md`, `devloop/prompts/advisory.md`, `devloop/prompts/preflight.md`,
   `devloop/policy.py`, `devloop/supervision.py` (which holds this list), `devloop/context.py`,
@@ -2315,7 +2366,9 @@ The dispatcher plans it in the [merge lane](#the-merge-lane), as the supervisor'
 - the files of the trust rule and of the delegations, `docs/adr/` (with any change, not only
   added lines with a link) and a [step on the host](#step-on-the-host) refuse nothing: those are
   the coordinator's cases. A PR with a step on the host is merged, and the step holds the
-  auto-pin until the agent of the host does it, as for every merge;
+  auto-pin until the agent of the host does it, as for every merge. [Actions of the
+  operator](#operator-steps) not confirmed refuse the coordinator's merge as the supervisor's:
+  only a trusted user confirms them;
 - when a reviewer of the PR declared the trust policy touched (`operator_reason`
   `trust_policy`, in any round), or the diff touches `docs/adr/`, the issue the PR closes must
   have a valid `/devloop approve` of the operator: written in person by a trusted user after the
@@ -2525,6 +2578,68 @@ project only, with no channel with the roles of other projects; with `PROJECT` t
 they read and write GitHub with their apps, with no personal token
 ([ADR 0002](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-24-utenti-dei-ruoli-per-insieme-di-app-643),
 #643).
+
+### Role setups of a project
+
+Each project chooses which of the two roles that devloop does not run it has (#751). A role is
+**turned on** by its table in the overlay of the host: the supervisor by `[roles.supervisor]` as
+a table, the coordinator by `[roles.coordinator]`. The coordinator is optional: without it the
+supervisor's labels count directly ([Authorization by the
+coordinator](#authorization-by-the-coordinator)). Three setups, with the criteria to choose one:
+
+- **Both roles**: the repository is public, the code changes devloop itself, the agents propose
+  much work, or merges are reserved to the operator ([The reserved merge of the
+  coordinator](#the-reserved-merge-of-the-coordinator)).
+- **The supervisor alone**: the operator decides the backlog and the merge is automatic
+  (`auto`). The supervisor handles the non-critical escalations, and a role that authorizes the
+  agents' proposals adds little.
+- **No role**: merge mode `strict` or `off`, or a project for trials.
+
+With **the supervisor alone** the supervisor decides the queue and the priorities, the issues
+it proposes wait for the operator's `agent:ready`, and it sends the operator a daily summary in
+`to-operator/` of the mailbox (its runbook, [Without the
+coordinator](roles/supervisor.md#without-the-coordinator-751)). The host follows the roles turned
+on:
+
+- the **watchdog** and the **sentinel** of the roles watch and wake only the roles turned on;
+  of a role turned off they say once in their journal that it is off. When the only role turned
+  on is stopped, nobody else is there to act: the watchdog alerts the operator directly (in
+  `to-operator/`, in its journal and with `devloop notify`, as for a stopped coordinator). They
+  do not read the overlay, which holds the secrets of the project: they read the two flags in
+  `events/roles` of the `state_dir` (such as `supervisor=on coordinator=off`), which `devloop run`
+  writes at its start and `setup-supervisor.sh` or `setup-coordinator.sh` write when they
+  install them. A file missing or that cannot be read is an error of the installation, never
+  roles turned off: the watchdog fails (and says so in the mailboxes of the roles turned on at
+  its last check, or in `to-operator/`), and the sentinel stops. `setup-supervisor.sh` installs
+  them, and updates their copies, also for the supervisor alone, without the coordinator's app
+  nor its user; `check-host.sh` checks them whenever the supervisor is turned on, the project
+  has the coordinator, or their instance is installed;
+- the **rest** of a role turned off holds no work in `devloop run`, and stays where it is: its
+  file is not removed;
+- `ops/host/start-role.sh coordinator` starts nothing without `[roles.coordinator]`, even with
+  `[apps.coordinator]`; the first message of the supervisor's session says that the coordinator
+  is off;
+- `ops/host/check-host.sh` skips the checks of a coordinator turned off whose app stays
+  configured (its user, key, clone, sudoers, ACLs, the permissions of its app and its session),
+  and says only that the app stays configured; a coordinator turned on without its session open
+  is an error. The files of the role stay, to turn it on again.
+
+To change the setup, stop the service, change the overlay, run `setup-supervisor.sh` (or
+`setup-coordinator.sh`, to turn the coordinator on) so that the flags follow it, then start the
+service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md#ruoli-accesi-per-progetto-751)).
+A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
+next start of `devloop run` or the next setup.
+
+The operator does it with one command of the host (#753): `devloop --project <project> role
+disable coordinator` and `role enable coordinator` change the overlay with a copy of it, restart
+the service, close or start the session and tell the supervisor. The same command moves the
+supervisor or the coordinator to another CLI (`role switch`, after checking that the CLI is
+ready for the user of the role: installed, logged in, trusted in the working directory, with an
+approval mode the operator admitted), and stops or starts a role without touching the
+configuration (`role stop`, `role start`: a role stopped so is still expected, and the watchdog
+reports it stopped «by the operator»). The role keeps its GitHub app whatever CLI runs it; the
+internal roles of devloop are not the command's. The procedure is in [ops/README.md, «Il cambio
+di CLI dei ruoli»](../../ops/README.md#il-cambio-di-cli-dei-ruoli-753).
 
 ## Notices to the operator
 
@@ -3103,7 +3218,8 @@ the rest of the roles (`rest_dir` missing, or the ACL of devloop on the mailbox 
 holds the work all the same and the operator gets the notice `rest-unreadable`: run
 `check-host.sh`. To start the work without the roles, remove the rest state of the role, as
 root, from the mailbox (`$COORDINATION_DIR/rest/<role>`), or remove `rest_dir` from the overlay
-and restart the loop.
+and restart the loop. Only the roles turned on count: the rest left by a role turned off holds
+nothing ([Role setups of a project](#role-setups-of-a-project), #751).
 
 ### The pause of the operator
 
@@ -3133,6 +3249,34 @@ pause, and tells once per pause, in its journal, that the project is in pause by
 operator since when, with the work waiting: the queue of the latest tick, which each tick writes
 to `events/queue` ([reference](reference.md#the-roles-at-rest)). The procedure is in
 [ops/README.md](../../ops/README.md#10-coordinatore-facoltativo), "La pausa dell'operatore".
+
+In pause the sessions of the roles stay open. For a project with nothing to do that should not
+hold two sessions of the agent for days (#748), the operator pauses it with the roles off:
+
+```bash
+devloop --project <project> pause --roles-off   # the pause, then the sessions of the roles closed
+devloop --project <project> resume              # the sessions started again, then the resume
+```
+
+`pause --roles-off`, also with a pause already open, writes the pause and stops the service as
+`pause`, then waits up to 300 seconds for each open session of the roles to wait in pause (the
+state `pausa` of its wake-up, and its lock), checking them all again until the last ok (a role
+the sentinel wakes meanwhile is awaited again), and closes the sessions of the project with `tmux
+kill-session`, checking the ok of each just before; an absent session is already closed. Before
+the first close it writes a record of the close in `$COORDINATION_DIR/rest/roles-off`, root's,
+which nobody takes for the roles off; only once they are all closed does it write there the state
+of the roles off, which holds only with the pause. Without the ok of a role, or with a session
+that does not close, the pause stays, no session is closed by force, and the command fails
+saying why; the record stays, and a new `pause --roles-off` or `resume` find in it the sessions
+already closed. With the roles off the
+watchdog of the roles reports no anomaly nor notice for the closed sessions and the locks not
+held, and tells once, in its journal, that the roles are off by order of the operator since
+when; the sentinel writes no wake-up signal, and the messages stay in the mailboxes until the
+resume. `resume` first starts again, with `ops/host/start-role.sh` (which waits for the first
+heartbeat), the sessions that the roles off closed, then removes the state and the pause and
+starts the service; when a role does not start, it says so with the command to retry. It runs
+`start-role.sh` from the operator's checkout, `ROLES_CHECKOUT` of the parameters. As the pause,
+only the operator turns the roles off and on.
 
 ### The maintenance of the host
 
@@ -3917,7 +4061,10 @@ state_dir = "/var/lib/devloop/widget"
 - A [new tag](#releases-of-devloop) is more than a pin: with the loop stopped, the new tag goes
   in `SOURCE_REF`, the sections of `ops/host/migrate.md` added since the earlier tag run, and
   `setup-project.sh` moves the launcher and the clones of the roles to the tag, before the pin;
-  then the service starts and the sessions of the roles restart. The steps, in their order, are
+  then the service starts and the sessions of the roles restart. When the earlier tag has the
+  maintenance of the host (#705), all of it runs inside one maintenance, opened in place of the
+  stop and closed with `maintenance end` in place of the start, rollback included (#731). The
+  steps, in their order, are
   in [Un progetto con la sorgente a un tag nuovo](../../ops/host/migrate.md#un-progetto-con-la-sorgente-a-un-tag-nuovo-666),
   with its rollback.
 - **Everything from the checkout of the tag** (#687). For such a project every script of
@@ -4307,7 +4454,8 @@ Any successful pin, automatic or by hand, removes it.
 #### Step on the host
 
 A PR whose code needs a step on the host before it is pinned (#462), such as a new table of the
-project file or of the overlay, declares it: implementer and fixer return `host_step` in their
+project file or of the overlay, declares it (what the operator must do on the repository instead
+is an [operator step](#operator-steps)): implementer and fixer return `host_step` in their
 structured output (a short text with a reference to the document of the step, such as a section
 of `ops/host/migrate.md`; empty when there is none), the PR description shows it under
 "Step on the host" ("Passo sull'host" in Italian), and the reviewer checks it (#473): a declaration is needed when, and only

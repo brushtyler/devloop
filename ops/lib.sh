@@ -28,7 +28,7 @@ VERIFIED_ARCH=aarch64
 OPS_STATE_DIR=.devloop
 
 # I segnaposto @NOME@ che `render` sostituisce nei file dichiarativi (unità, sudoers).
-OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR'
+OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT'
 
 # I file di ops/ che check-host.sh legge (#530): setup-coordinator.sh li copia, con i parametri
 # (params.env), nella directory di root COORDINATOR_OPS_DIR, da cui il coordinatore esegue come
@@ -83,11 +83,23 @@ COORDINATION_REST=rest
 # solo il comando devloop dell'host scrive, come root (pause), e toglie (resume). Conta solo il
 # file di root (ops_pause_start): i ruoli scrivono in rest/, ma non aprono né chiudono la pausa.
 REST_PAUSE=pause
+# I ruoli spenti per ordine dell'operatore (#748): rest/roles-off, "<inizio> ruoli-spenti
+# <ruoli>" (i ruoli di cui ha chiuso la sessione, "-" se nessuno), che solo il comando devloop
+# dell'host scrive, come root (pause --roles-off), e toglie (resume). Vale solo con la pausa
+# dell'operatore e solo il file di root (ops_roles_off), come la pausa. "<inizio>
+# ruoli-in-chiusura <ruoli>" è il registro di una chiusura non finita del comando: non sono i
+# ruoli spenti.
+REST_ROLES_OFF=roles-off
 # La manutenzione dell'host (#705), MAINTENANCE_FILE di devloop/rest.py: rest/maintenance,
 # "<inizio> manutenzione <scadenza> <sezioni>" ("-" al posto della scadenza finché il servizio non
 # è fermo), che solo il comando devloop dell'host crea, come root (maintenance start), e toglie
 # (maintenance end). Conta solo il file di root (ops_maintenance), come per la pausa.
 REST_MAINTENANCE=maintenance
+# Il ruolo fermato dall'operatore (#753): rest/<ruolo>.stopped, "<ora> fermato <autore>", che solo
+# il comando devloop dell'host scrive, come root (role stop), e toglie (role start, role switch,
+# role enable, role disable). Conta solo il file di root (ops_role_stopped), come la pausa: il
+# watchdog dei ruoli dice di un ruolo fermo che l'ha fermato l'operatore, invece che è caduto.
+REST_STOPPED_SUFFIX=.stopped
 
 # Il flusso degli eventi (#683), come devloop/events.py: la directory dello state_dir che devloop
 # run scrive (DIRECTORY), con i segmenti, il segno di vita (ALIVE) e l'identità del flusso. I
@@ -105,6 +117,12 @@ EVENTS_HOLD=hold
 # nella directory del flusso al suo avvio: la legge chi legge il flusso ma non l'overlay, la
 # sentinella dei ruoli a riposo (ops_alert_issue).
 EVENTS_ALERT_ISSUE=alert_issue
+# I ruoli accesi del progetto (#751, ROLES di devloop/events.py), "supervisor=on|off
+# coordinator=on|off": il supervisore con [roles.supervisor] come tabella, il coordinatore con
+# [roles.coordinator]. Li scrivono devloop run al suo avvio e setup-supervisor.sh o
+# setup-coordinator.sh (ensure_role_flags); li leggono il watchdog e la sentinella dei ruoli, che
+# non leggono l'overlay (ops_enabled_roles).
+EVENTS_ROLES=roles
 # La coda dell'ultimo tick (#685, QUEUE_FILE di devloop/rest.py), "<da quando> <coda>": il
 # watchdog dei ruoli la dice durante la pausa dell'operatore, perché il lavoro in attesa non si
 # dimentichi.
@@ -225,6 +243,18 @@ agent_cli_entry_known() {
 # devloop/agentuser.py. Una CLI che si ferma con `permission denied` su una voce nuova di una
 # directory sigillata vuole una voce in più qui (ops/host/migrate.md).
 AGENT_CLI_WRITABLE=(.gemini/antigravity-cli/bin)
+
+# Le skill di sistema di codex (#743): codex le installa in ~/.codex/skills/.system alla prima
+# esecuzione vera (codex exec o una sessione), non al login. Con ~/.codex/skills sigillata non può
+# più crearle, e a ogni avvio stampa un errore con `permission denied`. Va quindi eseguito una
+# volta prima della chiusura: setup-agent-user.sh e check-host.sh lo segnalano con il comando.
+CODEX_SYSTEM_SKILLS=.codex/skills/.system
+# codex_first_run_cmd: il comando, come root, che esegue codex una volta come l'utente degli
+# agent, nella sua home, senza scrivere nulla fuori dalle sue voci.
+codex_first_run_cmd() {
+    printf "sudo -iu %q %q exec --skip-git-repo-check -s read-only 'Reply with OK.'" \
+        "$AGENT_USER" "$AGENT_HOME/.local/bin/codex"
+}
 
 # codex_memories FILE [DEST]: la configurazione di codex FILE spegne in modo esplicito le sue
 # memorie (#517), con [features] memories = false, e nessun profilo ([profiles.<nome>.features])
@@ -408,6 +438,282 @@ data[KEY] = [worktrees]
 with open(dest, 'w', encoding='utf-8') as fh:
     fh.write(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
 sys.exit(3)
+EOF
+}
+
+# ops_cli_readiness CLI CHI UTENTE HOME DIRECTORY [PERIMETRO...] (#753): la CLI è pronta per
+# l'utente di un ruolo (CHI role: supervisore o coordinatore; host: l'agent dell'host), con
+# controlli locali, senza avviarla né consumare un turno di modello:
+# - installata: un eseguibile CLI nel PATH della sessione di start-role.sh (~/.local/bin,
+#   /usr/local/bin, /usr/bin, /bin);
+# - login: claude ~/.claude/.credentials.json con claudeAiOauth, codex ~/.codex/auth.json con
+#   tokens o OPENAI_API_KEY; se ne legge solo la forma, mai il valore, che non si stampa;
+# - fiducia nella DIRECTORY di lavoro: claude projects[DIRECTORY].hasTrustDialogAccepted di
+#   ~/.claude.json (la domanda di fiducia, #745), codex [projects."DIRECTORY"] trust_level =
+#   "trusted" di ~/.codex/config.toml;
+# - approvazione, i modi ammessi dall'operatore (ADR 0002, modificata il 2026-12-01 da #753):
+#   claude la modalità auto (permissions.defaultMode = "auto", con le impostazioni dell'utente,
+#   del progetto e locali della DIRECTORY, l'ultima che lo dice vince), mai bypassPermissions, e
+#   additionalDirectories solo dentro il PERIMETRO; codex Auto-review con la sandbox attiva
+#   (approval_policy = "on-request", approvals_reviewer = "auto_review", o "guardian_subagent"
+#   nelle versioni che lo chiamano così, sandbox_mode = "workspace-write"), mai
+#   danger-full-access né il bypass di approvazioni e sandbox, e [sandbox_workspace_write]
+#   writable_roots solo dentro il PERIMETRO, nella configurazione che Codex carica nella
+#   DIRECTORY: ~/.codex/config.toml, poi i .codex/config.toml del progetto dalla sua radice (la
+#   directory più vicina con uno dei project_root_markers di ~/.codex/config.toml, per default
+#   .git; con la lista vuota la DIRECTORY sola) alla DIRECTORY, che prevalgono, poi il profilo di
+#   `profile`. start-role.sh impone comunque sandbox e approvazione all'avvio di codex per
+#   supervisore e coordinatore, sopra ogni file.
+# Il PERIMETRO sono le directory in cui il ruolo può scrivere: la directory di lavoro, il clone
+# dei token, la casella fra i ruoli. agy non è ammessa per supervisore e coordinatore finché non è
+# provata; per l'agent dell'host se ne verifica solo l'installazione. Stampa una riga per
+# controllo, "  ok: …" o "  da fare: …" con il passo; torna 0 se la CLI è pronta, 1 se no.
+# Python isolato, come codex_memories: gira come root e legge i file dell'utente.
+ops_cli_readiness() {
+    python3 -I -B - "$@" <<'EOF'
+import json, os, sys, tomllib
+cli, who, user, home, workdir, *perimeter = sys.argv[1:]
+LIMIT = 1 << 20
+missing = []
+
+
+def ok(text):
+    print(f'  ok: {text}')
+
+
+def todo(text):
+    missing.append(text)
+    print(f'  da fare: {text}')
+
+
+def load(path, kind):
+    """The content of ``path`` (JSON or TOML), None if it does not exist; a str on an error."""
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(LIMIT + 1)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f'non si legge ({exc.strerror})'
+    if len(raw) > LIMIT:
+        return f'supera {LIMIT} byte'
+    try:
+        text = raw.decode('utf-8')
+        data = json.loads(text) if kind == 'json' else tomllib.loads(text)
+    except (UnicodeDecodeError, ValueError) as exc:
+        return f'non è un {kind.upper()} valido ({type(exc).__name__})'
+    return data if isinstance(data, dict) else 'non è un oggetto'
+
+
+def short(path):
+    return '~' + path[len(home):] if path == home or path.startswith(home + '/') else path
+
+
+def inside(path, tops):
+    real = os.path.realpath(path)
+    for top in tops:
+        top = os.path.realpath(top).rstrip('/') or '/'
+        if real == top or real.startswith(top + '/'):
+            return True
+    return False
+
+
+as_user = f'sudo -iu {user}'
+installed = None
+for directory in (os.path.join(home, '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'):
+    path = os.path.join(directory, cli)
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        installed = path
+        break
+if installed:
+    ok(f'{cli} installata ({short(installed)})')
+else:
+    todo(f'installare {cli} per {user}, in ~/.local/bin o nel sistema (ops/README.md, '
+         '"Preparare una CLI per un ruolo")')
+if cli == 'agy':
+    if who == 'role':
+        todo('agy non è ammessa per supervisore e coordinatore finché non è provata (ADR 0002, '
+             'decisioni riservate all\'operatore, modificata il 2026-12-01 da #753): scegliere '
+             'claude o codex')
+    else:
+        ok('per agy login, fiducia e approvazione non si verificano in locale: controllarli '
+           'nella sessione')
+    sys.exit(1 if missing else 0)
+roots = [workdir, *perimeter]
+if cli == 'claude':
+    creds = load(os.path.join(home, '.claude/.credentials.json'), 'json')
+    oauth = creds.get('claudeAiOauth') if isinstance(creds, dict) else None
+    if isinstance(oauth, dict) and any(isinstance(oauth.get(k), str) and oauth.get(k)
+                                       for k in ('refreshToken', 'accessToken')):
+        ok('login presente (~/.claude/.credentials.json)')
+    else:
+        todo(f'il login, interattivo: {as_user}, poi claude e /login (~/.claude/.credentials.json '
+             f'{"manca" if creds is None else "non ha un login"})')
+    state = load(os.path.join(home, '.claude.json'), 'json')
+    projects = state.get('projects') if isinstance(state, dict) else None
+    entry = {}
+    if isinstance(projects, dict):
+        for key in (workdir, os.path.realpath(workdir)):
+            if isinstance(projects.get(key), dict):
+                entry = projects[key]
+                break
+    if entry.get('hasTrustDialogAccepted') is True:
+        ok(f'fiducia nella directory di lavoro {workdir}')
+    else:
+        todo(f'la fiducia nella directory di lavoro: {as_user}, poi cd {workdir} e claude, e '
+             'confermare la domanda di fiducia della cartella (#745)')
+    mode, problems = None, []
+    for path in (os.path.join(home, '.claude/settings.json'),
+                 os.path.join(workdir, '.claude/settings.json'),
+                 os.path.join(workdir, '.claude/settings.local.json')):
+        data = load(path, 'json')
+        if data is None:
+            continue
+        if isinstance(data, str):
+            problems.append(f'{short(path)} {data}')
+            continue
+        permissions = data.get('permissions')
+        permissions = permissions if isinstance(permissions, dict) else {}
+        if 'defaultMode' in permissions:
+            mode = permissions['defaultMode']
+            if mode == 'bypassPermissions':
+                problems.append(f'{short(path)} imposta defaultMode = "bypassPermissions"')
+        extra = permissions.get('additionalDirectories') or []
+        for entry in (extra if isinstance(extra, list) else [extra]):
+            if not isinstance(entry, str) or not entry.startswith('/') or not inside(entry, roots):
+                problems.append(f'{short(path)} concede additionalDirectories fuori dal '
+                                f'perimetro del ruolo: {entry!r}')
+    if mode != 'auto':
+        problems.insert(0, f'permissions.defaultMode è {json.dumps(mode)}, non "auto"')
+    if problems:
+        todo('il modo di approvazione: la modalità auto, permissions.defaultMode = "auto" in '
+             '~/.claude/settings.json, senza bypassPermissions né directory fuori dal '
+             'perimetro (' + '; '.join(problems) + ')')
+    else:
+        ok('modo di approvazione: la modalità auto')
+else:
+    auth = load(os.path.join(home, '.codex/auth.json'), 'json')
+    if isinstance(auth, dict) and (isinstance(auth.get('tokens'), dict) and auth['tokens']
+                                   or isinstance(auth.get('OPENAI_API_KEY'), str)
+                                   and auth['OPENAI_API_KEY']):
+        ok('login presente (~/.codex/auth.json)')
+    else:
+        todo(f'il login, interattivo: {as_user}, poi codex login (~/.codex/auth.json '
+             f'{"manca" if auth is None else "non ha un login"})')
+    config = load(os.path.join(home, '.codex/config.toml'), 'toml')
+    if isinstance(config, str):
+        todo(f'~/.codex/config.toml {config}: correggerlo')
+        sys.exit(1)
+    config = config or {}
+    projects = config.get('projects')
+    entry = {}
+    if isinstance(projects, dict):
+        for key in (workdir, os.path.realpath(workdir)):
+            if isinstance(projects.get(key), dict):
+                entry = projects[key]
+                break
+    if entry.get('trust_level') == 'trusted':
+        ok(f'fiducia nella directory di lavoro {workdir}')
+    else:
+        todo(f'la fiducia nella directory di lavoro: in ~/.codex/config.toml, [projects."{workdir}"] '
+             'trust_level = "trusted"')
+    # The configuration Codex loads in the working directory, not only the home's: the
+    # .codex/config.toml of the project, from its root (below; without one, the working
+    # directory alone) down to the working directory, override the home's, the closest
+    # last; then the profile of `profile` (#753, finding R1-1 of PR #772). The trust stays in the
+    # home's file alone, where Codex reads it.
+    origin = {}
+
+    def merge(base, over, label):
+        for key, value in over.items():
+            if isinstance(value, dict) and isinstance(base.get(key), dict):
+                base[key] = merge(dict(base[key]), value, None)
+            else:
+                base[key] = value
+            if label:
+                origin[key] = label
+        return base
+
+    effective = merge({}, config, '~/.codex/config.toml')
+    # The root of the project as Codex finds it (finding R2-1 of PR #772): the nearest directory,
+    # from the working directory up, with one of project_root_markers of the home's file (by
+    # default .git); with an empty list, the working directory alone. A value Codex would not
+    # take as a list of names is refused, rather than guessed.
+    markers = config.get('project_root_markers', ['.git'])
+    if not isinstance(markers, list) or not all(
+            isinstance(m, str) and m and not m.startswith('/') for m in markers):
+        todo(f'project_root_markers di ~/.codex/config.toml è {json.dumps(markers)}: una lista di '
+             'nomi di file o directory (per default [".git"]), correggerlo')
+        sys.exit(1)
+    real_workdir = os.path.realpath(workdir)
+    chain, directory = [], real_workdir
+    while True:
+        chain.append(directory)
+        if not markers:
+            break
+        if any(os.path.lexists(os.path.join(directory, m)) for m in markers):
+            break
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            chain = [real_workdir]
+            break
+        directory = parent
+    project_files = []
+    for directory in reversed(chain):
+        if directory == os.path.realpath(home):
+            continue
+        path = os.path.join(directory, '.codex/config.toml')
+        layer = load(path, 'toml')
+        if layer is None:
+            continue
+        label = short(os.path.join(workdir, os.path.relpath(path, real_workdir))) \
+            if directory == real_workdir else short(path)
+        if isinstance(layer, str):
+            todo(f'{label} {layer}: correggerlo')
+            sys.exit(1)
+        project_files.append(label)
+        merge(effective, layer, label)
+    profile = effective.get('profile')
+    profiles = effective.get('profiles')
+    if isinstance(profile, str) and isinstance(profiles, dict) \
+            and isinstance(profiles.get(profile), dict):
+        merge(effective, profiles[profile], f'il profilo {profile} di {origin.get("profiles")}')
+
+    def source(key):
+        return f' ({origin[key]})' if key in origin else ''
+
+    problems = []
+    if effective.get('approval_policy') != 'on-request':
+        problems.append(f'approval_policy è {json.dumps(effective.get("approval_policy"))}, non '
+                        f'"on-request"{source("approval_policy")}')
+    if effective.get('approvals_reviewer') not in ('auto_review', 'guardian_subagent'):
+        problems.append(f'approvals_reviewer è {json.dumps(effective.get("approvals_reviewer"))}, '
+                        f'non "auto_review" (Auto-review){source("approvals_reviewer")}')
+    if effective.get('sandbox_mode') != 'workspace-write':
+        problems.append(f'sandbox_mode è {json.dumps(effective.get("sandbox_mode"))}, non '
+                        f'"workspace-write"{source("sandbox_mode")}')
+    for key, value in effective.items():
+        if 'dangerously' in key and value:
+            problems.append(f'{key} è attivo{source(key)}')
+    write = effective.get('sandbox_workspace_write')
+    write = write if isinstance(write, dict) else {}
+    extra = write.get('writable_roots') or []
+    for entry in (extra if isinstance(extra, list) else [extra]):
+        if not isinstance(entry, str) or not entry.startswith('/') or not inside(entry, roots):
+            problems.append(f'writable_roots concede la scrittura fuori dal perimetro del ruolo: '
+                            f'{entry!r}{source("sandbox_workspace_write")}')
+    where = '~/.codex/config.toml'
+    if project_files:
+        where += ', e in ' + ', '.join(project_files) + ' del progetto, che prevale,'
+    if problems:
+        todo(f'il modo di approvazione: Auto-review con la sandbox attiva, in {where} '
+             'approval_policy = "on-request", approvals_reviewer = "auto_review" e sandbox_mode = '
+             '"workspace-write", con [sandbox_workspace_write] writable_roots solo dentro il '
+             'perimetro (' + '; '.join(problems) + ')')
+    else:
+        ok('modo di approvazione: Auto-review con la sandbox attiva'
+           + (f' (con {", ".join(project_files)} del progetto)' if project_files else ''))
+sys.exit(1 if missing else 0)
 EOF
 }
 
@@ -753,6 +1059,10 @@ ops_load_params() {
     # progetto (devloop-command-project).
     : "${MAINTENANCE_TIMEOUT:=7200}"
     : "${MAINTENANCE_ACK_TIMEOUT:=300}"
+    # I ruoli spenti per ordine dell'operatore (#748): il checkout di devloop dell'operatore da
+    # cui `devloop resume` riavvia, come root, le sessioni dei ruoli spenti con
+    # ops/host/start-role.sh. Vuoto: resume non le riavvia, e dice il comando per farlo.
+    : "${ROLES_CHECKOUT:=}"
     # La pulizia di done/ delle caselle (#707): i giorni oltre cui mailbox.sh prune toglie un
     # messaggio già letto (scelta dell'operatore: 30).
     : "${MAILBOX_DONE_DAYS:=30}"
@@ -933,6 +1243,9 @@ ops_load_params() {
         || die "REST_DAILY_CHECK è un'ora UTC HH:MM: '$REST_DAILY_CHECK'"
     [[ $MAILBOX_DONE_DAYS =~ ^[1-9][0-9]{0,3}$ ]] \
         || die "MAILBOX_DONE_DAYS è un numero di giorni, da 1 a 9999: '$MAILBOX_DONE_DAYS'"
+    [ -z "$ROLES_CHECKOUT" ] || { [[ $ROLES_CHECKOUT =~ ^/[A-Za-z0-9._/-]*$ ]] \
+        && ! [[ $ROLES_CHECKOUT/ =~ /\.\.?/ ]]; } \
+        || die "ROLES_CHECKOUT deve essere un percorso assoluto senza spazi né '.' o '..': '$ROLES_CHECKOUT'"
     ops_check_host_users
 }
 
@@ -1287,6 +1600,25 @@ if isinstance(value, int) and not isinstance(value, bool) and value > 0:
 EOF
 }
 
+# ops_enabled_roles: i ruoli accesi del progetto (#751), "supervisor", "coordinator", entrambi
+# ("supervisor coordinator") o nessuno (una riga vuota), dal file EVENTS_ROLES che devloop run e
+# gli script di setup dei ruoli scrivono nel flusso degli eventi. Il watchdog e la sentinella dei
+# ruoli non leggono l'overlay, che ha i segreti del progetto. Nulla, e 1, se il file manca, non si
+# legge o non ha la forma attesa: è un errore dell'installazione, mai dei ruoli spenti.
+ops_enabled_roles() {
+    local file=$STATE_PATH/$EVENTS_DIR/$EVENTS_ROLES line='' out=''
+    [ -f "$file" ] || return 1
+    IFS= read -r line <"$file" 2>/dev/null || return 1
+    [[ $line =~ ^supervisor=(on|off)\ coordinator=(on|off)$ ]] || return 1
+    if [ "${BASH_REMATCH[1]}" = on ]; then
+        out=supervisor
+    fi
+    if [ "${BASH_REMATCH[2]}" = on ]; then
+        out="${out:+$out }coordinator"
+    fi
+    printf '%s\n' "$out"
+}
+
 # ops_role_event ROLE LINE: LINE, una riga del flusso degli eventi, sveglia ROLE (supervisor o
 # coordinator; docs/devloop/guide.md, "Waking the supervising agent"). LINE può avere l'ora
 # ("HH:MM ") davanti, come la stampa devloop watch: i filtri la saltano. ALERT_ISSUE è l'issue
@@ -1366,6 +1698,24 @@ ops_pause_start() {
     printf '%s\n' "$at"
 }
 
+# ops_roles_off: i ruoli spenti per ordine dell'operatore (#748), da COORDINATION_DIR/rest/roles-off,
+# un file regolare di root, non un link, "<inizio> ruoli-spenti <ruoli>": stampa "<inizio>
+# <ruoli>" ("-" se nessuna sessione era aperta); nulla, e 1, senza lo stato. Vale solo durante la
+# pausa dell'operatore (ops_pause_start): senza la pausa, o con il file di un altro utente, i
+# ruoli non sono spenti. Lo scrive e lo toglie solo il comando devloop dell'host, come root.
+ops_roles_off() {
+    local file=$COORDINATION_DIR/$COORDINATION_REST/$REST_ROLES_OFF owner='' kind=''
+    local at='' word='' roles=''
+    ops_pause_start >/dev/null || return 1
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    read -r owner kind < <(stat -c '%u %F' -- "$file" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] && [ "$kind" = 'regular file' ] || return 1
+    read -r at word roles <"$file" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$word" = ruoli-spenti ] \
+        && [[ $roles =~ ^(-|(supervisor|coordinator)( (supervisor|coordinator))?)$ ]] || return 1
+    printf '%s %s\n' "$at" "$roles"
+}
+
 # ops_maintenance: la manutenzione dell'host (#705), da COORDINATION_DIR/rest/maintenance, un file
 # regolare di root, non un link, "<inizio> manutenzione <scadenza> <sezioni>": stampa "<inizio>
 # <scadenza> <sezioni>", con "-" come scadenza finché il servizio non è fermo; nulla, e 1, senza
@@ -1381,6 +1731,22 @@ ops_maintenance() {
     [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$word" = manutenzione ] && [[ $expiry =~ ^([0-9]{1,12}|-)$ ]] \
         && [ -n "$sections" ] || return 1
     printf '%s %s %s\n' "$at" "$expiry" "$sections"
+}
+
+# ops_role_stopped ROLE: il ruolo fermato dall'operatore con `devloop role stop` (#753), da
+# COORDINATION_DIR/rest/ROLE.stopped, un file regolare di root, non un link, "<ora> fermato
+# <autore>": stampa "<ora> <autore>"; nulla, e 1, senza il file. Il file di un altro utente, un
+# ruolo compreso, non lo è.
+ops_role_stopped() {
+    local file=$COORDINATION_DIR/$COORDINATION_REST/$1$REST_STOPPED_SUFFIX owner='' kind=''
+    local at='' word='' who=''
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    read -r owner kind < <(stat -c '%u %F' -- "$file" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] && [ "$kind" = 'regular file' ] || return 1
+    read -r at word who <"$file" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$word" = fermato ] && [[ $who =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
+        || return 1
+    printf '%s %s\n' "$at" "$who"
 }
 
 # ops_maintenance_text "<inizio> <scadenza> <sezioni>": la manutenzione a parole, per le righe
@@ -1521,6 +1887,83 @@ sys.exit(0 if declared else 1)
 EOF
 }
 
+# overlay_role_flags FILE: i ruoli accesi nell'overlay FILE (#751), come li scrive devloop run nel
+# flusso degli eventi (EVENTS_ROLES): "supervisor=on|off coordinator=on|off", il supervisore con
+# [roles.supervisor] come tabella, il coordinatore con [roles.coordinator]. Nulla, e 1, se FILE
+# manca o non si legge.
+overlay_role_flags() {
+    [ -f "$1" ] && python3 -I -B - "$1" <<'EOF'
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        data = tomllib.load(fh)
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(1)
+roles = data.get('roles')
+roles = roles if isinstance(roles, dict) else {}
+print(' '.join(f"{role}={'on' if isinstance(roles.get(role), dict) else 'off'}"
+               for role in ('supervisor', 'coordinator')))
+EOF
+}
+
+# overlay_coordinator_on FILE: il coordinatore è acceso nell'overlay FILE (#751), con
+# [roles.coordinator]. Un coordinatore dichiarato solo con la sua app ([apps.coordinator]) è
+# spento: la sua app resta configurata, per riaccenderlo.
+overlay_coordinator_on() {
+    local flags
+    flags=$(overlay_role_flags "$1") || return 1
+    [[ $flags == *' coordinator=on' ]]
+}
+
+# role_monitors_wanted OVERLAY: il progetto ha l'istanza del watchdog e della sentinella dei ruoli
+# (#602, #684): il supervisore acceso nell'overlay OVERLAY ([roles.supervisor] come tabella, #751:
+# basta il solo supervisore, senza app né utente del coordinatore), o il coordinatore dichiarato
+# (overlay_declares_coordinator) con il suo utente, o un'istanza già installata (WATCHDOG_DROPIN),
+# che si aggiorna anche quando nessun ruolo è più acceso, perché non resti la copia di prima.
+role_monitors_wanted() {
+    local flags
+    if flags=$(overlay_role_flags "$1") && [[ $flags == 'supervisor=on '* ]]; then
+        return 0
+    fi
+    if user_exists "$COORDINATOR_USER" && overlay_declares_coordinator "$1"; then
+        return 0
+    fi
+    [ -f "$WATCHDOG_DROPIN" ]
+}
+
+# ensure_role_flags: i ruoli accesi del progetto (#751) nel flusso degli eventi, il file
+# EVENTS_ROLES di DEVLOOP_USER, 640, che il watchdog e la sentinella dei ruoli leggono con le ACL
+# di sola lettura del flusso (anche di default) al posto dell'overlay: i flag dall'overlay dello
+# state_dir (overlay_role_flags), scritti in un file temporaneo della stessa directory, che ne
+# eredita le ACL di default, poi rinominato. devloop run li riscrive al suo avvio. Un overlay che
+# non si legge è un avviso, e il file resta com'è.
+ensure_role_flags() {
+    local dir=$STATE_PATH/$EVENTS_DIR overlay=$STATE_PATH/config.local.toml file flags group tmp
+    file=$dir/$EVENTS_ROLES
+    if ! flags=$(overlay_role_flags "$overlay"); then
+        warn "non leggo l'overlay $overlay: i ruoli accesi non si pubblicano in $file (#751); il watchdog e la sentinella dei ruoli si fermano finché devloop run non li scrive al suo avvio"
+        return 0
+    fi
+    if [ -f "$file" ] && ! [ -L "$file" ] && [ "$(cat "$file" 2>/dev/null)" = "$flags" ]; then
+        ok "i ruoli accesi in $file sono già quelli dell'overlay: $flags"
+        return 0
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] scriverebbe $file (mode 640, proprietario $DEVLOOP_USER): $flags"
+        return 0
+    fi
+    [ -d "$dir" ] && ! [ -L "$dir" ] || die "non scrivo $file: $dir non è una directory"
+    group=$(id -gn "$DEVLOOP_USER") || die "non scrivo $file: l'utente $DEVLOOP_USER non esiste"
+    tmp=$(mktemp "$dir/.$EVENTS_ROLES.XXXXXX") || die "non scrivo $file: mktemp non riesce"
+    if printf '%s\n' "$flags" >"$tmp" && chown "$DEVLOOP_USER:$group" "$tmp" \
+        && chmod 640 "$tmp" && mv -f "$tmp" "$file"; then
+        say "  + i ruoli accesi in $file: $flags"
+        return 0
+    fi
+    rm -f "$tmp"
+    die "non scrivo $file: setup interrotto"
+}
+
 # Le ACL del watchdog dei ruoli (#602) sulla casella del suo progetto, una "<directory> <permessi>"
 # per riga: l'attraversamento di COORDINATION_DIR, di heartbeat/ (legge i battiti, 664, senza
 # elencarli) e di rest/ (lo stato di riposo, il lock e il segnale di risveglio, #684), e in
@@ -1556,19 +1999,20 @@ rest_devloop_acls() {
     printf '%s --x\n' "$COORDINATION_DIR" "$COORDINATION_DIR/$COORDINATION_REST"
 }
 
-# ensure_role_watchdog BOTH: il watchdog dei ruoli (#602). Le unità template
+# ensure_role_watchdog WANTED: il watchdog dei ruoli (#602). Le unità template
 # devloop-role-watchdog@.service, @.timer e -failed@.service in SYSTEMD_DIR, una volta per host;
-# con BOTH=1 (supervisore e coordinatore del progetto ci sono) anche l'utente WATCHDOG_USER, fuori
-# dal gruppo dei ruoli, le sue ACL sulla casella del progetto, la copia di root WATCHDOG_OPS_DIR
-# con i parametri, le drop-in dell'istanza e il timer abilitato e avviato. Con BOTH=0 lo dice e
-# lascia l'istanza com'è.
+# con WANTED=1 (il progetto ha ruoli da sorvegliare, role_monitors_wanted: il solo supervisore
+# basta, #751) anche l'utente WATCHDOG_USER, fuori dal gruppo dei ruoli, le sue ACL sulla casella
+# del progetto, la copia di root WATCHDOG_OPS_DIR con i parametri, le drop-in dell'istanza, la
+# sentinella, i ruoli accesi nel flusso degli eventi (ensure_role_flags, #751) e il timer
+# abilitato e avviato. Con WANTED=0 lo dice e lascia l'istanza com'è.
 ensure_role_watchdog() {
-    local both=$1 unit changed=0 dropin line dir perms
+    local wanted=$1 unit changed=0 dropin line dir perms
     for unit in $OPS_WATCHDOG_UNITS; do
         put_file "$SYSTEMD_DIR/$unit" 644 root "$(render "$OPS_DIR/host/$unit")" && changed=1
     done
-    if [ "$both" != 1 ]; then
-        ok "il progetto non ha ancora sia il supervisore sia il coordinatore: l'istanza $WATCHDOG_UNIT si prepara quando ci sono entrambi (rieseguire setup-supervisor.sh o setup-coordinator.sh)"
+    if [ "$wanted" != 1 ]; then
+        ok "il progetto non ha ancora ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore con il suo utente): l'istanza $WATCHDOG_UNIT si prepara quando c'è uno dei due (rieseguire setup-supervisor.sh o setup-coordinator.sh)"
         [ "$changed" = 0 ] || run systemctl daemon-reload
         return 0
     fi
@@ -1596,6 +2040,8 @@ ensure_role_watchdog() {
     done
     ensure_role_sentinel
     [ "$SENTINEL_CHANGED" = 0 ] || changed=1
+    # I ruoli accesi (#751), che il watchdog e la sentinella leggono al posto dell'overlay.
+    ensure_role_flags
     [ "$changed" = 0 ] || run systemctl daemon-reload
     run systemctl enable --now "$WATCHDOG_UNIT.timer"
     run systemctl enable --now "$SENTINEL_UNIT.service"

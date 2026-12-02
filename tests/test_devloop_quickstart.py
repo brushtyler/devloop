@@ -253,6 +253,29 @@ class ParameterTests(QuickstartTestCase):
                       f'{p["DEVLOOP_KEY_DIR"]}/', lines)
         self.assertIn(f'{state}/config.local.toml', text())
 
+    def test_codex_runs_once_as_the_agent_user_before_the_sealing(self):
+        # #743: `codex login` does not create ~/.codex/skills/.system, its first run does; after
+        # the sealing codex can no longer create it, and check-host.sh fails. Step 5 runs codex
+        # once, as the agent user, after the logins and before the run without --unseal, with the
+        # command setup-agent-user.sh and check-host.sh print.
+        p = self.derived()
+        lines = commands()
+        setup = 'sudo bash ops/host/setup-agent-user.sh --params ops/params-widget.env'
+        first = (f'sudo -iu {p["AGENT_USER"]} /home/{p["AGENT_USER"]}/.local/bin/codex exec '
+                 "--skip-git-repo-check -s read-only 'Reply with OK.'")
+        self.assertIn(first, lines)
+        order = [lines.index(f'{setup} --unseal'), lines.index(f'sudo -iu {p["AGENT_USER"]}'),
+                 lines.index(first), lines.index(setup)]
+        self.assertEqual(order, sorted(order), lines)
+        script = subprocess.run(
+            [BASH, '-c', '. "$1"; AGENT_USER=$2 AGENT_HOME=$3 codex_first_run_cmd', '_',
+             str(OPS / 'lib.sh'), p['AGENT_USER'], f'/home/{p["AGENT_USER"]}'],
+            capture_output=True, text=True, check=True).stdout
+        self.assertEqual(script, first)
+        page = ' '.join(text().split())
+        self.assertIn('codex installs its system skills in `~/.codex/skills/.system` at its first '
+                      'real run, not at the login', page)
+
     def test_the_supervisor_mints_its_tokens_from_the_clone_of_the_source(self):
         # #571: acme/widget does not hold scripts/supervisor-token.py: the supervisor runs it
         # from the clone of the source that setup-supervisor.sh makes, with its key_dir and the
