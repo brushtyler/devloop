@@ -20,7 +20,7 @@ What exists today, stated explicitly so that this page does not promise more tha
 - **devloop is how this repository is developed, and it is configured for it**: the facts and restrictions of this repository are in its project file on the host, of which `ops/host/ssdlc/project.toml` is the example. Its use on other repositories is planned in [ADR 0006](docs/adr/0006-devloop-su-altri-repository.md).
 - **Merges are explicit.** devloop leaves the merge to a human unless the operator enables a [merge mode](docs/devloop/guide.md#merge-modes).
 - **Cost accounting is partial.** Claude reports CLI estimates and OpenRouter reports metered usage. Subscription CLIs such as Codex do not report a cost; see [#43](https://github.com/brushtyler/devloop/issues/43) and [#14](https://github.com/brushtyler/devloop/issues/14).
-- **devloop runs on a single Linux host.** It is not a distributed scheduler.
+- **devloop runs on a single Linux host,** with Python 3.11 or later, the minimum supported version. It is not a distributed scheduler.
 
 Open work is tracked in the [GitHub issues](https://github.com/brushtyler/devloop/issues).
 
