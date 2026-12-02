@@ -25,7 +25,10 @@ default; ``max_requested_fix_rounds`` of #536, the cap of the code by default;
 no step by default; the label
 ``needs_coordinator`` of #607, a default of the code with the other labels, which have no table
 in ``config.toml``; the ``state_dir`` ``.devloop`` of #563, which replaces the value of before;
-``GEMINI.md`` and ``AGENTS.override.md`` in ``operator_only_paths``, advisory GHSA-3xpr-v9h8-27jh). A change of ssdlc's own
+``GEMINI.md`` and ``AGENTS.override.md`` in ``operator_only_paths``, advisory GHSA-3xpr-v9h8-27jh;
+the model of ``agy-reviewer``, Gemini 4 Neon since agy retired Argon, recorded among the
+reviewers of the policy by its name and its level apart, and the patterns of a model agy does
+not know in ``unavailable_patterns``, #763, which change the policy version too). A change of ssdlc's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
 which change the policy version too; the entries ``ops/`` and ``docs/devloop/roles/`` of

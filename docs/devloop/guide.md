@@ -4553,8 +4553,9 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   input: do not label untrusted content.
 - **Failures escalate immediately.** A timeout or a transient error of an agent, `gh` or `git`
   goes to `agent:needs-operator` rather than being retried. The only exception is an unavailable
-  model of an agent with [fallback models](reference.md#fallback-models), which runs the turn again on the
-  next one. The uncommitted work of an implementation or a fix that timed out is saved, never
+  model (quota exhausted, rate limit, or a model the CLI no longer knows, such as one agy
+  retired, #763) of an agent with [fallback models](reference.md#fallback-models), which runs
+  the turn again on the next one. The uncommitted work of an implementation or a fix that timed out is saved, never
   committed, and given back to the retry of the same step
   ([Failed agent turns](protocol.md#failed-agent-turns)).
 - **Single host.** One dispatcher runs at a time. With `max_parallel_actions = 1` (the

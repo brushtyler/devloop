@@ -445,11 +445,23 @@ class ConfigTests(unittest.TestCase):
         version = CFG.review_policy.version()
         agents_table = DATA['agents']
         # agy's fallback inherits its effort, which may not go below high (#121).
-        for change in ({'model': 'other'}, {'effort': 'xhigh'}, {'review_args': ['--x']}):
-            with self.subTest(change=change):
-                data = dict(DATA, agents=dict(agents_table, agy=dict(agents_table['agy'],
-                                                                     **change)))
+        for key, change in (('agy', {'model': 'other'}), ('codex', {'effort': 'xhigh'}),
+                            ('agy', {'model': 'gemini-4-neon-xhigh'}),
+                            ('agy', {'review_args': ['--x']})):
+            with self.subTest(key=key, change=change):
+                data = dict(DATA, agents=dict(agents_table, **{key: dict(agents_table[key],
+                                                                         **change)}))
                 self.assertNotEqual(config.parse_config(data).review_policy.version(), version)
+        # agy's model as its name with its effort is the same model as its id (#763); an
+        # effort other than the level of the id stops devloop.
+        data = dict(DATA, agents=dict(agents_table, agy=dict(agents_table['agy'],
+                                                             model='gemini-4-neon',
+                                                             effort='high')))
+        self.assertEqual(config.parse_config(data).review_policy.version(), version)
+        data = dict(DATA, agents=dict(agents_table, agy=dict(agents_table['agy'],
+                                                             effort='xhigh')))
+        with self.assertRaisesRegex(config.ConfigError, 'contradicts the level'):
+            config.parse_config(data)
         reordered = dict(DATA, roles=dict(DATA['roles'], reviewers=['agy', 'codex']))
         self.assertNotEqual(config.parse_config(reordered).review_policy.version(), version)
         # The implementer is not part of the review policy.

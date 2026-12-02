@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
+from .config import agy_effort
 from .markdown import agent_bot, devloop_version, header, parse_version
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
 from .unavailability import delimited, reset_seconds
@@ -453,6 +454,16 @@ def telemetry(kind, stdout):
     return fields, models
 
 
+def turn_effort(agent):
+    """The reasoning level a turn of ``agent`` records (#763). agy gets no ``--effort``: its
+    level is the one its model id ends with (``gemini-4-neon-high``), or, for an id without one
+    (``gemini-pro-orchestrator``), ``''``: the CLI's own, which devloop does not know, so the
+    header says it is unknown. The other CLIs get the configured effort. ``parse_config``
+    already gives an agy agent this effort: this keeps it for a configuration built
+    otherwise."""
+    return agy_effort(agent.kind, agent.model, agent.effort)
+
+
 def build_command(agent, mode, prompt, *, schema_file, out_file):
     """Return ``(argv, stdin)`` for one headless agent turn in the current directory."""
     if mode not in MODES:
@@ -481,7 +492,9 @@ def build_command(agent, mode, prompt, *, schema_file, out_file):
                 *review, '--output-schema', str(schema_file), '-o', str(out_file), *extra, '-']
         return argv, prompt
     if agent.kind == 'agy':
-        argv = ['agy', '-p', prompt, '--model', agent.model, '--effort', agent.effort,
+        # No --effort (#763): agy's reasoning level is in the model name (``…-high``), and agy
+        # rejects --effort for some models.
+        argv = ['agy', '-p', prompt, '--model', agent.model,
                 '--output-format', 'json', '--json-schema', str(schema_file),
                 '--mode', 'accept-edits' if mode == 'write' else 'plan',
                 '--settings', json.dumps(agy_settings(agent, mode)), *extra]
@@ -998,8 +1011,8 @@ class AgentRunner:
         """The header of a text of ``agent`` that devloop publishes (#232): the identity it
         publishes with and the version of devloop, then the agent, its model and reasoning
         level, in one block."""
-        return header(agent.display_name, self.version(agent), agent.model_label, agent.effort,
-                      bot=agent_bot(agent.key), version=devloop_version())
+        return header(agent.display_name, self.version(agent), agent.model_label,
+                      turn_effort(agent), bot=agent_bot(agent.key), version=devloop_version())
 
     def run(self, agent, mode, prompt, schema_name, workdir, label):
         """Run one turn in ``workdir`` and return its schema-valid output."""

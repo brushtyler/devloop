@@ -49,7 +49,7 @@ from .ledger import comment_ref
 from .markdown import carries_record, read_marker
 from .planning import (Action, PullRequest, label_names, operator_blocked, operator_held,
                        preflight_state, waiting_reviewers)
-from .policy import independent
+from .policy import independent, split_model
 from .review import current_round, flow_verdict, owner_of, round_verdict
 from .workspace import WorkspaceError
 
@@ -621,9 +621,11 @@ class ConclaveMixin:
 
     def _coordinator_profile(self, login):
         """The profile of the coordinator's substitute vote: its identity, and the agent and
-        model ``[roles.coordinator]`` declares (devloop does not run it)."""
+        model ``[roles.coordinator]`` declares (devloop does not run it). An agy model by its
+        name, with the level its id ends with as the effort, as the members' profiles (#763)."""
         actor = self.cfg.coordinator
-        return {'identity': login, 'kind': actor.kind, 'model': actor.model, 'effort': '',
+        model, level = split_model(actor.kind, actor.model)
+        return {'identity': login, 'kind': actor.kind, 'model': model, 'effort': level or '',
                 'args': [], 'provider': actor.provider}
 
     def _conclave_substitute(self, number, record, comments):
