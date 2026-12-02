@@ -18,7 +18,7 @@ from .policy import MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL, Rev
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_MERGES,
                           MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS)
 from .unavailability import delimited
-from .workspace import CLI_CONFIG
+from .workspace import CLI_CONFIG, INSTRUCTION_FILES, instruction_file
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent / 'config.toml'
 # The root of the running dispatcher's installation (a pinned checkout, see docs/devloop/guide.md):
@@ -65,11 +65,11 @@ class ConfigError(ValueError):
 # merges a ready PR that meets the merge directives), ``auto`` (as strict, and the supervisor may
 # hold a merge).
 MERGE_MODES = ('off', 'strict', 'auto')
-# The instruction files of the agent CLIs reach the model of the turns (advisory
-# GHSA-3xpr-v9h8-27jh), and the configuration of the CLIs (``workspace.CLI_CONFIG``) would run
-# with them: a PR that changes them is the operator's to merge, whatever ``operator_only_paths``
-# says (``MergePolicy.operator_only``). An explicit list, an older one too, cannot leave them out.
-INSTRUCTION_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md')
+# The instruction files of the agent CLIs (``workspace.INSTRUCTION_FILES``, at any depth) reach
+# the model of the turns (advisory GHSA-3xpr-v9h8-27jh), and the configuration of the CLIs
+# (``workspace.CLI_CONFIG``) would run with them: a PR that changes them is the operator's to
+# merge, whatever ``operator_only_paths`` says (``MergePolicy.operator_only``). An explicit list,
+# an older one too, cannot leave them out.
 DEFAULT_OPERATOR_ONLY = ('docs/adr/', *INSTRUCTION_FILES)
 # A workflow or a local action runs in CI before any review. The configuration of the agent
 # CLIs (``workspace.CLI_CONFIG``) is never pushed either, whatever this list says: the
@@ -97,11 +97,12 @@ class MergePolicy:
 
     def operator_only(self, path):
         """Whether ``path`` is, or is under, an entry of ``operator_only_paths``, is an
-        instruction file of the agent CLIs (``INSTRUCTION_FILES``) or is under the configuration
-        of the CLIs (``CLI_CONFIG``, the first component of the path, of any type): these two
-        whatever the list says (advisory GHSA-3xpr-v9h8-27jh)."""
+        instruction file of the agent CLIs (``workspace.instruction_file``: a name of
+        ``INSTRUCTION_FILES`` in any directory, compared without case, #759) or is under the
+        configuration of the CLIs (``CLI_CONFIG``, the first component of the path, of any
+        type): these two whatever the list says (advisory GHSA-3xpr-v9h8-27jh)."""
         path = path.strip('/')
-        if path in INSTRUCTION_FILES or path.split('/', 1)[0] in CLI_CONFIG:
+        if instruction_file(path) or path.split('/', 1)[0] in CLI_CONFIG:
             return True
         return self.listed(path)
 

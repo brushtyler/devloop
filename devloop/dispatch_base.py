@@ -170,6 +170,24 @@ class HostTests(BaseBroken):
         self.ci = ci
 
 
+class BaseInstructions:
+    """The instruction files of the agent CLIs in a turn that judges or fixes a PR (#759): each
+    invocation of a CLI finds them as they are in the base commit of the branch
+    (``Workspace.base_instructions``), and after it they are set back as they are in ``head``
+    (None: the HEAD of the worktree before the invocation). ``changed``: the instruction files
+    the invocations changed, wrote or removed, in the order found."""
+
+    def __init__(self, head=None):
+        self.head = head
+        self.changed = []
+
+
+class InstructionsChanged(tuple):
+    """The failure ``(text, detail)`` of a fix whose turn changed instruction files of the
+    agent CLIs (#759), which the dispatcher set back as they are in the head: a truthy failure
+    of ``_write_turn``, escalated to the operator as ``instruction_files``, nothing pushed."""
+
+
 class MainAlerts:
     """The commit of the base branch whose red CI was last alerted (#459), in ``state_dir``
     (``FILE``) so that a restart does not alert it again; without ``state_dir`` it lasts as

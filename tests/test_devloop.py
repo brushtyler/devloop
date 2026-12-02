@@ -2233,6 +2233,22 @@ class FakeWS:
     def pristine(self, path, head, outputs=()):
         return not self.touched and self._head == head
 
+    # The instruction files of the base around each invocation of a CLI that judges or fixes a
+    # PR (#759): every call, with its worktree and the head to set back, and the instruction
+    # files the invocation is made to change (none by default). A real Workspace in
+    # test_devloop_instructions.
+    instruction_changes = ()
+
+    def base_instructions(self, path, head=None):
+        self.instruction_calls = getattr(self, 'instruction_calls', []) + [
+            ('base', Path(path).name, head)]
+        return head or self._head
+
+    def head_instructions(self, path, state):
+        self.instruction_calls = getattr(self, 'instruction_calls', []) + [
+            ('head', Path(path).name, state)]
+        return list(self.instruction_changes)
+
     def head(self, path):
         return self._head
 

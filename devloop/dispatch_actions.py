@@ -24,7 +24,7 @@ from .acceptance import acceptance_criteria, format_criteria, format_map, latest
 from .agents import AgentError, TurnCancelled
 from .apps import DISPATCHER, IMPLEMENT, PR_COMMENT, RERUN, REVIEW
 from .budget import BudgetRefused
-from .dispatch_base import BaseBroken, HostTests
+from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
                       _worktree_config_refused, _worktree_left,
@@ -1380,11 +1380,12 @@ class ActionsMixin:
                 # Every turn of the round goes to the round's register (#325).
                 with (self._cancellable(stop) if stop is not None and key != first
                       else nullcontext()):
+                    # The instruction files of the base, not those of the PR (#759).
                     result = self._turn(Models(cfg.agent(key)), 'review',
                                         prompt + FINDINGS_ONLY_NOTE if extra else prompt,
                                         'review', copy, f'pr-{pr.number}-review',
                                         admitted(key), where=(pr.number, 'review', round_no),
-                                        **extra)
+                                        instructions=BaseInstructions(), **extra)
                 if stop is not None and key == first and not approves(key, result[0]):
                     self.log(f'  {key} did not approve: the other reviewers of the round are '
                              'cancelled (second_reviewer = "parallel_cancel")')
@@ -1655,9 +1656,10 @@ class ActionsMixin:
                              conclave=resolution)
         # One register for the fix's turns, local tests and sync (#355).
         where = self._fix_where(pr.number, latest['round'])
+        # The instruction files of the base, not those of the PR (#759).
         result, failure, used, tested, local = self._write_turn(
             agent, prompt, 'fix', path, f'pr-{pr.number}-fix-r{latest["round"]}', where=where,
-            base_check=True)
+            base_check=True, instructions=True)
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where)
@@ -1727,8 +1729,11 @@ class ActionsMixin:
             self.ws.remove(name)
             return
         if failure:
+            # A turn that changed instruction files of the agent CLIs (#759): to the operator.
             return self._escalate(pr.number, failure[0], failure[1], remove=remove,
-                                  cls='tests_failed')
+                                  cls=('instruction_files'
+                                       if isinstance(failure, InstructionsChanged)
+                                       else 'tests_failed'))
 
         def pending(commit):
             # The fix's push (#645): what its veto check reads, and the record it publishes
@@ -1865,7 +1870,7 @@ class ActionsMixin:
                              conclave=resolution)
         where = self._fix_where(pr.number, round_no)
         turn = self._write_turn(agent, prompt, 'fix', path, f'pr-{pr.number}-fix-request',
-                                where=where, base_check=True)
+                                where=where, base_check=True, instructions=True)
         self._publish_fix(pr, agent, name, path, turn, since=start, round_no=round_no,
                           remove=remove, extra={'requests': requests, 'from': pr.head_sha},
                           merged=merged, conclave=decision, where=where)

@@ -347,10 +347,18 @@ def _identity_env(author):
 # writes there is moved out of the worktree after the turn and before the next start
 # (``Workspace.seal``), never pushed (``Dispatcher._protected_changes``), and a PR that changes
 # them is merged by the operator (``config.MergePolicy.operator_only``). The instruction files
-# (``config.INSTRUCTION_FILES``) are not here: they are text for the model, never run, and their
+# (``INSTRUCTION_FILES``) are not here: they are text for the model, never run, and their
 # changes are the operator's to merge too.
 CLI_CONFIG = ('.claude', '.mcp.json', 'CLAUDE.local.md', '.codex', '.gemini', '.agents', '.agent',
               '_agents', '_agent')
+# The instruction files of the agent CLIs (advisory GHSA-3xpr-v9h8-27jh), which the CLIs load
+# by themselves from the directories they work in: one is any file of these names, at any depth,
+# the name compared without case (``instruction_file``, #759). A PR that changes one is the
+# operator's to merge (``config.MergePolicy.operator_only``), and the turns that judge or fix a
+# PR find them as they are in its base (``Workspace.base_instructions``): a PR does not
+# instruct its own reviewers.
+INSTRUCTION_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.override.md')
+_INSTRUCTION_NAMES = frozenset(name.lower() for name in INSTRUCTION_FILES)
 # The patterns of the sparse checkout of every worktree (``git sparse-checkout set --no-cone``):
 # everything but ``CLI_CONFIG`` at the root, whatever its type (no trailing slash: a file and a
 # link are left out too).
@@ -385,6 +393,13 @@ def cli_config_path(path):
     any type, exactly. A name such as ``.agents~examples`` is not: it is a path of the
     repository like any other (a diff of a PR, the merge of the coordinator)."""
     return path.strip('/').split('/', 1)[0] in CLI_CONFIG
+
+
+def instruction_file(path):
+    """Whether ``path``, relative to the root, is an instruction file of the agent CLIs (#759):
+    its last component is a name of ``INSTRUCTION_FILES``, compared without case, in any
+    directory."""
+    return path.strip('/').rsplit('/', 1)[-1].lower() in _INSTRUCTION_NAMES
 
 
 def cli_config_in(root):
@@ -1192,6 +1207,60 @@ class Workspace:
         self._fresh(copy)
         self._add(copy, '--detach', self.head(path))
         return name, copy
+
+    def base_instructions(self, path, head=None):
+        """Before a turn that judges or fixes a PR in the worktree ``path`` (#759): every
+        instruction file of the agent CLIs (``instruction_file``), at any depth, as it is in the
+        base commit of the branch, the merge base of ``head`` (by default HEAD) with
+        ``origin/<base>``, in the index and on disk (:meth:`_set_instructions`): the CLIs load
+        the instructions of the base, and a change of the PR to them stays data of its diff.
+        Returns what :meth:`head_instructions` takes after the turn: ``head`` and the tree of
+        the worktree (:meth:`tree`) as the turn finds it."""
+        head = head or self.head(path)
+        self._set_instructions(path, self.branch_base(path, head))
+        return head, self.tree(path)
+
+    def head_instructions(self, path, state):
+        """After the turn :meth:`base_instructions` prepared (``state``): the instruction files
+        the turn changed, wrote or removed (in name order), then every instruction file of
+        ``path`` set back as it is in the head the turn started from, in the index and on disk,
+        whatever the turn did, a commit of its own included: what is committed after the turn
+        holds the version of the head."""
+        head, before = state
+        changed = [name for name in self.tree_changes(path, before, self.tree(path))
+                   if instruction_file(name)]
+        self._set_instructions(path, head)
+        return changed
+
+    def _set_instructions(self, path, commit):
+        """Set every instruction file of the worktree ``path`` as it is in ``commit``, in the
+        index and on disk: those of ``commit``, of the index and the new files git does not
+        ignore, but none under ``CLI_CONFIG``, which the sparse checkout leaves out. One that
+        ``commit`` lacks leaves the index and the disk; on disk only a file or a link is
+        removed, and none that a link in its path leads elsewhere."""
+        literal = {'GIT_LITERAL_PATHSPECS': '1'}
+
+        def listed(*args):
+            out = self._git(*args, cwd=path)
+            return {name for name in out.split('\0')
+                    if name and instruction_file(name) and not cli_config_path(name)}
+
+        kept = listed('ls-tree', '-r', '-z', '--name-only', commit)
+        gone = sorted(listed('ls-files', '-z', '--cached', '--others', '--exclude-standard')
+                      - kept)
+        if kept:
+            self._git('checkout', commit, '--', *sorted(kept), cwd=path, env=literal)
+        if not gone:
+            return
+        self._git('rm', '-q', '-f', '--cached', '--ignore-unmatch', '--', *gone, cwd=path,
+                  env=literal)
+        root = os.path.realpath(path)
+        for name in gone:
+            target = os.path.join(root, name)
+            if os.path.realpath(os.path.dirname(target)) != os.path.dirname(target):
+                continue
+            if os.path.islink(target) or os.path.isfile(target):
+                os.unlink(target)
 
     def pristine(self, path, head, outputs=()):
         """Whether ``path`` is still at commit ``head``, with no change and no new file, not

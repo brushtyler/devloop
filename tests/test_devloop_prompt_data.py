@@ -160,14 +160,16 @@ class WithoutDataTests(unittest.TestCase):
     def test_the_sentences_are_dropped(self):
         text = self.rendered()
         self.assertIn('fresh branch from `<base_branch>`.\n\n## Rules', text['implement'])
-        self.assertIn('merge or rebase the branch yourself.\n\n## Rules', text['fix'])
+        # After the instruction files of the base (#759).
+        self.assertIn('the operator changes it on the\nbranch.\n\n## Rules', text['fix'])
         self.assertIn('git\nconflict markers.\n\n## Rules', text['sync'])
         self.assertIn('Read the code and docs the issue touches.', text['preflight'])
         self.assertIn('removed afterwards. Read\nthe code and docs the issue touches.',
                       text['conclave_proposal'])
         self.assertIn('removed afterwards. Read\nthe code and docs the issue touches.',
                       text['conclave_vote'])
-        self.assertIn('surrounding code and docs you need.\nDo not run', text['advisory'])
+        self.assertIn('surrounding code and docs you need.\nThe instruction files',
+                      text['advisory'])
         self.assertIn('instead of asking the implementer.\n\n<ci_summary>', text['review'])
         for name in ('implement', 'fix'):
             self.assertIn('run the tests that cover what you changed. Do not run the full suite '
