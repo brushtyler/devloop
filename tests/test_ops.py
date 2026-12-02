@@ -37,7 +37,8 @@ from helpers import ssdlc_project
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / 'ops'
 SCRIPTS = ('host/setup-devloop.sh', 'host/setup-supervisor.sh', 'host/setup-agent-user.sh',
-           'host/setup-coordinator.sh', 'host/setup-project.sh', 'host/check-host.sh',
+           'host/setup-coordinator.sh', 'host/setup-project.sh', 'host/apply-params.sh',
+           'host/check-host.sh',
            'host/start-role.sh',
            'host/coordinator-wait.sh', 'host/role-wait.sh', 'host/role-watchdog.sh',
            'host/role-sentinel.sh', 'host/mailbox.sh', 'github/create-apps.sh')
@@ -297,6 +298,7 @@ class LayoutTests(unittest.TestCase):
                      'host/sudoers-supervisor', 'host/config.local.toml.example',
                      'host/setup-agent-user.sh', 'host/sudoers-agent',
                      'host/setup-coordinator.sh', 'host/sudoers-coordinator',
+                     'host/setup-project.sh', 'host/apply-params.sh',
                      'host/check-host.sh', 'host/migrate.md', 'host/start-role.sh',
                      'host/role-wait.sh', 'host/role-watchdog.sh',
                      'host/devloop-role-watchdog@.service', 'host/devloop-role-watchdog@.timer',

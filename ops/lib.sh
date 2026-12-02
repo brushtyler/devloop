@@ -1039,6 +1039,9 @@ ops_load_params() {
     # file per progetto da cui sceglie il progetto. Gli stessi per tutti i progetti dell'host.
     : "${DEVLOOP_PROJECTS_DIR:=/etc/devloop/projects}"
     : "${DEVLOOP_COMMAND:=/usr/local/bin/devloop}"
+    # Il registro dell'installazione (#740): per ogni file che gli script installano, la
+    # revisione del checkout da cui l'hanno installato (ops_record). Uno per host, di root.
+    : "${INSTALL_RECORD:=/var/lib/devloop-install/installed.tsv}"
     # Il periodo del risveglio dei ruoli (#602), un'ora; per il coordinatore
     # COORDINATOR_WAIT_PERIOD, se params.env lo scrive (#543).
     : "${ROLE_WAIT_PERIOD:=3600}"
@@ -1223,9 +1226,11 @@ ops_load_params() {
     _require_name COORDINATION_GROUP
     # Le copie di root del risveglio del supervisore e del watchdog dei ruoli (#602), come quella
     # del coordinatore, e il comando devloop con i file dei progetti (#588), che root esegue e
-    # legge: fuori dalle home, dallo state_dir e dalla casella.
+    # legge: fuori dalle home, dallo state_dir e dalla casella. Così il registro
+    # dell'installazione (#740), che apply-params.sh legge come root.
     local copy
-    for copy in SUPERVISOR_OPS_DIR WATCHDOG_OPS_DIR DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND; do
+    for copy in SUPERVISOR_OPS_DIR WATCHDOG_OPS_DIR DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND \
+        INSTALL_RECORD; do
         [[ ${!copy} =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]] && ! [[ ${!copy}/ =~ /\.\.?/ ]] \
             || die "$copy deve essere un percorso assoluto di almeno due livelli, senza spazi né '.' o '..': '${!copy}'"
         for inside in "$DEVLOOP_HOME" "$SUPERVISOR_HOME" "$AGENT_HOME" "$COORDINATOR_HOME" \
@@ -1343,7 +1348,7 @@ ensure_claude_no_autoupdate() {
     local user=$1 home=$2 settings=$2/.claude/settings.json why
     ensure_dir "$home/.claude" 700 "$user"
     if ! [ -f "$settings" ]; then
-        put_file "$settings" 600 "$user" "$CLAUDE_NO_AUTOUPDATE" || true
+        put_file "$settings" 600 "$user" "$CLAUDE_NO_AUTOUPDATE" "$OPS_DIR/lib.sh" || true
     elif why=$(claude_no_autoupdate "$settings"); then
         ok "$settings: autoUpdates false, DISABLE_AUTOUPDATER=1"
     else
@@ -1465,14 +1470,19 @@ as_user() {
 
 user_exists() { id -u "$1" >/dev/null 2>&1; }
 
-# put_file DEST MODE OWNER CONTENUTO: scrive DEST solo se il contenuto è diverso. Con --dry-run
-# stampa il contenuto che scriverebbe. Torna 0 se ha scritto (o scriverebbe), 1 se era già così.
-# Se non riesce a scrivere ferma lo script con die: si chiama dentro `if` o con `|| true`, dove
-# bash non applica errexit al corpo della funzione, quindi ogni errore va gestito qui.
+# put_file DEST MODE OWNER CONTENUTO [ORIGINE [REVISIONE]]: scrive DEST solo se il contenuto è
+# diverso. Con --dry-run stampa il contenuto che scriverebbe. Torna 0 se ha scritto (o
+# scriverebbe), 1 se era già così. Se non riesce a scrivere ferma lo script con die: si chiama
+# dentro `if` o con `|| true`, dove bash non applica errexit al corpo della funzione, quindi ogni
+# errore va gestito qui. ORIGINE è il file del checkout da cui viene il contenuto (il modello di
+# render; per default lo script che gira): DEST, scritto o già aggiornato, entra nel registro
+# dell'installazione con la sua revisione (ops_record, #740), o con REVISIONE se data.
 put_file() {
-    local dest=$1 mode=$2 owner=$3 content=$4 group tmp
+    local dest=$1 mode=$2 owner=$3 content=$4 source=${5:-} revision=${6:-} group tmp
+    [ -n "$source" ] || source=$OPS_DIR/host/$(basename "$0")
     if [ -f "$dest" ] && cmp -s "$dest" <(printf '%s\n' "$content"); then
         ok "$dest è già aggiornato"
+        ops_record "$dest" "$source" "$revision"
         return 1
     fi
     if [ "$DRY_RUN" = 1 ]; then
@@ -1491,7 +1501,112 @@ put_file() {
         die "install non riesce a scrivere $dest: setup interrotto"
     fi
     rm -f "$tmp"
+    ops_record "$dest" "$source" "$revision"
     return 0
+}
+
+# put_template DEST MODE OWNER MODELLO: put_file di MODELLO di ops/host/ con i segnaposto
+# sostituiti (render), registrato con il modello come origine (#740).
+put_template() {
+    local content
+    content=$(render "$OPS_DIR/host/$4") || die "non riesco a comporre $4 per $1"
+    put_file "$1" "$2" "$3" "$content" "$OPS_DIR/host/$4"
+}
+
+# Il registro dell'installazione (#740), INSTALL_RECORD: una riga per file installato, con i campi
+# separati da un tab: il file, la revisione (il commit del checkout) da cui è stato installato, o
+# '-' se non si sa, il file d'origine (relativo al checkout, come ops/host/sudoers-agent, o un
+# percorso assoluto fuori dal checkout, come il file dei parametri), lo sha256 del contenuto
+# installato e l'ora UTC. apply-params.sh lo legge per rigenerare un file dalla sua revisione.
+
+# ops_git ARG...: git sul checkout di questi script, in sola lettura (rev-parse e cat-file: niente
+# indice, hook o fsmonitor), anche se il checkout è di un altro utente.
+ops_git() {
+    local top
+    top=$(cd "$OPS_DIR/.." && pwd)
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+        git -c safe.directory="$top" -C "$top" "$@" 2>/dev/null
+}
+
+# ops_source_name FILE: FILE relativo al checkout di questi script, se ci sta dentro; altrimenti
+# FILE com'è.
+ops_source_name() {
+    local top
+    top=$(cd "$OPS_DIR/.." && pwd)
+    case $1 in
+        "$top"/*) printf '%s' "${1#"$top"/}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# ops_source_revision FILE: il commit HEAD del checkout se FILE è nel checkout e uguale, byte per
+# byte, alla sua versione in HEAD; altrimenti '-' (fuori dal checkout, non versionato, cambiato
+# localmente, o un checkout che non è un repository git): mai una revisione presunta.
+ops_source_revision() {
+    local rel head
+    rel=$(ops_source_name "$1")
+    if [[ $rel != /* ]] && head=$(ops_git rev-parse --verify --quiet 'HEAD^{commit}') \
+        && [ -f "$1" ] && cmp -s "$1" <(ops_git cat-file blob "$head:$rel"); then
+        printf '%s' "$head"
+    else
+        printf -
+    fi
+}
+
+# ops_record_lookup FILE: la riga del registro per FILE; 1 se non c'è.
+ops_record_lookup() {
+    [ -n "${INSTALL_RECORD:-}" ] && [ -f "$INSTALL_RECORD" ] || return 1
+    awk -F '\t' -v dest="$1" '$1 == dest { line = $0 } END { if (line == "") exit 1; print line }' \
+        "$INSTALL_RECORD"
+}
+
+# ops_record DEST ORIGINE [REVISIONE]: registra DEST, installato da ORIGINE alla REVISIONE (per
+# default ops_source_revision di ORIGINE). Niente con --dry-run o senza INSTALL_RECORD. Una
+# revisione che non si sa non sostituisce quella già registrata di un contenuto rimasto uguale.
+ops_record() {
+    local dest=$1 source=$2 revision=${3:-} sum old dir tmp
+    [ "$DRY_RUN" != 1 ] && [ -n "${INSTALL_RECORD:-}" ] && [ -f "$dest" ] || return 0
+    [ -n "$revision" ] || revision=$(ops_source_revision "$source")
+    sum=$(sha256sum <"$dest") || die "non leggo $dest per il registro $INSTALL_RECORD"
+    sum=${sum%% *}
+    if [ "$revision" = - ] && old=$(ops_record_lookup "$dest") \
+        && [ "$(printf '%s' "$old" | cut -f 4)" = "$sum" ]; then
+        return 0
+    fi
+    dir=$(dirname "$INSTALL_RECORD")
+    [ -d "$dir" ] || mkdir -p -m 755 "$dir" || die "non creo $dir per il registro dell'installazione"
+    tmp=$(mktemp "$dir/.installed.XXXXXX") || die "non scrivo il registro $INSTALL_RECORD"
+    if ! {
+        if [ -f "$INSTALL_RECORD" ]; then
+            awk -F '\t' -v dest="$dest" '$1 != dest' "$INSTALL_RECORD"
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\n' "$dest" "$revision" "$(ops_source_name "$source")" "$sum" \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } >"$tmp" || ! chmod 644 "$tmp" || ! mv -f "$tmp" "$INSTALL_RECORD"; then
+        rm -f "$tmp"
+        die "non scrivo il registro $INSTALL_RECORD"
+    fi
+}
+
+# ops_param_files: i file installati che dipendono dai parametri del progetto e che
+# apply-params.sh rigenera (#740), una riga ciascuno con DEST, MODE e ORIGINE separati da un tab:
+# il file del progetto del comando devloop, l'unità del servizio (la drop-in con PROJECT), i tre
+# sudoers del progetto, dai loro modelli di ops/host/; e le copie di root dei parametri, con
+# ORIGINE 'params'.
+ops_param_files() {
+    local dir
+    printf '%s\t644\tops/host/devloop-command-project\n' "$DEVLOOP_PROJECT_FILE"
+    if [ -n "$DROPIN_FILE" ]; then
+        printf '%s\t644\tops/host/devloop-project.conf\n' "$DROPIN_FILE"
+    else
+        printf '%s\t644\tops/host/%s\n' "$UNIT_FILE" "$UNIT_TEMPLATE"
+    fi
+    printf '%s\t440\tops/host/sudoers-supervisor\n' "$SUDOERS_FILE"
+    printf '%s\t440\tops/host/sudoers-agent\n' "$AGENT_SUDOERS_FILE"
+    printf '%s\t440\tops/host/sudoers-coordinator\n' "$COORDINATOR_SUDOERS_FILE"
+    for dir in "$COORDINATOR_OPS_DIR" "$SUPERVISOR_OPS_DIR" "$WATCHDOG_OPS_DIR"; do
+        printf '%s/params.env\t644\tparams\n' "$dir"
+    done
 }
 
 # Una directory DIR di OWNER con MODE: la crea, o ne corregge modo e proprietario.
@@ -1828,17 +1943,19 @@ ensure_coordination() {
 
 # ops_copy_file SRC DEST: DEST uguale a SRC byte per byte, 644 di root; lo riscrive solo se serve.
 # Per le copie di root degli script dei ruoli (COORDINATOR_OPS_DIR, SUPERVISOR_OPS_DIR,
-# WATCHDOG_OPS_DIR).
+# WATCHDOG_OPS_DIR). DEST entra nel registro dell'installazione con la revisione di SRC (#740).
 ops_copy_file() {
     local src=$1 dest=$2
     [ -f "$src" ] || die "manca $src"
     if [ -f "$dest" ] && ! [ -L "$dest" ] && cmp -s "$src" "$dest" \
         && [ "$(stat -c '%a %U' "$dest")" = '644 root' ]; then
         ok "$dest è già aggiornato"
+        ops_record "$dest" "$src"
         return
     fi
     run install -m 644 -o root -g root "$src" "$dest" \
         || die "install non riesce a scrivere $dest: setup interrotto"
+    ops_record "$dest" "$src"
 }
 
 # ops_root_copy DIR FILE...: in DIR, di root 755, i FILE di ops/ e i parametri (params.env).
@@ -2009,7 +2126,7 @@ rest_devloop_acls() {
 ensure_role_watchdog() {
     local wanted=$1 unit changed=0 dropin line dir perms
     for unit in $OPS_WATCHDOG_UNITS; do
-        put_file "$SYSTEMD_DIR/$unit" 644 root "$(render "$OPS_DIR/host/$unit")" && changed=1
+        put_template "$SYSTEMD_DIR/$unit" 644 root "$unit" && changed=1
     done
     if [ "$wanted" != 1 ]; then
         ok "il progetto non ha ancora ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore con il suo utente): l'istanza $WATCHDOG_UNIT si prepara quando c'è uno dei due (rieseguire setup-supervisor.sh o setup-coordinator.sh)"
@@ -2033,10 +2150,9 @@ ensure_role_watchdog() {
     # state_dir.
     ensure_state_reader "$WATCHDOG_USER"
     ops_root_copy "$WATCHDOG_OPS_DIR" $OPS_WATCHDOG_FILES
-    line=$(render "$OPS_DIR/host/role-watchdog-project.conf")
     for dropin in "$WATCHDOG_DROPIN" "$WATCHDOG_FAILED_DROPIN"; do
         ensure_dir "$(dirname "$dropin")" 755 root
-        put_file "$dropin" 644 root "$line" && changed=1
+        put_template "$dropin" 644 root role-watchdog-project.conf && changed=1
     done
     ensure_role_sentinel
     [ "$SENTINEL_CHANGED" = 0 ] || changed=1
@@ -2067,8 +2183,7 @@ ensure_role_sentinel() {
     local unit dir perms
     SENTINEL_CHANGED=0
     for unit in $OPS_SENTINEL_UNITS; do
-        put_file "$SYSTEMD_DIR/$unit" 644 root "$(render "$OPS_DIR/host/$unit")" \
-            && SENTINEL_CHANGED=1
+        put_template "$SYSTEMD_DIR/$unit" 644 root "$unit" && SENTINEL_CHANGED=1
     done
     if user_exists "$SENTINEL_USER"; then
         ok "l'utente $SENTINEL_USER esiste"
@@ -2087,8 +2202,7 @@ ensure_role_sentinel() {
         ensure_dir_acl "$DEVLOOP_USER" "$dir" "$perms"
     done < <(rest_devloop_acls)
     ensure_dir "$(dirname "$SENTINEL_DROPIN")" 755 root
-    put_file "$SENTINEL_DROPIN" 644 root "$(render "$OPS_DIR/host/role-sentinel-project.conf")" \
-        && SENTINEL_CHANGED=1
+    put_template "$SENTINEL_DROPIN" 644 root role-sentinel-project.conf && SENTINEL_CHANGED=1
     return 0
 }
 
@@ -2101,11 +2215,10 @@ ensure_mailbox_prune() {
     local unit changed=0
     MAILBOX_OPS_DIR=$1
     for unit in $OPS_MAILBOX_UNITS; do
-        put_file "$SYSTEMD_DIR/$unit" 644 root "$(render "$OPS_DIR/host/$unit")" && changed=1
+        put_template "$SYSTEMD_DIR/$unit" 644 root "$unit" && changed=1
     done
     ensure_dir "$(dirname "$MAILBOX_DROPIN")" 755 root
-    put_file "$MAILBOX_DROPIN" 644 root "$(render "$OPS_DIR/host/mailbox-prune-project.conf")" \
-        && changed=1
+    put_template "$MAILBOX_DROPIN" 644 root mailbox-prune-project.conf && changed=1
     [ "$changed" = 0 ] || run systemctl daemon-reload
     if [ -L "$SYSTEMD_DIR/timers.target.wants/$MAILBOX_UNIT.timer" ]; then
         ok "$MAILBOX_UNIT.timer è abilitato"

@@ -1880,6 +1880,79 @@ Uno stop dell'operatore lasciato da togliere si toglie come root con `rm
 (`<state_dir>/config.local.toml.role-*.bak`) restano, senza effetto, finché l'operatore non le
 toglie.
 
+## Applicare un parametro cambiato (#740)
+
+Con #740 gli script di `ops/host/` scrivono nel registro dell'installazione (`INSTALL_RECORD`, per
+default `/var/lib/devloop-install/installed.tsv`, di root, uno per host) la revisione del checkout
+da cui hanno installato ciascun file, e `ops/host/apply-params.sh` rigenera solo i file che
+contengono i parametri (il file del progetto del comando `devloop`, l'unità del servizio o la sua
+drop-in, i sudoers del progetto, le copie di root dei parametri), ciascuno dalla sua revisione
+registrata, senza rieseguire i setup ([ops/README.md, «Un parametro cambiato»](../README.md#un-parametro-cambiato-740)).
+
+Il merge di #740 non chiede un passo sull'host: nessuna chiave dell'overlay, nessun file dello
+`state_dir`, e il codice fissato di devloop non cambia. Un setup rieseguito dopo il merge registra
+i file che installa; i file installati prima restano senza registro finché non si adottano (qui
+sotto). Lo script cambia solo il contenuto dei file che ci sono: un parametro che cambia una
+destinazione, un utente o un percorso (per esempio `SYSTEMD_DIR` o `DEVLOOP_PROJECTS_DIR`) lo
+rifiuta senza cambiare nulla, perché vorrebbe spostare o togliere file, e quel cambio resta una
+migrazione a sé, con il setup o con la sezione di questa guida che lo descrive.
+
+### Comandi
+
+Come root, dal checkout dell'operatore, che deve avere i commit da cui i file sono stati installati
+(`git -C <checkout> fetch origin`); `<parametri>` è il file dei parametri del progetto.
+
+**L'adozione dei file installati prima del registro**, una volta per file, finché non si rieseguono
+i setup. Su un host con i setup girati a revisioni diverse la revisione di un file non si deduce da
+`HEAD`, da `SOURCE_REF` né dal pin: la dà l'operatore, che sa da quale checkout ha eseguito ciascun
+setup, con i parametri con cui il file è stato installato (quelli in uso, se non sono cambiati da
+allora). Lo script registra la revisione senza reinstallare il file, e solo se il modello di quella
+revisione, con quei parametri, riproduce il file byte per byte. I file da adottare sono quelli che
+`apply-params.sh --dry-run` (passo 2 qui sotto) elenca con `ERRORE: … non ha la revisione nel
+registro`:
+
+```bash
+sudo bash <checkout>/ops/host/apply-params.sh --params <parametri> --adopt <file> --revision <commit> --dry-run
+sudo bash <checkout>/ops/host/apply-params.sh --params <parametri> --adopt <file> --revision <commit>
+```
+
+Se lo script dice `non riproduce` o `non è un commit`, la revisione o i parametri non sono quelli
+dell'installazione: niente è registrato, e non si prova un'altra revisione a caso. Ci si ferma e si
+chiede all'operatore la revisione giusta; in alternativa l'operatore riesegue il setup che installa
+il file, sapendo che installa tutto dal suo checkout. Le copie dei parametri non si adottano.
+
+**L'applicazione di un parametro cambiato**, dentro la manutenzione dell'host ([Ogni cambio con un
+passo sull'host](#ogni-cambio-con-un-passo-sullhost)), per il progetto i cui parametri cambiano:
+
+1. **i parametri nuovi**: prima di cambiare il parametro, una copia a parte del file dei
+   parametri in uso (`cp <parametri> <parametri di prima>`, fuori dalle copie di root dei
+   parametri) resta come `<parametri di prima>`, per la prova, la scrittura e il rollback; poi il
+   parametro si cambia in `<parametri>`. Non si usa come `<parametri di prima>` una copia di root
+   `params.env` (per esempio `WATCHDOG_OPS_DIR/params.env`): lo script la sostituisce con i
+   parametri nuovi, e il rollback non avrebbe più quelli di prima; lo script la rifiuta;
+
+2. **la prova**: le righe `ok: <file>: da <modello> della revisione <commit>, con i parametri
+   nuovi` e il contenuto che scriverebbe, solo nei file che cambiano. Un `ERRORE` o un rifiuto
+   (`cambiano …`, `non riproduce`, `è cambiato dopo l'installazione`) vuol dire che l'host non
+   corrisponde al registro o ai parametri di prima: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/apply-params.sh --params <parametri> --previous <parametri di prima> --dry-run
+   ```
+
+3. **la scrittura**, con la stessa riga di comando senza `--dry-run`; poi le righe `da fare a
+   mano:` che lo script stampa: `systemctl restart <SERVICE_NAME>` con l'unità o la drop-in
+   cambiata (dentro la manutenzione lo fa `maintenance end`), `systemctl restart
+   devloop-role-sentinel@<progetto>.service` con la copia dei parametri del watchdog cambiata;
+
+4. **la verifica**: `sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps`,
+   senza `ERRORE`. `check-host.sh` confronta i file con i modelli del checkout da cui gira: un
+   avviso su un file installato da un'altra revisione è atteso.
+
+**Rollback**: lo stesso comando con i due file scambiati (`--params <parametri di prima>
+--previous <parametri>`), che rimette i file di prima dalla stessa revisione; poi gli stessi
+riavvii. `<parametri di prima>` è la copia a parte del passo 1, rimasta com'era.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

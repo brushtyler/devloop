@@ -197,13 +197,18 @@ if [ "$UNSEAL" != 1 ]; then
     # perché nelle directory delle CLI, scrivibili, l'utente degli agent non possa crearla: un
     # file vuoto se il nome ha un'estensione ({} per un .json, che la CLI legge), altrimenti una
     # directory vuota. Di root e del gruppo dell'utente degli agent, che lo legge ma non lo
-    # scrive, e non lo rinomina né lo rimuove (sticky bit).
+    # scrive, e non lo rinomina né lo rimuove (sticky bit). Il file entra nel registro
+    # dell'installazione (#740) con il suo modello, o con questo script se è vuoto.
     placeholder() {
-        local path=$AGENT_HOME/$1 name=${1##*/} source=/dev/null
+        local path=$AGENT_HOME/$1 name=${1##*/} source=/dev/null origin
         case $name in
             ?*.*)
-                case $name in *.json) source=$OPS_DIR/host/placeholder.json ;; esac
-                run install -m 644 -o root -g "$AGENT_GROUP" "$source" "$path" ;;
+                origin=$OPS_DIR/host/setup-agent-user.sh
+                case $name in
+                    *.json) source=$OPS_DIR/host/placeholder.json; origin=$source ;;
+                esac
+                run install -m 644 -o root -g "$AGENT_GROUP" "$source" "$path"
+                ops_record "$path" "$origin" ;;
             *) run install -d -m 755 -o root -g "$AGENT_GROUP" "$path" ;;
         esac
     }
@@ -267,6 +272,8 @@ if [ "$UNSEAL" != 1 ]; then
                    sed 's/^/    | /' "$codex_new"
                else
                    run install -m "$codex_mode" -o root -g "$AGENT_GROUP" "$codex_new" "$CODEX_CONFIG"
+                   # Nel registro (#740), con codex_memories di lib.sh, che compone il file.
+                   ops_record "$CODEX_CONFIG" "$OPS_DIR/lib.sh"
                fi ;;
             *) todo "${codex_why:-$CODEX_CONFIG non si legge}: impostare a mano [features] memories = false; devloop non parte finché manca" ;;
         esac
@@ -307,6 +314,8 @@ if [ "$UNSEAL" != 1 ]; then
                    sed 's/^/    | /' "$agy_new"
                else
                    run install -m "$agy_mode" -o root -g "$AGENT_GROUP" "$agy_new" "$AGY_SETTINGS"
+                   # Nel registro (#740), con agy_trusted_workspaces di lib.sh, che compone il file.
+                   ops_record "$AGY_SETTINGS" "$OPS_DIR/lib.sh"
                fi ;;
             *) todo "${agy_why:-$AGY_SETTINGS non si legge}: impostare a mano trustedWorkspaces al più a [\"$AGY_WORKTREES\"]" ;;
         esac
@@ -437,7 +446,7 @@ if [ "$DRY_RUN" != 1 ]; then
     fi
     rm -f "$candidate"
 fi
-put_file "$AGENT_SUDOERS_FILE" 440 root "$SUDOERS" || true
+put_file "$AGENT_SUDOERS_FILE" 440 root "$SUDOERS" "$OPS_DIR/host/sudoers-agent" || true
 
 step 'CLI degli agent (passi manuali, ops/README.md)'
 for cli in "${AGENT_CLIS[@]}"; do

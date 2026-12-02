@@ -76,7 +76,7 @@ if [ -d "$REPO_LOCK_DIR" ] && [ "$(stat -c '%U %G' "$REPO_LOCK_DIR")" != "root $
     # systemd-tmpfiles ne cambierebbe modo e proprietario: non si tocca una directory d'altri.
     die "$REPO_LOCK_DIR esiste già, non è vuota e non è di root:$REPO_LOCK_GROUP: scegliere un altro REPO_LOCK_DIR"
 fi
-if put_file "$TMPFILES_FILE" 644 root "$(render "$OPS_DIR/host/tmpfiles-devloop-repos.conf")" \
+if put_template "$TMPFILES_FILE" 644 root tmpfiles-devloop-repos.conf \
     || [ ! -d "$REPO_LOCK_DIR" ]; then
     run systemd-tmpfiles --create "$TMPFILES_FILE"
     [ "$DRY_RUN" = 1 ] || [ -d "$REPO_LOCK_DIR" ] \
@@ -126,12 +126,18 @@ if [ -n "$SOURCE_REPO" ]; then
         if [ "$(id -un)" = "$DEVLOOP_USER" ]; then
             launcher=$(git -C "$SOURCE_CLONE" show "refs/tags/$SOURCE_REF:scripts/devloop-pinned") \
                 || die "scripts/devloop-pinned non è nel tag $SOURCE_REF di $SOURCE_REPO"
+            launcher_rev=$(git -C "$SOURCE_CLONE" rev-parse --verify "refs/tags/$SOURCE_REF^{commit}") \
+                || launcher_rev=-
         else
             launcher=$(sudo -u "$DEVLOOP_USER" -H -- git -C "$SOURCE_CLONE" show \
                 "refs/tags/$SOURCE_REF:scripts/devloop-pinned") \
                 || die "scripts/devloop-pinned non è nel tag $SOURCE_REF di $SOURCE_REPO"
+            launcher_rev=$(sudo -u "$DEVLOOP_USER" -H -- git -C "$SOURCE_CLONE" rev-parse \
+                --verify "refs/tags/$SOURCE_REF^{commit}") || launcher_rev=-
         fi
-        put_file "$LAUNCHER" 755 root "$launcher" || true
+        # Nel registro dell'installazione (#740), il commit del tag della sorgente.
+        put_file "$LAUNCHER" 755 root "$launcher" "$SOURCE_REPO:scripts/devloop-pinned" \
+            "$launcher_rev" || true
     fi
 fi
 
@@ -158,7 +164,8 @@ fi
 if [ -f "$STATE/config.local.toml" ]; then
     ok "$STATE/config.local.toml esiste: è dell'operatore, non lo tocca"
 else
-    put_file "$STATE/config.local.toml" 600 "$DEVLOOP_USER" "$(<"$OPS_DIR/host/config.local.toml.example")" || true
+    put_file "$STATE/config.local.toml" 600 "$DEVLOOP_USER" "$(<"$OPS_DIR/host/config.local.toml.example")" \
+        "$OPS_DIR/host/config.local.toml.example" || true
 fi
 # Con l'avviatore che riceve lo state_dir (LAUNCHER_ARGS), devloop si ferma se l'overlay ne
 # nomina un altro; con la sorgente a parte, l'overlay dice dove è il suo clone. Sempre, l'overlay
@@ -178,7 +185,7 @@ done
 # La mappa delle sostituzioni dei testi pubblicati (#583): i parametri risolti, nessuna chiave
 # letta. devloop la legge all'avvio e nomina i parametri ($STATE_DIR, $AGENT_HOME, ...) al posto
 # dei percorsi dell'host in ciò che pubblica; si riscrive a ogni esecuzione, come i parametri.
-put_file "$STATE/$OPS_REDACT_FILE" 600 "$DEVLOOP_USER" "$(ops_redactions)" || true
+put_file "$STATE/$OPS_REDACT_FILE" 600 "$DEVLOOP_USER" "$(ops_redactions)" "$OPS_DIR/lib.sh" || true
 
 step 'Directory private (700)'
 ensure_dir "$DEVLOOP_KEY_DIR" 700 "$DEVLOOP_USER"
@@ -216,22 +223,18 @@ say "  le CLI e i loro login sono dell'utente $AGENT_USER (#415): setup-agent-us
 step "Servizio $SERVICE_NAME"
 # Con PROJECT (ADR 0006, R8) l'unità template, comune ai progetti, e la drop-in del progetto.
 unit_changed=0
-put_file "$UNIT_FILE" 644 root "$(render "$OPS_DIR/host/$UNIT_TEMPLATE")" && unit_changed=1
+put_template "$UNIT_FILE" 644 root "$UNIT_TEMPLATE" && unit_changed=1
 if [ -n "$DROPIN_FILE" ]; then
     ensure_dir "$(dirname "$DROPIN_FILE")" 755 root
-    put_file "$DROPIN_FILE" 644 root "$(render "$OPS_DIR/host/devloop-project.conf")" \
-        && unit_changed=1
+    put_template "$DROPIN_FILE" 644 root devloop-project.conf && unit_changed=1
 fi
 # L'OnFailure= del servizio (#593): l'avviso all'operatore di un servizio caduto, con il comando
 # devloop dell'host e [notify] dell'overlay. Template comune ai progetti dell'host.
-put_file "$FAILED_UNIT_FILE" 644 root "$(render "$OPS_DIR/host/devloop-failed@.service")" \
-    && unit_changed=1
+put_template "$FAILED_UNIT_FILE" 644 root devloop-failed@.service && unit_changed=1
 # L'avviso della scadenza della manutenzione dell'host (#705): il timer e la sua unità, template
 # comuni ai progetti dell'host; l'istanza del progetto si abilita con il comando devloop, sotto.
-put_file "$MAINTENANCE_UNIT_FILE" 644 root "$(render "$OPS_DIR/host/devloop-maintenance@.service")" \
-    && unit_changed=1
-put_file "$MAINTENANCE_TIMER_FILE" 644 root "$(render "$OPS_DIR/host/devloop-maintenance@.timer")" \
-    && unit_changed=1
+put_template "$MAINTENANCE_UNIT_FILE" 644 root devloop-maintenance@.service && unit_changed=1
+put_template "$MAINTENANCE_TIMER_FILE" 644 root devloop-maintenance@.timer && unit_changed=1
 if [ "$unit_changed" = 1 ]; then
     run systemctl daemon-reload
 fi
@@ -247,8 +250,8 @@ if [ -d "$DEVLOOP_PROJECTS_DIR" ]; then
 else
     run install -d -m 755 -o root -g root "$DEVLOOP_PROJECTS_DIR"
 fi
-put_file "$DEVLOOP_PROJECT_FILE" 644 root "$(render "$OPS_DIR/host/devloop-command-project")" || true
-put_file "$DEVLOOP_COMMAND" 755 root "$(render "$OPS_DIR/host/devloop-command")" || true
+put_template "$DEVLOOP_PROJECT_FILE" 644 root devloop-command-project || true
+put_template "$DEVLOOP_COMMAND" 755 root devloop-command || true
 # Il timer dell'avviso della scadenza della manutenzione (#705), che esegue il comando devloop:
 # abilitato, sopravvive a un riavvio; senza una manutenzione scaduta non fa nulla. Già abilitato
 # (il link di systemctl enable in timers.target.wants/), non si tocca.

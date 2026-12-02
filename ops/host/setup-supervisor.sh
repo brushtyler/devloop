@@ -119,7 +119,7 @@ if [ "$DRY_RUN" != 1 ]; then
     fi
     rm -f "$candidate"
 fi
-put_file "$SUDOERS_FILE" 440 root "$SUDOERS" || true
+put_file "$SUDOERS_FILE" 440 root "$SUDOERS" "$OPS_DIR/host/sudoers-supervisor" || true
 
 # Il risveglio del supervisore (#602): una copia di root di role-wait.sh, con i file che legge e i
 # parametri, fuori dal clone e dalle home, da cui il supervisore lo esegue come suo utente. Con
