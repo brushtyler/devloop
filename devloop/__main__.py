@@ -684,9 +684,11 @@ def run_fallback(args):
 
 
 def run_pin(args):
-    """``devloop pin [--no-smoke] <ref>`` (#174). The overlay is ``--local-config``, or
-    ``<state_dir>/config.local.toml`` when it exists. ``--no-smoke`` skips the smoke test of a
-    new copy (#260), and the log says so. The commit comes from the installation's source
+    """``devloop pin [--no-smoke] [--allow-non-first-parent] <ref>`` (#174). The overlay is
+    ``--local-config``, or ``<state_dir>/config.local.toml`` when it exists. ``--no-smoke`` skips
+    the smoke test of a new copy (#260), and the log says so. Without ``source`` the commit must
+    be on the first-parent history of ``origin/<base_branch>`` (#737), unless
+    ``--allow-non-first-parent``, logged. The commit comes from the installation's source
     (``source``, ADR 0006, R1), the smoke test runs in the managed repository."""
     try:
         root = main_checkout()
@@ -711,6 +713,20 @@ def run_pin(args):
         refused = rest.maintenance_refusal(cfg.run.rest_dir)
         if refused:
             raise pin.PinError(f'pin refused: {refused}')
+    # A project whose source is the managed repository (no source, i.e. no SOURCE_REF on the
+    # host, or a source naming that very checkout, as for auto_pinner) pins only a commit of the
+    # first-parent history of origin/<base_branch> (#737), along which the steps on the host are
+    # read; --allow-non-first-parent skips this check alone, logged.
+
+    def check(sha):
+        maintenance_guard(sha)
+        if source.resolve() != Path(root).resolve():
+            return
+        if args.allow_non_first_parent:
+            log(f'first-parent check of {sha[:12]} on origin/{cfg.base_branch} skipped '
+                '(--allow-non-first-parent)')
+            return
+        pin.require_first_parent(source, cfg.base_branch, sha)
     # The pin by hand is the one after the step on the host (#462): it releases, under the lock
     # of the pins, the holds whose merge the pinned commit contains (#473).
     released = {}
@@ -724,7 +740,7 @@ def run_pin(args):
         source = installation_source(cfg, root)
         pin.pin(source, state, args.ref, local, log=log, smoke=not args.no_smoke,
                 keep=keep_pins(cfg), managed=root, project=project,
-                check=maintenance_guard, ready=maintenance_guard,
+                check=check, ready=maintenance_guard,
                 then=lambda sha: release(source, sha))
     except (pin.PinError, ConfigError, OSError) as exc:
         sys.exit(f'devloop: pin failed, the pinned copy is unchanged: {exc}')
@@ -1214,6 +1230,10 @@ def main(argv=None):
     pin_cmd.add_argument('--no-smoke', action='store_true',
                          help='skip the smoke test of a new copy (tick --dry-run and a round of '
                               'watch from the copy); for exceptional cases, logged')
+    pin_cmd.add_argument('--allow-non-first-parent', action='store_true',
+                         help='pin a commit that is not on the first-parent history of '
+                              'origin/<base_branch>, such as one inside a merged branch (a '
+                              'project without source refuses it otherwise); logged')
     report_cmd = sub.add_parser('report', help='print the summary of a day from devloop\'s '
                                                'records, or publish it on [report] issue')
     report_cmd.add_argument('--day', metavar='YYYY-MM-DD',

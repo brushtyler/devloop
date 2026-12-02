@@ -941,8 +941,8 @@ class MaintenanceDuringThePinTests(GitCase):
     def run_pin(self, during_smoke):
         rest_dir = self.tmp / 'rest'
         rest_dir.mkdir()
-        cfg = SimpleNamespace(state_dir='.devloop', source='', gc=config.GCPolicy(),
-                              run=config.RunPolicy(rest_dir=str(rest_dir)))
+        cfg = SimpleNamespace(state_dir='.devloop', source='', base_branch='main',
+                              gc=config.GCPolicy(), run=config.RunPolicy(rest_dir=str(rest_dir)))
         maintenance = rest_dir / 'maintenance'
 
         class Smoke:
@@ -1574,6 +1574,92 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, log)
         seen = json.loads(log.splitlines()[-1])
         self.assertEqual(seen, {'claude': str(bin_dir / 'claude'), 'unbuffered': '1'})
+
+
+class FirstParentTests(GitCase):
+    """#737: the pin by hand of a project that follows its base branch refuses a commit that is
+    not on the first-parent history of origin/<base_branch>, such as one inside a merged branch,
+    unless --allow-non-first-parent."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.root, 'checkout', '--quiet', '-b', 'feature')
+        (self.root / 'feature.txt').write_text('inside the branch\n')
+        self.inner = self.commit('inside the merged branch')
+        git(self.root, 'checkout', '--quiet', 'main')
+        git(self.root, 'merge', '--quiet', '--no-ff', '-m', 'merge feature', 'feature')
+        self.merge = git(self.root, 'rev-parse', 'HEAD')
+        git(self.root, 'push', '--quiet', 'origin', 'main')
+        # A branch of origin never merged: reachable from origin, not from origin/main.
+        git(self.root, 'checkout', '--quiet', '-b', 'other', self.first)
+        (self.root / 'other.txt').write_text('never merged\n')
+        self.unmerged = self.commit('never merged')
+        git(self.root, 'push', '--quiet', 'origin', 'other')
+        git(self.root, 'checkout', '--quiet', 'main')
+        git(self.root, 'fetch', '--quiet', 'origin',
+            f'+refs/heads/*:{pin.REMOTE_BRANCHES}*')
+
+    def test_only_the_commits_of_the_first_parent_history_pass(self):
+        for sha in (self.first, self.merge):
+            pin.require_first_parent(self.root, 'main', sha)
+        for sha in (self.inner, self.unmerged):
+            with self.subTest(sha=sha), self.assertRaises(pin.PinError) as raised:
+                pin.require_first_parent(self.root, 'main', sha)
+            self.assertIn(f'{sha[:12]} is not on the first-parent history of origin/main',
+                          str(raised.exception))
+            self.assertIn('--allow-non-first-parent', str(raised.exception))
+
+    def run_pin(self, *argv, source=''):
+        cfg = SimpleNamespace(state_dir='.devloop', source=source, base_branch='main',
+                              gc=config.GCPolicy(),
+                              run=config.RunPolicy(rest_dir=str(self.tmp / 'rest')))
+        with mock.patch.object(cli, 'load_config', return_value=cfg), \
+                mock.patch.object(cli, 'main_checkout', return_value=self.root), \
+                mock.patch.object(cli.pin, 'Smoke', lambda *a, **k: self.passing_smoke), \
+                mock.patch.object(cli, 'log', self.logs.append):
+            cli.main(['pin', *argv])
+
+    def test_the_pin_by_hand_refuses_a_commit_inside_a_merged_branch(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.run_pin(self.inner)
+        self.assertIn('devloop: pin failed, the pinned copy is unchanged: '
+                      f'{self.inner[:12]} is not on the first-parent history of origin/main',
+                      str(raised.exception.code))
+        self.assertIsNone(self.pointed())
+        self.assertEqual(self.smoked, [])
+        self.assertFalse((self.state / f'pinned-{self.inner[:12]}').exists())
+        # The merge commit, on that history, is pinned.
+        self.run_pin(self.merge)
+        self.assertEqual(self.pointed(), (self.state / f'pinned-{self.merge[:12]}').resolve())
+
+    def test_the_option_pins_it_and_the_log_says_so(self):
+        self.run_pin('--allow-non-first-parent', self.inner)
+        self.assertEqual(self.pointed(), (self.state / f'pinned-{self.inner[:12]}').resolve())
+        self.assertIn(f'first-parent check of {self.inner[:12]} on origin/main skipped '
+                      '(--allow-non-first-parent)', self.logs)
+        # The other checks stay: a commit only local is still refused.
+        git(self.root, 'commit', '--quiet', '--allow-empty', '-m', 'local only')
+        local = git(self.root, 'rev-parse', 'HEAD')
+        with self.assertRaises(SystemExit) as raised:
+            self.run_pin('--allow-non-first-parent', local)
+        self.assertIn('is not reachable from the refs of origin', str(raised.exception.code))
+        self.assertEqual(self.pointed(), (self.state / f'pinned-{self.inner[:12]}').resolve())
+
+    def test_a_source_naming_the_managed_repository_keeps_the_check(self):
+        # As for auto_pinner: '.' or the managed checkout itself is the managed repository.
+        for source in ('.', str(self.root)):
+            with self.subTest(source=source), self.assertRaises(SystemExit) as raised:
+                self.run_pin(self.inner, source=source)
+            self.assertIn(f'{self.inner[:12]} is not on the first-parent history of origin/main',
+                          str(raised.exception.code))
+            self.assertIsNone(self.pointed())
+
+    def test_a_project_with_its_own_source_has_no_such_check(self):
+        other = self.tmp / 'source'
+        git(self.tmp, 'clone', '--quiet', str(self.tmp / 'origin.git'), str(other))
+        self.run_pin(self.inner, source=str(other))
+        self.assertEqual(self.pointed(), (self.state / f'pinned-{self.inner[:12]}').resolve())
+        self.assertFalse(any('first-parent' in line for line in self.logs))
 
 
 class RestartTests(unittest.TestCase):
