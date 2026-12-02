@@ -279,6 +279,7 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, COORDINATOR_DELEGAT
 from .testcost import FULL, PREPARE, RETRY, SELECTION
 from .testcost import merge as merge_measures
 from .testcost import run_record as cost_run
+from .turnunit import TurnNotClosed
 from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
@@ -2887,8 +2888,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._ping_alert(issue)
 
     def _run_action(self, action, prs):
-        """Run one action; a failure of an agent, ``gh``, git or trust escalates its issue or
-        PR and is returned. Any other exception propagates."""
+        """Run one action; a failure of an agent, ``gh``, git or trust, or a turn unit not
+        proven closed (ADR 0011, a critical ``failure``), escalates its issue or PR and is
+        returned. Any other exception propagates."""
         handler = getattr(self, f'_do_{action.kind}')
         # Recorded for `devloop status` while it runs, removed afterwards even on error.
         running = (self.activity.action(action.kind, action.number) if self.activity
@@ -2896,7 +2898,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         with running:
             try:
                 handler(prs.get(action.number) or action.number)
-            except (AgentError, GitHubError, WorkspaceError, UntrustedChange) as exc:
+            except (AgentError, GitHubError, WorkspaceError, UntrustedChange,
+                    TurnNotClosed) as exc:
                 self.log(f'  failed: {exc}')
                 self._escalate_failure(action, prs.get(action.number), exc)
                 return exc

@@ -517,6 +517,14 @@ worktree. Conta il git che trova il servizio: `check-host.sh` esegue `git --vers
 `DEVLOOP_USER` con il `PATH` del servizio (`DEVLOOP_PATH`) e segnala come errore una versione
 precedente (#735).
 
+**systemd 257 o successivo** (ADR 0011, #742). Ogni turno degli agent e il comando dei test
+girano in un'unità systemd temporanea con `PrivatePIDs=`, che chiede systemd 257: `check-host.sh`
+segnala come errore una versione precedente, e `setup-agent-user.sh` lo dice fra le cose da fare.
+L'helper dei turni (`TURN_HELPER`, da `ops/host/turn-unit.sh`) e la slice `devloop-turns.slice`
+li installa `setup-agent-user.sh`; l'overlay li usa con `[agent_user] turn_helper`
+([ops/host/migrate.md, «I turni in unità systemd temporanee
+(#742)»](host/migrate.md#i-turni-in-unità-systemd-temporanee-742)).
+
 **`sudo` deve essere sudo 1.9, non sudo-rs** (#496). Ubuntu usa per default sudo-rs, che non
 supporta `sudo -E`: stampa `sudo: preserving the entire environment is not supported, '-E' is
 ignored` e avvia il comando con l'ambiente minimo, anche con il tag `SETENV` nel sudoers. Gli

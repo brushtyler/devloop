@@ -290,10 +290,14 @@ class AgentUserPolicy:
     ``check``, the startup check that the user cannot read ``key_dir`` nor ``state_dir`` (on by
     default; off only in development); ``cli_denied``, entries of the list of the code of what
     the directories of the agent user's CLIs may hold (``agentuser.CLI_ALLOWED``, #517) that
-    they may not hold here: the configuration only shortens that list, never extends it."""
+    they may not hold here: the configuration only shortens that list, never extends it;
+    ``turn_helper`` (ADR 0011, #742), the absolute path of the root helper of the host that
+    runs each turn and the test command in a transient systemd unit (``turnunit``), or '' for
+    none, as before."""
     name: str = ''
     check: bool = True
     cli_denied: tuple = ()
+    turn_helper: str = ''
 
 
 @dataclass(frozen=True)
@@ -1535,6 +1539,8 @@ def parse_gc(table):
 
 
 _USER_NAME = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
+# The helper of the turn units (#742): an absolute path, as ops/lib.sh admits TURN_HELPER.
+_TURN_HELPER = re.compile(r'(/[A-Za-z0-9._-]+)+')
 
 
 def parse_agent_user(table):
@@ -1566,6 +1572,15 @@ def parse_agent_user(table):
         except ValueError as exc:
             raise ConfigError(f'agent_user.cli_denied: {exc}') from None
         values['cli_denied'] = tuple(dict.fromkeys(denied))
+    if 'turn_helper' in table:
+        helper = table['turn_helper']
+        if not isinstance(helper, str) or helper and not _TURN_HELPER.fullmatch(helper):
+            raise ConfigError('agent_user.turn_helper: expected the absolute path of the helper '
+                              'of the turn units (TURN_HELPER of ops/params.env), or "" for none')
+        if helper and not values.get('name', ''):
+            raise ConfigError('agent_user.turn_helper: needs agent_user.name, the user the '
+                              'turns run as')
+        values['turn_helper'] = helper
     return AgentUserPolicy(**values)
 
 
@@ -2408,7 +2423,7 @@ OVERLAY_KEYS = {
     'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
                          'interval_minutes')),
-    'agent_user': dict.fromkeys(('name', 'check', 'cli_denied')),
+    'agent_user': dict.fromkeys(('name', 'check', 'cli_denied', 'turn_helper')),
     'docs': {'map': {'*': None}},
     'tests': {'selection': None, 'source_prefixes': None, 'dir_modules': {'*': None},
               'ci_log_format': None},

@@ -90,6 +90,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from .turnunit import TurnUnits
+
 SUDO = 'sudo'
 # Absolute paths, as sudoers lists them: a ``bash`` or ``kill`` earlier in the agent user's PATH
 # is never the one started.
@@ -352,12 +354,15 @@ class AgentUser:
     """The system user ``name`` the agents run as. ``home``: its home directory (default: from
     the password database), where its CLIs keep their logins and session transcripts. ``run``
     runs the probes and the kills (``subprocess.run``). ``cli_denied``: the entries of
-    ``CLI_ALLOWED`` the configuration takes away (``[agent_user] cli_denied``, #517)."""
+    ``CLI_ALLOWED`` the configuration takes away (``[agent_user] cli_denied``, #517).
+    ``turn_helper``: the root helper of the turn units of the host (``[agent_user]
+    turn_helper``, ADR 0011, #742), or '': with it the turns and the test command run in a
+    transient systemd unit (``units``, a ``turnunit.TurnUnits``), not through ``sudo -u``."""
 
     # The owner of the sealed entries and of the directories of the CLIs (#517).
     root_uid = 0
 
-    def __init__(self, name, home=None, run=subprocess.run, cli_denied=()):
+    def __init__(self, name, home=None, run=subprocess.run, cli_denied=(), turn_helper=''):
         self.name = name
         self.cli_denied = tuple(cli_denied)
         if home is None:
@@ -367,6 +372,7 @@ class AgentUser:
                 raise AgentUserError(f'agent_user.name: no system user {name!r}') from None
         self.home = Path(home)
         self._run = run
+        self.units = TurnUnits(turn_helper, self.home, run=run) if turn_helper else None
 
     def command(self, argv):
         """``argv`` run as the agent user, with the caller's environment."""

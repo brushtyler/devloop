@@ -18,6 +18,8 @@
 # login di codex lascia acceso) con il comando per fermarli e quello per togliere le voci
 # sconosciute (#572). --unseal rende all'utente degli agent le directory delle CLI, per installarle, aggiornarle
 # o fare un login a loop fermo; devloop non parte finché lo script non viene rieseguito senza.
+# Installa anche l'helper di root dei turni (TURN_HELPER, da turn-unit.sh), la slice
+# devloop-turns.slice e la directory dei /tmp dei turni (ADR 0011, #742).
 # Idempotente: si può rieseguire, fa solo ciò che manca. Non scrive segreti. Le CLI, i loro
 # login e la chiave [agent_user] nell'overlay restano passi manuali (ops/README.md).
 # Va eseguito dopo setup-devloop.sh, e di nuovo dopo aver copiato file nello state_dir.
@@ -435,6 +437,32 @@ if [ -d "$STATE" ]; then
     done
 fi
 
+step "Turni in unità systemd temporanee (ADR 0011, #742)"
+# L'helper di root che avvia ogni turno e il comando dei test in un'unità temporanea, con i
+# limiti di memoria dei parametri; la slice di tutti i turni dell'host; la directory di root dei
+# /tmp dei turni nello state_dir. devloop lo usa con [agent_user] turn_helper nell'overlay.
+systemd_version=
+if [ "$DRY_RUN" != 1 ]; then
+    systemd_version=$(systemctl --version 2>/dev/null | awk 'NR == 1 { print $2 }')
+    systemd_version=${systemd_version%%[!0-9]*}
+fi
+if [ "$DRY_RUN" = 1 ]; then
+    say "  [dry-run] la versione di systemd ($SYSTEMD_MIN o successivo) si legge senza --dry-run"
+elif [ -z "$systemd_version" ]; then
+    todo "la versione di systemd non si legge: i turni nelle unità vogliono systemd $SYSTEMD_MIN o successivo (PrivatePIDs=)"
+elif [ "$systemd_version" -lt "$SYSTEMD_MIN" ]; then
+    todo "systemd $systemd_version: i turni nelle unità vogliono systemd $SYSTEMD_MIN o successivo (PrivatePIDs=); non impostare [agent_user] turn_helper su questo host"
+else
+    ok "systemd $systemd_version"
+fi
+helper_dir=$(dirname "$TURN_HELPER")
+[ -d "$helper_dir" ] || run install -d -m 755 -o root -g root "$helper_dir"
+put_template "$TURN_HELPER" 755 root turn-unit.sh || true
+if put_template "$TURNS_SLICE_FILE" 644 root "$TURNS_SLICE"; then
+    run systemctl daemon-reload
+fi
+owned "$STATE/$TURN_TMP_NAME" 700 root root
+
 step "sudoers dell'utente degli agent ($AGENT_SUDOERS_FILE)"
 SUDOERS=$(render "$OPS_DIR/host/sudoers-agent")
 if [ "$DRY_RUN" != 1 ]; then
@@ -468,6 +496,16 @@ then
     ok "$OVERLAY imposta [agent_user] name = \"$AGENT_USER\""
 else
     todo "impostare [agent_user] name = \"$AGENT_USER\" in $OVERLAY, poi riavviare devloop"
+fi
+if [ -f "$OVERLAY" ] && python3 -I -B - "$OVERLAY" "$TURN_HELPER" <<'EOF'
+import sys, tomllib
+data = tomllib.load(open(sys.argv[1], 'rb'))
+sys.exit(0 if data.get('agent_user', {}).get('turn_helper') == sys.argv[2] else 1)
+EOF
+then
+    ok "$OVERLAY imposta [agent_user] turn_helper = \"$TURN_HELPER\""
+else
+    todo "impostare [agent_user] turn_helper = \"$TURN_HELPER\" in $OVERLAY dopo ops/host/check-host.sh senza errori (ops/host/migrate.md, «I turni in unità systemd temporanee (#742)»), poi riavviare devloop"
 fi
 
 step 'Fatto'

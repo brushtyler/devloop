@@ -242,9 +242,14 @@ interval_minutes = 60
 # start of `tick` and `run`, refuse to start when that user can read or enter key_dir or
 # state_dir, can write the repository's .git or the directories that hold the worktrees and its
 # turns, or cannot write the directories of its turns; false only in development.
+# turn_helper (issue #742, ADR 0011): the root helper of the host (TURN_HELPER of
+# ops/params.env, installed by ops/host/setup-agent-user.sh) that runs each turn and the test
+# command in a transient systemd unit, with a memory limit and a cgroup closed at its end;
+# empty: they run through sudo as before.
 [agent_user]
 name = ""
 check = true
+turn_helper = ""
 
 # `devloop run` (issue #177): after three consecutive failed ticks the loop stops and the
 # dispatcher posts an alert on this issue; without it the alert goes only to the local log, and

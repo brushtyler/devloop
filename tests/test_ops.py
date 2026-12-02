@@ -2864,17 +2864,20 @@ class DeclarativeFileTests(unittest.TestCase):
     def test_the_agent_sudoers_allows_only_the_clis_bash_and_kill(self):
         # #415: devloop starts as the agent user only the CLIs, the test command and the kill of
         # a stopped group, with the environment it builds (SETENV) and in its own process group.
+        # #742, ADR 0011: as root, only the helper of the turn units, without SETENV.
         text = (OPS / 'host/sudoers-agent').read_text()
         body = [line for line in text.replace('\\\n', ' ').splitlines()
                 if line.strip() and not line.startswith('#')]
         self.assertEqual(body[0], 'Defaults>@AGENT_USER@ !use_pty, secure_path="@AGENT_PATH@"')
-        self.assertTrue(body[1].startswith('@DEVLOOP_USER@ ALL=(@AGENT_USER@) NOPASSWD:SETENV:'))
-        allowed = [c.strip() for c in body[1].split('SETENV:', 1)[1].split(',')]
+        self.assertEqual(body[1], 'Defaults!@TURN_HELPER@ !use_pty')
+        self.assertTrue(body[2].startswith('@DEVLOOP_USER@ ALL=(@AGENT_USER@) NOPASSWD:SETENV:'))
+        allowed = [c.strip() for c in body[2].split('SETENV:', 1)[1].split(',')]
         self.assertEqual(allowed, ['@AGENT_HOME@/.local/bin/claude',
                                    '@AGENT_HOME@/.local/bin/codex',
                                    '@AGENT_HOME@/.local/bin/agy', agentuser.BASH,
                                    agentuser.KILL])
-        self.assertEqual(len(body), 2)
+        self.assertEqual(body[3], '@DEVLOOP_USER@ ALL=(root) NOPASSWD: @TURN_HELPER@')
+        self.assertEqual(len(body), 4)
 
     def test_the_example_overlay_is_valid_for_devloop(self):
         example = (OPS / 'host/config.local.toml.example').read_text()
@@ -7824,6 +7827,60 @@ class CheckHostTests(OpsTestCase):
                                str(params))
         out = done.stdout
         return out[out.index('==> Sessioni dei ruoli'):out.index('==> Esito')]
+
+    def test_the_turn_units_of_the_host(self):
+        # #742, ADR 0011: systemd 257 or later, the helper and the slice of setup-agent-user.sh,
+        # the directory of the /tmp of the turns root's 0700, the key of the overlay; the probes
+        # of the units not with --read-only.
+        helper = self.tmp / 'sbin' / 'devloop-turn-unit'
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT,
+                             TURN_HELPER=str(helper))
+
+        def systemd(version):
+            self.shim('systemctl', 'case "$1" in show) if [ "$3" = Version ]; then '
+                                   f'echo {version}; else echo inactive; fi ;;'
+                                   ' is-enabled) echo enabled ;; *) echo active ;; esac')
+
+        def section():
+            done = self.run_script('host/check-host.sh', '--read-only', '--params', str(params))
+            out = done.stdout
+            start = out.index('==> Turni in unità systemd temporanee')
+            return out[start:out.index('\n==> ', start + 1)]
+        # Before the step on the host: a warning, nothing else.
+        systemd('255.4-1')
+        out = section()
+        self.assertIn('  ATTENZIONE: i turni degli agent e il comando dei test girano senza '
+                      'unità systemd temporanee', out)
+        self.assertNotIn('ERRORE', out)
+        self.assertIn("prove delle unità saltate: il passo sull'host non è fatto", out)
+        # With the key, every check counts.
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text(overlay.read_text().replace(
+            '[agent_user]\nname = "root"\n',
+            f'[agent_user]\nname = "root"\nturn_helper = "{helper}"\n'))
+        out = section()
+        self.assertIn('  ERRORE: systemd 255: i turni nelle unità vogliono systemd 257 o '
+                      'successivo', out)
+        self.assertIn(f'  ERRORE: {helper} non esiste o è un link (setup-agent-user.sh)', out)
+        self.assertIn(f'  ERRORE: {self.tmp}/systemd/devloop-turns.slice non esiste', out)
+        self.assertIn(f'  ERRORE: {self.state}/turn-tmp non esiste o è un link', out)
+        self.assertIn(f'  ok: {overlay} imposta [agent_user] turn_helper = "{helper}"\n', out)
+        self.assertIn('prove delle unità saltate (--read-only)', out)
+        # The helper installed, without the key: the key is an error too.
+        overlay.write_text(overlay.read_text().replace(f'turn_helper = "{helper}"\n', ''))
+        systemd('257.9-1ubuntu1')
+        helper.parent.mkdir()
+        helper.write_text('#!/usr/bin/bash\n')
+        helper.chmod(0o644)
+        (self.state / 'turn-tmp').mkdir()
+        (self.state / 'turn-tmp').chmod(0o700)
+        out = section()
+        self.assertIn('  ok: systemd 257 (257 o successivo)\n', out)
+        self.assertIn(f'  ERRORE: {helper} è 644 {ME}, deve essere 755 root', out)
+        self.assertIn(f'  ERRORE: {helper} è diverso da ops/host/turn-unit.sh', out)
+        self.assertIn(f'  ERRORE: {self.state}/turn-tmp è 700 {ME}, deve essere 700 root', out)
+        self.assertIn(f'  ERRORE: {overlay} non imposta [agent_user] turn_helper = '
+                      f'"{helper}"', out)
 
     def test_the_clis_ready_for_the_users_of_the_roles(self):
         # #753: for each user of a role, which CLIs are ready for devloop role switch; a line of

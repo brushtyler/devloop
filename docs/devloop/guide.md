@@ -3691,6 +3691,22 @@ a host already in service is in
   (`!use_pty`), so that the command stays in the process group devloop started.
 - A timeout or an `abort` of the [stall check](#stalled-agents) kills that process group as
   `devloop-agent`: the `devloop` user cannot signal another user's processes.
+- With `[agent_user] turn_helper` in the overlay (#742, [ADR
+  0011](../adr/0011-turni-in-unita-systemd-temporanee.md)), each turn of a CLI and the test
+  command run instead in a transient systemd unit of their own, started as `devloop-agent` by a
+  root helper of the host (`ops/host/turn-unit.sh`, which the sudoers rule lets `devloop` run as
+  root): at the end of the turn, or at a timeout, an `abort` or a cancellation, the whole cgroup
+  of the unit is stopped, so no process of the turn survives it, also one that left its process
+  group; devloop checks that the unit is stopped with an empty cgroup before it looks at the
+  worktree, and escalates to the operator (class `failure`) when it is not. The unit has its own
+  `/tmp` and `/var/tmp` on disk (removed at its end), `/dev/shm`, `/proc` and process
+  namespace, cannot gain privileges (`crontab`, `at`, `sudo`), cannot see the configuration of
+  the CLIs above the worktree nor the rest of `state_dir`, and has a memory limit (by default
+  50% of the RAM per turn, 75% for all the turns of the host): a turn over it fails as a
+  `tool_failure` that says so, retried only with `/devloop retry`. At each start of `tick` and
+  `run` devloop removes the units an earlier run left. The details are in the
+  [reference](reference.md#turn-units), the host step in
+  [ops/host/migrate.md](../../ops/host/migrate.md#i-turni-in-unità-systemd-temporanee-742).
 - `devloop-agent` writes only inside the worktrees (`state_dir/worktrees/<name>`) and in the
   directories devloop creates for each turn and test run in a shared directory without secrets
   (`state_dir/agent-shared`: the empty `gh` config, the schema and the final message of codex
