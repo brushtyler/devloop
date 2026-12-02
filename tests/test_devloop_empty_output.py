@@ -13,7 +13,7 @@ from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeWS, pr
 from test_devloop_agy_permissions import DENIED_ENVELOPE, JETSKI, SequenceCLI
 from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
-from test_devloop_fallback_memory import T0, Clock
+from test_devloop_fallback_memory import HYDROGEN_NAME, T0, Clock
 
 # What agy printed on 2026-11-17 for the reviews of PR #217 and PR #220 on Argon: exit 0, empty
 # stdout, this stderr.
@@ -87,7 +87,7 @@ class EmptyRunTests(unittest.TestCase):
                 comment = self.gh.comments[0]
                 record = markdown.read_marker(comment[1], 'review')
                 self.assertEqual((record['verdict'], record['profile']['model']),
-                                 ('approve', HYDROGEN))
+                                 ('approve', HYDROGEN_NAME))
                 self.assertIn('> **Model:** Gemini 4 Hydrogen\n', comment[1])
                 self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
                 self.assertIn(f'agy: model {NEON} returned no output; trying {HYDROGEN}', log)
@@ -158,7 +158,7 @@ class MemoryTests(unittest.TestCase):
                 d._do_review(p)
                 self.assertEqual(cli.models(), [NEON, HYDROGEN])
                 record = markdown.read_marker(gh.comments[0][1], 'review')
-                self.assertEqual(record['profile']['model'], HYDROGEN)
+                self.assertEqual(record['profile']['model'], HYDROGEN_NAME)
                 self.assertNotIn('skipped_models', record)
                 self.assertFalse((state / unavailability.FILE).exists())
                 self.assertIsNone(memory.active('agy', NEON))

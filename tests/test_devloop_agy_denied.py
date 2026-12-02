@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from devloop import agents, config, markdown, report, unavailability
+from devloop import agents, config, markdown, policy, report, unavailability
 from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
 from devloop.planning import Action, Snapshot
@@ -112,21 +112,27 @@ class Base(unittest.TestCase):
 
 
 class TurnEffortTests(Base):
-    """#763: agy gets no --effort; its turn records the level its model name ends with, and no
-    effort for a model without one, whose level devloop does not know."""
+    """#763: agy gets no --effort; its turn records the model by its name and the level its id
+    ends with apart, and no effort for an id without one, whose level devloop does not know."""
 
-    def test_the_record_holds_the_level_of_the_model_that_ran(self):
-        # The primary configured xhigh on a -high model, a fallback without a level in its
-        # name, inheriting xhigh that agy never receives. The primary is out of quota, the
-        # fallback answers.
-        plain = 'gemini-4-hydrogen'
-        cfg = config.parse_config(with_agent('agy', effort='xhigh', fallback_models=[
-            {'model': plain, 'model_label': 'Gemini 4 Hydrogen', 'provider': 'google'}]))
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
+    def test_the_record_holds_the_name_and_the_level_of_the_model_that_ran(self):
+        # The primary as a name with its effort, a fallback likewise, one whose id ends with no
+        # level and that sets no effort. The first two are out of quota, the last answers.
+        plain = 'gemini-pro-orchestrator'
+        cfg = config.parse_config(with_agent('agy', model='gemini-4-neon', effort='high',
+                                             fallback_models=[
+            {'model': 'gemini-4-hydrogen', 'effort': 'xhigh', 'model_label': 'Gemini 4 Hydrogen',
+             'provider': 'google'},
+            {'model': plain, 'model_label': 'Orchestrator', 'provider': 'google'}]))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA), gemini_4_hydrogen_xhigh=(1, '', QUOTA))
         turns, _ = self.records(cli, cfg)
-        self.assertEqual([(r['model'], r['effort'], r['outcome']) for r, _ in turns],
-                         [(NEON, 'high', 'unavailable'), (plain, None, 'success')])
-        self.assertEqual(cli.models(), [NEON, plain])
+        self.assertEqual([(r['model'], r['effort'], r['fallback_for'], r['outcome'])
+                          for r, _ in turns],
+                         [('gemini-4-neon', 'high', None, 'unavailable'),
+                          ('gemini-4-hydrogen', 'xhigh', 'gemini-4-neon', 'unavailable'),
+                          (plain, None, 'gemini-4-neon', 'success')])
+        # The CLI gets the whole id, never --effort.
+        self.assertEqual(cli.models(), [NEON, 'gemini-4-hydrogen-xhigh', plain])
 
 
 class DeniedRecordTests(Base):
@@ -166,15 +172,17 @@ class DeniedRecordTests(Base):
                                               (0, DENIED_ENVELOPE, JETSKI)],
                           gemini_4_hydrogen_high=[(0, DENIED_ENVELOPE, JETSKI)])
         turns, _ = self.records(cli)
-        self.assertEqual([(r['model'], r['outcome']) for r, _ in turns],
-                         [(NEON, 'failure'), (NEON, 'failure'), (HYDROGEN, 'failure'),
-                          (HYDROGEN, 'success')])
+        # The records name agy's models without the level their ids end with (#763).
+        neon, hydrogen = 'gemini-4-neon', 'gemini-4-hydrogen'
+        self.assertEqual([(r['model'], r['effort'], r['outcome']) for r, _ in turns],
+                         [(neon, 'high', 'failure'), (neon, 'high', 'failure'),
+                          (hydrogen, 'high', 'failure'), (hydrogen, 'high', 'success')])
         day = turns[0][0]['started_at'][:10]
         out = report.Summary(day, 'Italian')
         for record, _ in turns:
             report.Records._ledger(out, day, 100, record, None)
-        self.assertEqual(out.denied, {NEON: 2, HYDROGEN: 1})
-        self.assertIn(f'- Permessi negati per modello: 3 (`{HYDROGEN}`: 1, `{NEON}`: 2)',
+        self.assertEqual(out.denied, {neon: 2, hydrogen: 1})
+        self.assertIn(f'- Permessi negati per modello: 3 (`{hydrogen}`: 1, `{neon}`: 2)',
                       report.render(out))
 
 
@@ -233,7 +241,8 @@ class NextFallbackTests(Base):
         body = self.review(cli, cfg)
         self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN, HELIUM])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
-        self.assertEqual(markdown.read_marker(body, 'review')['profile']['model'], HELIUM)
+        self.assertEqual(markdown.read_marker(body, 'review')['profile']['model'],
+                         policy.model_name('agy', HELIUM))
         self.assertIn('Previous attempt on another model', cli.calls[3][1])
         self.assertNotIn(NOTE, cli.calls[3][1])  # the note is for the denied model only
         until = unavailability.iso(T0 + 2 * 3600)

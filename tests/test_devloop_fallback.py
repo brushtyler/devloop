@@ -108,12 +108,17 @@ class FallbackConfigTests(unittest.TestCase):
     def test_the_default_agy_reviewer_is_a_model_agy_lists_with_its_fallback(self):
         # #763: agy retired gemini-4-argon-high on 2026-12-01; the installation's default runs
         # on Gemini 4 Neon, with Hydrogen as its fallback, as the overlays of the stopgap did.
+        # The id as `agy models` lists it, the level in it: no `effort` to keep in step.
         raw = config.read_toml(config.DEFAULT_CONFIG)['agents']['agy-reviewer']
-        self.assertEqual((raw['model'], raw['model_label'], raw['effort']),
-                         ('gemini-4-neon-high', 'Gemini 4 Neon', 'high'))
+        self.assertEqual((raw['model'], raw['model_label']), ('gemini-4-neon-high', 'Gemini 4 Neon'))
+        self.assertNotIn('effort', raw)
         self.assertEqual([f['model'] for f in raw['fallback_models']], [HYDROGEN])
+        cfg = ssdlc_project.load_by_role()
+        reviewer = cfg.agent('agy-reviewer')
+        self.assertEqual([(m.model, m.effort) for m in reviewer.chain()],
+                         [(NEON, 'high'), (HYDROGEN, 'high')])
         retired = 'gemini-4-argon-high'
-        for agent in ssdlc_project.load_by_role().agents.values():
+        for agent in cfg.agents.values():
             self.assertNotIn(retired, [m.model for m in agent.chain()], agent.key)
 
     def test_agents_without_fallbacks_keep_one_model(self):
@@ -276,10 +281,13 @@ class FallbackTurnTests(unittest.TestCase):
         self.assertIn('> **Agent:** Antigravity (CLI v1.4.2)\n> **Model:** Gemini 4 Hydrogen\n'
                       '> **Reasoning Level:** High\n', body)
         record = markdown.read_marker(body, 'review')
-        self.assertEqual((record['reviewer'], record['verdict'], record['profile']['model']),
-                         ('agy', 'approve', HYDROGEN))
+        # The profiles record agy's model by its name, its level apart (#763).
+        self.assertEqual((record['reviewer'], record['verdict'], record['profile']['model'],
+                          record['profile']['effort']),
+                         ('agy', 'approve', 'gemini-4-hydrogen', 'high'))
         # The receipt still binds the configured reviewer.
-        self.assertEqual(record['receipt']['profiles'][0]['model'], NEON)
+        self.assertEqual((record['receipt']['profiles'][0]['model'],
+                          record['receipt']['profiles'][0]['effort']), ('gemini-4-neon', 'high'))
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         log = '\n'.join(self.logs)
         self.assertIn(f'agy: model {NEON} unavailable', log)
@@ -300,8 +308,8 @@ class FallbackTurnTests(unittest.TestCase):
         self.assertNotIn('Previous attempt on another model', seen[2][1])
         (created,) = self.gh.created
         self.assertIn('> **Model:** Gemini 4 Hydrogen\n', created['body'])
-        self.assertEqual(markdown.read_marker(created['body'], 'pr')['profile']['model'],
-                         HYDROGEN)
+        profile = markdown.read_marker(created['body'], 'pr')['profile']
+        self.assertEqual((profile['model'], profile['effort']), ('gemini-4-hydrogen', 'high'))
 
     def test_other_errors_do_not_fall_back(self):
         cases = {'cli error': FakeCLI(gemini_4_neon_high=(1, '', 'segmentation fault')),

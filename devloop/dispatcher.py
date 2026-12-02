@@ -266,8 +266,8 @@ from .planning import (BASE_CHANGED, MERGE_LANE, MERGING, PREREQUISITES_CLOSED,
                        label_names, numbers_of, operator_blocked, operator_held,
                        pending_reviewers, plan, pr_counts, queue_lines, round_reasons,
                        runs_issue_step, schedule, waived_rounds, waiver, zero_labels_hold)
-from .policy import (BINDING, MAX_LISTED_PATHS, agent_profile, differences, profile_of,
-                     receipt_of)
+from .policy import (BINDING, MAX_LISTED_PATHS, agent_profile, differences, model_name,
+                     profile_of, receipt_of)
 from .ports import Backend, Tracker, summarize_checks
 from .review import (CI, OPERATOR, UNPROVEN, current_round, finding_commands, finding_key,
                      flow_verdict, open_findings, owner_of, round_verdict, trust_policy_parts)
@@ -3233,9 +3233,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         try:
             return self.ledger.open_turn(
                 number, kind=kind, agent=candidate.key, identity=self._app_login(candidate.key),
-                # None, "not reported", for an agy model without a level in its name (#763).
-                mode=mode, model=candidate.model, effort=turn_effort(candidate) or None,
-                fallback_for=candidate.fallback_for, label=label,
+                # The model by its name and its effort apart, as the profiles (#763): for agy the
+                # level its id ends with, None, "not reported", for an id without one.
+                mode=mode, model=model_name(candidate.kind, candidate.model),
+                effort=turn_effort(candidate) or None,
+                fallback_for=model_name(candidate.kind, candidate.fallback_for), label=label,
                 round_no=place[0] if place and fix is None else None, register=fix,
                 issue=issue, repo=self.cfg.repo, attempt=self._turn_attempt(number, issue, kind),
                 reserve=reserve, measure=budget.enabled, **({'role': role} if role else {}))

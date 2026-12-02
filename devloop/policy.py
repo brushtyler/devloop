@@ -67,6 +67,9 @@ EVENTS = ('level', 'stale', 'promoted')
 # version, and a change to its model, effort or arguments must still void its approvals.
 BINDING = ('pr', 'base', 'head', 'policy', 'level', 'reviewers', 'profiles')
 MAX_LISTED_PATHS = 50
+# The reasoning levels an agy model id may end with (#763): ``gemini-4-neon-high`` is the model
+# ``gemini-4-neon`` at effort ``high``.
+AGY_LEVELS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 # When the second reviewer of a round with two reviewers starts (#521): together with the first
 # (the default, as before), only after the first approved, or together and stopped as soon as
 # the first asks for changes.
@@ -333,6 +336,27 @@ def valid_profile(p):
             and isinstance(p.get('args'), list) and all(isinstance(a, str) for a in p['args']))
 
 
+def split_model(kind, model):
+    """``(name, level)`` of the model id ``model`` of an agent of ``kind`` (#763). agy takes its
+    reasoning level in the id, never with ``--effort``: an id ending with a level of
+    ``AGY_LEVELS`` is that model at that level (``gemini-4-neon-high`` is ``('gemini-4-neon',
+    'high')``), one ending with none keeps its name, at a level devloop does not know (''). The
+    other CLIs take the effort apart: their id is the name, and the level is None."""
+    if kind != 'agy' or not isinstance(model, str):
+        return model, None
+    name, dash, level = model.rpartition('-')
+    if dash and name and level.lower() in AGY_LEVELS:
+        return name, level.lower()
+    return model, ''
+
+
+def model_name(kind, model):
+    """The name of the model id ``model`` of an agent of ``kind``, without the reasoning level
+    agy takes in it (``split_model``): what the profiles record and the checks compare, so that
+    one agy model at two levels is one model (#763)."""
+    return split_model(kind, model)[0]
+
+
 def agent_profile(agent, identity, mode):
     """The profile ``agent`` acts with in ``mode`` (``write`` or ``review``) under GitHub
     ``identity``, as markers and receipts record it. An agy profile also records the command
@@ -340,8 +364,11 @@ def agent_profile(agent, identity, mode):
     voids the approvals given with the old ones, even for a reviewer outside the pool. The
     provider of the model, when the agent declares it (ADR 0005, P5-5, #409): the quorum rule
     of D8 reads it from the profiles of the authors and of the reviewers."""
-    profile = {'identity': identity, 'kind': agent.kind, 'model': agent.model,
-               'effort': agent.effort,
+    # The model by its name, its level apart in ``effort`` (#763): for agy the id passed to the
+    # CLI, ``gemini-4-neon-high``, is the model ``gemini-4-neon`` at effort ``high``.
+    name, level = split_model(agent.kind, agent.model)
+    profile = {'identity': identity, 'kind': agent.kind, 'model': name,
+               'effort': agent.effort if level is None else level,
                'args': list(agent.review_args if mode == 'review' else agent.write_args)}
     if getattr(agent, 'provider', ''):
         profile['provider'] = agent.provider
@@ -379,7 +406,8 @@ def another_model(reviewer, author):
     """Whether the findings-only reviewer (#416) may review code ``author`` wrote: independent
     of it (``independent``) and with a model of another name, whatever its effort. The issue
     asks for another model than the implementer's: the same model with another effort has the
-    same blind spots."""
+    same blind spots. The profiles record agy's model by its name, without the level its id
+    ends with (#763): ``gemini-4-neon-high`` and ``gemini-4-neon-medium`` are one model."""
     return independent(reviewer, author) and reviewer['model'] != author['model']
 
 

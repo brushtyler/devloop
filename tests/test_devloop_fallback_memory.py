@@ -19,6 +19,10 @@ from test_devloop import CFG, FakeRunner, FakeWS, implemented, pr
 from test_devloop_fallback import (NEON, DATA, HYDROGEN, QUOTA, RETIRED, FakeCLI, unavailable,
                                    with_agent)
 
+# The profiles record agy's model by its name, without the level its id ends with (#763); the
+# memory of the unavailable models keeps the id the CLI got.
+HYDROGEN_NAME = 'gemini-4-hydrogen'
+
 # The real output of agy 1.5.9 on gemini-4-argon-high with its quota exhausted, without the
 # error_id: exit code 3, empty stdout, this stderr.
 FIXTURE_STDERR = (
@@ -263,7 +267,7 @@ class MemoryTests(unittest.TestCase):
         log = '\n'.join(self.logs)
         self.assertIn(f'agy: model {NEON} skipped: unavailable until {until} '
                       '(`RESOURCE_EXHAUSTED`', log)
-        self.assertEqual(record['profile']['model'], HYDROGEN)
+        self.assertEqual(record['profile']['model'], HYDROGEN_NAME)
         (skipped,) = record['skipped_models']
         self.assertEqual((skipped['model'], skipped['until']), (NEON, until))
         self.assertIn('RESOURCE_EXHAUSTED', skipped['reason'])
@@ -302,7 +306,7 @@ class MemoryTests(unittest.TestCase):
         # The next turn skips Neon and its marker records the same reason.
         self.clock.now = T0 + 60
         record = self.review(FakeCLI(gemini_4_neon_high=FIXTURE))
-        self.assertEqual(record['profile']['model'], HYDROGEN)
+        self.assertEqual(record['profile']['model'], HYDROGEN_NAME)
         self.assertEqual(record['skipped_models'],
                          [{'model': NEON, 'reason': reason,
                            'until': unavailability.iso(T0 + FIXTURE_RESET)}])
@@ -319,7 +323,7 @@ class MemoryTests(unittest.TestCase):
                 record = self.review(cli)
                 self.assertEqual(cli.models(), [NEON, HYDROGEN])
                 self.assertEqual((record['verdict'], record['profile']['model']),
-                                 ('approve', HYDROGEN))
+                                 ('approve', HYDROGEN_NAME))
                 self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
                 self.assertIn(f'agy: model {NEON} unavailable: `{pattern}` in', self.logs[0])
                 remembered = self.memory().active('agy', NEON)
@@ -327,7 +331,7 @@ class MemoryTests(unittest.TestCase):
                 self.assertTrue(remembered['reason'].startswith(f'`{pattern}` in "'))
                 self.clock.now = T0 + 60
                 cli = FakeCLI(gemini_4_neon_high=(1, '', err))
-                self.assertEqual(self.review(cli)['profile']['model'], HYDROGEN)
+                self.assertEqual(self.review(cli)['profile']['model'], HYDROGEN_NAME)
                 self.assertEqual(cli.models(), [HYDROGEN])
 
     def test_without_a_reset_the_memory_lasts_fallback_memory_seconds(self):
@@ -370,7 +374,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(seen, [HYDROGEN])
         (created,) = self.gh.created
         meta = markdown.read_marker(created['body'], 'pr')
-        self.assertEqual(meta['profile']['model'], HYDROGEN)
+        self.assertEqual(meta['profile']['model'], HYDROGEN_NAME)
         self.assertEqual(meta['skipped_models'], [{'model': NEON, 'reason': 'quota',
                                                    'until': unavailability.iso(T0 + 60)}])
 

@@ -18,6 +18,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.journal import JOURNAL, TurnJournal
 from devloop.ledger import Ledger
 from devloop.planning import Action
+from devloop.policy import model_name
 from helpers import ssdlc_project
 from test_devloop import CFG, implemented, pr, raw_review
 from test_devloop_ledger import LedgerGH, ReportingRunner, TreeWS
@@ -701,10 +702,12 @@ class DispatcherBudgetTests(unittest.TestCase):
                           where=(100, 'review', 1))
         self.assertEqual(used.fallback_for, agy.model)  # ran on the fallback model
         reviews = [t for t in self.journal().turns().values() if t['kind'] == 'review']
+        # The turns record agy's models by their names, without the level of the id (#763).
         self.assertEqual([(t['model'], t['outcome'], t['budget']['usage_model'])
                           for t in reviews],
-                         [(agy.model, 'failed', 'unmetered_quota'),
-                          (agy.fallback_models[0].model, 'returned', 'unmetered_quota')])
+                         [(model_name('agy', agy.model), 'failed', 'unmetered_quota'),
+                          (model_name('agy', agy.fallback_models[0].model), 'returned',
+                           'unmetered_quota')])
         # A new process: the two review turns are still counted, and a third is refused.
         restarted = self.make(cfg, raw_review())
         restarted._issue_of[100] = 7

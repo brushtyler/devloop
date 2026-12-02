@@ -452,10 +452,16 @@ class ConfigTests(unittest.TestCase):
                 data = dict(DATA, agents=dict(agents_table, **{key: dict(agents_table[key],
                                                                          **change)}))
                 self.assertNotEqual(config.parse_config(data).review_policy.version(), version)
-        # agy reasons with the level its model name ends with, not with `effort` (#763).
+        # agy's model as its name with its effort is the same model as its id (#763); an
+        # effort other than the level of the id stops devloop.
+        data = dict(DATA, agents=dict(agents_table, agy=dict(agents_table['agy'],
+                                                             model='gemini-4-neon',
+                                                             effort='high')))
+        self.assertEqual(config.parse_config(data).review_policy.version(), version)
         data = dict(DATA, agents=dict(agents_table, agy=dict(agents_table['agy'],
                                                              effort='xhigh')))
-        self.assertEqual(config.parse_config(data).review_policy.version(), version)
+        with self.assertRaisesRegex(config.ConfigError, 'contradicts the level'):
+            config.parse_config(data)
         reordered = dict(DATA, roles=dict(DATA['roles'], reviewers=['agy', 'codex']))
         self.assertNotEqual(config.parse_config(reordered).review_policy.version(), version)
         # The implementer is not part of the review policy.

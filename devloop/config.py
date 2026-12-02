@@ -14,7 +14,8 @@ from pathlib import Path
 from .agentuser import allowed_entries
 from .localtests import CI_LOG_FORMATS, SELECTIONS, Prepare, Tests
 from .localtests import MODES as LOCAL_TESTS_MODES
-from .policy import MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL, ReviewPolicy
+from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL,
+                     ReviewPolicy, model_name, split_model)
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_MERGES,
                           MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS)
 from .unavailability import delimited
@@ -34,20 +35,42 @@ FALLBACK_EFFORTS = ('high', 'xhigh', 'max')
 # agy model names end with their reasoning level: these suffixes are below ``high``.
 AGY_LOW_SUFFIXES = ('minimal', 'low', 'medium')
 # Every reasoning level an agy model name may end with (#763).
-AGY_EFFORT_SUFFIXES = AGY_LOW_SUFFIXES + FALLBACK_EFFORTS
+AGY_EFFORT_SUFFIXES = AGY_LEVELS
 
 
 def agy_effort(kind, model, effort):
-    """The effort an agent of ``kind`` really reasons with on ``model`` (#763). agy gets no
-    ``--effort``: its level is the one its model name ends with (``gemini-4-neon-high``), and
-    for a model whose name ends with none (a Claude model of agy) it is the CLI's own, which
-    devloop does not know: ``''``, whatever ``effort`` says, so that an effort agy never
-    receives makes no difference between two agents. The other CLIs get ``effort`` as
+    """The effort an agent of ``kind`` really reasons with on the model id ``model`` (#763).
+    agy gets no ``--effort``: its level is the one its model id ends with
+    (``gemini-4-neon-high``), and for an id that ends with none it is the CLI's own, which
+    devloop does not know: ``''``, whatever ``effort`` says. The other CLIs get ``effort`` as
     configured."""
-    if kind == 'agy':
-        suffix = model.lower().rsplit('-', 1)[-1]
-        return suffix if suffix in AGY_EFFORT_SUFFIXES else ''
-    return effort
+    level = split_model(kind, model)[1]
+    return effort if level is None else level
+
+
+def _agy_model(model, declared, where):
+    """``(id, effort)`` of an agy model as ``where`` configures it (#763), in either of two
+    equivalent forms: the id agy lists, ``model = "gemini-4-neon-high"``, or the name and the
+    level apart, ``model = "gemini-4-neon"`` with ``effort = "high"``, from which devloop
+    composes the id. ``declared`` is the ``effort`` set there, '' when none: one that differs
+    from the level the id ends with stops devloop at startup, never silently ignored. An id
+    that ends with no level, without ``effort``, stays as it is, at a level devloop does not
+    know (``''``)."""
+    if declared and declared not in AGY_LEVELS:
+        raise ConfigError(f'{where}.effort: {declared!r} is not a reasoning level an agy model '
+                          f'id may end with, use one of {AGY_LEVELS}')
+    level = split_model('agy', model)[1]
+    if level:
+        if declared and declared != level:
+            raise ConfigError(f'{where}.effort: {declared!r} contradicts the level {level!r} '
+                              f'the model id {model!r} ends with: set the same level, or the '
+                              'model name without it')
+        return model, level
+    if declared:
+        return f'{model}-{declared}', declared
+    return model, ''
+
+
 # What tells a failed turn that its model is unavailable (quota or budget exhausted, model not
 # available, rate limit, model retired or unknown), searched case-insensitively in the CLI's
 # stdout and stderr. agy rejects a model it no longer knows with "invalid model selection" or
@@ -598,8 +621,14 @@ def same_agent(a, b):
     is the same provider as claude. The reviewers are chosen with it until the operator turns on
     ``review_policy.provider_quorum`` (P5-5, #409): then with ``foreign`` and the tuple."""
     provider = provider_of(a)
-    return (_field(a, 'kind') == _field(b, 'kind') or _field(a, 'model') == _field(b, 'model')
+    # The models by their names (#763): agy's id ends with its level, a profile records the
+    # name alone.
+    return (_field(a, 'kind') == _field(b, 'kind') or _model_name(a) == _model_name(b)
             or bool(provider and provider == provider_of(b)))
+
+
+def _model_name(x):
+    return model_name(_field(x, 'kind'), _field(x, 'model'))
 
 
 def foreign(reviewer, authors):
@@ -839,9 +868,11 @@ def _str_list(table, key, where, default=()):
 
 def _fallback_models(table, where, kind, model, effort):
     """``fallback_models``: an ordered list of ``{model, model_label, effort}`` tables. A
-    missing effort is the agent's. Every effort must be ``high`` or above, and so must, for agy,
-    the level its model name ends with, which is then the fallback's effort, unknown (``''``)
-    for a model whose name ends with none (``agy_effort``, #763)."""
+    missing effort is the agent's. Every effort must be ``high`` or above. For agy (#763) a
+    fallback takes the agent's two forms (``_agy_model``): its id, whose level is its effort,
+    or its name with its own ``effort``, never the agent's; a level, either way, that is not
+    ``high`` or above stops devloop, and an id with no level and no ``effort`` is at agy's own
+    level, unknown (``''``)."""
     value = table.get('fallback_models', [])
     where = f'{where}.fallback_models'
     if not isinstance(value, list):
@@ -856,15 +887,19 @@ def _fallback_models(table, where, kind, model, effort):
             raise ConfigError(f'{at}: unknown keys {sorted(unknown)}')
         name = _require(item, 'model', str, at)
         label = _require(item, 'model_label', str, at)
-        level = item.get('effort', effort)
+        if kind == 'agy':
+            level = _require(item, 'effort', str, at) if 'effort' in item else ''
+        else:
+            level = item.get('effort', effort)
         if not name.strip() or not label.strip():
             raise ConfigError(f'{at}: model and model_label must not be empty')
-        if level not in FALLBACK_EFFORTS:
+        if (kind != 'agy' or level) and level not in FALLBACK_EFFORTS:
             raise ConfigError(f'{at}.effort: {level!r} is not allowed for a fallback, use one '
                               f'of {FALLBACK_EFFORTS}')
-        if kind == 'agy' and name.lower().rsplit('-', 1)[-1] in AGY_LOW_SUFFIXES:
-            raise ConfigError(f'{at}.model: {name!r} reasons below high')
-        level = agy_effort(kind, name, level)
+        if kind == 'agy':
+            if split_model(kind, name)[1] in AGY_LOW_SUFFIXES:
+                raise ConfigError(f'{at}.model: {name!r} reasons below high')
+            name, level = _agy_model(name, level, at)
         if name in seen:
             raise ConfigError(f'{at}.model: {name!r} is already the agent\'s model or a fallback')
         seen.add(name)
@@ -1908,7 +1943,8 @@ def parse_conclave(data, agents):
         raise _unknown_agent('conclave', unknown[0], agents, ('reviewer',))
     for key in keys:
         _check_role(key, 'conclave', 'conclave')
-    tuples = {(agents[k].kind, agents[k].model, agents[k].effort) for k in keys}
+    tuples = {(agents[k].kind, model_name(agents[k].kind, agents[k].model), agents[k].effort)
+              for k in keys}
     if len(tuples) != CONCLAVE_SIZE:
         raise ConfigError('conclave: the agents must differ in (kind, model, effort)')
     return keys
@@ -2030,12 +2066,15 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
                 raise ConfigError(f'{where}.app: must not be empty')
             declared.add(key)
         model = _require(table, 'model', str, where)
-        # agy's effort is the level its model name ends with (#763), unknown ('') for a model
-        # without one: the profiles, the checks of independence and of the conclave and the
-        # headers see the effort its turns have. The configured effort is still validated, and
-        # still what a fallback without its own inherits before that.
-        configured = _require(table, 'effort', str, where)
-        effort = agy_effort(kind, model, configured)
+        if kind == 'agy':
+            # agy's level is in its model id (#763): ``model`` is the id agy lists, or the
+            # name with ``effort`` (optional for agy), and devloop keeps the id it passes to the
+            # CLI and the level, '' for an id without one. The profiles and the checks read the
+            # name and the level apart (``split_model``).
+            level = _require(table, 'effort', str, where) if 'effort' in table else ''
+            model, effort = _agy_model(model, level, where)
+        else:
+            effort = _require(table, 'effort', str, where)
         patterns, codes = _unavailable(table, where)
         write_commands, review_commands = _agy_commands(table, where, kind, agent_cmd)
         agents[key] = AgentConfig(
@@ -2048,7 +2087,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
             write_args=_str_list(table, 'write_args', where),
             review_args=_str_list(table, 'review_args', where),
             commit_trailer=table.get('commit_trailer', ''),
-            fallback_models=_fallback_models(table, where, kind, model, configured),
+            fallback_models=_fallback_models(table, where, kind, model, effort),
             unavailable_patterns=patterns, unavailable_exit_codes=codes,
             fallback_memory_seconds=_memory_seconds(table, where),
             denied_cooldown_hours=_denied_cooldown(table, where),
@@ -2161,9 +2200,11 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
     review_policy = parse_review_policy(
         data.get('review_policy', {}), root,
         [(k, apps[agents[k].app or k].slug if (agents[k].app or k) in apps else None,
-          agents[k].kind, agents[k].model,
+          # The models by their names, the level apart (#763), as the profiles record them.
+          agents[k].kind, model_name(agents[k].kind, agents[k].model),
           agents[k].effort, agents[k].review_args,
-          tuple((f.model, f.effort) for f in agents[k].fallback_models),
+          tuple((model_name(agents[k].kind, f.model), f.effort)
+                for f in agents[k].fallback_models),
           agents[k].review_commands)
          # The declared providers (#409) only when there are some: without them the pool is
          # recorded as before.

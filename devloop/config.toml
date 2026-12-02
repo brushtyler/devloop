@@ -500,15 +500,18 @@ provider = "google"
 display_name = "Antigravity"
 model = "gemini-4-neon-high"
 model_label = "Gemini 4 Neon"
-# agy gets no --effort: the reasoning level is the one the model name ends with (`-high`), and it
-# is the agent's effort in turns, profiles, headers and independence checks. For a model without
-# one the level is agy's own, unknown to devloop, and `effort` counts for none of them; it is
-# required and validated anyway, and a fallback without its own inherits it (issue #763).
-effort = "high"
+# agy gets no --effort: the reasoning level is in the model id, as `agy models` lists it (issue
+# #763). `model` is that id, as here, or the model's name with the level apart, `model =
+# "gemini-4-neon"` with `effort = "high"`, from which devloop composes the same id; an `effort`
+# other than the level the id ends with stops devloop at startup. The turns, profiles, headers
+# and independence checks see the name, `gemini-4-neon`, and the level, `high`, apart: one model
+# at two levels is one model for the findings-only reviewer, two tuples for the other checks.
+# An id that ends with no level, without `effort`, keeps its name at agy's own level, unknown
+# to devloop. A fallback takes the same two forms, never the agent's `effort`.
 # Each model has a budget of its own: when a turn fails because the model is unavailable (quota
 # or budget exhausted, model not available, rate limit, model retired or unknown to agy), the
 # same turn runs again on the next fallback model, each at most once per action (issue #121). A
-# fallback inherits `effort` when it sets none, and never reasons below high. Its `provider`
+# fallback never reasons below high. Its `provider`
 # (issue #409) is its own, never the agent's: required, as the agent's, only with
 # review_policy.provider_quorum or review_policy.fallback_provider_ban (#410). What counts as
 # unavailable: `unavailable_patterns` (default "RESOURCE_EXHAUSTED", "quota", "429",

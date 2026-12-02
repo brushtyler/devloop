@@ -17,16 +17,22 @@ the `implementer` and the `reviewers` pool (none of them a key that implements, 
 the implementers of the area labels (`[roles.implementers]`, #407)
 and, for each agent, the app it signs with (`app`,
 [the keys by role](#the-implementer-app-and-the-keys-by-role)), the
-model, reasoning effort and extra CLI arguments for writing and reviewing turns. agy gets no
-`--effort`, which it refuses for some models: its reasoning level is the one the model name ends
-with (`gemini-4-neon-high`), and that level is the effort of the agent and of each of its fallback
-models, whatever `effort` says. For a model whose name ends with none (a Claude model of agy) the
-level is agy's own, which devloop does not know: the effort is empty, the header says the level
-is unknown and the turn record does not report it (#763). The turns, the profiles, the headers
-and the checks that compare `(kind, model, effort)` (a reviewer independent of the author, two
-reviewers that count as two, the conclave) all see that effort: two agy agents on the same model
-are never different because of their `effort`. Pass another file
-with `--config`. `preflight` (absent by default) names the agent of the
+model, reasoning effort and extra CLI arguments for writing and reviewing turns. agy gets no `--effort`, which it refuses for some models: its reasoning level is in the model
+id, as `agy models` lists it (#763). An agy agent, and each of its fallback models, takes one of
+two equivalent forms: the id, `model = "gemini-4-neon-high"`, with `effort` optional, or the
+model's name with the level apart, `model = "gemini-4-neon"` with `effort = "high"`, from which
+devloop composes the same id. The level is one of `minimal`, `low`, `medium`, `high`, `xhigh`
+and `max`; an `effort` other than the level the id ends with, or one that is not a level, stops
+devloop at startup. The CLI always gets the whole id with `--model`. devloop splits it into the
+name and the level, and the profiles, the policy version, the turn records and the checks that
+compare `(kind, model, effort)` see `(agy, gemini-4-neon, high)`: the same model at two levels,
+`gemini-4-neon-high` and `gemini-4-neon-medium`, is two tuples for a reviewer independent of the
+author, for two reviewers that count as two and for the conclave, and one model for the
+[findings-only reviewer](#findings-only-reviewer), which needs a model of another name. An id
+that ends with no level, without `effort` (`gemini-pro-orchestrator`), keeps its name at agy's
+own level, which devloop does not know: the effort is empty, the header says the level is
+unknown and the turn record does not report it. The other CLIs get `effort` as configured. Pass
+another file with `--config`. `preflight` (absent by default) names the agent of the
 [readiness check](guide.md#readiness-check-before-implementation); it must be a configured agent other
 than every key that implements, a reviewer key (`codex-reviewer`) or a key without a role, never
 an implementer key (#499), and the implementer chosen for an issue must not be the same agent
@@ -1470,7 +1476,6 @@ on `gemini-4-neon-high`, which has a budget of its own, and falls back to
 [agents.agy-reviewer]
 model = "gemini-4-neon-high"
 model_label = "Gemini 4 Neon"
-effort = "high"
 fallback_models = [
     { model = "gemini-4-hydrogen-high", model_label = "Gemini 4 Hydrogen", provider = "google" },
 ]
@@ -1478,9 +1483,13 @@ fallback_models = [
 
 - **Schema.** Each entry has `model`, `model_label` and optionally `effort`, which otherwise is
   the agent's, and `provider`, never the agent's
-  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). A fallback reasons at `high`, `xhigh` or `max`: any other level, or for agy a
-  model whose name ends with `-minimal`, `-low` or `-medium`, stops devloop at startup, as does a
-  model listed twice or equal to the agent's own. The list is optional: an agent without it
+  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). For agy an
+  entry takes the agent's two forms, the id or the name with its own `effort`
+  (`{ model = "gemini-4-hydrogen", effort = "high", … }` is the entry above), never the agent's
+  `effort`: an id that ends with no level, without `effort`, runs at agy's own level (#763). A
+  fallback reasons at `high`, `xhigh` or `max`: any other level, in `effort` or at the end of an
+  agy id (`-minimal`, `-low`, `-medium`), stops devloop at startup, as does a model listed twice
+  or equal to the agent's own. The list is optional: an agent without it
   behaves as before.
 - **When.** Only when the turn failed because the model is unavailable: the CLI exited with a
   non-zero code, or its JSON envelope is explicitly an error (claude `is_error`, agy `status`
@@ -3016,7 +3025,9 @@ round besides the quorum, **for its findings only**. **Off by default** (D10):
   the same agent in effect as the key (the same kind, model or provider): claude-findings with
   Sonnet on the code of claude-implementer with Opus. Every model its turn runs, fallbacks
   included, must differ from every author of the PR by GitHub identity and by model: the same
-  model with another effort does not count as another model. Otherwise it does not review, or
+  model with another effort does not count as another model, nor, for agy, the same name with
+  another level at the end of its id (`gemini-4-neon-medium` after `gemini-4-neon-high`, #763).
+  Otherwise it does not review, or
   its turn fails. With `fallback_provider_ban` its
   fallbacks on an author's provider never run, as for any reviewer. Its review is blind to the
   author like the others' (#389), and its prompt adds that its role is findings only.

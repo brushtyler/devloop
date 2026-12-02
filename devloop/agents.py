@@ -456,8 +456,8 @@ def telemetry(kind, stdout):
 
 def turn_effort(agent):
     """The reasoning level a turn of ``agent`` records (#763). agy gets no ``--effort``: its
-    level is the one its model name ends with (``gemini-4-neon-high``), or, for a model without
-    one (a Claude model of agy), ``''``: the CLI's own, which devloop does not know, so the
+    level is the one its model id ends with (``gemini-4-neon-high``), or, for an id without one
+    (``gemini-pro-orchestrator``), ``''``: the CLI's own, which devloop does not know, so the
     header says it is unknown. The other CLIs get the configured effort. ``parse_config``
     already gives an agy agent this effort: this keeps it for a configuration built
     otherwise."""

@@ -6,9 +6,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from devloop import agents, config, markdown, policy, schema
+from devloop.dispatch_conclave import ConclaveMixin
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
 from helpers import ssdlc_project
@@ -119,116 +121,198 @@ class AgyArgumentsTests(unittest.TestCase):
             self.assertNotIn('permissions', agents.CLAUDE_TURN_SETTINGS)
 
 
-def same_model_agy(raw, model=NEON, **extra):
-    """``raw`` (``ssdlc_project.by_role``) with ``agy-implementer`` and ``agy-reviewer`` on the
-    same ``model`` with configured efforts high and xhigh, and the ``extra`` agents. A model
-    without a level in its name (``claude-sonnet-5-5``) gets provider anthropic and no
-    fallback."""
-    reviewer = raw['agents']['agy-reviewer']
-    if model != NEON:
-        reviewer = dict(reviewer, provider='anthropic', fallback_models=[])
-    raw['agents'] = dict(
-        raw['agents'],
-        **{'agy-implementer': dict(reviewer, model=model, effort='high', app='implementer'),
-           'agy-reviewer': dict(reviewer, model=model, effort='xhigh')},
-        **extra)
+def _table(base, over):
+    """``base`` set over with ``over``, whose None values remove the key."""
+    return {k: v for k, v in dict(base, **over).items() if v is not None}
+
+
+def agy_reviewer(raw, **table):
+    """``raw`` (``ssdlc_project.by_role``) with ``agy-reviewer`` set over with ``table``."""
+    raw['agents'] = dict(raw['agents'],
+                         **{'agy-reviewer': _table(raw['agents']['agy-reviewer'], table)})
     return raw
 
 
-# A model of agy whose name ends with no reasoning level (2/codex/R2-1).
-PLAIN = 'claude-sonnet-5-5'
+def two_agy(raw, implementer, reviewer):
+    """``raw`` (``ssdlc_project.by_role``) with ``agy-implementer`` and ``agy-reviewer``, each
+    the table of ``agy-reviewer`` without fallbacks set over with ``implementer`` and
+    ``reviewer``."""
+    base = dict(raw['agents']['agy-reviewer'], fallback_models=[])
+    raw['agents'] = dict(raw['agents'],
+                         **{'agy-implementer': _table(base, dict(implementer, app='implementer')),
+                            'agy-reviewer': _table(base, reviewer)})
+    return raw
 
 
-class AgyEffectiveEffortTests(unittest.TestCase):
-    """#763: agy gets no --effort, so the configuration gives an agy agent the effort its model
-    name ends with. A configured effort other than that one makes no difference between two
-    agents: not for the independence of the reviewer from the author, nor for the reviewers
-    that count as two, nor for the conclave, nor in the header."""
+# A model of agy whose id ends with no reasoning level.
+PLAIN = 'gemini-pro-orchestrator'
 
-    def test_the_configured_effort_does_not_make_the_same_model_independent(self):
-        cfg = config.parse_config(same_model_agy(ssdlc_project.by_role()))
-        implementer, reviewer = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
-        self.assertEqual((implementer.effort, reviewer.effort), ('high', 'high'))
-        argv = [agents.build_command(agent, 'review', 'p', schema_file='s', out_file='o')[0]
-                for agent in (implementer, reviewer)]
-        self.assertEqual(argv[0], argv[1])
-        author = policy.agent_profile(implementer, 'implementer[bot]', 'write')
-        review = policy.agent_profile(reviewer, 'agy[bot]', 'review')
-        self.assertEqual(review['effort'], 'high')
-        self.assertFalse(policy.independent(review, author))
-        other = policy.agent_profile(implementer, 'implementer[bot]', 'review')
-        self.assertFalse(policy.distinct(review, other))
+
+class AgyModelLevelTests(unittest.TestCase):
+    """#763, the operator's decision: agy takes its reasoning level in the model id, never
+    with --effort, and devloop splits the id into the model's name and its level. The two forms
+    of the configuration are one; the profiles, the checks and the policy version see
+    ``(agy, gemini-4-neon, high)``; one model at two levels is one model for the findings-only
+    reviewer, and two tuples for the other checks."""
+
+    def profile(self, agent, identity='agy[bot]', mode='review'):
+        return policy.agent_profile(agent, identity, mode)
+
+    def test_the_id_and_the_name_with_its_effort_are_one_configuration(self):
+        forms = {'id': {'model': NEON, 'effort': None},
+                 'id and effort': {'model': NEON, 'effort': 'high'},
+                 'name and effort': {'model': 'gemini-4-neon', 'effort': 'high'}}
+        versions = set()
         runner = agents.AgentRunner(Path(tempfile.mkdtemp()), 60)
-        with mock.patch.object(runner, 'version', return_value='1.4.2'):
-            self.assertIn('High', runner.header(reviewer))
-            self.assertNotIn('Extra High', runner.header(reviewer))
-            # A configuration built otherwise still gets the level of the model's name.
-            self.assertNotIn('Extra High',
-                             runner.header(dataclasses.replace(reviewer, effort='xhigh')))
+        for name, form in forms.items():
+            with self.subTest(name):
+                cfg = config.parse_config(agy_reviewer(ssdlc_project.by_role(), **form))
+                agent = cfg.agent('agy-reviewer')
+                self.assertEqual((agent.model, agent.effort), (NEON, 'high'))
+                for mode in agents.MODES:
+                    argv = agents.build_command(agent, mode, 'p', schema_file='s',
+                                                out_file='o')[0]
+                    self.assertEqual(argv[argv.index('--model') + 1], NEON)
+                    self.assertFalse([a for a in argv if a.startswith('--effort')], argv)
+                profile = self.profile(agent)
+                self.assertEqual((profile['kind'], profile['model'], profile['effort']),
+                                 ('agy', 'gemini-4-neon', 'high'))
+                row = next(r for r in cfg.review_policy.reviewers if r[0] == 'agy-reviewer')
+                self.assertEqual(row[2:5], ('agy', 'gemini-4-neon', 'high'))
+                versions.add(cfg.review_policy.version())
+                with mock.patch.object(runner, 'version', return_value='1.4.2'):
+                    self.assertIn('**Reasoning Level:** High\n', runner.header(agent))
+        self.assertEqual(len(versions), 1)
 
-    def test_the_level_of_the_model_name_is_the_effort(self):
-        # Another level in the name still counts as another effort, for the agent and for a
-        # fallback; a model whose name ends with none has no effort, whatever the configured
-        # one.
-        raw = same_model_agy(ssdlc_project.by_role())
-        raw['agents']['agy-reviewer'] = dict(
-            raw['agents']['agy-reviewer'], model='gemini-4-neon-xhigh', effort='high',
-            fallback_models=[{'model': HYDROGEN, 'model_label': 'Gemini 4 Hydrogen',
-                              'effort': 'max'},
-                             {'model': 'claude-sonnet-5-5', 'model_label': 'Claude Sonnet 5.5',
-                              'effort': 'max'}])
+    def test_an_effort_other_than_the_level_of_the_id_stops_devloop(self):
+        cases = {
+            'agent': ({'model': NEON, 'effort': 'xhigh'},
+                      r"agents\.agy-reviewer\.effort: 'xhigh' contradicts the level 'high' the "
+                      r"model id 'gemini-4-neon-high' ends with"),
+            'not a level': ({'model': 'gemini-4-neon', 'effort': 'turbo'},
+                            r"agents\.agy-reviewer\.effort: 'turbo' is not a reasoning level"),
+            'fallback': ({'fallback_models': [{'model': HYDROGEN, 'effort': 'max',
+                                               'model_label': 'H'}]},
+                         r"agents\.agy-reviewer\.fallback_models\[0\]\.effort: 'max' "
+                         r"contradicts the level 'high'"),
+        }
+        for name, (table, message) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(config.ConfigError, message):
+                config.parse_config(agy_reviewer(ssdlc_project.by_role(), **table))
+
+    def test_one_model_at_two_levels_is_one_model_and_two_tuples(self):
+        # The implementer on gemini-4-neon-high, the reviewer on gemini-4-neon-medium, in
+        # either form.
+        for reviewer in ({'model': 'gemini-4-neon-medium', 'effort': None},
+                         {'model': 'gemini-4-neon', 'effort': 'medium'}):
+            with self.subTest(reviewer):
+                cfg = config.parse_config(two_agy(ssdlc_project.by_role(),
+                                                  {'model': NEON}, reviewer))
+                implementer, agent = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
+                self.assertEqual(agent.model, 'gemini-4-neon-medium')
+                author = self.profile(implementer, 'implementer[bot]', 'write')
+                review = self.profile(agent)
+                self.assertEqual((author['model'], author['effort']), ('gemini-4-neon', 'high'))
+                self.assertEqual((review['model'], review['effort']),
+                                 ('gemini-4-neon', 'medium'))
+                self.assertTrue(policy.independent(review, author))
+                self.assertFalse(policy.another_model(review, author))
+                self.assertTrue(policy.distinct(review,
+                                                self.profile(implementer, 'implementer[bot]')))
+        # At one level, in the two forms: one tuple.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': NEON},
+                                          {'model': 'gemini-4-neon', 'effort': 'high'}))
+        implementer = cfg.agent('agy-implementer')
+        review = self.profile(cfg.agent('agy-reviewer'))
+        self.assertFalse(policy.independent(
+            review, self.profile(implementer, 'implementer[bot]', 'write')))
+        self.assertFalse(policy.distinct(review, self.profile(implementer, 'implementer[bot]')))
+        # Another model is another model.
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': NEON},
+                                          {'model': HYDROGEN}))
+        self.assertTrue(policy.another_model(
+            self.profile(cfg.agent('agy-reviewer')),
+            self.profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write')))
+
+    def test_the_fallbacks_take_the_same_two_forms(self):
+        raw = agy_reviewer(ssdlc_project.by_role(), model='gemini-4-neon', effort='xhigh',
+                           fallback_models=[
+                               {'model': HYDROGEN, 'model_label': 'H'},
+                               {'model': 'gemini-4-helium', 'effort': 'max', 'model_label': 'He'},
+                               {'model': PLAIN, 'model_label': 'O'}])
         cfg = config.parse_config(raw)
-        reviewer = cfg.agent('agy-reviewer')
-        self.assertEqual([a.effort for a in reviewer.chain()], ['xhigh', 'high', ''])
-        self.assertTrue(policy.independent(
-            policy.agent_profile(reviewer, 'agy[bot]', 'review'),
-            policy.agent_profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write')))
-        # The other CLIs keep their configured effort.
-        claude = cfg.agent('claude-implementer')
-        self.assertEqual(claude.effort, raw['agents']['claude-implementer']['effort'])
+        chain = cfg.agent('agy-reviewer').chain()
+        # The agent's effort is not a fallback's: an id without a level stays as it is.
+        self.assertEqual([(a.model, a.effort) for a in chain],
+                         [('gemini-4-neon-xhigh', 'xhigh'), (HYDROGEN, 'high'),
+                          ('gemini-4-helium-max', 'max'), (PLAIN, '')])
+        self.assertEqual([(p['model'], p['effort']) for p in map(self.profile, chain)],
+                         [('gemini-4-neon', 'xhigh'), ('gemini-4-hydrogen', 'high'),
+                          ('gemini-4-helium', 'max'), (PLAIN, '')])
+        row = next(r for r in cfg.review_policy.reviewers if r[0] == 'agy-reviewer')
+        self.assertEqual([tuple(f) for f in row[6]],
+                         [('gemini-4-hydrogen', 'high'), ('gemini-4-helium', 'max'), (PLAIN, '')])
+        # The default fallback in the form of its name and its effort: the same configuration.
+        default = config.parse_config(ssdlc_project.by_role())
+        named = config.parse_config(agy_reviewer(ssdlc_project.by_role(), fallback_models=[
+            {'model': 'gemini-4-hydrogen', 'effort': 'high', 'model_label': 'Gemini 4 Hydrogen',
+             'provider': 'google'}]))
+        self.assertEqual(named.agent('agy-reviewer').fallback_models,
+                         default.agent('agy-reviewer').fallback_models)
+        self.assertEqual(named.review_policy.version(), default.review_policy.version())
+        # Below high, in either form, stops devloop.
+        for fallback in ({'model': 'gemini-4-hydrogen', 'effort': 'medium'},
+                         {'model': 'gemini-4-hydrogen-medium'}):
+            with self.subTest(fallback), self.assertRaises(config.ConfigError):
+                config.parse_config(agy_reviewer(ssdlc_project.by_role(), fallback_models=[
+                    dict(fallback, model_label='H')]))
 
-    def test_the_conclave_needs_another_model_not_another_configured_effort(self):
-        raw = ssdlc_project.data()
-        agy = raw['agents']['agy']
-        raw['agents'] = dict(raw['agents'], agy=dict(agy, model=NEON, effort='high'),
-                             other=dict(agy, model=NEON, effort='xhigh'))
-        raw['conclave'] = ['agy', 'other', 'codex']
-        with self.assertRaisesRegex(config.ConfigError, r'conclave: the agents must differ'):
-            config.parse_config(raw)
-        raw['agents']['other'] = dict(raw['agents']['other'], model='gemini-4-neon-xhigh')
-        self.assertEqual(config.parse_config(raw).conclave, ('agy', 'other', 'codex'))
-
-    def test_a_model_without_a_level_is_not_different_by_its_configured_effort(self):
-        # 2/codex/R2-1: agy reasons on claude-sonnet-5-5 at its own level, whatever effort
-        # says: the reviewer is not independent of the implementer, nor distinct from it, and
-        # the header does not claim a level devloop does not know.
-        cfg = config.parse_config(same_model_agy(ssdlc_project.by_role(), model=PLAIN))
+    def test_an_id_without_a_level_keeps_its_name_at_a_level_not_known(self):
+        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': PLAIN},
+                                          {'model': PLAIN}))
         implementer, reviewer = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
-        self.assertEqual((implementer.effort, reviewer.effort), ('', ''))
-        argv = [agents.build_command(agent, 'review', 'p', schema_file='s', out_file='o')[0]
-                for agent in (implementer, reviewer)]
-        self.assertEqual(argv[0], argv[1])
-        author = policy.agent_profile(implementer, 'implementer[bot]', 'write')
-        review = policy.agent_profile(reviewer, 'agy[bot]', 'review')
+        self.assertEqual([(a.model, a.effort) for a in (implementer, reviewer)],
+                         [(PLAIN, ''), (PLAIN, '')])
+        argv = agents.build_command(reviewer, 'review', 'p', schema_file='s', out_file='o')[0]
+        self.assertEqual(argv[argv.index('--model') + 1], PLAIN)
+        self.assertNotIn('--effort', argv)
+        author = self.profile(implementer, 'implementer[bot]', 'write')
+        review = self.profile(reviewer)
         self.assertTrue(policy.valid_profile(review))
-        self.assertEqual(review['effort'], '')
+        self.assertEqual((review['model'], review['effort']), (PLAIN, ''))
         self.assertFalse(policy.independent(review, author))
-        other = policy.agent_profile(implementer, 'implementer[bot]', 'review')
-        self.assertFalse(policy.distinct(review, other))
+        self.assertFalse(policy.distinct(review, self.profile(implementer, 'implementer[bot]')))
         runner = agents.AgentRunner(Path(tempfile.mkdtemp()), 60)
         with mock.patch.object(runner, 'version', return_value='1.4.2'):
+            # A configuration built otherwise still does not claim a level.
             for agent in (reviewer, dataclasses.replace(reviewer, effort='xhigh')):
                 text = runner.header(agent)
                 self.assertIn(f'**Reasoning Level:** {markdown.UNKNOWN}', text)
                 self.assertNotIn('High', text)
-        # The conclave: two members on the same such model are one, whatever their effort.
+        # With an effort, devloop composes the id: the Claude models of agy end with a level.
+        cfg = config.parse_config(agy_reviewer(
+            ssdlc_project.by_role(), model='claude-opus-5-5', effort='high', provider='anthropic',
+            fallback_models=[]))
+        agent = cfg.agent('agy-reviewer')
+        self.assertEqual((agent.model, agent.effort), ('claude-opus-5-5-high', 'high'))
+        self.assertEqual(self.profile(agent)['model'], 'claude-opus-5-5')
+
+    def test_the_conclave_compares_the_name_and_the_level(self):
         raw = ssdlc_project.data()
-        agy = dict(raw['agents']['agy'], model=PLAIN, provider='anthropic', fallback_models=[])
-        raw['agents'] = dict(raw['agents'], agy=dict(agy, effort='high'),
-                             other=dict(agy, effort='xhigh'))
+        agy = _table(raw['agents']['agy'], {'effort': None})
+        raw['agents'] = dict(raw['agents'], agy=dict(agy, model=NEON),
+                             other=dict(agy, model='gemini-4-neon', effort='high'))
         raw['conclave'] = ['agy', 'other', 'codex']
         with self.assertRaisesRegex(config.ConfigError, r'conclave: the agents must differ'):
             config.parse_config(raw)
+        raw['agents']['other'] = dict(raw['agents']['other'], effort='xhigh')
+        self.assertEqual(config.parse_config(raw).conclave, ('agy', 'other', 'codex'))
+        # The coordinator's substitute vote: an agy model by its name and its level too.
+        for model, expected in ((NEON, ('gemini-4-neon', 'high')), (PLAIN, (PLAIN, ''))):
+            actor = SimpleNamespace(kind='agy', model=model, provider='google')
+            host = SimpleNamespace(cfg=SimpleNamespace(coordinator=actor))
+            profile = ConclaveMixin._coordinator_profile(host, 'coordinator[bot]')
+            self.assertEqual((profile['model'], profile['effort']), expected)
 
 
 class AgyConfigTests(unittest.TestCase):
