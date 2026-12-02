@@ -1,8 +1,8 @@
 # devloop
 
-**devloop** develops software with AI agents under the explicit authority of an operator. It dispatches a repository's GitHub issues and pull requests to an implementer agent and independent reviewers, through fix rounds and recorded evidence, while approvals, trust-policy changes, limit extensions and (by default) merges remain operator decisions.
+**devloop** is for teams and maintainers who run a repository on GitHub and want AI agents to build changes without giving up control. Hand off GitHub issues to AI agents and get back pull requests that other agents have reviewed and whose tests have passed, while every decision that matters stays yours. Which issues to hand off, trust-policy changes, limit extensions, and (by default) merges remain under the explicit authority of an operator.
 
-Supported agent backends: **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, **Antigravity (`agy`)** and **OpenRouter**. This repository is devloop's source: an installation on another repository pins one of its release tags (`SOURCE_REPO=brushtyler/devloop`, see the [quick start for a new project](docs/devloop/quickstart.md)).
+Each issue goes through an implementer agent, independent reviewers, and fix rounds, with evidence recorded on GitHub. Supported agent backends: **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, **Antigravity (`agy`)** and **OpenRouter**. This repository is devloop's source: an installation on another repository pins one of its release tags (`SOURCE_REPO=brushtyler/devloop`, see the [quick start for a new project](docs/devloop/quickstart.md)).
 
 ## How an issue becomes a merged PR
 
@@ -90,7 +90,7 @@ STATE_DIR=<state_dir>
 
 Then follow the [quick start for a new project](docs/devloop/quickstart.md):
 
-1. **Set project parameters** (`REPO`, `PROJECT`, `SOURCE_REPO=brushtyler/devloop`, `SOURCE_REF`, `APP_PREFIX`, `STATE_DIR`) — [1. Parameters](docs/devloop/quickstart.md#1-parameters).
+1. **Set project parameters** using the block above — [1. Parameters](docs/devloop/quickstart.md#1-parameters).
 2. **Prepare the host and users** (`DEVLOOP_USER`, `AGENT_USER`, clones, and `$STATE_DIR`) — [2. Host](docs/devloop/quickstart.md#2-host).
 3. **Create and install GitHub Apps** from `ops/github/apps/` and store their keys in `$DEVLOOP_KEY_DIR` — [3. GitHub Apps](docs/devloop/quickstart.md#3-github-apps).
 4. **Write the project file and local overlay** in `$STATE_DIR` (`trusted_users`, test command, review policy, merge mode) — [4. Project file and overlay](docs/devloop/quickstart.md#4-project-file-and-overlay).
