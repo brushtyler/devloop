@@ -1,6 +1,6 @@
 # ADR 0010: quota per gruppi di modelli e scelta di modello ed effort secondo il lavoro
 
-- **Stato:** proposto. Tre decisioni le ha prese l'operatore il 2026-12-02, prima della proposta ([sotto](#decisioni-delloperatore-del-2026-12-02)); le altre sono domande con una raccomandazione ([sotto](#domande-riservate-alloperatore)). L'approvazione è il merge.
+- **Stato:** proposto. Le decisioni riservate all'operatore sono domande con le alternative e una raccomandazione ([sotto](#domande-riservate-alloperatore)), nessuna già presa. L'approvazione è il merge.
 - **Fase:** design (#774). Nessuna modifica al codice.
 - **Data:** 2026-12-02.
 - **Base verificata:** `main` al commit 0ab2b5c.
@@ -12,7 +12,7 @@ devloop sceglie modello ed effort per agent, una volta per tutte, nella configur
 1. **La quota è per gruppo di modelli, non per modello.** La memoria dei modelli non disponibili (#151) ricorda la coppia (chiave dell'agent, modello) (devloop/unavailability.py:68-71, :117-125). Quando un modello finisce la quota, devloop passa alla riserva successiva della catena anche se sta nello stesso gruppo: la riserva fallisce per lo stesso motivo, e solo allora la segna. Un turno perso, e nessuna riserva vera.
 2. **Il costo di un lavoro non dipende dal lavoro.** Una correzione di una riga di documentazione e una PR di concorrenza sull'audit usano lo stesso modello con lo stesso effort. Per agy, la cui quota dura meno, si spreca proprio la risorsa che finisce per prima.
 
-Questo ADR propone come dichiarare i gruppi di quota, come leggere l'uso, come scegliere modello ed effort secondo il lavoro per gli agent che lo abilitano, e il piano delle issue di attuazione. Le decisioni riservate all'operatore sono separate: quelle già prese e quelle aperte, come domande con una raccomandazione.
+Questo ADR propone come dichiarare i gruppi di quota, come leggere l'uso, come scegliere modello ed effort secondo il lavoro per gli agent che lo abilitano, e il piano delle issue di attuazione. Le decisioni riservate all'operatore sono separate, come domande con le alternative e una raccomandazione; le sezioni 5 e 7 descrivono la proposta secondo le raccomandazioni, e dicono cosa cambia con le altre opzioni.
 
 ## Metodo
 
@@ -166,22 +166,22 @@ Solo per gli agent che lo abilitano. Spento per default, per ogni agent: per cla
 
   Le soglie sono una proposta, come costanti del codice con un test; si rivedono con i dati dei primi lavori.
 - **Il grado di una PR non scende mai** fra un head e il successivo: sale se il diff cresce, e una salita cambia il profilo dei reviewer, quindi annulla le loro approvazioni (la ricevuta lega i profili, devloop/policy.py:64-68), com'è giusto per un diff cresciuto. Non scende, perché un'approvazione data con il modello più forte resta valida e un diff che si restringe non deve far cambiare reviewer a metà.
-- **La label lo corregge:** `grade:small`, `grade:normal`, `grade:large`, su issue e PR, prevale sul preflight e sul diff. Le eccezioni della sezione 5.3 prevalgono sulla label. Chi può metterla: [decisione 2](#decisioni-delloperatore-del-2026-12-02). Due label di grado vanno all'operatore come `configuration`, come due label `impl:`.
+- **La label lo corregge:** `grade:small`, `grade:normal`, `grade:large`, su issue e PR, prevale sul preflight e sul diff. Le eccezioni della sezione 5.3 prevalgono sulla label. Chi può metterla è la [domanda D-G](#domande-riservate-alloperatore). Due label di grado vanno all'operatore come `configuration`, come due label `impl:`.
 
 ### 5.3 Quando il grado piccolo non vale
 
-[Decisione 1](#decisioni-delloperatore-del-2026-12-02): il modello più leggero vale anche per i reviewer, solo per il grado `small`, e mai per le PR:
+Se il grado può far scegliere un modello più leggero anche ai reviewer è la [domanda D-F](#domande-riservate-alloperatore). Secondo la sua raccomandazione, il modello più leggero vale anche per i reviewer, solo per il grado `small`, e mai per le PR:
 
 - **di livello di review 2** (percorsi sensibili, label del livello, livello precedente; devloop/policy.py:280-321);
 - **con implicazioni di sicurezza:** un finding con `security: true` in un round qualunque della PR (devloop/schemas/review.json), oppure un preflight della issue che le dichiara (un campo `security` nuovo dello schema del preflight);
 - **che toccano percorsi riservati all'operatore**: `operator_only_paths` con i file di istruzioni e la configurazione delle CLI (`MergePolicy.operator_only`, devloop/config.py:98-108);
 - **che toccano la policy di fiducia:** i percorsi della regola e delle deleghe (devloop/supervision.py:221-230), un preflight che dichiara `trust_policy` diverso da `none`, o un reviewer che l'ha dichiarata toccata in un round della PR.
 
-In questi casi il grado è almeno `normal` per tutti, implementer, fixer e reviewer, qualunque cosa dicano label e quota. devloop applica le eccezioni dal diff e dai record, senza affidarsi al giudizio di un agent.
+In questi casi il grado è almeno `normal` per tutti, implementer, fixer e reviewer, qualunque cosa dicano label e quota. devloop applica le eccezioni dal diff e dai record, senza affidarsi al giudizio di un agent. Con l'opzione (a) di D-F i reviewer lavorano sempre almeno a `normal`, e le eccezioni restano per implementer e fixer.
 
 ### 5.4 Quota rimasta
 
-[Decisione 3](#decisioni-delloperatore-del-2026-12-02): solo per gli agent con la scala accesa, sotto una soglia della quota settimanale del loro gruppo anche i lavori `normal` passano al modello del grado `small`. Le eccezioni della sezione 5.3 restano.
+Se la quota rimasta sposta il grado è la [domanda D-H](#domande-riservate-alloperatore), e la soglia la domanda D-D. Secondo le loro raccomandazioni: solo per gli agent con la scala accesa, sotto una soglia della quota settimanale del loro gruppo anche i lavori `normal` passano al modello del grado `small`. Le eccezioni della sezione 5.3 restano. Con l'opzione (a) di D-H questa sezione non si attua.
 
 - **Soglia proposta:** `shift_percent = 30`, cioè meno del 30% rimasto della finestra settimanale del gruppo, **e** la ricarica a più di 24 ore. A meno di un giorno dalla ricarica la quota rimasta basta, e risparmiarla non serve.
 - **Senza una lettura valida** del gruppo (assente o più vecchia di `max_age_hours`) la quota non sposta il grado: si usa il grado del lavoro. Una lettura mancante non abbassa mai la forza della review.
@@ -197,15 +197,9 @@ In questi casi il grado è almeno `normal` per tutti, implementer, fixer e revie
 
 ## 6. Decisioni riservate all'operatore
 
-### Decisioni dell'operatore del 2026-12-02
+### Indicazione dell'operatore nell'issue
 
-Decise dall'operatore il 2026-12-02, prima della proposta, nel [commento su #774](https://github.com/brushtyler/devloop/issues/774#issuecomment-7332837036):
-
-1. **Il modello più leggero vale anche per i reviewer.** Per agy è il caso principale: agy oggi fa solo review, e limitare il cambio all'implementer non farebbe risparmiare quota. Vale solo per i lavori di grado "piccolo", e mai per le PR di livello di review 2, con implicazioni di sicurezza, che toccano percorsi riservati all'operatore (`operator_only_paths`, compresi i file di istruzioni) o che toccano la policy di fiducia ([sezione 5.3](#53-quando-il-grado-piccolo-non-vale)).
-2. **La label del grado la mettono o correggono gli utenti fidati, il supervisore e il coordinatore**, con le stesse regole delle label `agent:ready` e di priorità che i due ruoli già mettono ([guida](../devloop/guide.md#labels-from-the-supervisor)): quella del supervisore e del coordinatore conta solo su issue e PR di un utente fidato o di un'app di devloop.
-3. **Anche la quota rimasta sposta il grado**, solo per gli agent con il cambio di modello acceso: sotto una soglia della quota settimanale del loro gruppo anche i lavori di grado "normale" passano al modello leggero. Le eccezioni del punto 1 restano. La soglia la propone questo ADR ([sezione 5.4](#54-quota-rimasta), domanda D-D).
-
-Inoltre, dall'indicazione dell'operatore nel testo dell'[issue #774](https://github.com/brushtyler/devloop/issues/774): la scelta del modello in base al lavoro si abilita per agent, spenta per default; per agy va accesa.
+Dal testo dell'[issue #774](https://github.com/brushtyler/devloop/issues/774): la scelta del modello in base al lavoro si abilita per agent, spenta per default; per agy va accesa. La proposta la segue ([sezione 5](#5-modello-ed-effort-secondo-il-lavoro)); tutto il resto è nelle domande qui sotto.
 
 ### Domande riservate all'operatore
 
@@ -231,17 +225,41 @@ Una riserva in un altro gruppo di agy è una riserva vera contro la quota di "Ge
 
 **D-C. La strada per leggere la quota di agy.**
 
-- (a) **Nessuna lettura:** solo l'errore di quota, con la memoria dei gruppi e la ricarica annunciata. Costo nullo, nessuna fragilità nuova, nessun permesso. La decisione 3 non vale per agy, che è proprio l'agent per cui l'operatore l'ha presa.
+- (a) **Nessuna lettura:** solo l'errore di quota, con la memoria dei gruppi e la ricarica annunciata. Costo nullo, nessuna fragilità nuova, nessun permesso. Lo spostamento del grado per la quota ([domanda D-H](#domande-riservate-alloperatore)) non varrebbe per agy, che è proprio l'agent per cui servirebbe.
 - (b) **Uno script dell'host, con un utente già configurato con lo stesso account** (per esempio quello dell'operatore): apre agy in un terminale virtuale, manda `/usage`, legge lo schermo e scrive in un file letto da devloop le sole percentuali e ricariche per gruppo. Nessun onboarding nuovo, ma un ruolo di servizio che gira con l'utente dell'operatore: mescola i perimetri degli utenti di sistema.
 - (c) **Uno script dell'host con l'utente degli agent**, dopo un passo dell'host che fa una volta l'onboarding della sessione interattiva (schema dei colori, **senza** consenso alla raccolta dei dati di interazione) e rimette in sola lettura il `settings.json` di agy. Lo script gira con un timer, non a ogni turno (una lettura ogni ora basta per una soglia settimanale), con un tempo massimo, e scrive in un file dello `state_dir` le percentuali e le ricariche per gruppo, con l'ora della lettura. devloop la usa solo se più recente di `max_age_hours`; altrimenti è (a), con l'avviso `quota_stale`.
 
 Pesi: (b) e (c) sono fragili a ogni cambio dell'interfaccia di agy (testo dello schermo, tasti); il parser rifiuta ciò che non riconosce, e una lettura rifiutata vale come assente, mai come un valore. Nessuna delle due manda un prompt al modello, quindi non consuma quota. (c) tocca il `settings.json` degli agent, che oggi è in sola lettura per scelta: il passo dell'host lo rimette com'era e `check-host.sh` lo verifica.
 
-**Raccomandazione: (c), in due tempi.** Prima (a), che non chiede nulla all'host e vale comunque (la memoria dei gruppi); poi (c), con il passo dell'host in una sezione di `ops/host/migrate.md` e lo script in `ops/host/`, che rende applicabile la decisione 3 ad agy. Un guasto della lettura riporta ad (a), senza fermare nulla.
+**Raccomandazione: (c), in due tempi.** Prima (a), che non chiede nulla all'host e vale comunque (la memoria dei gruppi); poi (c), con il passo dell'host in una sezione di `ops/host/migrate.md` e lo script in `ops/host/`, che rende applicabile ad agy lo spostamento del grado per la quota, se l'operatore lo sceglie (D-H). Un guasto della lettura riporta ad (a), senza fermare nulla. Con l'opzione (a) di D-H la lettura serve solo agli avvisi della [sezione 4.5](#45-soglie-e-avviso-al-supervisore), e (a) di questa domanda basta.
 
-**D-D. La soglia della quota rimasta** (decisione 3): `shift_percent = 30` della finestra settimanale del gruppo, con la ricarica a più di 24 ore ([sezione 5.4](#54-quota-rimasta)). Alternative: una soglia sola senza la condizione sulla ricarica (più semplice, ma risparmia anche quando non serve); una soglia sul ritmo (quota rimasta contro tempo rimasto della finestra), più precisa e più difficile da verificare. **Raccomandazione:** la soglia proposta, nel file di progetto, rivedibile con i dati.
+**D-D. La soglia della quota rimasta**, se l'operatore sceglie l'opzione (b) di D-H: `shift_percent = 30` della finestra settimanale del gruppo, con la ricarica a più di 24 ore ([sezione 5.4](#54-quota-rimasta)). Alternative: una soglia sola senza la condizione sulla ricarica (più semplice, ma risparmia anche quando non serve); una soglia sul ritmo (quota rimasta contro tempo rimasto della finestra), più precisa e più difficile da verificare. **Raccomandazione:** la soglia proposta, nel file di progetto, rivedibile con i dati.
 
 **D-E. La forma** ([sezione 1](#1-forma-un-adr-nuovo)): un ADR nuovo, che non modifica l'ADR 0005. **Raccomandazione:** questa.
+
+**D-F. Forza della review: il grado può far scegliere un modello più leggero a un reviewer, o solo all'implementer?**
+
+- (a) **Solo all'implementer e ai fixer.** I reviewer lavorano sempre almeno a `normal`: la forza della review non dipende mai dal grado. Per agy, che oggi fa solo review, la scala non farebbe risparmiare quota, cioè cadrebbe lo scopo per cui l'issue la chiede accesa.
+- (b) **Anche ai reviewer, solo per il grado `small`, con le eccezioni della [sezione 5.3](#53-quando-il-grado-piccolo-non-vale):** mai sulle PR di livello di review 2, con implicazioni di sicurezza, che toccano `operator_only_paths` (compresi i file di istruzioni) o la policy di fiducia. Le eccezioni le applica devloop dal diff e dai record.
+- (c) **Anche ai reviewer, a ogni grado, senza eccezioni proprie:** la scala vale per tutti come la dichiara la configurazione. Il risparmio più grande, ma una PR delicata e piccola potrebbe avere solo review leggere.
+
+**Raccomandazione: (b).** Fa risparmiare quota proprio dove l'issue lo chiede (agy, che fa solo review), e lascia la review forte dove un errore costa di più. Le eccezioni non dipendono dal giudizio di un agent né dalla label. È una scelta sulla scelta dei reviewer (policy di fiducia, punto 4): la PR che la attua la mergia l'operatore.
+
+**D-G. Chi può mettere o correggere la label del grado** (`grade:small`, `grade:normal`, `grade:large`, [sezione 5.2](#52-chi-assegna-il-grado)).
+
+- (a) **Solo gli utenti fidati** (`trusted_users`).
+- (b) **Gli utenti fidati, il supervisore e il coordinatore**, con le stesse regole delle label `agent:ready` e di priorità che i due ruoli già mettono ([guida](../devloop/guide.md#labels-from-the-supervisor)): quella del supervisore e del coordinatore conta solo su issue e PR di un utente fidato o di un'app di devloop.
+- (c) **Come (b), ma i ruoli possono solo alzare il grado**; abbassarlo resta agli utenti fidati.
+
+**Raccomandazione: (b).** Supervisore e coordinatore seguono già la coda e correggono le label di prontezza e di priorità; il grado è dello stesso tipo. Abbassare il grado non tocca i casi delicati, perché le eccezioni di D-F prevalgono sulla label. (c) aggiunge una regola in più per un rischio che le eccezioni coprono già.
+
+**D-H. La quota rimasta sposta il grado?** ([sezione 5.4](#54-quota-rimasta))
+
+- (a) **No.** Il grado dipende solo dal lavoro. La quota agisce solo con la memoria dei gruppi (quota esaurita, [sezione 3.3](#33-comportamento)) e con gli avvisi al supervisore ([sezione 4.5](#45-soglie-e-avviso-al-supervisore)).
+- (b) **Sì, solo verso il basso e solo per gli agent con la scala accesa:** sotto una soglia della quota settimanale del gruppo (domanda D-D) i lavori `normal` passano al modello del grado `small`. Le eccezioni di D-F restano, `large` non scende, e senza una lettura valida la quota non sposta nulla.
+- (c) **Sì, in tutte e due le direzioni:** con molta quota rimasta anche i lavori `small` salgono a `normal`. Consuma la quota che resta, e cambia il profilo dei reviewer secondo un valore dell'account invece che del lavoro.
+
+**Raccomandazione: (b).** È quello che serve ad agy, la cui quota finisce per prima: rallenta il consumo prima che finisca, invece di scoprirlo con un errore. Per agy richiede una lettura della quota (D-C, opzione (c)); senza, si comporta come (a).
 
 Restano valide tutte le decisioni riservate degli ADR 0001, 0002, 0005, 0006, 0008 e 0009.
 
@@ -255,15 +273,15 @@ Ogni passo è un'issue con una PR di dimensione rivedibile, aperta dopo l'approv
 | Q10-2 | feat(devloop): uso della quota di claude dai turni | `--output-format stream-json --verbose`, risultato dall'evento `result`, finestre dall'ultimo `rate_limit_event`; campo `quota` del record del turno e stato dei gruppi nello `state_dir`; test sugli output registrati | Q10-1 | — |
 | Q10-3 | feat(devloop): uso della quota di codex dai turni | Verifica degli eventi `rate_limits` sullo stdout di `codex exec --json`; lettura da lì o dal file della sessione del turno; campo `quota` e stato dei gruppi | Q10-1 | — |
 | Q10-4 | feat(devloop): soglie della quota e avviso al supervisore | `[quota]` nel file di progetto; avvisi `quota_week`, `quota_short`, `quota_exhausted`, `quota_stale` con il meccanismo di #761; runbook del supervisore | #761; Q10-2 o Q10-3 | — |
-| Q10-5 | feat(devloop): grado del lavoro | `grade` e `security` nello schema e nel prompt del preflight; grado della PR dal diff; label `grade:*` con le regole della decisione 2; eccezioni della sezione 5.3; grado che non scende; registrazione della sezione 5.5 | approvazione dell'ADR | Tocca `devloop/prompts/preflight.md`, fra i percorsi della policy di fiducia: merge dell'operatore. Le tre label si creano sul repository |
-| Q10-6 | feat(devloop): modello ed effort per grado | Scala `[agents.<key>.grades.*]`, vincoli all'avvio della sezione 5.1; scelta del profilo per implementer, fixer e reviewer; versione della policy; controlli di D-A | Q10-5; #768; D-A | Merge dell'operatore (quorum e scelta dei reviewer) |
-| Q10-7 | feat(devloop): la quota rimasta sposta il grado | Decisione 3 con la soglia di D-D, solo con la scala accesa e con una lettura valida | Q10-4; Q10-6 | — |
+| Q10-5 | feat(devloop): grado del lavoro | `grade` e `security` nello schema e nel prompt del preflight; grado della PR dal diff; label `grade:*` con le regole scelte in D-G; eccezioni della sezione 5.3; grado che non scende; registrazione della sezione 5.5 | approvazione dell'ADR; D-G | Tocca `devloop/prompts/preflight.md`, fra i percorsi della policy di fiducia: merge dell'operatore. Le tre label si creano sul repository |
+| Q10-6 | feat(devloop): modello ed effort per grado | Scala `[agents.<key>.grades.*]`, vincoli all'avvio della sezione 5.1; scelta del profilo per implementer, fixer e, secondo D-F, reviewer; versione della policy; controlli di D-A | Q10-5; #768; D-A; D-F | Merge dell'operatore (quorum e scelta dei reviewer) |
+| Q10-7 | feat(devloop): la quota rimasta sposta il grado | Sezione 5.4 secondo D-H, con la soglia di D-D, solo con la scala accesa e con una lettura valida | Q10-4; Q10-6; D-H; D-D | — |
 | Q10-8 | ops: lettura della quota di agy | Secondo D-C. Con (c): script in `ops/host/`, sezione di `ops/host/migrate.md` per l'onboarding senza consenso, la sola lettura del `settings.json` e il timer, controllo in `check-host.sh`; devloop legge il file con `max_age_hours` | Q10-1; Q10-4; D-C | Passo sull'host (`host_step`), con il loop fermo |
 | Q10-9 | config: scala per grado di `agy-reviewer` | La scala di agy in `devloop/config.toml` (o nell'overlay, scelta dell'operatore), con il modello leggero del gruppo "Gemini"; riserve secondo D-B | Q10-6; Q10-1 | Si accende con nessuna PR vicina al merge (cambia la versione della policy) |
 
-Ordine: Q10-1 subito, perché vale anche senza lettura e senza gradi. Q10-2, Q10-3 e Q10-5 sono indipendenti fra loro. Q10-6 segue Q10-5 e la decisione D-A; Q10-9 la accende per agy. Q10-4 aspetta #761. Q10-8 aspetta D-C, e con (a) non si fa. Q10-7 chiude.
+Ordine: Q10-1 subito, perché vale anche senza lettura e senza gradi. Q10-2, Q10-3 e Q10-5 sono indipendenti fra loro. Q10-6 segue Q10-5 e la decisione D-A; Q10-9 la accende per agy. Q10-4 aspetta #761. Q10-8 aspetta D-C, e con (a) non si fa. Q10-7 chiude, e con l'opzione (a) di D-H non si fa.
 
-Passi riservati all'operatore, fuori dalle PR: il merge di questo ADR (`docs/adr/` è in `operator_only_paths`), le risposte alle domande D-A, D-B, D-C, D-D e D-E, il merge di Q10-5 e Q10-6, il passo sull'host di Q10-8, e l'accensione della scala per ciascun agent (Q10-9, e per claude e codex solo se lo vuole).
+Passi riservati all'operatore, fuori dalle PR: il merge di questo ADR (`docs/adr/` è in `operator_only_paths`), le risposte alle domande da D-A a D-H, il merge di Q10-5 e Q10-6, il passo sull'host di Q10-8, e l'accensione della scala per ciascun agent (Q10-9, e per claude e codex solo se lo vuole).
 
 ## 8. Alternative scartate
 
@@ -275,7 +293,8 @@ Passi riservati all'operatore, fuori dalle PR: il merge di questo ADR (`docs/adr
 - **Grado scelto dall'agent stesso nel turno**: il turno parte già con un modello, e un agent che sceglie la propria forza di review non è un controllo.
 - **Grado che scende quando il diff si restringe**: cambierebbe i reviewer a metà, e un'approvazione data con il modello più forte resta valida ([sezione 5.2](#52-chi-assegna-il-grado)).
 - **Effort sotto `high` per il grado piccolo**: contro il limite dell'operatore sull'effort delle review (#123) e delle riserve (devloop/config.py:33). Il risparmio viene dal modello.
-- **Il grado piccolo solo per l'implementer**: per agy, che fa solo review, non farebbe risparmiare quota (decisione 1).
+
+Le alternative delle domande D-A–D-H non sono scartate: restano aperte fino alla risposta dell'operatore.
 
 ## Precedenti
 
