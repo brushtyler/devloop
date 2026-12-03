@@ -485,14 +485,26 @@ def _format_requested(fix):
             + '\n'.join(f'- by {r.get("by")}: {r.get("request", "")}' for r in fix['requests']))
 
 
+def _format_merge_risk(fix):
+    """The section "Merge risk" a fix record gives updated (#825), as prompt text; '' when it
+    gives none. devloop does not rewrite the description of the PR: the reviewers check the
+    latest one given against the diff."""
+    risk = fix.get('merge_risk')
+    if not isinstance(risk, str) or not risk.strip():
+        return ''
+    return ('Merge risk updated by this fix (it replaces the section of the PR description and '
+            'those of earlier fixes):\n'
+            + '\n'.join('> ' + line for line in without_attribution(risk).splitlines()))
+
+
 def format_previous_rounds(reviews, fixes, closures=(), excluded=()):
     """The previous rounds of the review prompt. ``excluded``: the reviewers the set chosen for
     the PR left out of this round (ADR 0012, P12-3, ``review.excluded_owners``), whose open
     findings the reviewers of the round close together."""
     rounds = {review['round'] for review in reviews}
     # Fixes asked with FIX_COMMAND before any review of their round (#195).
-    parts = [_format_requested(fix) for fix in requested_fixes(fixes)
-             if fix['round'] not in rounds]
+    parts = [part for fix in requested_fixes(fixes) if fix['round'] not in rounds
+             for part in (_format_requested(fix), _format_merge_risk(fix)) if part]
     if not reviews:
         return '\n\n'.join(parts) or 'This is the first round.'
     for position, review in enumerate(reviews):
@@ -522,6 +534,8 @@ def format_previous_rounds(reviews, fixes, closures=(), excluded=()):
                 parts.append('Implementer responses:\n' + '\n'.join(
                     f'- {r["finding_id"]}: {r["action"]}: {without_attribution(r["note"])}'
                     for r in fix['responses']))
+            if fix['round'] == review['round'] and _format_merge_risk(fix):
+                parts.append(_format_merge_risk(fix))
     if closures:
         parts.append('### Findings closed by CI, by the operator or by the coordinator\n\n'
                      + '\n'.join(
