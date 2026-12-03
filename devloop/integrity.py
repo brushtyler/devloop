@@ -23,9 +23,11 @@ The built-in rules (``RULES``) cover Python, JavaScript/TypeScript and Java; the
 test paths, rules and thresholds with ``[integrity]`` (``Integrity``, ``config.parse_integrity``).
 """
 
+import dataclasses
 import fnmatch
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass
 
 from .i18n import ENGLISH, Catalog
@@ -125,13 +127,18 @@ class Hit:
     line: int
     text: str = ''
     count: int = 0
+    occurrence: int = 0
 
     @property
     def fingerprint(self):
-        """The same hit on another head: rule, file and text, whitespace collapsed; never the
-        line number, which moves with the code around it."""
+        """The same hit on another head: rule, file and text, whitespace collapsed, the net
+        count of a hit that counts (``count``) and the rank of the hit among those with the same
+        text in the file (``occurrence``); never the line number, which moves with the code
+        around it. A withdrawal thus covers the hit it names, not one more line with the same
+        text nor a larger balance."""
         text = ' '.join(self.text.split())
-        return hashlib.sha256(f'{self.rule}\0{self.path}\0{text}'.encode()).hexdigest()[:16]
+        key = f'{self.rule}\0{self.path}\0{text}\0{self.count}\0{self.occurrence}'
+        return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -140,25 +147,64 @@ class _File:
     deleted: bool = False
     added: list = None    # (line of the head, text)
     removed: list = None  # (line of the base, text)
+    hunks: dict = None    # ('+', line of the head) or ('-', line of the base): its hunk
 
 
 _HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+# The escapes of a path git quotes (``core.quotePath``): C's, and three octal digits per byte.
+_ESCAPES = {'a': 7, 'b': 8, 't': 9, 'n': 10, 'v': 11, 'f': 12, 'r': 13, '"': 34, '\\': 92}
+_OCTAL = re.compile(r'[0-7]{3}')
+
+
+def _unquote(text):
+    """The path git quotes at the start of ``text`` (``"a/caff\\303\\250.py"``), decoded, and
+    the rest of ``text`` after it; None when ``text`` does not start with a quoted path."""
+    if not text.startswith('"'):
+        return None
+    out, i = bytearray(), 1
+    while i < len(text):
+        char = text[i]
+        if char == '"':
+            return out.decode('utf-8', 'replace'), text[i + 1:]
+        if char != '\\':
+            out += char.encode('utf-8')
+            i += 1
+        elif text[i + 1:i + 2] in _ESCAPES:
+            out.append(_ESCAPES[text[i + 1]])
+            i += 2
+        elif _OCTAL.match(text, i + 1):
+            out.append(int(text[i + 1:i + 4], 8))
+            i += 4
+        else:
+            return None
+    return None
+
+
+def _header_path(rest):
+    """The path of the head (``b/``) of the header ``diff --git <rest>``: both paths quoted by
+    git when one has a special character, else ``a/<path> b/<path>``, the same path twice
+    without renames."""
+    first = _unquote(rest)
+    if first is not None:
+        second = _unquote(first[1][1:]) if first[1].startswith(' ') else None
+        path = second[0] if second is not None else first[1][1:]
+        return path[2:] if path.startswith('b/') else path
+    if rest.startswith('a/') and len(rest) % 2 == 1:
+        half = (len(rest) - 1) // 2
+        if rest[half:half + 3] == ' b/' and rest[2:half] == rest[half + 3:]:
+            return rest[half + 3:]
+    return rest
 
 
 def parse_diff(text):
     """The files of a ``git diff --unified=0 --no-renames`` as ``_File``: the lines added, with
     their line in the head, and removed, with their line in the base, and whether the file was
-    deleted. A path git quotes, or a binary file, has no lines."""
-    files, entry, old, new, in_hunk = [], None, 0, 0, False
+    deleted. A path git quotes is decoded; a binary file has no lines."""
+    files, entry, old, new, in_hunk, hunk = [], None, 0, 0, False, 0
     for line in text.splitlines():
         if line.startswith('diff --git '):
-            rest = line[len('diff --git '):]
-            path = rest
-            if rest.startswith('a/') and len(rest) % 2 == 1:
-                half = (len(rest) - 1) // 2
-                if rest[half:half + 3] == ' b/' and rest[2:half] == rest[half + 3:]:
-                    path = rest[half + 3:]
-            entry = _File(path=path, added=[], removed=[])
+            entry = _File(path=_header_path(line[len('diff --git '):]), added=[], removed=[],
+                          hunks={})
             files.append(entry)
             in_hunk = False
         elif entry is None:
@@ -168,14 +214,17 @@ def parse_diff(text):
             if match:
                 old, new = int(match.group(1)), int(match.group(2))
             in_hunk = True
+            hunk += 1
         elif not in_hunk:
             # The header of the file: ``---``, ``+++``, modes, index.
             entry.deleted = entry.deleted or line.startswith('deleted file mode')
         elif line.startswith('+'):
             entry.added.append((new, line[1:]))
+            entry.hunks['+', new] = hunk
             new += 1
         elif line.startswith('-'):
             entry.removed.append((old, line[1:]))
+            entry.hunks['-', old] = hunk
             old += 1
     return files
 
@@ -203,33 +252,54 @@ def _cut(text):
 
 def _tests_removed(files, test_paths):
     """The test definitions the diff removes and does not add back anywhere (a test moved to
-    another file, or renamed in place with the same name, is not removed): Python functions and
-    JS/TS ``it``/``test`` by name, Java ``@Test`` by their count in each file."""
-    hits = []
-    names = {PYTHON: set(), SCRIPT: set()}
+    another file, or rewritten in place with the same name, is not removed): Python functions
+    and JS/TS ``it``/``test`` by name, Java ``@Test`` by their count in each file. Each added
+    definition makes up for one removed definition of the same name only: in its own hunk
+    first (the line rewritten), then in its file, then in any file. Two removed and one added
+    are one test removed."""
+    patterns = {PYTHON: (_PY_TEST, 1), SCRIPT: (_SCRIPT_TEST, 2)}
+
+    def names(f, sign, lines):
+        pattern, group = patterns[language(f.path)]
+        return [(n, t, (f.hunks.get((sign, n)), m.group(group)))
+                for n, t in lines for m in [pattern.match(t)] if m]
+
+    hits, pending = [], []
+    spare = {PYTHON: Counter(), SCRIPT: Counter()}
     for f in files:
         kind = language(f.path)
-        for _, text in f.added:
-            for lang, pattern, group in ((PYTHON, _PY_TEST, 1), (SCRIPT, _SCRIPT_TEST, 2)):
-                match = pattern.match(text) if kind == lang else None
-                if match:
-                    names[lang].add(match.group(group))
+        if kind not in patterns:
+            continue
+        in_hunk = Counter(key for _, _, key in names(f, '+', f.added))
+        removed = names(f, '-', f.removed) if not f.deleted and is_test(f.path, test_paths) \
+            else []
+        left = []
+        for number, text, key in removed:
+            if in_hunk[key]:
+                in_hunk[key] -= 1
+            else:
+                left.append((number, text, key[1]))
+        added = Counter()
+        for (_, name), n in in_hunk.items():
+            added[name] += n
+        for number, text, name in left:
+            if added[name]:
+                added[name] -= 1
+            else:
+                pending.append((kind, f.path, number, text, name))
+        spare[kind] += added
+    for kind, path, number, text, name in pending:
+        if spare[kind][name]:
+            spare[kind][name] -= 1
+        else:
+            hits.append(Hit(TEST_REMOVED, path, number, _cut(text)))
     for f in files:
-        kind = language(f.path)
-        if f.deleted or not is_test(f.path, test_paths) or kind is None:
+        if f.deleted or not is_test(f.path, test_paths) or language(f.path) != JAVA:
             continue
-        if kind == JAVA:
-            removed = [(n, t) for n, t in f.removed if _JAVA_TEST.match(t)]
-            added = sum(1 for _, t in f.added if _JAVA_TEST.match(t))
-            if len(removed) > added:
-                hits.append(Hit(TEST_REMOVED, f.path, removed[0][0], '@Test',
-                                len(removed) - added))
-            continue
-        pattern, group = (_PY_TEST, 1) if kind == PYTHON else (_SCRIPT_TEST, 2)
-        for number, text in f.removed:
-            match = pattern.match(text)
-            if match and match.group(group) not in names[kind]:
-                hits.append(Hit(TEST_REMOVED, f.path, number, _cut(text)))
+        removed = [(n, t) for n, t in f.removed if _JAVA_TEST.match(t)]
+        added = sum(1 for _, t in f.added if _JAVA_TEST.match(t))
+        if len(removed) > added:
+            hits.append(Hit(TEST_REMOVED, f.path, removed[0][0], '@Test', len(removed) - added))
     return hits
 
 
@@ -282,8 +352,8 @@ def _threshold_hits(f, thresholds):
 
 def scan(diff, config=None):
     """The hits of the unified diff ``diff`` (``--unified=0``), with the additions of the
-    project ``config`` (``Integrity``), in the order of the files and of the rules. A hit with
-    the fingerprint of an earlier one is the same hit, counted once."""
+    project ``config`` (``Integrity``), in the order of the files and of the rules. The same
+    rule on the same line counts once; the same text on another line is another hit."""
     config = config or Integrity()
     files = parse_diff(diff)
     test_paths = config.test_paths
@@ -317,11 +387,17 @@ def scan(diff, config=None):
             hits += [Hit(f'{CUSTOM}:{rule.name}', f.path, n, _cut(t)) for n, t in lines
                      if pattern.search(t)]
     hits += _tests_removed(files, test_paths)
-    seen, unique = set(), []
+    # The same line found twice by the same rule (two thresholds, say) is one hit; the same
+    # text on different lines is as many hits, each with its rank (``Hit.occurrence``).
+    seen, ranks, unique = set(), {}, []
     for hit in hits:
-        if hit.fingerprint not in seen:
-            seen.add(hit.fingerprint)
-            unique.append(hit)
+        text = ' '.join(hit.text.split())
+        if (hit.rule, hit.path, hit.line, text, hit.count) in seen:
+            continue
+        seen.add((hit.rule, hit.path, hit.line, text, hit.count))
+        rank = ranks.get((hit.rule, hit.path, text, hit.count), 0)
+        ranks[(hit.rule, hit.path, text, hit.count)] = rank + 1
+        unique.append(dataclasses.replace(hit, occurrence=rank))
     return unique
 
 

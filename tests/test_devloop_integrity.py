@@ -8,6 +8,9 @@ level 0; ``devloop status``.
 """
 
 import dataclasses
+import os
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -178,6 +181,69 @@ class RuleTests(unittest.TestCase):
     def test_a_removed_line_starting_with_dashes_is_read_in_its_hunk(self):
         diff = file_diff('tests/test_a.py', removed=['-- not a header', '    assert ok'])
         self.assertEqual(rules(scan(diff)), [('assertions_removed', 'tests/test_a.py', 2)])
+
+    def test_a_path_git_quotes_is_decoded(self):
+        """A real diff of git, whose header quotes a name with a non-ASCII character."""
+        with tempfile.TemporaryDirectory() as root:
+            def git(*args):
+                return subprocess.run(
+                    ['git', '-C', root, '-c', 'core.quotePath=true', '-c', 'user.name=t',
+                     '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
+                     *args], check=True, capture_output=True, text=True).stdout
+            git('init', '-q')
+            os.mkdir(os.path.join(root, 'tests'))
+            path = os.path.join(root, 'tests', 'test_caffè.py')
+            body = ['import unittest', '', 'class T(unittest.TestCase):',
+                    '    def test_a(self):', '        self.assertTrue(True)']
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(body) + '\n')
+            git('add', '-A')
+            git('commit', '-q', '-m', 'base')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(body[:3] + ['    @unittest.skip("later")'] + body[3:]) + '\n')
+            diff = git('diff', '--unified=0', '--no-renames')
+        self.assertIn('"a/tests/test_caff\\303\\250.py"', diff)
+        self.assertEqual(rules(scan(diff)), [('skip_added', 'tests/test_caffè.py', 4)])
+
+    def test_the_quoted_header_paths(self):
+        self.assertEqual(integrity._header_path('"a/x\\"y z.py" "b/x\\"y z.py"'), 'x"y z.py')
+        self.assertEqual(integrity._header_path('"a/caff\\303\\250.py" "b/caff\\303\\250.py"'),
+                         'caffè.py')
+        self.assertEqual(integrity._header_path('a/x y.py b/x y.py'), 'x y.py')
+
+    def test_test_definitions_count_one_for_one(self):
+        """``TestA.test_ok`` deleted and ``TestB.test_ok`` annotated: two removed, one added,
+        one test removed, on the line of the one with no rewrite in its hunk."""
+        diff = ('diff --git a/tests/test_a.py b/tests/test_a.py\n'
+                '--- a/tests/test_a.py\n+++ b/tests/test_a.py\n'
+                '@@ -4,2 +3,0 @@\n'
+                '-    def test_ok(self):\n-        self.check()\n'
+                '@@ -9 +7 @@\n'
+                '-    def test_ok(self):\n+    def test_ok(self) -> None:\n')
+        self.assertEqual(rules(scan(diff)), [('test_removed', 'tests/test_a.py', 4)])
+        # The same rewrite alone, or a test moved to another file once: nothing removed.
+        rewrite = file_diff('tests/test_a.py', removed=['    def test_ok(self):'],
+                            added=['    def test_ok(self) -> None:'], old=9, new=7)
+        self.assertEqual(scan(rewrite), [])
+        moved = (file_diff('tests/test_a.py', removed=['    def test_ok(self):'] * 2)
+                 + file_diff('tests/test_b.py', added=['    def test_ok(self):']))
+        self.assertEqual(len(scan(moved)), 1)
+
+    def test_the_same_text_twice_is_two_hits(self):
+        diff = file_diff('pkg/a.py', added=[f'x = f()  {NOQA}', 'y = 1', f'x = f()  {NOQA}'],
+                         new=3)
+        first, second = scan(diff)
+        self.assertEqual((first.line, second.line), (3, 5))
+        self.assertNotEqual(first.fingerprint, second.fingerprint)
+        # The same line found by two rules of the project is one hit per rule.
+        cfg = Integrity(thresholds=(Threshold('*.toml', r'fail_under = (\d+)'),) * 2)
+        lowered = file_diff('a.toml', removed=['fail_under = 90'], added=['fail_under = 80'])
+        self.assertEqual(len(scan(lowered, cfg)), 1)
+
+    def test_the_fingerprint_holds_the_net_count(self):
+        a = Hit('assertions_removed', 'tests/test_a.py', 3, '', 1)
+        self.assertNotEqual(a.fingerprint, dataclasses.replace(a, count=2).fingerprint)
+        self.assertEqual(a.fingerprint, dataclasses.replace(a, line=9).fingerprint)
 
 
 class CitationTests(unittest.TestCase):
@@ -397,6 +463,33 @@ class DispatcherTests(Flow, unittest.TestCase):
                 commands = self.d.snapshot().prs[0].commands
                 self.assertEqual([(c['by'], c['author']) for c in commands],
                                  [('integrity', sup)] if closed else [])
+
+    def test_a_withdrawal_does_not_cover_more_removed_assertions(self):
+        one = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)
+        two = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)',
+                                                    '        self.assertEqual(x, 1)'], old=9)
+        self.make([], diff=one)
+        self.d.tick()
+        (record,) = self.published('review')
+        (finding,) = record['blocking_findings']
+        self.assertEqual((finding['key'], finding['rule']),
+                         ('1/integrity/R1-1', 'assertions_removed'))
+        previous = [{'id': '1/integrity/R1-1', 'status': 'withdrawn',
+                     'note': 'Citation: issue "skip it until the fix of #12"'}]
+        self.make([review_comment(record), fix_comment(1)], diff=one,
+                  runner=FakeRunner(raw_review('approve', previous=previous)))
+        self.d.tick()
+        (closed,) = self.published('finding')
+        self.assertEqual([(c['key'], c['status']) for c in closed['closed']],
+                         [('1/integrity/R1-1', 'withdrawn')])
+        pr_ = self.d.snapshot().prs[0]
+        receipt = {'base': 'b', 'head': SHA1}
+        # The withdrawn balance stays covered; a larger one is a new finding.
+        self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
+        self.ws.integrity_text = two
+        new = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+        self.assertEqual([(f['key'], f['rule'], f['line']) for f in new['blocking_findings']],
+                         [('3/integrity/R3-1', 'assertions_removed', 9)])
 
     def test_the_coordinator_closure_does_not_close_it(self):
         record = self.integrity_round()

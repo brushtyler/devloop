@@ -421,7 +421,9 @@ an ADR allows. Such a finding is closed as `withdrawn`, with a reason:
   the base branch, and `<text>` is copied from it literally, at least 10 characters. devloop
   checks that the text is there; otherwise the finding stays open, and the PR says so. To make
   it easy, write in the issue, or in a `/devloop approve`, the sentence that asks for the change
-  (for example "remove the tests of the old parser").
+  (for example "remove the tests of the old parser"). A withdrawal covers the hit it names
+  only: a later head that removes more assertions, or adds the same line once more, has a new
+  finding to close.
 - **By the supervisor, with a citation.** A comment on the PR whose first line after the
   attribution header is `/devloop finding <key> withdrawn <reason>`, the reason holding the same
   citation: only for an integrity finding, and only `withdrawn`.

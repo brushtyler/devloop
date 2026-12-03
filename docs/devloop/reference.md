@@ -1198,9 +1198,13 @@ promotion of a PR at [level 0](#level-0-no-review). On that head:
 
 Each finding carries its file, its line (of the head for an added line, of the base for a
 removed one, 0 for a whole file), its `rule` and a `fingerprint` (rule, file and text of the
-line, whitespace collapsed), so that the same hit on a later head is the same finding, wherever
-its line moved. The reviewer sees it among the open findings, the fix receives it as the others,
-and the fix of a round of the check does not wait for the CI of its head.
+line, whitespace collapsed, the net count of a rule that counts, and the rank of the hit among
+those with the same text in the file), so that the same hit on a later head is the same finding,
+wherever its line moved. A finding thus covers only the hit it names: one more line with the same
+text, or a larger or smaller net count, is a new hit and a new finding, and the old one, no
+longer on the head, is closed `resolved`. The reviewer sees it among the open findings, the fix
+receives it as the others, and the fix of a round of the check does not wait for the CI of its
+head.
 
 **The rules.** For Python (`.py`), JavaScript and TypeScript (`.js`, `.jsx`, `.mjs`, `.cjs`,
 `.ts`, `.tsx`, `.mts`, `.cts`) and Java (`.java`). A test file is one under a directory `test/`,
@@ -1211,7 +1215,7 @@ and the fix of a round of the check does not wait for the CI of its head.
 | Rule | What counts |
 |---|---|
 | `test_file_deleted` | a test file deleted |
-| `test_removed` | in a test file, a Python `def test…` or a JS/TS `it(…)`/`test(…)` removed whose name or title the diff does not add back anywhere (a test moved or rewritten in place is not removed); a Java `@Test` removed more than added in the file |
+| `test_removed` | in a test file, a Python `def test…` or a JS/TS `it(…)`/`test(…)` removed that no definition the diff adds with the same name or title makes up for (a test moved or rewritten in place is not removed). Each added definition makes up for one removed only, in its own hunk first, then in its file, then in any file: two `test_ok` removed, in two classes, and one added are one test removed. A Java `@Test` removed more than added in the file |
 | `skip_added` | in a test file, an added `@unittest.skip…`, `unittest.skip…(`, `pytest.mark.skip…`, `pytest.skip(`, `.skipTest(`, `.skip(`, `xit(`, `xdescribe(`, `xtest(`, `@Disabled`, `@Ignore` |
 | `assertions_removed` | in a test file, more removed than added lines with an assertion (`assert…`, `self.assert…`, `expect(`): one finding per file, with the net count |
 | `suppression_added` | in a source file, an added `# noqa`, `# type: ignore`, `# pragma: no cover`, `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `istanbul ignore`, `NOSONAR`, `@SuppressWarnings` |
