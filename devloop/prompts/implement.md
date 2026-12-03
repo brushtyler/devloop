@@ -44,6 +44,16 @@ Return only the structured result:
 - `commit_message`: subject line plus an optional body. Do not add trailers.
 - `pr_body`: the pull request description in Markdown, in $language: motivation, changes, tests run.
   Do not include the attribution header or a "Closes" line; the dispatcher adds both.
+  End it with the section `## Merge risk`, its title and its items in $language (`## Rischio
+  del merge` in Italian), with these three items, one sentence each, without repeating the rest
+  of the description:
+  - **Reversibility:** whether a revert undoes the change (yes / no, and why not: for example
+    a step on the host, a migration of state, a change of the format of the records).
+  - **Blast radius if it is wrong:** what stops working or behaves differently (the turns, the
+    review, the merge, a role, a served project).
+  - **How to notice:** the visible symptom and where (the log, `devloop status`, an
+    escalation).
+  The reviewer checks the section against the diff.
 - `acceptance_map`: one entry per acceptance criterion listed below, in the same order, with
   `criterion` (its text), `tests` (the `file` and `name` of each test that verifies it),
   `status` (`covered` or `not_covered`) and `reason` (why it is not covered, in $language; empty

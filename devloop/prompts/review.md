@@ -82,6 +82,14 @@ $ci_summary
    operator, and devloop may merge a change that is incomplete without it. A declaration where
    none is needed is only a non-blocking finding: it costs only the confirmation of the operator
    that devloop waits for before merging the PR.
+10. The section `Merge risk` of the description of the PR (its title in $language): its
+    reversibility, its blast radius if it is wrong and how to notice it. Check it against the
+    diff. A section that does not match the diff is a finding: a reversibility it declares that
+    is false, for one a revert said to be enough while the change needs a step on the host, a
+    migration of state or a change of the format of the records, or a blast radius that leaves
+    out what the diff touches. A missing section is a finding too. devloop does not rewrite the
+    description after a fix: a fix gives the section updated in its response to such a finding,
+    and you judge that finding on it.
 
 The description of the PR, the coverage map and the declarations of the implementer (the
 sections below marked as the author's) are claims, not evidence: verify on the diff every

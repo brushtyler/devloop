@@ -772,6 +772,37 @@ ten details, lead with the structural problem, and propose the move (where to mo
 to merge), not only the problem. The PR description is the author's claims, not evidence: verify
 on the diff what it declares. Empty lists are a valid outcome: do not invent a point to show work.
 """
+# #825: the section "Merge risk" of the PR description, written by the implementer, updated by a
+# fix in its summary, and checked by the reviewer against the diff.
+_MERGE_RISK_IMPLEMENT = """\
+  End it with the section `## Merge risk`, its title and its items in $language (`## Rischio
+  del merge` in Italian), with these three items, one sentence each, without repeating the rest
+  of the description:
+  - **Reversibility:** whether a revert undoes the change (yes / no, and why not: for example
+    a step on the host, a migration of state, a change of the format of the records).
+  - **Blast radius if it is wrong:** what stops working or behaves differently (the turns, the
+    review, the merge, a role, a served project).
+  - **How to notice:** the visible symptom and where (the log, `devloop status`, an
+    escalation).
+  The reviewer checks the section against the diff.
+"""
+_MERGE_RISK_FIX = """\
+  devloop publishes it in the comment of the fix and does not rewrite the description of the
+  pull request. When your changes alter its section `Merge risk` (the reversibility, the blast
+  radius if it is wrong, or how to notice), or a finding asks to correct that section, add to
+  the `summary` the section updated, with its three items, and a line that says what changes
+  from the description. For such a finding, give the corrected items in the `note` too.
+"""
+_MERGE_RISK_REVIEW = """\
+10. The section `Merge risk` of the description of the PR (its title in $language): its
+    reversibility, its blast radius if it is wrong and how to notice it. Check it against the
+    diff. A section that does not match the diff is a finding: a reversibility it declares that
+    is false, for one a revert said to be enough while the change needs a step on the host, a
+    migration of state or a change of the format of the records, or a blast radius that leaves
+    out what the diff touches. A missing section is a finding too. devloop does not rewrite the
+    description after a fix: a fix gives the section updated in its response to such a finding,
+    and you judge that finding on it.
+"""
 
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
@@ -793,6 +824,9 @@ SINCE_R4 = {
         # #822
         ('- Add or update tests for the behaviour you change. Update user-facing docs when '
          'behaviour or limits change.\n', _BUG_TEST_IMPLEMENT),
+        # #825
+        ('  Do not include the attribution header or a "Closes" line; the dispatcher adds both.\n',
+         _MERGE_RISK_IMPLEMENT),
     ),
     'fix': (
         # #481
@@ -819,6 +853,8 @@ SINCE_R4 = {
         ('merge or rebase the branch yourself.\n', _BASE_INSTRUCTIONS_FIX),
         # #822: after the evidence of #481, which ends with the anchor.
         ('  new evidence.\n', _FEEDBACK_LOOP_FIX),
+        # #825
+        ('- `summary`: what you changed, in $language.\n', _MERGE_RISK_FIX),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),
@@ -876,6 +912,8 @@ SINCE_R4 = {
         ('- **Non-blocking**: worthwhile but optional.\n', _CLASSIFY_REVIEW),
         _LATER_ROUND_REVIEW,
         *_AUTHOR_TITLES_REVIEW,
+        # #825: after item 9, before the claims of #821 at the same anchor.
+        ('   that devloop waits for before merging the PR.\n', _MERGE_RISK_REVIEW),
     ),
     'advisory': (
         *_TRUST_POLICY_472,

@@ -1175,6 +1175,19 @@ rules that apply to it, its PR description titled the same way: since it cannot 
 names the test and the inverted condition with the reasoning, without the experiment. They are
 rules of the prompts only: the schema of the findings and the verdicts do not change.
 
+**The risk of the merge** (#825). The implement prompt asks to end the description of the PR
+(`pr_body`) with the section `## Merge risk`, its title and items in the project's language
+(`## Rischio del merge` in Italian), with three items of one sentence each: the reversibility
+(whether a revert undoes the change, and if not why), the blast radius if it is wrong, and how
+to notice it (the symptom and where). The review prompt (item 10 of "What to check") asks to
+check it against the diff: a section missing, or one that does not match the diff, such as a
+reversibility declared but false, is a finding. The dispatcher does not rewrite the description
+after a fix: the fix prompt asks a fix that changes the risk, or answers a finding on the
+section, to give the section updated in its `summary`, published in the comment of the fix,
+with a line on what changes from the description, and the corrected items in the `note` of its
+response to such a finding, which the reviewer of the next round reads. They are rules of the
+prompts only: the schemas, the verdicts, the merge and the classes of escalation do not change.
+
 ### Documentation map
 
 `[docs] map` (#203) maps code paths to the documents that describe them, so that the documents

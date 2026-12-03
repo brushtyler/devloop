@@ -59,6 +59,11 @@ Return only the structured result:
 
 - `status`: `completed` or `blocked`.
 - `summary`: what you changed, in $language.
+  devloop publishes it in the comment of the fix and does not rewrite the description of the
+  pull request. When your changes alter its section `Merge risk` (the reversibility, the blast
+  radius if it is wrong, or how to notice), or a finding asks to correct that section, add to
+  the `summary` the section updated, with its three items, and a line that says what changes
+  from the description. For such a finding, give the corrected items in the `note` too.
 - `commit_message`: subject line plus an optional body. Do not add trailers.
 - `responses`: one entry per open finding, with `finding_id` (its identifier as listed below,
   for example `2/codex/R2-1`), `action` (`fixed`, `disputed`
