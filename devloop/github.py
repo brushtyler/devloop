@@ -29,9 +29,11 @@ _ISSUE_HISTORY = (
     'repository(owner:$owner,name:$name){'
     'issue(number:$number){title body author{__typename login} lastEditedAt '
     'editor{__typename login} '
-    'timelineItems(itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT],first:100,after:$after){'
+    'timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,RENAMED_TITLE_EVENT],first:100,'
+    'after:$after){'
     'pageInfo{hasNextPage endCursor} nodes{__typename '
     '... on LabeledEvent{createdAt actor{__typename login} label{name}} '
+    '... on UnlabeledEvent{createdAt actor{__typename login} label{name}} '
     '... on RenamedTitleEvent{createdAt actor{__typename login}}}}}}}')
 # The most pages ``GitHub.issue_history`` reads (#483): far more than any issue has. Past them
 # the read is incomplete.
@@ -371,9 +373,10 @@ class GitHub:
 
     def issue_history(self, number):
         """Title, body and who changed them, with their history: ``{title, body, author,
-        last_edited_at, editor, labeled, renamed, complete}``. ``labeled`` is a list of
-        ``(label, login, at)`` and ``renamed`` of ``(login, at)``, oldest first. Logins are in
-        REST form (``graphql_login``): an app is ``<slug>[bot]``.
+        last_edited_at, editor, labeled, unlabeled, renamed, complete}``. ``labeled`` and
+        ``unlabeled`` (the removals, ADR 0012, P12-2) are lists of ``(label, login, at)`` and
+        ``renamed`` of ``(login, at)``, oldest first. Logins are in REST form
+        (``graphql_login``): an app is ``<slug>[bot]``.
 
         The events are read forwards, 100 at a time, up to the last page (#483). The text is
         the one of the last read, so it is never older than the events read before it.
@@ -405,6 +408,9 @@ class GitHub:
             'labeled': [((n.get('label') or {}).get('name'), graphql_login(n['actor']),
                          n['createdAt'])
                         for n in nodes if n['__typename'] == 'LabeledEvent'],
+            'unlabeled': [((n.get('label') or {}).get('name'), graphql_login(n['actor']),
+                           n['createdAt'])
+                          for n in nodes if n['__typename'] == 'UnlabeledEvent'],
             'renamed': [(graphql_login(n['actor']), n['createdAt'])
                         for n in nodes if n['__typename'] == 'RenamedTitleEvent'],
             'complete': complete,

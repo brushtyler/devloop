@@ -27,7 +27,7 @@ from devloop.config import AppConfig, ConfigError, SupervisorActor
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.ledger import Ledger
-from devloop.planning import implementer_choice
+from devloop.planning import implementer_choice, implementer_decision
 from devloop.policy import agent_profile
 from devloop.watch import Trust
 from helpers import ssdlc_project
@@ -451,26 +451,53 @@ class FallbackSameAgentQuorumTests(Quorum):
         self.assertEqual([r['reviewer'] for r in self.records('review')], [FIRST])
 
 
+def choice_record(key, source='label', by='brushtyler', at='2026-11-13T10:00:01Z', **over):
+    """A dispatcher's ``agent-choice`` record that chooses ``key`` (ADR 0012, P12-2)."""
+    record = {'role': 'implementer', 'key': key, 'scope': 'issue', 'issue': 7, 'by': by,
+              'at': at, 'reason': '', 'refusal': '', 'outcome': 'chosen', 'source': source}
+    if source == 'label':
+        kind = key.removesuffix('-implementer')
+        record.update(label=f'impl:{kind}', event='labeled')
+    else:
+        record['comment'] = 5
+    return dict(record, **over)
+
+
 class ChoiceTests(unittest.TestCase):
-    """``implementer_choice``: ``impl:<kind>``, then the area map, then the default (D7)."""
+    """``implementer_choice``: the ``agent-choice`` record in effect, then the area map, then
+    the default (D7; ADR 0012, P12-2: the ``impl:`` labels are only its projection)."""
 
     TRUSTED = {'brushtyler'}
 
-    def choose(self, labels, by='brushtyler', cfg=CHOICE, events=None, admitters=None):
+    def choose(self, labels, by='brushtyler', cfg=CHOICE, events=None, admitters=None,
+               record=None):
         events = events if events is not None else [(name, by, 't') for name in labels]
         return implementer_choice(cfg, [{'name': n} for n in labels], events,
-                                  admitters or self.TRUSTED)
+                                  admitters or self.TRUSTED, record)
 
     def test_the_default(self):
         self.assertEqual(self.choose([]), ('claude-implementer', 'default', ''))
         self.assertEqual(self.choose(['bug']), ('claude-implementer', 'default', ''))
         self.assertEqual(self.choose([], cfg=CFG), ('claude', 'default', ''))
+        # A record that chose the default.
+        self.assertEqual(self.choose(['area:ui'], record=choice_record(''))[0],
+                         'codex-implementer')
 
-    def test_the_label_chooses_and_prevails(self):
-        self.assertEqual(self.choose(['impl:codex'])[:2], ('codex-implementer',
-                                                           'label `impl:codex`'))
-        self.assertEqual(self.choose(['impl:codex', 'area:docs'])[0], 'codex-implementer')
-        self.assertEqual(self.choose(['impl:claude', 'area:ui'])[0], 'claude-implementer')
+    def test_the_record_chooses_and_prevails(self):
+        codex = choice_record('codex-implementer')
+        self.assertEqual(self.choose(['impl:codex'], record=codex)[:2],
+                         ('codex-implementer', 'label `impl:codex`'))
+        self.assertEqual(self.choose(['area:docs'], record=codex)[0], 'codex-implementer')
+        self.assertEqual(self.choose(['area:ui'], record=choice_record('claude-implementer'))[0],
+                         'claude-implementer')
+        command = choice_record('codex-implementer', source='command')
+        self.assertEqual(implementer_decision(CHOICE, [], [], self.TRUSTED, command),
+                         ('codex-implementer', 'comando `/devloop agent implementer` di '
+                          '`brushtyler`', '', 'command'))
+
+    def test_the_labels_are_not_read(self):
+        # Without a record an impl: label chooses nothing: the takeover answers it first.
+        self.assertEqual(self.choose(['impl:codex'])[0], 'claude-implementer')
 
     def test_the_area_map(self):
         self.assertEqual(self.choose(['area:ui'])[0], 'codex-implementer')
@@ -478,26 +505,30 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(self.choose(['area:docs', 'area:text'])[0], 'claude-implementer')
 
     def test_only_labels_of_the_admitters_count(self):
-        self.assertEqual(self.choose(['impl:codex'], by='stranger')[0], 'claude-implementer')
         self.assertEqual(self.choose(['area:ui'], by='stranger')[0], 'claude-implementer')
         # The latest labeled event decides: a trusted label added again by a stranger no
         # longer counts.
-        events = [('impl:codex', 'brushtyler', 't1'), ('impl:codex', 'stranger', 't2')]
-        self.assertEqual(self.choose(['impl:codex'], events=events)[0], 'claude-implementer')
+        events = [('area:ui', 'brushtyler', 't1'), ('area:ui', 'stranger', 't2')]
+        self.assertEqual(self.choose(['area:ui'], events=events)[0], 'claude-implementer')
         # A label the issue no longer has does not count.
-        self.assertEqual(self.choose([], events=[('impl:codex', 'brushtyler', 't')])[0],
+        self.assertEqual(self.choose([], events=[('area:ui', 'brushtyler', 't')])[0],
                          'claude-implementer')
         # The supervisor, where it admits labels (``label_admitters``).
         sup = 'brushtyler-devloop-supervisor[bot]'
-        self.assertEqual(self.choose(['impl:codex'], by=sup, admitters={'brushtyler', sup})[0],
+        self.assertEqual(self.choose(['area:ui'], by=sup, admitters={'brushtyler', sup})[0],
                          'codex-implementer')
 
     def test_what_goes_to_the_operator(self):
-        for labels, text in ((['impl:codex', 'impl:claude'], 'più label'),
-                             (['impl:agy'], '`agy-implementer`, che non è configurato'),
-                             (['area:docs', 'area:ui'], 'implementer diversi')):
-            with self.subTest(labels=labels):
-                key, why, problem = self.choose(labels)
+        # The takeover checks the record in effect again (ADR 0012, section 3.7): a choice made
+        # when it held, and no longer valid, goes to the operator as before.
+        for labels, record, text in (
+                ([], choice_record('agy-implementer'), '`agy-implementer`, che non è configurato'),
+                ([], choice_record('agy-implementer', source='command'),
+                 '`agy-implementer`, comando `/devloop agent implementer` di `brushtyler`) non è '
+                 'configurato'),
+                (['area:docs', 'area:ui'], None, 'implementer diversi')):
+            with self.subTest(labels=labels, record=record):
+                key, why, problem = self.choose(labels, record=record)
                 self.assertIsNone(key)
                 self.assertIn(text, problem)
 
@@ -556,10 +587,23 @@ class TakeoverTests(unittest.TestCase):
         with mock.patch.object(Dispatcher, '_preflight_view', return_value=None), \
                 mock.patch('devloop.dispatch_actions.preflight_state',
                            return_value=('ready', None)):
-            d = self.make(cfg, ['impl:codex'])
+            # A choice recorded while it held (ADR 0012, P12-2) is checked again at the
+            # takeover, with the outcome of before: the operator's.
+            self.make(cfg, ['impl:codex'])
+            self.gh.comments.append((7, markdown.render_agent_choice(
+                choice_record('codex-implementer'), 'codex-implementer')))
+            d = Dispatcher(cfg, self.gh, FakeWS(), self.runner, log=lambda m: None)
             d._do_implement(7)
             self.assertEqual(self.runner.calls, [])
             self.assertIn('stesso agent del controllo di prontezza', self.gh.comments[-1][1])
+            # A label not answered yet is refused when the takeover answers it, and the default
+            # implements.
+            d = self.make(cfg, ['impl:codex'])
+            d._do_implement(7)
+            refusal = markdown.read_marker(self.gh.comments[0][1], 'agent-choice')
+            self.assertEqual((refusal['outcome'], refusal['label']), ('refused', 'impl:codex'))
+            self.assertIn('stesso agent del controllo di prontezza', refusal['refusal'])
+            self.assertEqual(self.runner.calls[0][0], 'claude-implementer')
             d = self.make(cfg)
             d._do_implement(7)
             self.assertEqual(self.runner.calls[0][0], 'claude-implementer')

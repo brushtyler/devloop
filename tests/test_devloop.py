@@ -1881,11 +1881,13 @@ class GitHubAdapterTests(unittest.TestCase):
                 '{"pageInfo":{"hasNextPage":false,"endCursor":"c1"},'
                 '"nodes":[{"__typename":"LabeledEvent","createdAt":"t1","actor":{"login":"o"},'
                 '"label":{"name":"agent:ready"}},{"__typename":"RenamedTitleEvent","createdAt":'
-                '"t2","actor":null}]}}}}}')
+                '"t2","actor":null},{"__typename":"UnlabeledEvent","createdAt":"t3",'
+                '"actor":{"login":"o"},"label":{"name":"impl:codex"}}]}}}}}')
         gh = self.make([('graphql', (0, node, ''))])
         self.assertEqual(gh.issue_history(7), {
             'title': 'T', 'body': 'B', 'author': 'a', 'last_edited_at': '2026-11-13T11:00:00Z',
-            'editor': 'e', 'labeled': [('agent:ready', 'o', 't1')], 'renamed': [(None, 't2')],
+            'editor': 'e', 'labeled': [('agent:ready', 'o', 't1')],
+            'unlabeled': [('impl:codex', 'o', 't3')], 'renamed': [(None, 't2')],
             'complete': True})
         self.assertEqual(len(self.calls), 1)
         self.assertIn('number=7', self.calls[0][0])

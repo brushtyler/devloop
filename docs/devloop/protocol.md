@@ -359,10 +359,12 @@ records the [attempt](#attempt-identity) of the PR, which the journal must confi
 
 Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) the marker of
 a new PR also records `implementer_choice`, `{source, scope}`: how the implementer was chosen at
-the takeover (`source`: `label` for an `impl:<kind>` label, `area` for an area label of
-`[roles.implementers]`, `default` for `roles.implementer`) and the scope of that choice
-(`scope`: `issue` for the label, which holds for that issue only; `project` for the area map
-and the default, which hold for the whole project). It is informative only: no receipt, approval
+the takeover (`source`: `command` or `label` for the [`agent-choice` record](#agent-choice-records)
+in effect on the issue, written for a `/devloop agent implementer` command or an `impl:<kind>`
+label, since P12-2; `area` for an area label of `[roles.implementers]`, `default` for
+`roles.implementer`) and the scope of that choice (`scope`: `issue` for the command and the
+label, which hold for that issue only; `project` for the area map and the default, which hold
+for the whole project). It is informative only: no receipt, approval
 or check depends on it, and [`devloop status`](reference.md#implementer-and-reviewers-in-devloop-status)
 shows it. A PR opened before P12-1 lacks it, and its source is shown as not available, never
 deduced from the labels or the configuration of now.
@@ -819,6 +821,39 @@ and the issue starts on a later tick. The same holds at every start of the imple
 restart after a `basebroken` record (#459) that no authorization admits is the `unauthorized`
 action, with no slot and no readiness check, which moves the issue from `agent:working` to
 `agent:needs-coordinator`.
+
+## Agent choice records
+
+Since P12-2 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) the choice of
+the implementer of one issue is the dispatcher's `agent-choice` record on the issue, the only data
+the takeover reads for it ([The command `/devloop agent implementer`](reference.md#the-command-devloop-agent-implementer)).
+The dispatcher writes one for each request it answers, oldest first, each in a comment
+("Implementer of this issue: `<key>`", "Implementer of this issue: the default" or "Choice of
+the implementer refused"; in Italian "Implementer di questa issue: …", "Scelta dell'implementer
+rifiutata") that ends with an `agent-choice` marker:
+
+| Field | Value |
+|---|---|
+| `role` | `implementer` |
+| `key` | the key chosen (`codex-implementer`), `''` for the default; `''` in a refusal |
+| `scope` | `issue`: the choice holds for this issue only (clarification 2 of the operator) |
+| `issue` | the number of the issue |
+| `by`, `at` | who made the request, and when: the time of the command or of the label event |
+| `reason` | the reason of the command (the rest of its first line and the lines below, at most 2000 characters), `''` for a label |
+| `source` | `command` for `/devloop agent implementer`, `label` for an `impl:<kind>` label |
+| `comment` | with `source` `command`: the id of the comment of the command |
+| `label`, `event` | with `source` `label`: the label and its event, `labeled` (a request for its agent) or `unlabeled` (the label of the choice in effect removed: the default) |
+| `migrated` | optional, `true`: a label of before P12-2, read the first time the issue had no record |
+| `outcome` | `chosen`, or `refused` (the record in effect does not change) |
+| `refusal` | why a request is refused, in the project's language; `''` when chosen |
+
+The record in effect is the latest `chosen` one; the `impl:` labels of the issue are its
+projection (the label of its key, or none). A command is answered once, by the id of its comment;
+a label event once, by its label, event, time and author, and only from the time of the latest
+record on. Before the first record, the `impl:` labels the issue has, each with its latest
+`labeled` event, are the requests (the migration of the labels of before). An event of whoever may
+not choose (anyone but the trusted users and the supervisor where its labels count) is never a
+request. An `agent-choice` record counts only from the dispatcher's identity.
 
 ## Base broken records
 
@@ -1419,7 +1454,8 @@ the [conclave](#conclave-records) reads it, and only when written by the app of 
 names. A `conclave` record counts only from the dispatcher's app. An `advisory` record (#369)
 counts in a native review only from the identity of the agent of `advisory_reviewer`, and in a
 comment only from the dispatcher's app. A `story` record (#363) counts only from the dispatcher's
-app, and only when the [turn journal](#story-identity) confirms it. `trusted_users`
+app, and only when the [turn journal](#story-identity) confirms it. An `agent-choice` record
+(ADR 0012, P12-2) counts only from the dispatcher's app. `trusted_users`
 stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose
 labels count are the supervisor's, on the issues described in
@@ -1453,7 +1489,7 @@ they begin with `## Registro devloop`.
 
 | Record | When | Content |
 |---|---|---|
-| `request` | The issue goes from `agent:ready` to `agent:working` | SHA-256 of title and body, author and time of the trusted `labeled` event of `agent:ready`, ids of the trusted comments given to the implementer, time of the takeover, and the key of the implementer chosen for the issue (`implementer`, #407: an `impl:<kind>` label, the area map or the default, [the choice of the implementer](reference.md#the-implementer-app-and-the-keys-by-role)). It is a snapshot **at the takeover**, not at the time of the label |
+| `request` | The issue goes from `agent:ready` to `agent:working` | SHA-256 of title and body, author and time of the trusted `labeled` event of `agent:ready`, ids of the trusted comments given to the implementer, time of the takeover, and the key of the implementer chosen for the issue (`implementer`, #407: the [`agent-choice` record](#agent-choice-records) in effect, the area map or the default, [the choice of the implementer](reference.md#the-implementer-app-and-the-keys-by-role)). It is a snapshot **at the takeover**, not at the time of the label |
 | `turn` | Every invocation of an agent CLI, retries, fallback models and failures included: implement, fix, sync with an agent, review, readiness check, conclave call, [advisory review](guide.md#advisory-review-for-the-operator) (`advisory`, on the PR, in a comment of its own) | Kind, agent, GitHub identity (none: the operator's `gh` login), configured model and effort (for a fallback, the fallback model and the model it replaces; for agy, which gets no `--effort`, the model by its name and the level its id ends with apart, `gemini-4-neon` and `high` for `gemini-4-neon-high`, and no effort for an id without one, whose level devloop does not know, #763), real model, start, end, duration, outcome (`success`, `failure`, `unavailable`, or `cancelled` for a review turn devloop stopped because the first reviewer of its round did not approve, with [`second_reviewer = "parallel_cancel"`](reference.md#when-the-second-reviewer-starts), #521), the error if any, telemetry, and the last command the turn ran or started when the CLI exposes it (`last_command`: only codex, from the `command_execution` items of `--json`; cleaned like the tail of a timeout, on one line, at most 200 characters; absent otherwise), also for a turn that timed out; for an agy turn stopped on a denied permission, the permission as agy names it (`denied_permission`, for example `command`; absent for any other turn) and the command line agy reports as denied (`denied_command`: from the last action of `denied_actions`, cleaned the same way; absent when agy does not report it, #479). With `attempt_identity` on, the id of the [attempt](#attempt-identity) the turn belongs to (`attempt`; absent for a turn of no attempt) |
 | `verification` | Every test command the dispatcher runs after a writing turn (none when the [local tests](reference.md#local-tests) select nothing), and the full suite it runs before a review of a head without CI, or before the promotion of an approval given while no CI was known; and the retry alone of the failed tests of a step that would escalate [`host_tests`](#base-broken-records) or wait as `base_broken` (#598); and every run of the step that [prepares a worktree](reference.md#preparing-the-worktree) (`[prepare] cmd`, #696), with kind `prepare`, in the register of a fix or in a record of its own (that of a reviewer's copy too: a round register holds only turns and events) | Command, outcome, duration, the tree hash before and after the test, and the commit (none before a review). A retry alone adds `retried`, the failed tests it ran again, which its comment calls unstable when it passed. A test that changed files of the worktree, such as a tracked bytecode it rewrote or a cache it created, adds `changed_by_tests`, those files (at most 30, the others counted in `changed_by_tests_omitted`, #627): its tree after is not the one before, so the commit stays null ([generated files](reference.md#generated-files-in-the-commits)). `measures`, what the run cost (#761, [Cost of the local tests](reference.md#cost-of-the-local-tests)), relative values only: `peak_memory_pct` (the sampled peak of its processes, % of the RAM), `coverage` and `samples` of that sampling, `load_before`, `load_max` and `load_after` (one-minute load average per CPU), `mem_available_before_pct` and `mem_available_after_pct` (% of the RAM), `timeout`, `signal` (that terminated the shell, established), `child_signal` (that terminated another process of the tests, established, when a sample saw it), `shell_signal` (a hint of the shell) and `oom_kills` (the OOM kills of the kernel on the host during the run, of the tests or not); a value not measured is null, read "not reported". A step that runs several commands records them together: the highest peaks, the first signal, the OOM kills of all |
 | `event` | The CI of a head (`ci_round`): a failed CI round, the checks a review round saw whatever its verdict (`approve`, `request_changes` or `needs_operator`), or the passing checks read again just before the PR is promoted to `agent:ready-to-merge` (also at level 0); a sync without an agent, or the merge of `main` before a fix (`sync`) | For the CI, the head, the state (`fail`, `pass`, or `none` without checks), the review round (none at level 0) and each check with its outcome, the id of its GitHub Actions run (none for a commit status or a check outside Actions) and its duration in seconds (`duration_s`: none while it runs and for a commit status, #300). Every CI round also records `tests`, the [summary of the suite](reference.md#summary-of-the-ci-in-the-prompts) that the dispatcher reads for the review and fix prompts (read again from the job logs when a promotion records the round, for instance after a review that saw the CI pending): for each job whose log holds the final lines of `scripts/run-tests.py`, its name with `ran` and `slowest`, and for a job whose log could not be read, its name with `log: unavailable`; absent when no job has either, as always when the project declares no format of its CI logs (`[tests] ci_log_format`, ADR 0006, R5: no log is read). The same checks read again for the same head and round are not recorded twice, a new run is. A failure that joined a round that had approved its head carries `voided_approval: true` (#359). For a sync, the merged base commit and the old and new heads |

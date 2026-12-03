@@ -27,6 +27,7 @@ from .budget import BudgetRefused
 from .choice import (CHOICE_FIELD, REVIEWERS, TURN, ReviewContext, banned_fallback,
                      choice_record)
 from .choice import check as check_choice
+from .agentchoice import in_effect
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
@@ -670,6 +671,9 @@ class ActionsMixin:
             # The text changed, or a new check was asked, after the snapshot.
             self.log('  the readiness check does not cover the current text; next tick')
             return
+        # The choices of the implementer not answered yet, answered first (ADR 0012, P12-2):
+        # the record in effect is the only data the takeover reads for it.
+        records, _ = self._settle_choice(number)
         issue, comments = self._issue_context(number)
         pending = self._take_pending_push(number)
         if pending is not None:
@@ -678,11 +682,12 @@ class ActionsMixin:
             self.gh.edit_labels(number, add=[lb.working], remove=[lb.ready])
             return self._resume_push(pending)
         # The implementer is chosen at the takeover (ADR 0005, D7, #407) and recorded in the
-        # request and in the PR marker: a label changed later does not change it. The
+        # request and in the PR marker: a choice made later does not change it. The
         # constraints of the choice (ADR 0012, section 3.7), the readiness check's included, are
-        # those of ``choice.check``.
+        # those of ``choice.check``, checked again here on the record in effect.
         key, why, problem, chosen_from = implementer_decision(
-            cfg, issue.get('labels') or [], issue['labeled'], issue['admitters'])
+            cfg, issue.get('labels') or [], issue['labeled'], issue['admitters'],
+            in_effect(records or []))
         if problem:
             return self._escalate(number, TEXTS.texts(cfg.language)('no_implementer',
                                                                     problem=problem),

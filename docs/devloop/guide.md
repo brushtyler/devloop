@@ -626,7 +626,10 @@ in [AGENTS.md](../../AGENTS.md) ("Contenuti di autori non fidati").
 
 With `[roles.coordinator]` ([The coordinator](#the-coordinator)) the coordinator's `agent:ready`
 and priority labels count on the same issues as the supervisor's (#595); its dependency and
-implementer labels never do. The issues the coordinator opens are devloop's: the supervisor and
+implementer labels never do, nor its `/devloop agent implementer` (ADR 0012, D8 (a)): the
+dispatcher removes its `impl:` label and ignores its command. The supervisor chooses the
+implementer of an issue where its labels count, with the label or with the command
+([Choose who works on an issue or a PR](#choose-who-works-on-an-issue-or-a-pr)). The issues the coordinator opens are devloop's: the supervisor and
 the coordinator may queue them, the supervisor only with the coordinator's authorization
 ([Authorization by the coordinator](#authorization-by-the-coordinator), #607). One exception
 holds them for the operator: when the
@@ -798,12 +801,12 @@ the prompts of the implementer, the reviewers, the readiness check or the concla
 Who does each job is chosen in one model for every role
 ([ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md)): the agents the configuration admits
 to the role, the default of the project, and the choice for one issue or one PR. The table shows
-what exists today; the later steps of the ADR add the commands `/devloop agent …`, the `rev:`
-labels and the default at runtime, each in its row.
+what exists today; the later steps of the ADR add `/devloop agent reviewers`, the `rev:` labels
+and the default at runtime, each in its row.
 
 | Role | Agents admitted (configuration key) | Choice for an issue or a PR (command and label) | Default at runtime (command) | Who may choose | When it holds | Constraints |
 |---|---|---|---|---|---|---|
-| Implementer | `roles.implementer`, the keys of `[roles.implementers]`, every `<kind>-implementer` | label `impl:<kind>`; an area label of `[roles.implementers]`; no command | none: the overlay and a restart | the trusted users; the supervisor on the issues of trusted users and of devloop's apps; never the coordinator | at the takeover, recorded in the `request` record and in the PR marker; a later label does not change the implementer of an open PR | the key serves the role; the agent is configured; not the same agent as the readiness check; one `impl:` label, areas that agree |
+| Implementer | `roles.implementer`, the keys of `[roles.implementers]`, every `<kind>-implementer` | on an issue, `/devloop agent implementer <kind>\|<kind>-implementer\|default [reason]` or the label `impl:<kind>`, scope only that issue; an area label of `[roles.implementers]` | none: the overlay and a restart | the trusted users; the supervisor on the issues of trusted users and of devloop's apps; never the coordinator | at the takeover, recorded in the `request` record and in the PR marker; a later choice does not change the implementer of an open PR | one agent, never a reason that begins with the name of an admitted agent; the key serves the role; the agent is configured; not the same agent as the readiness check; areas that agree |
 | Reviewers | `roles.reviewers` (or `roles.reviewer`), with `[review_policy]` | none | none: the overlay and a restart; an open round keeps its reviewers | the operator, in the configuration | at each round, in its receipt; a round keeps its reviewers until it ends | the independence can be verified (at level 1 without `provider_quorum` the implementer is known; at level 2 and with `provider_quorum` every marker records who wrote the code); the key serves the role; the agent is configured; no reviewer signs with a role app; not the same agent as the implementer (level 1 without `provider_quorum`: the profile of the PR marker and the implementer's key) or as an author of the PR (level 2, or with `provider_quorum`); at level 2 two distinct reviewers independent of every author; `provider_quorum`; `fallback_provider_ban` |
 | Readiness check | `preflight` | none | none: the overlay and a restart | the operator, in the configuration | before each takeover | a reviewer key or a key without a role, never a key that may implement |
 | Advisory reviewer | `review_policy.advisory_reviewer` | none | none: the overlay and a restart | the operator, in the configuration | on a PR in `agent:needs-operator` | a reviewer key or a key without a role; outside the quorum |
@@ -817,24 +820,41 @@ The takeover, the selection of the reviewers and the review turn evaluate these 
 one function, with the data each of them reads (ADR 0012, P12-1): a choice that breaks one sends
 the issue to the operator as `configuration` at the takeover, and leaves the PR without
 reviewers, for the operator, at the round. `devloop status` shows, for each ready issue and each
-open PR, the implementer and the reviewers in effect, the source of the choice (`label`, `area`,
-`default`) and its scope, the issue or the PR only, or the whole project
+open PR, the implementer and the reviewers in effect, the source of the choice (`command`,
+`label`, `area`, `default`) and its scope, the issue or the PR only, or the whole project, and a
+line for each `impl:` label without the record of its choice or record without its label
 ([Implementer and reviewers in `devloop status`](reference.md#implementer-and-reviewers-in-devloop-status)).
 `devloop role switch` changes the overlay with a copy, restarts the service and the session of
 the role ([Role setups of a project](#role-setups-of-a-project)).
 
-Every issue goes to `roles.implementer` unless a label chooses another (#407, ADR 0005, D7): an
-`impl:<kind>` label (`impl:codex`) gives it to the key `<kind>-implementer`, and prevails; an
-area label of `[roles.implementers]` (empty by default) gives it to the implementer it maps to.
-These labels count under the same rules as the supervisor's labels above: only while the issue
-has them, and only when their latest `labeled` event comes from a trusted user, or from the
-supervisor on an issue of a trusted user or of devloop's apps. The implementer is chosen at the
-takeover and recorded in the `request` record and in the PR marker: changing the label later
-does not change the implementer of an open PR. Two `impl:` labels, an `impl:` label of an
-implementer that is not configured, area labels that lead to different implementers, or an
-implementer that is the same agent as the readiness check, send the issue to the operator as
-`configuration`. Every implementer signs with the implementer app once the keys are renamed by
-role ([the keys by role](reference.md#the-implementer-app-and-the-keys-by-role)); off by default.
+Every issue goes to `roles.implementer` unless a choice for the issue, or an area label, gives it
+to another (#407, ADR 0005, D7; ADR 0012, P12-2). The choice for one issue is a command on the
+issue, `/devloop agent implementer codex <reason>` (the kind, or the whole key
+`codex-implementer`; `default` removes the choice; the reason may continue on the lines below),
+or the label `impl:codex`. The dispatcher answers at the next tick with an `agent-choice` record
+on the issue, which says the scope, only that issue, and is the only data the takeover reads;
+the `impl:` labels show it: it adds the label of the agent chosen, creating it if needed, and
+removes the others. A label added by whoever may choose is a request like the command, without a
+reason, and the latest event, command or label, decides. A choice that breaks a constraint is
+refused, with why, and changes nothing; a refused label is removed. A reason that begins with
+the name of an admitted agent, as in `/devloop agent implementer codex claude`, is refused at
+once: the implementer is one agent. The label of anyone else is removed, the label of the
+choice removed by anyone else is added back, and the label of the choice removed by whoever may
+choose counts as `default`; the command of anyone else is ignored and only logged. The `impl:`
+labels of before keep working: the first time the dispatcher reads an issue they count as
+choices with source `label`. An area label of `[roles.implementers]` (empty by default) gives the
+issue to the implementer it maps to, when no choice for the issue holds; area labels count under
+the same rules as the supervisor's labels above: only while the issue has them, and only when
+their latest `labeled` event comes from a trusted user, or from the supervisor on an issue of a
+trusted user or of devloop's apps. The implementer is fixed at the takeover and recorded in the
+`request` record and in the PR marker: a later choice does not change the implementer of an
+open PR. At the takeover the choice in effect is checked again: an implementer no longer
+configured, area labels that lead to different implementers, or an implementer that is the same
+agent as the readiness check, send the issue to the operator as `configuration`. The texts of
+the answers are in the
+[reference](reference.md#the-command-devloop-agent-implementer). Every implementer signs with
+the implementer app once the keys are renamed by role
+([the keys by role](reference.md#the-implementer-app-and-the-keys-by-role)); off by default.
 
 Once the keys are renamed, claude can join the reviewer pool as its third reviewer,
 `claude-reviewer`, last and with another model than the implementer's (#409, ADR 0005, P5-5).
@@ -2364,7 +2384,7 @@ of ADR 0002:
 | `grant-round` | Delegated: as a trusted user's, on a `round_grantable` escalation to the supervisor within the caps of the delegation ([Granting a review round](#granting-a-review-round)), and on a `round_limit` escalation to the operator at most **one** round per PR, beyond those caps; a further round on the same PR is the operator's ([Granting a review round on an escalation to the operator](#granting-a-review-round-on-an-escalation-to-the-operator), #553) |
 | `capacity` | Delegated (#595, #611): a temporary capacity limit on `[report] issue`, beyond the delegation: on with `[roles.coordinator]`, whatever `[delegations] capacity` says, within the caps of the code only (`MAX_CAPACITY`, `MAX_CAPACITY_HOURS`), counted in `max_grants_per_day`, in merge mode `auto` only ([Limits and resources: who decides](#limits-and-resources-who-decides), [Temporary capacity limits](#temporary-capacity-limits)) |
 | `grant-budget` | Delegated (#595, #611): the one extension of a story's budget envelope, within the tolerance of the code, on a `budget_grantable` escalation to the supervisor and on a `budget` escalation to the operator, whatever `[delegations] budget` says, in merge mode `auto` only; a second extension stays the operator's ([Limits and resources: who decides](#limits-and-resources-who-decides), [Extending the budget envelope](#extending-the-budget-envelope)) |
-| labels | Delegated: its `agent:ready` added again and (#595) its priority labels count, as the supervisor's, only on issues opened by a trusted user or by a devloop app; its dependency and implementer labels never count ([Labels from the supervisor](#labels-from-the-supervisor)) |
+| labels | Delegated: its `agent:ready` added again and (#595) its priority labels count, as the supervisor's, only on issues opened by a trusted user or by a devloop app; its dependency and implementer labels never count, nor its `/devloop agent implementer`, ignored and logged ([Labels from the supervisor](#labels-from-the-supervisor)) |
 | `approve`, `merge-budget`, `reconcile`, `trusted_users` and the keys of trust | Reserved to the operator in person: never the coordinator's. On an escalation they are answered as not applicable and spent; elsewhere they are ignored and logged, as anyone else's; `trusted_users` and the overlay are the operator's |
 | `merge` | The coordinator's reserved merge (#529): [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) |
 | `finding` | Delegated (#606): the closure of findings on an `open_findings` escalation to the operator, never of a finding a reviewer marked `trust_policy`, nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) |
