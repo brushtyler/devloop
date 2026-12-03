@@ -18,7 +18,7 @@ from .i18n import ENGLISH, Catalog
 from .markdown import without_attribution
 from .planning import FIX_COMMAND
 from .ports import Tracker
-from .review import CI, FINDING_COMMAND, finding_key, findings_only, owner_of
+from .review import CI, FINDING_COMMAND, INTEGRITY, finding_key, findings_only, owner_of
 from .supervision import DECIDE
 from .turnunit import TurnNotClosed
 from .workspace import PrepareFailed
@@ -523,10 +523,13 @@ def format_previous_rounds(reviews, fixes, closures=(), excluded=()):
                     f'- {r["finding_id"]}: {r["action"]}: {without_attribution(r["note"])}'
                     for r in fix['responses']))
     if closures:
-        parts.append('### Findings closed by CI, by the operator or by the coordinator\n\n'
+        parts.append('### Findings closed by CI, by the integrity check, by the operator or by '
+                     'the coordinator\n\n'
                      + '\n'.join(
                          f'- {c["key"]}: {c["status"]} by '
-                         + ('CI' if c['by'] == CI else f'the {c["by"]} ({c["author"]})')
+                         + ('CI' if c['by'] == CI
+                            else f'the integrity check ({c["author"]})' if c['by'] == INTEGRITY
+                            else f'the {c["by"]} ({c["author"]})')
                          + f': {c["reason"]}' for c in closures))
     if excluded:
         parts.append('### Reviewers no longer among the reviewers of this PR\n\n'

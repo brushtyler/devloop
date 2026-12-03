@@ -547,7 +547,7 @@ def _valid_review(r):
     return ((r.get('verdict') in _VERDICT_TEXT or r.get('verdict') == LEGACY_VERDICT)
             and _is_int(r.get('round'), 1)
             and isinstance(r.get('head_sha'), str) and isinstance(r.get('summary'), str)
-            and r.get('source') in ('agent', 'ci')
+            and r.get('source') in ('agent', 'ci', 'integrity')
             and all(_list_of_dicts(r.get(k)) for k in ('blocking_findings',
                                                         'non_blocking_findings',
                                                         'previous_findings'))
@@ -605,7 +605,7 @@ def _valid_policy(p):
 def _valid_closure(c):
     return (isinstance(c, dict) and isinstance(c.get('key'), str)
             and c.get('status') in ('resolved', 'withdrawn')
-            and c.get('by') in ('ci', 'operator', 'coordinator')
+            and c.get('by') in ('ci', 'integrity', 'operator', 'coordinator')
             and all(isinstance(c.get(k), str) for k in ('author', 'reason', 'head_sha')))
 
 

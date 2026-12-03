@@ -12,6 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .agentuser import allowed_entries
+from .integrity import RULES as INTEGRITY_RULES
+from .integrity import Integrity
+from .integrity import Rule as IntegrityRule
+from .integrity import Threshold as IntegrityThreshold
 from .localtests import CI_LOG_FORMATS, SELECTIONS, Prepare, Tests
 from .localtests import MODES as LOCAL_TESTS_MODES
 from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL,
@@ -764,6 +768,9 @@ class Config:
     # The thresholds of the cost of the local tests (``[test_cost]``, #761), a fact of the
     # project: beyond one, an alert to the supervisor, never a stop.
     test_cost: Thresholds = Thresholds()
+    # What the project adds to the integrity check of the diff (``[integrity]``, #820): test
+    # paths, rules and thresholds. Nothing by default: the built-in rules alone.
+    integrity: Integrity = Integrity()
     # The block on uncertain turns (#362): a turn of the journal left without outcome refuses
     # every new turn of its work until a trusted user reconciles it. Off by default (ADR 0004,
     # D8): the journal records the turns all the same.
@@ -1470,6 +1477,73 @@ def parse_test_cost(table):
             raise ConfigError(f'test_cost.{key}: expected a number above 0')
         values[key] = float(value)
     return Thresholds(**values)
+
+
+INTEGRITY_KEYS = ('test_paths', 'rules', 'thresholds')
+_INTEGRITY_NAME = re.compile(r'[a-z0-9][a-z0-9_-]*', re.ASCII)
+
+
+def _integrity_pattern(value, where):
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f'{where}: expected a regular expression')
+    try:
+        return re.compile(value)
+    except re.error as exc:
+        raise ConfigError(f'{where}: not a regular expression: {exc}') from exc
+
+
+def _integrity_tables(table, key):
+    value = table.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise ConfigError(f'integrity.{key}: expected a list of tables ([[integrity.{key}]])')
+    return value
+
+
+def parse_integrity(table):
+    """``[integrity]`` (#820), what the project adds to the built-in rules of the integrity
+    check of the diff, each optional: ``test_paths``, globs of more test files; ``rules``, a
+    list of tables ``{name, pattern, paths, lines}`` (``integrity.Rule``); ``thresholds``, a
+    list of tables ``{path, pattern}`` (``integrity.Threshold``), the pattern with a group
+    that captures the number to guard. They only add checks: nothing turns a built-in rule
+    off. Anything else stops devloop."""
+    if not isinstance(table, dict):
+        raise ConfigError('integrity: expected a table')
+    unknown = set(table) - set(INTEGRITY_KEYS)
+    if unknown:
+        raise ConfigError(f'integrity: unknown keys {sorted(unknown)}')
+    test_paths = _str_list(table, 'test_paths', 'integrity')
+    rules, names = [], set()
+    for n, rule in enumerate(_integrity_tables(table, 'rules')):
+        where = f'integrity.rules[{n}]'
+        extra = set(rule) - {'name', 'pattern', 'paths', 'lines'}
+        if extra:
+            raise ConfigError(f'{where}: unknown keys {sorted(extra)}')
+        name = rule.get('name')
+        if not isinstance(name, str) or not _INTEGRITY_NAME.fullmatch(name):
+            raise ConfigError(f'{where}.name: expected a name of lowercase letters, digits, '
+                              '"_" and "-"')
+        if name in names or name in INTEGRITY_RULES:
+            raise ConfigError(f'{where}.name: {name!r} is already a rule')
+        names.add(name)
+        _integrity_pattern(rule.get('pattern'), f'{where}.pattern')
+        lines = rule.get('lines', 'added')
+        if lines not in ('added', 'removed'):
+            raise ConfigError(f'{where}.lines: must be "added" or "removed"')
+        rules.append(IntegrityRule(name=name, pattern=rule['pattern'],
+                                   paths=_str_list(rule, 'paths', where), lines=lines))
+    thresholds = []
+    for n, threshold in enumerate(_integrity_tables(table, 'thresholds')):
+        where = f'integrity.thresholds[{n}]'
+        extra = set(threshold) - {'path', 'pattern'}
+        if extra:
+            raise ConfigError(f'{where}: unknown keys {sorted(extra)}')
+        path = threshold.get('path')
+        if not isinstance(path, str) or not path:
+            raise ConfigError(f'{where}.path: expected the glob of a file')
+        if _integrity_pattern(threshold.get('pattern'), f'{where}.pattern').groups < 1:
+            raise ConfigError(f'{where}.pattern: expected a group that captures the number')
+        thresholds.append(IntegrityThreshold(path=path, pattern=threshold['pattern']))
+    return Integrity(test_paths=test_paths, rules=tuple(rules), thresholds=tuple(thresholds))
 
 
 def parse_delegations(table):
@@ -2293,7 +2367,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         protected_paths=_str_list(data, 'protected_paths', 'config', DEFAULT_PROTECTED),
         apps=apps, app_key_dir=key_dir, agent_stall_action=stall_action,
         local_tests=local_tests, ci_rerun_unrelated=ci_rerun, tests=tests, prepare=prepare,
-        test_cost=test_cost,
+        test_cost=test_cost, integrity=parse_integrity(data.get('integrity', {})),
         block_uncertain_turns=block_uncertain, story_identity=story_identity,
         publication_outbox=outbox, attempt_identity=attempt_identity, budget=budget,
         merge=merge, supervisor=supervisor,
@@ -2432,6 +2506,7 @@ OVERLAY_KEYS = {
               'ci_log_format': None},
     'prepare': dict.fromkeys(PREPARE_KEYS),
     'test_cost': dict.fromkeys(TEST_COST_KEYS),
+    'integrity': dict.fromkeys(INTEGRITY_KEYS),
     'prompts': _PROMPTS_KEYS,
     'delegations': dict.fromkeys(('retry_own_prs', 'rounds', 'budget', 'max_rounds_per_pr',
                                   'max_grants_per_day', 'capacity', 'capacity_max_open_prs',
@@ -2526,6 +2601,11 @@ PROJECT_RESTRICTIONS = {
     ('review_policy', 'sensitive_path_lists'): DEFAULT_SENSITIVE_LISTS,
     ('review_policy', 'zero', 'checks'): (),
     ('merge', 'operator_only_paths'): DEFAULT_OPERATOR_ONLY,
+    # What the project adds to the integrity check of the diff (#820): more checks, never
+    # fewer.
+    ('integrity', 'test_paths'): (),
+    ('integrity', 'rules'): (),
+    ('integrity', 'thresholds'): (),
 }
 
 
@@ -2790,7 +2870,8 @@ def load_config(path=None, local=None, project=None, *, sources=None):
 TRUST_KEYS = ('repo', 'repo_aliases', 'base_branch', 'state_dir', 'source', 'test_cmd', 'trusted_users',
               'preflight', 'conclave', 'roles', 'agents', 'apps', 'merge', 'review_policy',
               'max_review_rounds', 'max_requested_fix_rounds', 'protected_paths',
-              'blocked_labels', 'budget', 'delegations', 'agent_user', 'pin', 'prepare')
+              'blocked_labels', 'budget', 'delegations', 'agent_user', 'pin', 'prepare',
+              'integrity')
 
 
 def _plain(value):

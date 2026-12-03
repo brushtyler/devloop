@@ -332,7 +332,7 @@ class Records:
         record = read_marker(comment.get('body') or '', 'review')
         if record is None:
             return None
-        if record['source'] == 'ci':
+        if record['source'] in ('ci', 'integrity'):
             actor = DISPATCHER
         else:
             actor = record.get('reviewer')

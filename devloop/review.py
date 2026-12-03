@@ -28,7 +28,10 @@ Every blocking finding has an owner and an identity, ``round/reviewer/ID`` (``2/
 recorded in the marker. Only its owner closes it, in a later review. A finding of the reviewer
 ``ci`` is closed by the dispatcher when CI passes on the current head, and the operator can close
 any finding with an explicit command: both are dispatcher records (``finding`` markers). Another
-reviewer's assessment never closes a finding.
+reviewer's assessment never closes a finding. A finding of the integrity check of the diff
+(#820, owner ``integrity``, ``integrity_review``) is closed by the dispatcher too: ``resolved``
+when a later head no longer has it, ``withdrawn`` when a reviewer's assessment or the
+supervisor's command cites the source that wants it, and devloop finds the citation.
 
 The findings-only reviewer (ADR 0005, D8, integration of 2026-11-19, #416) is the exception:
 its record carries ``role`` ``FINDINGS_ONLY``, and its verdict acts only through its blocking
@@ -43,6 +46,8 @@ import re
 
 from .acceptance import acceptance_findings
 from .i18n import ENGLISH, Catalog
+from .integrity import TEXTS as INTEGRITY_TEXTS
+from .integrity import finding_of as integrity_finding
 from .policy import receipt_of
 from .schema import load_schema, validate, with_defaults
 
@@ -165,6 +170,11 @@ DECISION = 'decision'
 # ``needs_operator`` (``current_verdict``).
 LEGACY_VERDICT = 'needs_human'
 CI = 'ci'
+# The owner of the findings of the deterministic integrity check of the diff (#820): the
+# dispatcher writes them before the review, and closes them, ``resolved`` when a later head no
+# longer has them, ``withdrawn`` when a reviewer or the supervisor cites the source that wants
+# them. Only those closures, and the operator's, close one: never the coordinator's.
+INTEGRITY = 'integrity'
 OPERATOR = 'operator'
 # The coordinator's closure of a finding on an ``open_findings`` escalation (#606): like the
 # operator's, it closes a finding of any owner. The dispatcher records it only after its checks
@@ -252,8 +262,10 @@ def finding_key(round_no, owner, finding_id):
 
 
 def owner_of(review):
-    """The owner of a review's findings: ``ci`` for a CI round, else the recorded reviewer."""
-    return CI if review.get('source') == 'ci' else review.get('reviewer')
+    """The owner of a review's findings: ``ci`` for a CI round, ``integrity`` for a round of
+    the integrity check (#820), else the recorded reviewer."""
+    source = review.get('source')
+    return CI if source == 'ci' else INTEGRITY if source == INTEGRITY else review.get('reviewer')
 
 
 def _with_ids(findings, round_no, start):
@@ -298,7 +310,7 @@ def excluded_owners(receipt, findings):
     if not isinstance(keys, list):
         return set()
     return {f['owner'] for f in findings
-            if f['owner'] != CI and f['owner'] not in keys
+            if f['owner'] not in (CI, INTEGRITY) and f['owner'] not in keys
             and f['owner'] not in receipt['reviewers']}
 
 
@@ -347,7 +359,9 @@ def finding_state(reviews, closures=(), language=ENGLISH):
     it; a finding whose round is unknown cannot be attributed. Migration covers only the
     historical prefix: once a record carries keys, a later record without them (or with keys on
     only some findings) closes nothing and only opens its own findings. A closure is final: by
-    ``ci`` it closes only a CI finding, by ``operator`` or ``coordinator`` (#606) any finding.
+    ``ci`` it closes only a CI finding, by ``integrity`` only an integrity finding (#820), by
+    ``operator`` any finding, by ``coordinator`` (#606) any but an integrity finding
+    (``closes``).
 
     A finding a findings-only review opens (#416) is closed neither by that reviewer nor by any
     single other one: only by the quorum of a later round, once that round's records are all
@@ -409,9 +423,19 @@ def finding_state(reviews, closures=(), language=ENGLISH):
         close_round()
     for closure in closures:
         f = open_.get(closure['key'])
-        if f is not None and (closure['by'] in AUTHORITIES or f['owner'] == CI):
+        if f is not None and closes(closure, f['owner']):
             del open_[closure['key']]
     return FindingState(list(open_.values()), known, problems, quorum_closed)
+
+
+def closes(closure, owner):
+    """Whether ``closure``, an entry of a dispatcher's ``finding`` record, closes a finding of
+    ``owner``: the operator's closes any; the coordinator's any but an integrity finding (#820);
+    one by ``integrity`` only an integrity finding; a CI finding is closed by any."""
+    by = closure.get('by')
+    if owner == INTEGRITY:
+        return by in (OPERATOR, INTEGRITY)
+    return by in AUTHORITIES or owner == CI
 
 
 def open_findings(reviews, closures=()):
@@ -647,6 +671,36 @@ def ci_failure_review(*, failed_checks, log_tail, previous_open, round_no, max_r
         'checks_performed': [], 'round': round_no, 'max_rounds': max_rounds,
         'head_sha': head_sha, 'ci': 'fail', 'note': '',
     }
+
+
+def integrity_review(*, hits, previous_open, round_no, max_rounds, head_sha, ci,
+                     language=ENGLISH):
+    """A review record of the integrity check of the diff (#820): one blocking finding per hit
+    of ``hits`` (``integrity.Hit``), owned by ``integrity``, with its rule and fingerprint; the
+    findings of earlier rounds stay as they are. It sends the PR to the fix as a CI failure
+    does, its texts in the project's ``language``."""
+    t = INTEGRITY_TEXTS.texts(language)
+    findings = []
+    for i, hit in enumerate(hits, 1):
+        finding = dict(integrity_finding(hit, language), id=f'R{round_no}-{i}')
+        finding['key'] = finding_key(round_no, INTEGRITY, finding['id'])
+        findings.append(finding)
+    return {
+        'source': INTEGRITY, 'reviewer': INTEGRITY, 'verdict': 'request_changes',
+        'summary': t('summary', count=len(findings)),
+        'human_reason': '', 'blocking_findings': findings, 'non_blocking_findings': [],
+        'previous_findings': [{'id': f['id'], 'key': f['key'], 'status': 'unresolved',
+                               'note': t('not_assessed')} for f in previous_open],
+        'checks_performed': [], 'round': round_no, 'max_rounds': max_rounds,
+        'head_sha': head_sha, 'ci': ci, 'note': '',
+    }
+
+
+def integrity_findings(reviews):
+    """Every finding the integrity check opened in ``reviews``, by key: the fingerprint of a
+    hit, its rule, its file and line (#820)."""
+    return {f['key']: f for r in reviews if owner_of(r) == INTEGRITY
+            for f in r['blocking_findings'] if f.get('key')}
 
 
 def finding_commands(body):

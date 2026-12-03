@@ -30,7 +30,8 @@ in ``config.toml``; the ``state_dir`` ``.devloop`` of #563, which replaces the v
 the model of ``agy-reviewer``, Gemini 4 Neon since agy retired Argon, recorded among the
 reviewers of the policy by its name and its level apart, and the patterns of a model agy does
 not know in ``unavailable_patterns``, #763, which change the policy version too; the
-``agent_user.turn_helper`` of #742, none by default). A change of the project's own
+``agent_user.turn_helper`` of #742, none by default; the ``integrity`` of #820, nothing added
+to the built-in rules by default). A change of the project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
 which change the policy version too; the entries ``ops/`` and ``docs/devloop/roles/`` of

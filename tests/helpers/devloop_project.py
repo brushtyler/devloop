@@ -675,6 +675,29 @@ _FEEDBACK_LOOP_FIX = """\
   when none does, say so in the `summary`.
 """ + _DEBUG_MARKER_822
 
+# #820: the findings of the integrity check of the diff, closed by the dispatcher or withdrawn
+# with a citation.
+_INTEGRITY_FIX = """\
+- A finding of the integrity check (title starting with `Integrity:`) marks a change of yours
+  that loosens a check: a test removed or skipped, assertions removed, a suppression comment, an
+  empty exception handler, a stub, a threshold lowered. Restore the check and fix the code
+  instead. Only when the issue or a decision of the operator asks for that very change, dispute
+  it and quote in the `note` the text that asks for it: devloop closes it when the head no longer
+  has the change, or when a reviewer withdraws it citing that text.
+"""
+_INTEGRITY_REVIEW = """\
+- A finding of the integrity check (reviewer `integrity`, its title starts with `Integrity:`)
+  marks a change that loosens a check: a test removed or skipped, assertions removed, a
+  suppression comment, an empty exception handler, a stub, a threshold lowered. devloop found it
+  in the diff, and closes it by itself when the head no longer has it: your `resolved` does not
+  close it. When the change is intended, mark it `withdrawn` and write in its `note` the source
+  that wants it, as `Citation: <source> "<text>"`: `<source>` is `issue` (the text of the
+  issue), `approve` (a decision of the operator listed above) or the path of an ADR on the base
+  branch, and `<text>` is copied literally from it, at least 10 characters. devloop closes the
+  finding only if it finds that text in that source; otherwise it stays open, and the operator
+  decides. Do not withdraw it without a source that asks for the change.
+"""
+
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
     'implement': (
@@ -721,6 +744,8 @@ SINCE_R4 = {
         ('merge or rebase the branch yourself.\n', _BASE_INSTRUCTIONS_FIX),
         # #822: after the evidence of #481, which ends with the anchor.
         ('  new evidence.\n', _FEEDBACK_LOOP_FIX),
+        # #820: at the same anchor, so it comes before the loop of #822.
+        ('  new evidence.\n', _INTEGRITY_FIX),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),
@@ -746,6 +771,8 @@ SINCE_R4 = {
                  '`unresolved` you\n  cannot approve. The same holds for a finding of a reviewer '
                  'that is no longer among the\n  reviewers of this PR (listed below under '
                  '"Reviewers no longer among the reviewers of this\n  PR").\n'),
+        # #820
+        ('"Reviewers no longer among the reviewers of this\n  PR").\n', _INTEGRITY_REVIEW),
         # #762
         Replaced('when the resulting mode is `off`, its diff touches operator-only paths or a '
                  'reviewer said it\nneeds the operator for the trust policy.\n',
