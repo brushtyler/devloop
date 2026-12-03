@@ -3449,15 +3449,22 @@ overlay and without a restart:
   runtime default lapses when the configured default of its role is no longer the one it
   replaced (`roles.implementer`, or the pool `roles.reviewers` with its order), when the area map
   of the configuration is no longer the one it replaced (the implementer), or when it names an
-  agent no longer admitted, or that breaks a constraint of startup. The dispatcher removes it
-  from the state and says so in its log (`agent defaults: the runtime default of the <role> …
-  lapsed (<cause>)`), in the journal and with a comment on `[report] issue`. A restart without
-  these changes, such as a new pinned copy, keeps it. `devloop status` and a dry run never apply
-  a runtime default that the next tick removes.
+  agent no longer admitted, or that breaks a constraint of startup. The dispatcher marks it as
+  lapsed in the state (`lapse`, with its cause), where it no longer applies, and says so in its
+  log (`agent defaults: the runtime default of the <role> … lapsed (<cause>)`), in the journal
+  and with a comment on `[report] issue`; then it removes it from the state. While that comment
+  cannot be published (an error of GitHub, a stop), the mark stays: each tick, a restart
+  included, tries the journal (when it does not hold the lapse yet) and the comment again, and
+  answers no command before it; `devloop status` shows the runtime default as `lapsed`, its
+  comment not published yet. A restart without these changes, such as a new pinned copy, keeps
+  it. `devloop status` and a dry run never apply a runtime default that the next tick removes.
 - **The journal.** Each change is an `agent_default` event of the
   [turn journal](protocol.md#turn-journal), as a change of a trust key, with the keys before and
-  after. The state is written first and the journal right after, before the change applies; a
-  change the journal cannot take is refused, and the state goes back to what it was.
+  after. A command's change is written in the journal first, then in the state, where it
+  applies: a change the journal cannot take is refused, and nothing changes. A change the
+  journal holds for a command not answered yet (a stop between the two writes, or a state that
+  could not be written) is completed at the next tick as recorded, without a second event; a
+  command named by the state but missing from the journal is recorded before its answer.
 
 The answers, in the project's [language](#language-of-the-texts), each with its `agent-default`
 record ([protocol](protocol.md#agent-default-records)); every one says the scope, `the whole

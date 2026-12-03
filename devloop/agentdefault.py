@@ -286,11 +286,25 @@ def lapse(cfg, entry, language=ENGLISH):
     return '', ''
 
 
-def entry(cfg, role, keys, by, at, comment, reason, issue):
-    """The entry of ``Store`` of the runtime default ``keys`` of ``role``."""
+def entry(cfg, role, keys, by, at, comment, reason, issue, replaces=None):
+    """The entry of ``Store`` of the runtime default ``keys`` of ``role``: ``replaces`` what it
+    replaces, by default ``replaced(cfg, role)``."""
     return {'role': role, 'keys': list(keys), 'scope': PROJECT_SCOPE, 'by': by, 'at': at,
             'comment': comment, 'reason': reason[:MAX_REASON], 'issue': issue,
-            'replaces': replaced(cfg, role)}
+            'replaces': replaces if replaces is not None else replaced(cfg, role)}
+
+
+def lapsing(found, cause, text):
+    """``found``, an entry of ``Store``, marked as lapsed for ``cause`` (``text`` its words in
+    the project's language): no longer in force, it stays in the state only until the comment
+    that says so is published on the issue of the summary."""
+    return dict(found, lapse={'cause': cause, 'text': text})
+
+
+def pending_lapse(found):
+    """The ``{cause, text}`` of an entry of ``Store`` that lapsed and whose comment is not
+    published yet, or None."""
+    return found.get('lapse')
 
 
 def _is_id(value):
@@ -317,6 +331,10 @@ def valid_entry(value):
             and _is_id(value.get('issue'))
             and all(isinstance(value.get(k), str) for k in ('by', 'at', 'reason'))
             and isinstance(replaces, dict)):
+        return False
+    pending = value.get('lapse')
+    if 'lapse' in value and not (isinstance(pending, dict) and pending.get('cause') in CAUSES
+                                 and isinstance(pending.get('text'), str)):
         return False
     if role == IMPLEMENTER:
         return (isinstance(replaces.get('default'), str)
@@ -461,8 +479,14 @@ def status_lines(cfg, entries, unreadable=''):
             lines.append(f'runtime default of the {role}: none, scope whole project: the '
                          'configured default holds')
             continue
-        cause, text = lapse(cfg, found)
         what = ', '.join(found['keys'])
+        pending = pending_lapse(found)
+        if pending:
+            lines.append(f'runtime default of the {role}: {what}, scope whole project, lapsed '
+                         f'({pending["cause"]}): no longer in force, the comment on '
+                         f'#{found["issue"]} that says so is not published yet')
+            continue
+        cause, text = lapse(cfg, found)
         if cause:
             lines.append(f'runtime default of the {role}: {what}, scope whole project, lapses at '
                          f'the next tick: {text}')

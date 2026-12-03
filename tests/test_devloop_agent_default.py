@@ -22,6 +22,7 @@ from devloop.agentdefault import FILE, Store
 from devloop.choice import (IMPLEMENTER, PROJECT_SCOPE, REVIEWERS, RUNTIME, check_default,
                             runtime_set)
 from devloop.dispatcher import Dispatcher
+from devloop.github import GitHubError
 from devloop.journal import TurnJournal
 from devloop.planning import Snapshot, implementer_decision
 from devloop.reviewerchoice import valid_set
@@ -73,6 +74,46 @@ class DefaultGH(ChoiceGH):
     def default_answers(self):
         return [body for n, body in self.comments
                 if n == REPORT and markdown.read_marker(body, 'agent-default') is not None]
+
+    # The comments of a lapse that GitHub refuses, one each, before it takes them again.
+    fail_lapses = 0
+
+    def comment(self, number, body):
+        data = markdown.read_marker(body, 'agent-default')
+        if self.fail_lapses and data and data['outcome'] == 'lapsed':
+            self.fail_lapses -= 1
+            raise GitHubError('HTTP 502: bad gateway')
+        return super().comment(number, body)
+
+
+class Stop(BaseException):
+    """The process stops between two writes."""
+
+
+class StopsOnJournal(TurnJournal):
+    """A journal whose process stops as a runtime default is about to be recorded."""
+
+    def agent_default(self, *args, **kwargs):
+        raise Stop()
+
+
+class StopsOnWrite(Store):
+    """A state whose process stops as it is about to be written."""
+
+    def write(self, entries):
+        raise Stop()
+
+
+class FailsOnce(Store):
+    """A state that cannot be written the first time."""
+
+    fails = 1
+
+    def write(self, entries):
+        if self.fails:
+            self.fails -= 1
+            raise OSError('No space left on device')
+        super().write(entries)
 
 
 def dispatcher(gh, store, cfg=CFG, logs=None, journal=None):
@@ -313,6 +354,71 @@ class CommandTests(unittest.TestCase):
         self.assertFalse((self.state / FILE).exists())
 
 
+class StopTests(unittest.TestCase):
+    """A stop of the process, or a state that cannot be written, between the journal and the
+    state: the change applies only once it is recorded, and is completed at the restart without
+    a second event."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+        self.gh = DefaultGH()
+        self.gh.report_command('/devloop agent implementer codex quota')
+
+    def restart(self):
+        journal = TurnJournal(self.state)
+        d = dispatcher(self.gh, Store(self.state), journal=journal)
+        d._agent_defaults()
+        return d, journal
+
+    def assert_chosen_once(self, d, journal):
+        (record,) = self.gh.defaults()
+        self.assertEqual((record['outcome'], record['keys']), ('chosen', ['codex-implementer']))
+        self.assertEqual(d._runtime_implementer()['keys'], ['codex-implementer'])
+        (event,) = journal.agent_defaults()
+        self.assertEqual((event['change'], event['new'], event['comment']),
+                         ('chosen', ['codex-implementer'], 500))
+        self.assertEqual(event['replaces'], agentdefault.replaced(CFG, IMPLEMENTER))
+
+    def test_a_stop_before_the_journal_applies_nothing(self):
+        d = dispatcher(self.gh, Store(self.state), journal=StopsOnJournal(self.state))
+        with self.assertRaises(Stop):
+            d._agent_defaults()
+        self.assertFalse((self.state / FILE).exists())
+        self.assertIsNone(d._runtime_implementer())
+        self.assertEqual(self.gh.defaults(), [])
+        self.assert_chosen_once(*self.restart())
+
+    def test_a_stop_after_the_journal_completes_the_change_at_the_restart(self):
+        d = dispatcher(self.gh, StopsOnWrite(self.state), journal=TurnJournal(self.state))
+        with self.assertRaises(Stop):
+            d._agent_defaults()
+        # Recorded, but not in force nor answered yet.
+        self.assertEqual([e['change'] for e in TurnJournal(self.state).agent_defaults()],
+                         ['chosen'])
+        self.assertIsNone(d._runtime_implementer())
+        self.assertEqual(self.gh.defaults(), [])
+        self.assert_chosen_once(*self.restart())
+
+    def test_a_state_without_its_event_is_recorded_at_the_restart(self):
+        # The state names the command, the journal does not: the command is not skipped.
+        at = self.gh.report_people[0]['created_at']
+        Store(self.state).write({IMPLEMENTER: agentdefault.entry(
+            CFG, IMPLEMENTER, ['codex-implementer'], TRUSTED, at, 500, 'quota', REPORT)})
+        self.assert_chosen_once(*self.restart())
+
+    def test_a_state_that_cannot_be_written_leaves_the_command_to_the_next_tick(self):
+        logs, journal = [], TurnJournal(self.state)
+        d = dispatcher(self.gh, FailsOnce(self.state), logs=logs, journal=journal)
+        d._agent_defaults()
+        self.assertEqual(self.gh.defaults(), [])
+        self.assertIsNone(d._runtime_implementer())
+        self.assertTrue(any('not answered' in line for line in logs))
+        d._agent_defaults()
+        self.assert_chosen_once(d, journal)
+
+
 class LapseTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -324,8 +430,8 @@ class LapseTests(unittest.TestCase):
         dispatcher(self.gh, Store(self.state))._agent_defaults()
         self.assertEqual(len(self.gh.defaults()), 2)
 
-    def restart(self, cfg):
-        logs, journal = [], TurnJournal(None)
+    def restart(self, cfg, journal=None):
+        logs, journal = [], journal if journal is not None else TurnJournal(None)
         d = dispatcher(self.gh, Store(self.state), with_report(cfg), logs, journal)
         d._agent_defaults()
         return d, logs, journal
@@ -383,6 +489,45 @@ class LapseTests(unittest.TestCase):
         d = self.lapsed(cfg, 'default_changed', roles=(REVIEWERS,))
         self.assertIsNone(d._runtime_reviewers())
         self.assertEqual(d._runtime_implementer()['keys'], ['codex-implementer'])
+
+    AREAS = staticmethod(lambda: parse(migrated({'codex-implementer': CODEX_IMPL},
+                                                implementers={'area:docs': 'claude-implementer'})))
+
+    def test_a_lapse_github_refuses_is_published_at_a_later_tick(self):
+        cfg, journal = self.AREAS(), TurnJournal(self.state / 'journal')
+        self.gh.fail_lapses = 1
+        self.gh.report_command('/devloop agent reviewers codex')
+        d, logs, _ = self.restart(cfg, journal)
+        # Not published: the lapse applies all the same and stays due in the state.
+        self.assertEqual(len(self.gh.defaults()), 2)
+        self.assertIsNone(d._runtime_implementer())
+        state = json.loads((self.state / FILE).read_text())
+        self.assertEqual(state[IMPLEMENTER]['lapse']['cause'], 'areas_changed')
+        self.assertIn('lapsed (areas_changed): no longer in force', d.default_status_lines()[0])
+        self.assertTrue(any('not published on #90' in line for line in logs))
+        # The next process publishes it, once, then answers the command that waited.
+        d, logs, journal = self.restart(cfg, TurnJournal(self.state / 'journal'))
+        self.assertEqual([(r['outcome'], r['role']) for r in self.gh.defaults()[2:]],
+                         [('lapsed', IMPLEMENTER), ('chosen', REVIEWERS)])
+        self.assertIn('Default a runtime decaduto', self.gh.default_answers()[2])
+        self.assertIsNone(d._runtime_implementer())
+        self.assertNotIn(IMPLEMENTER, json.loads((self.state / FILE).read_text()))
+        self.assertEqual([e['change'] for e in journal.agent_defaults()], ['lapsed', 'chosen'])
+        d._agent_defaults()
+        self.assertEqual(len(self.gh.defaults()), 4)
+
+    def test_a_stop_before_the_journal_of_a_lapse(self):
+        cfg = self.AREAS()
+        d = dispatcher(self.gh, Store(self.state), with_report(cfg),
+                       journal=StopsOnJournal(self.state / 'journal'))
+        with self.assertRaises(Stop):
+            d._agent_defaults()
+        self.assertIsNone(d._runtime_implementer())
+        d, logs, journal = self.restart(cfg, TurnJournal(self.state / 'journal'))
+        self.assertEqual([(e['change'], e['cause']) for e in journal.agent_defaults()],
+                         [('lapsed', 'areas_changed')])
+        self.assertEqual([r['outcome'] for r in self.gh.defaults()[2:]], ['lapsed'])
+        self.assertFalse(IMPLEMENTER in json.loads((self.state / FILE).read_text()))
 
     def test_status_says_it_lapses_without_writing(self):
         cfg = parse(migrated({'codex-implementer': CODEX_IMPL},

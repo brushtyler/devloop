@@ -1757,9 +1757,13 @@ their format does not change. The journal is append-only, one JSON event per lin
   the reviewers of the project ([Agent default records](#agent-default-records)), recorded as a
   change of a trust key: the `role`, the keys before and after (`old`, `new`; null for the
   configured default), the `change` (`chosen`, `cleared` or `lapsed`), the author (`by`) and the
-  `comment` of the command that chose it, and with `lapsed` its `cause`. A command whose change
-  cannot be written here is refused, and the runtime default stays as it was; a runtime default
-  lapses even when its event cannot be written, and the log says so.
+  `comment` of the command that chose it, with `chosen` what the runtime default replaces
+  (`replaces`, as in `agent-defaults.json`) and with `lapsed` its `cause`. It is written before
+  the state: a command whose change cannot be written here is refused, and the runtime default
+  stays as it was; a change written here for a command not answered yet is completed as
+  recorded, without a second event. A runtime default lapses even when its event cannot be
+  written: the log says so, and the event is tried again while the comment of the lapse is not
+  published.
 - `config` (ADR 0006, R2, trace T1 of K1): the configuration the dispatcher read, at each start
   of `tick` and `run` (`when: start`, before any tick: a start whose record cannot be written
   stops devloop) and at each reload of `run` whose hashes differ from the last `config` event

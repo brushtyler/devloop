@@ -68,9 +68,11 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   the project (ADR 0012, P12-5, ``agentdefault``), recorded as a change of a trust key: the
   ``role``, the ``old`` and ``new`` keys (null for the configured default), the ``change``
   (``chosen``, ``cleared`` or ``lapsed``), its author (``by``) and the ``comment`` of the
-  command on ``[report] issue`` that chose it, and for ``lapsed`` the ``cause``. It is written
-  before the change applies: a change that cannot be recorded does not apply, but a runtime
-  default lapses all the same.
+  command on ``[report] issue`` that chose it, with ``chosen`` what the runtime default
+  replaces (``replaces``) and with ``lapsed`` the ``cause``. A command's change is written here
+  before the state of ``state_dir``: a change that cannot be recorded does not apply, and one
+  recorded before a stop is completed at the restart as recorded. A runtime default lapses all
+  the same; its event is tried again until the comment that says so is published.
 
 With ``story_identity`` on (#363, ADR 0004, P2-3a) it also holds the stories, the unit of the
 budget:
@@ -1234,10 +1236,11 @@ class TurnJournal:
             return changes
 
     # Runtime defaults (ADR 0012, P12-5) --------------------------------------
-    def agent_default(self, role, old, new, *, change, by, comment, cause=''):
+    def agent_default(self, role, old, new, *, change, by, comment, cause='', replaces=None):
         """Record a change of the runtime default of ``role`` (``AGENT_DEFAULT``): ``old`` and
-        ``new`` the keys before and after (None for the configured default). Raises
-        ``JournalError`` if it cannot be written."""
+        ``new`` the keys before and after (None for the configured default), ``replaces`` what
+        a runtime default chosen replaces (``agentdefault.replaced``). Raises ``JournalError``
+        if it cannot be written."""
         if self.read_only:
             raise JournalError(f'{self.path}: read-only journal: no runtime default is recorded '
                                'in it')
@@ -1246,6 +1249,8 @@ class TurnJournal:
                 'comment': comment}
         if cause:
             data['cause'] = cause
+        if replaces is not None:
+            data['replaces'] = replaces
         with self._lock:
             self._load()
             return self._append(AGENT_DEFAULT, data)
