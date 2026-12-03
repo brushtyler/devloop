@@ -929,6 +929,22 @@ configurazione o i binari delle CLI per i turni dopo, per esempio aggiungendo a
   Devloop rifiuta all'avvio `--settings`, `--setting-sources`, `--mcp-config`, `--plugin-dir`,
   `--plugin-url` e `--add-dir` nei `write_args` e nei `review_args` di un agent Claude.
   Rifiuta anche `--add-dir` nei `write_args` e nei `review_args` di agy.
+- alla radice della home (ADR 0011, D6, #792), i file della shell e di avvio
+  (`AGENT_HOME_SEALED` di `ops/lib.sh`: `~/.profile`, `~/.bashrc` e gli altri file di bash e zsh,
+  `~/.inputrc`, `~/.pam_environment`, `~/.gitconfig`, tutta `~/.config`, `~/.ssh`, `~/.npmrc`,
+  `~/.yarnrc`, `~/.yarnrc.yml`, `~/.pip`, `~/.pydistutils.cfg`, `~/.curlrc`, `~/.wgetrc`) sono
+  sigillati come le voci delle CLI, con un segnaposto di root del loro tipo (un file o una
+  directory vuoti) dove mancano: un turno non lascia alla shell, a git o a un gestore di pacchetti
+  dei turni dopo un file da eseguire. Oltre a questi, alle directory delle CLI e a `~/.local`,
+  la radice della home può contenere solo le voci di `AGENT_HOME_ALLOWED`, del loro tipo e di
+  `devloop-agent`: `~/.claude.json` e i suoi temporanei, le cache `~/.cache` e `~/.npm`, le storie
+  delle sessioni interattive. Lo script segnala le altre, con il comando per toglierle;
+  `check-host.sh` le segnala come errori. Una voce nuova si aggiunge alla lista con una PR;
+- `cron` e `at` (ADR 0011, D7, #792): `crontab` e `at` sono già rifiutati nell'unità del turno
+  (`NoNewPrivileges=yes`); lo script, come secondo strato, mette `devloop-agent` in
+  `/etc/cron.deny` (che crea se manca) e in `/etc/at.deny` se esiste (senza `/etc/at.allow` né
+  `/etc/at.deny` `at` ammette solo root), gli toglie il linger (`loginctl disable-linger`), e
+  segnala un `/etc/cron.allow` o `/etc/at.allow` che lo nomina e i suoi lavori in coda.
 
 **Installare, aggiornare, fare un login.** A loop fermo, `--unseal` rende a `devloop-agent` le
 directory delle CLI e `~/.local`; dopo l'installazione, il login o l'aggiornamento (e un avvio di
@@ -1190,6 +1206,9 @@ e che l'overlay abbia `[agent_user] name = "devloop-agent"`; la home di `devloop
 root) e, come `devloop-agent`, i file e i binari delle CLI, come il controllo all'avvio (#438);
 le directory delle CLI (1770, root, scrivibili e con lo sticky bit) e che contengano solo le voci
 della lista `AGENT_CLI_ALLOWED` (#517);
+alla radice della home i segnaposto di root di `AGENT_HOME_SEALED`, che `devloop-agent` non
+scrive né sostituisce, e solo le voci delle liste; che `devloop-agent` non possa usare `cron` né
+`at` (i file allow e deny), senza lavori nelle loro code né linger (ADR 0011, D6 e D7, #792);
 che `sudo` non sia sudo-rs e che l'ambiente arrivi a `devloop-agent` con `sudo -n -E` come
 `devloop`, come il controllo all'avvio (#496; un errore con la correzione `update-alternatives
 --set sudo /usr/bin/sudo.ws`, o con il `SETENV` mancante);

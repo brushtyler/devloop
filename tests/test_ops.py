@@ -129,6 +129,14 @@ def render(template, values):
     return text + '\n'
 
 
+def agent_home_sealed():
+    """``AGENT_HOME_SEALED`` of ops/lib.sh (#792): ``(name, kind)`` pairs, ``kind`` f or d."""
+    out = subprocess.run([BASH, '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; '
+                                      'printf "%s\\n" "${AGENT_HOME_SEALED[@]}"'],
+                         capture_output=True, text=True, check=True).stdout
+    return [tuple(line.rsplit(':', 1)) for line in out.splitlines()]
+
+
 def failed_unit(tmp):
     """The unit of the notice of a service down (#593) in ``tmp``/systemd, as setup-devloop.sh
     installs it with the devloop command of the tests' parameters."""
@@ -156,6 +164,9 @@ class OpsTestCase(unittest.TestCase):
         self.release = self.tmp / 'os-release'
         self.release.write_text('ID=ubuntu\nVERSION_ID="26.04"\n')
         self.home = self.tmp / 'home'
+        # The root of the files of cron, at and the linger (#792, OPS_HOST_ROOT of ops/lib.sh),
+        # empty unless a test fills it.
+        self.host_root = self.tmp / 'host-root'
 
     def shim(self, name, body):
         path = self.bin / name
@@ -257,7 +268,9 @@ exec {shlex.quote(STAT)} "$@"''')
             args = ('--verbose', *args)
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
-                   OPS_ARCH=arch, LC_ALL='C.UTF-8')
+                   OPS_ARCH=arch, LC_ALL='C.UTF-8',
+                   # The files of cron, at and the linger (#792): never the host's.
+                   OPS_HOST_ROOT=str(self.host_root))
         return subprocess.run([BASH, str(OPS / script), *args], capture_output=True, text=True,
                               env=env, stdin=subprocess.DEVNULL, timeout=120)
 
@@ -3896,6 +3909,126 @@ class DryRunTests(OpsTestCase):
         self.assertNotRegex(out, r'@[A-Z_]+@')
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(self.tree(), before)
+
+    def test_setup_agent_user_seals_the_root_of_the_home(self):
+        # #792 (ADR 0011, D6): the files of the shell and of start-up become root's, with a
+        # placeholder of their type where missing; an entry not in the lists is reported, not
+        # removed.
+        agent = self.home / 'agent'
+        agent.mkdir(parents=True)
+        (agent / '.bashrc').write_text('# skel\n')
+        (agent / '.claude.json').write_text('{}\n')
+        (agent / '.cache').mkdir()
+        (agent / '.zsh_plugins').mkdir()
+        (agent / '.npm').write_text('not a directory\n')
+        params = self.params(DEVLOOP_USER=ME, AGENT_USER='opsdry-noagent')
+        done = self.run_script('host/setup-agent-user.sh', '--dry-run', '--params', str(params))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        out = done.stdout
+        self.assertIn(f'[dry-run] chown -hR root:opsdry-noagent {agent}/.bashrc\n', out)
+        self.assertIn(f'[dry-run] chmod -R g+rX\\,go-w {agent}/.bashrc\n', out)
+        self.assertNotIn(f'/dev/null {agent}/.bashrc\n', out)
+        for name, kind in agent_home_sealed():
+            if name == '.bashrc':
+                continue
+            line = ('install -m 644 -o root -g opsdry-noagent /dev/null' if kind == 'f'
+                    else 'install -d -m 755 -o root -g opsdry-noagent')
+            self.assertIn(f'[dry-run] {line} {agent}/{name}\n', out)
+        # Dotted names without a suffix are files all the same: the type is the list's.
+        self.assertIn(f'/dev/null {agent}/.profile\n', out)
+        self.assertIn(f'install -d -m 755 -o root -g opsdry-noagent {agent}/.config\n', out)
+        step = '==> Voci della radice di'
+        section = out[out.index(step):out.index('\n==> ', out.index(step) + 1)]
+        self.assertIn(f'da fare a mano: {agent}/.zsh_plugins non è nella lista '
+                      'AGENT_HOME_ALLOWED', section)
+        self.assertIn(f'da fare a mano: {agent}/.npm è di tipo f, che la lista '
+                      'AGENT_HOME_ALLOWED non ammette per quel nome', section)
+        command = next(line for line in section.splitlines() if 'rm -rf --' in line)
+        self.assertIn(': sudo -u opsdry-noagent rm -rf -- ', command)
+        self.assertEqual(sorted(command.split(' rm -rf -- ')[1].split()),
+                         [f'{agent}/.npm', f'{agent}/.zsh_plugins'])
+        section = section.replace(command, '')
+        for name in ('.claude.json', '.cache', '.bashrc', '.claude ', '.local'):
+            self.assertNotIn(f'{agent}/{name}', section)
+        self.assertTrue((agent / '.zsh_plugins').exists())
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_setup_agent_user_denies_cron_and_at_and_the_linger(self):
+        # #792 (ADR 0011, D7): the agent user in cron.deny, created if missing, and in at.deny
+        # when it exists (without either file at admits root only); a cron.allow or at.allow
+        # that names it, and its jobs in the queues, are reported; the linger is turned off.
+        etc = self.host_root / 'etc'
+        etc.mkdir(parents=True)
+        params = self.params(DEVLOOP_USER=ME, AGENT_USER='opsdry-noagent')
+
+        def section():
+            done = self.run_script('host/setup-agent-user.sh', '--dry-run', '--params',
+                                   str(params))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            out = done.stdout
+            step = '==> cron, at e linger di opsdry-noagent (ADR 0011, D7, #792)\n'
+            return out[out.index(step):out.index('\n==> ', out.index(step) + 1)]
+        out = section()
+        deny = etc / 'cron.deny'
+        self.assertIn(f'  [dry-run] install -m 644 -o root -g root /dev/null {deny}\n', out)
+        self.assertRegex(out, rf'  \[dry-run\] sh -c .+ _ opsdry-noagent {re.escape(str(deny))}\n')
+        self.assertIn('  ok: né /etc/at.allow né /etc/at.deny: at ammette solo root\n', out)
+        self.assertIn('  ok: nessun lavoro di opsdry-noagent nelle code di cron e at\n', out)
+        self.assertIn('  ok: opsdry-noagent senza linger\n', out)
+        # Already in cron.deny; at.deny without it, which gets it without being created.
+        deny.write_text('daemon\nopsdry-noagent\n')
+        (etc / 'at.deny').write_text('daemon')
+        out = section()
+        self.assertIn('  ok: /etc/cron.deny nomina opsdry-noagent\n', out)
+        self.assertNotIn('install -m 644', out)
+        self.assertRegex(out, rf'  \[dry-run\] sh -c .+ _ opsdry-noagent '
+                              rf'{re.escape(str(etc / "at.deny"))}\n')
+        # The command, run, adds the user on a line of its own, even after a last line without
+        # a newline.
+        line = next(line for line in out.splitlines() if ' sh -c ' in line)
+        subprocess.run(shlex.split(line.split('[dry-run] ', 1)[1]), check=True)
+        self.assertEqual((etc / 'at.deny').read_text(), 'daemon\nopsdry-noagent\n')
+        out = section()
+        self.assertIn('  ok: /etc/at.deny nomina opsdry-noagent\n', out)
+        self.assertNotIn('sh -c', out)
+        # The allow files are the operator's.
+        (etc / 'cron.allow').write_text('opsdry-noagent\n')
+        (etc / 'at.allow').write_text('daemon\n')
+        out = section()
+        self.assertIn('  da fare a mano: /etc/cron.allow nomina opsdry-noagent: toglierlo a mano, '
+                      'perché non possa usare cron\n', out)
+        self.assertIn('  ok: /etc/at.allow non nomina opsdry-noagent: non può usare at\n', out)
+        self.assertNotIn('sh -c', out)
+        # A crontab in the queue and the linger.
+        (self.host_root / 'var/spool/cron/crontabs').mkdir(parents=True)
+        (self.host_root / 'var/spool/cron/crontabs/opsdry-noagent').write_text('@yearly true\n')
+        (self.host_root / 'var/lib/systemd/linger').mkdir(parents=True)
+        (self.host_root / 'var/lib/systemd/linger/opsdry-noagent').touch()
+        out = section()
+        self.assertIn('  da fare a mano: lavori di opsdry-noagent in coda: '
+                      '/var/spool/cron/crontabs/opsdry-noagent; toglierli a loop fermo '
+                      '(crontab -r -u opsdry-noagent per la crontab, atq e atrm per i lavori di '
+                      'at)\n', out)
+        self.assertIn('  [dry-run] loginctl disable-linger opsdry-noagent\n', out)
+        self.assertTrue((self.host_root / 'var/spool/cron/crontabs/opsdry-noagent').exists())
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_the_shell_knows_the_entries_at_the_root_of_the_home(self):
+        # #792: agent_home_entry_known of ops/lib.sh, for setup-agent-user.sh and check-host.sh.
+        cases = [('.claude', 'd', 0), ('.local', 'd', 0), ('.bashrc', 'f', 0),
+                 ('.bashrc', 'l', 0), ('.config', 'd', 0), ('.claude.json', 'f', 0),
+                 ('.claude.json.tmp.42.1', 'f', 0), ('.claude.json.lock', 'd', 0),
+                 ('.cache', 'd', 0), ('.npm', 'd', 0), ('.bash_history', 'f', 0),
+                 ('.zsh_plugins', 'd', 1), ('.npmrc.bak', 'f', 1), ('.gnupg', 'd', 1),
+                 ('.claude.jsonx', 'f', 1), ('.cache', 'f', 2), ('.claude.json', 'l', 2),
+                 ('.npm', 'l', 2)]
+        for name, kind, expected in cases:
+            with self.subTest(name=name, kind=kind):
+                done = subprocess.run(
+                    [BASH, '-c', f'. {OPS / "lib.sh"}; set +e; agent_home_entry_known "$@"; '
+                                 'echo $?', '_', name, kind],
+                    capture_output=True, text=True, check=True)
+                self.assertEqual(done.stdout.strip(), str(expected))
 
     def test_setup_agent_user_makes_the_files_of_the_clis_roots(self):
         # #438: what carries instructions, configuration or binaries becomes root's and not
@@ -7775,6 +7908,12 @@ class CheckHostTests(OpsTestCase):
         (self.agent / '.codex/config.toml').write_text('[features]\nmemories = false\n')
         # The system skills codex creates at its first run, before the sealing (#743).
         (self.agent / '.codex/skills/.system').mkdir(parents=True)
+        # The placeholders of the files of the shell and of start-up at the root of the home
+        # (#792), root's on the host; and the agent users of the tests in cron.deny.
+        for name, kind in agent_home_sealed():
+            (self.agent / name).mkdir() if kind == 'd' else (self.agent / name).touch()
+        (self.host_root / 'etc').mkdir(parents=True)
+        (self.host_root / 'etc/cron.deny').write_text(f'root\n{FAKE_AGENT}\n{ME}\n')
         self.exe(self.supervisor / '.local/bin/claude')
         self.state = state = self.devloop / 'devloop/.devloop'
         (state / 'current').mkdir(parents=True)
@@ -8206,6 +8345,9 @@ class CheckHostTests(OpsTestCase):
                     for d in agentuser.CLI_DIRS}  # nor the directories of its CLIs (#517)
         roots = {f'  ERRORE: {d} è di {ME}, deve essere di root'
                  for d in [self.locks, *self.box_dirs()]}  # nor the mailbox (#543)
+        # Nor the placeholders at the root of the home (#792).
+        roots |= {f'  ERRORE: {self.agent}/{name} è di {ME}, deve essere un segnaposto di root '
+                  '(setup-agent-user.sh)' for name, _ in agent_home_sealed()}
         errors = [line for line in done.stdout.splitlines()
                   if 'ERRORE' in line and 'sudoers' not in line
                   and line not in roots and line != home and line not in cli_dirs]
@@ -8492,10 +8634,164 @@ class CheckHostTests(OpsTestCase):
         self.assertEqual(targets, (
             [['cli', f'{self.agent}/{d}'] for d in agentuser.CLI_DIRS]
             + [['sealed', f'{self.agent}/{p}'] for p in agentuser.CLI_SEALED]
-            + [['bin', f'{self.agent}/.local/bin/{cli}'] for cli in agentuser.CLIS]))
+            + [['bin', f'{self.agent}/.local/bin/{cli}'] for cli in agentuser.CLIS]
+            # #792: the placeholders of the files of the shell and of start-up, as sealed.
+            + [['sealed', f'{self.agent}/{name}'] for name, _ in agent_home_sealed()]))
         for line in lines:
             self.assertTrue(line.startswith('  [dry-run] sudo -u root -H -- /usr/bin/bash -c '),
                             line)
+
+    def test_a_placeholder_at_the_root_of_the_home_missing_or_not_roots_is_an_error(self):
+        # #792 (ADR 0011, D6): each file of the shell and of start-up of AGENT_HOME_SEALED
+        # exists, root's with all it holds; the probe as the agent user checks it too.
+        names = dict(agent_home_sealed())
+        self.assertEqual(names['.bashrc'], 'f')
+        self.assertEqual(names['.config'], 'd')
+        for name in ('.profile', '.bash_profile', '.gitconfig', '.npmrc', '.ssh'):
+            self.assertIn(name, names)
+        (self.agent / '.bashrc').unlink()
+        (self.agent / '.config/git').mkdir()
+        done, errors = self.check()
+        self.assertEqual(errors, [
+            f'  ERRORE: {self.agent}/.bashrc non esiste: senza il segnaposto di root root può '
+            'crearlo, e un turno lo lascerebbe ai turni dopo (setup-agent-user.sh)'])
+        # The placeholder of a user (here the user of the tests) is an error, which check()
+        # leaves out only because no file of the tests can be root's.
+        self.assertIn(f'  ERRORE: {self.agent}/.profile è di {ME}, deve essere un segnaposto di '
+                      'root (setup-agent-user.sh)\n', done.stdout)
+        # Root's, as on the host, but with an entry of another user inside.
+        stat = shutil.which('stat')
+        self.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = %U ]; then
+    case "$4" in {shlex.quote(str(self.agent / '.config/git'))}) echo {ME}; exit 0 ;; esac
+fi
+exec {shlex.quote(stat)} "$@"''')
+        self.shim('find', f'''case "$1" in
+    {shlex.quote(str(self.agent / '.config'))})
+        [ "$2" = '!' ] && [ "$3" = -user ] && echo {shlex.quote(str(self.agent / '.config/git'))}
+        exit 0 ;;
+    {shlex.quote(str(self.agent))}/.*)
+        [ "$2" = '!' ] && [ "$3" = -user ] && exit 0 ;;
+esac
+exec {shlex.quote(shutil.which('find'))} "$@"''')
+        done, errors = self.check()
+        self.assertIn(f'  ERRORE: {self.agent}/.config/git, dentro {self.agent}/.config, è di '
+                      f'{ME}, deve essere di root (setup-agent-user.sh)\n', done.stdout)
+        self.assertIn(f'  ok: {self.agent}/.profile: di root\n', done.stdout)
+        self.assertIn(f'  ERRORE: {self.agent}/.bashrc non esiste', done.stdout)
+
+    def test_an_entry_at_the_root_of_the_home_not_in_the_lists_is_an_error(self):
+        # #792 (ADR 0011, D6): at the root of the home only the directories of the CLIs, the
+        # sealed entries and those of AGENT_HOME_ALLOWED, of their type.
+        (self.agent / '.claude.json').write_text('{}\n')
+        (self.agent / '.claude.json.backup').write_text('{}\n')
+        (self.agent / '.cache').mkdir()
+        (self.agent / '.npm').mkdir()
+        done, errors = self.check()
+        self.assertEqual(errors, [])
+        self.assertIn(f'  ok: {self.agent} contiene alla radice solo voci delle liste\n',
+                      done.stdout)
+        (self.agent / '.zsh_plugins').mkdir()
+        (self.agent / '.cache').rmdir()
+        (self.agent / '.cache').write_text('')
+        (self.agent / '.claude.json').unlink()
+        (self.agent / '.claude.json').symlink_to('/etc/hostname')
+        done, errors = self.check()
+        self.assertEqual(sorted(errors), sorted([
+            f'  ERRORE: {self.agent}/.zsh_plugins non è nella lista AGENT_HOME_ALLOWED delle '
+            'voci ammesse alla radice della home: un turno vi lascerebbe ciò che i turni dopo '
+            'leggono (rimuoverla come root a loop fermo, o aggiungerla alla lista con una PR)',
+            f'  ERRORE: {self.agent}/.cache è di tipo f, che la lista AGENT_HOME_ALLOWED non '
+            'ammette per quel nome (rimuoverla come root a loop fermo)',
+            f'  ERRORE: {self.agent}/.claude.json è di tipo l, che la lista AGENT_HOME_ALLOWED '
+            'non ammette per quel nome (rimuoverla come root a loop fermo)']))
+        self.assertNotIn('contiene alla radice solo voci delle liste', done.stdout)
+
+    def test_the_agent_user_may_use_neither_cron_nor_at(self):
+        # #792 (ADR 0011, D7): cron.allow and cron.deny, at.allow and at.deny as cron and at
+        # read them on Debian and Ubuntu.
+        etc = self.host_root / 'etc'
+        step = '==> cron, at e linger di root (ADR 0011, D7, #792)\n'
+
+        def section():
+            done, errors = self.check()
+            out = done.stdout
+            return out[out.index(step):out.index('\n==> ', out.index(step) + 1)], errors
+        out, errors = section()
+        self.assertEqual(errors, [])
+        self.assertEqual(out, step + '  ok: root non può usare cron: /etc/cron.deny lo nomina\n'
+                         '  ok: root non può usare at: né /etc/at.allow né /etc/at.deny '
+                         'esistono, e at ammette solo root\n'
+                         '  ok: nessun lavoro di root nelle code di cron e at\n'
+                         '  ok: root senza linger\n')
+        why = 'e un turno lascerebbe comandi che {} esegue dopo, fuori dalla sua unità'
+        cron, at = why.format('cron'), why.format('at')
+        cases = [
+            ({'cron.deny': 'daemon\n'}, f'  ERRORE: root può usare cron: /etc/cron.deny non lo '
+             f'nomina, {cron} (setup-agent-user.sh lo aggiunge)'),
+            ({}, f'  ERRORE: root può usare cron: né /etc/cron.allow né /etc/cron.deny esistono, '
+             f'{cron} (setup-agent-user.sh lo mette in /etc/cron.deny)'),
+            ({'cron.allow': ' root \n'}, f'  ERRORE: root può usare cron: /etc/cron.allow lo '
+             f'nomina, {cron} (toglierlo a mano)'),
+            ({'cron.deny': 'root\n', 'at.deny': 'daemon\n'}, f'  ERRORE: root può usare at: '
+             f'/etc/at.deny non lo nomina, {at} (setup-agent-user.sh lo aggiunge)'),
+            ({'cron.deny': 'root\n', 'at.deny': 'root\n', 'at.allow': 'root\n'},
+             f'  ERRORE: root può usare at: /etc/at.allow lo nomina, {at} (toglierlo a mano)'),
+        ]
+        for files, error in cases:
+            with self.subTest(files=files):
+                for path in etc.iterdir():
+                    path.unlink()
+                for name, text in files.items():
+                    (etc / name).write_text(text)
+                out, errors = section()
+                self.assertEqual(errors, [error])
+        # Allowed by nobody: cron.allow and at.allow that do not name it, at.deny that does.
+        for files, lines in (({'cron.allow': 'daemon\n', 'at.allow': 'daemon\n'},
+                              ['root non può usare cron: /etc/cron.allow non lo nomina',
+                               'root non può usare at: /etc/at.allow non lo nomina']),
+                             ({'cron.deny': 'root', 'at.deny': 'daemon\n\troot\n'},
+                              ['root non può usare cron: /etc/cron.deny lo nomina',
+                               'root non può usare at: /etc/at.deny lo nomina'])):
+            with self.subTest(files=files):
+                for path in etc.iterdir():
+                    path.unlink()
+                for name, text in files.items():
+                    (etc / name).write_text(text)
+                out, errors = section()
+                self.assertEqual(errors, [])
+                for line in lines:
+                    self.assertIn(f'  ok: {line}\n', out)
+
+    def test_jobs_in_the_queues_and_the_linger_of_the_agent_user_are_errors(self):
+        # #792 (ADR 0011, D7): no crontab nor job of at of the agent user, and no linger.
+        (self.host_root / 'var/spool/cron/crontabs').mkdir(parents=True)
+        (self.host_root / 'var/spool/cron/crontabs/root').write_text('@yearly true\n')
+        (self.host_root / 'var/lib/systemd/linger').mkdir(parents=True)
+        (self.host_root / 'var/lib/systemd/linger/root').touch()
+        done, errors = self.check()
+        fix = '(toglierlo a loop fermo: crontab -r -u root per la crontab, atq e atrm per at)'
+        self.assertEqual(errors, [
+            '  ERRORE: /var/spool/cron/crontabs/root è un lavoro di root in coda, che cron o at '
+            f'eseguirebbero fuori da un turno {fix}',
+            '  ERRORE: root ha il linger (/var/lib/systemd/linger/root): il suo gestore utente di '
+            'systemd, con i suoi timer, gira senza una sessione (setup-agent-user.sh lo toglie '
+            'con loginctl disable-linger)'])
+        self.assertNotIn(str(self.host_root), done.stdout)
+        self.assertEqual(self.mutating_calls(), [])
+        # The jobs of at are the files of the user in the spool of at (here the user of the
+        # tests, who owns them), the sequence file of at aside; a crontab is a file with the
+        # name of the user, in crontabs/ or in the spool itself.
+        atjobs = self.host_root / 'var/spool/cron/atjobs'
+        atjobs.mkdir()
+        (atjobs / 'a0000101b2c3d4').write_text('true\n')
+        (atjobs / '.SEQ').write_text('1\n')
+        (self.host_root / 'var/spool/cron' / ME).write_text('@yearly true\n')
+        done = subprocess.run(
+            [BASH, '-c', f'. {OPS / "lib.sh"}; queued_jobs "$1"', '_', ME],
+            capture_output=True, text=True, check=True,
+            env=dict(os.environ, OPS_HOST_ROOT=str(self.host_root)))
+        self.assertEqual(done.stdout.splitlines(), [f'/var/spool/cron/{ME}',
+                                                    '/var/spool/cron/atjobs/a0000101b2c3d4'])
 
     def test_a_configuration_of_codex_that_does_not_turn_its_memories_off_is_an_error(self):
         # Request of the operator on PR #523: as the startup check of devloop, the

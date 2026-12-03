@@ -254,6 +254,126 @@ agent_cli_entry_known() {
 # directory sigillata vuole una voce in più qui (ops/host/migrate.md).
 AGENT_CLI_WRITABLE=(.gemini/antigravity-cli/bin)
 
+# La radice della home dell'utente degli agent (ADR 0011, D6, #792), con lo stesso modello delle
+# directory delle CLI (#517). La home è di root, 1770, con lo sticky bit: l'utente degli agent vi
+# crea voci nuove, e un turno potrebbe lasciarvi ciò che la shell, git, i gestori di pacchetti o
+# un altro programma eseguono nei turni dopo. Le voci di AGENT_HOME_SEALED (<nome>:<tipo>, f un
+# file, d una directory) sono i file della shell e di avvio: di root e non scrivibili, con un
+# segnaposto di root del loro tipo dove mancano (setup-agent-user.sh), che l'utente degli agent
+# non crea, non scrive, non rinomina e non rimuove. ~/.config, sigillata intera, copre git
+# (~/.config/git), pip, le shell che vi leggono i loro file e il gestore utente di systemd.
+AGENT_HOME_SEALED=(
+    .profile:f .bashrc:f .bash_profile:f .bash_login:f .bash_logout:f .bash_aliases:f
+    .inputrc:f .zshenv:f .zprofile:f .zshrc:f .zlogin:f .zlogout:f .pam_environment:f
+    .gitconfig:f .config:d .ssh:d .npmrc:f .yarnrc:f .yarnrc.yml:f .pip:d .pydistutils.cfg:f
+    .curlrc:f .wgetrc:f
+)
+# Le sole altre voci ammesse alla radice della home, dell'utente degli agent (<modello del
+# nome>:<tipi>, come AGENT_CLI_ALLOWED), oltre alle directory delle CLI, alle voci sigillate di
+# AGENT_CLI_SEALED che vi stanno (~/.local) e a quelle di AGENT_HOME_SEALED: lo stato di Claude
+# Code (~/.claude.json e i suoi temporanei), le cache delle CLI e dei test (~/.cache, ~/.npm) e
+# le storie delle sessioni interattive dell'operatore. Una voce che manca qui si aggiunge con una
+# PR; check-host.sh segnala le altre come errori, setup-agent-user.sh come cose da fare a mano.
+AGENT_HOME_ALLOWED=(
+    .claude.json:f '.claude.json.*:fd' .cache:d .npm:d .bash_history:f .lesshst:f
+    .python_history:f .wget-hsts:f
+)
+
+# agent_home_sealed_names: i nomi di AGENT_HOME_SEALED, uno per riga.
+agent_home_sealed_names() {
+    local spec
+    for spec in "${AGENT_HOME_SEALED[@]}"; do
+        printf '%s\n' "${spec%:*}"
+    done
+}
+
+# agent_home_entry_known NAME TYPE: la voce NAME, di tipo TYPE (%y di find), alla radice della
+# home dell'utente degli agent è una directory delle CLI, una voce sigillata (di AGENT_CLI_SEALED
+# o di AGENT_HOME_SEALED: il proprietario e il tipo li controlla chi chiama) o una voce di
+# AGENT_HOME_ALLOWED del suo tipo. Torna 0 se è nota, 1 se manca dalle liste, 2 se è in
+# AGENT_HOME_ALLOWED con un altro tipo (un link non è mai ammesso).
+agent_home_entry_known() {
+    local name=$1 type=$2 entry pattern types matched=0
+    for entry in "${AGENT_CLI_DIRS[@]}" "${AGENT_CLI_SEALED[@]}" "${AGENT_HOME_SEALED[@]%:*}"; do
+        [ "$entry" = "$name" ] && return 0
+    done
+    for entry in "${AGENT_HOME_ALLOWED[@]}"; do
+        pattern=${entry%:*} types=${entry##*:}
+        # shellcheck disable=SC2254 # il modello del nome è un glob
+        case $name in
+            $pattern)
+                matched=1
+                case $types in *"$type"*) return 0 ;; esac ;;
+        esac
+    done
+    return $((matched + 1))
+}
+
+# I file di cron, di at e del linger di systemd-logind (ADR 0011, D7, #792), come li nominano i
+# messaggi; sul disco sotto OPS_HOST_ROOT, vuota fuori dai test (host_path). cron e at leggono i
+# loro file allow e deny come su Debian e Ubuntu: con il file allow solo chi vi è nominato può
+# usarli; senza, tutti tranne chi è nominato nel file deny; senza nessuno dei due, cron tutti e at
+# solo root. Le code: la crontab di un utente è un file con il suo nome (crontabs/ su Debian e
+# Ubuntu, la directory stessa su altri sistemi), un lavoro di at un file dell'utente.
+CRON_ALLOW=/etc/cron.allow
+CRON_DENY=/etc/cron.deny
+CRON_SPOOLS=(/var/spool/cron/crontabs /var/spool/cron)
+AT_ALLOW=/etc/at.allow
+AT_DENY=/etc/at.deny
+AT_SPOOLS=(/var/spool/cron/atjobs /var/spool/at)
+LINGER_DIR=/var/lib/systemd/linger
+
+# host_path PATH: dove sta sul disco il file dell'host PATH (sotto OPS_HOST_ROOT nei test).
+host_path() { printf '%s%s' "${OPS_HOST_ROOT:-}" "$1"; }
+
+# ops_listed FILE USER: FILE nomina USER su una riga sua (spazi e tab intorno ignorati).
+ops_listed() {
+    [ -f "$1" ] && awk -v u="$2" '{ gsub(/^[ \t]+|[ \t]+$/, "") } $0 == u { found = 1 }
+        END { exit !found }' "$1"
+}
+
+# jobs_access ALLOW DENY USER DEFAULT: USER può usare cron o at secondo i file dell'host ALLOW e
+# DENY, e DEFAULT (allow o deny) senza nessuno dei due. Stampa il motivo (allow-named: ALLOW lo
+# nomina; allow-absent: ALLOW non lo nomina; deny-named: DENY lo nomina; deny-absent: DENY non lo
+# nomina; none: nessuno dei due file). Torna 0 se USER non può usarli, 1 se può.
+jobs_access() {
+    local allow deny user=$3 default=$4
+    allow=$(host_path "$1") deny=$(host_path "$2")
+    if [ -e "$allow" ] || [ -L "$allow" ]; then
+        if ops_listed "$allow" "$user"; then echo allow-named; return 1; fi
+        echo allow-absent
+        return 0
+    fi
+    if [ -e "$deny" ] || [ -L "$deny" ]; then
+        if ops_listed "$deny" "$user"; then echo deny-named; return 0; fi
+        echo deny-absent
+        return 1
+    fi
+    echo none
+    [ "$default" = deny ]
+}
+
+# queued_jobs USER: i file delle code di cron e at con lavori di USER, uno per riga, come li
+# nominano i messaggi: la sua crontab, i suoi lavori di at.
+queued_jobs() {
+    local user=$1 dir on_disk job
+    for dir in "${CRON_SPOOLS[@]}"; do
+        on_disk=$(host_path "$dir/$user")
+        if [ -f "$on_disk" ] || [ -L "$on_disk" ]; then
+            printf '%s\n' "$dir/$user"
+        fi
+    done
+    for dir in "${AT_SPOOLS[@]}"; do
+        on_disk=$(host_path "$dir")
+        [ -d "$on_disk" ] || continue
+        while IFS= read -r -d '' job; do
+            printf '%s\n' "$dir/${job##*/}"
+        done < <(find "$on_disk" -mindepth 1 -maxdepth 1 -user "$user" ! -name '.*' -print0 \
+            2>/dev/null)
+    done
+    return 0
+}
+
 # Le skill di sistema di codex (#743): codex le installa in ~/.codex/skills/.system alla prima
 # esecuzione vera (codex exec o una sessione), non al login. Con ~/.codex/skills sigillata non può
 # più crearle, e a ogni avvio stampa un errore con `permission denied`. Va quindi eseguito una

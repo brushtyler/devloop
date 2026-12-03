@@ -233,7 +233,7 @@ class InstallRecordTests(ApplyParamsCase):
 
     def test_the_direct_installs_of_the_agent_setup_are_recorded(self):
         home = self.tmp / 'home/agent'
-        placeholder = ('    placeholder() {', '    for entry in "${AGENT_CLI_SEALED[@]}"; do')
+        placeholder = ('    placeholder() {', '    # Le voci sigillate delle directory delle CLI e')
         codex = ('    CODEX_CONFIG=', 'step "codex: le skill di sistema')
         agy = ('    AGY_SETTINGS=', 'step "Processi di')
         # The placeholders, then codex's and agy's settings written over them, as on a home
@@ -241,11 +241,15 @@ class InstallRecordTests(ApplyParamsCase):
         self.agent_setup(placeholder,
                          then='placeholder .codex/AGENTS.md\nplaceholder .gemini/settings.json\n'
                               'placeholder .codex/config.toml\n'
-                              'placeholder .gemini/antigravity-cli/settings.json')
+                              'placeholder .gemini/antigravity-cli/settings.json\n'
+                              # #792: the type of AGENT_HOME_SEALED, not the name, decides.
+                              'placeholder .bashrc f')
         records = self.records()
+        self.assertTrue((home / '.bashrc').is_file())
         for path, source in [('.codex/AGENTS.md', 'ops/host/setup-agent-user.sh'),
                              ('.gemini/settings.json', 'ops/host/placeholder.json'),
-                             ('.codex/config.toml', 'ops/host/setup-agent-user.sh')]:
+                             ('.codex/config.toml', 'ops/host/setup-agent-user.sh'),
+                             ('.bashrc', 'ops/host/setup-agent-user.sh')]:
             self.assertEqual(records[str(home / path)][1:4],
                              [self.rev_a, source,
                               hashlib.sha256((home / path).read_bytes()).hexdigest()], path)
