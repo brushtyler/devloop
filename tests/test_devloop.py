@@ -1881,7 +1881,9 @@ class GitHubAdapterTests(unittest.TestCase):
                 '{"pageInfo":{"hasNextPage":false,"endCursor":"c1"},'
                 '"nodes":[{"__typename":"LabeledEvent","createdAt":"t1","actor":{"login":"o"},'
                 '"label":{"name":"agent:ready"}},{"__typename":"RenamedTitleEvent","createdAt":'
-                '"t2","actor":null},{"__typename":"UnlabeledEvent","createdAt":"t3",'
+                '"t2","actor":null},{"__typename":"IssueComment","databaseId":41,'
+                '"createdAt":"t3","author":{"__typename":"User","login":"o"}},'
+                '{"__typename":"UnlabeledEvent","createdAt":"t3",'
                 '"actor":{"login":"o"},"label":{"name":"impl:codex"}}]}}}}}')
         gh = self.make([('graphql', (0, node, ''))])
         self.assertEqual(gh.issue_history(7), {
@@ -1890,7 +1892,12 @@ class GitHubAdapterTests(unittest.TestCase):
             'unlabeled': [('impl:codex', 'o', 't3')],
             'label_events': [('labeled', 'agent:ready', 'o', 't1'),
                              ('unlabeled', 'impl:codex', 'o', 't3')],
+            # The comments among the label events, in the order of the timeline (ADR 0012,
+            # P12-2): the comment comes before the removal of the same second.
+            'timeline': [('labeled', 'agent:ready', 'o', 't1'), ('comment', 41, 'o', 't3'),
+                         ('unlabeled', 'impl:codex', 'o', 't3')],
             'renamed': [(None, 't2')], 'complete': True})
+        self.assertIn('ISSUE_COMMENT', ' '.join(self.calls[0][0]))
         self.assertEqual(len(self.calls), 1)
         self.assertIn('number=7', self.calls[0][0])
         self.assertNotIn('after=', ' '.join(self.calls[0][0]))

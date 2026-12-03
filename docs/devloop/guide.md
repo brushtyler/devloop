@@ -835,8 +835,8 @@ or the label `impl:codex`. The dispatcher answers at the next tick with an `agen
 on the issue, which says the scope, only that issue, and is the only data the takeover reads;
 the `impl:` labels show it: it adds the label of the agent chosen, creating it if needed, and
 removes the others. A label added by whoever may choose is a request like the command, without a
-reason, and the latest event, command or label, decides, in the order GitHub gives even
-within the same second. Every event counts, a label added and removed between two ticks
+reason, and the latest event, command or label, decides, in the order of the issue's timeline
+even within the same second. Every event counts, a label added and removed between two ticks
 included, and a command written while devloop was stopped is answered at the first tick, however
 long ago. A choice that breaks a constraint is
 refused, with why, and changes nothing; a refused label is removed. A reason that begins with
@@ -844,8 +844,9 @@ the name of an admitted agent, as in `/devloop agent implementer codex claude`, 
 once: the implementer is one agent. The label of anyone else is removed, the label of the
 choice removed by anyone else is added back, and the label of the choice removed by whoever may
 choose counts as `default`; the command of anyone else is ignored and only logged. The `impl:`
-labels of before keep working: the first time the dispatcher reads an issue they count as
-choices with source `label`. An area label of `[roles.implementers]` (empty by default) gives the
+labels of before keep working: those an issue has at the first tick of the dispatcher with the
+command, a time kept in `state_dir` (`agent-choice-start.json`), count as choices with source
+`label`; every event after it is a request. An area label of `[roles.implementers]` (empty by default) gives the
 issue to the implementer it maps to, when no choice for the issue holds; area labels count under
 the same rules as the supervisor's labels above: only while the issue has them, and only when
 their latest `labeled` event comes from a trusted user, or from the supervisor on an issue of a

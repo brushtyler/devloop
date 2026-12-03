@@ -11,11 +11,13 @@ shows the source and the scope, and every label without a record or record witho
 
 import dataclasses
 import datetime
+import tempfile
 import unittest
 from unittest import mock
 
 from devloop import agentchoice, markdown
 from devloop.agentchoice import Command, parse_command
+from devloop.dispatch_choice import ChoiceStart
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Snapshot
 from helpers.devloop_fakes import FakeGH, at
@@ -34,7 +36,8 @@ EPOCH = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc).timestamp()
 class ChoiceGH(FakeGH):
     """Issue 7, opened by ``author``, with the comments of people (``command``) after those of
     the dispatcher, and every ``labeled`` and ``unlabeled`` event, of people and of the
-    dispatcher (``labeler``), each at its own time."""
+    dispatcher (``labeler``), each at its own time; ``timeline`` holds the events and the
+    comments of people in the order they were made, as GitHub's timeline does."""
 
     with_ids = True
 
@@ -42,7 +45,8 @@ class ChoiceGH(FakeGH):
         super().__init__()
         self.author, self.t = author, 1000
         self.people = []
-        self.events = [('labeled', 'agent:ready', TRUSTED, at(self.t))]
+        self.events, self.timeline = [], []
+        self.event('labeled', 'agent:ready', TRUSTED, at(self.t))
         self.labels[7] = {'agent:ready'}
         self.existing_labels = ['impl:codex', 'impl:claude']
 
@@ -54,26 +58,33 @@ class ChoiceGH(FakeGH):
         """The dispatcher's clock: the time of the latest event."""
         return EPOCH + self.t
 
-    def command(self, body, by=TRUSTED):
+    def event(self, kind, name, by, when):
+        self.events.append((kind, name, by, when))
+        self.timeline.append((kind, name, by, when))
+
+    def command(self, body, by=TRUSTED, when=None):
         ident = len(self.people) + 1
         self.people.append({'id': ident, 'author': {'login': by}, 'body': body,
-                            'created_at': self.stamp()})
+                            'created_at': when or self.stamp()})
+        self.timeline.append(('comment', ident, by, self.people[-1]['created_at']))
         return ident
 
-    def add(self, name, by=TRUSTED):
+    def add(self, name, by=TRUSTED, when=None):
         self.labels[7].add(name)
-        self.events.append(('labeled', name, by, self.stamp()))
+        self.event('labeled', name, by, when or self.stamp())
 
-    def remove(self, name, by=TRUSTED):
+    def remove(self, name, by=TRUSTED, when=None):
         self.labels[7].discard(name)
-        self.events.append(('unlabeled', name, by, self.stamp()))
+        self.event('unlabeled', name, by, when or self.stamp())
 
     def edit_labels(self, number, add=(), remove=()):
         current = self.labels.get(number, set())
-        self.events += [('unlabeled', n, self.labeler, self.stamp()) for n in remove
-                        if n in current]
-        self.events += [('labeled', n, self.labeler, self.stamp()) for n in add
-                        if n not in current]
+        for name in remove:
+            if name in current:
+                self.event('unlabeled', name, self.labeler, self.stamp())
+        for name in add:
+            if name not in current:
+                self.event('labeled', name, self.labeler, self.stamp())
         super().edit_labels(number, add, remove)
 
     def issue(self, number):
@@ -90,7 +101,7 @@ class ChoiceGH(FakeGH):
                     labeled=[(n, b, a) for kind, n, b, a in self.events if kind == 'labeled'],
                     unlabeled=[(n, b, a) for kind, n, b, a in self.events
                                if kind == 'unlabeled'],
-                    label_events=list(self.events))
+                    label_events=list(self.events), timeline=list(self.timeline))
 
     def labeled_events(self, number):
         return [{'label': n, 'by': b, 'at': a} for kind, n, b, a in self.events
@@ -124,10 +135,10 @@ class ChoiceGH(FakeGH):
         return {n for n in self.labels[7] if n.startswith('impl:')}
 
 
-def dispatcher(gh, cfg=CFG, runner=None, logs=None):
+def dispatcher(gh, cfg=CFG, runner=None, logs=None, choice_start=None):
     return Dispatcher(cfg, gh, FakeWS(), runner or FakeRunner(implemented()),
                       log=(logs.append if logs is not None else lambda m: None),
-                      clock=gh.clock)
+                      clock=gh.clock, choice_start=choice_start)
 
 
 class CommandTests(unittest.TestCase):
@@ -482,7 +493,7 @@ class TickTests(unittest.TestCase):
         # An issue without agent:ready nor impl: labels; the command is an hour older than the
         # start, far past the margin of the comments read again.
         gh = ChoiceGH()
-        gh.labels[7], gh.events = set(), []
+        gh.labels[7], gh.events, gh.timeline = set(), [], []
         gh.command('/devloop agent implementer codex')
         gh.t += 3600
         d = dispatcher(gh)
@@ -518,13 +529,69 @@ class TickTests(unittest.TestCase):
         d = dispatcher(gh)
         d._settle_choice(7)
         when = gh.stamp()
-        gh.events += [('unlabeled', 'impl:codex', TRUSTED, when),
-                      ('labeled', 'impl:codex', TRUSTED, when)]
+        gh.remove('impl:codex', when=when)
+        gh.add('impl:codex', when=when)
         records, labels = d._settle_choice(7)
         self.assertEqual([(r['key'], r.get('event')) for r in records],
                          [('codex-implementer', None), ('', 'unlabeled'),
                           ('codex-implementer', 'labeled')])
         self.assertEqual((labels, gh.impl()), ({'impl:codex'}, {'impl:codex'}))
+
+    def test_a_command_and_a_label_of_the_same_second_keep_their_order(self):
+        # The timeline orders the comments and the label events of the same second: the
+        # latest of the two decides, whichever it is.
+        for first, final in (('command', 'codex-implementer'), ('label', 'claude-implementer')):
+            with self.subTest(first=first):
+                gh = ChoiceGH()
+                d = dispatcher(gh)
+                d._agent_choices()
+                when = gh.stamp()
+                if first == 'command':
+                    gh.command('/devloop agent implementer claude', when=when)
+                    gh.add('impl:codex', when=when)
+                else:
+                    gh.add('impl:codex', when=when)
+                    gh.command('/devloop agent implementer claude', when=when)
+                d._agent_choices()
+                self.assertEqual(agentchoice.current_key(gh.records()), final)
+                self.assertEqual(gh.records()[-1]['source'],
+                                 'label' if first == 'command' else 'command')
+                self.assertEqual(gh.impl(), {agentchoice.label_of(final)})
+
+    def test_the_events_after_the_migration_count_without_a_record(self):
+        # The first tick makes the migration and writes nothing; the events after it are
+        # requests like any other, even with no record yet on the issue.
+        gh = ChoiceGH()
+        d = dispatcher(gh)
+        d._agent_choices()
+        self.assertEqual(gh.records(), [])
+        gh.command('/devloop agent implementer codex')
+        gh.add('impl:claude')
+        gh.remove('impl:claude')
+        d._agent_choices()
+        self.assertEqual([(r['key'], r['source'], r.get('event'), r.get('migrated'))
+                          for r in gh.records()],
+                         [('codex-implementer', 'command', None, None),
+                          ('claude-implementer', 'label', 'labeled', None),
+                          ('', 'label', 'unlabeled', None)])
+        self.assertEqual(gh.impl(), set())
+
+    def test_a_restart_does_not_make_the_migration_again(self):
+        # The time of the migration is kept in the state_dir: the events written while devloop
+        # was stopped are requests like any other.
+        with tempfile.TemporaryDirectory() as state:
+            gh = ChoiceGH()
+            dispatcher(gh, choice_start=ChoiceStart(state))._agent_choices()
+            self.assertEqual(gh.records(), [])
+            gh.command('/devloop agent implementer codex')
+            gh.add('impl:claude')
+            gh.remove('impl:claude')
+            gh.t += 3600
+            dispatcher(gh, choice_start=ChoiceStart(state))._agent_choices()
+            self.assertEqual([r['key'] for r in gh.records()],
+                             ['codex-implementer', 'claude-implementer', ''])
+            self.assertEqual(gh.impl(), set())
+            self.assertEqual(ChoiceStart(state).at('2099-01-01T00:00:00Z'), at(1000))
 
     def test_a_busy_issue_waits(self):
         gh = ChoiceGH()

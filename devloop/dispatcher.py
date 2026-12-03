@@ -238,7 +238,7 @@ from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approva
 from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
 from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, MainAlerts,
                             _of_check)
-from .dispatch_choice import ChoiceMixin
+from .dispatch_choice import ChoiceMixin, ChoiceStart
 from .dispatch_conclave import ConclaveMixin
 from .dispatch_merge import MergeMixin
 from .dispatch_preflight import PreflightMixin
@@ -1176,7 +1176,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def __init__(self, cfg, gh: Backend, ws, runner, log=print, identities=None, activity=None,
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
-                 main_alerts=None, pending_pushes=None, notifier=None, test_cost=None):
+                 main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
+                 choice_start=None):
         self.cfg = cfg
         # The history of the cost of the local tests and its alerts (#761,
         # ``testcost.History``), in ``state_dir`` from ``devloop``; None: no measure is kept nor
@@ -1216,6 +1217,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._choice_watch = ()
         self._choice_ignored = set()
         self._choice_done = set()
+        # The time of the migration of the impl: labels of before (``ChoiceStart``): in
+        # ``state_dir`` from ``devloop``, in memory without it.
+        self.choice_start = choice_start if choice_start is not None else ChoiceStart()
         # The pushes of a step's branch that failed twice for a transient error of the remote
         # (#645, ``PendingPushes``), by issue or PR, for a retry that pushes the commits of the
         # turn again without a new turn: in ``state_dir`` from ``devloop``, so that a restart

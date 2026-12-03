@@ -28,6 +28,7 @@ from .context import both_labels_warning, label_transition
 from .dispatch_actions import PendingPushes
 from .dispatch_advisory import AdvisoryFailures, AdvisoryResults
 from .dispatch_base import MainAlerts
+from .dispatch_choice import ChoiceStart
 from .dispatcher import (Dispatcher, TickLog, Workers, ensure_labels, pr_counts_line,
                          pr_status_line)
 from .github import GH_TMP_DIR, GitHub, GitHubError
@@ -557,6 +558,7 @@ def build(args):
                             advisory_failures=AdvisoryFailures(state),
                             main_alerts=MainAlerts(state),
                             pending_pushes=PendingPushes(state),
+                            choice_start=ChoiceStart(state),
                             test_cost=testcost.History(state),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,
                                                       log=tick_log),

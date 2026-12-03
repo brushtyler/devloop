@@ -843,15 +843,19 @@ rifiutata") that ends with an `agent-choice` marker:
 | `source` | `command` for `/devloop agent implementer`, `label` for an `impl:<kind>` label |
 | `comment` | with `source` `command`: the id of the comment of the command |
 | `label`, `event` | with `source` `label`: the label and its event, `labeled` (a request for its agent) or `unlabeled` (the label of the choice in effect removed: the default) |
-| `migrated` | optional, `true`: a label of before P12-2, read the first time the issue had no record |
+| `migrated` | optional, `true`: a label of before P12-2, which the issue had when the dispatcher first answered the choices, before any record |
 | `outcome` | `chosen`, or `refused` (the record in effect does not change) |
 | `refusal` | why a request is refused, in the project's language; `''` when chosen |
 
 The record in effect is the latest `chosen` one; the `impl:` labels of the issue are its
 projection (the label of its key, or none). A command is answered once, by the id of its comment;
 a label event once, by its label, event, time and author, and only from the time of the latest
-record on. Before the first record, the `impl:` labels the issue has, each with its latest
-`labeled` event, are the requests (the migration of the labels of before). An event of whoever may
+record on. Before the first record, the `impl:` labels the issue had when the dispatcher first
+answered the choices (a time kept in `<state_dir>/agent-choice-start.json`), each with its latest
+`labeled` event, are requests (the migration of the labels of before), and so is every label
+event after that time. The requests are answered in the order of the issue's timeline, comments
+and label events together, which also orders a command and a label event of the same second. An
+event of whoever may
 not choose (anyone but the trusted users and the supervisor where its labels count) is never a
 request. An `agent-choice` record counts only from the dispatcher's identity.
 

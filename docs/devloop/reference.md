@@ -3221,18 +3221,25 @@ data the takeover reads for it.
   author may not choose the implementer of this issue`), as for `capacity`.
 - **When it holds.** At the takeover: a choice made later does not change an implementation
   already started nor an open PR, which keep the implementer of their marker.
-- **The labels of before.** The first time the dispatcher reads an issue without any
-  `agent-choice` record, the `impl:` labels it has, each counted by the rules of before (its
-  latest `labeled` event comes from whoever may choose), are requests with source `label`,
-  oldest first, checked like any other; the answer says that the label of before counts as the
-  choice.
-- **When it is read.** At each tick, before the snapshot: at the first tick of the process the
-  ready issues and those with an `impl:` label; then the issues whose `impl:` labels changed
-  since the previous tick, those with a `/devloop agent` comment written or edited since then
-  (with a margin of 5 minutes), and those not answered because of an error of GitHub. The names
-  of the `impl:` labels are those of the repository, read once per process, of the implementers
-  configured, of the labels seen on the ready issues and of those the projection created. The
-  takeover answers the issue it takes first. A dry run answers nothing.
+- **The labels of before.** The migration is made once, at the first tick of the dispatcher with
+  the command: its time is kept in `<state_dir>/agent-choice-start.json`, so that a restart does
+  not make it again. For an issue without any `agent-choice` record, the `impl:` labels it had at
+  that time, each counted by the rules of before (its latest `labeled` event comes from whoever
+  may choose), are requests with source `label`, oldest first, checked like any other; the answer
+  says that the label of before counts as the choice. Every label event after that time is a
+  request like any other, even while the issue has no record yet.
+- **The order.** The requests of an issue are answered in the order of its timeline, comments and
+  label events together: within the same second too, the later of a command and a label decides.
+- **When it is read.** At each tick, before the snapshot. At the first tick of the process: the
+  ready issues, those with an `impl:` label (of the repository, of the implementers configured,
+  or seen on a ready issue), and every open issue whose comments hold a `/devloop agent` command
+  or an `agent-choice` record, so that a command written while devloop was stopped is answered,
+  however long ago. Then: the issues with a `/devloop agent` comment written or edited since the
+  previous read (with a margin of 5 minutes); the open issues updated since then (GitHub's
+  `since`, with the same margin) whose `impl:` label events are not answered yet, even when their
+  labels end as they were, such as a label added and removed between two ticks; and those not
+  answered because of an error of GitHub. The takeover answers the issue it takes first. A dry
+  run answers nothing.
 
 The answers, in the project's [language](#language-of-the-texts), each with its `agent-choice`
 record; every one says the scope, `only #<issue>` («solo per #N»):

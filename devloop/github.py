@@ -29,14 +29,17 @@ _ISSUE_HISTORY = (
     'repository(owner:$owner,name:$name){'
     'issue(number:$number){title body author{__typename login} lastEditedAt '
     'editor{__typename login} '
-    'timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,RENAMED_TITLE_EVENT],first:100,'
-    'after:$after){'
+    'timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,RENAMED_TITLE_EVENT,ISSUE_COMMENT],'
+    'first:100,after:$after){'
     'pageInfo{hasNextPage endCursor} nodes{__typename '
     '... on LabeledEvent{createdAt actor{__typename login} label{name}} '
     '... on UnlabeledEvent{createdAt actor{__typename login} label{name}} '
-    '... on RenamedTitleEvent{createdAt actor{__typename login}}}}}}}')
+    '... on RenamedTitleEvent{createdAt actor{__typename login}} '
+    '... on IssueComment{databaseId createdAt author{__typename login}}}}}}}')
 # The events of a label in ``GitHub.issue_history``, by their GraphQL type.
 _LABEL_EVENTS = {'LabeledEvent': 'labeled', 'UnlabeledEvent': 'unlabeled'}
+# A comment in the ``timeline`` of ``GitHub.issue_history``.
+_COMMENT = 'comment'
 # The most pages ``GitHub.issue_history`` reads (#483): far more than any issue has. Past them
 # the read is incomplete.
 _HISTORY_PAGES = 100
@@ -384,12 +387,14 @@ class GitHub:
 
     def issue_history(self, number):
         """Title, body and who changed them, with their history: ``{title, body, author,
-        last_edited_at, editor, labeled, unlabeled, label_events, renamed, complete}``.
-        ``labeled`` and ``unlabeled`` (the removals, ADR 0012, P12-2) are lists of ``(label,
-        login, at)`` and ``renamed`` of ``(login, at)``, oldest first; ``label_events`` holds
-        both as ``(event, label, login, at)``, ``event`` ``labeled`` or ``unlabeled``, in the
-        order of the timeline, which also orders the events of the same second. Logins are in
-        REST form (``graphql_login``): an app is ``<slug>[bot]``.
+        last_edited_at, editor, labeled, unlabeled, label_events, timeline, renamed,
+        complete}``. ``labeled`` and ``unlabeled`` (the removals, ADR 0012, P12-2) are lists of
+        ``(label, login, at)`` and ``renamed`` of ``(login, at)``, oldest first;
+        ``label_events`` holds both as ``(event, label, login, at)``, ``event`` ``labeled`` or
+        ``unlabeled``, in the order of the timeline, which also orders the events of the same
+        second; ``timeline`` holds them with the comments, ``('comment', id, login, at)``, in
+        that order, which also orders a comment and a label event of the same second. Logins
+        are in REST form (``graphql_login``): an app is ``<slug>[bot]``.
 
         The events are read forwards, 100 at a time, up to the last page (#483). The text is
         the one of the last read, so it is never older than the events read before it.
@@ -427,6 +432,12 @@ class GitHub:
             'label_events': [(_LABEL_EVENTS[n['__typename']], (n.get('label') or {}).get('name'),
                               graphql_login(n['actor']), n['createdAt'])
                              for n in nodes if n['__typename'] in _LABEL_EVENTS],
+            'timeline': [(_LABEL_EVENTS[n['__typename']], (n.get('label') or {}).get('name'),
+                          graphql_login(n['actor']), n['createdAt'])
+                         if n['__typename'] in _LABEL_EVENTS
+                         else (_COMMENT, n.get('databaseId'), graphql_login(n.get('author')),
+                               n['createdAt'])
+                         for n in nodes if n['__typename'] in (*_LABEL_EVENTS, 'IssueComment')],
             'renamed': [(graphql_login(n['actor']), n['createdAt'])
                         for n in nodes if n['__typename'] == 'RenamedTitleEvent'],
             'complete': complete,

@@ -84,7 +84,8 @@ The choice of the implementer of an issue (ADR 0012, P12-2) reads both in the sa
 time: among them, those whose `impl:` labels were added or removed since its previous read, even
 when they end as they were. `Tracker.issue_history` gives these events, `labeled` and
 `unlabeled`, also together in the order of the timeline (`label_events`), which orders the
-events of the same second.
+events of the same second, and with the comments in that order (`timeline`), which orders a
+command and a label event of the same second.
 
 `CodeReview.find_pr` (#362) reads a PR in any state, or None when the number is an issue: the
 dispatcher uses it for a legacy turn imported from `ledger-open-turns.json` whose PR is not among

@@ -14,11 +14,12 @@ D1 (c)): role, key ('' for the default), scope (``issue``: only this issue, clar
 who, when, reason, source (``command`` or ``label``) and outcome. An ``impl:<kind>`` label added
 by whoever may choose is a request with source ``label``, validated in the same way, and the
 label of the choice in effect removed by whoever may choose counts as ``default``; the latest
-event, command or label, decides. ``replay`` turns the events not answered yet into the records
-to write, in their order; ``projection`` is the ``impl:`` label the record in effect shows. The
-first time an issue is read without any record (the migration of the labels of before), its
-``impl:`` labels that count by the rules of before (the latest ``labeled`` event comes from
-whoever may choose) are requests with source ``label``.
+event, command or label, decides, in the order of the timeline. ``replay`` turns the events not
+answered yet into the records to write, in their order; ``projection`` is the ``impl:`` label
+the record in effect shows. The migration of the labels of before: for an issue without any
+record, the ``impl:`` labels it had when the dispatcher first answered the choices (``start``),
+each counted by the rules of before (its latest ``labeled`` event comes from whoever may choose),
+are requests with source ``label``; every event after that time is a request like any other.
 
 Every choice passes ``choice.check`` when it is made; the takeover checks the record in effect
 again, with the outcome of before (``planning.implementer_decision``).
@@ -45,6 +46,9 @@ LABEL_COLOR = '5319e7'
 MAX_REASON = 2000
 _KIND_NAME = re.compile(r'[a-z][a-z0-9_]*')
 _SUFFIX = f'-{IMPLEMENTER}'
+# The place in the timeline of a command whose comment the timeline read lacks: after every
+# label event of its second (``pending``).
+_LATE = float('inf')
 
 TEXTS = Catalog(
     en={
@@ -270,44 +274,61 @@ def _answered(records):
     return comments, events
 
 
-def pending(records, commands, events, labels):
-    """The events not answered yet, oldest first, as ``(at, order, kind, data)``.
+def pending(records, commands, events, labels, start=None):
+    """The events not answered yet, oldest first, as ``(at, seq, kind, data)``.
 
     ``commands``: the ``/devloop agent`` comments of the issue (``{id, by, at, command}``);
     ``events``: the ``labeled`` and ``unlabeled`` events of its ``impl:`` labels (``{event,
-    label, by, at}``, oldest first); ``labels``: its labels now. A command is pending until a
-    record names its comment. Without any record (the migration of the labels of before) the
-    label requests are the latest ``labeled`` event of each ``impl:`` label the issue has now;
-    after a record, the events at or after the time of the latest record that no record
-    answers."""
+    label, by, at}``, oldest first); ``labels``: its labels now; ``start``: the time of the
+    migration of the labels of before (``dispatch_choice.ChoiceStart``), None for now. A
+    command is pending until a record names its comment. Without any record, the label
+    requests of the migration are the latest ``labeled`` event of each ``impl:`` label the
+    issue had at ``start`` (read from the events up to it; without ``start``, those it has
+    now), and every event after ``start`` is a request; after a record, the events at or after
+    the time of the latest record that no record answers. The events of the same second keep
+    the order of the timeline (``seq``, the place of a command or of a label event in it): a
+    command without it comes after the label events of its second, in the order of the
+    comments."""
     comments, answered = _answered(records)
-    found = [(c['at'], 1, COMMAND, c) for c in commands if c['id'] not in comments]
+    found = [(c['at'], c.get('seq', _LATE), COMMAND, c) for c in commands
+             if c['id'] not in comments]
+    placed = [(e['at'], e.get('seq', i), LABEL, e) for i, e in enumerate(events)]
     if not records:
-        latest = {}
-        for event in events:
+        latest, had = {}, set()
+        for item in placed:
+            event = item[3]
+            if start is not None and event['at'] > start:
+                continue
             if event['event'] == LABELED:
-                latest[event['label']] = event
-        found += [(e['at'], 0, LABEL, dict(e, migrated=True)) for name, e in latest.items()
-                  if name in labels]
+                latest[event['label']] = item
+                had.add(event['label'])
+            else:
+                had.discard(event['label'])
+        if start is None:
+            had = set(labels)
+        found += [(at, seq, kind, dict(e, migrated=True))
+                  for name, (at, seq, kind, e) in latest.items() if name in had]
+        found += [item for item in placed if start is not None and item[0] > start]
     else:
         mark = max(r.get('at') or '' for r in records)
-        found += [(e['at'], 0, LABEL, e) for e in events
-                  if e['at'] >= mark
-                  and (e['label'], e['event'], e['at'], e['by']) not in answered]
+        found += [item for item in placed
+                  if item[0] >= mark
+                  and (item[3]['label'], item[3]['event'], item[0], item[3]['by'])
+                  not in answered]
     return sorted(found, key=lambda item: (item[0], item[1]))
 
 
-def replay(cfg, number, records, commands, events, labels, may_choose):
+def replay(cfg, number, records, commands, events, labels, may_choose, start=None):
     """``(written, ignored)``: the records to write for the events not answered yet
-    (``pending``), in their order, from the record in effect; and the commands of whoever may
-    not choose (``may_choose(login)`` false), ignored, for the log. The latest event decides:
-    a request that does not change the choice (the label of the choice in effect, the removal
-    of another label) writes nothing."""
+    (``pending``, with ``start``), in their order, from the record in effect; and the commands
+    of whoever may not choose (``may_choose(login)`` false), ignored, for the log. The latest
+    event decides: a request that does not change the choice (the label of the choice in
+    effect, the removal of another label) writes nothing."""
     t = TEXTS.texts(getattr(cfg, 'language', ENGLISH))
     current = current_key(records)
     mark = max((r.get('at') or '' for r in records), default='')
     written, ignored = [], []
-    for at, _, kind, data in pending(records, commands, events, labels):
+    for at, _, kind, data in pending(records, commands, events, labels, start):
         if not may_choose(data['by']):
             if kind == COMMAND:
                 ignored.append(data)
