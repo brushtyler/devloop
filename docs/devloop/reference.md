@@ -2705,9 +2705,11 @@ the key everything runs as before.
   dispatcher as before, the exit status is the command's, and arguments are not expanded
   (`--expand-environment=no`). Its properties: `User=` the agent user; `WorkingDirectory=` the
   worktree; `NoNewPrivileges=yes` (`crontab`, `at`, `sudo` and setuid binaries give nothing);
-  `PrivatePIDs=yes` with `ProtectProc=invisible` and `ProcSubset=pid` (a `/proc` of its own: a
+  `PrivatePIDs=yes` with `ProtectProc=invisible` and `ProcSubset=all` (a `/proc` of its own: a
   turn neither sees the processes of another turn nor reaches its `/tmp` or working directory
-  through `/proc/<pid>/root` and `/proc/<pid>/cwd`); `PrivateIPC=yes` and a private `/dev/shm`;
+  through `/proc/<pid>/root` and `/proc/<pid>/cwd`; `/proc/sys` and the other entries of the
+  system stay readable, since bwrap, the sandbox of codex, reads `/proc/sys` for its user
+  namespace, #810); `PrivateIPC=yes` and a private `/dev/shm`;
   `/tmp` and `/var/tmp` bound from a directory of the turn on disk, `<state_dir>/turn-tmp/<unit>`
   (`turn-tmp` is root's, `0700`; the two directories the agent user's, `0700`), created by the
   helper before the unit and removed after it, whatever its result (D8: what a turn leaves in
@@ -2749,7 +2751,12 @@ the key everything runs as before.
 - **Checks of the host.** `ops/host/check-host.sh` checks systemd 257 or later, the helper and
   the slice as the parameters compose them, `turn-tmp` root's `0700` with no directory of a
   finished turn, and the key in the overlay; without `--read-only` and `--dry-run` it starts
-  probe units with the helper: the three CLIs and the sandbox of codex, the test command, a
+  probe units with the helper: the three CLIs, the sandbox of codex (`codex -c
+  sandbox_mode="workspace-write" sandbox`, since codex 0.169 refuses `--full-auto` there, with
+  the forms of the versions before 0.169 and their `--full-auto` only as a fallback, runs a write in
+  the worktree of the unit, which must succeed, and one in a second probe worktree, which the
+  agent user writes outside the sandbox and which must fail: a write outside the worktree that
+  succeeds fails the probe), the test command, a
   process detached with `setsid` that must not survive, `/tmp`, `/var/tmp` and `/dev/shm`
   gone with the unit, `crontab` and `at` refused, an allocation over a small fixed probe limit
   that must end in `Result=oom-kill` (`turn-unit.sh oom-probe`, so that the probe does not take
