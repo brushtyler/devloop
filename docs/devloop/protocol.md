@@ -209,9 +209,10 @@ in conflict on sensitive paths included. Any other start error is not retried, a
 from depending on an update in progress, see the recommendation under
 [Installation as a dedicated user](guide.md#installation-as-a-dedicated-user).
 
-With an agent user, a turn whose directories of the CLIs hold an entry that is not in the list
-of the code (#517: unknown, of another type, a sealed entry that is not root's), or cannot be
-listed, is refused before its CLI starts, and is an escalation of class `configuration` to the
+With an agent user, a turn whose directories of the CLIs (#517), or the root of whose home
+(#792: the sealed files of the shell and of start-up, `HOME_SEALED`, and the entries of
+`HOME_ALLOWED`), hold an entry that is not in the lists of the code (unknown, of another type, a
+sealed entry that is not root's), or cannot be listed, is refused before its CLI starts, and is an escalation of class `configuration` to the
 operator that names the entry, whatever the step, a sync included, also after other models of
 the chain were tried ([Agent user](guide.md#agent-user)).
 
