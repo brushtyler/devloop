@@ -82,7 +82,7 @@ already say why it stays whole gets no such gap.
 
 Check that the implementer can complete the work without questions and without people:
 
-- the decisions it needs are taken, in the issue, in its comments, in an ADR or in the decisions
+- the decisions it needs are taken, in the issue, in its comments{{?adr_dir:, in an ADR}} or in the decisions
   of the operator below;
 - the commands and the access it needs are among those a turn allows: the commands the
   implementer is admitted to run (`write_args` or `write_commands`), with no root and nothing done
