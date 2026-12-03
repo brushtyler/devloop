@@ -1147,9 +1147,12 @@ class ActionsMixin:
             return
         if receipt['level'] == ZERO_LEVEL:
             return self._promote_zero(pr, receipt)
-        if len(receipt['reviewers']) < receipt['level']:
-            return self._escalate_level(pr, receipt)
         latest = current_round(pr.reviews)
+        if len(receipt['reviewers']) < receipt['level'] and self._open_round(pr, latest):
+            # Not enough for the round open on this head. A new round (a rereview, a fix, no
+            # round yet) checks the sufficiency below, with the choice in effect now (ADR
+            # 0012, P12-3): the set of its old round may name a reviewer no longer admitted.
+            return self._escalate_level(pr, receipt)
         bases = self._base_checks(latest, receipt, paths) if self._open_round(pr, latest) else None
         if bases and any(c['outcome'] == 'conflict' for c in bases):
             # Neither continued nor restarted: the sync merges the base and changes the head,

@@ -563,6 +563,26 @@ class RoundTests(unittest.TestCase):
         d._do_review(change)
         self.assertNotIn(AGY, [call[0] for call in runner.calls])
 
+    def test_a_new_round_applies_the_new_choice_before_checking_it(self):
+        # The old round of the head recorded agy-reviewer, since removed from the pool; a
+        # trusted user chooses codex and asks for a rereview of the same head. The new round
+        # applies the choice before checking whether it is enough: no escalation.
+        cfg = dataclasses.replace(CFG, reviewers=(CLAUDE, CODEX))
+        gh = PRGH()
+        runner = FakeRunner(raw_review('approve'))
+        d = Dispatcher(cfg, gh, FakeWS(), runner, log=lambda m: None,
+                       identities=RoleIdentities(gh))
+        change = the_pr(gh)
+        change.reviews = [dict(round_record(AGY, change.head_sha, self.AGY_SET), summary='s')]
+        change.rereview = True
+        gh.command('/devloop agent reviewers codex')
+        d._settle_pr_reviewers(change)
+        self.assertEqual(change.reviewer_choice['keys'], [CODEX])
+        self.assertEqual(d._select(change, 1, fresh=True), ([CODEX], ''))
+        d._do_review(change)
+        self.assertEqual([call[0] for call in runner.calls], [CODEX])
+        self.assertNotIn(cfg.labels.needs_operator, gh.labels[100])
+
     def test_the_other_prs_do_not_change(self):
         d = make(PRGH())
         chosen, other = the_pr(PRGH()), the_pr(PRGH())
