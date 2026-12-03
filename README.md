@@ -2,7 +2,7 @@
 
 **devloop** is for teams and maintainers who run a repository on GitHub and want AI agents to build changes without giving up control. Hand off GitHub issues to AI agents and get back pull requests that other agents have reviewed and whose tests have passed, while every decision that matters stays yours. Which issues to hand off, trust-policy changes, limit extensions, and (by default) merges remain under the explicit authority of an operator.
 
-Each issue goes through an implementer agent, independent reviewers, and fix rounds, with evidence recorded on GitHub. Supported agent backends: **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, **Antigravity (`agy`)** and **OpenRouter**. This repository is devloop's source: an installation on another repository pins one of its release tags (`SOURCE_REPO=brushtyler/devloop`, see the [quick start for a new project](docs/devloop/quickstart.md)).
+Each issue goes through an implementer agent, independent reviewers, and fix rounds, with evidence recorded on GitHub. Supported agent CLIs: **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, and **Antigravity (`agy`)**; devloop requires at least two agents from different providers ([author and reviewer independence](docs/devloop/reference.md#author-and-reviewer-independence)). This repository is devloop's source: an installation on another repository pins one of its release tags (`SOURCE_REPO=brushtyler/devloop`, see the [quick start for a new project](docs/devloop/quickstart.md)).
 
 ## How an issue becomes a merged PR
 
@@ -122,10 +122,11 @@ When devloop hits a failure, a round limit, or a decision reserved to the operat
 
 What devloop guarantees and what it does not:
 
+- **At least two agents from different providers are required.** One implements and another reviews; devloop does not work with a single agent ([author and reviewer independence](docs/devloop/reference.md#author-and-reviewer-independence)). This is a design choice for independent review that the project owner may relax on request: if you have one agent and want to use devloop, [open an issue](https://github.com/brushtyler/devloop/issues) with your case.
 - **Agent reviews do not replace operator judgment.** Independent reviewers check diffs, tests, and evidence, but trust-policy changes, reserved decisions, and (by default) merges stay with the operator. Issue text is model input: never label untrusted content with `agent:ready` ([Limits](docs/devloop/guide.md#limits)).
 - **Merges are explicit by default.** devloop leaves every merge to a human unless the operator enables a [merge mode](docs/devloop/guide.md#merge-modes) or coordinator reserved merge.
 - **Single Linux host, Python 3.11+.** devloop runs on a single Linux host, with Python 3.11 or later, the minimum supported version, using only the Python standard library. It is not a distributed scheduler, and one repository must never be configured on two hosts.
-- **Cost accounting is partial.** Claude reports CLI estimates and OpenRouter reports metered usage; subscription CLIs such as Codex do not report a cost (see [#43](https://github.com/brushtyler/devloop/issues/43) and [#14](https://github.com/brushtyler/devloop/issues/14)).
+- **Cost accounting is partial.** Claude reports CLI estimates; subscription CLIs such as Codex and Antigravity do not report a cost, and OpenRouter is not a supported backend (see [#43](https://github.com/brushtyler/devloop/issues/43) and [#14](https://github.com/brushtyler/devloop/issues/14)).
 - **Active on this repository and installable on others.** devloop develops this repository itself (`ops/host/ssdlc/project.toml` is its project-file example) and serves other repositories pinned to a release tag ([quick start](docs/devloop/quickstart.md)). Open work is tracked in [GitHub issues](https://github.com/brushtyler/devloop/issues).
 
 <a id="components"></a>

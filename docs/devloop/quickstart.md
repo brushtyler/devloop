@@ -41,6 +41,10 @@ The rules that hold for every project (ADR 0006, sections 3.6 and 3.8, decisions
 
 What you need:
 
+- **at least two supported agent CLIs from different providers** (`claude`, `codex`, `agy`):
+  devloop requires independent review and does not work with a single agent
+  ([Author and reviewer independence](reference.md#author-and-reviewer-independence)). OpenRouter is
+  not a supported backend and cannot be used as the second agent;
 - a host like the verified one (Ubuntu with `apt` and `systemd`, sudo 1.9 and not sudo-rs:
   [Piattaforma verificata](../../ops/README.md#piattaforma-verificata)), and `sudo` on it;
 - a checkout of devloop (`brushtyler/devloop`) of the operator on the host, from which every
@@ -48,6 +52,41 @@ What you need:
 - admin rights on `acme/widget`, to install the apps;
 - a tag of devloop to pin: the installation comes from that tag (the
   [installation's source](guide.md#installation-source)), not from the managed repository.
+
+### Which agents you need
+
+devloop runs three CLIs: **Claude Code** (`claude`), **OpenAI Codex** (`codex`), and
+**Antigravity** (`agy`). OpenRouter is not supported on `main`, so it cannot provide the second
+agent. By design, a reviewer is never the same agent in effect (`same_agent`: same CLI `kind`, same
+model name, or same provider) as an author of the PR: for example `claude-implementer` and
+`claude-reviewer` are the same agent, and `agy` with a `claude-*` model shares the `anthropic`
+provider with `claude`
+([Author and reviewer independence](reference.md#author-and-reviewer-independence)).
+
+| Role or level | Minimum agents | Example |
+|---|---|---|
+| Level 1 (default, 1 reviewer) | 2 agents from different providers: 1 implementer + 1 reviewer | `claude-implementer` + `codex-reviewer` (or `agy-reviewer` with Gemini) |
+| `preflight` (optional readiness check) | A reviewer key different from the implementer (`same_agent`); may be a reviewer already in the pool | `preflight = "codex-reviewer"` with `claude-implementer` (no third provider needed) |
+| Level 2 (`reviews:2`, `default_level = 2`, or sensitive paths; default `provider_quorum = false`) | 2 providers can suffice (3 providers are a sufficient combination, not the mandatory minimum): 1 implementer + 2 reviewers in `roles.reviewers` that are each independent of every author (`same_agent`, plus distinct GitHub identity and `(kind, model, effort)`) and `distinct` from each other (separate GitHub identities and different `(kind, model, effort, review_args)` — the two reviewers may share a provider or even the same CLI) | `claude-implementer` + two `codex` reviewers with different `effort` and separate GitHub Apps (minimum, 2 providers); or `claude-implementer` + `codex-reviewer` + `agy-reviewer` (3 providers, standard) |
+| Level 2 with `review_policy.provider_quorum = true` | 2 providers can suffice with one reviewer app per CLI: both reviewers must still be independent of every author in GitHub identity and `(kind, model, effort)` and `distinct` from each other, and at least one must be of another provider; the second may share the implementer's provider and CLI with a different `(kind, model, effort)` and its own GitHub App ([Reviewers by provider](reference.md#reviewers-by-provider-and-the-third-reviewer)) | `claude-implementer` (Opus, `[apps.implementer]`) + `codex-reviewer` (`[apps.codex]`) + `claude-reviewer` (Sonnet, `[apps.claude]`) |
+
+**What happens with only one agent:**
+
+- **Startup error** (`devloop: invalid config: …`): setting `roles.reviewers = []`, reusing the same
+  key without a role for implementer and reviewer, or putting an `-implementer` key in
+  `roles.reviewers` or `preflight` stops devloop at startup (`roles.reviewers: at least one agent
+  is required`, `roles: the reviewer must be a different agent from the implementer`, or
+  `roles.reviewers: 'claude-implementer' is a implementer key and serves only that role, not the
+  reviewer`).
+- **Escalation to `agent:needs-operator`**: with two role keys of the same agent or provider (for
+  example `claude-implementer` and `claude-reviewer`), devloop starts and then escalates — at
+  takeover if `preflight` is the same agent as the implementer (``The implementer of the issue
+  cannot be determined: the implementer chosen (`claude-implementer`, default) is the same agent as
+  the readiness check (`claude-reviewer`). A decision on who implements it is needed.``), or at the
+  first review tick after the PR opens with `## Review of level 1: the operator is needed` and
+  ``no configured reviewer is an agent other than the implementer of the PR (`claude-implementer`)``
+  (or `the reviewer pool (…) does not have enough: …` with `provider_quorum = true` or at level 2).
+  devloop neither reviews nor promotes the PR.
 
 The examples use `PROJECT=widget`, from which the scripts derive every name:
 
