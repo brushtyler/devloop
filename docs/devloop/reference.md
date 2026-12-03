@@ -3389,6 +3389,43 @@ of the command follows (`Reason: …`), and the `rev:` labels devloop changed. A
 projection creates has the description `Reviewer of the issue or the PR: <key> (/devloop agent
 reviewers)`.
 
+#### The labels of the agents
+
+Since P12-4 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#33-le-label-degli-agent-configurati-d4)
+(D4 (a) and (c)) `devloop setup` creates, besides devloop's other labels, one label for each
+agent admitted to a role chosen for an issue or a PR, the default's included:
+
+| Label | For | Color | Description |
+|---|---|---|---|
+| `impl:<kind>` | each key of the form `<kind>-implementer` among `roles.implementer`, the keys of `[roles.implementers]` and every `<kind>-implementer` | `5319e7` | `Implementer of the issue: <key> (/devloop agent implementer)` |
+| `rev:<kind>` | each key of the form `<kind>-reviewer` of `roles.reviewers` (or `roles.reviewer`) | `1d76db` | `Reviewer of the issue or the PR: <key> (/devloop agent reviewers)` |
+
+A key of another form (a key without a role, or `claude-findings`) has no label: no such key is
+chosen for an issue. The descriptions are in the project's
+[language](#language-of-the-texts); the names never change. The projection of a choice creates
+the label of an agent configured after the last `setup`, with the same description; neither
+`tick` nor `run` creates them at startup. `setup` lists them in its `labels ready:` line.
+
+**An agent removed from the configuration.** Its label stays: devloop deletes none, and renames
+none of the agents'. `setup` gives every `impl:` or `rev:` label of the repository that names an
+agent no longer admitted to its role (by kind, `impl:codex`, or by whole key,
+`impl:codex-implementer`) the description `Implementer of the issue: <kind>, agent not
+configured` (or `Reviewer of the issue or the PR: <kind>, agent not configured`), with the color
+above, and says so in its log: `labels: the labels of agents not configured <names> stay, with
+their description updated`. A label with those prefixes that names no agent is left alone. The
+issues and PRs that have the label keep it, and their choice in effect does not change: at the
+takeover an implementer no longer configured sends the issue to the operator as
+`configuration`, and at the round only the reviewers still in `roles.reviewers` count, as
+before.
+
+`devloop status` warns of the labels of the admitted agents the repository lacks, in one line:
+
+```text
+agent labels: missing impl:codex, rev:agy, of the admitted agents: `devloop setup` creates them, and so does the first choice that names the agent
+```
+
+and lists the choices that name an agent no longer admitted (next section).
+
 #### Implementer and reviewers in `devloop status`
 
 Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) `devloop
@@ -3435,9 +3472,22 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
   pending: at level 2 a second reviewer is needed …; the rounds use the set in effect`), and a
   line for each `rev:` label without the record that shows it and for each label of the records
   that is missing, which the next tick settles.
+- **The choices of agents no longer configured** (P12-4). After all the lines above, one line
+  for each open issue and each open devloop PR whose choice in effect names an agent no longer
+  admitted: the ready issues and the PRs above, and every other open issue, whatever its
+  labels: the `impl:` and `rev:` labels project the set pending, and a choice still in effect
+  may name an agent whose label the issue no longer has (a pair at level 2 with one of its
+  labels removed). For an issue, the implementer of its `agent-choice` record and the
+  reviewers of its set; for a PR, the reviewers of its set:
+
+  ```text
+  issue #12: its choice names the implementer codex-implementer, which is not configured: the takeover does not apply it and sends the issue to the operator as configuration
+  PR #34: its choice names the reviewers agy-reviewer, not configured in roles.reviewers: the rounds leave them out, and a set left without enough reviewers goes to the operator as before
+  ```
 
 Nothing in these lines is a decision: they read what the takeover and the round decide. The
-ready issues need one more read of GitHub each, their history, as at the takeover.
+ready issues need one more read of GitHub each, their history, as at the takeover, and every
+other open issue one, its comments.
 
 ### Reviewers by provider and the third reviewer
 

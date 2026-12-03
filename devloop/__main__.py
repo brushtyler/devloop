@@ -14,8 +14,8 @@ import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import (activity, direction, events, follow, notify, pin, redact, report, rest, runloop,
-               testcost, token, unavailability, watch)
+from . import (activity, agentlabels, direction, events, follow, notify, pin, redact, report,
+               rest, runloop, testcost, token, unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
 from .agentuser import check as check_isolation
@@ -1087,6 +1087,20 @@ def tracking_lines(cfg, gh):
     return lines
 
 
+def agent_label_lines(cfg, dispatcher, snap):
+    """The warnings of ``devloop status`` on the labels of the agents (ADR 0012, P12-4): the
+    labels of the admitted agents the repository lacks, and the open issues, other than the ready
+    ones of ``snap`` (``Dispatcher.choice_lines`` covers them), whose choice names an agent no
+    longer configured. Read only: ``devloop setup`` creates the labels, and the outcome of
+    ``status`` does not change."""
+    try:
+        names = dispatcher.gh.repo_labels()
+        return (agentlabels.missing_lines(cfg, names) + dispatcher.unconfigured_choice_lines(
+            [issue['number'] for issue in snap.ready_issues]))
+    except GitHubError as exc:
+        return [f'agent labels: not checked: {exc}']
+
+
 def agent_modes(cfg):
     """The modes of the turns each agent of ``cfg`` may run, by its roles (#697): ``write`` for
     the keys that may implement (``roles.implementer``, ``[roles.implementers]``, every
@@ -1449,12 +1463,13 @@ def _command(parser, args, argv, command, timeout):
         sys.exit(f'devloop: invalid config: {exc}')
 
     if args.command == 'setup':
-        note = ensure_labels(dispatcher.gh, cfg.labels, cfg.review_policy, cfg.language)
+        note = ensure_labels(dispatcher.gh, cfg.labels, cfg.review_policy, cfg.language, cfg)
         if note:
             log(f'labels: {note}')
         rp = cfg.review_policy
         log('labels ready: ' + ', '.join((*cfg.labels.all(), rp.label,
-                                          *((rp.zero_label,) if rp.zero_enabled() else ()))))
+                                          *((rp.zero_label,) if rp.zero_enabled() else ()),
+                                          *agentlabels.admitted_labels(cfg))))
         return
     if args.command == 'apps':
         failed = False
@@ -1543,6 +1558,8 @@ def _command(parser, args, argv, command, timeout):
             log(line)
         # ADR 0012, P12-1: the implementer and the reviewers in effect, with source and scope.
         for line in dispatcher.choice_lines(snap, reviews):
+            log(line)
+        for line in agent_label_lines(cfg, dispatcher, snap):  # P12-4: only warnings
             log(line)
         for action in plan(snap, planned):
             log(f'next: {action.kind} #{action.number}'
