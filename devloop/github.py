@@ -35,6 +35,8 @@ _ISSUE_HISTORY = (
     '... on LabeledEvent{createdAt actor{__typename login} label{name}} '
     '... on UnlabeledEvent{createdAt actor{__typename login} label{name}} '
     '... on RenamedTitleEvent{createdAt actor{__typename login}}}}}}}')
+# The events of a label in ``GitHub.issue_history``, by their GraphQL type.
+_LABEL_EVENTS = {'LabeledEvent': 'labeled', 'UnlabeledEvent': 'unlabeled'}
 # The most pages ``GitHub.issue_history`` reads (#483): far more than any issue has. Past them
 # the read is incomplete.
 _HISTORY_PAGES = 100
@@ -336,6 +338,15 @@ class GitHub:
                                 f'repos/{self.repo}/issues?labels={quote(label, safe="")}'
                                 '&state=all&per_page=100', '--jq', '.[].number')
 
+    def issues_updated_since(self, since):
+        """The numbers of the open issues, pull requests excluded, updated at ``since`` (ISO
+        8601, UTC) or later, read with REST page by page: a label added or removed updates an
+        issue, as a comment does (ADR 0012, P12-2)."""
+        return self._json_lines('api', '--paginate',
+                                f'repos/{self.repo}/issues?state=open&since={since}'
+                                '&per_page=100',
+                                '--jq', '.[] | select(.pull_request == null) | .number')
+
     def comments_since(self, since):
         """Conversation comments of every issue and PR created or edited at ``since`` (ISO 8601,
         UTC) or later, as ``{id, login, number, body, pull_request}``, ``pull_request`` True
@@ -373,10 +384,12 @@ class GitHub:
 
     def issue_history(self, number):
         """Title, body and who changed them, with their history: ``{title, body, author,
-        last_edited_at, editor, labeled, unlabeled, renamed, complete}``. ``labeled`` and
-        ``unlabeled`` (the removals, ADR 0012, P12-2) are lists of ``(label, login, at)`` and
-        ``renamed`` of ``(login, at)``, oldest first. Logins are in REST form
-        (``graphql_login``): an app is ``<slug>[bot]``.
+        last_edited_at, editor, labeled, unlabeled, label_events, renamed, complete}``.
+        ``labeled`` and ``unlabeled`` (the removals, ADR 0012, P12-2) are lists of ``(label,
+        login, at)`` and ``renamed`` of ``(login, at)``, oldest first; ``label_events`` holds
+        both as ``(event, label, login, at)``, ``event`` ``labeled`` or ``unlabeled``, in the
+        order of the timeline, which also orders the events of the same second. Logins are in
+        REST form (``graphql_login``): an app is ``<slug>[bot]``.
 
         The events are read forwards, 100 at a time, up to the last page (#483). The text is
         the one of the last read, so it is never older than the events read before it.
@@ -411,6 +424,9 @@ class GitHub:
             'unlabeled': [((n.get('label') or {}).get('name'), graphql_login(n['actor']),
                            n['createdAt'])
                           for n in nodes if n['__typename'] == 'UnlabeledEvent'],
+            'label_events': [(_LABEL_EVENTS[n['__typename']], (n.get('label') or {}).get('name'),
+                              graphql_login(n['actor']), n['createdAt'])
+                             for n in nodes if n['__typename'] in _LABEL_EVENTS],
             'renamed': [(graphql_login(n['actor']), n['createdAt'])
                         for n in nodes if n['__typename'] == 'RenamedTitleEvent'],
             'complete': complete,

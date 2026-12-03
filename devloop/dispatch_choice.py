@@ -3,12 +3,15 @@
 
 At each tick, before the snapshot, the dispatcher answers the choices of the implementer not
 answered yet (``_agent_choices``): the ``/devloop agent implementer`` commands and the
-``impl:<kind>`` labels added or removed. It reads the issues where something may have changed:
-at the first tick of the process the ready issues and those with an ``impl:`` label (the
-migration of the labels of before included); then those whose ``impl:`` labels changed since the
-previous tick, those with a comment written or edited since then that is a ``/devloop agent``
-command (``CHOICE_MARGIN``), and those it could not answer. The takeover answers the issue it
-takes first, so that the record it reads is the latest (``_settle_choice``).
+``impl:<kind>`` labels added or removed. It reads the issues where something may have changed.
+At the first tick of the process (``_choices_at_start``): the ready issues, those with an
+``impl:`` label (the migration of the labels of before included), and every open issue whose
+thread has a ``/devloop agent`` command or an ``agent-choice`` record, so that what was written
+while devloop was stopped, however long ago, is answered. Then: those with a comment written or
+edited since the previous tick that is a ``/devloop agent`` command, those updated since then
+with an ``impl:`` label event not answered yet, even when their labels end as they were
+(``CHOICE_MARGIN``), and those it could not answer. The takeover answers the issue it takes
+first, so that the record it reads is the latest (``_settle_choice``).
 
 Who may choose (section 3.6, D8 (a)): the trusted users, and the supervisor on the issues where
 its labels count (``label_admitters``); never the coordinator. The command of anyone else is
@@ -71,10 +74,17 @@ class ChoiceMixin:
     @staticmethod
     def _choice_events(history):
         """The ``labeled`` and ``unlabeled`` events of the ``impl:`` labels of an issue's
-        ``history``, oldest first, as ``{event, label, by, at}``."""
+        ``history``, oldest first, as ``{event, label, by, at}``. The events of the same second
+        keep the order of the timeline (``label_events``): a label removed and added back in
+        the same second ends added. A history without ``label_events`` gives the ``labeled``
+        events of each second before its ``unlabeled`` ones."""
+        raw = history.get('label_events')
+        if raw is None:
+            raw = [(kind, name, who, at) for kind in (LABELED, UNLABELED)
+                   for name, who, at in history.get(kind) or ()]
         events = [{'event': kind, 'label': name, 'by': who, 'at': at}
-                  for kind, key in ((LABELED, 'labeled'), (UNLABELED, 'unlabeled'))
-                  for name, who, at in history.get(key) or ()]
+                  for kind, name, who, at in raw if kind in (LABELED, UNLABELED)]
+        # ``sorted`` is stable: the same second keeps the order read.
         return sorted((e for e in events if isinstance(e['label'], str)
                        and e['label'].startswith(IMPLEMENTER_LABEL)
                        and isinstance(e['at'], str)), key=lambda e: e['at'])
@@ -87,14 +97,15 @@ class ChoiceMixin:
         is read again here."""
         issue = self.gh.issue(number)
         if str(issue.get('state') or 'OPEN').upper() != 'OPEN':
+            self._choice_counts.pop(number, None)
             return None, None
         comments = self.gh.issue_comments(number)
         history = self.gh.issue_history(number)
+        events = self._choice_events(history)
         labels = label_names(issue.get('labels') or [])
         records = self._choice_records(comments)
         written, ignored = replay(self.cfg, number, records, self._choice_commands(comments),
-                                  self._choice_events(history), labels,
-                                  self._may_choose(history.get('author')))
+                                  events, labels, self._may_choose(history.get('author')))
         for command in ignored:
             if command['id'] not in self._choice_ignored:
                 self._choice_ignored.add(command['id'])
@@ -118,13 +129,14 @@ class ChoiceMixin:
             self.gh.ensure_label(add[0], LABEL_COLOR,
                                  TEXTS.texts(self.cfg.language)('label_description',
                                                                 agent=current_key(after)))
-        if add and self._choice_names is not None:
-            self._choice_names |= set(add)
         if add or remove:
             self.gh.edit_labels(number, add=add, remove=remove)
             self.log(f'  issue #{number}: impl: labels '
                      + ', '.join([*(f'+{n}' for n in add), *(f'-{n}' for n in remove)])
                      + ', the projection of the choice in effect')
+        # The ``impl:`` events answered, with those of the projection just made: a later tick
+        # reads the issue again only for an event past them (``_choice_events_changed``).
+        self._choice_counts[number] = len(events) + len(add) + len(remove)
         return after, want
 
     def _agent_choices(self, busy=()):
@@ -134,34 +146,20 @@ class ChoiceMixin:
         that fails leaves everything to the next tick."""
         started = self.clock()
         try:
-            if self._choice_names is None:
-                # The repository's labels once per process; then those of the implementers
-                # configured and those seen on the ready issues.
-                self._choice_names = {n for n in self.gh.repo_labels()
-                                      if n.startswith(IMPLEMENTER_LABEL)}
-            ready = self.gh.issues_with_label(self.cfg.labels.ready)
-            self._choice_names |= {label_of(key) for key in admitted_keys(self.cfg)}
-            self._choice_names |= {n for raw in ready for n in label_names(raw.get('labels')
-                                                                           or [])
-                                   if n.startswith(IMPLEMENTER_LABEL)}
-            labelled = {}
-            for name in sorted(self._choice_names):
-                for raw in self.gh.issues_with_label(name):
-                    labelled.setdefault(raw['number'], set()).add(name)
             if self._choice_since is None:
-                todo = set(labelled) | {raw['number'] for raw in ready}
+                todo = self._choices_at_start()
             else:
-                seen = self._choice_labels
-                todo = {n for n in set(labelled) | set(seen)
-                        if labelled.get(n, set()) != seen.get(n, set())}
                 stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ',
                                       time.gmtime(self._choice_since - CHOICE_MARGIN))
-                todo |= {c['number'] for c in self.gh.comments_since(stamp)
-                         if not c.get('pull_request') and _is_id(c.get('number'))
-                         and c.get('id') not in self._choice_done | self._choice_ignored
-                         and not carries_record(c.get('body') or '')
-                         and parse_command(c.get('body')) is not None}
+                todo = {c['number'] for c in self.gh.comments_since(stamp)
+                        if not c.get('pull_request') and _is_id(c.get('number'))
+                        and c.get('id') not in self._choice_done | self._choice_ignored
+                        and not carries_record(c.get('body') or '')
+                        and parse_command(c.get('body')) is not None}
                 todo |= set(self._choice_watch)
+                todo |= {n for n in self.gh.issues_updated_since(stamp)
+                         if _is_id(n) and n not in todo
+                         and self._choice_events_changed(n, stamp)}
         except GitHubError as exc:
             self.log(f'agent choices: not read ({exc}); next tick')
             return
@@ -171,17 +169,42 @@ class ChoiceMixin:
                 watch.append(number)
                 continue
             try:
-                _, now = self._settle_choice(number)
+                self._settle_choice(number)
             except GitHubError as exc:
                 self.log(f'  issue #{number}: the choice of the implementer is not answered '
                          f'({exc}); next tick')
                 watch.append(number)
-                continue
-            if now is None:
-                labelled.pop(number, None)
-            elif now:
-                labelled[number] = set(now)
-            else:
-                labelled.pop(number, None)
-        self._choice_since, self._choice_labels = started, labelled
+        self._choice_since = started
         self._choice_watch = tuple(watch)
+
+    def _choices_at_start(self):
+        """The issues the first tick of the process reads: the ready ones, those with an
+        ``impl:`` label (of the repository, of the implementers configured, or seen on a ready
+        issue), and every open issue whose thread has a ``/devloop agent`` command or an
+        ``agent-choice`` record. Any other open issue has nothing to answer: without a record
+        only the ``impl:`` labels it has count (the migration)."""
+        names = {n for n in self.gh.repo_labels() if n.startswith(IMPLEMENTER_LABEL)}
+        names |= {label_of(key) for key in admitted_keys(self.cfg)}
+        ready = self.gh.issues_with_label(self.cfg.labels.ready)
+        names |= {n for raw in ready for n in label_names(raw.get('labels') or [])
+                  if n.startswith(IMPLEMENTER_LABEL)}
+        todo = {raw['number'] for raw in ready}
+        for name in sorted(names):
+            todo |= {raw['number'] for raw in self.gh.issues_with_label(name)}
+        for number in self.gh.open_issue_numbers():
+            if _is_id(number) and number not in todo:
+                comments = self.gh.issue_comments(number)
+                if self._choice_records(comments) or self._choice_commands(comments):
+                    todo.add(number)
+        return todo
+
+    def _choice_events_changed(self, number, stamp):
+        """Whether issue ``number``, updated since ``stamp``, has an ``impl:`` label event not
+        answered yet: past those its latest answer counted (``_choice_counts``), or, for an
+        issue not answered by this process, one at ``stamp`` or later. An event that leaves
+        the labels as they were counts too."""
+        events = self._choice_events(self.gh.issue_history(number))
+        known = self._choice_counts.get(number)
+        if known is not None:
+            return len(events) != known
+        return any(e['at'] >= stamp for e in events)

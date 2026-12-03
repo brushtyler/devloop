@@ -47,7 +47,7 @@ The dispatcher reaches GitHub through three ports, declared in `devloop/ports.py
 
 | Port | Methods |
 |---|---|
-| `Tracker` | issues and their history, comments of issues and PRs, labels: `issues_with_label`, `open_issue_numbers`, `issue`, `issue_history`, `issue_comments`, `pr_comments`, `comments_since`, `labelers`, `label_events`, `labeled_events`, `edit_labels`, `comment`, `close_issue`, `edit_comment`, `ensure_label`, `repo_labels`, `rename_label` |
+| `Tracker` | issues and their history, comments of issues and PRs, labels: `issues_with_label`, `open_issue_numbers`, `issues_updated_since`, `issue`, `issue_history`, `issue_comments`, `pr_comments`, `comments_since`, `labelers`, `label_events`, `labeled_events`, `edit_labels`, `comment`, `close_issue`, `edit_comment`, `ensure_label`, `repo_labels`, `rename_label` |
 | `CodeReview` | PRs and reviews: `open_prs`, `merged_prs`, `find_pr` (#362), `commit_prs` (#473), `branch_prs` (#384), `merge_state` (`clean`, `conflict` or `unknown`), `pr_head`, `pr_state`, `merge_pr`, `pr_reviews`, `create_pr`, `submit_review` |
 | `CI` | checks of a commit: `checks` (summarized by `summarize_checks`), `check_details`, `check_runs`, `failed_log`, `job_log` (#300), `rerun_failed_jobs` (#200) |
 
@@ -79,6 +79,12 @@ PR: with `[roles.coordinator]` the dispatcher reads the threads of the open issu
 snapshot, then the comments written since its previous snapshot, to find the coordinator's
 `/devloop authorize` on an issue whatever its labels
 ([Authorization by the coordinator](devloop/guide.md#authorization-by-the-coordinator)).
+The choice of the implementer of an issue (ADR 0012, P12-2) reads both in the same way, for the
+`/devloop agent` commands, and `Tracker.issues_updated_since`, the open issues updated since a
+time: among them, those whose `impl:` labels were added or removed since its previous read, even
+when they end as they were. `Tracker.issue_history` gives these events, `labeled` and
+`unlabeled`, also together in the order of the timeline (`label_events`), which orders the
+events of the same second.
 
 `CodeReview.find_pr` (#362) reads a PR in any state, or None when the number is an issue: the
 dispatcher uses it for a legacy turn imported from `ledger-open-turns.json` whose PR is not among

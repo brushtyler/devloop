@@ -1207,13 +1207,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._authorize_since = None
         self._authorize_watch = ()
         # The choices of the implementer of the issues (ADR 0012, P12-2, ``_agent_choices``):
-        # when the previous tick read them (None before the first), the names of the ``impl:``
-        # labels known (the repository's are read once per process), the ``impl:`` labels of
-        # each issue then, the issues to read again, the ignored commands already logged and the
-        # commands answered, by the ids of their comments.
+        # when the previous tick read them (None before the first), the number of ``impl:``
+        # label events of each issue after its latest answer, the issues to read again, the
+        # ignored commands already logged and the commands answered, by the ids of their
+        # comments.
         self._choice_since = None
-        self._choice_names = None
-        self._choice_labels = {}
+        self._choice_counts = {}
         self._choice_watch = ()
         self._choice_ignored = set()
         self._choice_done = set()

@@ -10,6 +10,7 @@ shows the source and the scope, and every label without a record or record witho
 """
 
 import dataclasses
+import datetime
 import unittest
 from unittest import mock
 
@@ -26,6 +27,8 @@ SUPERVISOR = 'supervisor[bot]'
 COORDINATOR = 'coordinator[bot]'
 STRANGER = 'stranger'
 CFG = dataclasses.replace(CHOICE, max_open_prs=10, max_actions_per_tick=10)
+# The time ``at(0)`` names, in seconds since the epoch.
+EPOCH = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc).timestamp()
 
 
 class ChoiceGH(FakeGH):
@@ -46,6 +49,10 @@ class ChoiceGH(FakeGH):
     def stamp(self):
         self.t += 10
         return at(self.t)
+
+    def clock(self):
+        """The dispatcher's clock: the time of the latest event."""
+        return EPOCH + self.t
 
     def command(self, body, by=TRUSTED):
         ident = len(self.people) + 1
@@ -82,7 +89,8 @@ class ChoiceGH(FakeGH):
         return dict(history, author=self.author,
                     labeled=[(n, b, a) for kind, n, b, a in self.events if kind == 'labeled'],
                     unlabeled=[(n, b, a) for kind, n, b, a in self.events
-                               if kind == 'unlabeled'])
+                               if kind == 'unlabeled'],
+                    label_events=list(self.events))
 
     def labeled_events(self, number):
         return [{'label': n, 'by': b, 'at': a} for kind, n, b, a in self.events
@@ -95,7 +103,14 @@ class ChoiceGH(FakeGH):
 
     def comments_since(self, since):
         return [{'id': c['id'], 'login': c['author']['login'], 'number': 7, 'body': c['body'],
-                 'pull_request': False} for c in self.people]
+                 'pull_request': False} for c in self.people if c['created_at'] >= since]
+
+    def issues_updated_since(self, since):
+        times = [a for *_, a in self.events] + [c['created_at'] for c in self.people]
+        return [7] if any(a >= since for a in times) else []
+
+    def open_issue_numbers(self):
+        return [7]
 
     # What the dispatcher answered.
     def records(self):
@@ -111,7 +126,8 @@ class ChoiceGH(FakeGH):
 
 def dispatcher(gh, cfg=CFG, runner=None, logs=None):
     return Dispatcher(cfg, gh, FakeWS(), runner or FakeRunner(implemented()),
-                      log=(logs.append if logs is not None else lambda m: None))
+                      log=(logs.append if logs is not None else lambda m: None),
+                      clock=gh.clock)
 
 
 class CommandTests(unittest.TestCase):
@@ -461,6 +477,54 @@ class TickTests(unittest.TestCase):
                                wraps=d._settle_choice) as settle:
             d._agent_choices()
             settle.assert_not_called()
+
+    def test_a_command_written_while_devloop_was_stopped_is_answered_at_the_start(self):
+        # An issue without agent:ready nor impl: labels; the command is an hour older than the
+        # start, far past the margin of the comments read again.
+        gh = ChoiceGH()
+        gh.labels[7], gh.events = set(), []
+        gh.command('/devloop agent implementer codex')
+        gh.t += 3600
+        d = dispatcher(gh)
+        d._agent_choices()
+        d._agent_choices()
+        self.assertEqual([(r['key'], r['source']) for r in gh.records()],
+                         [('codex-implementer', 'command')])
+        self.assertEqual(gh.impl(), {'impl:codex'})
+
+    def test_a_label_added_and_removed_between_two_ticks_is_answered(self):
+        gh = ChoiceGH()
+        gh.command('/devloop agent implementer codex')
+        d = dispatcher(gh)
+        d._agent_choices()
+        self.assertEqual(gh.impl(), {'impl:codex'})
+        # Between two ticks the labels end as they were.
+        gh.add('impl:claude')
+        gh.remove('impl:claude')
+        d._agent_choices()
+        self.assertEqual([(r['key'], r['source']) for r in gh.records()],
+                         [('codex-implementer', 'command'), ('claude-implementer', 'label'),
+                          ('', 'label')])
+        self.assertEqual(gh.impl(), set())
+        # The projection the dispatcher made is not read again as a change.
+        with mock.patch.object(Dispatcher, '_settle_choice',
+                               wraps=d._settle_choice) as settle:
+            d._agent_choices()
+            settle.assert_not_called()
+
+    def test_a_label_removed_and_added_back_in_the_same_second_keeps_its_order(self):
+        gh = ChoiceGH()
+        gh.command('/devloop agent implementer codex')
+        d = dispatcher(gh)
+        d._settle_choice(7)
+        when = gh.stamp()
+        gh.events += [('unlabeled', 'impl:codex', TRUSTED, when),
+                      ('labeled', 'impl:codex', TRUSTED, when)]
+        records, labels = d._settle_choice(7)
+        self.assertEqual([(r['key'], r.get('event')) for r in records],
+                         [('codex-implementer', None), ('', 'unlabeled'),
+                          ('codex-implementer', 'labeled')])
+        self.assertEqual((labels, gh.impl()), ({'impl:codex'}, {'impl:codex'}))
 
     def test_a_busy_issue_waits(self):
         gh = ChoiceGH()

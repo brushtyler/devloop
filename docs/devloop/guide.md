@@ -835,7 +835,10 @@ or the label `impl:codex`. The dispatcher answers at the next tick with an `agen
 on the issue, which says the scope, only that issue, and is the only data the takeover reads;
 the `impl:` labels show it: it adds the label of the agent chosen, creating it if needed, and
 removes the others. A label added by whoever may choose is a request like the command, without a
-reason, and the latest event, command or label, decides. A choice that breaks a constraint is
+reason, and the latest event, command or label, decides, in the order GitHub gives even
+within the same second. Every event counts, a label added and removed between two ticks
+included, and a command written while devloop was stopped is answered at the first tick, however
+long ago. A choice that breaks a constraint is
 refused, with why, and changes nothing; a refused label is removed. A reason that begins with
 the name of an admitted agent, as in `/devloop agent implementer codex claude`, is refused at
 once: the implementer is one agent. The label of anyone else is removed, the label of the

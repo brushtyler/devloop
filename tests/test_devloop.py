@@ -1887,8 +1887,10 @@ class GitHubAdapterTests(unittest.TestCase):
         self.assertEqual(gh.issue_history(7), {
             'title': 'T', 'body': 'B', 'author': 'a', 'last_edited_at': '2026-11-13T11:00:00Z',
             'editor': 'e', 'labeled': [('agent:ready', 'o', 't1')],
-            'unlabeled': [('impl:codex', 'o', 't3')], 'renamed': [(None, 't2')],
-            'complete': True})
+            'unlabeled': [('impl:codex', 'o', 't3')],
+            'label_events': [('labeled', 'agent:ready', 'o', 't1'),
+                             ('unlabeled', 'impl:codex', 'o', 't3')],
+            'renamed': [(None, 't2')], 'complete': True})
         self.assertEqual(len(self.calls), 1)
         self.assertIn('number=7', self.calls[0][0])
         self.assertNotIn('after=', ' '.join(self.calls[0][0]))
