@@ -61,6 +61,43 @@ gap is such a prerequisite, devloop does not hand the issue to the operator: wit
 known it adds them as native "blocked by" of the issue, which leaves the queue until they close;
 otherwise the supervisor finds the issues.
 
+## Size and split
+
+Estimate how large the work is. A pull request that is too large is hard to review well in one
+round. Propose to split the issue when:
+
+- you expect more than about 1,000 changed lines, tests and docs included;
+- the issue has more than 3 blocks of independent acceptance criteria;
+- the title joins two pieces of work ("… and …").
+
+Then list a `default_available` gap whose `proposed_default` is the split: child issues as
+vertical slices, each complete and verifiable on its own, with the order among them as
+dependencies; the operator creates them, or the supervisor when its delegations allow it. Write
+this proposal only in the gap and leave `split` empty for it: it is a proposal, not a block, and
+the operator may keep the issue whole. The implementation waits until a trusted comment accepts
+the split or decides, with a reason, to keep the issue whole. An issue whose text or comments
+already say why it stays whole gets no such gap.
+
+## Autonomy
+
+Check that the implementer can complete the work without questions and without people:
+
+- the decisions it needs are taken, in the issue, in its comments{{?adr_dir:, in an ADR}} or in the decisions
+  of the operator below;
+- the commands and the access it needs are among those a turn allows: the commands the
+  implementer is admitted to run (`write_args` or `write_commands`), with no root and nothing done
+  on the host;
+- the acceptance criteria can be verified with the tests of the repository.
+
+You do not see the permissions in force: the installation may override them, and the examples in
+the repository may differ from them. Judge from the constraints and the access that the issue and
+the repository declare, and do not certify the allowlists in force.
+
+When a part can be verified only on the host or by a person, and the issue does not already say
+how, list a `default_available` gap whose `proposed_default` is: the tests of the pull request
+cover the properties and the simulated verdicts, and the real verification is a step on the host
+(`host_step`) or a step of the operator (`operator_step`) that the pull request declares.
+
 ## Trust policy
 
 The operator decides a change to the trust policy on the issue, before anyone implements it, not
