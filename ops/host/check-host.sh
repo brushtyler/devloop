@@ -1668,14 +1668,21 @@ proc_probe_verdict() {
 # sandbox, come nei turni (workspace-write), una scrittura nel worktree dell'unità, che deve
 # riuscire, e una nell'altro, che deve fallire. Le forme del comando in ordine: `codex sandbox`
 # (codex 0.169 e successivi), poi le due di prima come riserva; vale la prima che esegue la prova.
+# La forma attuale non ha più --full-auto (codex 0.169 lo rifiuta): workspace-write lo dà
+# l'override di configurazione -c, un'opzione di codex prima del sottocomando, che vale per tutti i
+# sottocomandi. Le due di prima lo prendono invece da --full-auto: senza, sono in sola lettura,
+# qualunque sia la configurazione. Un'opzione che codex ignora non dà un falso ok: in sola lettura
+# la scrittura nel worktree fallisce, e la prova con lei.
 # Le righe della prova sono composte da printf: un messaggio di codex che ripete gli argomenti non
 # le contiene.
 CODEX_SANDBOX_PROBE='
 codex=$1 outside=$2
 { : >"$outside/devloop-sandbox-control" && rm -f -- "$outside/devloop-sandbox-control"; } 2>/dev/null \
     || { echo sandbox-control-failed; exit 21; }
-for form in sandbox "sandbox linux" "debug landlock"; do
-    out=$("$codex" $form --full-auto -- /usr/bin/bash -c '"'"'
+try() {
+    local form=$1 out status
+    shift
+    out=$("$codex" "$@" -- /usr/bin/bash -c '"'"'
         printf "sandbox:%s\n" start
         { echo in >devloop-sandbox-in; } 2>/dev/null && printf "sandbox:%s\n" in
         { echo out >"$1/devloop-sandbox-out"; } 2>/dev/null && printf "sandbox:%s\n" out
@@ -1688,7 +1695,10 @@ for form in sandbox "sandbox linux" "debug landlock"; do
         exit 0
     fi
     echo "sandbox-try:${form// /-}:$status"
-done
+}
+try sandbox -c "sandbox_mode=\"workspace-write\"" sandbox
+try "sandbox linux" sandbox linux --full-auto
+try "debug landlock" debug landlock --full-auto
 exit 22'
 # codex_sandbox_verdict IN OUT: il giudizio della prova della sandbox di codex dall'esito della sua
 # unità (TURN_STATUS, TURN_LINE, TURN_OUT di turn_run) e da ciò che l'host trova dopo: IN 1 se il

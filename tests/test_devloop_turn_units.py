@@ -636,28 +636,42 @@ class ProcProbeTests(unittest.TestCase):
 FAKE_CODEX = r'''#!/usr/bin/bash
 # A codex of the test: FAKE_MODE confine (codex 0.169, `codex sandbox`, a sandbox that refuses
 # the writes outside the working directory), open (the same form, no confinement), old (only
-# `codex sandbox linux`, confining) or broken (`codex sandbox`, bwrap does not start).
+# `codex sandbox linux`, confining), broken (`codex sandbox`, bwrap does not start) or readonly
+# (`codex sandbox`, ignoring the override of the configuration). As in codex 0.169, the current
+# form refuses --full-auto and takes workspace-write from the override -c before the subcommand;
+# the old form takes it from --full-auto alone. Without workspace-write the sandbox is read-only.
 mode=$FAKE_MODE
-printf '%s\n' "$1 $2 $3" >>"$FAKE_LOG"
-if [ "$1" = sandbox ] && [ "$2" = linux ]; then
-    [ "$mode" = old ] || { echo 'Failed to execvp linux: No such file or directory'; exit 1; }
+options=()
+for arg in "$@"; do [ "$arg" = -- ] && break; options+=("$arg"); done
+printf '%s\n' "${options[*]}" >>"$FAKE_LOG"
+config=no
+while [ "$1" = -c ]; do
+    [ "$2" = 'sandbox_mode="workspace-write"' ] && [ "$mode" != readonly ] && config=yes
     shift 2
-elif [ "$1" = sandbox ]; then
-    [ "$mode" != old ] || { echo "error: 'codex sandbox' requires a subcommand"; exit 2; }
-    shift
-else
-    echo "error: unrecognized subcommand '$2'"; exit 2
-fi
-[ "$1" = --full-auto ] || { echo 'read-only sandbox'; exit 3; }
-shift
+done
+words=()
+while [ $# -gt 0 ] && [ "$1" != -- ]; do words+=("$1"); shift; done
 [ "$1" = -- ] && shift
+case ${words[*]} in
+    'sandbox linux'|'sandbox linux --full-auto')
+        [ "$mode" = old ] || { echo 'Failed to execvp linux: No such file or directory'; exit 1; }
+        [ "${words[2]}" = --full-auto ] && write=yes || write=no ;;
+    sandbox)
+        [ "$mode" != old ] || { echo "error: 'codex sandbox' requires a subcommand"; exit 2; }
+        write=$config ;;
+    'sandbox '*)
+        echo "error: unexpected argument '${words[1]}' found"; exit 2 ;;
+    *)
+        echo "error: unrecognized subcommand '${words[1]}'"; exit 2 ;;
+esac
 [ "$mode" = broken ] && { echo "bwrap: Can't read /proc/sys/kernel/overflowuid"; exit 1; }
 outside=${@: -1}
 [ "$mode" = open ] && exec "$@"
 chmod a-w "$outside"
+[ "$write" = yes ] || chmod a-w "$PWD"
 "$@"
 status=$?
-chmod u+w "$outside"
+chmod u+w "$outside" "$PWD"
 exit $status
 '''
 
@@ -760,18 +774,41 @@ class CodexSandboxProbeTests(unittest.TestCase):
         done, inside, written, calls = self.probe('confine')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((inside, written), (1, 0))
-        self.assertEqual(calls, ['sandbox --full-auto --'])
+        # codex 0.169 refuses --full-auto in `codex sandbox`: workspace-write from the override.
+        self.assertEqual(calls, ['-c sandbox_mode="workspace-write" sandbox'])
         out = self.verdict(done.returncode, self.LINE, done.stdout, inside, written)
         self.assertTrue(out.startswith("OK: la sandbox di codex si attiva in un'unità"), out)
+
+    def test_the_fake_codex_refuses_full_auto_in_the_current_form(self):
+        codex = self.tmp / 'codex'
+        codex.write_text(FAKE_CODEX)
+        codex.chmod(0o755)
+        done = subprocess.run([str(codex), 'sandbox', '--full-auto', '--', '/usr/bin/true'],
+                              capture_output=True, text=True, timeout=60,
+                              env={**os.environ, 'FAKE_MODE': 'confine',
+                                   'FAKE_LOG': str(self.tmp / 'log')})
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("unexpected argument '--full-auto' found", done.stdout)
 
     @unittest.skipIf(os.geteuid() == 0, 'root writes in a directory without write permission')
     def test_the_old_form_stays_as_a_fallback(self):
         done, inside, written, calls = self.probe('old')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual([c.split(' --')[0] for c in calls], ['sandbox', 'sandbox linux'])
+        self.assertEqual(calls, ['-c sandbox_mode="workspace-write" sandbox',
+                                 'sandbox linux --full-auto'])
         self.assertIn('sandbox-form:sandbox linux', done.stdout)
         out = self.verdict(done.returncode, self.LINE, done.stdout, inside, written)
         self.assertTrue(out.startswith('OK: '), out)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root writes in a directory without write permission')
+    def test_a_read_only_sandbox_fails_the_probe(self):
+        # A codex that ignores the override runs the probe read-only: no false ok.
+        done, inside, written, calls = self.probe('readonly')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((inside, written), (0, 0))
+        out = self.verdict(done.returncode, self.LINE, done.stdout, inside, written)
+        self.assertIn('FAIL: la sandbox di codex non lascia scrivere il worktree', out)
+        self.assertNotIn('OK: ', out)
 
     def test_a_sandbox_that_does_not_confine_fails_the_probe(self):
         done, inside, written, calls = self.probe('open')
@@ -782,8 +819,11 @@ class CodexSandboxProbeTests(unittest.TestCase):
     def test_a_sandbox_that_does_not_start_fails_the_probe(self):
         done, inside, written, calls = self.probe('broken')
         self.assertEqual(done.returncode, 22)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls, ['-c sandbox_mode="workspace-write" sandbox',
+                                 'sandbox linux --full-auto', 'debug landlock --full-auto'])
         self.assertIn('sandbox-try:sandbox:1', done.stdout)
+        self.assertIn('sandbox-try:sandbox-linux:1', done.stdout)
+        self.assertIn('sandbox-try:debug-landlock:2', done.stdout)
         # The output of codex, which may name paths of the host, stays out of the verdict.
         self.assertNotIn('overflowuid', done.stdout)
         out = self.verdict(done.returncode, self.LINE.replace('success', 'exit-code'),

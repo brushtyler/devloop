@@ -2733,8 +2733,9 @@ the key everything runs as before.
 - **Checks of the host.** `ops/host/check-host.sh` checks systemd 257 or later, the helper and
   the slice as the parameters compose them, `turn-tmp` root's `0700` with no directory of a
   finished turn, and the key in the overlay; without `--read-only` and `--dry-run` it starts
-  probe units with the helper: the three CLIs, the sandbox of codex (`codex sandbox
-  --full-auto`, with the forms of the versions before 0.169 only as a fallback, runs a write in
+  probe units with the helper: the three CLIs, the sandbox of codex (`codex -c
+  sandbox_mode="workspace-write" sandbox`, since codex 0.169 refuses `--full-auto` there, with
+  the forms of the versions before 0.169 and their `--full-auto` only as a fallback, runs a write in
   the worktree of the unit, which must succeed, and one in a second probe worktree, which the
   agent user writes outside the sandbox and which must fail: a write outside the worktree that
   succeeds fails the probe), the test command, a

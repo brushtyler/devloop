@@ -2090,8 +2090,8 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
 2. **l'helper**: `setup-agent-user.sh`, prima con `--dry-run`. L'unica azione nuova attesa è la
    scrittura di `TURN_HELPER`; un'altra azione che il passo non spiega vuol dire che l'host non
    corrisponde ai parametri: ci si ferma e si chiede all'operatore. Se il progetto ha il
-   coordinatore, anche `setup-coordinator.sh`, con la sola copia di `host/turn-unit.sh` come
-   azione nuova:
+   coordinatore, anche `setup-coordinator.sh`, con le sole copie di `host/check-host.sh` e
+   `host/turn-unit.sh` come azioni nuove:
 
    ```bash
    sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri> --dry-run
