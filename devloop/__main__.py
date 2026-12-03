@@ -1096,7 +1096,7 @@ def agent_label_lines(cfg, dispatcher, snap):
     try:
         names = dispatcher.gh.repo_labels()
         return (agentlabels.missing_lines(cfg, names) + dispatcher.unconfigured_choice_lines(
-            names, [issue['number'] for issue in snap.ready_issues]))
+            [issue['number'] for issue in snap.ready_issues]))
     except GitHubError as exc:
         return [f'agent labels: not checked: {exc}']
 

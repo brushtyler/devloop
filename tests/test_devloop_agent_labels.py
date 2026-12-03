@@ -16,12 +16,13 @@ from unittest import mock
 
 import devloop.__main__ as cli
 from devloop import agentlabels
+from devloop import reviewerchoice as rev
 from devloop.dispatcher import Dispatcher, ensure_labels
 from devloop.planning import Snapshot
 from helpers.devloop_fakes import FakeGH
 from test_devloop import FakeRunner, FakeWS, ready
 from test_devloop_agent_choice import ChoiceGH, dispatcher
-from test_devloop_implementer_app import CODEX_IMPL, SONNET, migrated, parse
+from test_devloop_implementer_app import CODEX_IMPL, SONNET, RoleIdentities, migrated, parse
 from test_devloop_reviewer_choice import PRGH, make, the_pr
 
 # Implementers claude-implementer (the default) and codex-implementer (for an area); reviewers
@@ -111,6 +112,15 @@ class SetupTests(unittest.TestCase):
         self.assertIn('agent non configurato', gh.label_styles['rev:gemini'][1])
 
 
+class RoleChoiceGH(ChoiceGH):
+    """``ChoiceGH`` with the apps of the agents (``RoleIdentities``): what devloop wrote carries
+    the dispatcher's app."""
+
+    def pr_comments(self, number):
+        return [dict(c, author={'login': RoleIdentities.LOGINS['dispatcher']})
+                for c in super().pr_comments(number)]
+
+
 def run_command(command, existing):
     tmp = Path(tempfile.mkdtemp())
     gh = FakeGH()
@@ -149,10 +159,10 @@ class StatusTests(unittest.TestCase):
         line = ('issue #7: its choice names the implementer codex-implementer, which is not '
                 'configured: the takeover does not apply it and sends the issue to the operator '
                 'as configuration')
-        # An open issue not ready: found by the label of the agent, the projection of the choice.
+        # An open issue not ready: found among the open issues.
         snap = Snapshot(prs=[], working_issues=[], ready_issues=[])
         self.assertEqual(d.choice_lines(snap, {}), [])
-        self.assertEqual(d.unconfigured_choice_lines(gh.repo_labels()), [line])
+        self.assertEqual(d.unconfigured_choice_lines(), [line])
         self.assertEqual(cli.agent_label_lines(d.cfg, d, snap), [
             'agent labels: missing rev:claude, rev:codex, rev:agy, of the admitted agents: '
             '`devloop setup` '
@@ -166,7 +176,7 @@ class StatusTests(unittest.TestCase):
         # With the agent configured, no line.
         lines = dispatcher(gh, CFG).choice_lines(snap, {})
         self.assertFalse(any('not configured' in line for line in lines), lines)
-        self.assertEqual(dispatcher(gh, CFG).unconfigured_choice_lines(gh.repo_labels()), [])
+        self.assertEqual(dispatcher(gh, CFG).unconfigured_choice_lines(), [])
 
     def test_status_logs_the_choices_of_an_agent_removed(self):
         gh = ChoiceGH()
@@ -214,10 +224,42 @@ class StatusTests(unittest.TestCase):
         gh.command('/devloop agent reviewers agy,codex')
         dispatcher(gh, CFG)._settle_choice(7)
         d = dispatcher(gh, without(CFG, 'agy-reviewer'))
-        self.assertEqual(d.unconfigured_choice_lines(gh.repo_labels()), [
+        self.assertEqual(d.unconfigured_choice_lines(), [
             'issue #7: its choice names the reviewers agy-reviewer, not configured in '
             'roles.reviewers: the rounds leave them out, and a set left without enough '
             'reviewers goes to the operator as before'])
+
+    def test_a_pair_in_effect_without_the_label_of_the_agent_removed(self):
+        # At level 2 removing rev:agy from the pair agy,codex leaves codex pending and the pair
+        # in effect: the issue no longer has rev:agy, and once agy is removed from the
+        # configuration status still lists the issue. The apps of the agents give level 2 an
+        # independent pair, and what devloop wrote carries the dispatcher's app.
+        gh = RoleChoiceGH()
+        gh.existing_labels = []
+        cfg = dataclasses.replace(CFG, review_policy=dataclasses.replace(CFG.review_policy,
+                                                                         default_level=2))
+
+        def make_d(c):
+            return Dispatcher(c, gh, FakeWS(), FakeRunner(), log=lambda m: None,
+                              clock=gh.clock, identities=RoleIdentities(gh))
+
+        make_d(cfg)._settle_choice(7)
+        gh.command('/devloop agent reviewers agy,codex')
+        make_d(cfg)._settle_choice(7)
+        gh.remove('rev:agy')
+        make_d(cfg)._settle_choice(7)
+        records = [r for r in gh.records() if r.get('role') == rev.ROLE]
+        self.assertEqual([r.get('outcome') for r in records][-1], 'pending', records)
+        self.assertEqual(rev.pending_set(records), ['codex-reviewer'])
+        self.assertEqual({n for n in gh.labels[7] if n.startswith('rev:')}, {'rev:codex'})
+        d = make_d(without(cfg, 'agy-reviewer'))
+        line = ('issue #7: its choice names the reviewers agy-reviewer, not configured in '
+                'roles.reviewers: the rounds leave them out, and a set left without enough '
+                'reviewers goes to the operator as before')
+        self.assertEqual(d.unconfigured_choice_lines(), [line])
+        self.assertIn(line, cli.agent_label_lines(d.cfg, d, Snapshot([], [], [])))
+        # A ready issue, which choice_lines covers, is not listed again.
+        self.assertEqual(d.unconfigured_choice_lines(skip=[7]), [])
 
 
 class HelperTests(unittest.TestCase):

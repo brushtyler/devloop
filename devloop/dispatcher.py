@@ -1976,17 +1976,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                          chosen['keys'] if chosen else ())
         return records, reviewers, chosen, named
 
-    def unconfigured_choice_lines(self, names, skip=()):
+    def unconfigured_choice_lines(self, skip=()):
         """The lines of ``status`` of the open issues, other than those of ``skip`` (the ready
         ones, which ``choice_lines`` covers), whose choice in effect names an agent no longer
-        admitted (ADR 0012, P12-4): those with the label of such an agent among ``names``, the
-        labels of the repository, as the projection of that choice."""
+        admitted (ADR 0012, P12-4). Every open issue is read (``open_issue_numbers``), not only
+        those with the label of such an agent: the labels project the set pending, and a choice
+        still in effect may name an agent whose label the issue no longer has."""
         lines, seen = [], set(skip)
-        for name in agentlabels.unconfigured_labels(self.cfg, names):
-            for raw in self.gh.issues_with_label(name):
-                if raw['number'] not in seen:
-                    seen.add(raw['number'])
-                    lines += self._issue_choices(raw['number'])[3]
+        for number in self.gh.open_issue_numbers():
+            if isinstance(number, int) and not isinstance(number, bool) and number not in seen:
+                seen.add(number)
+                lines += self._issue_choices(number)[3]
         return lines
 
     def status_reviews(self, pr):

@@ -3474,9 +3474,11 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
   that is missing, which the next tick settles.
 - **The choices of agents no longer configured** (P12-4). After all the lines above, one line
   for each open issue and each open devloop PR whose choice in effect names an agent no longer
-  admitted: the ready issues and the PRs above, and every other open issue with the label of
-  such an agent (the projection of its choice). For an issue, the implementer of its
-  `agent-choice` record and the reviewers of its set; for a PR, the reviewers of its set:
+  admitted: the ready issues and the PRs above, and every other open issue, whatever its
+  labels: the `impl:` and `rev:` labels project the set pending, and a choice still in effect
+  may name an agent whose label the issue no longer has (a pair at level 2 with one of its
+  labels removed). For an issue, the implementer of its `agent-choice` record and the
+  reviewers of its set; for a PR, the reviewers of its set:
 
   ```text
   issue #12: its choice names the implementer codex-implementer, which is not configured: the takeover does not apply it and sends the issue to the operator as configuration
@@ -3484,7 +3486,8 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
   ```
 
 Nothing in these lines is a decision: they read what the takeover and the round decide. The
-ready issues need one more read of GitHub each, their history, as at the takeover.
+ready issues need one more read of GitHub each, their history, as at the takeover, and every
+other open issue one, its comments.
 
 ### Reviewers by provider and the third reviewer
 
