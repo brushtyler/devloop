@@ -40,7 +40,9 @@ another file with `--config`. `preflight` (absent by default) names the agent of
 [readiness check](guide.md#readiness-check-before-implementation); it must be a configured agent other
 than every key that implements, a reviewer key (`codex-reviewer`) or a key without a role, never
 an implementer key (#499), and the implementer chosen for an issue must not be the same agent
-(same `kind` or `model`), or the issue goes to the operator (#407). `conclave` (absent by default) lists the three agents of the
+(same `kind`, model, or provider; see
+[Author and reviewer independence](#author-and-reviewer-independence)), or the issue goes to the
+operator (#407). `conclave` (absent by default) lists the three agents of the
 [conclave on a block](guide.md#conclave-on-a-block) (#141): exactly three configured agents,
 different from each other and with different `(kind, model, effort)`, reviewer keys or keys
 without a role, never an implementer key (#499); anything else stops devloop
@@ -1741,6 +1743,100 @@ who added it, or the sensitive paths) and why the pool falls short. Since the le
 down, putting the PR back into `agent:review` escalates it again until the configuration
 changes: until then a person reviews the PR and decides on the merge.
 
+### Author and reviewer independence
+
+devloop supports three agent CLIs (`AGENT_KINDS` in `devloop/config.py`): **Claude Code**
+(`claude`), **OpenAI Codex** (`codex`), and **Antigravity** (`agy`). OpenRouter is not a supported
+devloop backend and cannot be used as an agent.
+
+By design ([ADR 0005](../adr/0005-deleghe-e-ruoli-degli-agent.md), D6 and D8), a reviewer is never
+the same agent in effect as an author of the PR: devloop requires **at least two agents from
+different providers** and does not work with a single agent.
+
+- **How `same_agent` compares two agents** (`devloop/config.py`). Two agents count as the same
+  agent in effect when any of these match:
+  - the same CLI `kind` (`claude`, `codex`, or `agy`);
+  - the same model name (for `agy`, the name without the trailing reasoning level, so
+    `gemini-4-neon-high` and `gemini-4-neon-medium` have the same model name);
+  - the same `provider`, when both are known (declared via `provider`, or inferred from the model
+    prefix: `claude-` → `anthropic`, `gpt-` → `openai`, `gemini-` → `google`).
+
+  Role keys do not separate one agent into two: `claude-implementer` and `claude-reviewer` are the
+  same agent (`kind` `claude`, provider `anthropic`). Another CLI running a model of the same
+  provider is also the same agent: `agy` with a `claude-*` model shares the `anthropic` provider
+  with `claude`. A model with another prefix and no declared `provider` is compared only by `kind`
+  and model name. The same check applies to every fallback model a reviewer actually runs (and
+  `fallback_provider_ban` blocks fallbacks on an author's provider regardless of quorum). With
+  `review_policy.provider_quorum = true` (off by default, see
+  [Reviewers by provider and the third reviewer](#reviewers-by-provider-and-the-third-reviewer)),
+  the provider quorum rule replaces `same_agent`: every reviewer must still differ from every
+  author in GitHub identity and `(kind, model, effort)`, and at least one reviewer (the only one at
+  level 1) must be of another provider.
+- **Minimum agents by role and review level:**
+  - **Level 1 (default):** at least **two agents from different providers** — one implementer and
+    one reviewer (for example `claude-implementer` with `codex-reviewer`, or `claude-implementer`
+    with `agy-reviewer`).
+  - **`preflight` (optional readiness check):** a reviewer key (or a key without a role, never an
+    `-implementer` key) that is not the same agent (`same_agent`) as the implementer chosen for the
+    issue. It may be the same agent as a reviewer (for example `preflight = "codex-reviewer"` with
+    `implementer = "claude-implementer"`), so it does not require a third provider.
+  - **Level 2 (`reviews:2`, `default_level = 2`, or sensitive paths):** two separate constraints
+    apply — independence from every author of the PR, and distinction between the two reviewers in
+    `roles.reviewers`:
+    - **With `provider_quorum = false` (default):** each of the two reviewers must be independent
+      of every author under `same_agent` (different CLI `kind`, model name, and provider) and under
+      `independent` (different GitHub identity and `(kind, model, effort)`), and must not sign with
+      a role app. Between themselves, the two reviewers are checked only with `distinct` (different
+      GitHub identity and different `(kind, model, effort, review_args)`): `same_agent` is not
+      applied between reviewers, so they may share a provider or even the same CLI `kind`. Thus
+      **two providers** can already suffice as the minimum — one implementer and two distinct
+      reviewers of another provider with separate GitHub identities and different `(kind, model,
+      effort, review_args)` (for example `claude-implementer` with two `codex` reviewers at
+      different `effort` levels and separate GitHub Apps). **Three providers** (for example
+      `claude-implementer` with `codex-reviewer` and `agy-reviewer`) is a sufficient combination,
+      not the mandatory minimum.
+    - **With `provider_quorum = true`:** the provider quorum rule replaces `same_agent` against
+      authors — both reviewers must still be `independent` of every author (different GitHub
+      identity and `(kind, model, effort)`) and `distinct` from each other, and at least one of the
+      two must be of a provider other than every author's (`provider_quorum`). The second reviewer
+      may therefore share the implementer's provider and CLI with a different `(kind, model,
+      effort)` and its own GitHub App (for example `claude-implementer` with Opus and
+      `[apps.implementer]`, `codex-reviewer` with `[apps.codex]`, and `claude-reviewer` with Sonnet
+      and `[apps.claude]`).
+- **What happens with only one agent:**
+  - **Startup error (`devloop: invalid config: …`).** An empty pool (`roles.reviewers = []`) stops
+    with `roles.reviewers: at least one agent is required`; reusing the same key without a role for
+    implementer and reviewer stops with `roles: the reviewer must be a different agent from the
+    implementer`; putting an `-implementer` key in `roles.reviewers` or `preflight` stops with
+    `roles.reviewers: 'claude-implementer' is a implementer key and serves only that role, not the
+    reviewer` (or `preflight: 'claude-implementer' is a implementer key and serves only that role,
+    not the preflight`; with a key without a role equal to the implementer, `preflight: must be a
+    different agent from the implementer`). With the default `devloop/config.toml`, omitting the
+    other reviewers' `[apps.*]` tables also stops startup with `agents.<key>.app: no [apps.<app>]
+    table`.
+  - **Escalation to `agent:needs-operator` with role keys of the same agent or provider.** Because
+    `same_agent` is checked per issue and per PR rather than at startup, configuring two role keys
+    of the same agent (for example `roles.implementer = "claude-implementer"` and
+    `roles.reviewers = ["claude-reviewer"]`, or `agy-reviewer` with a `claude-*` model) lets
+    devloop start and then escalates:
+    - if `preflight` is the same agent as the implementer (for example `preflight =
+      "claude-reviewer"`), at issue takeover devloop escalates (`configuration`) without starting
+      the implementer: ``The implementer of the issue cannot be determined: the implementer chosen
+      (`claude-implementer`, default) is the same agent as the readiness check (`claude-reviewer`).
+      A decision on who implements it is needed.`` (in Italian: ``L'implementer dell'issue non è
+      determinabile: l'implementer scelto (`claude-implementer`, default) è lo stesso agent del
+      controllo di prontezza (`claude-reviewer`). Serve una decisione su chi la implementa.``);
+    - otherwise, the implementer opens the PR and on the first review tick devloop neither reviews
+      nor promotes it, sets `agent:needs-operator`, and posts `## Review of level 1: the operator
+      is needed` with ``The dispatcher's review policy requires level 1 for this PR, hence one
+      independent reviewer, but no configured reviewer is an agent other than the implementer of
+      the PR (`claude-implementer`).`` (in Italian: `## Review di livello 1: serve un intervento
+      dell'operatore` — ``… ma nessun reviewer configurato è un agent diverso dall'implementer
+      della PR (`claude-implementer`).``). With `provider_quorum = true`, or at level 2 when the
+      pool lacks two valid reviewers, the escalation uses the same heading for that level and
+      reports `the reviewer pool (…) does not have enough: …` (in Italian: `il pool di reviewer
+      (…) non ne ha abbastanza: …`).
+
 ### Level 2: two independent reviewers
 
 The reviewers come from the pool `roles.reviewers` in `config.toml`. Two reviewers count as
@@ -1750,8 +1846,8 @@ do not count. Neither may share the identity or the `(kind, model, effort)` of w
 code on the PR: the implementer recorded in the PR marker, the author of every fix, also of
 earlier rounds, the agent that resolved the conflicts of every sync, and the agent configured
 now under the implementer's key, which runs fixes and syncs. Nor may either be the same agent in
-effect as one of them, the same `kind` or the same `model` (#407, at level 1 too, against the
-implementer: [the keys by role](#the-implementer-app-and-the-keys-by-role)); with
+effect as one of them, the same `kind`, model, or provider (#407, at level 1 too, against the
+implementer: [Author and reviewer independence](#author-and-reviewer-independence)); with
 `review_policy.provider_quorum` the quorum rule on the provider replaces this last condition
 ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). The dispatcher scans the pool in configuration order and takes the first such pair. The
 choice is deterministic, so it stays the same for the whole round, and it is recorded in the
@@ -2999,7 +3095,8 @@ in `config.toml`; ssdlc's overlay turns it on with `review_policy.advisory_revie
   review of `codex` when `codex-reviewer` is configured.
 - **Conflicts by agent, never by key.** A reviewer is skipped, at level 1 and at level 2, when
   it is the same agent in effect as the PR's implementer (at level 2 as any author of the PR):
-  the same `kind`, the same `model` or the same provider, as the profile of the marker records
+  the same `kind`, the same `model` or the same provider
+  ([Author and reviewer independence](#author-and-reviewer-independence)), as the profile of the marker records
   them, and the models of the agent configured under the implementer's key. The provider is the
   one the agent or the fallback declares (`provider`), else the one the prefix of the model's
   name gives (`claude-` Anthropic, `gpt-` OpenAI, `gemini-` Google), and a model with another
