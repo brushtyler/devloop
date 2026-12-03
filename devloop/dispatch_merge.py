@@ -41,6 +41,7 @@ from .policy import describe as describe_receipt
 from .policy import (MAX_LISTED_PATHS, PARALLEL, ZERO_LEVEL, another_model, changes_requested,
                      check_outcome, check_states, differences, evaluate, profile_of,
                      receipt_of, recorded_level, zero_refused)
+from .agentchoice import pr_implementer, pr_implementers, replaced_profiles
 from .choice import CANDIDATE, REVIEWERS, UNVERIFIABLE, ReviewContext
 from .choice import check as check_choice
 from .reviewerchoice import RECEIPT_FIELD, valid_set
@@ -67,8 +68,8 @@ TEXTS = Catalog(
                             'the PR (`{implementer}`)'),
         'select_unverifiable': (
             'it cannot be verified that the reviewers are independent of who wrote the code: '
-            'the PR, one of its fixes or a resolution of conflicts does not record the identity '
-            'and the tuple of the agent (markers before #111)'),
+            'the PR, one of its fixes, a resolution of conflicts or a change of its implementer '
+            'does not record the identity and the tuple of the agent (markers before #111)'),
         'select_pool': (
             'the reviewer pool ({pool}) does not have enough: two reviewers count as distinct '
             'only if they differ both in GitHub identity and in the tuple (kind, model, effort, '
@@ -342,8 +343,8 @@ TEXTS = Catalog(
                             'della PR (`{implementer}`)'),
         'select_unverifiable': (
             'non è verificabile che i reviewer siano indipendenti da chi ha scritto il codice: '
-            'la PR, una sua correzione o una risoluzione di conflitti non registra identità e '
-            'tupla dell\'agent (marker precedenti a #111)'),
+            'la PR, una sua correzione, una risoluzione di conflitti o un cambio del suo '
+            'implementer non registra identità e tupla dell\'agent (marker precedenti a #111)'),
         'select_pool': (
             'il pool di reviewer ({pool}) non ne ha abbastanza: due reviewer contano come '
             'distinti solo se differiscono sia per identità GitHub sia per la tupla (kind, '
@@ -742,29 +743,54 @@ class MergeMixin:
         return {'outcome': 'conflict', 'paths': files[:MAX_LISTED_PATHS]}
 
     def _implementer_agents(self, pr):
-        """What a level 1 reviewer is compared with (``same_agent``, ADR 0005, P5-3, #407): the
-        profile of the PR's marker, if any, and each model of the agent configured under the
-        implementer's key, if configured; ``[]`` when neither is known."""
-        cfg, implementer = self.cfg, pr.meta['implementer']
+        """What a level 1 reviewer is compared with (``same_agent``, ADR 0005, P5-3, #407):
+        since ADR 0012, P12-6 (D9 (b)), every author of the PR, as at level 2. The implementer of
+        its marker: the profile of the marker, if any, and each model of the agent configured
+        under its key, if configured; the profile of every fix, of every sync and of every
+        implementer a change replaced, as their records keep them; and each model of the agent
+        configured under the key of the implementer in effect, which runs the next fix or sync.
+        ``[]`` when a record does not say who wrote the code (``_unknown_records``), or when
+        neither the marker's profile nor its key is known: the independence cannot be
+        verified."""
+        if self._unknown_records(pr):
+            return []
+        cfg, initial = self.cfg, pr.meta['implementer']
         authors = [p for p in [profile_of(pr.meta)] if p is not None]
-        if implementer in cfg.agents:
-            authors += cfg.agent(implementer).chain()
+        if initial in cfg.agents:
+            authors += cfg.agent(initial).chain()
+        if not authors:
+            return []
+        authors += [*map(profile_of, pr.fixes + pr.syncs), *replaced_profiles(
+            pr.implementer_records)]
+        current = pr_implementer(pr.meta, pr.implementer_records)
+        if current != initial and current in cfg.agents:
+            authors += cfg.agent(current).chain()
         return authors
+
+    @staticmethod
+    def _unknown_records(pr):
+        """Whether a record of a fix, of a sync or of a change of the implementer of ``pr``
+        (ADR 0012, P12-6) does not keep the profile of who wrote, or may have written, the
+        code."""
+        return (any(profile_of(r) is None for r in pr.fixes + pr.syncs)
+                or None in replaced_profiles(pr.implementer_records))
 
     def _select(self, pr, level, fresh=False, reviews=None):
         """``(reviewers, problem)``: the reviewers ``level`` requires on the PR, in order, or
         none and why.
 
         Level 1 keeps the rule from before #111: the PR's recorded reviewer, else the first of
-        the pool, never the PR's implementer. Level 2 takes the first pair of the pool, in
-        configuration order, that is distinct and independent of everyone who wrote code on
-        the PR: the implementer, every fixer and every agent that resolved conflicts in a sync,
-        as their markers record them, and the agent configured now under the implementer's
-        key, which runs fixes and syncs, with each of its models (#121). When a marker does not record who wrote the code,
-        independence cannot be verified.
+        the pool, never the same agent as an author of the PR. Level 2 takes the first pair of
+        the pool, in configuration order, that is distinct and independent of everyone who wrote
+        code on the PR. The authors, at both levels (``_authors``, ADR 0012, P12-6): the
+        implementer, every fixer and every agent that resolved conflicts in a sync, as their
+        markers record them, every implementer a change replaced, as the record of the change
+        keeps it, and the agent configured now under the key of the implementer in effect,
+        which runs fixes and syncs, with each of its models (#121). When a record does not
+        say who wrote the code, independence cannot be verified, at both levels.
 
-        At both levels a reviewer that is the same agent in effect as the implementer
-        (``same_agent``: the same kind, model or provider; at level 2 as any author) is
+        At both levels a reviewer that is the same agent in effect as an author
+        (``same_agent``: the same kind, model or provider) is
         excluded, never by comparing keys (ADR 0005, P5-3, #407): ``claude-implementer`` and
         ``claude-reviewer`` are different keys of the same agent. Nor does an agent that signs
         with a role app review. The review turn checks each model it actually runs, fallbacks
@@ -782,12 +808,14 @@ class MergeMixin:
         author) gives no reviewers, with the outcome of before."""
         if self.cfg.review_policy.provider_quorum:
             return self._select_by_provider(pr, level, fresh, reviews)
-        cfg, implementer, t = self.cfg, pr.meta['implementer'], self._merge_texts()
+        cfg, t = self.cfg, self._merge_texts()
+        implementer = '`, `'.join(pr_implementers(pr.meta, pr.implementer_records))
         chosen = self._chosen_keys(pr, reviews, fresh)
         if level == 1:
             context = self._review_context(pr, level, implementer=self._implementer_agents(pr))
             if self._unverifiable(context):
-                return [], t('select_unverifiable_one', implementer=implementer)
+                return [], (t('select_unverifiable') if self._unknown_records(pr)
+                            else t('select_unverifiable_one', implementer=pr.meta['implementer']))
             for key in (chosen if chosen is not None else (pr.meta['reviewer'], *cfg.pool())):
                 if check_choice(cfg, REVIEWERS, [key], context):
                     return [key], ''
@@ -1124,7 +1152,10 @@ class MergeMixin:
         # The advisory review of the same head, already recorded (#369), goes in the receipt.
         content = self._receipt_content(pr, current, pr.promotions + 1, approved_round, reviews,
                                         thread, self._advisory_record(thread, current['head']))
-        problems = pr_receipt.contradictions(content, implementer=pr.meta['implementer'],
+        # Every implementer of the PR (ADR 0012, P12-6) ran its fixes and syncs.
+        problems = pr_receipt.contradictions(content,
+                                             implementer=pr_implementers(pr.meta,
+                                                                         pr.implementer_records),
                                              approved_head=approved_head,
                                              language=self.cfg.language)
         if problems:

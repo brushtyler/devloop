@@ -20,8 +20,10 @@ from pathlib import Path
 
 from .acceptance import render_map
 from .agentchoice import KIND as AGENT_CHOICE
+from .agentchoice import pr_response as pr_implementer_response
 from .agentchoice import response as agent_choice_response
 from .agentchoice import valid as valid_agent_choice
+from .agentchoice import valid_pr as valid_pr_implementer
 from .agentdefault import KIND as AGENT_DEFAULT
 from .agentdefault import response as agent_default_response
 from .agentdefault import valid as valid_agent_default
@@ -947,8 +949,10 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'advisory': _valid_advisory, 'story': _valid_story, 'pin': _valid_pin,
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
           'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
-          # The implementer (P12-2) and the reviewers (P12-3) of ADR 0012.
-          AGENT_CHOICE: lambda r: valid_agent_choice(r) or valid_reviewer_choice(r),
+          # The implementer of an issue (P12-2) and of a PR (P12-6) and the reviewers (P12-3)
+          # of ADR 0012.
+          AGENT_CHOICE: lambda r: (valid_agent_choice(r) or valid_reviewer_choice(r)
+                                   or valid_pr_implementer(r)),
           # The runtime default of the project (P12-5 of ADR 0012).
           AGENT_DEFAULT: valid_agent_default}
 
@@ -1564,6 +1568,15 @@ def render_agent_choice(record, current, removed=(), language=ENGLISH):
     ``impl:`` labels devloop removed. In ``language``."""
     return publishable(dispatcher_header() + '\n'
                        + agent_choice_response(record, current, removed, language),
+                       AGENT_CHOICE, record)
+
+
+def render_pr_implementer_choice(record, current, language=ENGLISH):
+    """The dispatcher's answer to a ``/devloop agent implementer`` command on an open PR (ADR
+    0012, P12-6), with its ``agent-choice`` record: each command is answered once. ``current``:
+    the implementer in effect after it. In ``language``."""
+    return publishable(dispatcher_header() + '\n'
+                       + pr_implementer_response(record, current, language),
                        AGENT_CHOICE, record)
 
 

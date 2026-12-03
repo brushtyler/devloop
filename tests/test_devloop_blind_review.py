@@ -17,7 +17,8 @@ from devloop import markdown  # noqa: E402
 from devloop.context import format_operator_comments, format_previous_rounds  # noqa: E402
 from devloop.dispatcher import Dispatcher  # noqa: E402
 from helpers.devloop_fakes import FakeGH  # noqa: E402
-from test_devloop import CFG, IMPL, META, FakeRunner, FakeWS, norm, pr, raw_review  # noqa: E402
+from test_devloop import (CFG, FIX_PROFILE, IMPL, META, FakeRunner, FakeWS, norm,  # noqa: E402
+                          pr, raw_review)
 from test_devloop_advisory import ADVISORY_TITLE, Base, answer  # noqa: E402
 
 AGENT = CFG.agent(IMPL)
@@ -107,7 +108,7 @@ class ReviewPromptTests(unittest.TestCase):
                                                        'detail': 'd', 'evidence': 'e',
                                                        'suggested_fix': '',
                                                        'security': False}]))]
-        fixes = [{'round': 1, 'head_sha': 'a' * 40, 'responses': [
+        fixes = [{'round': 1, 'head_sha': 'a' * 40, 'profile': FIX_PROFILE, 'responses': [
             {'finding_id': 'R1-1', 'action': 'fixed', 'note': HEADER + '\nCorretto in x.py.'}]}]
         _, prompt = self.review(pr(reviews=rounds, fixes=fixes), [comment])
         assert_blind(self, prompt)

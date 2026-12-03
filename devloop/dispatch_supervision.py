@@ -3002,6 +3002,9 @@ class SupervisionMixin:
         or release command still to apply (#172). The snapshot reads it once per tick; the merge
         reads it again just before merging, so that it never relies on an older view."""
         problems = []
+        # The changes of the implementer of the PR (ADR 0012, P12-6): its implementer in effect,
+        # and the profiles of those it replaced, among the authors.
+        pr.implementer_records = self._pr_implementer_records(comments)
         entries = sorted(self._marker_entries(pr, comments, 'review', problems),
                          key=lambda e: (e[1]['round'], e[0]))
         pr.reviews = [record for _, record in entries]

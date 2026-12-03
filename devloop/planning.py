@@ -190,6 +190,11 @@ class PullRequest:
     # ``reviewerchoice.effect_set``): ``{keys, source, scope, number}``, or None for the
     # default. The next round chooses its reviewers among them.
     reviewer_choice: dict = None
+    # The dispatcher's ``agent-choice`` records of the implementer of the PR (ADR 0012, P12-6,
+    # ``agentchoice.pr_replay``), oldest first: the implementer in effect is that of the latest
+    # change, else the marker's (``agentchoice.pr_implementer``); each change keeps the profile
+    # of the implementer it replaced, an author of the PR.
+    implementer_records: list = field(default_factory=list)
     # Merge (#172): GitHub's ``mergeable`` and ``mergeStateStatus`` as read, the hold or release
     # command still to apply (``{event, by, reason}``), and the merge mode of a PR in
     # agent:ready-to-merge (None when it is not, the mode is not computable or merging is off;

@@ -16,7 +16,7 @@ import unittest
 from devloop import markdown, report, review, supervision
 from devloop.context import _open_findings_reason
 from devloop.ledger import Ledger
-from test_devloop import CFG, IMPL, REV, SHA1, SHA2, finding, raw_review, receipt
+from test_devloop import CFG, FIX_PROFILE, IMPL, REV, SHA1, SHA2, finding, raw_review, receipt
 from test_devloop_coordinator import COORDINATOR, coordinated, declared
 from test_devloop_report import TRUST, ReportGH
 from test_devloop_supervision import (AUTO, HUMAN, REVIEW, SUPER, SUPERVISOR, SUPERVISOR_LOGIN,
@@ -122,7 +122,7 @@ class ClosureTests(FindingCase):
         d = self.make(CO, raw_review('approve'))
         self.record(first_round())
         self.gh.say(100, 'brushtyler', markdown.render_fix(
-            {'summary': 's', 'responses': [], 'head_sha': SHA1},
+            {'summary': 's', 'responses': [], 'head_sha': SHA1, 'profile': FIX_PROFILE},
             markdown.header('X', '9.9', 'm', 'high'), 1))
         self.assertEqual(self.tick(d), [('review', 100)])
         # The approval of round 2 leaves the finding of round 1 open: no agent closes it.

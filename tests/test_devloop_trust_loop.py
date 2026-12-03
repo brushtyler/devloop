@@ -18,8 +18,8 @@ from devloop.config import MergePolicy
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, ci_joins_round, plan, waiting_reviewers
 from devloop.schema import SchemaError, with_defaults
-from test_devloop import (CFG, REV, REV_NAME, SHA1, FakeGH, FakeRunner, FakeWS, finding, norm,
-                          pr, raw_review)
+from test_devloop import (CFG, FIX_PROFILE, REV, REV_NAME, SHA1, FakeGH, FakeRunner, FakeWS,
+                          finding, norm, pr, raw_review)
 from test_devloop_merge import (MERGE, READY, STRICT, Case, Identities, MergeGH, header,
                                 records)
 
@@ -291,14 +291,16 @@ class ReviewRoundTests(unittest.TestCase):
     def test_the_round_limit_holds_as_before(self):
         rounds = [dict(norm(raw_review('request_changes', [finding()])), round=i) for i in (1, 2)]
         self.review(trust([finding()]), reviews=rounds,
-                    fixes=[{'round': 2, 'head_sha': SHA1, 'responses': []}])
+                    fixes=[{'round': 2, 'head_sha': SHA1, 'responses': [],
+                            'profile': FIX_PROFILE}])
         self.assertEqual(self.gh.labels[100], {OPERATOR})
         (escalation,) = escalations(self.gh)
         self.assertEqual(escalation['class'], 'round_limit')
         self.assertIn('limite di 3 round', self.gh.comments[-1][1])
         # Below the limit the same review goes to the fix; at the limit no new round starts.
         self.review(trust([finding()]), reviews=rounds[:1],
-                    fixes=[{'round': 1, 'head_sha': SHA1, 'responses': []}])
+                    fixes=[{'round': 1, 'head_sha': SHA1, 'responses': [],
+                            'profile': FIX_PROFILE}])
         self.assertEqual(self.gh.labels[100], {'agent:changes'})
         third = [*rounds, dict(norm(trust([finding()])), round=3)]
         p = pr(reviews=third, fixes=[{'round': 3, 'head_sha': SHA1, 'responses': []}])

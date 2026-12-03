@@ -110,14 +110,16 @@ TEXTS = Catalog(
                       'with the kinds of the agents (`codex`) or their whole keys '
                       '(`codex-reviewer`), separated by commas without spaces (`codex,claude`), '
                       'or `default`'),
-        'role_pr': ('on a PR only the reviewers are chosen with this command: `/devloop agent '
-                    'reviewers <agents> [reason]`'),
+        'role_pr': ('on a PR this command chooses only the implementer or the reviewers: '
+                    '`/devloop agent implementer <agent> [reason]` or `/devloop agent reviewers '
+                    '<agents> [reason]`'),
         'not_selectable': ('`{value}` is not a key of the form `<kind>-reviewer`, and only such a '
                            'key is chosen for an issue or a PR'),
         'not_in_pool': '`{agent}` is not among the admitted reviewers (`roles.reviewers`)',
         'not_configured': '`{agent}` is not configured',
         'role_app': '`{agent}` signs with a role app, which does not review',
-        'same_implementer': '`{agent}` is the same agent as the implementer',
+        'same_implementer': ('`{agent}` is the same agent as the implementer, or as another '
+                             'author of the code'),
         'author': ('`{agent}` is the same agent as an author of the code, or not independent of '
                    'one'),
         'unverifiable': ('a marker of the PR does not record who wrote the code: the '
@@ -171,14 +173,16 @@ TEXTS = Catalog(
         'malformed': ('il comando si scrive `/devloop agent reviewers <agent> [motivo]`, con i '
                       'tipi degli agent (`codex`) o le loro chiavi intere (`codex-reviewer`), '
                       'separati da virgole senza spazi (`codex,claude`), oppure `default`'),
-        'role_pr': ('su una PR con questo comando si scelgono solo i reviewer: `/devloop agent '
+        'role_pr': ('su una PR questo comando sceglie solo l\'implementer o i reviewer: '
+                    '`/devloop agent implementer <agent> [motivo]` oppure `/devloop agent '
                     'reviewers <agent> [motivo]`'),
         'not_selectable': ('`{value}` non è una chiave della forma `<kind>-reviewer`, e solo una '
                            'chiave così si sceglie per un\'issue o una PR'),
         'not_in_pool': '`{agent}` non è fra i reviewer ammessi (`roles.reviewers`)',
         'not_configured': '`{agent}` non è configurato',
         'role_app': '`{agent}` firma con un\'app di ruolo, che non fa review',
-        'same_implementer': '`{agent}` è lo stesso agent dell\'implementer',
+        'same_implementer': ('`{agent}` è lo stesso agent dell\'implementer, o di un altro '
+                             'autore del codice'),
         'author': ('`{agent}` è lo stesso agent di un autore del codice, o non ne è '
                    'indipendente'),
         'unverifiable': ('un marker della PR non registra chi ha scritto il codice: '

@@ -1871,7 +1871,19 @@ level 1. An entry is only a path: a listed file that does not exist yet is no er
 that adds it gets level 2.
 
 **Level 1** works as before: one reviewer, the PR's recorded reviewer or else the first of the
-pool, never the PR's implementer. **Level 2** needs two independent reviewers (#111, below).
+pool, never the same agent (`same_agent`) as an author of the PR. Since ADR 0012, P12-6 (D9 (b)),
+the authors compared at level 1 are those of level 2, with or without `provider_quorum`: the
+implementer of the PR marker (its profile, and the models of the agent configured under its key),
+every fixer and every agent that resolved conflicts in a sync, as their records keep them, every
+implementer that a [change of the implementer of the PR](#the-implementer-of-an-open-pr)
+replaced, as the record of the change keeps it, and the models of the agent configured under the
+key of the implementer in effect, which runs the next fix or sync. Before, level 1 compared only
+the profile of the marker and the agent configured now under the implementer's key: a fixer of
+another agent, after a change of that configuration, could review the code it had corrected. A
+record of a fix, of a sync or of a change without a profile leaves the independence
+unverifiable at level 1 too, with the escalation of level 2 (`select_unverifiable`). The
+selection and every model the review turn runs, fallbacks included, compare the same authors.
+**Level 2** needs two independent reviewers (#111, below).
 With a set of reviewers chosen for the PR, or carried from its issue (ADR 0012, P12-3,
 [The command `/devloop agent reviewers`](#the-command-devloop-agent-reviewers)), the reviewers
 of a new round are chosen among that set, in the order of the pool, in place of the recorded
@@ -3363,9 +3375,9 @@ data the takeover reads for it.
   (`codex`, for the key `codex-implementer`), its whole key (`codex-implementer`), or `default`,
   which removes the choice: the takeover then chooses as for any issue, with the area labels and
   `roles.implementer`. The reason is the rest of the line and the lines below. A key that does
-  not follow `<kind>-implementer` (such as `claude-findings`) is not chosen for an issue. On a PR
-  the command of a trusted user is refused, since there only the reviewers are chosen (the change
-  of the implementer of an open PR is P12-6).
+  not follow `<kind>-implementer` (such as `claude-findings`) is not chosen for an issue. On an
+  open PR the same command changes the implementer of that PR
+  ([The implementer of an open PR](#the-implementer-of-an-open-pr)).
 - **One agent.** A command whose reason begins with the name of an admitted implementer (its
   kind or its whole key: `roles.implementer`, the keys of `[roles.implementers]`, every
   `<kind>-implementer`) is refused at once, before any constraint, and so is a value with a
@@ -3427,6 +3439,58 @@ replaced it (a command read after a later event). The reason of the command foll
 …`), and the `impl:` labels devloop removed (`devloop removed the impl: labels that do not show
 the choice in effect: …`). A label the projection creates has the description `Implementer of
 the issue: <key> (/devloop agent implementer)`.
+
+#### The implementer of an open PR
+
+Since P12-6 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#35-quando-la-scelta-vale-d9-d10)
+(D9 (b)) the implementer of an open PR can change: its fixes, the fixes asked with `/devloop fix`
+and its syncs are made by the implementer in effect, that of the latest change recorded on the
+PR, or else that of the PR marker. The dispatcher's `agent-choice` records of the implementer on
+the PR ([protocol](protocol.md#agent-choice-records)) are the only data it reads for it.
+
+- **The command.** `/devloop agent implementer <value> [reason]` on the PR, with the grammar and
+  the refusals of an issue ([above](#the-command-devloop-agent-implementer)): the kind, the whole
+  key or `default`, which goes back to the implementer of the PR marker; one agent only. A
+  command for a role other than the implementer or the reviewers is refused.
+- **Who may change it.** Only the trusted users (D8 (a)): the command of the supervisor, of the
+  coordinator or of anyone else is ignored and only logged (`PR #N: ignored /devloop agent
+  implementer by <login>: only the trusted users change the implementer of a PR`). There are no
+  `impl:` labels on a PR: the record is the only source.
+- **The constraints, when it is written.** Those of the implementer of an issue (the key serves
+  the role, the agent is configured, it is not the same agent as `preflight`); not the agent
+  already in effect; and, when a set of reviewers is chosen for the PR (or carried from its
+  issue), that set must still be enough for the level of the PR's head with the new implementer
+  among the authors, as the next round will check it. Without a set of its own the change holds
+  even when no reviewer of the pool would be independent of every author: the answer says so,
+  and the next round goes to the operator, as for any PR without enough reviewers.
+- **The constraints, at its use.** Before each fix and each sync the implementer chosen is
+  checked again with the constraints of the implementer: one no longer configured, or that has
+  become the same agent as `preflight`, sends the PR to the operator as `configuration`
+  (`The implementer of the PR (<key>), chosen with /devloop agent implementer, no longer meets
+  the constraints of the implementer: …`). The reviewers are checked at each round, as always.
+- **When it holds.** From the next fix or sync, never during a turn: a PR an action is running on
+  is read again at the next tick after it, and the turn already running keeps its agent.
+- **The authors.** The marker keeps the initial implementer; each fix and each sync keeps the
+  profile of who wrote it; each change keeps the key and the profile of the implementer it
+  replaced (its profile as configured now, or, for a key no longer configured, the latest one
+  a record of the PR keeps). No change removes a profile: every one of them is an author of the
+  PR, at every level ([Review level and policy receipt](#review-level-and-policy-receipt)). The
+  fixes and the syncs of the PR count when written by any of its implementers, that of the marker
+  or one a change chose, and so do their turns in the [PR receipt](protocol.md#pr-receipt).
+- **`devloop status`** shows the implementer in effect, with source `command`, scope only the
+  PR, and the marker's it replaced.
+
+The answers, in the project's language, each with its `agent-choice` record; every one says the
+scope, `only #<PR>` («solo per #N»):
+
+| Case | Title | Text |
+|---|---|---|
+| Changed | `Implementer of this PR: <key>` | `<who> chose it with /devloop agent implementer of <time>` (with `default`: `back to the implementer of the PR's marker`), `Scope: only #N`, `It replaces <key>, whose profile (<kind> <model> <effort>) this record keeps` (or `whose profile is not known: until it is, the independence of the reviewers of this PR cannot be verified`), that it holds from the next fix or sync, and that every implementer of the PR stays among the authors of its code; when the next round would have no reviewer, `Note: with <key> among the authors of the code, the next round of this PR would have no reviewer: …` |
+| Refused | `Change of the implementer of this PR refused` | `The command /devloop agent implementer of <who> of <time> does not change the implementer: <why>. Scope: only #N. The implementer stays <key>` |
+
+`<why>` is one of those of an issue, or: `<key> is already the implementer of this PR`; `with
+<key> among the authors of the code, the next round of this PR would have no reviewer: …` (a set
+of reviewers chosen for the PR no longer enough).
 
 #### The command `/devloop agent reviewers`
 
@@ -3520,9 +3584,10 @@ record; every one says the scope, `only #<N>` («solo per #N»):
 | Refused | `Choice of the reviewers refused` | `The command /devloop agent reviewers` (or `The label rev:<kind>`) `of <who> of <time> does not change the choice: <why>. Scope: only #N. The choice in effect stays <keys or the default>` |
 
 `<why>` is one of: the reason begins with the name of an agent, with the list to write; the
-command is not complete; a role other than `reviewers` on a PR; a key not of the form
-`<kind>-reviewer`; `<key> is not among the admitted reviewers (roles.reviewers)`; `<key> is not
-configured`; `<key> signs with a role app`; `<key> is the same agent as the implementer`; `<key>
+command is not complete; a role other than `implementer` or `reviewers` on a PR; a key not of
+the form `<kind>-reviewer`; `<key> is not among the admitted reviewers (roles.reviewers)`; `<key>
+is not configured`; `<key> signs with a role app`; `<key> is the same agent as the implementer,
+or as another author of the code`; `<key>
 is the same agent as an author of the code, or not independent of one`; the independence cannot
 be verified; the list is not enough for the level; a later choice already replaced it. The reason
 of the command follows (`Reason: …`), and the `rev:` labels devloop changed. A label the
@@ -3701,7 +3766,10 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
 - **An open PR.** The implementer is the key of its marker, with the source and the scope the
   marker records (`implementer_choice`, [protocol](protocol.md#pr-marker)); a PR opened before
   P12-1 records none, and its source is `not available`: it is never deduced from the labels or
-  the configuration of now, which may have changed since the takeover. The reviewers are those
+  the configuration of now, which may have changed since the takeover. After a change of the
+  implementer of the PR (P12-6, [The implementer of an open PR](#the-implementer-of-an-open-pr))
+  it is the implementer in effect: `implementer codex-implementer, source command, scope only
+  #34, in place of the marker's claude-implementer (1 change)`. The reviewers are those
   of the receipt of its latest round, with its level; before the first round, none is chosen
   yet.
 - **The reviewers chosen** (P12-3). With a set chosen for a ready issue, its line says

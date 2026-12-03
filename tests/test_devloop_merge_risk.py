@@ -24,7 +24,7 @@ from devloop.dispatcher import Dispatcher  # noqa: E402
 from devloop.redact import TEXT_FIELDS  # noqa: E402
 from devloop.schema import DEFAULTS, load_schema, validate, with_defaults  # noqa: E402
 from helpers.devloop_fakes import FakeGH  # noqa: E402
-from test_devloop import CFG, FakeRunner, FakeWS, norm, pr, raw_review  # noqa: E402
+from test_devloop import CFG, FIX_PROFILE, FakeRunner, FakeWS, norm, pr, raw_review  # noqa: E402
 
 ITEMS = ('**Reversibility:**', '**Blast radius if it is wrong:**', '**How to notice:**')
 RISK = ('- **Reversibilità:** sì, con un revert.\n'
@@ -136,7 +136,7 @@ class PreviousRoundsTests(unittest.TestCase):
         runner = FakeRunner(raw_review())
         d = Dispatcher(CFG, FakeGH(), FakeWS(), runner, log=lambda m: None)
         d._do_review(pr(reviews=[norm(raw_review('request_changes', [FINDING]))],
-                        fixes=[self.record(1, RISK)]))
+                        fixes=[self.record(1, RISK, profile=FIX_PROFILE)]))
         ((_, mode, _, text),) = runner.calls
         self.assertEqual(mode, 'review')
         self.assertIn('Merge risk updated by this fix', text)
