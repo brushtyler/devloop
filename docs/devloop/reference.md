@@ -3224,11 +3224,13 @@ data the takeover reads for it.
   already started nor an open PR, which keep the implementer of their marker.
 - **The labels of before.** The migration is made once, at the first tick of the dispatcher with
   the command: its time is kept in `<state_dir>/agent-choice-start.json`, so that a restart does
-  not make it again. For an issue without any `agent-choice` record, the `impl:` labels it had at
-  that time, each counted by the rules of before (its latest `labeled` event comes from whoever
-  may choose), are requests with source `label`, oldest first, checked like any other; the answer
-  says that the label of before counts as the choice. Every label event after that time is a
-  request like any other, even while the issue has no record yet.
+  not make it again. For an issue without any `agent-choice` record, the `impl:` labels it had
+  before the second of that time, each counted by the rules of before (its latest `labeled` event
+  comes from whoever may choose), are requests with source `label`, oldest first, checked like any
+  other; the answer says that the label of before counts as the choice. Every label event of that
+  second or later is a request like any other, replayed in its order, even while the issue has no
+  record yet: GitHub writes the time to the second, so an event of that second may come after the
+  first answer.
 - **The order.** The requests of an issue are answered in the order of its timeline, comments and
   label events together: within the same second too, the later of a command and a label decides.
 - **When it is read.** At each tick, before the snapshot. At the first tick of the process: the

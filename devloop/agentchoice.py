@@ -17,9 +17,10 @@ label of the choice in effect removed by whoever may choose counts as ``default`
 event, command or label, decides, in the order of the timeline. ``replay`` turns the events not
 answered yet into the records to write, in their order; ``projection`` is the ``impl:`` label
 the record in effect shows. The migration of the labels of before: for an issue without any
-record, the ``impl:`` labels it had when the dispatcher first answered the choices (``start``),
-each counted by the rules of before (its latest ``labeled`` event comes from whoever may choose),
-are requests with source ``label``; every event after that time is a request like any other.
+record, the ``impl:`` labels it had before the second the dispatcher first answered the choices
+(``start``), each counted by the rules of before (its latest ``labeled`` event comes from
+whoever may choose), are requests with source ``label``; every event of that second or later is
+a request like any other, replayed in its order.
 
 Every choice passes ``choice.check`` when it is made; the takeover checks the record in effect
 again, with the outcome of before (``planning.implementer_decision``).
@@ -283,8 +284,10 @@ def pending(records, commands, events, labels, start=None):
     migration of the labels of before (``dispatch_choice.ChoiceStart``), None for now. A
     command is pending until a record names its comment. Without any record, the label
     requests of the migration are the latest ``labeled`` event of each ``impl:`` label the
-    issue had at ``start`` (read from the events up to it; without ``start``, those it has
-    now), and every event after ``start`` is a request; after a record, the events at or after
+    issue had before the second of ``start`` (read from the events before it; without
+    ``start``, those it has now), and every event of that second or later is a request, in its
+    order, since GitHub's time cannot tell whether it came before the first answer; after a
+    record, the events at or after
     the time of the latest record that no record answers. The events of the same second keep
     the order of the timeline (``seq``, the place of a command or of a label event in it): a
     command without it comes after the label events of its second, in the order of the
@@ -294,10 +297,13 @@ def pending(records, commands, events, labels, start=None):
              if c['id'] not in comments]
     placed = [(e['at'], e.get('seq', i), LABEL, e) for i, e in enumerate(events)]
     if not records:
+        # GitHub writes the time to the second: an event of the second of ``start`` may come
+        # after the first answer, so it is a request, replayed in its order, and never part of
+        # the migration.
         latest, had = {}, set()
         for item in placed:
             event = item[3]
-            if start is not None and event['at'] > start:
+            if start is not None and event['at'] >= start:
                 continue
             if event['event'] == LABELED:
                 latest[event['label']] = item
@@ -308,7 +314,7 @@ def pending(records, commands, events, labels, start=None):
             had = set(labels)
         found += [(at, seq, kind, dict(e, migrated=True))
                   for name, (at, seq, kind, e) in latest.items() if name in had]
-        found += [item for item in placed if start is not None and item[0] > start]
+        found += [item for item in placed if start is not None and item[0] >= start]
     else:
         mark = max(r.get('at') or '' for r in records)
         found += [item for item in placed

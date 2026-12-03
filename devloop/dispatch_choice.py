@@ -57,8 +57,9 @@ def _is_id(value):
 class ChoiceStart:
     """The time of the migration of the ``impl:`` labels of before (ADR 0012, P12-2): the first
     time the dispatcher answered the choices of the implementer. For an issue without any
-    ``agent-choice`` record, the labels it had then count by the rules of before, and every
-    event after it is a request like any other (``agentchoice.pending``). In ``state_dir``
+    ``agent-choice`` record, the labels it had before that second count by the rules of before,
+    and every event of that second or later is a request like any other, replayed in its order
+    (``agentchoice.pending``): the time is to the second, as GitHub's. In ``state_dir``
     (``FILE``), so that a restart does not make the migration again over the events since then;
     without ``state_dir`` it lasts as long as the process. A file that cannot be read counts as
     missing: the migration is made again at that time."""

@@ -844,9 +844,9 @@ the name of an admitted agent, as in `/devloop agent implementer codex claude`, 
 once: the implementer is one agent. The label of anyone else is removed, the label of the
 choice removed by anyone else is added back, and the label of the choice removed by whoever may
 choose counts as `default`; the command of anyone else is ignored and only logged. The `impl:`
-labels of before keep working: those an issue has at the first tick of the dispatcher with the
-command, a time kept in `state_dir` (`agent-choice-start.json`), count as choices with source
-`label`; every event after it is a request. An area label of `[roles.implementers]` (empty by default) gives the
+labels of before keep working: those an issue has before the second of the first tick of the
+dispatcher with the command, a time kept in `state_dir` (`agent-choice-start.json`), count as
+choices with source `label`; every event of that second or later is a request, in its order. An area label of `[roles.implementers]` (empty by default) gives the
 issue to the implementer it maps to, when no choice for the issue holds; area labels count under
 the same rules as the supervisor's labels above: only while the issue has them, and only when
 their latest `labeled` event comes from a trusted user, or from the supervisor on an issue of a

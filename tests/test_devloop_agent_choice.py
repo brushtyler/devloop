@@ -576,6 +576,47 @@ class TickTests(unittest.TestCase):
                           ('', 'label', 'unlabeled', None)])
         self.assertEqual(gh.impl(), set())
 
+    def test_the_events_of_the_second_of_the_migration_are_replayed(self):
+        # GitHub's time is to the second: the events after the first tick, but in the second
+        # of the migration, are requests in their order, not reduced to the labels left.
+        gh = ChoiceGH()
+        d = dispatcher(gh)
+        d._agent_choices()
+        self.assertEqual(gh.records(), [])
+        start = at(gh.t)
+        gh.command('/devloop agent implementer codex', when=start)
+        gh.add('impl:claude', when=start)
+        gh.remove('impl:claude', when=start)
+        d._agent_choices()
+        self.assertEqual([(r['key'], r['source'], r.get('event'), r.get('migrated'))
+                          for r in gh.records()],
+                         [('codex-implementer', 'command', None, None),
+                          ('claude-implementer', 'label', 'labeled', None),
+                          ('', 'label', 'unlabeled', None)])
+        self.assertEqual(gh.impl(), set())
+
+    def test_the_migration_takes_the_labels_before_its_second(self):
+        # A label added before the second of the migration is a label of before; a label of
+        # that second is a request like any other, in its order.
+        start = at(1000)
+        cases = ((at(999), [('codex-implementer', True)]),
+                 (start, [('codex-implementer', None)]))
+        for when, expected in cases:
+            with self.subTest(when=when):
+                gh = ChoiceGH()
+                gh.add('impl:codex', when=when)
+                d = dispatcher(gh)
+                d._agent_choices()
+                self.assertEqual([(r['key'], r.get('migrated')) for r in gh.records()],
+                                 expected)
+                self.assertEqual(gh.impl(), {'impl:codex'})
+        # A label added and removed in that second: both events are requests.
+        events = [{'event': kind, 'label': 'impl:codex', 'by': TRUSTED, 'at': start}
+                  for kind in ('labeled', 'unlabeled')]
+        found = agentchoice.pending([], [], events, set(), start)
+        self.assertEqual([(data['event'], data.get('migrated')) for *_, data in found],
+                         [('labeled', None), ('unlabeled', None)])
+
     def test_a_restart_does_not_make_the_migration_again(self):
         # The time of the migration is kept in the state_dir: the events written while devloop
         # was stopped are requests like any other.
