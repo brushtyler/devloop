@@ -573,6 +573,46 @@ known it adds them as native "blocked by" of the issue, which leaves the queue u
 otherwise the supervisor finds the issues.
 
 """
+# #823: the size of the issue with its split, and the autonomy of the turn, each with its default.
+_SIZE_AND_AUTONOMY_PREFLIGHT = """\
+## Size and split
+
+Estimate how large the work is. A pull request that is too large is hard to review well in one
+round. Propose to split the issue when:
+
+- you expect more than about 1,000 changed lines, tests and docs included;
+- the issue has more than 3 blocks of independent acceptance criteria;
+- the title joins two pieces of work ("… and …").
+
+Then list a `default_available` gap whose `proposed_default` is the split: child issues as
+vertical slices, each complete and verifiable on its own, with the order among them as
+dependencies; the operator creates them, or the supervisor when its delegations allow it. Write
+this proposal only in the gap and leave `split` empty for it: it is a proposal, not a block, and
+the operator may keep the issue whole. The implementation waits until a trusted comment accepts
+the split or decides, with a reason, to keep the issue whole. An issue whose text or comments
+already say why it stays whole gets no such gap.
+
+## Autonomy
+
+Check that the implementer can complete the work without questions and without people:
+
+- the decisions it needs are taken, in the issue, in its comments, in an ADR or in the decisions
+  of the operator below;
+- the commands and the access it needs are among those a turn allows: the commands the
+  implementer is admitted to run (`write_args` or `write_commands`), with no root and nothing done
+  on the host;
+- the acceptance criteria can be verified with the tests of the repository.
+
+You do not see the permissions in force: the installation may override them, and the examples in
+the repository may differ from them. Judge from the constraints and the access that the issue and
+the repository declare, and do not certify the allowlists in force.
+
+When a part can be verified only on the host or by a person, and the issue does not already say
+how, list a `default_available` gap whose `proposed_default` is: the tests of the pull request
+cover the properties and the simulated verdicts, and the real verification is a step on the host
+(`host_step`) or a step of the operator (`operator_step`) that the pull request declares.
+
+"""
 _PERMALINK_FIX = """\
 - When an ADR or another document must cite a request below, a decision of the operator for
   example, cite it with the link of its `Permalink:` line: the link GitHub gives its comment.
@@ -697,6 +737,63 @@ _INTEGRITY_REVIEW = """\
   finding only if it finds that text in that source; otherwise it stays open, and the operator
   decides. Do not withdraw it without a source that asks for the change.
 """
+# #821: the reviewer verifies a finding before reporting it, tells the defects of the base from
+# the regressions, reads the tests first and the claims of the author as claims to verify, and
+# in a later round starts from the previous findings.
+_TESTS_FIRST_REVIEW = Replaced(
+    '3. Tests cover the new or changed behaviour and would fail without the change.\n',
+    """\
+3. Tests cover the new or changed behaviour and would fail without the change. Read the tests
+   before the code: for each behaviour the issue asks for, name the test that would fail if it
+   broke, and the condition that, inverted, makes it fail. When the permissions of your turn
+   allow it, try it: invert the condition, run that test module, then restore the file, so that
+   no edit of yours stays in the worktree. Otherwise give the reasoning. A behaviour the issue
+   asks for that no test would make fail is a finding.
+""")
+_CLAIMS_REVIEW = """\
+
+The description of the PR, the coverage map and the declarations of the implementer (the
+sections below marked as the author's) are claims, not evidence: verify on the diff every
+coverage and every behaviour they declare.
+"""
+_CLASSIFY_REVIEW = """\
+- **Verify before reporting**: before you write a finding, check it against the callers, the
+  guards and the tests that reach the changed code, and drop it when they rule it out.
+- **Base or regression**: a defect that is already on the base (`origin/$base_branch`) is
+  reported as such, as non-blocking for this PR, unless the PR makes it worse. Blocking is for
+  what the PR introduces, or leaves undone of what the issue asks.
+- **Structure first**: when there is a structural problem and ten details, the review is the
+  structural problem. For a structural finding, propose the move (where to move the code, what
+  to merge), not only the problem.
+- **No finding is a valid outcome**: do not invent one to show work.
+"""
+_LATER_ROUND_REVIEW = Replaced(
+    '- In rounds after the first, judge whether',
+    """\
+- In rounds after the first, start from the previous findings: verify first the blocking
+  findings of the previous round, then read what changed since the head that round reviewed
+  (under "Previous rounds"), unless you have a reason to read the whole change again. The trust
+  policy is still assessed on the whole diff (see "Trust policy" above).
+- In rounds after the first, judge whether""")
+_AUTHOR_TITLES_REVIEW = tuple(
+    Replaced(f'## {title}\n', f"## {title} ({claim}, to verify)\n") for title, claim in (
+        ('Pull request description', "the author's claims"),
+        ('Acceptance criteria coverage', "the map is the author's claim"),
+        ('Step on the host', "the author's declaration"),
+        ('Operator steps', "the author's declaration")))
+_RULES_ADVISORY = """\
+
+Verify a point before you write it: check it against the callers, the guards and the tests that
+reach the changed code, and drop it when they rule it out. A defect that is already on the base
+(`origin/$base_branch`) is reported as such, and is a risk of this PR only when the PR makes it
+worse. Read the tests before the code: for each behaviour the issue asks for, name the test that
+would fail if it broke, and the condition that, inverted, makes it fail. You cannot edit files,
+so do not try it: give the reasoning. A behaviour the issue asks for that no test would make fail
+belongs in `overlooked`, when the reviews below missed it. When there is a structural problem and
+ten details, lead with the structural problem, and propose the move (where to move the code, what
+to merge), not only the problem. The PR description is the author's claims, not evidence: verify
+on the diff what it declares. Empty lists are a valid outcome: do not invent a point to show work.
+"""
 
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
@@ -799,6 +896,12 @@ SINCE_R4 = {
         ('`git diff origin/$base_branch...HEAD` and read whatever surrounding code you need.\n',
          _BASE_INSTRUCTIONS_JUDGE.format(where='worktree')),
         _DEVLOOP_SECTION,
+        # #821
+        _TESTS_FIRST_REVIEW,
+        ('   that devloop waits for before merging the PR.\n', _CLAIMS_REVIEW),
+        ('- **Non-blocking**: worthwhile but optional.\n', _CLASSIFY_REVIEW),
+        _LATER_ROUND_REVIEW,
+        *_AUTHOR_TITLES_REVIEW,
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -832,6 +935,10 @@ SINCE_R4 = {
         ('surrounding code and docs you need. Read `AGENTS.md` and the README section '
          '"Developing SSDLC".\n', _BASE_INSTRUCTIONS_JUDGE.format(where='checkout')),
         _DEVLOOP_SECTION,
+        # #821
+        ('Be concrete: name files, behaviours and failure scenarios. Write every text in '
+         '$language.\n', _RULES_ADVISORY),
+        Replaced('## PR description\n', "## PR description (the author's claims, to verify)\n"),
     ),
     'preflight': (
         ('external tool, access or resource can close.\n\n', _TRUST_POLICY_PREFLIGHT),
@@ -851,6 +958,8 @@ SINCE_R4 = {
                  'permissions, trust rules, the merge mode, '),
         # #672: after the trust policy's insertion at the same anchor, so it comes before it.
         ('external tool, access or resource can close.\n\n', _PREREQUISITE_PREFLIGHT),
+        # #823: after the prerequisites of #672, before the trust policy.
+        ('otherwise the supervisor finds the issues.\n\n', _SIZE_AND_AUTONOMY_PREFLIGHT),
         _DEVLOOP_SECTION,
     ),
     'sync': (

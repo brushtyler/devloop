@@ -1016,6 +1016,26 @@ question "Do you approve the change to the trust policy described here?" (in the
 operator, never to the supervisor; a `covered` one is shown in the comment of the check, with
 the decision it cites.
 
+Two checks of the prompt end in a `default_available` gap with its default (#823):
+
+- **Size and split.** The checker estimates how large the work is, and proposes to split the
+  issue when it expects more than about 1,000 changed lines, when the issue has more than 3
+  blocks of independent acceptance criteria, or when the title joins two pieces of work. The
+  default is the split itself: child issues as vertical slices, each complete and verifiable on
+  its own, with the order among them as dependencies, created by the operator or by the
+  supervisor when its delegations allow it. The proposal is in the gap, not in `split`: it is
+  not a block, and the issue waits until a trusted comment accepts the split or decides, with a
+  reason, to keep the issue whole. `split` keeps its use, and an outcome with it stays an
+  `operator_decision`.
+- **Autonomy.** The checker verifies that the turn can finish the work without questions and
+  without people: the decisions it needs are taken, the commands and access it needs are among
+  those a turn allows (`write_args` or `write_commands`, no root, nothing on the host), and the
+  acceptance criteria are verified by the tests of the repository. The checker does not see the
+  permissions in force, which the overlay may change: it judges from what the issue and the
+  repository declare and certifies no allowlist. A part that only the host or a person can
+  verify gets the default of #810: the tests of the PR cover the properties and the simulated
+  verdicts, and the real verification is a `host_step` or an `operator_step` the PR declares.
+
 A decision that an ADR on `main` records as taken by the operator ("Decise dall'operatore") counts
 as an operator decision for the issues that cite it (#367): `docs/adr/` is in
 `operator_only_paths`, so it reaches `main` only through the operator's merge. A point the ADR

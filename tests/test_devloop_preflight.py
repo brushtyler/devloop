@@ -422,6 +422,80 @@ class PreflightTests(unittest.TestCase):
                                                        'preflight'))
 
 
+def flat(text):
+    """``text`` with every run of whitespace, line breaks included, as one space."""
+    return ' '.join(text.split())
+
+
+class SizeAndAutonomyTests(unittest.TestCase):
+    """#823: the readiness check weighs the size of the issue, proposing a split, and whether the
+    turn can finish the work alone; each with a ``default_available`` gap and its default."""
+
+    make, records = PreflightTests.make, PreflightTests.records
+
+    SPLIT = ('Dividere in due issue figlie, fette verticali complete e verificabili da sole: '
+             'prima il formato, poi il comando che lo usa, che dipende dalla prima.')
+    HOST = ('I test della PR coprono le proprietà e i verdetti simulati; la verifica vera è un '
+            'passo sull\'host (`host_step`) dichiarato nella PR.')
+
+    def prompt(self):
+        d = self.make(checked(True))
+        d.tick()
+        return self.runner.calls[0][3]
+
+    def test_the_prompt_proposes_a_split_of_a_too_large_issue_as_a_default(self):
+        text = self.prompt()
+        section = flat(text[text.index('## Size and split'):text.index('## Autonomy')])
+        for words in ('more than about 1,000 changed lines',
+                      'more than 3 blocks of independent acceptance criteria',
+                      'the title joins two pieces of work ("… and …")',
+                      'list a `default_available` gap whose `proposed_default` is the split',
+                      'vertical slices, each complete and verifiable on its own',
+                      'the order among them as dependencies',
+                      'the operator creates them, or the supervisor when its delegations allow it',
+                      'leave `split` empty for it: it is a proposal, not a block',
+                      'decides, with a reason, to keep the issue whole'):
+            self.assertIn(words, section)
+        # Before the trust policy and the final answer, which keep `split` as it was.
+        self.assertLess(text.index('## Autonomy'), text.index('## Trust policy'))
+        self.assertIn('- `split`: when the issue is too large for one run', text)
+
+    def test_the_prompt_checks_the_autonomy_with_the_host_or_operator_step_default(self):
+        text = self.prompt()
+        section = flat(text[text.index('## Autonomy'):text.index('## Trust policy')])
+        for words in ('without questions and without people',
+                      'the decisions it needs are taken',
+                      '(`write_args` or `write_commands`), with no root and nothing done on the '
+                      'host',
+                      'verified with the tests of the repository',
+                      'do not certify the allowlists in force',
+                      'the examples in the repository may differ from them',
+                      'verified only on the host or by a person',
+                      'list a `default_available` gap',
+                      'the simulated verdicts', '(`host_step`)', '(`operator_step`)'):
+            self.assertIn(words, section)
+
+    def test_a_too_large_issue_waits_on_a_default_not_on_the_operator(self):
+        # The split proposed as the default of a gap, with `split` empty: the issue is blocked,
+        # but the class is the defaults', which a supervisor may accept in `auto` mode.
+        self.check_default(self.SPLIT)
+
+    def test_an_issue_verified_on_the_host_waits_on_a_default_not_on_the_operator(self):
+        self.check_default(self.HOST)
+
+    def check_default(self, default):
+        from devloop.supervision import PREFLIGHT_DEFAULT, preflight_class
+        d = self.make(checked(False, [gap('default_available', default)]))
+        d.tick()
+        self.assertEqual(self.gh.labels[7], {READY, NEEDS_OPERATOR})
+        record = self.records()[-1]
+        self.assertEqual((record['ready'], record['split']), (False, ''))
+        self.assertEqual(preflight_class(record), PREFLIGHT_DEFAULT)
+        self.assertIn(f'*Default proposto:* {default}', self.gh.thread[-1]['body'])
+        # The same proposal in `split` stays the operator's decision, as before #823.
+        self.assertEqual(preflight_class(dict(record, split=self.SPLIT)), 'operator_decision')
+
+
 class PreflightFallbackTests(unittest.TestCase):
     """The readiness check runs on the checker's chain of models (#148): with ``preflight =
     "agy"`` and Neon out of quota (the real fixture of agy 1.5.9), Hydrogen runs the check."""
