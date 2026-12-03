@@ -2405,7 +2405,7 @@ def fixed(status='completed', acceptance_map=()):
     return {'status': status, 'summary': 'fixed', 'commit_message': 'fix: review',
             'responses': [{'finding_id': 'R1-1', 'action': 'fixed', 'note': 'done'}],
             'acceptance_map': list(acceptance_map), 'host_step': '', 'operator_step': '',
-            'blocked_reason': ''}
+            'merge_risk': '', 'blocked_reason': ''}
 
 
 class DispatcherTests(unittest.TestCase):

@@ -88,8 +88,8 @@ $ci_summary
     is false, for one a revert said to be enough while the change needs a step on the host, a
     migration of state or a change of the format of the records, or a blast radius that leaves
     out what the diff touches. A missing section is a finding too. devloop does not rewrite the
-    description after a fix: a fix gives the section updated in its response to such a finding,
-    and you judge that finding on it.
+    description after a fix: the latest section a fix gave ("Merge risk updated by this fix",
+    under "Previous rounds") replaces it, and you check that one against the diff.
 
 The description of the PR, the coverage map and the declarations of the implementer (the
 sections below marked as the author's) are claims, not evidence: verify on the diff every

@@ -1545,7 +1545,8 @@ role, a served project) and **how to notice** it (the symptom and where: the log
 `devloop status`, an escalation). The implementer writes it and the reviewer checks it against
 the diff: a false reversibility, such as a step on the host not declared, is a finding. devloop
 does not rewrite the description after a fix: a fix that changes the risk gives the section
-updated, with what changes, in its comment ("Fixes for round N", "Correzioni per il round N").
+updated in its comment ("Merge risk, updated by this fix", "Rischio del merge, aggiornato da
+questa correzione"), and the reviewers of the next rounds check that one against the diff.
 
 ### Operator steps
 

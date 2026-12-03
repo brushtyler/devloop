@@ -1182,11 +1182,14 @@ rules of the prompts only: the schema of the findings and the verdicts do not ch
 to notice it (the symptom and where). The review prompt (item 10 of "What to check") asks to
 check it against the diff: a section missing, or one that does not match the diff, such as a
 reversibility declared but false, is a finding. The dispatcher does not rewrite the description
-after a fix: the fix prompt asks a fix that changes the risk, or answers a finding on the
-section, to give the section updated in its `summary`, published in the comment of the fix,
-with a line on what changes from the description, and the corrected items in the `note` of its
-response to such a finding, which the reviewer of the next round reads. They are rules of the
-prompts only: the schemas, the verdicts, the merge and the classes of escalation do not change.
+after a fix: the output of a fix has the field `merge_risk`, empty unless the fix changes the
+risk or answers a finding on the section, and then the three items updated. devloop publishes
+them in the comment of the fix (under "Merge risk, updated by this fix"), records them in its
+marker (`merge_risk`, redacted as the other texts of the record) and gives them to the
+reviewers of the next rounds among the previous rounds of the review prompt, where the latest
+replaces the section of the description; an output without the field (written before it
+existed) keeps the section in force. The verdicts, the merge and the classes of escalation do
+not change.
 
 ### Documentation map
 
@@ -2333,7 +2336,7 @@ body published. It covers every visible text: the output of the tests in a `host
   through the same substitutions, whatever they hold, spaces or not, and the marker is encoded
   again. They are the reasons (`notice`, `hold`, `supervision`, `recheck`, `authorize`, `pin`,
   the closures of a `finding`), the summary, notes, checks and finding texts of a `review`, the
-  notes and requests of a `fix`, the reasons of an acceptance map, the `host_step`, the
+  notes, requests and `merge_risk` of a `fix`, the reasons of an acceptance map, the `host_step`, the
   `operator_step` and the reasons of the skipped models of `pr`, `fix`, `sync` and `review`, the gaps, split and trust policy
   reason of a `preflight` and of the decisions of a `supervision`, the error, last command,
   denied command, test command and reason of a `ledger` record (in the sections of a register

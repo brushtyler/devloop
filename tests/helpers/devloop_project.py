@@ -773,7 +773,7 @@ to merge), not only the problem. The PR description is the author's claims, not 
 on the diff what it declares. Empty lists are a valid outcome: do not invent a point to show work.
 """
 # #825: the section "Merge risk" of the PR description, written by the implementer, updated by a
-# fix in its summary, and checked by the reviewer against the diff.
+# fix in its field `merge_risk`, and checked by the reviewer against the diff.
 _MERGE_RISK_IMPLEMENT = """\
   End it with the section `## Merge risk`, its title and its items in $language (`## Rischio
   del merge` in Italian), with these three items, one sentence each, without repeating the rest
@@ -787,11 +787,13 @@ _MERGE_RISK_IMPLEMENT = """\
   The reviewer checks the section against the diff.
 """
 _MERGE_RISK_FIX = """\
-  devloop publishes it in the comment of the fix and does not rewrite the description of the
-  pull request. When your changes alter its section `Merge risk` (the reversibility, the blast
-  radius if it is wrong, or how to notice), or a finding asks to correct that section, add to
-  the `summary` the section updated, with its three items, and a line that says what changes
-  from the description. For such a finding, give the corrected items in the `note` too.
+- `merge_risk`: the section `Merge risk` of the description of the pull request, updated:
+  empty, unless your changes alter it (the reversibility, the blast radius if it is wrong, or
+  how to notice) or a finding asks to correct it. Then its three items, one sentence each, in
+  $language, as in the description, without its title. devloop does not rewrite the
+  description: it publishes the section in the comment of the fix and gives it to the reviewers
+  of the next rounds, in place of the one of the description and of those of earlier fixes.
+  Empty keeps the section in force.
 """
 _MERGE_RISK_REVIEW = """\
 10. The section `Merge risk` of the description of the PR (its title in $language): its
@@ -800,8 +802,8 @@ _MERGE_RISK_REVIEW = """\
     is false, for one a revert said to be enough while the change needs a step on the host, a
     migration of state or a change of the format of the records, or a blast radius that leaves
     out what the diff touches. A missing section is a finding too. devloop does not rewrite the
-    description after a fix: a fix gives the section updated in its response to such a finding,
-    and you judge that finding on it.
+    description after a fix: the latest section a fix gave ("Merge risk updated by this fix",
+    under "Previous rounds") replaces it, and you check that one against the diff.
 """
 
 SINCE_R4 = {
@@ -853,8 +855,9 @@ SINCE_R4 = {
         ('merge or rebase the branch yourself.\n', _BASE_INSTRUCTIONS_FIX),
         # #822: after the evidence of #481, which ends with the anchor.
         ('  new evidence.\n', _FEEDBACK_LOOP_FIX),
-        # #825
-        ('- `summary`: what you changed, in $language.\n', _MERGE_RISK_FIX),
+        # #825: after the actions of the operator of #762.
+        ('  devloop does not merge the pull request until the operator confirms it.\n',
+         _MERGE_RISK_FIX),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),
