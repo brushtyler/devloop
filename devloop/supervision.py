@@ -222,7 +222,7 @@ MAX_COORDINATOR_MERGES = 10
 TRUST_RULE_PATHS = ('AGENTS.md', 'CLAUDE.md', 'devloop/prompts/review.md',
                     'devloop/prompts/advisory.md', 'devloop/prompts/preflight.md',
                     'devloop/policy.py', 'devloop/supervision.py', 'devloop/context.py',
-                    'ops/host/ssdlc/project.toml')
+                    'ops/host/devloop/project.toml')
 # Where the delegations, their caps, ``operator_only_paths`` and the conditions of the merge are
 # set and applied: a delegated merge never changes them either (the same decision). devloop
 # cannot tell from the diff alone whether a change of these files touches them, so it refuses

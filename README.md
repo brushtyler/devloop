@@ -127,7 +127,7 @@ What devloop guarantees and what it does not:
 - **Merges are explicit by default.** devloop leaves every merge to a human unless the operator enables a [merge mode](docs/devloop/guide.md#merge-modes) or coordinator reserved merge.
 - **Single Linux host, Python 3.11+.** devloop runs on a single Linux host, with Python 3.11 or later, the minimum supported version, using only the Python standard library. It is not a distributed scheduler, and one repository must never be configured on two hosts.
 - **Cost accounting is partial.** Claude reports CLI estimates; subscription CLIs such as Codex and Antigravity do not report a cost, and OpenRouter is not a supported backend (see [#43](https://github.com/brushtyler/devloop/issues/43) and [#14](https://github.com/brushtyler/devloop/issues/14)).
-- **Active on this repository and installable on others.** devloop develops this repository itself (`ops/host/ssdlc/project.toml` is its project-file example) and serves other repositories pinned to a release tag ([quick start](docs/devloop/quickstart.md)). Open work is tracked in [GitHub issues](https://github.com/brushtyler/devloop/issues).
+- **Active on this repository and installable on others.** devloop develops this repository itself (`ops/host/devloop/project.toml` is its project-file example) and serves other repositories pinned to a release tag ([quick start](docs/devloop/quickstart.md)). Open work is tracked in [GitHub issues](https://github.com/brushtyler/devloop/issues).
 
 <a id="components"></a>
 
@@ -143,7 +143,7 @@ The codebase consists of `devloop/` (the dispatcher) and `core/` (pure budget va
 | **Developers** | [Development guide](docs/development.md), [Architecture](docs/architecture.md), [Protocol](docs/devloop/protocol.md), [AGENTS.md](AGENTS.md) (IT) | Components (`devloop/`, `core/`), ports and adapters, tests, CI, markers and records, agent rules |
 | **Decisions** | [ADR index](docs/adr/README.md) (IT) | Architecture decision records in force |
 
-## Developing SSDLC
+## Developing devloop
 
 Read the [development guide](docs/development.md): the test suite (`scripts/run-tests.py`) and how to run a single module, the documentation tests, the CI, the `[docs.map]` rule that keeps documents in step with the code, and the pinned controller.
 

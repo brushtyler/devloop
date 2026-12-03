@@ -20,9 +20,9 @@ from devloop.github import GitHub, GitHubError
 from devloop.markdown import publishable, read_marker, render_escalation, render_supervision
 from devloop.watch import NOTHING_NEW, Trust
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 
-CFG = ssdlc_project.load()
+CFG = devloop_project.load()
 TRUST = Trust.from_config(CFG)
 # The language of the texts these tests read, the one of ``CFG`` (#635).
 IT = CFG.language
@@ -746,7 +746,7 @@ class ConfigTest(unittest.TestCase):
                 config.parse_report(table)
 
     def test_the_overlay_may_set_it(self):
-        data = config.apply_overlay(ssdlc_project.data(), {'report': {'issue': 300}})
+        data = config.apply_overlay(devloop_project.data(), {'report': {'issue': 300}})
         self.assertEqual(config.parse_config(data).report.issue, 300)
 
 

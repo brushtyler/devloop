@@ -11,7 +11,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.localtests import UNITTEST_MODULES, Tests, module_command, select_modules
 from devloop.workspace import Workspace
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
                           raw_review)
@@ -21,15 +21,15 @@ MODULES = ['test_devloop.py', 'test_devloop_ledger.py', 'test_impact.py', 'test_
 
 
 def config_data():
-    return ssdlc_project.data()
+    return devloop_project.data()
 
 
 def cmd(*modules):
     return module_command(list(modules))
 
 
-# ssdlc's ``[tests]`` (ADR 0006, R5) with the prefix of the SSDLC engine's modules it had until
-# the engine left (ADR 0007, R1): the rules these tests exercise, a source prefix among them.
+# This repository's ``[tests]`` (ADR 0006, R5) with the prefix of the SSDLC engine's modules it had
+# until the engine left (ADR 0007, R1): the rules these tests exercise, a source prefix among them.
 PREFIXED = dataclasses.replace(CFG.tests, source_prefixes=('ssdlc_',))
 
 
@@ -59,8 +59,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(select(['docs/devloop.md', 'README.md', '.py']), [])
 
     def test_the_name_rules_are_the_projects_parameters(self):
-        # ADR 0006, R5: the same strategy with another project's rules; ssdlc's are not in the
-        # code, so ssdlc_<name>.py selects only test_ssdlc_<name>*.py.
+        # ADR 0006, R5: the same strategy with another project's rules; this repository's are not in
+        # the code, so ssdlc_<name>.py selects only test_ssdlc_<name>*.py.
         other = Tests(selection=UNITTEST_MODULES, source_prefixes=('lib_', 'pkg_'),
                       dir_modules=(('app/', 'test_app'), ('tools/cli/', 'test_orch')))
         modules = MODULES + ['test_app.py', 'test_app_more.py', 'test_parse.py']
@@ -109,7 +109,7 @@ class ProjectTestsConfigTests(unittest.TestCase):
         data = {k: v for k, v in config_data().items() if k != 'tests'}
         return dict(data, **keys)
 
-    def test_ssdlc_declares_the_strategy_of_before_with_its_rules_and_format(self):
+    def test_the_project_declares_the_strategy_of_before_with_its_rules_and_format(self):
         # Without the prefix of the engine's modules since the engine left (ADR 0007, R1).
         # tests/test_ops.py checks ops/ and the runbooks of the roles too (#615).
         self.assertEqual(CFG.tests, Tests(selection='python-unittest-modules',
@@ -118,7 +118,7 @@ class ProjectTestsConfigTests(unittest.TestCase):
                                                        ('docs/devloop/roles/', 'test_ops')),
                                           ci_log_format='run-tests'))
 
-    def test_ssdlc_selects_test_ops_for_ops_and_the_runbooks_of_the_roles(self):
+    def test_the_project_selects_test_ops_for_ops_and_the_runbooks_of_the_roles(self):
         # #615: local tests after implement and fix, and the pertinence of a CI failure.
         modules = ['test_devloop_watch.py', 'test_doc_links.py', 'test_ops.py']
         for path in ('ops/host/setup-supervisor.sh', 'ops/README.md',

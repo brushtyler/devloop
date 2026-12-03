@@ -26,7 +26,7 @@ from devloop.outbox import (DROPPED, FAILED, IN_FLIGHT_SECONDS, SENT, UNCERTAIN,
 from devloop.redact import RedactingClient
 from devloop.planning import Snapshot
 from helpers.devloop_fakes import FIRST_COMMENT_ID, SHA1, ActingAs, FakeGH, FakeIdentities
-from helpers.ssdlc_project import data as load_data
+from helpers.devloop_project import data as load_data
 
 REPO = 'brushtyler/ssdlc'
 START = 1_800_000_000.0

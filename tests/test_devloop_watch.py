@@ -23,8 +23,8 @@ from devloop.github import GitHub, GitHubError, GitHubNotFound
 from devloop.authorization import text_hash
 from devloop.config import LEGACY_NEEDS_OPERATOR
 from devloop.markdown import marker, render_authorize
-from helpers import ssdlc_project
-from helpers.ssdlc_project import load as load_config
+from helpers import devloop_project
+from helpers.devloop_project import load as load_config
 
 OPERATOR = 'brushtyler'
 CLAUDE, CODEX, DISPATCH = 'dl-claude[bot]', 'dl-codex[bot]', 'dl-dispatcher[bot]'
@@ -1621,8 +1621,8 @@ class ExecTest(unittest.TestCase):
 class CommandLineTest(unittest.TestCase):
     def setUp(self):
         # The command line reads the installation's config.toml, which has no test_cmd since
-        # ADR 0006, R3: these tests read ssdlc's configuration as one file instead.
-        ssdlc_project.as_default(self)
+        # ADR 0006, R3: these tests read this repository's configuration as one file instead.
+        devloop_project.as_default(self)
 
     def test_invalid_combinations_are_refused(self):
         for argv in (['watch', '--exec', 'x', '--timeout', '5'],

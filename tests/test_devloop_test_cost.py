@@ -26,11 +26,11 @@ from devloop.ledger import Ledger
 from devloop.testcost import History, Meter, Thresholds, exceeded, run_record
 from devloop.workspace import Workspace
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, FakeRunner, FakeWS
 from test_devloop_ledger import LedgerGH, TreeWS
 
-CFG_DATA = ssdlc_project.data()
+CFG_DATA = devloop_project.data()
 GiB = 1024 ** 3
 
 # The measures of a quiet run: below every default threshold.

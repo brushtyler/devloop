@@ -24,7 +24,7 @@ from devloop.context import PROMPT_DIR  # noqa: E402
 from devloop.dispatcher import Dispatcher  # noqa: E402
 from devloop.github import GitHubError  # noqa: E402
 
-from helpers import ssdlc_project  # noqa: E402
+from helpers import devloop_project  # noqa: E402
 from helpers.devloop_fakes import FakeGH  # noqa: E402
 from test_devloop import CFG, FakeRunner, FakeWS, implemented  # noqa: E402
 
@@ -222,10 +222,10 @@ class ConfigTests(unittest.TestCase):
                 config.parse_direction(table)
 
     def test_the_overlay_sets_it(self):
-        data = config.apply_overlay(ssdlc_project.data(), {'direction': {'issue': 604}})
+        data = config.apply_overlay(devloop_project.data(), {'direction': {'issue': 604}})
         self.assertEqual(config.parse_config(data).direction.issue, 604)
         with self.assertRaises(ConfigError):
-            config.apply_overlay(ssdlc_project.data(), {'direction': {'other': 1}})
+            config.apply_overlay(devloop_project.data(), {'direction': {'other': 1}})
 
     def test_not_a_key_of_the_project_file(self):
         self.assertNotIn('direction', config.PROJECT_KEYS)

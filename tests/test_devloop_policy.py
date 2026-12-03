@@ -13,15 +13,15 @@ from devloop import config, markdown, policy
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, counted_rounds, plan
 from devloop.workspace import Workspace
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH, SnapshotGH
 from test_devloop import (BASE, CFG, SHA1, FakeRunner, FakeWS, finding, fixed, norm, pr,
                           raw_review, receipt)
 
 POLICY = CFG.review_policy
-DATA = ssdlc_project.data()
-# The files of ssdlc that decide permissions and authorizations (#171): the modules of the SSDLC
-# engine left with it (ADR 0007, R1), the scripts of the app tokens stay.
+DATA = devloop_project.data()
+# The files of this repository that decide permissions and authorizations (#171): the modules of
+# the SSDLC engine left with it (ADR 0007, R1), the scripts of the app tokens stay.
 SECURITY_MODULES = {'scripts/agent-token.py', 'scripts/supervisor-token.py'}
 # Paths of the SSDLC engine that were sensitive until ADR 0007, R1.
 ENGINE_PATHS = ('schemas/plan.schema.json', 'ssdlc_grader.py', 'ssdlc_writer_gate.py',

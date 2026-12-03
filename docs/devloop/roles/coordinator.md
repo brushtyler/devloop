@@ -46,8 +46,8 @@ A new session, of any CLI, starts here, without instructions from the operator:
    `show <id>`: every message there is not read yet. Act on each, then move it to
    `to-coordinator/done/` with `mailbox.sh done <id>`.
 2. Read the state of the work on GitHub, with the tokens of your app (GitHub): the journal of
-   the project (issue #76 for ssdlc), the
-   daily summary (`[report] issue`, #316 for ssdlc) and the open issues and pull requests with
+   the project (issue #76 for devloop), the
+   daily summary (`[report] issue`, #316 for devloop) and the open issues and pull requests with
    `agent:needs-operator`. There is no local handoff file: what is in progress and what waits
    for the operator is in the journal and in the issues.
 3. Check the host with `check-host.sh --read-only` (Privileges).

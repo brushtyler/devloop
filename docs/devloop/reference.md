@@ -122,7 +122,7 @@ not a boolean, a `restart_max_wait_minutes` that is not a whole number of at lea
 unknown key, stops devloop at startup. `source` (unset by default, a key of the host's overlay)
 names the clone of the [installation's source](guide.md#installation-source) (ADR 0006, R1),
 where `devloop pin` takes the code from: absolute, with `~`, or relative to the managed
-repository's main checkout. Unset, the source is the managed repository, as for ssdlc. A value
+repository's main checkout. Unset, the source is the managed repository, as for devloop's own. A value
 that is not a non-empty string stops devloop at startup, and one that is not the top of a git
 checkout stops every command that needs it (the pin and the dispatcher's commands); with a
 source other than the managed repository the pin after a merge is off. `state_dir` (default
@@ -453,21 +453,21 @@ and at each reload, and each reload checks it again before reading it. Without t
 configuration is the installation's with the overlay, and the policy version has no hash of a
 project file.
 
-**ssdlc's project file** (ADR 0006, R3). The installation's `devloop/config.toml` holds no fact
-nor restriction of a project: ssdlc's, as they were in it before R3, are in its project file, of
-which [`ops/host/ssdlc/project.toml`](../../ops/host/ssdlc/project.toml) is the example the
-operator copies to the host. The code has no default of ssdlc for them either: no
-`sensitive_paths` and no `sensitive_path_lists` by default, and `[pin]` watches `devloop/`,
-`core/` and the lists of the configuration. The overlay of ssdlc gains `write_commands` and
-`review_commands` of agy ([`ops/host/ssdlc/overlay.toml`](../../ops/host/ssdlc/overlay.toml)):
+**devloop's own project file** (ADR 0006, R3). The installation's `devloop/config.toml` holds no
+fact nor restriction of a project: this repository's, as they were in it before R3, are in its
+project file, of which [`ops/host/devloop/project.toml`](../../ops/host/devloop/project.toml) is
+the example the operator copies to the host. The code has no default of this repository for them
+either: no `sensitive_paths` and no `sensitive_path_lists` by default, and `[pin]` watches
+`devloop/`, `core/` and the lists of the configuration. This repository's overlay gains
+`write_commands` and `review_commands` of agy ([`ops/host/devloop/overlay.toml`](../../ops/host/devloop/overlay.toml)):
 the commands agy had by default from the `test_cmd` of `config.toml`, which the overlay alone
 admits now. Since R6 the overlay holds `repo`, `trusted_users` and `[apps]` too, which
 `config.toml` no longer has ([GitHub identities](#github-identities)): the installation holds
-no value of ssdlc. Without a project file, or a `test_cmd` in the overlay, devloop stops at
+no value of this repository's project. Without a project file, or a `test_cmd` in the overlay, devloop stops at
 startup: `test_cmd` is required; so it does without `repo` or `trusted_users` in the overlay.
-Since R5 the rules of ssdlc's test selection and the format of its CI logs are its project
+Since R5 the rules of this repository's test selection and the format of its CI logs are its project
 file's `[tests]` too ([Local tests](#local-tests)).
-`ops/host/ssdlc/check-equivalence.py` compares two installations on a
+`ops/host/devloop/check-equivalence.py` compares two installations on a
 host (the one of before R3 with its overlay, the one of R3 with the project file and the
 overlay; with `--before-project`, an installation of R3 or later with its project file, as for
 R5): the values of the configuration key by key, the rendered prompts and the test modules
@@ -539,9 +539,9 @@ decisions reserved to the operator) stay in the templates. Each key is optional:
 
 | Key | What the prompts do with it |
 |---|---|
-| `instructions` | What the agents read before an implement, preflight, review, advisory review or conclave turn: a list of Markdown fragments, joined as an English list (`` ['`AGENTS.md`', 'the README section "Developing SSDLC"'] `` gives ``Read `AGENTS.md` and the README section "Developing SSDLC" ``) |
+| `instructions` | What the agents read before an implement, preflight, review, advisory review or conclave turn: a list of Markdown fragments, joined as an English list (`` ['`AGENTS.md`', 'the README section "Developing devloop"'] `` gives ``Read `AGENTS.md` and the README section "Developing devloop" ``). devloop does not check that a section it names exists: the text goes in the prompt as it is |
 | `fix_instructions` | The same, before a fix or a sync |
-| `module_test_cmd` | The command that runs one test module, written with a placeholder name for the module (ssdlc's: `python3 -m unittest discover -s tests -p 'test_name.py'`): implement, fix and sync ask to run the pertinent modules one at a time with it, and never the full suite (`test_cmd`) |
+| `module_test_cmd` | The command that runs one test module, written with a placeholder name for the module (this repository's: `python3 -m unittest discover -s tests -p 'test_name.py'`): implement, fix and sync ask to run the pertinent modules one at a time with it, and never the full suite (`test_cmd`) |
 | `module_test_helpers` | The directory of the helpers the test modules import, which that command still lets them import (needs `module_test_cmd`) |
 | `[prompts.adr]` `dir`, `decided`, `open_value`, `open_choice` | The preflight's rule on the ADRs: a decision recorded under the heading `decided` of an ADR in `dir` on the base branch is the operator's and not a gap, while a point the ADR leaves open (`open_value`, `open_choice`: the words that mark a value and a choice still open) settles nothing. The four keys go together, and `dir` must be in `[merge] operator_only_paths`: the rule holds only because the operator alone merges that directory |
 
@@ -558,14 +558,15 @@ In a template a sentence of the project is an optional span, `{{?name:text}}`: `
 value `name` is not empty, nothing when it is; a span alone on its line takes the line with it.
 A span whose value the dispatcher did not give is an error, never a sentence dropped in silence.
 
-**ssdlc's values** are in its project file ([`ops/host/ssdlc/project.toml`](../../ops/host/ssdlc/project.toml)):
+**This repository's values** are in its project file ([`ops/host/devloop/project.toml`](../../ops/host/devloop/project.toml)):
 with them the prompts are the same, byte for byte, as before R4, which
 `tests/test_devloop_prompt_data.py` proves against the templates of before R4
 (`tests/fixtures/ssdlc-pre-r4/prompts/`), with the changes of the templates made since then
-listed one by one, each with its issue (`SINCE_R4` in `tests/helpers/ssdlc_project.py`, such as
+listed one by one, each with its issue (`SINCE_R4` in `tests/helpers/devloop_project.py`, such as
 `host_step`, #462, with the review criterion made precise by #473 and its reference to a section
-of `ops/host/migrate.md` or a script of `ops/host/`, #531, the trust policy, #472, or the
-evidence of a blocking finding and its dispute, #481). The text of the trust policy in the review
+of `ops/host/migrate.md` or a script of `ops/host/`, #531, the trust policy, #472, the
+evidence of a blocking finding and its dispute, #481, or the README section the instructions
+name, "Developing devloop" since #797). The text of the trust policy in the review
 and advisory review prompts is the installation's and does not change; the readiness check gets
 the same text, read from the review prompt of the installation (#472). On a host, the project
 file gains the
@@ -751,7 +752,7 @@ worktree before committing (#169). `local_tests` says which:
 | `local_tests` | Local tests |
 |---|---|
 | `"full"` (default) | `test_cmd`, the whole suite, as before #169 |
-| `"changed"` (ssdlc) | Only the test modules pertinent to the diff, chosen by the project's selection (`[tests] selection`), each with `python3 -m unittest discover -s tests -p '<module>'`, one after the other, stopping at the first that fails. Without a selection, `"full"` |
+| `"changed"` (this repository) | Only the test modules pertinent to the diff, chosen by the project's selection (`[tests] selection`), each with `python3 -m unittest discover -s tests -p '<module>'`, one after the other, stopping at the first that fails. Without a selection, `"full"` |
 | `"none"` | None |
 
 Any other value stops devloop at startup. With `"changed"` the diff is the whole one from the
@@ -765,8 +766,8 @@ keys, and the installation sets none. Every key is optional:
 | Key | Value | Without it |
 |---|---|---|
 | `selection` | The installation's strategy, by name. The only one is `"python-unittest-modules"` | `local_tests = "changed"` is `"full"`: the project loses no test, only time. `ci_rerun_unrelated` is off |
-| `source_prefixes` | Parameter of the selection: name prefixes, letters, digits and `_` (ssdlc: none since ADR 0007, R1) | No such rule |
-| `[tests.dir_modules]` | Parameter of the selection: `"<directory>/" = "test_<prefix>"`, a relative directory and the prefix of test module names. A directory has one prefix; several directories may share one (ssdlc: `"devloop/" = "test_devloop"`, and `"ops/"` and `"docs/devloop/roles/"` = `"test_ops"`, #615) | No such rule |
+| `source_prefixes` | Parameter of the selection: name prefixes, letters, digits and `_` (this repository: none since ADR 0007, R1) | No such rule |
+| `[tests.dir_modules]` | Parameter of the selection: `"<directory>/" = "test_<prefix>"`, a relative directory and the prefix of test module names. A directory has one prefix; several directories may share one (this repository: `"devloop/" = "test_devloop"`, and `"ops/"` and `"docs/devloop/roles/"` = `"test_ops"`, #615) | No such rule |
 | `ci_log_format` | The format of the CI logs, by name. The only one is `"run-tests"`, what `scripts/run-tests.py` prints | `ci_rerun_unrelated` is off, and the [summary of the CI](#summary-of-the-ci-in-the-prompts) has no suite lines: no job log is read |
 
 An unknown key or name, a parameter without `selection`, a prefix or a directory of another
@@ -781,7 +782,7 @@ worktree, are:
   `test_<name>*.py` (with the prefix `lib_`, `pkg/lib_impact.py` selects `test_lib_impact*.py`
   and `test_impact*.py`);
 - for any file under a directory of `[tests.dir_modules]`, the modules whose name starts with its
-  prefix (with ssdlc's, any file under `devloop/` selects `tests/test_devloop*.py`, and any file
+  prefix (with this repository's, any file under `devloop/` selects `tests/test_devloop*.py`, and any file
   under `ops/` or `docs/devloop/roles/` selects `tests/test_ops.py`, which checks them too).
 
 When no module is pertinent, for example when only documentation changed, and with `"none"`,
@@ -1399,8 +1400,8 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   `python3 -m unittest`, `git status`, `git diff`, `git log` and `git show`; write turns get no
   `git add` nor `git commit`, because the dispatcher commits. The `test_cmd` of these defaults is
   that of the overlay or of the installation, never that of the
-  [project file](#project-file) (ADR 0006, D2). The installation has none since R3: ssdlc's
-  overlay lists both explicitly, with `python3 scripts/run-tests.py` first, as agy had them.
+  [project file](#project-file) (ADR 0006, D2). The installation has none since R3: this
+  repository's overlay lists both explicitly, with `python3 scripts/run-tests.py` first, as agy had them.
 - **Never.** devloop refuses at startup a prefix that is a bare interpreter, shell or `git`
   (`python3`, `bash`, `sh`, …), also when given by path (`/usr/bin/python3`, `/bin/sh`,
   `venv/bin/python`), one with wildcards, quotes or shell syntax (`*`, `;`, `&&`, `|`,
@@ -1536,7 +1537,7 @@ agent commands: claude-reviewer: test_cmd `npm test` and prompts.module_test_cmd
   without network in review turns.
 
 Only a warning: what the agents may run stays what their configuration says, the outcome of
-`status` does not change and the loop goes on. With this repository's configuration (ssdlc's
+`status` does not change and the loop goes on. With this repository's configuration (its
 project file and overlay) the claude agents get one: `claude-implementer` does not admit
 `python3 scripts/run-tests.py`, which its prompt tells it not to run, and `claude-reviewer`
 admits `python3 -m unittest tests.*`, not the `discover` form of `module_test_cmd`. Changing
@@ -1689,7 +1690,7 @@ Sensitive paths are configurable under `[review_policy]`: `sensitive_paths` (an 
 directory or a file at the root) plus the files listed in the `files` object of each JSON file in
 `sensitive_path_lists`. Neither has a default since ADR 0006, R3: they are restrictions of the
 managed repository, which its [project file](#project-file) adds and the overlay may extend.
-ssdlc's project file lists `devloop/`, `AGENTS.md`, `CLAUDE.md`, `.github/` and the scripts
+This repository's project file lists `devloop/`, `AGENTS.md`, `CLAUDE.md`, `.github/` and the scripts
 below, and no list: the paths of the SSDLC engine and the list of its replay gate's baseline left
 with the engine (ADR 0007, R1). The policy comes from the running dispatcher and its
 configuration: the lists are read at startup from the root of the running installation (the
@@ -1729,7 +1730,7 @@ implementation](guide.md#readiness-check-before-implementation)).
 
 The criterion for a sensitive path: **the code that decides permissions, fencing and
 authorizations goes to level 2**, besides devloop itself and the agents' instructions. So
-ssdlc's project file adds the scripts of the app tokens (`scripts/agent-token.py`,
+this repository's project file adds the scripts of the app tokens (`scripts/agent-token.py`,
 `scripts/supervisor-token.py`); until ADR 0007, R1 it added the security modules of the SSDLC
 engine too (#171), which left `main` with it. A PR that changes only other files stays at
 level 1. An entry is only a path: a listed file that does not exist yet is no error, and a PR
@@ -3066,7 +3067,7 @@ It signs the commits, the pushes, the PRs and the records of the fixes and of th
 agent that declares it, whichever agent does the work; the agent and its model stay in the
 attribution header, in the `implementer` key and the profile of the PR marker (whose `identity`
 is the app's login), and in the commit trailer. **On since #499**: the operator decided it for
-ssdlc (D10), and `config.toml` names its agents by role. The keys are renamed in `config.toml`,
+devloop's own project (D10), and `config.toml` names its agents by role. The keys are renamed in `config.toml`,
 not in the local overlay: the overlay merges the tables key by key and cannot remove one, so the
 keys `claude`, `codex` and `agy` would stay beside the new ones. Before #499 nothing declared the
 app, devloop did not read its key and `python3 -m devloop apps` did not list it; a copy of
@@ -3098,7 +3099,7 @@ provider = "anthropic"
 Its agents declare the apps `implementer`, `claude`, `codex` and `agy`: the overlay of every
 project that uses the installation has their `[apps.*]` tables, or devloop stops at startup
 (`agents.claude-implementer.app: no [apps.implementer] table`). The advisory reviewer stays off
-in `config.toml`; ssdlc's overlay turns it on with `review_policy.advisory_reviewer =
+in `config.toml`; this repository's overlay turns it on with `review_policy.advisory_reviewer =
 "claude-reviewer"`.
 
 - **One key, one role.** A key may name agent and role in full, `<kind>-implementer` or
@@ -3241,7 +3242,7 @@ claude becomes the third reviewer of the pool, as a reserve. **Off by default** 
   and a key of before beside it stops devloop at startup. It reviews
   only when one of the first two is missing, unavailable or not independent, and at level 2 a
   PR of claude only beside a reviewer of another provider. `config.toml` has it since #499, with
-  every provider declared; the rules stay off there, and ssdlc's overlay turns them on with
+  every provider declared; the rules stay off there, and this repository's overlay turns them on with
   `provider_quorum = true`. With them, a level 2 PR of `claude-implementer` whose new round finds
   every model of `agy-reviewer` remembered unavailable is reviewed by `codex-reviewer` and
   `claude-reviewer`; with agy available, by `codex-reviewer` and `agy-reviewer`. Without them

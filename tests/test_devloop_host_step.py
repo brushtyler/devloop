@@ -22,7 +22,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.planning import Snapshot
 from devloop.schema import load_schema, validate, with_defaults
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import META, FakeGH
 from test_devloop import (CFG, REV_NAME, SHA1, FakeRunner, FakeWS, implemented, norm, pr,
                           raw_review, receipt)
@@ -376,7 +376,7 @@ class HeldPinTests(GitCase):
     def pin_by_hand(self, ref='main', *flags):
         """``devloop pin [flags] <ref>``, the command line of the operator."""
         flat = self.tmp / 'config.toml'
-        flat.write_text(ssdlc_project.text(), encoding='utf-8')
+        flat.write_text(devloop_project.text(), encoding='utf-8')
         with mock.patch.object(cli, 'main_checkout', return_value=self.root), \
                 mock.patch.object(cli, 'log', self.logs.append), \
                 mock.patch.object(pin, 'Smoke'):
@@ -866,7 +866,7 @@ class ProjectTablesTests(unittest.TestCase):
         installation = config.read_toml(config.DEFAULT_CONFIG)
         self.assertEqual(config.missing_project_tables(config.compose(installation)),
                          ['prompts', 'tests'])
-        project = ssdlc_project.project()
+        project = devloop_project.project()
         self.assertEqual(config.missing_project_tables(config.compose(installation, project)),
                          [])
         project.pop('tests')
@@ -952,7 +952,7 @@ class ProjectTablesTests(unittest.TestCase):
         local = self.tmp / 'config.local.toml'
         # #499: the agents of the installation declare their apps, which the overlay gives.
         local.write_text('repo = "acme/widget"\ntrusted_users = ["acme-operator"]\n'
-                         + ssdlc_project.toml_text({'apps': ssdlc_project.identity()['apps']})
+                         + devloop_project.toml_text({'apps': devloop_project.identity()['apps']})
                          + '\n', encoding='utf-8')
         cfg = config.load_config(None, local, project)
         seen = []

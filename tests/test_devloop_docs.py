@@ -9,7 +9,7 @@ from devloop import config
 from devloop.dispatcher import Dispatcher
 from devloop.workspace import Workspace
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
                           raw_review)
@@ -20,7 +20,7 @@ BLOCKING = ('A behaviour described in one of these documents that the change alt
 
 
 def config_data():
-    return ssdlc_project.data()
+    return devloop_project.data()
 
 
 class MapConfigTests(unittest.TestCase):

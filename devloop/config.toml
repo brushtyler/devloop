@@ -6,16 +6,16 @@
 # The facts of the managed repository and the restrictions it adds (test_cmd, local_tests,
 # [tests], language, priority_labels, [docs.map], protected_paths, blocked_labels, sensitive_paths,
 # sensitive_path_lists, operator_only_paths) are not here: they are in the project file on the
-# host, <state_dir>/project.toml (ADR 0006, R3; docs/devloop/reference.md, "Project file"). ssdlc's
-# is ops/host/ssdlc/project.toml. Without a project file, or a test_cmd in the overlay, devloop
-# stops at startup: test_cmd is required.
+# host, <state_dir>/project.toml (ADR 0006, R3; docs/devloop/reference.md, "Project file"). This
+# repository's is ops/host/devloop/project.toml. Without a project file, or a test_cmd in the
+# overlay, devloop stops at startup: test_cmd is required.
 #
 # The project's identities and trust (repo, trusted_users, [apps] with its key_dir) are not
 # here either: they are the operator's, in the local overlay of the project's state_dir,
 # <state_dir>/config.local.toml (ADR 0006, R6; docs/devloop/reference.md, "GitHub identities").
 # Each repository has its own set of apps, never shared with another, and its own key_dir
-# (D3). ssdlc's keys are in ops/host/ssdlc/overlay.toml. Without repo and trusted_users in the
-# overlay, devloop stops at startup.
+# (D3). This repository's keys are in ops/host/devloop/overlay.toml. Without repo and
+# trusted_users in the overlay, devloop stops at startup.
 
 base_branch = "main"
 branch_prefix = "agent/issue-"
@@ -588,8 +588,8 @@ review_args = ["--allowedTools", "Bash(git diff *)", "Bash(git log *)", "Bash(gi
 # <slug>.<date>.private-key.pem, mode 600. An actor without an app uses the ambient `gh` login.
 # The tables are the project's, in the local overlay of its state_dir (ADR 0006, R6): one set of
 # apps per repository, installed on that repository only, with a key_dir of its own (D3); the
-# merger only where devloop merges. Default key_dir: "~/.ghapps". ssdlc's are in
-# ops/host/ssdlc/overlay.toml.
+# merger only where devloop merges. Default key_dir: "~/.ghapps". This
+# repository's are in ops/host/devloop/overlay.toml.
 # [apps]
 # key_dir = "~/.ghapps"
 # [apps.dispatcher]

@@ -1,10 +1,11 @@
-"""devloop: ssdlc's configuration in its project file (ADR 0006, R3).
+"""devloop: the configuration of its own project, this repository, in its project file (ADR 0006,
+R3).
 
-The facts of ssdlc and the restrictions it adds left ``devloop/config.toml`` for the project file
-on the host, whose example is ``ops/host/ssdlc/project.toml``; the agy commands derived from
-ssdlc's tests for the overlay (``ops/host/ssdlc/overlay.toml``). Nothing changes for devloop on
-ssdlc: the same values of the effective configuration, the same rendered prompts and the same
-selected test modules. The SHA-256 of the project file is left out of the comparison on purpose:
+The facts of this repository and the restrictions it adds left ``devloop/config.toml`` for the
+project file on the host, whose example is ``ops/host/devloop/project.toml``; the agy commands
+derived from its tests for the overlay (``ops/host/devloop/overlay.toml``). Nothing changes for
+devloop on its own repository: the same values of the effective configuration, the same rendered
+prompts and the same selected test modules. The SHA-256 of the project file is left out of the comparison on purpose:
 R2 puts it in the policy version by construction, so the version is compared without it.
 
 "Before" is a reference frozen at the last commit of ``main`` before R3,
@@ -29,16 +30,16 @@ in ``config.toml``; the ``state_dir`` ``.devloop`` of #563, which replaces the v
 the model of ``agy-reviewer``, Gemini 4 Neon since agy retired Argon, recorded among the
 reviewers of the policy by its name and its level apart, and the patterns of a model agy does
 not know in ``unavailable_patterns``, #763, which change the policy version too; the
-``agent_user.turn_helper`` of #742, none by default). A change of ssdlc's own
+``agent_user.turn_helper`` of #742, none by default). A change of the project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
 which change the policy version too; the entries ``ops/`` and ``docs/devloop/roles/`` of
 ``tests.dir_modules``, which select ``tests/test_ops.py`` (#615).
 
 ``repo``, ``trusted_users`` and ``[apps]`` left ``devloop/config.toml`` with R6 (#425) for the
-overlay, beside the agy commands (``ops/host/ssdlc/overlay.toml``): ``devloop token``, which
+overlay, beside the agy commands (``ops/host/devloop/overlay.toml``): ``devloop token``, which
 ``scripts/agent-token.py`` calls, and ``scripts/supervisor-token.py`` read them from the
-configuration of the project. The check that the installation holds no value of ssdlc is
+configuration of the project. The check that the installation holds no value of the project is
 complete: it leaves out no key.
 """
 
@@ -63,19 +64,19 @@ from unittest import mock
 
 from devloop import config, context, localtests, policy
 from devloop.config import PinPolicy
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 REPO = Path(__file__).resolve().parent.parent
-SCRIPT = REPO / 'ops' / 'host' / 'ssdlc' / 'check-equivalence.py'
+SCRIPT = REPO / 'ops' / 'host' / 'devloop' / 'check-equivalence.py'
 # The reference of before R3, frozen at its last commit (see the module).
 FROZEN = REPO / 'tests' / 'fixtures' / 'ssdlc-pre-r3'
 FROZEN_COMMIT = '28eaf9455bad6ff52dcbdbc29ecc07d7dde83e2a'
 # The prompt templates of before R4 (ADR 0006), the same as at FROZEN_COMMIT: with R4 the text of
-# ssdlc in them is data of the project file. They are ``ssdlc_project.PRE_R4_PROMPTS``, read with
-# the changes made since R4 (``ssdlc_project.pre_r4_prompts``).
+# the project in them is data of the project file. They are ``devloop_project.PRE_R4_PROMPTS``,
+# read with the changes made since R4 (``devloop_project.pre_r4_prompts``).
 # devloop/localtests.py of 96b24b83e0e8b63217d956c3766cdc282865c693, the last commit of main
 # before R5 (#424), as it was: the selection of the test modules and the reading of the CI logs
-# with ssdlc's rules in the code.
+# with this repository's rules in the code.
 PRE_R5 = REPO / 'tests' / 'fixtures' / 'ssdlc-pre-r5' / 'localtests.py'
 
 
@@ -108,8 +109,8 @@ def frozen_config():
     return config.parse_config(config.read_toml(FROZEN / 'config.toml'))
 
 
-def composed(overlay=ssdlc_project.OVERLAY, project=ssdlc_project.PROJECT):
-    """ssdlc's configuration as devloop composes it on the host since R3."""
+def composed(overlay=devloop_project.OVERLAY, project=devloop_project.PROJECT):
+    """This repository's configuration as devloop composes it on the host since R3."""
     return config.load_config(None, overlay, project)
 
 
@@ -159,7 +160,7 @@ def prompts(cfg, templates=None):
 
 class EquivalenceTests(unittest.TestCase):
     """Before: the reference frozen at the last commit before R3 (see the module). After: the
-    installation's file, ssdlc's project file and the keys the overlay gains."""
+    installation's file, this repository's project file and the keys the overlay gains."""
 
     def setUp(self):
         self.frozen = frozen()
@@ -168,7 +169,7 @@ class EquivalenceTests(unittest.TestCase):
 
     def test_the_reference_is_frozen_at_the_commit_before_r3(self):
         self.assertEqual(self.frozen['source']['commit'], FROZEN_COMMIT)
-        # The file of before as it was: the facts of ssdlc in the installation's file.
+        # The file of before as it was: the project's facts in the installation's file.
         raw = config.read_toml(FROZEN / 'config.toml')
         self.assertEqual(raw['test_cmd'], 'python3 scripts/run-tests.py')
         self.assertEqual(raw['priority_labels'], ['prerequisito'])
@@ -193,7 +194,7 @@ class EquivalenceTests(unittest.TestCase):
         # with the reference names that key, and only it.
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
-        old = ssdlc_project.PROJECT.read_text(encoding='utf-8')
+        old = devloop_project.PROJECT.read_text(encoding='utf-8')
         for key, before, wrong in (
                 ('priority_labels', 'priority_labels = ["prerequisito"]',
                  'priority_labels = ["altra"]'),
@@ -211,7 +212,7 @@ class EquivalenceTests(unittest.TestCase):
         # failures is off; without one rule the selection differs.
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
-        old = ssdlc_project.PROJECT.read_text(encoding='utf-8')
+        old = devloop_project.PROJECT.read_text(encoding='utf-8')
         start, end = old.index('[tests]\n'), old.index('[review_policy]\n')
         for name, text, keys in (
                 ('none', old[:start] + old[end:], {'tests', 'local_tests', 'ci_rerun_unrelated'}),
@@ -224,22 +225,22 @@ class EquivalenceTests(unittest.TestCase):
                 self.assertEqual(differing(values, without_hash(self.frozen['config'])), keys)
 
     def test_the_helper_of_the_other_tests_is_the_reference(self):
-        # tests/helpers/ssdlc_project.py rebuilds the configuration of before for the other
+        # tests/helpers/devloop_project.py rebuilds the configuration of before for the other
         # modules: it is the frozen one, with the overlay keys or without.
-        values = as_json(ssdlc_project.load_by_role())
+        values = as_json(devloop_project.load_by_role())
         values.pop('prompts')  # R4: compared through the rendered prompts
         self.assertEqual(values, self.frozen['config'])
         self.assertEqual(
-            without_hash(as_json(ssdlc_project.load_by_role(ssdlc_project.OVERLAY))),
+            without_hash(as_json(devloop_project.load_by_role(devloop_project.OVERLAY))),
             without_hash(self.frozen['config']))
         # The tests written before #499 read it with the keys of before: only the agents and
         # the roles differ, and only by the keys by role.
-        legacy = as_json(ssdlc_project.load())
+        legacy = as_json(devloop_project.load())
         legacy.pop('prompts')
         self.assertEqual(legacy['implementer'], 'claude')
         self.assertEqual(legacy['reviewers'], ['codex', 'agy'])
         self.assertEqual(sorted(legacy['agents']), ['agy', 'claude', 'codex'])
-        for key, before in ssdlc_project.KEYS_BEFORE_499.items():
+        for key, before in devloop_project.KEYS_BEFORE_499.items():
             self.assertEqual(dict(legacy['agents'][before], key=key),
                              dict(values['agents'][key], app='', provider='',
                                   fallback_models=[dict(f, provider='') for f in
@@ -248,9 +249,9 @@ class EquivalenceTests(unittest.TestCase):
                          {'implementer', 'reviewer', 'reviewers', 'agents', 'review_policy'})
 
     def test_the_one_file_form_is_the_installation_with_the_project_keys(self):
-        self.assertEqual(tomllib.loads(ssdlc_project.text()), ssdlc_project.by_role())
+        self.assertEqual(tomllib.loads(devloop_project.text()), devloop_project.by_role())
         installation = config.read_toml(config.DEFAULT_CONFIG)
-        for key, value in ssdlc_project.project().items():
+        for key, value in devloop_project.project().items():
             if isinstance(value, dict):
                 for inner in value:
                     self.assertNotIn(inner, installation.get(key, {}), f'{key}.{inner}')
@@ -260,16 +261,16 @@ class EquivalenceTests(unittest.TestCase):
     def test_the_hash_of_the_project_file_is_left_out_by_design(self):
         # R2: the hash enters the policy version, so the version differs; without it, the
         # policy of after is the one of before.
-        digest = hashlib.sha256(ssdlc_project.PROJECT.read_bytes()).hexdigest()
+        digest = hashlib.sha256(devloop_project.PROJECT.read_bytes()).hexdigest()
         self.assertEqual(self.after.review_policy.project, digest)
         self.assertNotEqual(self.after.review_policy.version(), self.frozen['policy_version'])
         self.assertEqual(dataclasses.replace(self.after.review_policy, project='').version(),
                          self.frozen['policy_version'])
 
     def test_the_rendered_prompts_are_the_same(self):
-        # The templates of before R4 with the changes made since (``ssdlc_project.SINCE_R4``).
+        # The templates of before R4 with the changes made since (``devloop_project.SINCE_R4``).
         with tempfile.TemporaryDirectory() as tmp:
-            before = prompts(self.before, ssdlc_project.pre_r4_prompts(tmp))
+            before = prompts(self.before, devloop_project.pre_r4_prompts(tmp))
         after = prompts(self.after)
         self.assertTrue(before)
         self.assertEqual(after, before)
@@ -277,8 +278,8 @@ class EquivalenceTests(unittest.TestCase):
         self.assertIn('python3 scripts/run-tests.py', after['implement'])
 
     def test_the_selected_test_modules_are_the_same(self):
-        # ADR 0006, R5: the rules of the selection are ssdlc's [tests], no longer the code's.
-        # The code of before, frozen (PRE_R5), and the code of now with ssdlc's project file
+        # ADR 0006, R5: the rules of the selection are the project's [tests], no longer the
+        # code's. The code of before, frozen (PRE_R5), and the code of now with the project file
         # pick the same modules for every file the repository tracks, on its own and together.
         self.assertEqual((self.frozen['config']['local_tests'], self.after.local_tests),
                          ('changed', 'changed'))
@@ -292,7 +293,7 @@ class EquivalenceTests(unittest.TestCase):
 
         def before(paths):
             # Since #615 a file under ops/ or docs/devloop/roles/ selects test_ops.py too: a
-            # change of ssdlc's values, not of the code. The rule is a prefix, so it selects
+            # change of the project's values, not of the code. The rule is a prefix, so it selects
             # every module named test_ops*.py (test_ops_apply_params.py since #740).
             chosen = set(old.select_modules(paths, modules))
             if any(p.startswith(('ops/', 'docs/devloop/roles/')) for p in paths):
@@ -310,7 +311,7 @@ class EquivalenceTests(unittest.TestCase):
         self.assertEqual(localtests.module_command(modules), old.module_command(modules))
 
     def test_the_ci_logs_are_read_as_before(self):
-        # The format of ssdlc's CI logs is the one the code of before read, so the re-run of
+        # The format of the project's CI logs is the one the code of before read, so the re-run of
         # unrelated failures (#200) and the summary of the suite (#300) stay on.
         self.assertEqual((self.after.tests.ci_log_format, self.after.ci_rerun_unrelated),
                          ('run-tests', True))
@@ -324,7 +325,7 @@ class EquivalenceTests(unittest.TestCase):
             self.assertEqual(localtests.failed_modules(text), old.failed_modules(text))
             self.assertEqual(localtests.suite_summary(text), old.suite_summary(text))
 
-    def test_the_restrictions_ssdlc_wants_guaranteed_are_on_the_host(self):
+    def test_the_restrictions_the_project_wants_guaranteed_are_on_the_host(self):
         # ADR 0006, section 3.2, requirement 5: devloop/ sensitive, from the project file.
         # core/ is not among them today, and R3 does not add it. schemas/, the engine's, and the
         # list of the replay gate's baseline left with the engine (ADR 0007, R1).
@@ -332,14 +333,14 @@ class EquivalenceTests(unittest.TestCase):
         self.assertIn('devloop/', paths)
         self.assertNotIn('schemas/', paths)
         self.assertNotIn('core/', paths)
-        self.assertEqual(ssdlc_project.project()['review_policy']['sensitive_paths'], list(paths))
+        self.assertEqual(devloop_project.project()['review_policy']['sensitive_paths'], list(paths))
         self.assertEqual(self.after.review_policy.sensitive_files, ())
         self.assertEqual(self.after.pin.paths, ('devloop/', 'core/'))
 
     def test_without_the_overlay_keys_agy_loses_the_test_command(self):
         # The agents' commands derived from the project's tests are the overlay's alone (D2):
         # without its keys the configuration is not equivalent, and the check says so.
-        bare = composed(overlay=ssdlc_project.identity_overlay(self))
+        bare = composed(overlay=devloop_project.identity_overlay(self))
         self.assertNotIn('python3 scripts/run-tests.py',
                          bare.agents['agy-reviewer'].review_commands)
         self.assertNotEqual(dataclasses.replace(bare.review_policy, project='').version(),
@@ -361,20 +362,20 @@ class EquivalenceTests(unittest.TestCase):
         # The overlay with the agy commands only, as after R3: the copy of R6 does not start.
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
-        agy = tomllib.loads(ssdlc_project.OVERLAY.read_text(encoding='utf-8'))['agents']
+        agy = tomllib.loads(devloop_project.OVERLAY.read_text(encoding='utf-8'))['agents']
         overlay = tmp / 'config.local.toml'
-        overlay.write_text(ssdlc_project.toml_text({'agents': agy}) + '\n', encoding='utf-8')
+        overlay.write_text(devloop_project.toml_text({'agents': agy}) + '\n', encoding='utf-8')
         with self.assertRaisesRegex(config.ConfigError, 'trusted_users.*local overlay'):
             composed(overlay=overlay)
-        overlay.write_text(ssdlc_project.toml_text(
+        overlay.write_text(devloop_project.toml_text(
             {'trusted_users': ['brushtyler'], 'agents': agy}) + '\n', encoding='utf-8')
         with self.assertRaisesRegex(config.ConfigError, "missing 'repo'.*local overlay"):
             composed(overlay=overlay)
 
 
 class InstallationTests(unittest.TestCase):
-    """The installation holds no value of ssdlc (ADR 0006, section 3.5), but for the code values
-    left to other issues, each declared here. Since R6 no key is left out."""
+    """The installation holds no value of the project (ADR 0006, section 3.5), but for the code
+    values left to other issues, each declared here. Since R6 no key is left out."""
 
     def test_config_toml_sets_no_fact_nor_restriction_of_the_project(self):
         installation = config.read_toml(config.DEFAULT_CONFIG)
@@ -386,18 +387,18 @@ class InstallationTests(unittest.TestCase):
                 node = node.get(key, {}) if isinstance(node, dict) else {}
             self.assertIn(node, ({}, []), '.'.join(path))
 
-    def test_config_toml_holds_no_value_of_ssdlc(self):
+    def test_config_toml_holds_no_value_of_the_project(self):
         installation = config.read_toml(config.DEFAULT_CONFIG)
-        ssdlc = strings(ssdlc_project.project()) | strings(ssdlc_project.identity())
-        self.assertEqual(strings(installation) & ssdlc, set())
+        own = strings(devloop_project.project()) | strings(devloop_project.identity())
+        self.assertEqual(strings(installation) & own, set())
         # R6: the identities and trust of the project are the overlay's (ADR 0006, D3 and D6).
-        for key in ssdlc_project.IDENTITY_KEYS:
+        for key in devloop_project.IDENTITY_KEYS:
             self.assertNotIn(key, installation, key)
 
-    def test_the_installation_names_no_identity_of_ssdlc(self):
+    def test_the_installation_names_no_identity_of_the_project(self):
         # Not in a value, a default of the code or a comment: no owner, repository or app slug
-        # of ssdlc in what the pin extracts (devloop/ and core/).
-        identity = ssdlc_project.identity()
+        # of this repository's project in what the pin extracts (devloop/ and core/).
+        identity = devloop_project.identity()
         owner = identity['repo'].split('/')[0]
         app_ids = {str(app['app_id']) for app in identity['apps'].values()
                    if isinstance(app, dict)}
@@ -410,14 +411,14 @@ class InstallationTests(unittest.TestCase):
                     self.assertNotIn(owner, text)
                     self.assertEqual({i for i in app_ids if i in text}, set())
 
-    def test_the_code_has_no_default_of_ssdlc_for_the_project_keys(self):
+    def test_the_code_has_no_default_of_the_project_for_its_keys(self):
         self.assertEqual(policy.ReviewPolicy.sensitive_paths, ())
         self.assertEqual(config.DEFAULT_SENSITIVE_LISTS, ())
         # The pin watches the installation's own directories, which it extracts, and the lists.
         self.assertEqual(PinPolicy().paths, ('devloop/', 'core/'))
-        ssdlc = strings(ssdlc_project.project())
-        self.assertEqual(ssdlc & {*policy.ReviewPolicy.sensitive_paths,
-                                  *config.DEFAULT_SENSITIVE_LISTS}, set())
+        own = strings(devloop_project.project())
+        self.assertEqual(own & {*policy.ReviewPolicy.sensitive_paths,
+                                *config.DEFAULT_SENSITIVE_LISTS}, set())
 
     def test_the_code_values_left_to_other_issues_are_declared(self):
         # Without a key of the project file, they stay in the code (R3 defines no key):
@@ -425,13 +426,13 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(policy.ZERO_EXCLUDED,
                          ('devloop/prompts/', 'standards/', '.github/', 'schemas/'))
 
-    def test_the_code_has_no_rule_of_ssdlc_for_its_tests(self):
+    def test_the_code_has_no_rule_of_the_project_for_its_tests(self):
         # ADR 0006, R5: the name rules of the selection are parameters of the project file.
         self.assertEqual(config.Config.tests, localtests.Tests())
         self.assertFalse(hasattr(localtests, 'DEVLOOP_DIR'))
         self.assertFalse(hasattr(localtests, 'DEVLOOP_TESTS'))
         source = inspect.getsource(localtests)
-        rules = ssdlc_project.project()['tests']
+        rules = devloop_project.project()['tests']
         for rule in (*rules.get('source_prefixes', ()), *rules['dir_modules'].items()):
             for text in ([rule] if isinstance(rule, str) else rule):
                 self.assertNotIn(repr(text), source)
@@ -440,20 +441,20 @@ class InstallationTests(unittest.TestCase):
 
 class ExampleFilesTests(unittest.TestCase):
     def test_the_project_file_has_only_keys_of_the_project_file(self):
-        table = config.read_project_toml(ssdlc_project.PROJECT)
+        table = config.read_project_toml(devloop_project.PROJECT)
         config.compose({}, table)  # the closed schema refuses any other key
         self.assertEqual(set(table) - set(config.PROJECT_KEYS), set())
 
     def test_the_overlay_keys_are_the_agy_commands_and_the_identities(self):
-        table = config.read_toml(ssdlc_project.OVERLAY, 'local config')
+        table = config.read_toml(devloop_project.OVERLAY, 'local config')
         # The table of agy's key by role since #499.
-        self.assertEqual(table, {**ssdlc_project.identity(), 'agents': {'agy-reviewer': {
+        self.assertEqual(table, {**devloop_project.identity(), 'agents': {'agy-reviewer': {
             'write_commands': table['agents']['agy-reviewer']['write_commands'],
             'review_commands': table['agents']['agy-reviewer']['review_commands']}}})
         # R6: the values config.toml had before, frozen with the reference of before R3.
         frozen_raw = config.read_toml(FROZEN / 'config.toml')
-        self.assertEqual(ssdlc_project.identity(),
-                         {key: frozen_raw[key] for key in ssdlc_project.IDENTITY_KEYS})
+        self.assertEqual(devloop_project.identity(),
+                         {key: frozen_raw[key] for key in devloop_project.IDENTITY_KEYS})
         # The commands agy had by default from the test_cmd of config.toml.
         expected = ('python3 scripts/run-tests.py',) + config.AGY_DEFAULT_COMMANDS
         after = composed()
@@ -468,10 +469,10 @@ class ExampleFilesTests(unittest.TestCase):
         spec.loader.exec_module(module)
         state = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, state)
-        shutil.copy(ssdlc_project.OVERLAY, state / 'config.local.toml')
+        shutil.copy(devloop_project.OVERLAY, state / 'config.local.toml')
         cfg = module.load_config(state)
         self.assertEqual(cfg.repo, 'brushtyler/ssdlc')
-        self.assertEqual(cfg.apps, ssdlc_project.load().apps)
+        self.assertEqual(cfg.apps, devloop_project.load().apps)
         # The installation alone has neither: without the overlay it stops, naming it.
         (state / 'config.local.toml').unlink()
         with self.assertRaisesRegex(SystemExit, 'no local overlay.*--state-dir'):
@@ -495,9 +496,9 @@ class FirstPinTests(unittest.TestCase):
         state = self.root / self.STATE
         state.mkdir(parents=True)
         # The host as ops/host/migrate.md leaves it: the example project file copied, the
-        # overlay with the keys of ops/host/ssdlc/overlay.toml. The installation is this one.
-        shutil.copy(ssdlc_project.PROJECT, state / 'project.toml')
-        shutil.copy(ssdlc_project.OVERLAY, state / 'config.local.toml')
+        # overlay with the keys of ops/host/devloop/overlay.toml. The installation is this one.
+        shutil.copy(devloop_project.PROJECT, state / 'project.toml')
+        shutil.copy(devloop_project.OVERLAY, state / 'config.local.toml')
         cwd = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, cwd)
@@ -540,7 +541,7 @@ def load_script():
 
 
 class CheckScriptTests(unittest.TestCase):
-    """``ops/host/ssdlc/check-equivalence.py`` on two installations: before, with the
+    """``ops/host/devloop/check-equivalence.py`` on two installations: before, with the
     ``config.toml`` frozen at the commit before R3 (see the module); after, the installation of
     R3 with the project file."""
 
@@ -553,18 +554,18 @@ class CheckScriptTests(unittest.TestCase):
                 shutil.copytree(REPO / package, cls.tmp / side / package,
                                 ignore=shutil.ignore_patterns('__pycache__'))
         shutil.copy(FROZEN / 'config.toml', cls.tmp / 'before' / 'devloop' / 'config.toml')
-        # The installation of before R3 had the prompts of before R4, with the text of ssdlc;
-        # the changes of the templates made since R4 are in both (``ssdlc_project.SINCE_R4``).
+        # The installation of before R3 had the prompts of before R4, with the text of the project;
+        # the changes of the templates made since R4 are in both (``devloop_project.SINCE_R4``).
         shutil.rmtree(cls.tmp / 'before' / 'devloop' / 'prompts')
-        ssdlc_project.pre_r4_prompts(cls.tmp / 'before' / 'devloop' / 'prompts')
+        devloop_project.pre_r4_prompts(cls.tmp / 'before' / 'devloop' / 'prompts')
         cls.project = cls.tmp / 'project.toml'
-        shutil.copy(ssdlc_project.PROJECT, cls.project)
+        shutil.copy(devloop_project.PROJECT, cls.project)
         # A host already on R3 (R4): the installation of R3, with the configuration of this one
         # and the prompts of before R4, and its project file, without [prompts].
         shutil.copytree(cls.tmp / 'after', cls.tmp / 'r3')
         shutil.rmtree(cls.tmp / 'r3' / 'devloop' / 'prompts')
-        ssdlc_project.pre_r4_prompts(cls.tmp / 'r3' / 'devloop' / 'prompts')
-        text = ssdlc_project.PROJECT.read_text(encoding='utf-8')
+        devloop_project.pre_r4_prompts(cls.tmp / 'r3' / 'devloop' / 'prompts')
+        text = devloop_project.PROJECT.read_text(encoding='utf-8')
         start = text.index("# The project's data in the prompts")
         cls.r3_project = cls.tmp / 'project-r3.toml'
         cls.r3_project.write_text(text[:start] + text[text.index('\n[merge]\n', start) + 1:],
@@ -574,7 +575,7 @@ class CheckScriptTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp)
 
-    def check(self, project=None, overlay=ssdlc_project.OVERLAY, before=(), before_project=None):
+    def check(self, project=None, overlay=devloop_project.OVERLAY, before=(), before_project=None):
         argv = ['--before', str(self.tmp / 'before'), *before, '--after', str(self.tmp / 'after'),
                 '--after-project', str(project or self.project), '--root', str(REPO)]
         if overlay:
@@ -582,7 +583,7 @@ class CheckScriptTests(unittest.TestCase):
         if before_project:
             # The installation of before is R3 or later: its project file and overlay.
             argv = ['--before', str(self.tmp / 'after'), '--before-project', str(before_project),
-                    '--before-local', str(ssdlc_project.OVERLAY)] + argv[2:]
+                    '--before-local', str(devloop_project.OVERLAY)] + argv[2:]
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             try:
@@ -609,7 +610,7 @@ class CheckScriptTests(unittest.TestCase):
     def test_relative_paths_are_the_callers(self):
         # As in ops/host/migrate.md: run from a directory with relative paths, the
         # installations in directories of their own; each side runs in its installation.
-        shutil.copy(ssdlc_project.OVERLAY, self.tmp / 'overlay.toml')
+        shutil.copy(devloop_project.OVERLAY, self.tmp / 'overlay.toml')
         done = subprocess.run(
             [sys.executable, '-B', str(SCRIPT), '--before', 'before', '--after', 'after',
              '--after-local', 'overlay.toml', '--after-project', 'project.toml',
@@ -619,7 +620,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn('equivalent:', done.stdout)
 
     def test_a_value_migrated_wrongly_is_a_difference(self):
-        old = ssdlc_project.PROJECT.read_text(encoding='utf-8')
+        old = devloop_project.PROJECT.read_text(encoding='utf-8')
         text = old.replace('priority_labels = ["prerequisito"]', 'priority_labels = ["altra"]')
         self.assertNotEqual(text, old)
         project = self.tmp / 'priority.toml'
@@ -629,7 +630,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn('config priority_labels: before ["prerequisito"], after ["altra"]', out)
 
     def test_a_restriction_left_behind_is_a_difference(self):
-        old = ssdlc_project.PROJECT.read_text(encoding='utf-8')
+        old = devloop_project.PROJECT.read_text(encoding='utf-8')
         text = old.replace('"scripts/agent-token.py", ', '')
         self.assertNotEqual(text, old)
         project = self.tmp / 'short.toml'
@@ -640,7 +641,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn('policy version without the project file', out)
 
     def test_without_the_overlay_keys_agy_differs(self):
-        code, out = self.check(overlay=ssdlc_project.identity_overlay(self))
+        code, out = self.check(overlay=devloop_project.identity_overlay(self))
         self.assertEqual(code, 1, out)
         self.assertIn('config agents.agy-reviewer.review_commands:', out)
 
@@ -651,7 +652,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn('trusted_users', out)
 
     def test_a_fact_changed_is_a_difference_in_the_prompts(self):
-        text = ssdlc_project.PROJECT.read_text(encoding='utf-8').replace(
+        text = devloop_project.PROJECT.read_text(encoding='utf-8').replace(
             'language = "Italian"', 'language = "English"')
         project = self.tmp / 'english.toml'
         project.write_text(text, encoding='utf-8')
@@ -663,7 +664,7 @@ class CheckScriptTests(unittest.TestCase):
     def test_a_project_file_without_tests_is_a_difference(self):
         # ADR 0006, R5: the host's project file must gain [tests] before the pin of R5, or
         # "changed" becomes "full" and every file selects differently.
-        old = ssdlc_project.PROJECT.read_text(encoding='utf-8')
+        old = devloop_project.PROJECT.read_text(encoding='utf-8')
         project = self.tmp / 'no-tests.toml'
         project.write_text(old[:old.index('[tests]\n')] + old[old.index('[review_policy]\n'):],
                            encoding='utf-8')
@@ -680,7 +681,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('equivalent:', out)
         other = self.tmp / 'english-before.toml'
-        other.write_text(ssdlc_project.PROJECT.read_text(encoding='utf-8').replace(
+        other.write_text(devloop_project.PROJECT.read_text(encoding='utf-8').replace(
             'language = "Italian"', 'language = "English"'), encoding='utf-8')
         code, out = self.check(before_project=other)
         self.assertEqual(code, 1, out)
@@ -690,7 +691,7 @@ class CheckScriptTests(unittest.TestCase):
         # The installation of R3 with its project file, against R4 with [prompts] added: the
         # same configuration and the same rendered prompts; the data of [prompts] is declared.
         self.assertNotIn('[prompts]', self.r3_project.read_text(encoding='utf-8'))
-        r3 = ['--before', str(self.tmp / 'r3'), '--before-local', str(ssdlc_project.OVERLAY),
+        r3 = ['--before', str(self.tmp / 'r3'), '--before-local', str(devloop_project.OVERLAY),
               '--before-project', str(self.r3_project)]
         code, out = self.check(before=r3)
         self.assertEqual(code, 0, out)
@@ -698,8 +699,8 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn('prompts.*', out)
 
     def test_r4_without_prompts_in_the_project_file_differs(self):
-        # Without [prompts] the sentences of ssdlc are dropped: the prompts differ.
-        r3 = ['--before', str(self.tmp / 'r3'), '--before-local', str(ssdlc_project.OVERLAY),
+        # Without [prompts] the sentences of the project are dropped: the prompts differ.
+        r3 = ['--before', str(self.tmp / 'r3'), '--before-local', str(devloop_project.OVERLAY),
               '--before-project', str(self.r3_project)]
         code, out = self.check(self.r3_project, before=r3)
         self.assertEqual(code, 1, out)

@@ -22,7 +22,7 @@ from devloop import config, pin
 from devloop.config import DEFAULT_CONFIG, ConfigError, Reloader
 from devloop.journal import CONFIG, JournalError, TurnJournal
 from devloop.ledger import Ledger
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop_pin import LIST, GitCase, git, load_launcher
 
 REPO = Path(__file__).resolve().parent.parent
@@ -30,14 +30,15 @@ REPO = Path(__file__).resolve().parent.parent
 
 class FilesCase(unittest.TestCase):
     """An installation's config.toml, an overlay and a project file in a temporary state_dir.
-    The installation's file is ssdlc's configuration as one file (``ssdlc_project.text``), as
-    before ADR 0006, R3: these tests compose a project file over a complete configuration."""
+    The installation's file is this repository's configuration as one file
+    (``devloop_project.text``), as before ADR 0006, R3: these tests compose a project file over
+    a complete configuration."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         self.base = self.tmp / 'config.toml'
-        self.base.write_text(ssdlc_project.text(), encoding='utf-8')
+        self.base.write_text(devloop_project.text(), encoding='utf-8')
         self.local = self.tmp / 'config.local.toml'
         self.local.write_text('max_open_prs = 4\n', encoding='utf-8')
         self.project = self.tmp / 'project.toml'
@@ -149,7 +150,7 @@ class PrecedenceTests(FilesCase):
                       overlay='[review_policy.zero]\nallowlist = ["docs/"]\n')
 
     def test_sensitive_path_lists_add_too(self):
-        # ssdlc lists none since the engine left (ADR 0007, R1): the base here lists one.
+        # This repository lists none since the engine left (ADR 0007, R1): the base here lists one.
         base = config.read_toml(self.base)
         base['review_policy']['sensitive_path_lists'] = [LIST]
         data = config.compose(base, {'review_policy': {'sensitive_path_lists': ['extra.json']}})
@@ -517,7 +518,7 @@ class CommandTests(FilesCase):
         dispatcher = SimpleNamespace(ledger=ledger, config_print=print_,
                                      ws=SimpleNamespace(repo_root=self.root))
         with mock.patch.object(cli, 'build', return_value=(
-                ssdlc_project.load(), self.state, dispatcher)), \
+                devloop_project.load(), self.state, dispatcher)), \
                 mock.patch.object(cli, 'log'), mock.patch.object(cli, 'run_loop', loop):
             cli.main(argv)
         reloader, records = seen[0]
@@ -536,7 +537,7 @@ class CommandTests(FilesCase):
         with mock.patch.object(ledger.journal, 'configuration',
                                side_effect=JournalError('full')), \
                 mock.patch.object(cli, 'build', return_value=(
-                    ssdlc_project.load(), self.state,
+                    devloop_project.load(), self.state,
                     SimpleNamespace(ledger=ledger, tick=mock.Mock(),
                                     config_print=config.fingerprint(
                                         config.read_sources(self.base))))) as build, \
@@ -620,7 +621,7 @@ class PinTests(GitCase):
         self.state.mkdir(parents=True, exist_ok=True)
         (self.state / 'project.toml').write_text('language = "Italiano"\n')
         flat = self.tmp / 'config.toml'  # an installation with a test_cmd (ADR 0006, R3)
-        flat.write_text(ssdlc_project.text(), encoding='utf-8')
+        flat.write_text(devloop_project.text(), encoding='utf-8')
         args = SimpleNamespace(config=str(flat), local_config=None, project_config=None,
                                ref='main', no_smoke=True)
         with mock.patch.object(cli, 'main_checkout', return_value=self.root), \

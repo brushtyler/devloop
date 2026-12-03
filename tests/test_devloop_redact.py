@@ -21,7 +21,7 @@ from unittest import mock
 
 from devloop import apps, conclave, ledger, markdown, policy, redact
 from devloop.github import GitHubError
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = 'acme-widget-'
@@ -589,7 +589,7 @@ class TokenScriptTests(unittest.TestCase):
     def setUp(self):
         self.state = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.state)
-        overlay = ssdlc_project.OVERLAY.read_text(encoding='utf-8')
+        overlay = devloop_project.OVERLAY.read_text(encoding='utf-8')
         (self.state / 'config.local.toml').write_text(
             overlay + '\n[apps.coordinator]\napp_id = 7\nslug = "acme-coordinator"\n',
             encoding='utf-8')

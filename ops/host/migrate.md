@@ -2189,21 +2189,85 @@ o di avvio, `chown <AGENT_USER>:<gruppo> $AGENT_HOME/<file>` (con il codice di #
 devloop rifiuterebbe i turni per quel file); un segnaposto vuoto si può rimuovere come root. La riga dell'utente degli agent in `/etc/cron.deny` e `/etc/at.deny` si
 toglie a mano, se l'operatore lo decide; `/etc/cron.deny` creato dal passo si può rimuovere.
 
+## La sezione Developing devloop del README (#797)
+
+Con #797 (ADR 0009, Q3, decisione P7) la sezione di sviluppo del README si chiama "Developing
+devloop", e l'esempio del file di progetto e dell'overlay di devloop sta in
+[`ops/host/devloop/`](devloop/project.toml). Il codice fissato non cambia comportamento, ma il
+file di progetto dello `state_dir` di devloop su questo host nomina la sezione per titolo in
+`[prompts] instructions`, e i suoi commenti citano l'esempio con il percorso di prima: nessuno
+dei due si aggiorna con il pin.
+
+**Fra il merge e il passo.** devloop non controlla che la sezione nominata esista: `[prompts]` è
+un dato del progetto, che il prompt riporta così com'è
+([docs/devloop/reference.md](../../docs/devloop/reference.md#project-data-in-the-prompts)). Con
+il file di progetto di prima, i turni di implement, preflight, review, review consultiva e
+conclave chiedono di leggere la sezione "Developing SSDLC", che il README di `main` e dei
+worktree nuovi non ha più: il turno non fallisce e devloop non scrive niente nel log o
+sull'`alert_issue`. L'agent non trova la sezione e la **salta in silenzio**, o ne cerca una simile
+a sua discrezione. Lo stesso vale nell'altro verso dopo il passo: i turni di fix, sync e review
+sulle PR aperte prima del merge leggono il README del loro branch, che ha ancora il titolo di
+prima finché non si allinea a `main`.
+
+**Per evitarlo** il passo si fa **prima del merge**, con una forma della riga che vale per
+entrambi i titoli (passo 3). Dopo il merge, quando nessuna PR aperta ha un branch di prima,
+la riga può prendere la forma dell'esempio, con gli stessi passi; non è necessario. Se il merge è
+già avvenuto, il passo si fa appena possibile, con gli stessi comandi: fino ad allora vale la
+finestra descritta sopra.
+
+### Comandi
+
+Dentro la manutenzione dell'host ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)),
+per il progetto di devloop, come l'utente del dispatcher, proprietario del file di progetto;
+`<state_dir>` è lo `state_dir` del progetto (`$STATE_DIR` dei parametri):
+
+1. **Quando.** Lo SHA-256 del file di progetto è nella versione della policy
+   ([docs/devloop/reference.md](../../docs/devloop/reference.md#project-file)): anche un cambio
+   dei soli commenti fa decadere le approvazioni delle PR aperte. Meglio con la coda vuota.
+2. **Copia del file di prima**, per il rollback:
+
+   ```bash
+   cp -p <state_dir>/project.toml <state_dir>/project.toml.prima-797
+   ```
+
+3. **La riga di `instructions`** nella tabella `[prompts]` del file di progetto diventa:
+
+   ```toml
+   instructions = ['`AGENTS.md`', 'the README section "Developing devloop" ("Developing SSDLC" in a branch older than #797)']
+   ```
+
+   I prompt chiedono così di leggere la sezione con il titolo nuovo, e un branch di prima la trova
+   con il titolo che ha. La forma dell'esempio, da usare quando nessuna PR aperta ha un branch di
+   prima del merge, è quella di [`ops/host/devloop/project.toml`](devloop/project.toml).
+4. **I commenti.** `grep -n 'ops/host/' <state_dir>/project.toml` elenca i rimandi all'esempio:
+   ognuno che non cita `ops/host/devloop/` si aggiorna a `ops/host/devloop/`, con lo stesso nome
+   di file. Sono solo commenti: la configurazione non cambia.
+5. **Verifica**, come root: `devloop --project <progetto> status` legge il file di progetto e
+   finisce senza `invalid config`; `diff <state_dir>/project.toml.prima-797
+   <state_dir>/project.toml` mostra solo la riga di `instructions` e i commenti.
+
+Dopo il merge, il pin a mano come in [Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost): la PR dichiara il passo, e devloop non fa il pin
+automatico finché l'operatore non lo fa.
+
+**Rollback**: `cp -p <state_dir>/project.toml.prima-797 <state_dir>/project.toml`, dentro la
+manutenzione; la copia fissata di prima e quella di #797 accettano entrambi i file.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
 aggiunge (`test_cmd`, `local_tests`, `language`, `priority_labels`, `[docs.map]`,
 `protected_paths`, `blocked_labels`, `sensitive_paths`, `sensitive_path_lists`,
 `operator_only_paths`): stanno nel file di progetto sull'host, `<state_dir>/project.toml`, di cui
-[`ops/host/ssdlc/project.toml`](ssdlc/project.toml) è l'esempio. I comandi di agy derivati dai
-test di ssdlc passano all'overlay ([`ops/host/ssdlc/overlay.toml`](ssdlc/overlay.toml)). `repo`,
+[`ops/host/devloop/project.toml`](devloop/project.toml) è l'esempio. I comandi di agy derivati dai
+test di ssdlc passano all'overlay ([`ops/host/devloop/overlay.toml`](devloop/overlay.toml)). `repo`,
 `trusted_users` e `[apps]` restano in `config.toml` fino a R6 (#425). Senza file di progetto la
 copia di R3 non parte e il suo pin fallisce: i passi sull'host vanno fatti **prima** del pin
 della copia di R3, nell'ordine di [Migrazione di R3 su un host
 attivo](#migrazione-di-r3-su-un-host-attivo).
 
 **Dopo.** I fatti di ssdlc si cambiano sull'host: una PR aggiorna l'esempio
-`ops/host/ssdlc/project.toml` (per esempio una voce nuova di `[docs.map]`) e, dopo il merge,
+`ops/host/devloop/project.toml` (per esempio una voce nuova di `[docs.map]`) e, dopo il merge,
 l'operatore copia il file sull'host come al passo 3 di [Migrazione di R3 su un host
 attivo](#migrazione-di-r3-su-un-host-attivo). Una PR su `devloop/config.toml` cambia solo i
 default dell'installazione.
@@ -2211,8 +2275,8 @@ default dell'installazione.
 ## Migrazione di R3 su un host attivo
 
 Il passaggio di un host già in servizio alla copia di R3 (ADR 0006): il file di progetto nello
-`state_dir`, le chiavi di [`ops/host/ssdlc/overlay.toml`](ssdlc/overlay.toml) nell'overlay, la
-verifica con [`ops/host/ssdlc/check-equivalence.py`](ssdlc/check-equivalence.py), poi il pin.
+`state_dir`, le chiavi di [`ops/host/devloop/overlay.toml`](devloop/overlay.toml) nell'overlay, la
+verifica con [`ops/host/devloop/check-equivalence.py`](devloop/check-equivalence.py), poi il pin.
 I percorsi sono quelli dell'installazione attuale: `state_dir` di devloop
 `/home/devloop/ssdlc/.ssdlc/devloop`, checkout dell'operatore `/root/repos/ssdlc`, checkout
 aggiornato `/tmp/ssdlc-r3`.
@@ -2279,12 +2343,12 @@ come root legge lo `state_dir` di `devloop` e la copia fissata, e il checkout ag
 3. **Il file di progetto**, dal checkout aggiornato, di `devloop` e con mode 600:
 
    ```bash
-   install -o devloop -m 600 /tmp/ssdlc-r3/ops/host/ssdlc/project.toml \
+   install -o devloop -m 600 /tmp/ssdlc-r3/ops/host/devloop/project.toml \
        /home/devloop/ssdlc/.ssdlc/devloop/project.toml
    ```
 
    Deve essere un file regolare a sé: né un link né un hard link al file del repository.
-4. **L'overlay** riceve le chiavi di `/tmp/ssdlc-r3/ops/host/ssdlc/overlay.toml`
+4. **L'overlay** riceve le chiavi di `/tmp/ssdlc-r3/ops/host/devloop/overlay.toml`
    (`write_commands` e `review_commands` di `[agents.agy]`), accanto a quelle che ha già. Se
    l'overlay ha già `[agents.agy]`, le due chiavi vanno in quella tabella. Si modifica come
    `devloop`, perché resti suo:
@@ -2297,7 +2361,7 @@ come root legge lo `state_dir` di `devloop` e la copia fissata, e il checkout ag
    checkout aggiornato con l'overlay e il file di progetto nuovi:
 
    ```bash
-   python3 /tmp/ssdlc-r3/ops/host/ssdlc/check-equivalence.py \
+   python3 /tmp/ssdlc-r3/ops/host/devloop/check-equivalence.py \
        --before /home/devloop/ssdlc/.ssdlc/devloop/current \
        --before-local /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml.prima-r3 \
        --after /tmp/ssdlc-r3 \
@@ -2907,14 +2971,14 @@ Altrimenti, come utente `devloop`, dal clone:
    ```
 
 3. **La tabella `[prompts]`** (con `[prompts.adr]`) dell'esempio di R4 su `origin/main`
-   (`git show origin/main:ops/host/ssdlc/project.toml`) va aggiunta al file di progetto
+   (`git show origin/main:ops/host/devloop/project.toml`) va aggiunta al file di progetto
    sull'host. Se il file sull'host è ancora l'esempio di R3 senza modifiche, si può copiare
    l'esempio intero come al passo 3 della sezione precedente.
 4. **Verifica dell'equivalenza**, con la copia fissata di R3 e un checkout del commit di R4:
 
    ```bash
    git worktree add --detach /tmp/ssdlc-r4 origin/main
-   python3 /tmp/ssdlc-r4/ops/host/ssdlc/check-equivalence.py \
+   python3 /tmp/ssdlc-r4/ops/host/devloop/check-equivalence.py \
        --before .ssdlc/devloop/current --before-local .ssdlc/devloop/config.local.toml \
        --before-project .ssdlc/devloop/project.toml.prima-r4 \
        --after /tmp/ssdlc-r4 --after-local .ssdlc/devloop/config.local.toml \
@@ -2999,7 +3063,7 @@ merge della PR di R5, **come root** con il checkout dell'operatore, come per R3:
    ```
 
 3. **La tabella `[tests]`** (con `[tests.dir_modules]`) di
-   `/tmp/ssdlc-r5/ops/host/ssdlc/project.toml` va aggiunta al file di progetto sull'host, come
+   `/tmp/ssdlc-r5/ops/host/devloop/project.toml` va aggiunta al file di progetto sull'host, come
    `devloop`: `sudo -u devloop -H "${EDITOR:-vi}" /home/devloop/ssdlc/.ssdlc/devloop/project.toml`.
    Se il file sull'host è ancora l'esempio di R3 senza modifiche, si può copiare l'esempio intero
    come al passo 3 della migrazione di R3.
@@ -3007,7 +3071,7 @@ merge della PR di R5, **come root** con il checkout dell'operatore, come per R3:
    dopo il checkout aggiornato con quello nuovo, lo stesso overlay sui due lati:
 
    ```bash
-   python3 /tmp/ssdlc-r5/ops/host/ssdlc/check-equivalence.py \
+   python3 /tmp/ssdlc-r5/ops/host/devloop/check-equivalence.py \
        --before /home/devloop/ssdlc/.ssdlc/devloop/current \
        --before-local /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml \
        --before-project /home/devloop/ssdlc/.ssdlc/devloop/project.toml.prima-r5 \
@@ -3067,7 +3131,7 @@ Con l'ADR 0006, R6, `devloop/config.toml` non ha più `repo`, `trusted_users` n�
 repository gestito, gli utenti fidati e l'insieme di app del progetto sono dell'operatore,
 nell'overlay del suo `state_dir`
 ([docs/devloop/reference.md](../../docs/devloop/reference.md#identities-of-a-project)). Gli
-stessi valori che `config.toml` aveva stanno in [`ssdlc/overlay.toml`](ssdlc/overlay.toml). Senza
+stessi valori che `config.toml` aveva stanno in [`ssdlc/overlay.toml`](devloop/overlay.toml). Senza
 `repo` e `trusted_users` nell'overlay la copia di R6 non parte, e il suo pin fallisce lasciando la
 copia di prima (`pin failed, the pinned copy is unchanged`).
 
@@ -3078,14 +3142,14 @@ utente `devloop`, dal clone:
 
 1. **Le chiavi nell'overlay.** `repo`, `trusted_users` e le tabelle `[apps]` (con `key_dir`) di
    `ssdlc/overlay.toml` della testa della PR di R6, o di `origin/main` dopo il merge
-   (`git show origin/main:ops/host/ssdlc/overlay.toml`), vanno aggiunte a
+   (`git show origin/main:ops/host/devloop/overlay.toml`), vanno aggiunte a
    `.ssdlc/devloop/config.local.toml`. Una chiave che l'overlay ha già resta com'è.
 2. **Verifica dell'equivalenza**, con la copia fissata e un checkout del commit di R6:
 
    ```bash
    cd ~/ssdlc && git fetch origin
    git worktree add --detach /tmp/ssdlc-r6 origin/main
-   python3 -B /tmp/ssdlc-r6/ops/host/ssdlc/check-equivalence.py \
+   python3 -B /tmp/ssdlc-r6/ops/host/devloop/check-equivalence.py \
        --before .ssdlc/devloop/current --before-local .ssdlc/devloop/config.local.toml \
        --before-project .ssdlc/devloop/project.toml \
        --after /tmp/ssdlc-r6 --after-local .ssdlc/devloop/config.local.toml \
@@ -3330,7 +3394,7 @@ I passi sono dell'operatore, nell'ordine. I primi due si fanno **prima del merge
    sudo -u devloop -H "${EDITOR:-vi}" /home/devloop/ssdlc/.ssdlc/devloop/project.toml
    ```
 
-   Nel file di progetto, come nell'esempio [`ops/host/ssdlc/project.toml`](ssdlc/project.toml):
+   Nel file di progetto, come nell'esempio [`ops/host/devloop/project.toml`](devloop/project.toml):
    `sensitive_paths` perde `schemas/` e i moduli `ssdlc_*.py`; `sensitive_path_lists` si toglie;
    in `[tests]` si toglie `source_prefixes`; in `[docs.map]` si tolgono le voci dei moduli del
    motore, del suo script di setup e di `schemas/`. Se il file sull'host è l'esempio senza
@@ -4496,7 +4560,7 @@ registrate restano commenti del dispatcher, che la copia di prima ignora.
 `test_ops.py` causato da una PR che cambia quelle directory risultava quindi non pertinente: con
 `ci_rerun_unrelated` il dispatcher rilanciava la CI invece di aprire subito il round, e dopo
 `implement` e `fix` `test_ops.py` non girava in locale. Da #615 l'esempio
-[`ops/host/ssdlc/project.toml`](ssdlc/project.toml) collega a `test_ops` le due directory.
+[`ops/host/devloop/project.toml`](devloop/project.toml) collega a `test_ops` le due directory.
 Il codice di devloop non cambia: la copia in uso accetta già le voci nuove, e senza di esse si
 comporta come prima. Il passo serve perché il file di progetto sull'host le abbia.
 
