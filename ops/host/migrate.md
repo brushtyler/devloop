@@ -113,7 +113,7 @@ Dallo `state_dir` di devloop (`/home/devloop/devloop/.devloop`), come utente `de
 | `model-unavailability.json` | la memoria dei modelli trovati non disponibili |
 | `activity.json` | le azioni del tick in corso, per `status`: dopo un arresto pulito restano quelle interrotte, se ce ne sono |
 | `config.local.toml` | l'overlay dell'operatore |
-| `project.toml` | il file di progetto di ssdlc (ADR 0006, R3): senza, devloop non parte |
+| `project.toml` | il file di progetto di devloop (ADR 0006, R3): senza, devloop non parte |
 
 Per esempio, dalla macchina nuova:
 
@@ -3131,7 +3131,7 @@ Con l'ADR 0006, R6, `devloop/config.toml` non ha più `repo`, `trusted_users` n�
 repository gestito, gli utenti fidati e l'insieme di app del progetto sono dell'operatore,
 nell'overlay del suo `state_dir`
 ([docs/devloop/reference.md](../../docs/devloop/reference.md#identities-of-a-project)). Gli
-stessi valori che `config.toml` aveva stanno in [`ssdlc/overlay.toml`](devloop/overlay.toml). Senza
+stessi valori che `config.toml` aveva stanno in [`devloop/overlay.toml`](devloop/overlay.toml). Senza
 `repo` e `trusted_users` nell'overlay la copia di R6 non parte, e il suo pin fallisce lasciando la
 copia di prima (`pin failed, the pinned copy is unchanged`).
 
@@ -3141,7 +3141,7 @@ del pin della copia di R6, anche a loop avviato (la rilettura trova gli stessi v
 utente `devloop`, dal clone:
 
 1. **Le chiavi nell'overlay.** `repo`, `trusted_users` e le tabelle `[apps]` (con `key_dir`) di
-   `ssdlc/overlay.toml` della testa della PR di R6, o di `origin/main` dopo il merge
+   `devloop/overlay.toml` della testa della PR di R6, o di `origin/main` dopo il merge
    (`git show origin/main:ops/host/devloop/overlay.toml`), vanno aggiunte a
    `.ssdlc/devloop/config.local.toml`. Una chiave che l'overlay ha già resta com'è.
 2. **Verifica dell'equivalenza**, con la copia fissata e un checkout del commit di R6:
