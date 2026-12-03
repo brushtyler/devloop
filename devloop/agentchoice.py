@@ -87,8 +87,9 @@ TEXTS = Catalog(
         'malformed': ('the command is written as `/devloop agent implementer <agent> [reason]`, '
                       'with the kind of the agent (`codex`), its whole key '
                       '(`codex-implementer`) or `default`'),
-        'role': ('on an issue only the implementer is chosen with this command: `/devloop agent '
-                 'implementer <agent> [reason]`'),
+        'role': ('on an issue this command chooses only the implementer or the reviewers: '
+                 '`/devloop agent implementer <agent> [reason]` or `/devloop agent reviewers '
+                 '<agents> [reason]`'),
         'not_selectable': ('`{value}` is not a key of the form `<kind>-implementer`, and only '
                            'such a key is chosen for an issue'),
         'not_configured': '`{agent}` is not configured',
@@ -132,8 +133,9 @@ TEXTS = Catalog(
         'malformed': ('il comando si scrive `/devloop agent implementer <agent> [motivo]`, con il '
                       'tipo dell\'agent (`codex`), la sua chiave intera (`codex-implementer`) '
                       'oppure `default`'),
-        'role': ('su un\'issue con questo comando si sceglie solo l\'implementer: `/devloop '
-                 'agent implementer <agent> [motivo]`'),
+        'role': ('su un\'issue questo comando sceglie solo l\'implementer o i reviewer: '
+                 '`/devloop agent implementer <agent> [motivo]` oppure `/devloop agent reviewers '
+                 '<agent> [motivo]`'),
         'not_selectable': ('`{value}` non è una chiave della forma `<kind>-implementer`, e solo '
                            'una chiave così si sceglie per un\'issue'),
         'not_configured': '`{agent}` non è configurato',

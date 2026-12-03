@@ -560,6 +560,17 @@ coordinator in the mailbox.
   its answer: a refused choice (an agent not configured, the same agent as the readiness check)
   changes nothing. A choice after the takeover does not change the implementer of the open
   pull request. On any other issue your command is ignored and your label removed.
+- **The reviewers of an issue** (ADR 0012, P12-3, #784). On the same issues you may choose the
+  set of reviewers its pull request will use, with `/devloop agent reviewers <kind>[,<kind>…]
+  <reason>` (the whole set, separated by commas without spaces: `codex,agy`; `default` removes
+  it) or with the labels `rev:<kind>`, each of which adds or removes one reviewer. A reason that
+  begins with the name of an agent is refused (`codex agy` is not a list). The dispatcher
+  answers with the scope "only #N": a reviewer outside `roles.reviewers` or the same agent as the
+  implementer is refused; a set of labels not enough for the level yet stays pending, and the
+  answer says what is missing. The choice passes to the pull request when it opens. You never
+  choose the reviewers of a pull request: only the trusted users do, and there your command is
+  ignored and your label removed. When a reviewer keeps failing on a pull request, ask the
+  operator to choose its reviewers there.
 - **Every stop of the queue on purpose** goes in the journal at once, with its reason: a likely
   conflict with an open pull request, `main` red, the quota of an agent spent. So the
   coordinator tells a stop on purpose from an accidental one without asking you. When it asks

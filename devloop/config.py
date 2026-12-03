@@ -567,6 +567,9 @@ KEY_ROLES = ('implementer', 'reviewer')
 # The label that chooses the implementer of an issue (#407, D7): ``impl:<kind>`` chooses
 # ``<kind>-implementer``.
 IMPLEMENTER_LABEL = 'impl:'
+# The label that adds a reviewer to the set chosen for an issue or a PR (ADR 0012, P12-3):
+# ``rev:<kind>`` names ``<kind>-reviewer``.
+REVIEWER_LABEL = 'rev:'
 
 
 def key_role(key):

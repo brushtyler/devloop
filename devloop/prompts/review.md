@@ -241,7 +241,9 @@ The limit on new findings in later rounds (see "How to classify") does not apply
   The exception is a finding of a findings-only reviewer (its round is marked `findings-only`
   below): the reviewers of the quorum close it together, when each of them marks it `resolved` or
   `withdrawn` in the same round. Judge it as if it were yours: while you keep it `unresolved` you
-  cannot approve.
+  cannot approve. The same holds for a finding of a reviewer that is no longer among the
+  reviewers of this PR (listed below under "Reviewers no longer among the reviewers of this
+  PR").
 
 ## Verdict
 

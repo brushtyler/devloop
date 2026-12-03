@@ -711,6 +711,13 @@ SINCE_R4 = {
         # #416: the findings of the findings-only reviewer, closed by the quorum.
         ('  A finding opened by CI or by another reviewer stays open whatever you write: assess '
          'it anyway.\n', _FINDINGS_ONLY_REVIEW),
+        # #784 (ADR 0012, P12-3, D10 (a)): the findings of a reviewer left out of the PR.
+        Replaced('  `withdrawn` in the same round. Judge it as if it were yours: while you keep it '
+                 '`unresolved` you\n  cannot approve.\n',
+                 '  `withdrawn` in the same round. Judge it as if it were yours: while you keep it '
+                 '`unresolved` you\n  cannot approve. The same holds for a finding of a reviewer '
+                 'that is no longer among the\n  reviewers of this PR (listed below under '
+                 '"Reviewers no longer among the reviewers of this\n  PR").\n'),
         # #762
         Replaced('when the resulting mode is `off`, its diff touches operator-only paths or a '
                  'reviewer said it\nneeds the operator for the trust policy.\n',

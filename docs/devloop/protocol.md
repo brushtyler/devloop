@@ -369,6 +369,13 @@ or check depends on it, and [`devloop status`](reference.md#implementer-and-revi
 shows it. A PR opened before P12-1 lacks it, and its source is shown as not available, never
 deduced from the labels or the configuration of now.
 
+Since P12-3 (#784) the marker of a PR opened while a set of reviewers was chosen on its issue
+also records `reviewer_choice`, `{keys, source, scope, number}`: the keys of the set in effect on
+the issue at the opening of the PR, the source of its record (`command` or `label`), the scope
+`issue` and the number of the issue. It is how the choice of the issue passes to the PR: its
+rounds choose their reviewers among the set until an [`agent-choice` record](#agent-choice-records)
+of the reviewers on the PR replaces it. A later choice on the issue does not change it.
+
 ## Readiness check records
 
 The outcome is a comment on the issue, written with the checker's identity and header, whose
@@ -511,6 +518,7 @@ Every agent review, CI round and promotion records a **receipt** in its marker:
 | `reviewers` | The reviewers the level requires, in order (none at level 0, or when the pool has not enough independent ones). With `review_policy.provider_quorum` (#409) a round keeps the reviewers its receipt recorded while they still meet the rules, and only a new round chooses again |
 | `profiles` | The identity and tuple `(kind, model, effort, review_args)` each required reviewer reviews with now, and its `provider` when declared (#409). At level 1 the PR's recorded reviewer stays required even when it is no longer in the pool, so the policy version does not cover it: its profile does |
 | `findings` | Only in the reviews of a round with a [findings-only review](#findings-only-reviews) (#416): its reviewer, never required and never compared when an approval is checked |
+| `choice` | Only when a set of reviewers chosen for the PR or carried from its issue held for the round (ADR 0012, P12-3, [Agent choice records](#agent-choice-records)): `{keys, source, scope, number}`, the set the round chose its `reviewers` from. Never compared when an approval is checked: the policy version stays that of the pool (D7 (b)). While the round reviews the PR's head, its promotion and the merge recompute the receipt with this set; a new round uses the set in effect. A reviewer with open findings outside `keys` and outside `reviewers` is left out of the round: the quorum closes its findings ([Findings and who closes them](#findings-and-who-closes-them)) |
 | `second_reviewer` | Only with two required reviewers and `review_policy.second_reviewer` other than `parallel` (#521): `sequential` or `parallel_cancel`. The round reads its mode here: when the record of the first of `reviewers` does not approve (an `approve`, or a `needs_operator` for the trust policy without findings of its own, approves), the round is complete with that verdict and waits for no other reviewer ([When the second reviewer starts](reference.md#when-the-second-reviewer-starts)). The policy version covers it, so it is not compared apart |
 
 Promotions and escalations for a pool without enough independent reviewers are dispatcher
@@ -859,6 +867,40 @@ and label events together, which also orders a command and a label event of the 
 event of whoever may
 not choose (anyone but the trusted users and the supervisor where its labels count) is never a
 request. An `agent-choice` record counts only from the dispatcher's identity.
+
+Since P12-3 (#784) the choice of the reviewers of one issue or one PR is an `agent-choice` record
+with `role` `reviewers`, on that issue or PR, the only data the selection reads for it besides
+the PR marker's `reviewer_choice` ([The command `/devloop agent reviewers`](reference.md#the-command-devloop-agent-reviewers)).
+Its comment is titled "Reviewers of this issue: …", "Reviewers of this PR: …", "… the default",
+"… a set pending" or "Choice of the reviewers refused" (in Italian "Reviewer di questa issue: …",
+"Reviewer di questa PR: …", "Scelta dei reviewer rifiutata"):
+
+| Field | Value |
+|---|---|
+| `role` | `reviewers` |
+| `keys` | the whole set, in the order of the pool: chosen (`[]` for the default), or pending; `[]` in a refusal |
+| `scope` | `issue`: the choice holds for this issue or PR only (clarification 2 of the operator) |
+| `target`, `number` | `issue` or `pr`, and its number |
+| `by`, `at` | who made the request, and when: the time of the command or of the label event |
+| `reason` | the reason of the command, at most 2000 characters, `''` for a label |
+| `source` | `command` for `/devloop agent reviewers`, `label` for a `rev:<kind>` label |
+| `comment` | with `source` `command`: the id of the comment of the command |
+| `label`, `event` | with `source` `label`: the label and its event, `labeled` (adds its reviewer) or `unlabeled` (removes it) |
+| `outcome` | `chosen`; `pending` (only for a label: the set is not enough for the level yet, and the record in effect does not change); or `refused` (the record in effect does not change) |
+| `refusal` | why a request is refused, in the project's language; `''` otherwise |
+| `missing` | with `pending`: what the set lacks for the level, in the project's language; `''` otherwise |
+
+The record in effect is the latest `chosen` one; on a PR without one, the set of the marker's
+`reviewer_choice`. The set pending is that of the latest `pending` record, until a `chosen`
+record or a command, even refused, closes it; a refused label leaves it. A label event changes
+the set pending if there is one, else the set in effect. The `rev:` labels are the projection of
+the set pending while there is one, else of the set in effect. A command is answered once, by
+the id of its comment; a label event once, by its label, event, time and author, and only from
+the time of the latest record on. The requests are answered in the order of the timeline of the
+issue or the PR, comments and label events together, which also orders a command and a label
+event of the same second. On an issue the trusted users and the supervisor where its
+labels count may choose; on a PR only the trusted users. There are no `rev:` labels of before:
+no migration.
 
 ## Base broken records
 
@@ -1238,6 +1280,7 @@ a review of the reviewer `ci`. A finding stays open until one of these closes it
 |---|---|
 | The reviewer that opened it | `resolved` or `withdrawn` in one of its later reviews; never for a finding of a findings-only review (#416) |
 | The reviewers of the quorum, for a finding of a findings-only review | `resolved` or `withdrawn` from every reviewer the receipt of a later round requires, in that round ([Findings-only reviews](#findings-only-reviews)) |
+| The reviewers of the quorum, for a finding of a reviewer left out of the round | As for a finding of a findings-only review, when the receipt of the round records a set of reviewers chosen for the PR (`choice`) without its owner, and the owner is not among its `reviewers` (ADR 0012, P12-3, D10 (a)); its owner still closes it if it reviews again |
 | The dispatcher, for a `ci` finding | Automatically, when CI passes on the PR's current head (the same commit that failed after a re-run, or a later one), in `agent:review` or still in `agent:changes` before the implementer starts |
 | The operator | The `/devloop finding` command below |
 | The coordinator, with `[roles.coordinator]` | The same command, on an `open_findings` escalation only, never for a finding a `trust_policy` review marks nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator), #606) |

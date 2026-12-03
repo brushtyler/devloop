@@ -350,6 +350,15 @@ class GitHub:
                                 '&per_page=100',
                                 '--jq', '.[] | select(.pull_request == null) | .number')
 
+    def prs_updated_since(self, since):
+        """The numbers of the open pull requests updated at ``since`` (ISO 8601, UTC) or later,
+        read as :meth:`issues_updated_since`: a ``rev:`` label added or removed updates a PR
+        (ADR 0012, P12-3), even when its labels end as they were."""
+        return self._json_lines('api', '--paginate',
+                                f'repos/{self.repo}/issues?state=open&since={since}'
+                                '&per_page=100',
+                                '--jq', '.[] | select(.pull_request != null) | .number')
+
     def comments_since(self, since):
         """Conversation comments of every issue and PR created or edited at ``since`` (ISO 8601,
         UTC) or later, as ``{id, login, number, body, pull_request}``, ``pull_request`` True
@@ -558,6 +567,21 @@ class GitHub:
         return self._json_lines('api', '--paginate', f'repos/{self.repo}/issues/{number}/events',
                                 '--jq', f'.[] | {select} | '
                                         '{event, by: .actor.login, at: .created_at}')
+
+    def label_timeline(self, number):
+        """The ``labeled`` and ``unlabeled`` events and the comments of issue or PR ``number``
+        in the order of its timeline, which also orders those of the same second, as the
+        ``timeline`` of :meth:`issue_history` holds them: ``(event, label, login, at)``, a
+        comment as ``('comment', id, login, at)``. Read with REST, so it serves a PR too (ADR
+        0012, P12-3), and an app's login is ``<slug>[bot]``."""
+        rows = self._json_lines(
+            'api', '--paginate', f'repos/{self.repo}/issues/{int(number)}/timeline?per_page=100',
+            '--jq', '.[] | select(.event == "labeled" or .event == "unlabeled" '
+                    'or .event == "commented") | '
+                    f'[(if .event == "commented" then {json.dumps(_COMMENT)} else .event end), '
+                    '(if .event == "commented" then .id else .label.name end), '
+                    '((.actor // .user // {}).login), .created_at]')
+        return [tuple(row) for row in rows if isinstance(row, list) and len(row) == 4]
 
     def labeled_events(self, number):
         """Every ``labeled`` event on issue or PR ``number``, oldest first, as ``{label, by,

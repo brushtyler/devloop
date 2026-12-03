@@ -72,7 +72,10 @@ Where a method went, when it was not obvious:
   ``comments_since`` too. The choice of the implementer of an issue (ADR 0012, P12-2,
   ``devloop/dispatch_choice.py``) reads both in the same way, for the ``/devloop agent``
   commands, and ``issues_updated_since`` (in ``Tracker`` too): the open issues updated since
-  its previous read, among them those whose ``impl:`` labels were added or removed.
+  its previous read, among them those whose ``impl:`` labels were added or removed. The choice
+  of the reviewers of a PR (ADR 0012, P12-3) reads ``prs_updated_since``, the open PRs updated
+  since then, and ``label_timeline``, the comments and the label events of a PR in the order of
+  its timeline, which ``issue_history`` does not read for a PR.
 - ``GitHub.open_issues``, ``issue_state``, ``issue_author`` and ``workflow_runs`` (#615) are not
   in any port: only the ``watch`` command (``devloop/watch.py``) calls them, not the dispatcher.
   Nor is ``issue_labels`` (#676), which the ``watch`` command alone calls too, nor
@@ -102,6 +105,10 @@ class Tracker(Protocol):
     def issues_updated_since(self, since):
         """The numbers of the open issues, pull requests excluded, updated at ``since`` (ISO
         8601, UTC) or later: a label added or removed updates an issue (ADR 0012, P12-2)."""
+
+    def prs_updated_since(self, since):
+        """The numbers of the open pull requests updated at ``since`` (ISO 8601, UTC) or later:
+        a ``rev:`` label added or removed updates a PR (ADR 0012, P12-3)."""
 
     def issue(self, number):
         """Issue ``number`` as ``{number, title, body, labels, comments, state}``."""
@@ -141,6 +148,11 @@ class Tracker(Protocol):
 
     def label_events(self, number, label):
         """The ``labeled`` and ``unlabeled`` events of ``label`` as ``{event, by, at}``."""
+
+    def label_timeline(self, number):
+        """The ``labeled`` and ``unlabeled`` events and the comments of issue or PR ``number``
+        in the order of its timeline, as ``(event, label, login, at)`` and ``('comment', id,
+        login, at)`` (ADR 0012, P12-3, see ``GitHub.label_timeline``)."""
 
     def labeled_events(self, number):
         """Every ``labeled`` event on ``number``, oldest first, as ``{label, by, at}``."""

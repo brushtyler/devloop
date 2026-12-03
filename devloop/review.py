@@ -208,7 +208,7 @@ def own_open_findings(review):
     owner = review.get('reviewer')
     quorum = not findings_only(review)
     earlier = [p for p in review['previous_findings'] if p['status'] == 'unresolved'
-               and (quorum and p.get('findings_only') is True
+               and (quorum and (p.get('findings_only') is True or p.get('excluded') is True)
                     or not p.get('findings_only') and str(p.get('key', '')).split('/')[1:2]
                     == [owner])]
     return list(review['blocking_findings']) + earlier
@@ -287,9 +287,26 @@ class FindingState:
         self.quorum_closed = quorum_closed or {}
 
 
+def excluded_owners(receipt, findings):
+    """The owners of ``findings`` (open) that the set of reviewers chosen for the PR (ADR 0012,
+    P12-3, the ``choice`` of the round's ``receipt``) leaves out: reviewers outside it and outside
+    the round's quorum, never the CI. Their open findings stay open, and the quorum of the round
+    closes them as it closes those of the findings-only reviewer (D10 (a)). Empty without a
+    chosen set."""
+    choice = (receipt or {}).get('choice')
+    keys = choice.get('keys') if isinstance(choice, dict) else None
+    if not isinstance(keys, list):
+        return set()
+    return {f['owner'] for f in findings
+            if f['owner'] != CI and f['owner'] not in keys
+            and f['owner'] not in receipt['reviewers']}
+
+
 def _quorum_closures(records, open_):
-    """The findings-only findings of ``open_`` (#416) that round ``records`` closes, as
-    ``{key: {status, by, round}}``: every reviewer the receipt of the round's first agent record
+    """The findings of ``open_`` that the quorum of round ``records`` closes, as ``{key:
+    {status, by, round}}``: those of the findings-only reviewer (#416), and those of a reviewer
+    the set chosen for the PR left out of the round (ADR 0012, P12-3, D10 (a):
+    ``excluded_owners``), when every reviewer the receipt of the round's first agent record
     requires, or without a receipt every reviewer of the round other than a findings-only one,
     assessed it ``resolved`` or ``withdrawn``. A findings-only review, the CI and another
     reviewer outside the quorum do not count."""
@@ -299,6 +316,7 @@ def _quorum_closures(records, open_):
               else [owner_of(r) for r in agents if not findings_only(r)])
     if not quorum:
         return {}
+    excluded = excluded_owners(receipt, open_.values()) if receipt is not None else set()
     statuses = {}
     for record in agents:
         owner = owner_of(record)
@@ -309,7 +327,8 @@ def _quorum_closures(records, open_):
     closed = {}
     for key, given in statuses.items():
         finding = open_.get(key)
-        if (finding is None or not finding.get('findings_only')
+        if (finding is None
+                or not (finding.get('findings_only') or finding['owner'] in excluded)
                 or any(given.get(who) not in CLOSING for who in quorum)):
             continue
         status = 'resolved' if 'resolved' in given.values() else 'withdrawn'
@@ -332,7 +351,9 @@ def finding_state(reviews, closures=(), language=ENGLISH):
 
     A finding a findings-only review opens (#416) is closed neither by that reviewer nor by any
     single other one: only by the quorum of a later round, once that round's records are all
-    read (``_quorum_closures``).
+    read (``_quorum_closures``). So is a finding of a reviewer that the set chosen for the PR
+    left out of that round (ADR 0012, P12-3, D10 (a)); its owner still closes it if it reviews
+    again.
     """
     t = TEXTS.texts(language)
     open_, seen, known, problems = {}, {}, set(), []
@@ -399,7 +420,8 @@ def open_findings(reviews, closures=()):
 
 
 def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, reviewer,
-                     criteria=(), acceptance_map=None, role=None, language=ENGLISH):
+                     criteria=(), acceptance_map=None, role=None, excluded=(),
+                     language=ENGLISH):
     """Validate ``raw`` against the review schema and return a review record.
 
     ``previous_open`` comes from :func:`open_findings`. The reviewer may name a finding by its
@@ -423,7 +445,9 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
 
     ``role`` ``FINDINGS_ONLY`` (#416) records a findings-only review: its verdict acts only
     through its findings (``flow_verdict``). For a reviewer of the quorum, a findings-only
-    finding it leaves ``unresolved`` counts as one of its own: it cannot approve.
+    finding it leaves ``unresolved`` counts as one of its own: it cannot approve. So does a
+    finding of one of ``excluded``, the reviewers the set chosen for the PR left out of the
+    round (ADR 0012, P12-3, ``excluded_owners``), which the quorum closes.
 
     ``language``: the project's (#632), of the notes devloop writes in the record and of the
     defaults of what the reviewer left out (``TEXTS``); the reviewer's own texts are kept.
@@ -460,7 +484,10 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
                          'status': p['status'] if p else 'unresolved',
                          'note': p['note'] if p else t('not_assessed'),
                          # The quorum closes it (#416): ``own_open_findings`` reads this.
-                         **({'findings_only': True} if finding.get('findings_only') else {})})
+                         **({'findings_only': True} if finding.get('findings_only') else {}),
+                         # So it does for a reviewer left out of the round (ADR 0012, D10).
+                         **({'excluded': True} if finding['owner'] in excluded
+                            and not finding.get('findings_only') else {})})
     if len(assessed) < len(previous_open):
         notes.append(t('missing_previous'))
     unresolved = [p for p in previous if p['status'] == 'unresolved']
@@ -471,10 +498,11 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
     quorum = role != FINDINGS_ONLY
     own_unresolved = [p for p, f in zip(previous, previous_open)
                       if p['status'] == 'unresolved' and quorum
-                      and (f['owner'] == reviewer or f.get('findings_only'))]
+                      and (f['owner'] == reviewer or f.get('findings_only')
+                           or f['owner'] in excluded)]
     foreign = [p['key'] for p, f in zip(previous, previous_open)
                if p['status'] in CLOSING and f['owner'] != reviewer
-               and not (quorum and f.get('findings_only'))]
+               and not (quorum and (f.get('findings_only') or f['owner'] in excluded))]
 
     verdict = raw['verdict']
     human_reason = raw['human_reason']

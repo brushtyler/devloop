@@ -785,11 +785,12 @@ the mailbox.
   causes in the reason; a second extension of the same story is the operator's.
 - **Priorities and queue** (#595; [Labels from the supervisor](../guide.md#labels-from-the-supervisor)):
   your `agent:ready` and your priority labels count on the issues of trusted users and of
-  devloop's apps, yours included; your dependency and implementer labels do not. You never
-  choose the implementer of an issue (ADR 0012, D8 (a)): devloop removes an `impl:` label of
-  yours and ignores, writing it in its log, your `/devloop agent implementer`. When an issue
-  needs a given implementer, write it to the supervisor in the mailbox, or name it in the
-  text for the operator ([Choose who works on an issue or a PR](../guide.md#choose-who-works-on-an-issue-or-a-pr)). An issue you
+  devloop's apps, yours included; your dependency, implementer and reviewer labels do not. You
+  never choose the implementer nor the reviewers of an issue or of a pull request (ADR 0012, D8
+  (a)): devloop removes an `impl:` or `rev:` label of yours and ignores, writing it in its log,
+  your `/devloop agent implementer` and `/devloop agent reviewers`. When an issue needs a given
+  implementer or given reviewers, write it to the supervisor in the mailbox (the supervisor
+  chooses on an issue, never on a pull request), or name it in the text for the operator ([Choose who works on an issue or a PR](../guide.md#choose-who-works-on-an-issue-or-a-pr)). An issue you
   opened that the readiness check declares touching the trust policy goes to
   `agent:needs-operator`: only the operator admits it, with `agent:ready` in person or, when
   the check declares `trust_policy: covered`, with a `/devloop approve` on the issue that

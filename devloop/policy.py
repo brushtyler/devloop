@@ -486,6 +486,8 @@ TEXTS = Catalog(
                           'not approve'),
         'second': '- Second reviewer: `{mode}` ({how}).',
         'findings': '- Findings-only reviewer, which does not count for the quorum: {keys}.',
+        'choice': ('- Reviewers chosen for this PR only, among whom the round chose: {keys} '
+                   '(source {source}, on #{number}).'),
         'zero': '- Label `{label}` added by `{by}` at `{at}`',
         'zero_applied': ': level 0, the diff is entirely in the allowlist.',
         'zero_level': 'the computed level is 2, and the label waives level 1 only',
@@ -509,6 +511,8 @@ TEXTS = Catalog(
         PARALLEL_CANCEL: 'parte insieme al primo ed è annullato se il primo non approva',
         'second': '- Secondo reviewer: `{mode}` ({how}).',
         'findings': '- Reviewer di soli finding, che non conta per il quorum: {keys}.',
+        'choice': ('- Reviewer scelti solo per questa PR, fra i quali il round ha scelto: {keys} '
+                   '(fonte {source}, su #{number}).'),
         'zero': '- Label `{label}` messa da `{by}` il `{at}`',
         'zero_applied': ': livello 0, il diff è interamente nell\'allowlist.',
         'zero_level': 'il livello calcolato è 2, e la label deroga solo al livello 1',
@@ -553,6 +557,12 @@ def describe(receipt, language=ENGLISH):
     findings = receipt.get('findings')
     if isinstance(findings, list) and findings:
         lines.append(t('findings', keys=', '.join(f'`{r}`' for r in findings)))
+    # The set of reviewers chosen for the PR (ADR 0012, P12-3): outside the binding fields.
+    choice = receipt.get('choice')
+    if isinstance(choice, dict) and isinstance(choice.get('keys'), list):
+        lines.append(t('choice', keys=', '.join(f'`{r}`' for r in choice['keys']),
+                       source=('`command`' if choice.get('source') == 'command'
+                               else '`label`'), number=choice.get('number')))
     return '\n'.join(lines)
 
 
