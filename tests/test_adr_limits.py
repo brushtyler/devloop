@@ -14,9 +14,9 @@ from test_readme_structure import check_word_limit, word_count
 
 ADR_DIR = docs.ROOT / 'docs' / 'adr'
 ADR_NAME = re.compile(r'^(\d{4})-.+\.md$')
-# P16 of ADR 0009, as proposed by #824: the hard limit, and the soft one at 80% of it (P13).
-ADR_SOFT_WORD_LIMIT = 2000
-ADR_HARD_WORD_LIMIT = 2500
+# P16 of ADR 0009, as the operator decided it on PR #831.
+ADR_SOFT_WORD_LIMIT = 2500
+ADR_HARD_WORD_LIMIT = 3000
 # Words (``wc -w``) of the ADRs in force on 2026-12-03. Only lower them; never add a new ADR here.
 ADR_CEILINGS = {
     '0001': 2797,
@@ -27,7 +27,7 @@ ADR_CEILINGS = {
     '0006': 11481,
     '0007': 930,
     '0008': 6979,
-    '0009': 10326,
+    '0009': 10322,
     '0010': 6196,
     '0011': 5832,
     '0012': 6847,
@@ -74,8 +74,17 @@ class AdrLimitTests(unittest.TestCase):
             self.assertLessEqual(int(number), LAST_ADR_WITH_CEILING)
             self.assertIn(number, files, f'ADR {number} has a ceiling but no file')
 
-    def test_the_soft_limit_is_80_percent_of_the_hard_one(self):
-        self.assertEqual(ADR_SOFT_WORD_LIMIT * 5, ADR_HARD_WORD_LIMIT * 4)
+    def test_the_limits_are_those_of_adr_0009(self):
+        self.assertLess(ADR_SOFT_WORD_LIMIT, ADR_HARD_WORD_LIMIT)
+        def italian(words):
+            return f'{words:,}'.replace(',', '.')
+        values = f'soft {italian(ADR_SOFT_WORD_LIMIT)}, hard {italian(ADR_HARD_WORD_LIMIT)}'
+        section = docs.plan_section('docs/adr/0009-documentazione-audit-e-limiti-di-crescita.md',
+                                    "4.6 Quando serve un ADR, e com'è fatto", root=docs.ROOT)
+        docs.assert_documented(self, section, [values])
+        index = docs.plan_section('docs/adr/README.md', "Quando serve un ADR, e com'è fatto",
+                                  root=docs.ROOT)
+        docs.assert_documented(self, index, [values])
 
     def test_a_new_adr_warns_over_the_soft_limit_and_fails_over_the_hard_one(self):
         buf = io.StringIO()
