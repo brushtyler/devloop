@@ -1780,16 +1780,29 @@ different providers** and does not work with a single agent.
     `-implementer` key) that is not the same agent (`same_agent`) as the implementer chosen for the
     issue. It may be the same agent as a reviewer (for example `preflight = "codex-reviewer"` with
     `implementer = "claude-implementer"`), so it does not require a third provider.
-  - **Level 2 (`reviews:2`, `default_level = 2`, or sensitive paths):** with `provider_quorum =
-    false` (default), **three agents from three different providers** — one implementer and two
-    reviewers in `roles.reviewers`, each distinct in GitHub identity and `(kind, model, effort,
-    review_args)` and independent of every author under `same_agent` (for example
-    `claude-implementer` with `codex-reviewer` and `agy-reviewer`). With `provider_quorum = true`,
-    **two providers** can suffice if the pool has two distinct reviewers with separate GitHub Apps
-    and `(kind, model, effort)` tuples — one of another provider and one of the implementer's
-    provider with a different model (for example `claude-implementer` with Opus and
-    `[apps.implementer]`, `codex-reviewer` with `[apps.codex]`, and `claude-reviewer` with Sonnet
-    and `[apps.claude]`).
+  - **Level 2 (`reviews:2`, `default_level = 2`, or sensitive paths):** two separate constraints
+    apply — independence from every author of the PR, and distinction between the two reviewers in
+    `roles.reviewers`:
+    - **With `provider_quorum = false` (default):** each of the two reviewers must be independent
+      of every author under `same_agent` (different CLI `kind`, model name, and provider) and under
+      `independent` (different GitHub identity and `(kind, model, effort)`), and must not sign with
+      a role app. Between themselves, the two reviewers are checked only with `distinct` (different
+      GitHub identity and different `(kind, model, effort, review_args)`): `same_agent` is not
+      applied between reviewers, so they may share a provider or even the same CLI `kind`. Thus
+      **two providers** can already suffice as the minimum — one implementer and two distinct
+      reviewers of another provider with separate GitHub identities and different `(kind, model,
+      effort, review_args)` (for example `claude-implementer` with two `codex` reviewers at
+      different `effort` levels and separate GitHub Apps). **Three providers** (for example
+      `claude-implementer` with `codex-reviewer` and `agy-reviewer`) is a sufficient combination,
+      not the mandatory minimum.
+    - **With `provider_quorum = true`:** the provider quorum rule replaces `same_agent` against
+      authors — both reviewers must still be `independent` of every author (different GitHub
+      identity and `(kind, model, effort)`) and `distinct` from each other, and at least one of the
+      two must be of a provider other than every author's (`provider_quorum`). The second reviewer
+      may therefore share the implementer's provider and CLI with a different `(kind, model,
+      effort)` and its own GitHub App (for example `claude-implementer` with Opus and
+      `[apps.implementer]`, `codex-reviewer` with `[apps.codex]`, and `claude-reviewer` with Sonnet
+      and `[apps.claude]`).
 - **What happens with only one agent:**
   - **Startup error (`devloop: invalid config: …`).** An empty pool (`roles.reviewers = []`) stops
     with `roles.reviewers: at least one agent is required`; reusing the same key without a role for

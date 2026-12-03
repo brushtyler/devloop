@@ -166,6 +166,11 @@ class PageTests(unittest.TestCase):
                 '(reference.md#author-and-reviewer-independence)',
                 'OpenRouter is not a supported backend',
                 'Level 1', 'preflight', 'Level 2', 'provider_quorum = true',
+                '3 providers are a sufficient combination, not the mandatory minimum',
+                'independent of every author (`same_agent`',
+                '`distinct` from each other (separate GitHub identities and different '
+                '`(kind, model, effort, review_args)` — the two reviewers may share a provider or '
+                'even the same CLI)',
                 'roles.reviewers: at least one agent is required',
                 'roles: the reviewer must be a different agent from the implementer',
                 "roles.reviewers: 'claude-implementer' is a implementer key",
@@ -179,6 +184,7 @@ class PageTests(unittest.TestCase):
                                                  implementer='claude-implementer')):
             with self.subTest(page='quickstart', phrase=phrase):
                 self.assertIn(phrase, flat)
+        self.assertNotIn('3 agents from 3 different providers', flat)
 
         reference = (ROOT / 'docs/devloop/reference.md').read_text(encoding='utf-8')
         section = reference.split('### Author and reviewer independence', 1)[1].split('\n### ', 1)[0]
@@ -188,6 +194,12 @@ class PageTests(unittest.TestCase):
         for phrase in (
                 'OpenRouter is not a supported devloop backend',
                 'same_agent', 'kind', 'provider',
+                'checked only with `distinct` (different GitHub identity and different '
+                '`(kind, model, effort, review_args)`)',
+                '`same_agent` is not applied between reviewers, so they may share a provider or '
+                'even the same CLI `kind`',
+                'Three providers (for example `claude-implementer` with `codex-reviewer` and '
+                '`agy-reviewer`) is a sufficient combination, not the mandatory minimum',
                 'roles.reviewers: at least one agent is required',
                 'roles: the reviewer must be a different agent from the implementer',
                 dispatch_actions.TEXTS.texts('en')(
@@ -203,6 +215,7 @@ class PageTests(unittest.TestCase):
                                                  implementer='claude-implementer')):
             with self.subTest(page='reference', phrase=phrase):
                 self.assertIn(phrase, ref_flat)
+        self.assertNotIn('three agents from three different providers', ref_flat)
 
 
 class ExampleFileTests(QuickstartTestCase):
