@@ -3313,9 +3313,12 @@ dispatcher's `agent-choice` records of the reviewers on the issue or the PR
   refused with why and removed, and the other events of the tick stay; a command with such a
   reviewer is refused whole.
 - **The sufficiency.** The whole set must give as many reviewers as the level that meet every
-  constraint together: distinct, independent of the authors, `provider_quorum`. The level is the
-  default of the project, 2 with the `reviews:2` label of a trusted user, and the highest one
-  already recorded on the PR; the sensitive paths of the diff are read at the round. A command
+  constraint together: distinct, independent of the authors, `provider_quorum`. On a PR the level
+  is that of the receipt of its pushed head, before the first round too: the default of the
+  project, 2 with the `reviews:2` label of a trusted user or with a sensitive path in its diff,
+  and the highest one already recorded on the PR (level 0 does not count: a set is checked at
+  level 1 at least). On an issue it is the default of the project, and the round of its PR
+  checks the set again. A command
   whose list is not enough is refused (`the list is not enough for level <N>: …`). A set built
   with the labels that is not enough yet stays **pending**: a record with outcome `pending`, the
   record in effect unchanged, the labels kept, and the answer says what is missing (`at level 2 a
@@ -3336,8 +3339,10 @@ dispatcher's `agent-choice` records of the reviewers on the issue or the PR
   marker ([protocol](protocol.md#pr-marker)); a choice on the PR replaces it, `default` included.
   The version of the policy stays that of the pool (D7 (b)): the choice changes neither the
   version nor the receipts of the other PRs.
-- **At the round.** The set is checked again with the data of the round: one no longer enough
-  (the level rose, a fix added an author) gives no reviewers, and the PR goes to the operator as
+- **At the round.** The set is checked again with the data of the round, and only its reviewers
+  still in `roles.reviewers` count: one the operator removed from the pool after the choice no
+  longer reviews, even if still configured. A set no longer enough (the level rose, a fix added
+  an author, a reviewer left the pool) gives no reviewers, and the PR goes to the operator as
   `review_level`, as before.
 - **The findings of a reviewer left out.** The open findings of a reviewer that the set leaves
   out of a round stay open and go to the fix as any other. The reviewers of the round are told
@@ -3349,10 +3354,13 @@ dispatcher's `agent-choice` records of the reviewers on the issue or the PR
 - **When it is read.** On an issue, with the implementer's choice, at the same reads (see
   [above](#the-command-devloop-agent-implementer)). On a PR, at each tick after the snapshot: the
   PRs with a `/devloop agent` comment written or edited since the previous read, those whose
-  `rev:` labels are not those the previous read left, those not answered because of an error of
-  GitHub, and every PR the first time the process sees it. On a PR the label events are read label
-  by label: two events of two labels in the same second are answered in the order of the names of
-  the labels, and a command after the label events of its second. A dry run answers nothing.
+  `rev:` labels are not those the previous read left, the open PRs updated since then (GitHub's
+  `since`, with the margin of the issues) whose `rev:` label events are not answered yet, even
+  when their labels end as they were, such as a label removed and added back between two ticks,
+  those not answered because of an error of GitHub or of the read of the diff, and every PR the
+  first time the process sees it. On a PR, as on an issue, the requests are answered in the order
+  of its timeline, comments and label events together: within the same second too, the later of
+  a command and a label decides. A dry run answers nothing.
 
 The answers, in the project's [language](#language-of-the-texts), each with its `agent-choice`
 record; every one says the scope, `only #<N>` («solo per #N»):

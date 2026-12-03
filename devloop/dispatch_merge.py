@@ -819,13 +819,15 @@ class MergeMixin:
         return valid_set(getattr(pr, 'reviewer_choice', None))
 
     def _chosen_keys(self, pr, reviews=None, fresh=False):
-        """The keys of ``_round_choice`` in the order of the pool, or None for the default."""
+        """The keys of ``_round_choice`` that are still admitted (``roles.reviewers``, the pool
+        of now), in its order, or None for the default. A key the operator removed from the pool
+        since the choice no longer reviews (section 3.1, D7 (b)): the set chosen is a subset of
+        the admitted reviewers, and one left without enough is not enough, with the outcome of
+        before."""
         choice = self._round_choice(pr, reviews, fresh)
         if choice is None:
             return None
-        pool = list(self.cfg.pool())
-        return [k for k in pool if k in choice['keys']] + [k for k in choice['keys']
-                                                            if k not in pool]
+        return [k for k in self.cfg.pool() if k in choice['keys']]
 
     def _review_context(self, pr, level, implementer=(), authors=()):
         """The ``choice.ReviewContext`` of a selection of the reviewers of ``pr`` at ``level``,

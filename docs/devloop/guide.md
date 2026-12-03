@@ -885,8 +885,10 @@ never. The choice holds from the next round: an open round keeps the reviewers o
 and the choice voids no approval, of this PR or of any other, nor changes the version of the
 policy, which stays that of the pool (D7 (b)). The choice of an issue passes to its PR when the
 PR opens, in its marker; a choice on the PR replaces it. At each round the set is checked again
-with the data of the round: one no longer enough (the level rose, a fix added an author) leaves
-the PR without reviewers, for the operator, as before. The open findings of a reviewer the set
+with the data of the round, and only its reviewers still in `roles.reviewers` count: one no
+longer enough (the level rose, a fix added an author, a reviewer left the pool) leaves the PR
+without reviewers, for the operator, as before. On a PR the level a choice is checked at is that
+of its head, the sensitive paths of its diff included, before the first round too. The open findings of a reviewer the set
 leaves out stay open and go to the fix as any other; the reviewers of the later rounds close them
 together, when each marks them `resolved` or `withdrawn`, as the findings of the findings-only
 reviewer (D10 (a)); an open finding never brings the reviewer left out back to the round. The

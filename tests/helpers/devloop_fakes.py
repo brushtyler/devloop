@@ -96,6 +96,10 @@ class FakeGH:
     def issues_updated_since(self, since):
         return []
 
+    # The open PRs updated since a time (ADR 0012, P12-3): none by default.
+    def prs_updated_since(self, since):
+        return []
+
     # Native dependencies (#277): none by default.
     def issue_dependencies(self, number):
         return {'author': 'brushtyler', 'blocked_by': [], 'added': []}
@@ -136,6 +140,11 @@ class FakeGH:
     def label_events(self, number, label):
         self.zero_reads = getattr(self, 'zero_reads', 0) + 1
         return [dict(e) for e in self.zero_events] if label == 'reviews:0' else []
+
+    # The comments and the label events of an issue or a PR in the order of its timeline (ADR
+    # 0012, P12-3): none by default.
+    def label_timeline(self, number):
+        return []
 
     def labeled_events(self, number):
         return []

@@ -28,10 +28,13 @@ on an issue still without a record, every event is a request.
 The reviewers (ADR 0012, P12-3, ``reviewerchoice``) are chosen in the same way, with
 ``/devloop agent reviewers`` and the ``rev:<kind>`` labels: on an issue, in the same reads as its
 implementer (``_settle_choice``), by the same people; on a PR, after the snapshot
-(``_reviewer_choices``), only by the trusted users. On a PR the label events are read label by
-label (``Tracker.label_events``): those of the same second of two labels keep the order of their
-names. A PR is read again when a ``/devloop agent`` command is written on it, when its ``rev:``
-labels are not those the previous read left, and the first time this process sees it.
+(``_reviewer_choices``), only by the trusted users. On a PR the commands and the label events
+are read together, in the order of its timeline (``Tracker.label_timeline``), which also orders
+those of the same second. A PR is read again when a ``/devloop agent`` command is written on it,
+when its ``rev:`` labels are not those the previous read left, when it was updated since the
+previous tick with a ``rev:`` event past those answered, even one that leaves its labels as they
+were (``_rev_counts``), and the first time this process sees it. A set of reviewers of a PR is
+checked at the level of the receipt of its head, the sensitive paths of its diff included.
 """
 
 import copy
@@ -50,7 +53,8 @@ from .config import IMPLEMENTER_LABEL, REVIEWER_LABEL
 from .github import GitHubError
 from .markdown import carries_record, render_agent_choice, render_reviewer_choice
 from .planning import implementer_decision, label_names
-from .policy import MAX_LEVEL, MIN_LEVEL, SENSITIVE_LEVEL, recorded_level
+from .policy import MAX_LEVEL, MIN_LEVEL, evaluate, recorded_level
+from .workspace import WorkspaceError
 
 # How far back, in seconds, from the previous read the comments are read again: a comment
 # written while that read ran is not lost.
@@ -259,6 +263,9 @@ class ChoiceMixin:
                 todo = {c['number'] for c in commented if not c.get('pull_request')}
                 # The PRs with a command, for ``_reviewer_choices`` after the snapshot.
                 self._choice_prs |= {c['number'] for c in commented if c.get('pull_request')}
+                # The PRs updated since then, for a rev: event that leaves their labels as
+                # they were (``_reviewer_choices``).
+                self._rev_updated |= {n for n in self.gh.prs_updated_since(stamp) if _is_id(n)}
                 todo |= set(self._choice_watch)
                 todo |= {n for n in self.gh.issues_updated_since(stamp)
                          if _is_id(n) and n not in todo
@@ -417,15 +424,20 @@ class ChoiceMixin:
                              rv.valid_set(pr.meta.get(rv.MARKER_FIELD)))
 
     def _choice_level(self, pr):
-        """The level a set of reviewers of ``pr`` is checked at when it is chosen: the default
-        of the project, 2 with the level label of a trusted user, and the highest one already
-        recorded on it. The sensitive paths are read at the round, which checks the set again
-        with the level of its receipt."""
+        """The level a set of reviewers of ``pr`` is checked at when it is chosen: that of the
+        receipt of its pushed head (``policy.evaluate``, as ``_receipt``): the default of the
+        project, 2 with the level label of a trusted user or a sensitive path in its diff, and
+        the highest one already recorded on it. Level 0 does not count: it has no reviewers,
+        and a set is checked at level 1 at least. ``WorkspaceError`` when the diff cannot be
+        read."""
         cfg, policy = self.cfg, self.cfg.review_policy
-        level = max(MIN_LEVEL, policy.default_level)
-        if any(who in cfg.trusted_users for who in self.gh.labelers(pr.number, policy.label)):
-            level = max(level, SENSITIVE_LEVEL)
-        return min(MAX_LEVEL, max(level, recorded_level(pr.reviews + pr.policy)))
+        base, head, changes = self.ws.review_diff(pr.head_ref)
+        receipt = evaluate(policy, pr=pr.number, base=base, head=head, changes=changes,
+                           labelers=self.gh.labelers(pr.number, policy.label),
+                           trusted_users=cfg.trusted_users,
+                           previous_level=recorded_level(pr.reviews + pr.policy),
+                           select=lambda level: [])
+        return min(MAX_LEVEL, max(MIN_LEVEL, receipt['level']))
 
     def _pr_review_context(self, pr, comments):
         """The ``choice.ReviewContext`` a set of reviewers of ``pr`` is checked with, from its
@@ -443,33 +455,25 @@ class ChoiceMixin:
             return self._review_context(view, level, authors=self._authors(view))
         return self._review_context(view, level, implementer=self._implementer_agents(view))
 
-    def _pr_rev_events(self, number, names):
-        """The ``labeled`` and ``unlabeled`` events of the ``rev:`` labels ``names`` on PR
-        ``number``, oldest first, as ``_choice_events`` gives them: those of one label in the
-        order read, those of the same second of two labels in the order of their names."""
-        events = []
-        for name in sorted(names):
-            for event in self.gh.label_events(number, name):
-                if (event.get('event') in (LABELED, UNLABELED)
-                        and isinstance(event.get('at'), str)):
-                    events.append({'event': event['event'], 'label': name,
-                                   'by': event.get('by') or '', 'at': event['at']})
-        return sorted(events, key=lambda e: e['at'])
+    def _rev_events(self, timeline):
+        """The events of the ``rev:`` labels of a PR's ``timeline`` (``Tracker.label_timeline``),
+        as ``_choice_events`` gives them."""
+        return self._choice_events({'timeline': timeline}, REVIEWER_LABEL)
 
-    def _settle_pr_reviewers(self, pr):
+    def _settle_pr_reviewers(self, pr, timeline=None):
         """Answer the choices of the reviewers of ``pr`` (of the snapshot) not answered yet,
         oldest first, then make its ``rev:`` labels the projection of the records; ``pr`` gets
         its labels and its set in effect (``reviewer_choice``) of after them. Only the trusted
-        users choose on a PR (D8 (a)); a command for another role is refused."""
+        users choose on a PR (D8 (a)); a command for another role is refused. The commands and
+        the label events are those of the PR's timeline (``timeline``, read here without it),
+        in its order, which also orders those of the same second."""
         cfg, number = self.cfg, pr.number
         comments = self.gh.pr_comments(number)
+        history = {'timeline': self.gh.label_timeline(number) if timeline is None else timeline}
         records = self._choice_records(comments, REVIEWERS)
-        commands = self._choice_commands(comments, role=None)
+        commands = self._choice_commands(comments, history, role=None)
         base = rv.valid_set(pr.meta.get(rv.MARKER_FIELD))
-        names = ({rv.label_of(key) for key in cfg.pool()}
-                 | {n for n in pr.labels if n.startswith(REVIEWER_LABEL)}
-                 | {r['label'] for r in records if r.get('label')})
-        events = self._pr_rev_events(number, names)
+        events = self._rev_events(history['timeline'])
         written = []
         if rv.pending(records, commands, events):
             judge = rv.Judge(cfg, self._pr_review_context(pr, comments),
@@ -484,6 +488,10 @@ class ChoiceMixin:
         pr.reviewer_choice = rv.effect_set(after, base)
         self._rev_seen[number] = frozenset(n for n in pr.labels
                                            if n.startswith(REVIEWER_LABEL))
+        # The ``rev:`` events answered, with those of the projection just made: a PR updated
+        # later is read again only for an event past them, even one that leaves its labels as
+        # they were.
+        self._rev_counts[number] = len(events) + len(changes)
 
     def _reviewer_choices(self, snap, busy=()):
         """Answer the choices of the reviewers of the PRs of ``snap`` where something may have
@@ -491,21 +499,35 @@ class ChoiceMixin:
         action is running on, read again at the next tick. A read that fails leaves the PR to
         the next tick."""
         todo = set(self._choice_prs) | set(self._rev_watch)
-        self._choice_prs = set()
+        updated = set(self._rev_updated)
+        self._choice_prs, self._rev_updated = set(), set()
         watch = []
         for pr in snap.prs:
             if not pr.meta:
                 continue
+            number = pr.number
             present = frozenset(n for n in pr.labels if n.startswith(REVIEWER_LABEL))
-            if pr.number not in todo and self._rev_seen.get(pr.number) == present:
+            changed = number in todo or self._rev_seen.get(number) != present
+            if not changed and number not in updated:
                 continue
-            if pr.number in busy:
-                watch.append(pr.number)
+            if number in busy:
+                if changed:
+                    watch.append(number)
+                else:
+                    self._rev_updated.add(number)
                 continue
             try:
-                self._settle_pr_reviewers(pr)
-            except GitHubError as exc:
-                self.log(f'  PR #{pr.number}: the choice of the reviewers is not answered '
+                timeline = None
+                if not changed:
+                    # Updated since the previous read with the same rev: labels: read again
+                    # only for a rev: event past those answered (a label removed and added
+                    # back between two ticks).
+                    timeline = self.gh.label_timeline(number)
+                    if len(self._rev_events(timeline)) == self._rev_counts.get(number):
+                        continue
+                self._settle_pr_reviewers(pr, timeline)
+            except (GitHubError, WorkspaceError) as exc:
+                self.log(f'  PR #{number}: the choice of the reviewers is not answered '
                          f'({exc}); next tick')
-                watch.append(pr.number)
+                watch.append(number)
         self._rev_watch = tuple(watch)

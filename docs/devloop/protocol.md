@@ -896,7 +896,9 @@ record or a command, even refused, closes it; a refused label leaves it. A label
 the set pending if there is one, else the set in effect. The `rev:` labels are the projection of
 the set pending while there is one, else of the set in effect. A command is answered once, by
 the id of its comment; a label event once, by its label, event, time and author, and only from
-the time of the latest record on. On an issue the trusted users and the supervisor where its
+the time of the latest record on. The requests are answered in the order of the timeline of the
+issue or the PR, comments and label events together, which also orders a command and a label
+event of the same second. On an issue the trusted users and the supervisor where its
 labels count may choose; on a PR only the trusted users. There are no `rev:` labels of before:
 no migration.
 

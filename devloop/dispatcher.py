@@ -1223,10 +1223,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._choice_done = set()
         # The choices of the reviewers of the PRs (ADR 0012, P12-3, ``_reviewer_choices``): the
         # PRs with a command found by ``_agent_choices``, the ``rev:`` labels of each PR the
-        # latest read left, and the PRs to read again.
+        # latest read left, and the PRs to read again; the PRs updated since the previous tick,
+        # found by ``_agent_choices``, and the number of ``rev:`` label events of each PR after
+        # its latest answer.
         self._choice_prs = set()
         self._rev_seen = {}
         self._rev_watch = ()
+        self._rev_updated = set()
+        self._rev_counts = {}
         # The time of the migration of the impl: labels of before (``ChoiceStart``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.choice_start = choice_start if choice_start is not None else ChoiceStart()

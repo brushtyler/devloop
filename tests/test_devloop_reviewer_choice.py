@@ -11,6 +11,7 @@ open findings of a reviewer the set leaves out are closed by the quorum (D10 (a)
 """
 
 import dataclasses
+import subprocess
 import unittest
 from unittest import mock
 
@@ -19,6 +20,7 @@ from devloop import reviewerchoice as rv
 from devloop.agentchoice import parse_command
 from devloop.choice import ReviewContext
 from devloop.dispatcher import Dispatcher
+from devloop.github import GitHub
 from devloop.planning import Snapshot
 from devloop.policy import agent_profile, describe
 from devloop.review import finding_state, normalize_review, own_open_findings
@@ -217,7 +219,9 @@ class ReplayTests(unittest.TestCase):
 
 class PRGH(FakeGH):
     """PR #100 of issue 7, with the comments of people (``command``) after those of the
-    dispatcher and the events of its ``rev:`` labels, of people and of the dispatcher."""
+    dispatcher, and its timeline: the comments of people and the events of its ``rev:`` labels,
+    of people and of the dispatcher, in the order they happened. ``same``: the next event has
+    the second of the previous one."""
 
     with_ids = True
 
@@ -225,31 +229,36 @@ class PRGH(FakeGH):
         super().__init__()
         self.t = 100
         self.people = []
-        self.events = []
+        self.timeline = []
         self.labels[100] = {'agent:review'}
 
-    def stamp(self):
-        self.t += 10
+    def stamp(self, same=False):
+        if not same:
+            self.t += 10
         return at(self.t)
 
-    def command(self, body, by=TRUSTED):
-        self.people.append({'id': 500 + len(self.people), 'author': {'login': by}, 'body': body,
-                            'created_at': self.stamp()})
+    def command(self, body, by=TRUSTED, same=False):
+        ident, stamp = 500 + len(self.people), self.stamp(same)
+        self.people.append({'id': ident, 'author': {'login': by}, 'body': body,
+                            'created_at': stamp})
+        self.timeline.append(('comment', ident, by, stamp))
 
-    def add(self, name, by=TRUSTED):
+    def add(self, name, by=TRUSTED, same=False):
         self.labels[100].add(name)
-        self.events.append({'event': 'labeled', 'label': name, 'by': by, 'at': self.stamp()})
+        self.timeline.append(('labeled', name, by, self.stamp(same)))
+
+    def remove(self, name, by=TRUSTED, same=False):
+        self.labels[100].discard(name)
+        self.timeline.append(('unlabeled', name, by, self.stamp(same)))
 
     def edit_labels(self, number, add=(), remove=()):
         current = self.labels.get(number, set())
         for name in remove:
             if name in current:
-                self.events.append({'event': 'unlabeled', 'label': name, 'by': 'dispatcher',
-                                    'at': self.stamp()})
+                self.timeline.append(('unlabeled', name, 'dispatcher', self.stamp()))
         for name in add:
             if name not in current:
-                self.events.append({'event': 'labeled', 'label': name, 'by': 'dispatcher',
-                                    'at': self.stamp()})
+                self.timeline.append(('labeled', name, 'dispatcher', self.stamp()))
         super().edit_labels(number, add, remove)
 
     def pr_comments(self, number):
@@ -258,10 +267,16 @@ class PRGH(FakeGH):
                 for c in super().pr_comments(number)]
         return mine + (list(self.people) if number == 100 else [])
 
-    def label_events(self, number, label):
-        if label == 'reviews:0':
-            return super().label_events(number, label)
-        return [dict(e) for e in self.events if number == 100 and e['label'] == label]
+    def label_timeline(self, number):
+        return list(self.timeline) if number == 100 else []
+
+    def comments_since(self, since):
+        return [{'id': c['id'], 'login': c['author']['login'], 'number': 100, 'body': c['body'],
+                 'pull_request': True} for c in self.people]
+
+    def prs_updated_since(self, since):
+        # Every read finds the PR updated: only its rev: events say whether to answer.
+        return [100] if self.timeline else []
 
     def records(self):
         return [r for _, body in self.comments
@@ -364,6 +379,81 @@ class PRTests(unittest.TestCase):
         self.assertIn('`/devloop agent reviewers codex,claude`', gh.comments[-1][1])
         self.assertIsNone(change.reviewer_choice)
 
+    def test_a_command_and_a_label_of_the_same_second_keep_the_order_of_the_timeline(self):
+        # The timeline of the PR orders a command and a label event of the same second.
+        for command_first, keys in ((True, [[CODEX], [CODEX, AGY]]),
+                                    (False, [[AGY], [CODEX]])):
+            with self.subTest(command_first=command_first):
+                gh = PRGH()
+                d = make(gh)
+                change = the_pr(gh)
+                if command_first:
+                    gh.command('/devloop agent reviewers codex')
+                    gh.add('rev:agy', same=True)
+                else:
+                    gh.add('rev:agy')
+                    gh.command('/devloop agent reviewers codex', same=True)
+                change.labels = set(gh.labels[100])
+                d._settle_pr_reviewers(change)
+                self.assertEqual([r['keys'] for r in gh.records()], keys)
+                self.assertEqual(change.reviewer_choice['keys'], keys[-1])
+                self.assertEqual({n for n in gh.labels[100] if n.startswith('rev:')},
+                                 {rv.label_of(k) for k in keys[-1]})
+
+    def test_the_sensitive_paths_of_the_diff_count_before_the_first_round(self):
+        # The PR is already of level 2 by its diff: a list of one is refused, and a label of one
+        # stays pending.
+        gh = PRGH()
+        d = make(gh)
+        d.ws.diff = [{'path': 'devloop/config.py', 'links': []}]
+        change = the_pr(gh)
+        self.assertEqual(d._receipt(change)['level'], 2)
+        gh.command('/devloop agent reviewers codex')
+        d._settle_pr_reviewers(change)
+        (refused,) = gh.records()
+        self.assertEqual(refused['outcome'], 'refused')
+        self.assertIn('la lista non basta per il livello 2', refused['refusal'])
+        gh.add('rev:codex')
+        change.labels = set(gh.labels[100])
+        d._settle_pr_reviewers(change)
+        self.assertEqual((gh.records()[-1]['outcome'], gh.records()[-1]['keys']),
+                         ('pending', [CODEX]))
+        self.assertIsNone(change.reviewer_choice)
+        self.assertIn('rev:codex', gh.labels[100])
+
+    def test_a_label_removed_and_added_back_between_two_ticks_is_answered(self):
+        # The labels end as they were, but the events change the record in effect.
+        gh = PRGH()
+        gh.level_labelers = [TRUSTED]  # reviews:2 of a trusted user
+        d = make(gh)
+        change = the_pr(gh)
+        snap = Snapshot(prs=[change], working_issues=[], ready_issues=[])
+
+        def tick():
+            d._agent_choices()
+            d._reviewer_choices(snap)
+
+        tick()
+        gh.command('/devloop agent reviewers codex,agy')
+        tick()
+        self.assertEqual(change.reviewer_choice['keys'], [CODEX, AGY])
+        gh.remove('rev:agy')
+        change.labels = set(gh.labels[100])
+        tick()
+        self.assertEqual(gh.records()[-1]['outcome'], 'pending')
+        self.assertEqual(change.reviewer_choice['keys'], [CODEX, AGY])
+        gh.remove('rev:codex')
+        gh.add('rev:codex')
+        change.labels = set(gh.labels[100])
+        tick()
+        # Without the last label the choice went back to the default; codex alone is pending.
+        self.assertIsNone(change.reviewer_choice)
+        self.assertEqual(rv.pending_set(gh.records()), [CODEX])
+        # The PR is updated, but nothing new: not answered again.
+        with mock.patch.object(Dispatcher, '_settle_pr_reviewers') as settle:
+            tick()
+            settle.assert_not_called()
+
     def test_the_tick_reads_a_pr_with_a_command_or_new_labels(self):
         gh = PRGH()
         d = make(gh)
@@ -382,6 +472,27 @@ class PRTests(unittest.TestCase):
             d._choice_prs = {100}  # a command found by ``_agent_choices``
             d._reviewer_choices(snap)
             settle.assert_called_once()
+
+
+class AdapterTests(unittest.TestCase):
+    def test_the_timeline_and_the_prs_updated_are_read_with_rest(self):
+        calls = []
+        outputs = iter([
+            '["comment",501,"brushtyler","2026-01-01T00:00:10Z"]\n'
+            '["labeled","rev:agy","brushtyler","2026-01-01T00:00:10Z"]\n',
+            '100\n101\n'])
+
+        def run(cmd, **_):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, next(outputs), '')
+
+        gh = GitHub('o/r', run=run)
+        self.assertEqual(gh.label_timeline(100),
+                         [('comment', 501, 'brushtyler', '2026-01-01T00:00:10Z'),
+                          ('labeled', 'rev:agy', 'brushtyler', '2026-01-01T00:00:10Z')])
+        self.assertIn('repos/o/r/issues/100/timeline?per_page=100', calls[0])
+        self.assertEqual(gh.prs_updated_since(at(1)), [100, 101])
+        self.assertIn('.pull_request != null', calls[1][-1])
 
 
 def round_record(reviewer, head, choice=None, level=1, previous=(), blocking=()):
@@ -428,6 +539,29 @@ class RoundTests(unittest.TestCase):
         reviewers, why = d._select(change, 2, fresh=True)
         self.assertEqual(reviewers, [])
         self.assertIn('`codex-reviewer`', why)
+
+    def test_a_reviewer_removed_from_the_pool_no_longer_reviews(self):
+        # The operator removes agy-reviewer from roles.reviewers after the choice: still
+        # configured, it is no longer admitted, and neither a new round nor the open one runs it.
+        cfg = dataclasses.replace(CFG, reviewers=(CLAUDE, CODEX))
+        gh = PRGH()
+        runner = FakeRunner(raw_review('approve'))
+        d = Dispatcher(cfg, gh, FakeWS(), runner, log=lambda m: None,
+                       identities=RoleIdentities(gh))
+        change = the_pr(gh)
+        change.reviewer_choice = self.AGY_SET
+        self.assertEqual(d._select(change, 1, fresh=True)[0], [])
+        change.reviewer_choice = dict(self.AGY_SET, keys=[AGY, CODEX])
+        self.assertEqual(d._select(change, 1, fresh=True), ([CODEX], ''))
+        # The open round that recorded the choice on its head.
+        change.reviewer_choice = None
+        change.reviews = [round_record(AGY, change.head_sha, self.AGY_SET)]
+        self.assertEqual(d._select(change, 1)[0], [])
+        # A review turn of a new round does not run it.
+        change.reviews = []
+        change.reviewer_choice = self.AGY_SET
+        d._do_review(change)
+        self.assertNotIn(AGY, [call[0] for call in runner.calls])
 
     def test_the_other_prs_do_not_change(self):
         d = make(PRGH())
