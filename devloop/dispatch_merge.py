@@ -41,7 +41,7 @@ from .policy import describe as describe_receipt
 from .policy import (MAX_LISTED_PATHS, ZERO_LEVEL, another_model, changes_requested,
                      check_outcome, check_states, differences, evaluate, profile_of,
                      receipt_of, recorded_level, zero_refused)
-from .choice import CANDIDATE, REVIEWERS, ReviewContext
+from .choice import CANDIDATE, REVIEWERS, UNVERIFIABLE, ReviewContext
 from .choice import check as check_choice
 from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
@@ -774,14 +774,14 @@ class MergeMixin:
         cfg, implementer, t = self.cfg, pr.meta['implementer'], self._merge_texts()
         if level == 1:
             context = self._review_context(pr, level, implementer=self._implementer_agents(pr))
-            if not context.implementer:
+            if self._unverifiable(context):
                 return [], t('select_unverifiable_one', implementer=implementer)
             for key in (pr.meta['reviewer'], *cfg.pool()):
                 if check_choice(cfg, REVIEWERS, [key], context):
                     return [key], ''
             return [], t('select_none_one', implementer=implementer)
         context = self._review_context(pr, level, authors=self._authors(pr))
-        if context.authors is None:
+        if self._unverifiable(context):
             return [], t('select_unverifiable')
         candidates = [key for key in cfg.pool()
                       if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]
@@ -795,6 +795,13 @@ class MergeMixin:
         with the profiles of the reviewers as they review now (``_profile``)."""
         return ReviewContext(level=level, implementer=tuple(implementer), authors=authors,
                              profile=lambda key, model: self._profile(key, 'review', model))
+
+    def _unverifiable(self, context):
+        """Whether ``choice.check`` finds that the independence of the reviewers cannot be
+        verified with ``context`` (``choice.UNVERIFIABLE``), before it looks at the pool: the
+        selection then reports it with its own text."""
+        verdict = check_choice(self.cfg, REVIEWERS, (), replace(context, stage=CANDIDATE))
+        return verdict.rule == UNVERIFIABLE
 
     def _select_by_provider(self, pr, level, fresh, reviews=None):
         """``(reviewers, problem)`` with the reviewer rules of ADR 0005, P5-5 (#409), at both
@@ -825,9 +832,9 @@ class MergeMixin:
         fails as ``tool_failure``."""
         cfg, t = self.cfg, self._merge_texts()
         context = self._review_context(pr, level, authors=self._authors(pr))
-        if context.authors is None:
+        if self._unverifiable(context):
             return [], t('select_unverifiable')
-        keys = (pr.meta['reviewer'], *cfg.pool()) if level == 1 else cfg.pool()
+        keys =(pr.meta['reviewer'], *cfg.pool()) if level == 1 else cfg.pool()
         # The reviewers that meet the constraints of each reviewer (``choice.check``).
         candidates = [key for key in dict.fromkeys(keys)
                       if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]

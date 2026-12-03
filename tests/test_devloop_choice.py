@@ -40,6 +40,8 @@ def author(cfg, key):
 
 
 def context(cfg, level=1, stage=GROUP, **over):
+    # An implementer known by default: a level 1 choice without one is not verifiable.
+    over.setdefault('implementer', (OPUS,))
     return ReviewContext(level=level, profile=profile_of(cfg), stage=stage, **over)
 
 
@@ -187,6 +189,67 @@ class ReviewerTests(unittest.TestCase):
         self.assertEqual(check(cfg, REVIEWERS, [('agy-reviewer', on_gemini)], unknown).rule,
                          choice.FALLBACK_PROVIDER_BAN)
         self.assertTrue(check(cfg, REVIEWERS, [('agy-reviewer', on_gemini)], ctx))
+
+
+class UnverifiableTests(unittest.TestCase):
+    """An independence that cannot be verified: ``check`` refuses it when choosing, with the
+    same outcome as the selection, and leaves the review turn the checks of before."""
+
+    def test_level_two_without_the_authors(self):
+        ctx = context(CHOICE, level=2, authors=None)
+        for stage in (CANDIDATE, GROUP):
+            for group in ([], ['codex-reviewer'], ['codex-reviewer', 'agy-reviewer']):
+                with self.subTest(stage=stage, group=group):
+                    verdict = check(CHOICE, REVIEWERS, group,
+                                    dataclasses.replace(ctx, stage=stage))
+                    self.assertEqual((verdict.ok, verdict.rule, verdict.key),
+                                     (False, choice.UNVERIFIABLE, ''))
+                    self.assertIn('cannot be verified', verdict.reason)
+        # Before any other constraint: a key of another role is not reached.
+        self.assertEqual(check(CHOICE, REVIEWERS, ['claude-implementer'], ctx).rule,
+                         choice.UNVERIFIABLE)
+        # The review turn keeps the checks of before: the selection verified it.
+        turn = dataclasses.replace(ctx, stage=TURN)
+        self.assertTrue(check(CHOICE, REVIEWERS, [('agy-reviewer', None)], turn))
+
+    def test_provider_quorum_without_the_authors(self):
+        verdict = check(QUORUM, REVIEWERS, ['codex-reviewer'],
+                        context(QUORUM, implementer=(), authors=None))
+        self.assertEqual(verdict.rule, choice.UNVERIFIABLE)
+
+    def test_level_one_without_the_implementer(self):
+        ctx = context(CHOICE, implementer=())
+        for stage in (CANDIDATE, GROUP):
+            with self.subTest(stage=stage):
+                verdict = check(CHOICE, REVIEWERS, ['codex-reviewer'],
+                                dataclasses.replace(ctx, stage=stage))
+                self.assertEqual((verdict.ok, verdict.rule), (False, choice.UNVERIFIABLE))
+        # Level 1 does not read the authors, nor does provider_quorum the implementer.
+        self.assertTrue(check(CHOICE, REVIEWERS, ['codex-reviewer'],
+                              context(CHOICE, authors=None)))
+        self.assertTrue(check(QUORUM, REVIEWERS, ['codex-reviewer'],
+                              context(QUORUM, implementer=(),
+                                      authors=[author(QUORUM, 'claude-implementer')])))
+        self.assertTrue(check(CHOICE, REVIEWERS, [('codex-reviewer', None)],
+                              dataclasses.replace(ctx, stage=TURN)))
+
+    def test_the_same_outcome_as_the_selection(self):
+        # Level 2, a marker that does not record who wrote the code.
+        d = Dispatcher(CFG, FakeGH(), FakeWS(), FakeRunner(), log=lambda m: None)
+        with mock.patch.object(Dispatcher, '_authors', return_value=None):
+            reviewers, problem = d._select(pr(), 2)
+            verdict = check(CFG, REVIEWERS, [], d._review_context(pr(), 2, authors=None))
+        self.assertEqual(reviewers, [])
+        self.assertIn('non è verificabile', problem)
+        self.assertEqual(verdict.rule, choice.UNVERIFIABLE)
+        # Level 1, neither a profile in the marker nor a configured key of the implementer.
+        with mock.patch.object(Dispatcher, '_implementer_agents', return_value=[]):
+            reviewers, problem = d._select(pr(), 1)
+            verdict = check(CFG, REVIEWERS, ['codex'], d._review_context(pr(), 1))
+        self.assertEqual(reviewers, [])
+        self.assertEqual(problem, d._merge_texts()('select_unverifiable_one',
+                                                   implementer=pr().meta['implementer']))
+        self.assertEqual(verdict.rule, choice.UNVERIFIABLE)
 
 
 class SelectionTests(unittest.TestCase):

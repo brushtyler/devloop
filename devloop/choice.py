@@ -10,6 +10,10 @@ of an implementer or for a set of reviewers, with the data the takeover and the 
   profile of the PR's marker and the agent configured under the implementer's key) or as an
   author of the PR (level 2, or with ``provider_quorum``);
 - at level 2, two distinct reviewers, independent of every author;
+- the independence can be verified: at level 1 without ``provider_quorum`` the implementer is
+  known (the profile of the PR's marker or the agent under its key), at level 2 and with
+  ``provider_quorum`` every marker records who wrote the code (when choosing; the review turn
+  runs only after a selection that verified it, and keeps the checks of before);
 - with ``provider_quorum``, a reviewer of a provider other than every author's;
 - with ``fallback_provider_ban``, no fallback model of a reviewer on an author's provider;
 - no reviewer that signs with a role app.
@@ -40,6 +44,7 @@ IMPLEMENTER, REVIEWERS = 'implementer', 'reviewers'
 
 # The constraints (``Verdict.rule``), in the order of the table of ADR 0012, section 3.7.
 ROLE = 'role'
+UNVERIFIABLE = 'unverifiable'
 CONFIGURED = 'configured'
 PREFLIGHT = 'preflight'
 IMPLEMENTER_AGENT = 'implementer_agent'
@@ -98,8 +103,10 @@ class ReviewContext:
       configured under the implementer's key);
     - ``authors``: the profiles of every author of the PR (``_authors``), or None when a marker
       does not record who wrote the code: compared at level 2 and with ``provider_quorum``, and
-      read as none but by ``fallback_provider_ban``, which then admits no fallback. The
-      selection reports an unverifiable independence before it checks anything;
+      read as none at ``TURN`` but by ``fallback_provider_ban``, which then admits no
+      fallback; when choosing (``CANDIDATE``, ``GROUP``) an unverifiable independence
+      (``UNVERIFIABLE``) is reported before any other constraint, as is, at level 1 without
+      ``provider_quorum``, an empty ``implementer``;
     - ``profile``: ``profile(key, model)``, the profile of reviewer ``key`` with ``model`` (an
       ``AgentConfig`` of its chain, or None for the configured one), read only when needed;
     - ``stage``: ``CANDIDATE``, ``GROUP`` or ``TURN`` (see above);
@@ -117,8 +124,10 @@ def check(cfg, role, choice, context=None):
     """The ``Verdict`` of the choice ``choice`` for ``role`` under ``cfg`` (ADR 0012, section
     3.7): ``IMPLEMENTER`` with a key, or ``REVIEWERS`` with a list of keys, or of ``(key,
     model)`` pairs at ``TURN`` (``model``: the ``AgentConfig`` the turn runs), and a
-    ``ReviewContext``. The first constraint broken decides: those of each reviewer, in order,
-    then those of the whole set."""
+    ``ReviewContext``. The first constraint broken decides: whether the independence can be
+    verified (``UNVERIFIABLE``, when choosing), those of each reviewer, in order, then those of
+    the whole set. An empty set at ``CANDIDATE`` checks only whether the independence can be
+    verified: the selection asks it before it looks at the pool."""
     if role == IMPLEMENTER:
         return _implementer(cfg, choice)
     if role == REVIEWERS:
@@ -161,6 +170,19 @@ def banned_fallback(cfg, model, profile, authors):
 def _reviewers(cfg, members, ctx):
     rp = cfg.review_policy
     by_provider = rp.provider_quorum
+    if ctx.stage != TURN:
+        # When choosing, an independence that cannot be verified holds no reviewer: the
+        # selection reports it before anything else (``select_unverifiable``). The review turn
+        # runs only after a selection that verified it, and keeps the checks of before.
+        if (by_provider or ctx.level > 1) and ctx.authors is None:
+            return Verdict(False, UNVERIFIABLE, '', 'a marker of the PR does not record who '
+                                                    'wrote the code: the independence of the '
+                                                    'reviewers cannot be verified')
+        if not by_provider and ctx.level == 1 and not ctx.implementer:
+            return Verdict(False, UNVERIFIABLE, '', 'neither the PR\'s marker nor the '
+                                                    'implementer\'s key gives the implementer: '
+                                                    'the independence of the reviewer cannot '
+                                                    'be verified')
     authors = list(ctx.authors or [])
     cache = {}
 
