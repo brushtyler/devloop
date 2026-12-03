@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import (activity, agentlabels, direction, events, follow, notify, pin, redact, report,
+from . import (activity, agentdefault, agentlabels, direction, events, follow, notify, pin, redact, report,
                rest, runloop, testcost, token, unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
@@ -560,6 +560,7 @@ def build(args):
                             main_alerts=MainAlerts(state),
                             pending_pushes=PendingPushes(state),
                             choice_start=ChoiceStart(state),
+                            agent_defaults=agentdefault.Store(state),
                             test_cost=testcost.History(state),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,
                                                       log=tick_log),
@@ -1559,6 +1560,9 @@ def _command(parser, args, argv, command, timeout):
         planned = dispatcher._capacity(dry_run=True)
         log(pr_counts_line(snap, planned))
         for line in queue_lines(snap):
+            log(line)
+        # ADR 0012, P12-5: the runtime default of each role, with its scope.
+        for line in dispatcher.default_status_lines():
             log(line)
         # ADR 0012, P12-1: the implementer and the reviewers in effect, with source and scope.
         for line in dispatcher.choice_lines(snap, reviews):

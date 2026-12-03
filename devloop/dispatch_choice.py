@@ -273,6 +273,9 @@ class ChoiceMixin:
         except GitHubError as exc:
             self.log(f'agent choices: not read ({exc}); next tick')
             return
+        # On the issue of the summary the command chooses the runtime default of the project
+        # (ADR 0012, P12-5, ``DefaultMixin``), never the agents of that issue.
+        todo.discard(self.cfg.report.issue)
         watch = []
         for number in sorted(todo):
             if number in busy:
@@ -380,7 +383,8 @@ class ChoiceMixin:
         cfg = self.cfg
         key, _, problem, _ = implementer_decision(
             cfg, issue.get('labels') or [], history.get('labeled') or [],
-            self._admitters(history.get('author')), in_effect(implementer_records))
+            self._admitters(history.get('author')), in_effect(implementer_records),
+            self._runtime_implementer())
         if problem or key not in cfg.agents:
             key = cfg.implementer
         agent = cfg.agent(key)

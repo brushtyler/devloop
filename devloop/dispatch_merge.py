@@ -809,14 +809,17 @@ class MergeMixin:
         receipt of its latest agent round recorded while that round reviews the PR's head (the
         round open keeps its receipt, and so do its promotion and its merge); otherwise, and
         with ``fresh`` (a new round), the one in effect now (``PullRequest.reviewer_choice``).
-        A round of before P12-3 recorded none: the default."""
+        A round of before P12-3 recorded none: the default. Without a set chosen for the PR, the
+        set in effect now is the runtime default of the reviewers of the project (ADR 0012,
+        P12-5, ``_runtime_reviewers``), which the receipt records in the same way: an open round
+        keeps the one it chose with, and no approval is voided when it changes (D7 (b))."""
         if not fresh:
             records = [r for r in current_round(pr.reviews if reviews is None else reviews)
                        if r.get('source') == 'agent']
             receipt = receipt_of(records[0]) if records else None
             if receipt is not None and records[0].get('head_sha') == pr.head_sha:
                 return valid_set(receipt.get(RECEIPT_FIELD))
-        return valid_set(getattr(pr, 'reviewer_choice', None))
+        return valid_set(getattr(pr, 'reviewer_choice', None)) or self._runtime_reviewers()
 
     def _chosen_keys(self, pr, reviews=None, fresh=False):
         """The keys of ``_round_choice`` that are still admitted (``roles.reviewers``, the pool

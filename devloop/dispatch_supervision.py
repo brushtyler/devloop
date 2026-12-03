@@ -308,8 +308,8 @@ TEXTS = Catalog(
         # Capacity limits (#412) and delegated merges (#486) on the issue of the summary.
         'capacity_refuse': ('not applicable: {why}. The command is spent; the capacity limits '
                             'stay those of before.\n\n{usage}'),
-        'report_only': ('on the issue of the summary only `/devloop {capacity}` and `/devloop '
-                        '{merge_budget}` apply'),
+        'report_only': ('on the issue of the summary only `/devloop {capacity}`, `/devloop '
+                        '{merge_budget}` and `/devloop agent` apply'),
         'capacity_off': ('the delegation of the capacity limits is off (`[delegations] '
                          'capacity`): only the operator changes the limits'),
         'capacity_malformed': ('the command is not complete or not well formed: key, integer '
@@ -686,8 +686,8 @@ TEXTS = Catalog(
                      'Concessioni del giorno: {daily} di {cap}. {where}'),
         'capacity_refuse': ('non applicabile: {why}. Il comando è speso; i limiti di capacità '
                             'restano quelli di prima.\n\n{usage}'),
-        'report_only': ('sulla issue del riepilogo valgono solo `/devloop {capacity}` e '
-                        '`/devloop {merge_budget}`'),
+        'report_only': ('sulla issue del riepilogo valgono solo `/devloop {capacity}`, '
+                        '`/devloop {merge_budget}` e `/devloop agent`'),
         'capacity_off': ('la delega dei limiti di capacità è spenta (`[delegations] capacity`): '
                          'i limiti li cambia solo l\'operatore'),
         'capacity_malformed': ('il comando non è completo o non è ben formato: servono chiave, '

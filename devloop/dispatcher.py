@@ -243,8 +243,10 @@ from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approva
 from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
 from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, MainAlerts,
                             _of_check)
+from .agentdefault import Store as AgentDefaults
 from .dispatch_choice import ChoiceMixin, ChoiceStart
 from .dispatch_conclave import ConclaveMixin
+from .dispatch_default import DefaultMixin
 from .dispatch_integrity import IntegrityMixin
 from .dispatch_merge import MergeMixin
 from .dispatch_preflight import PreflightMixin
@@ -1176,7 +1178,7 @@ def untrusted_change(history, ready_label, trusted_users, admitters=None, langua
 
 
 class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, ConclaveMixin,
-                 AdvisoryMixin, ChoiceMixin, BaseMixin, IntegrityMixin):
+                 AdvisoryMixin, ChoiceMixin, DefaultMixin, BaseMixin, IntegrityMixin):
     """``gh`` acts as the dispatcher: it implements the ports of ``ports.Backend`` (tracker,
     code review and CI), and the dispatcher uses nothing else of it. ``identities``
     (``apps.Identities``) gives each agent its own GitHub identity; without it every actor uses
@@ -1187,8 +1189,15 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
-                 choice_start=None):
+                 choice_start=None, agent_defaults=None):
         self.cfg = cfg
+        # The runtime defaults of the implementer and of the reviewers of the project (ADR
+        # 0012, P12-5, ``agentdefault.Store``): in ``state_dir`` from ``devloop``, in memory
+        # without it; the error of its latest read, logged once, and the commands of
+        # ``[report] issue`` this process answered (``DefaultMixin``).
+        self.agent_defaults = agent_defaults if agent_defaults is not None else AgentDefaults()
+        self._defaults_error = ''
+        self._default_done = set()
         # The history of the cost of the local tests and its alerts (#761,
         # ``testcost.History``), in ``state_dir`` from ``devloop``; None: no measure is kept nor
         # compared (``_test_cost``). Its pending alerts are published by one thread at a time
@@ -1969,7 +1978,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def choice_lines(self, snap, reviews):
         """The lines of ``status`` with the implementer and the reviewers in effect of each
         ready issue, in start order, and of each open PR of ``snap`` (ADR 0012, P12-1), with
-        the source and the scope of the choice. ``reviews``: the review records of each PR, by
+        the source and the scope of the choice, the runtime default of the project where no
+        choice of their own holds (P12-5; ``default_status_lines`` gives its own lines).
+        ``reviews``: the review records of each PR, by
         number (``status_reviews``). For an issue, the implementer is the one its takeover would
         choose now (``implementer_decision``, with the dispatcher's ``agent-choice`` record in
         effect and the area labels of its trusted admitters, read from its history), or why it
@@ -1982,16 +1993,18 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ``agentlabels.choice_lines``); ``unconfigured_choice_lines`` adds the other open
         issues."""
         lines, unconfigured = [], []
+        # The runtime defaults of the project (ADR 0012, P12-5), where no choice of its own holds.
+        implementer, runtime = self._runtime_implementer(), self._runtime_reviewers()
         for issue in sorted(snap.ready_issues, key=start_order):
             history = self.gh.issue_history(issue['number'])
             records, reviewers, chosen, named = self._issue_choices(issue['number'])
             unconfigured += named
             key, _, problem, source = implementer_decision(
                 self.cfg, issue.get('labels') or [], history['labeled'],
-                self._admitters(history['author']), in_effect(records))
+                self._admitters(history['author']), in_effect(records), implementer)
             labels = label_names(issue.get('labels') or [])
             lines.append(issue_choice_line(self.cfg, issue['number'], key, problem, source,
-                                           chosen))
+                                           chosen, runtime))
             lines += mismatch_lines(issue['number'], records, labels)
             lines += reviewer_status_lines(issue['number'], 'issue', reviewers, labels)
         for pr in snap.prs:
@@ -2003,7 +2016,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 unconfigured.extend(agentlabels.choice_lines(
                     self.cfg, f'PR #{pr.number}',
                     reviewers=(pr.reviewer_choice or {}).get('keys') or ()))
-            lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews)))
+            lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews),
+                                        runtime))
             if pr.meta:
                 lines += reviewer_status_lines(pr.number, 'pr', reviewers, pr.labels, base)
         return lines + unconfigured
@@ -2708,6 +2722,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self._watch_main()
         self._transition_labels(dry_run)
         if not dry_run:
+            # The runtime defaults of the project (ADR 0012, P12-5): their lapse and the
+            # commands on [report] issue, before the choices of the issues.
+            self._agent_defaults()
             # The choices of the implementer not answered yet (ADR 0012, P12-2).
             self._agent_choices()
         snap = self.snapshot()
@@ -2774,6 +2791,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._flush_test_cost()
         self._watch_main()
         self._transition_labels(False)
+        # The runtime defaults of the project (ADR 0012, P12-5): an action running keeps the
+        # implementer and the reviewers it chose.
+        self._agent_defaults()
         # The choices of the implementer not answered yet (ADR 0012, P12-2), but on the issues
         # a running action holds: the takeover answers its own.
         self._agent_choices(set().union(*(numbers for _, numbers in running)))

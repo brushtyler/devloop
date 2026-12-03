@@ -361,10 +361,11 @@ Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-pian
 a new PR also records `implementer_choice`, `{source, scope}`: how the implementer was chosen at
 the takeover (`source`: `command` or `label` for the [`agent-choice` record](#agent-choice-records)
 in effect on the issue, written for a `/devloop agent implementer` command or an `impl:<kind>`
-label, since P12-2; `area` for an area label of `[roles.implementers]`, `default` for
+label, since P12-2; `runtime default` for the [runtime default](#agent-default-records) of the
+project, since P12-5; `area` for an area label of `[roles.implementers]`, `default` for
 `roles.implementer`) and the scope of that choice (`scope`: `issue` for the command and the
-label, which hold for that issue only; `project` for the area map and the default, which hold
-for the whole project). It is informative only: no receipt, approval
+label, which hold for that issue only; `project` for the runtime default, the area map and the
+default, which hold for the whole project). It is informative only: no receipt, approval
 or check depends on it, and [`devloop status`](reference.md#implementer-and-reviewers-in-devloop-status)
 shows it. A PR opened before P12-1 lacks it, and its source is shown as not available, never
 deduced from the labels or the configuration of now.
@@ -518,7 +519,7 @@ Every agent review, CI round and promotion records a **receipt** in its marker:
 | `reviewers` | The reviewers the level requires, in order (none at level 0, or when the pool has not enough independent ones). With `review_policy.provider_quorum` (#409) a round keeps the reviewers its receipt recorded while they still meet the rules, and only a new round chooses again |
 | `profiles` | The identity and tuple `(kind, model, effort, review_args)` each required reviewer reviews with now, and its `provider` when declared (#409). At level 1 the PR's recorded reviewer stays required even when it is no longer in the pool, so the policy version does not cover it: its profile does |
 | `findings` | Only in the reviews of a round with a [findings-only review](#findings-only-reviews) (#416): its reviewer, never required and never compared when an approval is checked |
-| `choice` | Only when a set of reviewers chosen for the PR or carried from its issue held for the round (ADR 0012, P12-3, [Agent choice records](#agent-choice-records)): `{keys, source, scope, number}`, the set the round chose its `reviewers` from. Never compared when an approval is checked: the policy version stays that of the pool (D7 (b)). While the round reviews the PR's head, its promotion and the merge recompute the receipt with this set; a new round uses the set in effect. A reviewer with open findings outside `keys` and outside `reviewers` is left out of the round: the quorum closes its findings ([Findings and who closes them](#findings-and-who-closes-them)) |
+| `choice` | Only when a set of reviewers chosen for the PR or carried from its issue held for the round (ADR 0012, P12-3, [Agent choice records](#agent-choice-records)): `{keys, source, scope, number}`, the set the round chose its `reviewers` from; or, without one, when a runtime default of the reviewers of the project held (P12-5, [Agent default records](#agent-default-records)): `{keys, source, scope}` with `source` `runtime default` and `scope` `project`. Never compared when an approval is checked: the policy version stays that of the pool (D7 (b)). While the round reviews the PR's head, its promotion and the merge recompute the receipt with this set; a new round uses the set in effect. A reviewer with open findings outside `keys` and outside `reviewers` is left out of the round: the quorum closes its findings ([Findings and who closes them](#findings-and-who-closes-them)) |
 | `second_reviewer` | Only with two required reviewers and `review_policy.second_reviewer` other than `parallel` (#521): `sequential` or `parallel_cancel`. The round reads its mode here: when the record of the first of `reviewers` does not approve (an `approve`, or a `needs_operator` for the trust policy without findings of its own, approves), the round is complete with that verdict and waits for no other reviewer ([When the second reviewer starts](reference.md#when-the-second-reviewer-starts)). The policy version covers it, so it is not compared apart |
 
 Promotions and escalations for a pool without enough independent reviewers are dispatcher
@@ -901,6 +902,39 @@ issue or the PR, comments and label events together, which also orders a command
 event of the same second. On an issue the trusted users and the supervisor where its
 labels count may choose; on a PR only the trusted users. There are no `rev:` labels of before:
 no migration.
+
+## Agent default records
+
+Since P12-5 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#34-il-default-a-runtime-d5-d6-d7)
+a `/devloop agent implementer|reviewers` command on the issue of the
+[daily summary](guide.md#daily-summary) (`[report] issue`) chooses the runtime default of the
+whole project ([The runtime default of the project](reference.md#the-runtime-default-of-the-project)).
+The dispatcher answers each command of a trusted user once, oldest first, and says when a runtime
+default lapses, in a comment on that issue ("Implementer of the whole project: `<key>`",
+"Reviewers of the whole project: …", "… the configured default", "Runtime default refused",
+"Runtime default lapsed"; in Italian "Implementer di tutto il progetto: …", "Reviewer di tutto
+il progetto: …", "Default a runtime rifiutato", "Default a runtime decaduto") that ends with an
+`agent-default` marker:
+
+| Field | Value |
+|---|---|
+| `role` | `implementer` or `reviewers`; in a refusal, the role the command named |
+| `keys` | the runtime default chosen (one key for the implementer; the reviewers in the order of the pool), `[]` for the configured default and in a refusal; with `lapsed`, the runtime default that lapsed |
+| `scope` | `project`: the runtime default holds for the whole project (clarification 2 of the operator) |
+| `by`, `at` | who wrote the command, and when; with `lapsed`, those of the command that chose the runtime default |
+| `comment` | the id of the comment of the command; with `lapsed`, of the command that chose it |
+| `reason` | the reason of the command (at most 2000 characters); `''` with `lapsed` |
+| `outcome` | `chosen`, `refused` (the runtime default does not change) or `lapsed` |
+| `refusal` | why a command is refused, in the project's language; `''` otherwise |
+| `cause` | only with `lapsed`: `default_changed`, `areas_changed` or `not_admitted` |
+
+The record is the answer; the runtime default in force is the state in
+`<state_dir>/agent-defaults.json`, which the dispatcher reads at each tick. A command is
+answered once, by the id of its comment; a command older than the latest one that changed the
+runtime default of its role is refused. Only the commands of the trusted users are answered;
+any other is ignored and only logged. An `agent-default` record counts only from the
+dispatcher's identity. A command on that issue is never a choice of the issue itself: no
+`agent-choice` record is written there.
 
 ## Base broken records
 
@@ -1740,6 +1774,18 @@ their format does not change. The journal is append-only, one JSON event per lin
   ([The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)). It
   never counts against the cap of the delegated merges nor of the `grant` events. The events of the
   [publication outbox](#publication-outbox) start with `publication`.
+- `agent_default` (ADR 0012, P12-5): a change of the runtime default of the implementer or of
+  the reviewers of the project ([Agent default records](#agent-default-records)), recorded as a
+  change of a trust key: the `role`, the keys before and after (`old`, `new`; null for the
+  configured default), the `change` (`chosen`, `cleared` or `lapsed`), the author (`by`) and the
+  `comment` of the command that chose it, with `chosen` what the runtime default replaces
+  (`replaces`, as in `agent-defaults.json`) and with `lapsed` its `cause`. It is written before
+  the state: a command whose change cannot be written here is refused, and the runtime default
+  stays as it was; a change written here for a command not answered yet is completed as
+  recorded, without a second event. A runtime default lapses even when its event cannot be
+  written: the log says so, and the entry stays marked as lapsed in `agent-defaults.json`, so
+  that each tick, a restart included, tries the event again, and the comment of the lapse while
+  it is not published, until both are recorded, without a second comment.
 - `config` (ADR 0006, R2, trace T1 of K1): the configuration the dispatcher read, at each start
   of `tick` and `run` (`when: start`, before any tick: a start whose record cannot be written
   stops devloop) and at each reload of `run` whose hashes differ from the last `config` event

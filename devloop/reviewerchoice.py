@@ -44,7 +44,8 @@ import re
 from dataclasses import dataclass, replace
 
 from .choice import (AUTHOR, CANDIDATE, COMMAND, CONFIGURED, DISTINCT, IMPLEMENTER_AGENT,
-                     ISSUE_SCOPE, LABEL, PROVIDER_QUORUM, REVIEWERS, ROLE_APP, UNVERIFIABLE, check)
+                     ISSUE_SCOPE, LABEL, PROJECT_SCOPE, PROVIDER_QUORUM, REVIEWERS, ROLE_APP,
+                     RUNTIME, UNVERIFIABLE, check)
 from .config import REVIEWER_LABEL
 from .i18n import ENGLISH, Catalog
 
@@ -84,8 +85,9 @@ TEXTS = Catalog(
         'by_unlabel': '`{by}` removed the label `{label}` at {at}',
         'chosen': ('{how}. Scope: only #{number}. devloop shows the choice with the labels '
                    '{labels}.'),
-        'default': ('{how}. Scope: only #{number}. Each round chooses its reviewers from the pool '
-                    '`roles.reviewers`, as for any PR.'),
+        'default': ('{how}. Scope: only #{number}. Each round chooses its reviewers as for any '
+                    'PR: from the runtime default of the project, if any, otherwise from the pool '
+                    '`roles.reviewers`.'),
         'pending': ('{how}. Scope: only #{number}. The set {keys} is not enough yet: {missing}. '
                     'The choice in effect does not change and stays {current}: the rounds use '
                     'it. The labels stay, and devloop reads the set again at each change of a '
@@ -144,8 +146,9 @@ TEXTS = Catalog(
         'by_unlabel': '`{by}` ha tolto la label `{label}` il {at}',
         'chosen': ('{how}. Portata: solo per #{number}. devloop mostra la scelta con le label '
                    '{labels}.'),
-        'default': ('{how}. Portata: solo per #{number}. Ogni round sceglie i suoi reviewer dal '
-                    'pool `roles.reviewers`, come per ogni PR.'),
+        'default': ('{how}. Portata: solo per #{number}. Ogni round sceglie i suoi reviewer come '
+                    'per ogni PR: dal default a runtime del progetto, se c\'è, altrimenti dal pool '
+                    '`roles.reviewers`.'),
         'pending': ('{how}. Portata: solo per #{number}. L\'insieme {keys} non basta ancora: '
                     '{missing}. La scelta in vigore non cambia e resta {current}: i round usano '
                     'quella. Le label restano, e devloop rilegge l\'insieme a ogni cambio di una '
@@ -321,12 +324,19 @@ def resolve_command(cfg, command, judge, target):
 
 def valid_set(value):
     """The set of a marker's ``MARKER_FIELD`` or of a receipt's ``RECEIPT_FIELD``: ``{keys,
-    source, scope, number}`` with at least one key; None for anything else."""
+    source, scope, number}`` with at least one key; or, in a receipt or as the set a round uses,
+    the runtime default of the reviewers of the project (ADR 0012, P12-5,
+    ``choice.runtime_set``): ``{keys, source, scope}`` with source ``runtime default`` and scope
+    ``project``. None for anything else."""
     if not isinstance(value, dict):
         return None
     keys, number = value.get('keys'), value.get('number')
-    if (isinstance(keys, list) and keys and all(isinstance(k, str) and k for k in keys)
-            and value.get('source') in (COMMAND, LABEL) and value.get('scope') == ISSUE_SCOPE
+    if not (isinstance(keys, list) and keys and all(isinstance(k, str) and k for k in keys)):
+        return None
+    if (value.get('source') == RUNTIME and value.get('scope') == PROJECT_SCOPE
+            and 'number' not in value):
+        return value
+    if (value.get('source') in (COMMAND, LABEL) and value.get('scope') == ISSUE_SCOPE
             and isinstance(number, int) and not isinstance(number, bool) and number > 0):
         return value
     return None
