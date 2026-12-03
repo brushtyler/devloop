@@ -37,17 +37,18 @@ def review():
             'checks_performed': ['read diff']}
 
 
-def cli_listing(entries=(), dirs=agentuser.CLI_DIRS):
+def cli_listing(entries=(), dirs=(*agentuser.CLI_DIRS, agentuser.HOME_ROOT)):
     """The output of the listing of the directories of the CLIs (#517) as the agent user would
     print it: every directory of ``dirs`` there, holding the directories of the CLIs below it
     and ``entries``, ``(dir, type, uid, name)``, or ``(dir, 'l', uid, name, target)`` for a
     symbolic link (#525), whose target is a regular file (an ``F:`` record first) unless a last
-    ``False`` follows it: ``(dir, 'l', uid, name, target, False)``."""
+    ``False`` follows it: ``(dir, 'l', uid, name, target, False)``. The root of the home
+    (``HOME_ROOT``, #792) holds the directories of the CLIs at the root, root's."""
     out, regular = [], []
     for d in dirs:
         out.append(f'D:{d}')
         out += [f'e:d:0:{c.rpartition("/")[2]}' for c in agentuser.CLI_DIRS
-                if c.rpartition('/')[0] == d]
+                if (c.rpartition('/')[0] or agentuser.HOME_ROOT) == d]
         for where, t, u, n, *target in entries:
             if where == d:
                 out.append(f'e:{t}:{u}:{n}')

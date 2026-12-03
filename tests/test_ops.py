@@ -3991,6 +3991,17 @@ class DryRunTests(OpsTestCase):
         out = section()
         self.assertIn('  ok: /etc/at.deny nomina opsdry-noagent\n', out)
         self.assertNotIn('sh -c', out)
+        # 1/codex-reviewer/R1-1: a line with the name between spaces or tabs does not deny it
+        # for cron and at, which compare the whole line: the script adds a line that does.
+        (etc / 'at.deny').write_text(' opsdry-noagent \n\topsdry-noagent\n')
+        out = section()
+        self.assertNotIn('ok: /etc/at.deny nomina', out)
+        line = next(line for line in out.splitlines() if ' sh -c ' in line)
+        subprocess.run(shlex.split(line.split('[dry-run] ', 1)[1]), check=True)
+        self.assertEqual((etc / 'at.deny').read_text(),
+                         ' opsdry-noagent \n\topsdry-noagent\nopsdry-noagent\n')
+        out = section()
+        self.assertIn('  ok: /etc/at.deny nomina opsdry-noagent\n', out)
         # The allow files are the operator's.
         (etc / 'cron.allow').write_text('opsdry-noagent\n')
         (etc / 'at.allow').write_text('daemon\n')
@@ -4029,6 +4040,20 @@ class DryRunTests(OpsTestCase):
                                  'echo $?', '_', name, kind],
                     capture_output=True, text=True, check=True)
                 self.assertEqual(done.stdout.strip(), str(expected))
+                # 1/codex-reviewer/R1-2: devloop, before each turn, admits the same entries
+                # (the owner of the sealed ones, here root, is checked by both apart).
+                problems = agentuser.home_entry_problems('/h', f'{kind}:0:{name}'.encode())
+                self.assertEqual(bool(problems), expected != 0, problems)
+
+    def test_the_lists_of_the_home_are_those_of_devloop(self):
+        # 1/codex-reviewer/R1-2: the lists of ops/lib.sh, for setup-agent-user.sh and
+        # check-host.sh, are those devloop checks before each turn.
+        allowed = subprocess.run(
+            [BASH, '-c', f'. {OPS / "lib.sh"}; printf "%s\\n" "${{AGENT_HOME_ALLOWED[@]}}"'],
+            capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(agent_home_sealed(), list(agentuser.HOME_SEALED))
+        self.assertEqual(allowed, [f'{pattern}:{types}'
+                                   for pattern, types in agentuser.HOME_ALLOWED])
 
     def test_setup_agent_user_makes_the_files_of_the_clis_roots(self):
         # #438: what carries instructions, configuration or binaries becomes root's and not
@@ -8730,8 +8755,16 @@ exec {shlex.quote(shutil.which('find'))} "$@"''')
              f'nomina, {cron} (setup-agent-user.sh lo aggiunge)'),
             ({}, f'  ERRORE: root può usare cron: né /etc/cron.allow né /etc/cron.deny esistono, '
              f'{cron} (setup-agent-user.sh lo mette in /etc/cron.deny)'),
-            ({'cron.allow': ' root \n'}, f'  ERRORE: root può usare cron: /etc/cron.allow lo '
-             f'nomina, {cron} (toglierlo a mano)'),
+            ({'cron.allow': 'daemon\nroot\n'}, f'  ERRORE: root può usare cron: /etc/cron.allow '
+             f'lo nomina, {cron} (toglierlo a mano)'),
+            # 1/codex-reviewer/R1-1: cron and at compare the whole line, the newline aside: a
+            # name with spaces, tabs or a carriage return around it does not deny it.
+            ({'cron.deny': ' root \n'}, f'  ERRORE: root può usare cron: /etc/cron.deny non lo '
+             f'nomina, {cron} (setup-agent-user.sh lo aggiunge)'),
+            ({'cron.deny': 'root\r\n'}, f'  ERRORE: root può usare cron: /etc/cron.deny non lo '
+             f'nomina, {cron} (setup-agent-user.sh lo aggiunge)'),
+            ({'cron.deny': 'root\n', 'at.deny': '\troot\n'}, f'  ERRORE: root può usare at: '
+             f'/etc/at.deny non lo nomina, {at} (setup-agent-user.sh lo aggiunge)'),
             ({'cron.deny': 'root\n', 'at.deny': 'daemon\n'}, f'  ERRORE: root può usare at: '
              f'/etc/at.deny non lo nomina, {at} (setup-agent-user.sh lo aggiunge)'),
             ({'cron.deny': 'root\n', 'at.deny': 'root\n', 'at.allow': 'root\n'},
@@ -8746,10 +8779,14 @@ exec {shlex.quote(shutil.which('find'))} "$@"''')
                 out, errors = section()
                 self.assertEqual(errors, [error])
         # Allowed by nobody: cron.allow and at.allow that do not name it, at.deny that does.
+        # An allow file with the name between spaces does not name it either.
         for files, lines in (({'cron.allow': 'daemon\n', 'at.allow': 'daemon\n'},
                               ['root non può usare cron: /etc/cron.allow non lo nomina',
                                'root non può usare at: /etc/at.allow non lo nomina']),
-                             ({'cron.deny': 'root', 'at.deny': 'daemon\n\troot\n'},
+                             ({'cron.allow': ' root\n', 'at.allow': 'root \n'},
+                              ['root non può usare cron: /etc/cron.allow non lo nomina',
+                               'root non può usare at: /etc/at.allow non lo nomina']),
+                             ({'cron.deny': 'root', 'at.deny': 'daemon\nroot'},
                               ['root non può usare cron: /etc/cron.deny lo nomina',
                                'root non può usare at: /etc/at.deny lo nomina'])):
             with self.subTest(files=files):

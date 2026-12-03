@@ -55,6 +55,8 @@ entries of ``CLI_ALLOWED``, of their type (a link only as ``CLI_LINKS`` allows, 
 the sealed ones and the directories of the CLIs, of root: at the start (``check``) and before each turn (``AgentUser.cli_state``, from
 ``agents.AgentRunner``) anything else is refused, and a turn refused so is an escalation
 ``configuration`` that names the entry; ``[agent_user] cli_denied`` may only shorten the list.
+Before each turn the root of the home is listed too (ADR 0011, D6, #792): the files of the shell
+and of start-up root's (``HOME_SEALED``), and besides them only the entries of ``HOME_ALLOWED``.
 Before each turn of agy, what it would read again as context in a later session
 (``CLI_CLEARED``) is removed, and its turns run one at a time. The memories of codex are off
 instead, and its turns run together: ``check`` refuses a ``~/.codex/config.toml`` without
@@ -212,6 +214,29 @@ CLI_OF = {'.claude': 'claude', '.codex': 'codex', '.gemini': 'agy', '.gemini/con
 # agent user's, mode 700, and the startup check wants them writable. agy writes the wrapper of
 # its shell tool, ``AGY_WRAPPER``, in ``AGY_BIN`` each time it starts it.
 CLI_WRITABLE = ('.gemini/antigravity-cli/bin',)
+# The root of the agent user's home (ADR 0011, D6, #792), with the model of ``CLI_DIRS``: the
+# home is root's, 1770 and sticky, so the agent user creates new entries there, and a turn could
+# leave one that the shell, git, a package manager or another program runs in the turns after
+# it. The files of the shell and of start-up (``HOME_SEALED``, ``(<name>, <type>)``, ``~/.config``
+# whole) are placeholders of root that ``ops/host/setup-agent-user.sh`` seals. Besides them, the
+# directories of the CLIs and the sealed entries of ``CLI_SEALED`` at the root (``~/.local``),
+# the root may hold only the entries of ``HOME_ALLOWED`` (``(<pattern>, <types>)``, as
+# ``CLI_ALLOWED``, never a link): the state of Claude Code, the caches of the CLIs and of the
+# tests, the histories of the operator's interactive sessions. Before each turn
+# (``AgentUser.cli_state``, listed as ``HOME_ROOT``) and in ``ops/host/check-host.sh`` anything
+# else is refused. The lists are ``AGENT_HOME_SEALED`` and ``AGENT_HOME_ALLOWED`` of
+# ``ops/lib.sh``: one more entry goes through a PR, in both.
+HOME_ROOT = '.'
+HOME_SEALED = (
+    ('.profile', 'f'), ('.bashrc', 'f'), ('.bash_profile', 'f'), ('.bash_login', 'f'),
+    ('.bash_logout', 'f'), ('.bash_aliases', 'f'), ('.inputrc', 'f'), ('.zshenv', 'f'),
+    ('.zprofile', 'f'), ('.zshrc', 'f'), ('.zlogin', 'f'), ('.zlogout', 'f'),
+    ('.pam_environment', 'f'), ('.gitconfig', 'f'), ('.config', 'd'), ('.ssh', 'd'),
+    ('.npmrc', 'f'), ('.yarnrc', 'f'), ('.yarnrc.yml', 'f'), ('.pip', 'd'),
+    ('.pydistutils.cfg', 'f'), ('.curlrc', 'f'), ('.wgetrc', 'f'))
+HOME_ALLOWED = (
+    ('.claude.json', 'f'), ('.claude.json.*', 'fd'), ('.cache', 'd'), ('.npm', 'd'),
+    ('.bash_history', 'f'), ('.lesshst', 'f'), ('.python_history', 'f'), ('.wget-hsts', 'f'))
 # The configuration of codex in the agent user's home, sealed (#517): it turns off in so many
 # words the memories codex would read again as context in a later session
 # (``.codex/memories_1.sqlite*``), with ``[features] memories = false``, so that a change of
@@ -438,15 +463,16 @@ class AgentUser:
         return wrapper_problems(self.home, done.stdout or b'')
 
     def cli_state(self, clear=()):
-        """The problems of ``CLI_DIRS`` in the agent user's home (#517), read as that user
-        (``_CLI_STATE_PROBE``, ``cli_state_problems``): an entry neither in ``CLI_ALLOWED``
-        (less ``cli_denied``) nor a sealed one of root. Before reading them, the entries of
-        ``clear``, patterns of ``CLI_CLEARED``, are removed. Raises AgentUserError when they
-        cannot be listed or removed."""
+        """The problems of ``CLI_DIRS`` and of the root of the agent user's home (#517, #792),
+        read as that user (``_CLI_STATE_PROBE``, ``cli_state_problems``): an entry neither in
+        ``CLI_ALLOWED`` (less ``cli_denied``), nor, at the root, in ``HOME_ALLOWED``, nor a
+        sealed one of root. Before reading them, the entries of ``clear``, patterns of
+        ``CLI_CLEARED``, are removed. Raises AgentUserError when they cannot be listed or
+        removed."""
         argv = self.command([BASH, '-c', _CLI_STATE_PROBE, 'cli-state', str(self.home),
                              *(f'x:{p}' for p in clear),
                              *(f'k:{entry}' for entry, _ in CLI_LINKS),
-                             *(f'l:{d}' for d in CLI_DIRS)])
+                             *(f'l:{d}' for d in (*CLI_DIRS, HOME_ROOT))])
         env = self.environment({'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
                                 'LC_ALL': 'C'})
         try:
@@ -840,7 +866,8 @@ def codex_config_problems(path, data):
 
 # Run as the agent user (#517): ``$1`` the home, then ``x:<dir>/<pattern>``, the entries of
 # ``<dir>`` whose name matches the pattern to remove first (``CLI_CLEARED``), ``k:<entry>``,
-# the entries of ``CLI_LINKS``, and ``l:<dir>``, the directories to list. NUL-terminated
+# the entries of ``CLI_LINKS``, and ``l:<dir>``, the directories to list (``l:.``, ``HOME_ROOT``,
+# the root of the home, #792). NUL-terminated
 # records: ``F:<entry>`` when ``<entry>`` is a symbolic link whose target, read next to it, is a
 # regular file and not a link again (#525: no way out of its directory through another link),
 # ``L:<dir>`` a link, ``M:<dir>`` missing,
@@ -885,8 +912,9 @@ def cli_state_problems(home, records, denied=(), root_uid=0):
     of ``allowed_entries(denied)`` of the right type, the sealed entries of ``CLI_SEALED``
     and the directories of ``CLI_DIRS``, these two of ``root_uid``. A symbolic link only as an
     entry of ``CLI_LINKS``, whose target, the ``t:`` record after it, ``link_allowed`` accepts
-    and an ``F:`` record says is a regular file, not a link again (#525). Each problem names
-    the entry."""
+    and an ``F:`` record says is a regular file, not a link again (#525). The root of the home
+    (``HOME_ROOT``, #792) must be listed too, and hold only what ``home_entry_problems``
+    admits. Each problem names the entry."""
     home = Path(home)
     allowed = allowed_entries(denied)
     links = dict(CLI_LINKS)
@@ -905,7 +933,9 @@ def cli_state_problems(home, records, denied=(), root_uid=0):
                                                       b'N': 'not a directory'}[kind])
         elif kind == b'D':
             listed.add(where)
-            current = where if where in allowed else None
+            current = where if where in allowed or where == HOME_ROOT else None
+        elif kind == b'e' and current == HOME_ROOT:
+            problems += home_entry_problems(home, rest, root_uid)
         elif kind == b'e' and current is not None:
             fields = rest.split(b':', 2)
             if len(fields) != 3:
@@ -952,12 +982,44 @@ def cli_state_problems(home, records, denied=(), root_uid=0):
                                     f'to {_shown(target)}, which is not a regular file: a link '
                                     f'again, that could lead out of {inside}/, or missing '
                                     '(CLI_LINKS of devloop/agentuser.py)')
-    for parent in CLI_DIRS:
+    for parent in (*CLI_DIRS, HOME_ROOT):
         if parent not in listed:
             problems.append(f'{home / parent} was not listed')
     if not ended:
         problems.append(f'the listing of the directories of the CLIs in {home} did not end')
     return problems
+
+
+def home_entry_problems(home, record, root_uid=0):
+    """The problems of an entry at the root of ``home`` (ADR 0011, D6, #792), from ``record``,
+    ``<type>:<uid>:<name>`` of ``_CLI_STATE_PROBE``: a directory of the CLIs, a sealed entry of
+    ``CLI_SEALED`` or of ``HOME_SEALED``, these of ``root_uid`` (a directory of the CLIs a
+    directory), or an entry of ``HOME_ALLOWED`` of its type. As ``agent_home_entry_known`` of
+    ``ops/lib.sh``, for ``ops/host/check-host.sh``."""
+    fields = record.split(b':', 2)
+    if len(fields) != 3:
+        return [f'{home}: an entry could not be read']
+    kind, uid, name = (os.fsdecode(f) for f in fields)
+    dirs = {d for d in CLI_DIRS if '/' not in d}
+    sealed = {e for e in CLI_SEALED if '/' not in e} | {n for n, _ in HOME_SEALED}
+    if name in dirs or name in sealed:
+        if uid != str(root_uid):
+            what = 'directory of the CLIs' if name in dirs else 'sealed entry'
+            return [f'{home / name} is a {what} that is not root\'s (owner {uid}): the agent '
+                    'user made it, and the turns after it would read it '
+                    '(ops/host/setup-agent-user.sh seals it)']
+        if name in dirs and kind != 'd':
+            return [f'{home / name} is not a directory (type {kind!r})']
+        return []
+    matched = [types for pattern, types in HOME_ALLOWED if fnmatch.fnmatchcase(name, pattern)]
+    if not matched:
+        return [f'{home} holds {_shown(name)} (type {kind!r}), which is not in the list of the '
+                'entries admitted at the root of the home (HOME_ALLOWED of '
+                'devloop/agentuser.py): a turn may have left it for the turns after it']
+    if not any(kind in types for types in matched):
+        return [f'{home} holds {_shown(name)} of type {kind!r}, where the list of the entries '
+                f'admitted at the root of the home wants {matched[0]!r}']
+    return []
 
 
 def _entries(path):

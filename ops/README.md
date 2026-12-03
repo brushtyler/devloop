@@ -939,7 +939,10 @@ configurazione o i binari delle CLI per i turni dopo, per esempio aggiungendo a
   la radice della home può contenere solo le voci di `AGENT_HOME_ALLOWED`, del loro tipo e di
   `devloop-agent`: `~/.claude.json` e i suoi temporanei, le cache `~/.cache` e `~/.npm`, le storie
   delle sessioni interattive. Lo script segnala le altre, con il comando per toglierle;
-  `check-host.sh` le segnala come errori. Una voce nuova si aggiunge alla lista con una PR;
+  `check-host.sh` le segnala come errori, e devloop, che prima di ogni turno legge la radice
+  della home come `devloop-agent`, rifiuta il turno per una voce fuori dalle liste o un file
+  della shell e di avvio che non è di root. Una voce nuova si aggiunge alla lista con una PR, in
+  `ops/lib.sh` e in `devloop/agentuser.py`;
 - `cron` e `at` (ADR 0011, D7, #792): `crontab` e `at` sono già rifiutati nell'unità del turno
   (`NoNewPrivileges=yes`); lo script, come secondo strato, mette `devloop-agent` in
   `/etc/cron.deny` (che crea se manca) e in `/etc/at.deny` se esiste (senza `/etc/at.allow` né

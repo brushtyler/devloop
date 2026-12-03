@@ -273,7 +273,9 @@ AGENT_HOME_SEALED=(
 # AGENT_CLI_SEALED che vi stanno (~/.local) e a quelle di AGENT_HOME_SEALED: lo stato di Claude
 # Code (~/.claude.json e i suoi temporanei), le cache delle CLI e dei test (~/.cache, ~/.npm) e
 # le storie delle sessioni interattive dell'operatore. Una voce che manca qui si aggiunge con una
-# PR; check-host.sh segnala le altre come errori, setup-agent-user.sh come cose da fare a mano.
+# PR, qui e in HOME_ALLOWED di devloop/agentuser.py (AGENT_HOME_SEALED con HOME_SEALED), che
+# devloop controlla prima di ogni turno e rifiuta il turno per le altre; check-host.sh le segnala
+# come errori, setup-agent-user.sh come cose da fare a mano.
 AGENT_HOME_ALLOWED=(
     .claude.json:f '.claude.json.*:fd' .cache:d .npm:d .bash_history:f .lesshst:f
     .python_history:f .wget-hsts:f
@@ -326,10 +328,11 @@ LINGER_DIR=/var/lib/systemd/linger
 # host_path PATH: dove sta sul disco il file dell'host PATH (sotto OPS_HOST_ROOT nei test).
 host_path() { printf '%s%s' "${OPS_HOST_ROOT:-}" "$1"; }
 
-# ops_listed FILE USER: FILE nomina USER su una riga sua (spazi e tab intorno ignorati).
+# ops_listed FILE USER: FILE nomina USER su una riga sua, esattamente: cron (in_file) e at
+# (user_in_file) di Debian e Ubuntu tolgono solo l'a capo e confrontano il resto, quindi una riga
+# con spazi, tab o un \r intorno al nome non lo nomina, né in un file allow né in un deny.
 ops_listed() {
-    [ -f "$1" ] && awk -v u="$2" '{ gsub(/^[ \t]+|[ \t]+$/, "") } $0 == u { found = 1 }
-        END { exit !found }' "$1"
+    [ -f "$1" ] && awk -v u="$2" '$0 == u { found = 1 } END { exit !found }' "$1"
 }
 
 # jobs_access ALLOW DENY USER DEFAULT: USER può usare cron o at secondo i file dell'host ALLOW e

@@ -2642,9 +2642,10 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
   refused, #525), the sealed entries and
   the directories of the CLIs, these two root's. Anything else stops devloop at startup, or
   refuses the turn before its CLI starts (`agents.CliStateRefused`), with an escalation of class
-  `configuration` that names the entry; so does a listing that fails or does not end. Before
-  the listing, before an agy turn, the entries of `CLI_CLEARED` (the memories, knowledge and
-  summaries of agy) are removed, without following links. The turns of agy run one at a time,
+  `configuration` that names the entry; so does a listing that fails or does not end. The same
+  listing reads the root of the home too, with its own lists (`HOME_SEALED` and `HOME_ALLOWED`,
+  [turn units](#turn-units), #792). Before the listing, before an agy turn, the entries of
+  `CLI_CLEARED` (the memories, knowledge and summaries of agy) are removed, without following links. The turns of agy run one at a time,
   also with [parallel actions](#parallel-actions): a turn waits until the agy turn that runs in
   the same process ends, so that no turn reads what another one writes there meanwhile, and a
   turn cancelled while it waits never starts. The memories of codex (`memories_1.sqlite*`) are
@@ -2750,13 +2751,16 @@ the key everything runs as before.
     may hold only the entries of `AGENT_HOME_ALLOWED`, of their type, the agent user's: the state
     of Claude Code (`~/.claude.json` and its temporary files), the caches of the CLIs and of the
     tests (`~/.cache`, `~/.npm`) and the histories of the operator's interactive sessions. A new
-    entry goes into the list with a PR. `check-host.sh` reports as an error a missing
+    entry goes into the list with a PR, in `AGENT_HOME_ALLOWED` of `ops/lib.sh` and in
+    `HOME_ALLOWED` of `devloop/agentuser.py`. `check-host.sh` reports as an error a missing
     placeholder, one not root's (or with something not root's inside), one the agent user can
     write or replace, and an entry not in the lists or of another type; `setup-agent-user.sh`
     seals and creates the placeholders, and reports the other entries with the command to remove
-    them. devloop itself does not list the root of the home before each turn, as it does for the
-    directories of the CLIs: an entry a turn creates there is found by the next `check-host.sh`,
-    and the caches stay writable from turn to turn;
+    them. Before each turn devloop lists the root of the home as the agent user, with the
+    directories of the CLIs (`AgentUser.cli_state`): an entry not in the lists or of another
+    type, a directory of the CLIs or a sealed entry not root's (a file of the shell a turn made
+    where its placeholder was missing) refuses the turn before the CLI starts, an escalation
+    `configuration` that names it. The caches stay writable from turn to turn;
   - **`cron`, `at` and the linger.** `NoNewPrivileges=yes` of the unit already refuses `crontab`
     and `at`. As a second layer, `setup-agent-user.sh` writes the agent user in
     `/etc/cron.deny` (created if missing) and in `/etc/at.deny` when it exists (without

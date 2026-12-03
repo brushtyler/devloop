@@ -2079,8 +2079,13 @@ Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-
 lascia scritto nella home dell'utente degli agent e i lavori che un altro servizio avvia per lui
 fuori da un turno. Il modello è nella
 [reference](../../docs/devloop/reference.md#turn-units) («What the cgroup does not cover»).
-Il passo non cambia il codice di devloop né l'overlay: lo fa `setup-agent-user.sh`, e
-`check-host.sh` lo verifica.
+Il passo non cambia l'overlay: lo fa `setup-agent-user.sh`, e `check-host.sh` lo verifica. Il
+codice nuovo di devloop, prima di ogni turno, controlla come l'utente degli agent anche la radice
+della home, con le stesse liste (`HOME_SEALED` e `HOME_ALLOWED` di `devloop/agentuser.py`): una
+voce fuori dalle liste, o un file della shell o di avvio che non è di root, rifiuta il turno con
+un'escalation `configuration` che la nomina. Per questo lo script va eseguito prima del pin: su
+una home non ancora sigillata (per esempio con `.bashrc` e `.profile` dell'utente degli agent,
+copiati da `/etc/skel`) il codice nuovo rifiuterebbe ogni turno.
 
 - **La radice della home** (D6). I file della shell e di avvio (`AGENT_HOME_SEALED` di
   `ops/lib.sh`: `.profile`, `.bashrc` e gli altri file di bash e zsh, `.inputrc`,
@@ -2155,8 +2160,8 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)). Più progetti con 
 
 5. **il pin a mano**, con la manutenzione aperta come root, `devloop --project <progetto> pin
    origin/main` (il comando dell'host); senza, come utente `DEVLOOP_USER`, `devloop pin
-   origin/main`. Il pin non cambia nulla per il passo (devloop non legge le liste nuove), ma
-   fa riprendere il pin automatico;
+   origin/main`. Da qui devloop controlla la radice della home prima di ogni turno, e il pin
+   automatico riprende;
 
 6. **la verifica**:
 
@@ -2173,12 +2178,15 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)). Più progetti con 
 7. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, e la verifica
    della regola: il servizio `active`, e in `run.log` dello `state_dir` nessun `Traceback` né
    `ALERT:`. Al primo turno di ogni CLI, controllare che non fallisca con un `permission denied`
-   su un file della radice della home o di `~/.config`: una CLI che deve scriverne uno vuole
-   quella voce fra quelle ammesse, con una PR, e intanto si torna indietro come qui sotto.
+   su un file della radice della home o di `~/.config`, e che non sia rifiutato con
+   un'escalation `configuration` per una voce della radice della home: una CLI che deve
+   scriverne una vuole quella voce fra quelle ammesse, con una PR, e intanto si torna indietro
+   come qui sotto.
 
-**Rollback**: nessun codice da togliere. Per rendere all'utente degli agent un file della shell o
-di avvio, a loop fermo, `chown <AGENT_USER>:<gruppo> $AGENT_HOME/<file>`; un segnaposto vuoto si
-può rimuovere come root. La riga dell'utente degli agent in `/etc/cron.deny` e `/etc/at.deny` si
+**Rollback**: a loop fermo, il pin a mano del commit di prima del merge di #792, che non controlla
+la radice della home prima dei turni; poi, per rendere all'utente degli agent un file della shell
+o di avvio, `chown <AGENT_USER>:<gruppo> $AGENT_HOME/<file>` (con il codice di #792 fissato,
+devloop rifiuterebbe i turni per quel file); un segnaposto vuoto si può rimuovere come root. La riga dell'utente degli agent in `/etc/cron.deny` e `/etc/at.deny` si
 toglie a mano, se l'operatore lo decide; `/etc/cron.deny` creato dal passo si può rimuovere.
 
 ## Configurazione di ssdlc nel suo file di progetto
