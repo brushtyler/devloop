@@ -154,6 +154,56 @@ class PageTests(unittest.TestCase):
                       'projects, keeps a set of its own', ' '.join(reference.split()))
         self.assertIn('il default di questa guida e della guida rapida', ' '.join(ops.split()))
 
+    def test_the_multi_agent_requirement_precedes_the_installation_steps(self):
+        # Issue #799: the quick start states the multi-agent requirement before the installation
+        # steps, gives the minimum combinations for level 1, preflight and level 2, notes that
+        # OpenRouter is not supported, and documents the single-agent symptoms verified in code.
+        from devloop import dispatch_actions, dispatch_merge
+        before_steps = text().split('\n## 1. Parameters\n', 1)[0]
+        flat = ' '.join(before_steps.replace('**', '').split())
+        for phrase in (
+                'at least two supported agent CLIs from different providers',
+                '(reference.md#author-and-reviewer-independence)',
+                'OpenRouter is not a supported backend',
+                'Level 1', 'preflight', 'Level 2', 'provider_quorum = true',
+                'roles.reviewers: at least one agent is required',
+                'roles: the reviewer must be a different agent from the implementer',
+                "roles.reviewers: 'claude-implementer' is a implementer key",
+                dispatch_actions.TEXTS.texts('en')(
+                    'no_implementer',
+                    problem=dispatch_actions.TEXTS.texts('en')(
+                        'same_agent', agent='claude-implementer', why='default',
+                        preflight='claude-reviewer')),
+                dispatch_merge.TEXTS.texts('en')('level_title', level=1),
+                dispatch_merge.TEXTS.texts('en')('select_none_one',
+                                                 implementer='claude-implementer')):
+            with self.subTest(page='quickstart', phrase=phrase):
+                self.assertIn(phrase, flat)
+
+        reference = (ROOT / 'docs/devloop/reference.md').read_text(encoding='utf-8')
+        section = reference.split('### Author and reviewer independence', 1)[1].split('\n### ', 1)[0]
+        ref_flat = ' '.join(section.replace('**', '').split())
+        for kind in config.AGENT_KINDS:
+            self.assertIn(f'`{kind}`', ref_flat)
+        for phrase in (
+                'OpenRouter is not a supported devloop backend',
+                'same_agent', 'kind', 'provider',
+                'roles.reviewers: at least one agent is required',
+                'roles: the reviewer must be a different agent from the implementer',
+                dispatch_actions.TEXTS.texts('en')(
+                    'no_implementer',
+                    problem=dispatch_actions.TEXTS.texts('en')(
+                        'same_agent', agent='claude-implementer', why='default',
+                        preflight='claude-reviewer')),
+                dispatch_merge.TEXTS.texts('en')('level_title', level=1),
+                dispatch_merge.TEXTS.texts('en')('select_none_one',
+                                                 implementer='claude-implementer'),
+                dispatch_merge.TEXTS.texts('it')('level_title', level=1),
+                dispatch_merge.TEXTS.texts('it')('select_none_one',
+                                                 implementer='claude-implementer')):
+            with self.subTest(page='reference', phrase=phrase):
+                self.assertIn(phrase, ref_flat)
+
 
 class ExampleFileTests(QuickstartTestCase):
     def test_the_project_file_and_the_overlay_load_with_the_installation(self):

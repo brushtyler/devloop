@@ -183,6 +183,24 @@ class ReadmeStructureTests(unittest.TestCase):
                                           '`devloop.yml` stays on Python 3.12'],
                                issues=[736])
 
+    def test_the_multi_agent_requirement_is_declared(self):
+        # Issue #799: devloop requires at least two agents from different providers, declared
+        # before the installation steps and in Status and limits, with the link to the reference
+        # and without claiming OpenRouter as a supported backend.
+        text = README.read_text(encoding='utf-8')
+        before_setup = text.split('\n## Set up devloop on a new project\n', 1)[0]
+        self.assertIn('at least two agents from different providers', before_setup)
+        self.assertIn('(docs/devloop/reference.md#author-and-reviewer-independence)', before_setup)
+        self.assertNotIn('OpenRouter', before_setup)
+        status = docs.plan_section('README.md', 'Status and limits', root=docs.ROOT)
+        docs.assert_documented(self, status, [
+            'At least two agents from different providers are required',
+            'does not work with a single agent',
+            '(docs/devloop/reference.md#author-and-reviewer-independence)',
+            'open an issue',
+            'OpenRouter is not a supported backend'])
+        self.assertNotIn('OpenRouter reports metered usage', text)
+
     def test_every_documentation_page_stays_reachable_from_the_readme(self):
         names = set(docs.user_facing_docs().names)
         pages = sorted(path.relative_to(docs.ROOT).as_posix()
