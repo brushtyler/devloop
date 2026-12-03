@@ -3463,11 +3463,12 @@ overlay and without a restart:
   agent no longer admitted, or that breaks a constraint of startup. The dispatcher marks it as
   lapsed in the state (`lapse`, with its cause), where it no longer applies, and says so in its
   log (`agent defaults: the runtime default of the <role> … lapsed (<cause>)`), in the journal
-  and with a comment on `[report] issue`; then it removes it from the state. While that comment
-  cannot be published (an error of GitHub, a stop), the mark stays: each tick, a restart
-  included, tries the journal (when it does not hold the lapse yet) and the comment again, and
-  answers no command before it; `devloop status` shows the runtime default as `lapsed`, its
-  comment not published yet. A restart without these changes, such as a new pinned copy, keeps
+  and with a comment on `[report] issue`; then it removes it from the state. While the journal
+  cannot take the lapse or that comment cannot be published (an error of the journal or of
+  GitHub, a stop), the mark stays: each tick, a restart included, tries the journal (when it
+  does not hold the lapse yet) and the comment (when it is not published yet) again, and
+  answers no command before them; `devloop status` shows the runtime default as `lapsed`, its
+  comment or journal event not recorded yet. A restart without these changes, such as a new pinned copy, keeps
   it. `devloop status` and a dry run never apply a runtime default that the next tick removes.
 - **The journal.** Each change is an `agent_default` event of the
   [turn journal](protocol.md#turn-journal), as a change of a trust key, with the keys before and

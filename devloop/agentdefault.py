@@ -296,14 +296,14 @@ def entry(cfg, role, keys, by, at, comment, reason, issue, replaces=None):
 
 def lapsing(found, cause, text):
     """``found``, an entry of ``Store``, marked as lapsed for ``cause`` (``text`` its words in
-    the project's language): no longer in force, it stays in the state only until the comment
-    that says so is published on the issue of the summary."""
+    the project's language): no longer in force, it stays in the state only until the journal
+    holds the lapse and the comment that says so is published on the issue of the summary."""
     return dict(found, lapse={'cause': cause, 'text': text})
 
 
 def pending_lapse(found):
-    """The ``{cause, text}`` of an entry of ``Store`` that lapsed and whose comment is not
-    published yet, or None."""
+    """The ``{cause, text}`` of an entry of ``Store`` that lapsed and whose journal event or
+    comment is not recorded yet, or None."""
     return found.get('lapse')
 
 
@@ -484,7 +484,8 @@ def status_lines(cfg, entries, unreadable=''):
         if pending:
             lines.append(f'runtime default of the {role}: {what}, scope whole project, lapsed '
                          f'({pending["cause"]}): no longer in force, the comment on '
-                         f'#{found["issue"]} that says so is not published yet')
+                         f'#{found["issue"]} or the journal event that says so is not '
+                         'recorded yet')
             continue
         cause, text = lapse(cfg, found)
         if cause:

@@ -7,8 +7,8 @@ At each tick, before the choices of the issues, the dispatcher reads the runtime
 names an agent no longer admitted, D6 (b)) is marked as lapsed in the state first, so that it no
 longer applies, and the dispatcher says so in its log, in the journal and with a comment on
 ``[report] issue``; the mark stays, and the journal and the comment are tried again at each
-tick, until the comment is published (``_lapse_pending``). Then it answers the ``/devloop agent``
-commands of ``[report] issue`` not answered yet, oldest first (``_default_command``): only those
+tick, until the journal holds the lapse and the comment is published (``_lapse_pending``). Then
+it answers the ``/devloop agent`` commands of ``[report] issue`` not answered yet, oldest first (``_default_command``): only those
 of the trusted users count (D8 (a)); any other, the supervisor's and the coordinator's included,
 is ignored and only logged. A command that changes the runtime default is written in the
 journal first (when the journal cannot take it the command is refused and nothing changes),
@@ -124,9 +124,9 @@ class DefaultMixin:
             cause, text = lapse(cfg, found, cfg.language)
             if cause:
                 entries = self._lapse_default(entries, role, cause, text)
-        for role in ROLES:
-            if entries.get(role) and pending_lapse(entries[role]):
-                self._journal_lapse(role, entries[role])
+        journaled = {role for role in ROLES
+                     if entries.get(role) and pending_lapse(entries[role])
+                     and self._journal_lapse(role, entries[role])}
         if any(not pending_lapse(e) and lapse(cfg, e)[0] for e in entries.values()):
             # A lapse not marked in the state: no command takes its place before it is.
             return
@@ -138,7 +138,8 @@ class DefaultMixin:
         records = [r for _, r in self._dispatcher_records(comments, KIND)]
         for role in ROLES:
             if entries.get(role) and pending_lapse(entries[role]):
-                entries = self._lapse_pending(issue, entries, role, records)
+                entries = self._lapse_pending(issue, entries, role, records,
+                                              role in journaled)
                 if pending_lapse(entries.get(role) or {}):
                     # Its comment comes before the answers to the commands: they wait.
                     return
@@ -194,24 +195,27 @@ class DefaultMixin:
 
     def _journal_lapse(self, role, found):
         """Record in the journal the lapse of ``found``, the runtime default of ``role``, unless
-        the journal holds it already. A journal that cannot take it is logged: the runtime
-        default lapses all the same, and the next tick tries again while its comment is not
-        published."""
+        the journal holds it already. Returns whether the journal holds it. A journal that
+        cannot take it is logged: the runtime default lapses all the same, its entry stays
+        marked in the state (``_lapse_pending``), and the next tick tries again."""
         if self._journaled((LAPSED,), found['comment']) is not None:
-            return
+            return True
         try:
             self._journal_default(role, found['keys'], None, change=LAPSED, by=found['by'],
                                   comment=found['comment'], cause=pending_lapse(found)['cause'])
         except JournalError as exc:
             self.log(f'agent defaults: the lapse of the runtime default of the {role} is not in '
-                     f'the journal: {exc}')
+                     f'the journal: {exc}; next tick')
+            return False
+        return True
 
-    def _lapse_pending(self, issue, entries, role, records):
+    def _lapse_pending(self, issue, entries, role, records, journaled):
         """Publish on ``issue`` the comment of the lapse of the runtime default of ``role``,
         unless one of ``records`` (the dispatcher's ``agent-default`` records of ``issue``) is
-        it already, then remove the entry from the state. Returns the entries after it: with the
-        entry still marked when the comment or the state cannot be written, for the next
-        tick."""
+        it already, then remove the entry from the state once the journal holds the lapse too
+        (``journaled``). Returns the entries after it: with the entry still marked when the
+        journal does not hold the lapse yet or the comment or the state cannot be written, for
+        the next tick, which publishes no second comment."""
         cfg, found = self.cfg, entries[role]
         pending = pending_lapse(found)
         published = any(r['outcome'] == LAPSED and r['role'] == role
@@ -227,6 +231,10 @@ class DefaultMixin:
                 self.log(f'agent defaults: the lapse of the runtime default of the {role} is not '
                          f'published on #{issue} ({exc}); next tick')
                 return entries
+        if not journaled:
+            # The journal has not taken the lapse yet: the entry stays marked, so the next tick
+            # tries the journal again without a second comment.
+            return entries
         after = {r: e for r, e in entries.items() if r != role}
         try:
             self.agent_defaults.write(after)

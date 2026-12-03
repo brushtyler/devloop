@@ -529,6 +529,38 @@ class LapseTests(unittest.TestCase):
         self.assertEqual([r['outcome'] for r in self.gh.defaults()[2:]], ['lapsed'])
         self.assertFalse(IMPLEMENTER in json.loads((self.state / FILE).read_text()))
 
+    def test_a_lapse_the_journal_refuses_is_recorded_at_a_later_tick(self):
+        from devloop.journal import JournalError
+
+        class RefusesLapseOnce(TurnJournal):
+            fails = 1
+
+            def agent_default(self, *args, **kwargs):
+                if kwargs.get('change') == 'lapsed' and RefusesLapseOnce.fails:
+                    RefusesLapseOnce.fails -= 1
+                    raise JournalError('turn-journal.jsonl: full')
+                return super().agent_default(*args, **kwargs)
+
+        cfg = self.AREAS()
+        d, logs, journal = self.restart(cfg, RefusesLapseOnce(self.state / 'journal'))
+        # The comment is published, the journal refused the lapse: the entry stays marked.
+        self.assertEqual([r['outcome'] for r in self.gh.defaults()[2:]], ['lapsed'])
+        self.assertEqual(journal.agent_defaults(), [])
+        self.assertIsNone(d._runtime_implementer())
+        state = json.loads((self.state / FILE).read_text())
+        self.assertEqual(state[IMPLEMENTER]['lapse']['cause'], 'areas_changed')
+        self.assertTrue(any('is not in the journal' in line for line in logs))
+        # The next process records it in the journal, with no second comment, then removes it.
+        d, logs, journal = self.restart(cfg, TurnJournal(self.state / 'journal'))
+        self.assertEqual([(e['change'], e['cause']) for e in journal.agent_defaults()],
+                         [('lapsed', 'areas_changed')])
+        self.assertEqual([r['outcome'] for r in self.gh.defaults()[2:]], ['lapsed'])
+        self.assertNotIn(IMPLEMENTER, json.loads((self.state / FILE).read_text()))
+        self.assertIsNone(d._runtime_implementer())
+        d._agent_defaults()
+        self.assertEqual(len(self.gh.defaults()), 3)
+        self.assertEqual(len(journal.agent_defaults()), 1)
+
     def test_status_says_it_lapses_without_writing(self):
         cfg = parse(migrated({'codex-implementer': CODEX_IMPL},
                              implementers={'area:docs': 'claude-implementer'}))
