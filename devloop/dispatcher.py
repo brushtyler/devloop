@@ -227,6 +227,7 @@ from .budget import BUDGET, OUTSIDE, BudgetRefused, extension_text
 from .budget import of_issue as budget_of_issue
 from .budget import reserve as budget_reserve
 from .budget import status_lines as budget_status_lines
+from .choice import issue_choice_line, pr_choice_line
 from .config import INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
 from .context import (_cli_state_refused, _describe_bases, _failure_text, label_styles,
                       _open_findings_reason, _worktree_config_refused, _worktree_refusal,
@@ -263,10 +264,12 @@ from .pin import (HAND_PIN, PREFIX, CheckFailed, PinError, PinHeld, Repinned, Sc
 from .planning import (BASE_CHANGED, MERGE_LANE, MERGING, PREREQUISITES_CLOSED,
                        RESYNC_AFTER_APPROVAL,
                        RESYNC_CONFLICTS, PullRequest, Snapshot,
-                       admit, changes_before_ci, ci_unknown, counted_rounds, issue_priority,
+                       admit, changes_before_ci, ci_unknown, counted_rounds,
+                       implementer_decision, issue_priority,
                        label_names, numbers_of, operator_blocked, operator_held,
                        pending_reviewers, plan, pr_counts, queue_lines, round_reasons,
-                       runs_issue_step, schedule, waived_rounds, waiver, zero_labels_hold)
+                       runs_issue_step, schedule, start_order, waived_rounds, waiver,
+                       zero_labels_hold)
 from .policy import (BINDING, MAX_LISTED_PATHS, agent_profile, differences, model_name,
                      profile_of, receipt_of)
 from .ports import Backend, Tracker, summarize_checks
@@ -1885,6 +1888,24 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                            labels=label_names(raw['labels']), meta=meta or {},
                            merge_state=self.gh.merge_state(raw),
                            mergeable=raw.get('mergeable'), merge_status=raw.get('mergeStateStatus'))
+
+    def choice_lines(self, snap, reviews):
+        """The lines of ``status`` with the implementer and the reviewers in effect of each
+        ready issue, in start order, and of each open PR of ``snap`` (ADR 0012, P12-1), with
+        the source and the scope of the choice. ``reviews``: the review records of each PR, by
+        number (``status_reviews``). For an issue, the implementer is the one its takeover would
+        choose now (``implementer_decision``, with the labels of its trusted admitters, read
+        from its history), or why it would go to the operator."""
+        lines = []
+        for issue in sorted(snap.ready_issues, key=start_order):
+            history = self.gh.issue_history(issue['number'])
+            key, _, problem, source = implementer_decision(
+                self.cfg, issue.get('labels') or [], history['labeled'],
+                self._admitters(history['author']))
+            lines.append(issue_choice_line(self.cfg, issue['number'], key, problem, source))
+        for pr in snap.prs:
+            lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews)))
+        return lines
 
     def status_reviews(self, pr):
         """The review records of ``pr`` for ``status`` (#289). The snapshot reads the thread

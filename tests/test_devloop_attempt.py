@@ -271,8 +271,9 @@ class AttemptDispatcherTests(unittest.TestCase):
                 d = self.make(cfg)
                 d._do_implement(7)
                 self.assertNotIn('attempt', self.pr_marker())
+                # ``implementer_choice``: informative, since ADR 0012, P12-1.
                 self.assertEqual(set(self.pr_marker()), set(META) | {
-                    'profile', 'acceptance_map', 'local_tests'})
+                    'profile', 'acceptance_map', 'local_tests', 'implementer_choice'})
                 self.assertTrue(all('attempt' not in t for t in self.gh.records(7, 'turn')))
                 self.assertNotIn('**Tentativo:**', self.gh.thread[7][1]['body'])
                 self.assertEqual(journal_events(self.state, 'attempt', 'attempt_pr',

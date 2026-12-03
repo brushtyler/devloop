@@ -36,6 +36,9 @@ CFG = dataclasses.replace(ssdlc_project.load(), max_parallel_actions=1)
 SHA2 = 'b' * 40
 # Dispatcher tests follow whatever roles config.toml assigns.
 IMPL, REV = CFG.implementer, CFG.reviewer
+# The source and the scope of the choice of a default implementer, in a new PR's marker (ADR 0012,
+# P12-1): informative only.
+DEFAULT_CHOICE = {'source': 'default', 'scope': 'project'}
 IMPL_NAME, REV_NAME = CFG.agent(IMPL).display_name, CFG.agent(REV).display_name
 
 
@@ -2443,7 +2446,9 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(markdown.read_marker(created['body'], 'pr'), dict(META, profile={
             'identity': None, 'kind': impl.kind, 'model': impl.model, 'effort': impl.effort,
             'args': list(impl.write_args)}, acceptance_map=[],
-            local_tests={'mode': 'changed', 'modules': ['test_x.py']}))
+            local_tests={'mode': 'changed', 'modules': ['test_x.py']},
+            # Informative (ADR 0012, P12-1): the source and the scope of the choice.
+            implementer_choice=DEFAULT_CHOICE))
         self.assertEqual(self.ws.pushes, [('agent/issue-7', True)])
         self.assertIn('Refs #7', self.ws.commits[0])
         prompt = runner.calls[0][3]
@@ -2678,7 +2683,8 @@ class DispatcherTests(unittest.TestCase):
         d._do_implement(7)
         meta = markdown.read_marker(self.gh.created[0]['body'], 'pr')
         self.assertEqual({k: v for k, v in meta.items()
-                          if k not in ('profile', 'acceptance_map', 'local_tests')}, META)
+                          if k not in ('profile', 'acceptance_map', 'local_tests')},
+                         dict(META, implementer_choice=DEFAULT_CHOICE))
         self.assertEqual(self.gh.created[0]['body'].count('<!--'), 1)
 
     def test_reviewer_is_never_the_implementer_after_a_config_change(self):

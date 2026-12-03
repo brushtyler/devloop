@@ -17,13 +17,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 from .acceptance import acceptance_criteria, format_criteria, format_map, latest_map, render_map
 from .agents import AgentError, TurnCancelled
 from .apps import DISPATCHER, IMPLEMENT, PR_COMMENT, RERUN, REVIEW
 from .budget import BudgetRefused
+from .choice import (CHOICE_FIELD, REVIEWERS, TURN, ReviewContext, banned_fallback,
+                     choice_record)
+from .choice import check as check_choice
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
@@ -33,7 +36,7 @@ from .context import (_cli_state_refused, _failure_text, _format_conflicts, _for
                       format_previous_rounds, owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
 from .github import GitHubError, GitHubUncertain, LogUnreadable, job_id
-from .i18n import Catalog
+from .i18n import ENGLISH, ITALIAN, Catalog
 from .hoststep import format_step, render_step
 from .hoststep import latest as latest_host_step
 from .operatorstep import format_step as format_operator_step
@@ -43,14 +46,15 @@ from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import RUN_TESTS_LOG, failed_modules, select_modules, suite_summary
 from .markdown import (dispatcher_header, publishable, render_fix, render_native_review,
                        render_review, without_attribution)
-from .config import foreign, provider_quorum, same_agent
+from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
-                       findings_reviewers, implementer_choice, next_requested, pending_reviewers,
+                       findings_reviewers, implementer_decision, next_requested, pending_reviewers,
                        preflight_state, prerequisite_list, prerequisite_number, voided_approval,
                        waived_rounds, waiver, waiting_reviewers)
-from .policy import (PARALLEL_CANCEL, SEQUENTIAL, ZERO_LEVEL, another_model, distinct,
-                     independent, profile_of)
+from .planning import TEXTS as PLANNING_TEXTS
+from .policy import (PARALLEL_CANCEL, SEQUENTIAL, ZERO_LEVEL, another_model, independent,
+                     profile_of)
 from .ports import summarize_checks
 from .review import (FINDINGS_ONLY, ci_failure_review, current_round, findings_only,
                      flow_verdict, last_round, normalize_review, open_findings, owner_of,
@@ -66,8 +70,9 @@ from .workspace import PrepareFailed, TransientPushError, WorkspaceError, instru
 # translation.
 TEXTS = Catalog(
     en={
-        'same_agent': ('the implementer chosen (`{agent}`, {why}) is the same agent as the '
-                       'readiness check (`{preflight}`)'),
+        # The text of the readiness check's constraint is the one ``planning`` gives the
+        # takeover (ADR 0012, P12-1), kept here under its key as before.
+        'same_agent': PLANNING_TEXTS.tables[ENGLISH]['same_agent'],
         'no_implementer': ('The implementer of the issue cannot be determined: {problem}. A '
                            'decision on who implements it is needed.'),
         'veto_implement': ('the implementation produced with that resolution is not published: '
@@ -146,8 +151,7 @@ TEXTS = Catalog(
         'sync_clean': 'The local merge had no conflicts.',
     },
     it={
-        'same_agent': ('l\'implementer scelto (`{agent}`, {why}) è lo stesso agent del controllo '
-                       'di prontezza (`{preflight}`)'),
+        'same_agent': PLANNING_TEXTS.tables[ITALIAN]['same_agent'],
         'no_implementer': ('L\'implementer dell\'issue non è determinabile: {problem}. Serve una '
                            'decisione su chi la implementa.'),
         'veto_implement': ('l\'implementazione prodotta con quella risoluzione non è pubblicata: '
@@ -674,13 +678,11 @@ class ActionsMixin:
             self.gh.edit_labels(number, add=[lb.working], remove=[lb.ready])
             return self._resume_push(pending)
         # The implementer is chosen at the takeover (ADR 0005, D7, #407) and recorded in the
-        # request and in the PR marker: a label changed later does not change it.
-        key, why, problem = implementer_choice(cfg, issue.get('labels') or [], issue['labeled'],
-                                               issue['admitters'])
-        if not problem and cfg.preflight and same_agent(cfg.agent(cfg.preflight),
-                                                        cfg.agent(key)):
-            problem = TEXTS.texts(cfg.language)('same_agent', agent=key, why=why,
-                                                preflight=cfg.preflight)
+        # request and in the PR marker: a label changed later does not change it. The
+        # constraints of the choice (ADR 0012, section 3.7), the readiness check's included, are
+        # those of ``choice.check``.
+        key, why, problem, chosen_from = implementer_decision(
+            cfg, issue.get('labels') or [], issue['labeled'], issue['admitters'])
         if problem:
             return self._escalate(number, TEXTS.texts(cfg.language)('no_implementer',
                                                                     problem=problem),
@@ -780,7 +782,7 @@ class ActionsMixin:
             {'conclave': decision, 'checked': [branch_base],
              'operator_step': result.get('operator_step') or '',
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
-                                    generated)},
+                                    generated, chosen_from)},
             replace=True)
         # Nothing produced with a vetoed resolution is published (#142): checked again before
         # a second attempt of the push, and before the push a retry repeats (#645).
@@ -819,10 +821,13 @@ class ActionsMixin:
                        cls=PREREQUISITE, supervised=supervised)
         return True, ''
 
-    def _pr_request(self, number, agent, used, result, local, decision, attempt, generated):
+    def _pr_request(self, number, agent, used, result, local, decision, attempt, generated,
+                    chosen_from=''):
         """The PR of the implementation of issue ``number``, with the marker and the body of its
         turn: ``{title, body, attempt}`` (``attempt``: the id of the attempt to bind the PR to,
-        or None), all JSON, for ``_publish_pr`` after the push."""
+        or None), all JSON, for ``_publish_pr`` after the push. ``chosen_from``: the source of
+        the choice of the implementer at the takeover (``implementer_decision``), recorded with
+        its scope in the marker for ``devloop status`` (ADR 0012, P12-1)."""
         cfg = self.cfg
         # The marker keeps the map the reviewer checks until a fix replaces it (#134). Its
         # reviewer is the first of the pool that is not the implementer's agent (#407); with the
@@ -842,6 +847,9 @@ class ActionsMixin:
                 'acceptance_map': result['acceptance_map'],
                 # Informative only (#169): no receipt nor approval depends on it.
                 'local_tests': local, **skipped_models(used)}
+        if chosen_from:
+            # Informative only (ADR 0012, P12-1): no receipt nor approval depends on it.
+            meta[CHOICE_FIELD] = choice_record(chosen_from)
         if decision is not None:
             meta['conclave'] = decision  # the resolution its prompt had (#142)
         if attempt is not None:
@@ -1265,7 +1273,6 @@ class ActionsMixin:
                            language=cfg.language, conclave=resolution)
         level2 = receipt['level'] > 1
         by_provider = cfg.review_policy.provider_quorum
-        authors = (self._authors(pr) or []) if level2 or by_provider else []
         # The findings-only reviewer's profile never counts among the quorum's (#416).
         peers = [profile_of(r) for r in done if profile_of(r) and not findings_only(r)]
         # The profile each reviewer of this action runs with, reserved before any turn starts
@@ -1273,91 +1280,60 @@ class ActionsMixin:
         # fails gives its reservation up.
         reserved = {key: self._profile(key, 'review') for key in keys}
         reserving = threading.Lock()
+        # Every model a review turn actually runs, fallbacks included, meets the constraints of
+        # the choice of the reviewers (``choice.check``, ADR 0012, section 3.7) with the data of
+        # the selection: never the same agent in effect as an author (ADR 0005, P5-3, #407), at
+        # level 1 as the selection reads the implementer (``_implementer_agents``), at level 2
+        # every author; at level 2 and with the reviewer rules of P5-5 (#409) independent by
+        # tuple of every author and distinct from the round's other reviewers, as their records
+        # show them and as the reviewers running alongside it in this action reserved them;
+        # with P5-5 the quorum rule (ii) of D8 on the round with this model in it, the reviewers
+        # not yet run counted with the model they would run now, and a fallback model never of
+        # an author's provider, whatever the quorum (D8, "Fallback dello stesso fornitore"). The
+        # ban of ADR 0005, P5-6 (#410), with ``review_policy.fallback_provider_ban``: at both
+        # levels and whatever the quorum rule, a reviewer's fallback model is never of the
+        # provider of an author of the PR, the fallbacks the implementer, the fixers and the
+        # syncs actually ran included, as their markers record them; when a marker does not
+        # record who wrote the code no fallback is admitted. With no model admitted the turn
+        # fails as ``tool_failure``.
+        authors = (self._authors(pr) if level2 or by_provider or findings
+                   or cfg.review_policy.fallback_provider_ban else [])
+        context = ReviewContext(level=receipt['level'],
+                                profile=lambda key, model: self._profile(key, 'review', model),
+                                implementer=tuple(self._implementer_agents(pr)),
+                                authors=authors, stage=TURN, peers=tuple(peers))
 
-        # Every model a review turn actually runs, fallbacks included, is never the same agent
-        # in effect as an author (ADR 0005, P5-3, #407), at both levels: at level 1 as the
-        # selection reads the implementer (``_implementer_agents``), at level 2 every author.
-        same = authors if level2 else self._implementer_agents(pr)
-
-        def allowed_by_provider(key):
-            # With the reviewer rules of P5-5 (#409) a model keeps what the selection checked:
-            # independent by tuple of every author, distinct from the round's other reviewers,
-            # and the quorum rule (ii) of D8 on the round with this model in it, the reviewers
-            # not yet run counted with the model they would run now. A fallback model is also
-            # never of an author's provider, whatever the quorum (D8, "Fallback dello stesso
-            # fornitore"): only the reviewer's primary model is subject to the quorum alone.
+        def allowed_reviewer(key):
             def allowed(candidate):
-                p = self._profile(key, 'review', candidate)
-                if candidate.fallback_for and not foreign(p, authors):
-                    return False
                 with reserving:
                     others = [q for k, q in reserved.items() if k != key and k not in findings]
                     waiting = [self._profile(k, 'review') for k in receipt['reviewers']
                                if k not in reviewed and k not in reserved and k != key]
-                    if not (all(independent(p, a) for a in authors)
-                            and all(distinct(p, q) for q in peers + others)
-                            and provider_quorum(peers + others + waiting + [p], authors)):
-                        return False
-                    reserved[key] = p
-                    return True
+                    verdict = check_choice(cfg, REVIEWERS, [(key, candidate)], replace(
+                        context, peers=context.peers + tuple(others),
+                        waiting=tuple(waiting) if by_provider else ()))
+                    if verdict and (level2 or by_provider):
+                        reserved[key] = self._profile(key, 'review', candidate)
+                    return bool(verdict)
             return allowed
 
         # The findings-only reviewer (#416): every model it runs, fallbacks included, is
         # independent of every author and of another model than theirs, whatever the effort
         # (``another_model``); the rules of the quorum do not apply to it, since it is not
-        # part of the quorum.
-        everyone = self._authors(pr) if findings else []
+        # part of the quorum. The ban of P5-6 (#410) applies to it as to the others
+        # (``choice.banned_fallback``).
+        everyone = authors if findings else []
 
         def allowed_findings(key):
             def allowed(candidate):
                 p = self._profile(key, 'review', candidate)
+                if banned_fallback(cfg, candidate, lambda: p, authors):
+                    return False
                 return everyone is not None and all(another_model(p, a) for a in everyone)
             return allowed
 
-        def allowed_for(key):
-            if key in findings:
-                return allowed_findings(key)
-            if by_provider:
-                return allowed_by_provider(key)
-            if not level2:
-                return lambda candidate: not any(same_agent(candidate, a) for a in same)
-
-            def allowed(candidate):
-                # A fallback model must keep the independence the pair was selected for: of
-                # who wrote the code, of the round's other reviewers as their records show
-                # them, and of the reviewers running alongside it in this action.
-                if any(same_agent(candidate, a) for a in same):
-                    return False
-                p = self._profile(key, 'review', candidate)
-                with reserving:
-                    others = [q for k, q in reserved.items() if k != key and k not in findings]
-                    if not (all(independent(p, a) for a in authors)
-                            and all(distinct(p, q) for q in peers + others)):
-                        return False
-                    reserved[key] = p
-                    return True
-            return allowed
-
-        # The ban of ADR 0005, P5-6 (#410), with ``review_policy.fallback_provider_ban``: at both
-        # levels and whatever the quorum rule, a reviewer's fallback model is never of the
-        # provider of an author of the PR, the fallbacks the implementer, the fixers and the
-        # syncs actually ran included, as their markers record them. When a marker does not
-        # record who wrote the code no fallback is admitted. Only the primary model is left to
-        # the other rules; with no model admitted the turn fails as ``tool_failure``.
-        banned = self._authors(pr) if cfg.review_policy.fallback_provider_ban else []
-
         def admitted(key):
-            rules = allowed_for(key)
-            if not cfg.review_policy.fallback_provider_ban:
-                return rules
-
-            def allowed(candidate):
-                if candidate.fallback_for and (
-                        banned is None
-                        or not foreign(self._profile(key, 'review', candidate), banned)):
-                    return False
-                return rules(candidate)
-            return allowed
+            return allowed_findings(key) if key in findings else allowed_reviewer(key)
 
         def normalized(key, raw):
             return normalize_review(raw, previous_open=previous_open, round_no=round_no,

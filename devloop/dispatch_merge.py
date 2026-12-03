@@ -39,9 +39,11 @@ from .pin import HAND_PIN, ScanFailed, merge_known
 from .planning import MERGING, label_names, pending_reviewers, touched_by_base, waiver
 from .policy import describe as describe_receipt
 from .policy import (MAX_LISTED_PATHS, ZERO_LEVEL, another_model, changes_requested,
-                     check_outcome, check_states, differences, distinct, evaluate, independent, profile_of,
+                     check_outcome, check_states, differences, evaluate, profile_of,
                      receipt_of, recorded_level, zero_refused)
-from .config import LEGACY_NEEDS_OPERATOR, provider_quorum, same_agent
+from .choice import CANDIDATE, REVIEWERS, ReviewContext
+from .choice import check as check_choice
+from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, open_findings, owner_of,
                      round_verdict, trust_policy, trust_policy_parts)
@@ -763,32 +765,36 @@ class MergeMixin:
         included, in the same way (``ActionsMixin._do_review``).
 
         With ``review_policy.provider_quorum`` (ADR 0005, P5-5, #409) the reviewers are chosen
-        by ``_select_by_provider`` instead; ``fresh`` and ``reviews`` matter only there."""
+        by ``_select_by_provider`` instead; ``fresh`` and ``reviews`` matter only there.
+
+        Every constraint on a reviewer and on the group is that of ``choice.check`` (ADR 0012,
+        section 3.7), with the data of the round (``_review_context``)."""
         if self.cfg.review_policy.provider_quorum:
             return self._select_by_provider(pr, level, fresh, reviews)
         cfg, implementer, t = self.cfg, pr.meta['implementer'], self._merge_texts()
-
-        def eligible(key, authors):
-            return (key in cfg.agents and not cfg.signs_for_role(key)
-                    and not any(same_agent(cfg.agent(key), a) for a in authors))
         if level == 1:
-            authors = self._implementer_agents(pr)
-            if not authors:
+            context = self._review_context(pr, level, implementer=self._implementer_agents(pr))
+            if not context.implementer:
                 return [], t('select_unverifiable_one', implementer=implementer)
             for key in (pr.meta['reviewer'], *cfg.pool()):
-                if eligible(key, authors):
+                if check_choice(cfg, REVIEWERS, [key], context):
                     return [key], ''
             return [], t('select_none_one', implementer=implementer)
-        authors = self._authors(pr)
-        if authors is None:
+        context = self._review_context(pr, level, authors=self._authors(pr))
+        if context.authors is None:
             return [], t('select_unverifiable')
-        candidates = [(key, self._profile(key, 'review')) for key in cfg.pool()
-                      if eligible(key, authors)]
-        candidates = [(key, p) for key, p in candidates if all(independent(p, a) for a in authors)]
+        candidates = [key for key in cfg.pool()
+                      if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]
         for group in itertools.combinations(candidates, level):
-            if all(distinct(a[1], b[1]) for a, b in itertools.combinations(group, 2)):
-                return [key for key, _ in group], ''
+            if check_choice(cfg, REVIEWERS, group, context):
+                return list(group), ''
         return [], t('select_pool', pool=', '.join(f'`{key}`' for key in cfg.pool()))
+
+    def _review_context(self, pr, level, implementer=(), authors=()):
+        """The ``choice.ReviewContext`` of a selection of the reviewers of ``pr`` at ``level``,
+        with the profiles of the reviewers as they review now (``_profile``)."""
+        return ReviewContext(level=level, implementer=tuple(implementer), authors=authors,
+                             profile=lambda key, model: self._profile(key, 'review', model))
 
     def _select_by_provider(self, pr, level, fresh, reviews=None):
         """``(reviewers, problem)`` with the reviewer rules of ADR 0005, P5-5 (#409), at both
@@ -818,22 +824,19 @@ class MergeMixin:
         When every valid group has such a reviewer, the first is kept, as before: its turn
         fails as ``tool_failure``."""
         cfg, t = self.cfg, self._merge_texts()
-        authors = self._authors(pr)
-        if authors is None:
+        context = self._review_context(pr, level, authors=self._authors(pr))
+        if context.authors is None:
             return [], t('select_unverifiable')
         keys = (pr.meta['reviewer'], *cfg.pool()) if level == 1 else cfg.pool()
-        candidates = {}
-        for key in dict.fromkeys(keys):
-            if key in cfg.agents and not cfg.signs_for_role(key):
-                profile = self._profile(key, 'review')
-                if all(independent(profile, a) for a in authors):
-                    candidates[key] = profile
+        # The reviewers that meet the constraints of each reviewer (``choice.check``).
+        candidates = [key for key in dict.fromkeys(keys)
+                      if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]
 
         def valid(group):
-            profiles = [candidates.get(key) for key in group]
-            return (len(set(group)) == level and None not in profiles
-                    and all(distinct(a, b) for a, b in itertools.combinations(profiles, 2))
-                    and provider_quorum(profiles, authors))
+            # Reviewers of the candidates (a kept round may name a key no longer in the pool),
+            # and the constraints of the group: how many, distinct, the quorum rule.
+            return (all(key in candidates for key in group)
+                    and bool(check_choice(cfg, REVIEWERS, group, context)))
         kept = None if fresh else self._round_reviewers(
             pr.reviews if reviews is None else reviews, level)
         if kept is not None and valid(kept):

@@ -1,0 +1,280 @@
+"""The constraints of the choice of the agents of a role (ADR 0012, section 3.7, P12-1).
+
+One function, ``check``, evaluates every constraint of the table of section 3.7 for the choice
+of an implementer or for a set of reviewers, with the data the takeover and the round use:
+
+- the key serves the role (``<kind>-<role>``, or a key without a role);
+- the agent is configured;
+- the implementer is not the same agent as the readiness check (``preflight``);
+- a reviewer is not the same agent as the implementer (level 1 without ``provider_quorum``: the
+  profile of the PR's marker and the agent configured under the implementer's key) or as an
+  author of the PR (level 2, or with ``provider_quorum``);
+- at level 2, two distinct reviewers, independent of every author;
+- with ``provider_quorum``, a reviewer of a provider other than every author's;
+- with ``fallback_provider_ban``, no fallback model of a reviewer on an author's provider;
+- no reviewer that signs with a role app.
+
+The takeover (``planning.implementer_choice``), the selection of the reviewers
+(``_select``, ``_select_by_provider``) and the review turn call it in place of the checks each
+of them made: the outcomes, the escalations and the texts are those of before. It returns a
+``Verdict``: whether the choice holds, and otherwise the constraint it breaks (``rule``), the key
+concerned and why (``reason``, in English, for the log and ``devloop status``); the callers that
+publish a text keep their own, chosen by ``rule``.
+
+``devloop status`` shows, for each ready issue and each open PR, the implementer and the
+reviewers in effect with the source of the choice and its scope (ADR 0012, section 3.1,
+clarification 2 of the operator): ``choice_record`` is the informative record of the source and
+the scope the PR's marker keeps since P12-1; ``issue_choice_line`` and ``pr_choice_line`` are the
+lines.
+"""
+
+import functools
+import itertools
+from dataclasses import dataclass
+
+from .config import foreign, key_role, provider_quorum, same_agent
+from .policy import distinct, independent, receipt_of
+from .review import current_round
+
+IMPLEMENTER, REVIEWERS = 'implementer', 'reviewers'
+
+# The constraints (``Verdict.rule``), in the order of the table of ADR 0012, section 3.7.
+ROLE = 'role'
+CONFIGURED = 'configured'
+PREFLIGHT = 'preflight'
+IMPLEMENTER_AGENT = 'implementer_agent'
+AUTHOR = 'author'
+DISTINCT = 'distinct'
+COUNT = 'count'
+PROVIDER_QUORUM = 'provider_quorum'
+FALLBACK_PROVIDER = 'fallback_provider'
+FALLBACK_PROVIDER_BAN = 'fallback_provider_ban'
+ROLE_APP = 'role_app'
+
+# The stages a set of reviewers is checked at (``ReviewContext.stage``):
+# - ``candidate``: one reviewer of the pool, on its own, before the groups are formed: only the
+#   constraints of each reviewer;
+# - ``group``: the whole group the selection would return for the level: also how many, distinct,
+#   and the quorum rule;
+# - ``turn``: a model the review turn is about to run for a reviewer (a fallback included), with
+#   the profiles of the round's other reviewers (``peers``, distinct from it and counted in the
+#   quorum) and of those not run yet (``waiting``, counted in the quorum only).
+CANDIDATE, GROUP, TURN = 'candidate', 'group', 'turn'
+
+# The sources of a choice shown by ``devloop status`` (ADR 0012, section 3.1): ``command`` and
+# ``runtime default`` come with P12-2 and P12-5.
+LABEL, AREA, DEFAULT = 'label', 'area', 'default'
+# The scope of the choice in effect (clarification 2 of the operator): the issue or the PR only,
+# or the whole project.
+ISSUE_SCOPE, PROJECT_SCOPE = 'issue', 'project'
+SOURCE_SCOPES = {LABEL: ISSUE_SCOPE, AREA: PROJECT_SCOPE, DEFAULT: PROJECT_SCOPE}
+# The key of the PR's marker with the source and the scope of the implementer's choice.
+CHOICE_FIELD = 'implementer_choice'
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The outcome of ``check``: ``ok``, or the constraint broken (``rule``), the key concerned
+    (``key``, '' for a constraint of the whole set) and why (``reason``)."""
+    ok: bool
+    rule: str = ''
+    key: str = ''
+    reason: str = ''
+
+    def __bool__(self):
+        return self.ok
+
+
+HOLDS = Verdict(True)
+
+
+@dataclass(frozen=True)
+class ReviewContext:
+    """The data a set of reviewers is checked with, those the round uses.
+
+    - ``level``: the level of the round (1 or 2);
+    - ``implementer``: what a level 1 reviewer is compared with without ``provider_quorum``
+      (``_implementer_agents``: the profile of the PR's marker and the models of the agent
+      configured under the implementer's key);
+    - ``authors``: the profiles of every author of the PR (``_authors``), or None when a marker
+      does not record who wrote the code: compared at level 2 and with ``provider_quorum``, and
+      read as none but by ``fallback_provider_ban``, which then admits no fallback. The
+      selection reports an unverifiable independence before it checks anything;
+    - ``profile``: ``profile(key, model)``, the profile of reviewer ``key`` with ``model`` (an
+      ``AgentConfig`` of its chain, or None for the configured one), read only when needed;
+    - ``stage``: ``CANDIDATE``, ``GROUP`` or ``TURN`` (see above);
+    - ``peers``, ``waiting``: the profiles of the round's other reviewers at ``TURN``."""
+    level: int
+    profile: object
+    implementer: tuple = ()
+    authors: object = ()
+    stage: str = GROUP
+    peers: tuple = ()
+    waiting: tuple = ()
+
+
+def check(cfg, role, choice, context=None):
+    """The ``Verdict`` of the choice ``choice`` for ``role`` under ``cfg`` (ADR 0012, section
+    3.7): ``IMPLEMENTER`` with a key, or ``REVIEWERS`` with a list of keys, or of ``(key,
+    model)`` pairs at ``TURN`` (``model``: the ``AgentConfig`` the turn runs), and a
+    ``ReviewContext``. The first constraint broken decides: those of each reviewer, in order,
+    then those of the whole set."""
+    if role == IMPLEMENTER:
+        return _implementer(cfg, choice)
+    if role == REVIEWERS:
+        return _reviewers(cfg, list(choice), context)
+    raise ValueError(f'unknown role {role!r}')
+
+
+def _role(key, role):
+    """The ``Verdict`` of the role the key names (``_check_role`` at startup)."""
+    named = key_role(key)
+    if named is not None and named != role:
+        return Verdict(False, ROLE, key, f'`{key}` is a {named} key and serves only that role, '
+                                         f'not the {role}')
+    return HOLDS
+
+
+def _implementer(cfg, key):
+    verdict = _role(key, 'implementer')
+    if not verdict:
+        return verdict
+    if key not in cfg.agents:
+        return Verdict(False, CONFIGURED, key, f'`{key}` is not configured')
+    if cfg.preflight and same_agent(cfg.agent(cfg.preflight), cfg.agent(key)):
+        return Verdict(False, PREFLIGHT, key, f'`{key}` is the same agent as the readiness '
+                                              f'check (`{cfg.preflight}`)')
+    return HOLDS
+
+
+def banned_fallback(cfg, model, profile, authors):
+    """Whether ``review_policy.fallback_provider_ban`` (ADR 0005, P5-6, #410) refuses the model
+    ``model`` of a reviewer: a fallback (``fallback_for``) whose profile (``profile()``) is not
+    of a provider other than every one of ``authors``, or any fallback when ``authors`` is None
+    (a marker does not record who wrote the code). ``check`` applies it to the reviewers; the
+    review turn of the findings-only reviewer (#416), outside the quorum, too."""
+    if not (getattr(model, 'fallback_for', '') and cfg.review_policy.fallback_provider_ban):
+        return False
+    return authors is None or not foreign(profile(), authors)
+
+
+def _reviewers(cfg, members, ctx):
+    rp = cfg.review_policy
+    by_provider = rp.provider_quorum
+    authors = list(ctx.authors or [])
+    cache = {}
+
+    def profile(i, key, model):
+        # Read only when a constraint needs it, once for each reviewer.
+        if i not in cache:
+            cache[i] = ctx.profile(key, model)
+        return cache[i]
+    checked = []
+    for i, member in enumerate(members):
+        key, model = member if isinstance(member, tuple) else (member, None)
+        verdict = _role(key, 'reviewer')
+        if not verdict:
+            return verdict
+        if key not in cfg.agents:
+            return Verdict(False, CONFIGURED, key, f'`{key}` is not configured')
+        if cfg.signs_for_role(key):
+            return Verdict(False, ROLE_APP, key, f'`{key}` signs with a role app')
+        agent = model or cfg.agent(key)
+        own = functools.partial(profile, i, key, model)
+        fallback = bool(getattr(model, 'fallback_for', ''))
+        # With fallback_provider_ban (#410), and with provider_quorum (#409), a fallback model
+        # is never of an author's provider; unverifiable authors admit none under the ban.
+        if banned_fallback(cfg, model, own, ctx.authors):
+            return Verdict(False, FALLBACK_PROVIDER_BAN, key,
+                           f'a fallback of `{key}` is of the provider of an author of the PR, '
+                           'or the authors are not known (fallback_provider_ban)')
+        if fallback and by_provider and not foreign(own(), authors):
+            return Verdict(False, FALLBACK_PROVIDER, key,
+                           f'a fallback of `{key}` is of the provider of an author of the PR')
+        if by_provider:
+            if not all(independent(own(), a) for a in authors):
+                return Verdict(False, AUTHOR, key,
+                               f'`{key}` is not independent of an author of the PR')
+        elif ctx.level == 1:
+            if any(same_agent(agent, a) for a in ctx.implementer):
+                return Verdict(False, IMPLEMENTER_AGENT, key,
+                               f'`{key}` is the same agent as the implementer')
+        elif (any(same_agent(agent, a) for a in authors)
+              or not all(independent(own(), a) for a in authors)):
+            return Verdict(False, AUTHOR, key,
+                           f'`{key}` is the same agent as an author of the PR, or not '
+                           'independent of one')
+        checked.append((key, own))
+    if ctx.stage == CANDIDATE:
+        return HOLDS
+    keys = [key for key, _ in checked]
+    if ctx.stage == GROUP and (len(set(keys)) != len(keys) or len(keys) != ctx.level):
+        return Verdict(False, COUNT, '', f'level {ctx.level} requires {ctx.level} distinct '
+                                         'reviewers')
+    if not by_provider and ctx.level == 1:
+        return HOLDS
+    profiles = [own() for _, own in checked]
+    peers = list(ctx.peers)
+    if not all(distinct(a, b) for a, b in itertools.combinations(profiles, 2)) or not all(
+            distinct(p, q) for p in profiles for q in peers):
+        return Verdict(False, DISTINCT, '', 'the reviewers are not distinct')
+    if by_provider and not provider_quorum(peers + list(ctx.waiting) + profiles, authors):
+        return Verdict(False, PROVIDER_QUORUM, '', 'no reviewer is of a provider other than '
+                                                   'every author\'s (provider_quorum)')
+    return HOLDS
+
+
+# devloop status (ADR 0012, section 3.1) ---------------------------------------------------
+def choice_record(source):
+    """The informative record of the PR's marker (``CHOICE_FIELD``) of an implementer chosen
+    from ``source``: ``{source, scope}``. No receipt nor approval depends on it."""
+    return {'source': source, 'scope': SOURCE_SCOPES[source]}
+
+
+def _scope(scope, number):
+    return f'only #{number}' if scope == ISSUE_SCOPE else 'whole project'
+
+
+def _pool(cfg):
+    return ', '.join(cfg.pool())
+
+
+def issue_choice_line(cfg, number, key, problem, source):
+    """The line of ``devloop status`` of the ready issue ``number``: the implementer ``key`` the
+    takeover would choose now (``implementer_decision``), with its ``source`` and scope, or why
+    it would go to the operator (``problem``, in the project's language, the text of its
+    escalation); and the reviewer pool in order, from the configuration for the whole project:
+    the reviewers are chosen on the PR, for each round."""
+    if problem:
+        implementer = f'implementer not determined, to the operator at the takeover: {problem}'
+    else:
+        implementer = (f'implementer {key}, source {source}, scope '
+                       f'{_scope(SOURCE_SCOPES[source], number)}')
+    return (f'agents of issue #{number}: {implementer}; reviewers from the pool {_pool(cfg)}, '
+            'source default, scope whole project: each round of the PR chooses among them')
+
+
+def pr_choice_line(cfg, pr, reviews):
+    """The line of ``devloop status`` of the open PR ``pr``: the implementer of its marker, with
+    the source and the scope the marker records (``CHOICE_FIELD``; a PR opened before P12-1
+    records none, and the source is not deduced from the labels or the configuration of now);
+    and the reviewers of the receipt of its latest round (``reviews``), or, before its first
+    round, the pool they will be chosen from."""
+    meta = pr.meta or {}
+    record = meta.get(CHOICE_FIELD)
+    if (isinstance(record, dict) and record.get('source') in SOURCE_SCOPES
+            and record.get('scope') in (ISSUE_SCOPE, PROJECT_SCOPE)):
+        known = f'source {record["source"]}, scope {_scope(record["scope"], pr.issue)}'
+    else:
+        known = 'source not available'
+    implementer = f'implementer {meta.get("implementer") or "?"}, {known}'
+    records = [r for r in current_round(reviews) if r.get('source') == 'agent']
+    receipt = receipt_of(records[0]) if records else None
+    if receipt is not None and receipt['reviewers']:
+        reviewers = (f'reviewers {", ".join(receipt["reviewers"])} (level {receipt["level"]}, '
+                     f'round {records[0].get("round")})')
+    else:
+        reviewers = (f'reviewers not chosen yet: the first round chooses them on the diff of '
+                     f'the PR, from the pool {_pool(cfg)}')
+    return (f'agents of PR #{pr.number} (issue #{pr.issue}): {implementer}; {reviewers}, '
+            'source default, scope whole project')
