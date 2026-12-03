@@ -520,8 +520,11 @@ class HelperScriptTests(unittest.TestCase):
             self.assertIn(expected, argv)
         self.assertNotIn('--collect', argv)
         props = [argv[i + 1] for i, a in enumerate(argv) if a == '-p']
+        # /proc/sys stays readable for bwrap, the sandbox of codex (#810); the processes of the
+        # other turns stay out through PrivatePIDs=yes.
+        self.assertNotIn('ProcSubset=pid', props)
         for expected in ('PartOf=devloop@widget.service', 'NoNewPrivileges=yes',
-                         'PrivatePIDs=yes', 'ProtectProc=invisible', 'ProcSubset=pid',
+                         'PrivatePIDs=yes', 'ProtectProc=invisible', 'ProcSubset=all',
                          'PrivateIPC=yes', 'TemporaryFileSystem=/dev/shm:mode=1777',
                          'KillMode=control-group', 'SendSIGKILL=yes', 'MemoryHigh=40%',
                          'MemoryMax=50%', 'MemorySwapMax=0', 'OOMPolicy=stop',
@@ -628,6 +631,164 @@ class ProcProbeTests(unittest.TestCase):
                 out = self.verdict(status, line, text)
                 self.assertIn("FAIL: la prova del /proc fra due unità non è arrivata", out)
                 self.assertNotIn('OK: ', out)
+
+
+FAKE_CODEX = r'''#!/usr/bin/bash
+# A codex of the test: FAKE_MODE confine (codex 0.169, `codex sandbox`, a sandbox that refuses
+# the writes outside the working directory), open (the same form, no confinement), old (only
+# `codex sandbox linux`, confining) or broken (`codex sandbox`, bwrap does not start).
+mode=$FAKE_MODE
+printf '%s\n' "$1 $2 $3" >>"$FAKE_LOG"
+if [ "$1" = sandbox ] && [ "$2" = linux ]; then
+    [ "$mode" = old ] || { echo 'Failed to execvp linux: No such file or directory'; exit 1; }
+    shift 2
+elif [ "$1" = sandbox ]; then
+    [ "$mode" != old ] || { echo "error: 'codex sandbox' requires a subcommand"; exit 2; }
+    shift
+else
+    echo "error: unrecognized subcommand '$2'"; exit 2
+fi
+[ "$1" = --full-auto ] || { echo 'read-only sandbox'; exit 3; }
+shift
+[ "$1" = -- ] && shift
+[ "$mode" = broken ] && { echo "bwrap: Can't read /proc/sys/kernel/overflowuid"; exit 1; }
+outside=${@: -1}
+[ "$mode" = open ] && exec "$@"
+chmod a-w "$outside"
+"$@"
+status=$?
+chmod u+w "$outside"
+exit $status
+'''
+
+
+class CodexSandboxProbeTests(unittest.TestCase):
+    """The probe of the sandbox of codex in a unit of the helper in check-host.sh (ADR 0011,
+    Q1; #810): the current form of the command, the old ones only as a fallback, and a verdict
+    that asks for a write inside the worktree that succeeds and one outside that fails."""
+
+    LINE = ('unit=devloop-turn-widget-0123456789ab.service result=success closed=yes '
+            'memory_max=50%')
+    CONFINED = 'sandbox:start\nsandbox:in\nsandbox:done\nsandbox-form:sandbox\nsandbox-status:0'
+
+    def setUp(self):
+        self.text = (OPS / 'host' / 'check-host.sh').read_text(encoding='utf-8')
+        self.tmp = Path(tempfile.mkdtemp(prefix='codex-sandbox-probe-')).resolve()
+        # The cleanups run last first: the permissions back, then the removal.
+        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.tmp)]))
+        self.addCleanup(lambda: subprocess.run(['chmod', '-R', 'u+w', str(self.tmp)]))
+
+    def verdict(self, status, line, out, inside=1, outside=0):
+        function = re.search(r'^codex_sandbox_verdict\(\) \{\n.*?^\}\n', self.text, re.M | re.S)
+        self.assertIsNotNone(function)
+        script = ('ok() { echo "OK: $*"; }; fail() { echo "FAIL: $*"; }; NO_LINE=none\n'
+                  + function.group(0)
+                  + 'TURN_STATUS=$1 TURN_LINE=$2 TURN_OUT=$3; codex_sandbox_verdict "$4" "$5"\n')
+        done = subprocess.run([BASH, '-c', script, 'probe', str(status), line, out, str(inside),
+                               str(outside)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def probe(self, mode):
+        """The script of the probe unit, run with a codex of the test in a worktree of the test:
+        its exit, its output, the files the host finds and the commands codex received."""
+        assignment = re.search(r"^CODEX_SANDBOX_PROBE='\n.*?^exit 22'\n", self.text, re.M | re.S)
+        self.assertIsNotNone(assignment)
+        codex = self.tmp / 'codex'
+        codex.write_text(FAKE_CODEX)
+        codex.chmod(0o755)
+        worktree, outside = self.tmp / 'a', self.tmp / 'b'
+        worktree.mkdir()
+        outside.mkdir()
+        log = self.tmp / 'log'
+        script = assignment.group(0) + '/usr/bin/bash -c "$CODEX_SANDBOX_PROBE" probe "$1" "$2"\n'
+        done = subprocess.run([BASH, '-c', script, 'check', str(codex), str(outside)],
+                              cwd=worktree, capture_output=True, text=True, timeout=60,
+                              env={**os.environ, 'FAKE_MODE': mode, 'FAKE_LOG': str(log)})
+        inside = int((worktree / 'devloop-sandbox-in').exists())
+        written = int((outside / 'devloop-sandbox-out').exists())
+        calls = log.read_text().splitlines() if log.exists() else []
+        return done, inside, written, calls
+
+    def test_a_confined_sandbox_with_the_write_in_the_worktree_is_ok(self):
+        out = self.verdict(0, self.LINE, self.CONFINED)
+        self.assertEqual(out, "OK: la sandbox di codex si attiva in un'unità dell'helper: "
+                              'scrive nel worktree, non fuori (#426, #810)\n')
+
+    def test_a_write_outside_the_worktree_is_a_failure(self):
+        cases = {
+            'reported': (self.CONFINED.replace('sandbox:done', 'sandbox:out\nsandbox:done'), 0),
+            'found by the host': (self.CONFINED, 1),
+        }
+        for name, (text, outside) in cases.items():
+            with self.subTest(name):
+                out = self.verdict(0, self.LINE, text, outside=outside)
+                self.assertIn('FAIL: la sandbox di codex non confina', out)
+                self.assertNotIn('OK: ', out)
+
+    def test_a_sandbox_that_does_not_start_is_a_failure(self):
+        cases = {
+            'no form': (22, self.LINE.replace('success', 'exit-code'),
+                        'sandbox-try:sandbox:1\nsandbox-try:sandbox-linux:1\n'
+                        'sandbox-try:debug-landlock:2'),
+            'codex exit': (0, self.LINE, self.CONFINED.replace('status:0', 'status:1')),
+            'not to its end': (0, self.LINE, self.CONFINED.replace('sandbox:done\n', '')),
+            'not closed': (0, self.LINE.replace('closed=yes', 'closed=no'), self.CONFINED),
+            'not started': (1, '', 'Failed to start transient service unit'),
+        }
+        for name, (status, line, text) in cases.items():
+            with self.subTest(name):
+                out = self.verdict(status, line, text)
+                self.assertIn("FAIL: la sandbox di codex non si attiva in un'unità dell'helper",
+                              out)
+                self.assertNotIn('OK: ', out)
+
+    def test_a_sandbox_that_does_not_write_the_worktree_is_a_failure(self):
+        for name, (text, inside) in {
+                'reported': (self.CONFINED.replace('sandbox:in\n', ''), 1),
+                'not found by the host': (self.CONFINED, 0)}.items():
+            with self.subTest(name):
+                out = self.verdict(0, self.LINE, text, inside=inside)
+                self.assertIn('FAIL: la sandbox di codex non lascia scrivere il worktree', out)
+
+    def test_a_control_write_that_fails_proves_nothing(self):
+        out = self.verdict(21, self.LINE, 'sandbox-control-failed')
+        self.assertIn('FAIL: la prova della sandbox di codex non parte', out)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root writes in a directory without write permission')
+    def test_the_probe_with_the_current_form_of_codex(self):
+        done, inside, written, calls = self.probe('confine')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((inside, written), (1, 0))
+        self.assertEqual(calls, ['sandbox --full-auto --'])
+        out = self.verdict(done.returncode, self.LINE, done.stdout, inside, written)
+        self.assertTrue(out.startswith("OK: la sandbox di codex si attiva in un'unità"), out)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root writes in a directory without write permission')
+    def test_the_old_form_stays_as_a_fallback(self):
+        done, inside, written, calls = self.probe('old')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([c.split(' --')[0] for c in calls], ['sandbox', 'sandbox linux'])
+        self.assertIn('sandbox-form:sandbox linux', done.stdout)
+        out = self.verdict(done.returncode, self.LINE, done.stdout, inside, written)
+        self.assertTrue(out.startswith('OK: '), out)
+
+    def test_a_sandbox_that_does_not_confine_fails_the_probe(self):
+        done, inside, written, calls = self.probe('open')
+        self.assertEqual(written, 1)
+        out = self.verdict(done.returncode, self.LINE, done.stdout, inside, written)
+        self.assertIn('FAIL: la sandbox di codex non confina', out)
+
+    def test_a_sandbox_that_does_not_start_fails_the_probe(self):
+        done, inside, written, calls = self.probe('broken')
+        self.assertEqual(done.returncode, 22)
+        self.assertEqual(len(calls), 3)
+        self.assertIn('sandbox-try:sandbox:1', done.stdout)
+        # The output of codex, which may name paths of the host, stays out of the verdict.
+        self.assertNotIn('overflowuid', done.stdout)
+        out = self.verdict(done.returncode, self.LINE.replace('success', 'exit-code'),
+                           done.stdout, inside, written)
+        self.assertIn("FAIL: la sandbox di codex non si attiva in un'unità dell'helper", out)
 
 
 class OpsTests(unittest.TestCase):
