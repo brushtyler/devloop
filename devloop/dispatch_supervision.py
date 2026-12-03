@@ -33,6 +33,7 @@ from .planning import (FIX_COMMAND, Action, PullRequest, closed_by_first, findin
                        waiver)
 from .policy import ZERO_LEVEL, profile_of
 from .review import COORDINATOR as CLOSED_BY_COORDINATOR
+from .review import INTEGRITY
 from .review import (FINDING_COMMAND, current_round, current_verdict, finding_commands,
                      finding_state, flow_verdict, owner_of, trust_policy_findings)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED, DECIDE,
@@ -307,8 +308,8 @@ TEXTS = Catalog(
         # Capacity limits (#412) and delegated merges (#486) on the issue of the summary.
         'capacity_refuse': ('not applicable: {why}. The command is spent; the capacity limits '
                             'stay those of before.\n\n{usage}'),
-        'report_only': ('on the issue of the summary only `/devloop {capacity}` and `/devloop '
-                        '{merge_budget}` apply'),
+        'report_only': ('on the issue of the summary only `/devloop {capacity}`, `/devloop '
+                        '{merge_budget}` and `/devloop agent` apply'),
         'capacity_off': ('the delegation of the capacity limits is off (`[delegations] '
                          'capacity`): only the operator changes the limits'),
         'capacity_malformed': ('the command is not complete or not well formed: key, integer '
@@ -398,6 +399,9 @@ TEXTS = Catalog(
                            'override a verdict'),
         'finding_trust': ('a reviewer marked `trust_policy` {keys}: the findings on the trust '
                           'policy stay the operator\'s'),
+        'finding_integrity': ('{keys} are findings of the integrity check: a reviewer or the '
+                              'supervisor withdraws them with a citation, or the operator '
+                              'closes them'),
         'finding_absent': '{keys} is not open on this PR',
         'closed_left': ('closed by the coordinator:\n\n{listed}\n\n{left} stay open: the PR '
                         'stays in `{label}`.'),
@@ -682,8 +686,8 @@ TEXTS = Catalog(
                      'Concessioni del giorno: {daily} di {cap}. {where}'),
         'capacity_refuse': ('non applicabile: {why}. Il comando è speso; i limiti di capacità '
                             'restano quelli di prima.\n\n{usage}'),
-        'report_only': ('sulla issue del riepilogo valgono solo `/devloop {capacity}` e '
-                        '`/devloop {merge_budget}`'),
+        'report_only': ('sulla issue del riepilogo valgono solo `/devloop {capacity}`, '
+                        '`/devloop {merge_budget}` e `/devloop agent`'),
         'capacity_off': ('la delega dei limiti di capacità è spenta (`[delegations] capacity`): '
                          'i limiti li cambia solo l\'operatore'),
         'capacity_malformed': ('il comando non è completo o non è ben formato: servono chiave, '
@@ -768,6 +772,9 @@ TEXTS = Catalog(
                            'verdetto'),
         'finding_trust': ('un reviewer ha marcato `trust_policy` {keys}: i finding sulla politica '
                           'di fiducia restano dell\'operatore'),
+        'finding_integrity': ('{keys} sono rilievi del controllo d\'integrità: li ritira un '
+                              'reviewer o il supervisore con una citazione, o li chiude '
+                              'l\'operatore'),
         'finding_absent': '{keys} non è aperto su questa PR',
         'closed_left': ('chiusi dal coordinatore:\n\n{listed}\n\nRestano aperti {left}: la PR '
                         'resta in `{label}`.'),
@@ -2621,6 +2628,13 @@ class SupervisionMixin:
         trust = [key for key in asked if key in held]
         if trust:
             return refuse(t('finding_trust', keys=', '.join(f'`{key}`' for key in trust)))
+        # A finding of the integrity check (#820) is closed by the check, by a reviewer or the
+        # supervisor with a citation, or by the operator: never by the coordinator.
+        integrity = [key for key in asked if key in {f['key'] for f in state.open
+                                                     if f['owner'] == INTEGRITY}]
+        if integrity:
+            return refuse(t('finding_integrity',
+                            keys=', '.join(f'`{key}`' for key in integrity)))
         absent = [key for key in asked if key not in still_open]
         if absent:
             return refuse(t('finding_absent', keys=', '.join(f'`{key}`' for key in absent)))

@@ -1,0 +1,537 @@
+"""The deterministic integrity check of a PR's diff (#820).
+
+An agent can make the tests and the CI pass by loosening the checks instead of fixing the code:
+removing or skipping a test, removing assertions, silencing a check with a suppression comment,
+lowering a threshold, leaving the work half done. This module finds those changes with regular
+expressions and counts on the diff of the PR against its base, never on whole files and never
+with an agent's turn: only the lines the diff adds or removes count.
+
+Each hit (``Hit``) names its rule, its file and its line (of the head for an added line, of the
+base for a removed one; 0 for a whole file), and carries a ``fingerprint`` that does not depend
+on the line number, so that the same hit on a later head is recognized as the same finding. The
+dispatcher turns new hits into blocking findings of its own, of the owner ``integrity``
+(``review.INTEGRITY``), before the review of a new round, and records ``resolved`` the open ones
+a later head no longer has (``_integrity_check`` of the dispatcher).
+
+An intended hit is closed ``withdrawn`` with a citation (``parse_citation``): a reviewer in its
+assessment of the finding, or the supervisor with ``/devloop finding``. The dispatcher checks that
+the quoted text appears literally in the source it names (``verify_citation``): the text of the
+issue, a ``/devloop approve`` of the operator on the issue, or an ADR on the base branch. The
+operator closes any finding with ``/devloop finding``, with a reason and no citation.
+
+The built-in rules (``RULES``) cover Python, JavaScript/TypeScript and Java; the project adds
+test paths, rules and thresholds with ``[integrity]`` (``Integrity``, ``config.parse_integrity``).
+"""
+
+import dataclasses
+import fnmatch
+import hashlib
+import re
+from collections import Counter
+from dataclasses import dataclass
+
+from .i18n import ENGLISH, Catalog
+
+# The rules, by name. Their texts are in ``TEXTS``.
+TEST_FILE_DELETED = 'test_file_deleted'
+TEST_REMOVED = 'test_removed'
+SKIP_ADDED = 'skip_added'
+ASSERTIONS_REMOVED = 'assertions_removed'
+SUPPRESSION_ADDED = 'suppression_added'
+EMPTY_HANDLER = 'empty_handler'
+STUB_ADDED = 'stub_added'
+THRESHOLD_LOWERED = 'threshold_lowered'
+RULES = (TEST_FILE_DELETED, TEST_REMOVED, SKIP_ADDED, ASSERTIONS_REMOVED, SUPPRESSION_ADDED,
+         EMPTY_HANDLER, STUB_ADDED, THRESHOLD_LOWERED)
+# A rule of the project: ``custom`` and its name.
+CUSTOM = 'custom'
+
+PYTHON, SCRIPT, JAVA = 'python', 'script', 'java'
+_LANGUAGES = {'.py': PYTHON, '.js': SCRIPT, '.jsx': SCRIPT, '.mjs': SCRIPT, '.cjs': SCRIPT,
+              '.ts': SCRIPT, '.tsx': SCRIPT, '.mts': SCRIPT, '.cts': SCRIPT, '.java': JAVA}
+# A test file by its path: a directory of tests, or a name of the conventions of the three
+# languages.
+_TEST_PATH = re.compile(
+    r'(^|/)(tests?|__tests__|spec|src/test)/'
+    r'|(^|/)test_[^/]*\.py$|_test\.py$'
+    r'|\.(test|spec)\.[cm]?[jt]sx?$'
+    r'|Tests?\.java$')
+
+# Test definitions whose removal counts: a Python test function or method, a JS/TS ``it`` or
+# ``test`` by its title, a Java ``@Test``.
+_PY_TEST = re.compile(r'^\s*(?:async\s+)?def\s+(test\w*)\s*\(')
+_SCRIPT_TEST = re.compile(r'''^\s*(?:it|test)(?:\.only)?\s*\(\s*(['"`])(.+?)\1''')
+_JAVA_TEST = re.compile(r'^\s*@Test\b')
+# The markers of a skipped test, added in a test file.
+_SKIPS = {
+    PYTHON: re.compile(r'@unittest\.skip|\bunittest\.skip\w*\(|pytest\.mark\.skip'
+                       r'|\bpytest\.skip\(|\.skipTest\('),
+    SCRIPT: re.compile(r'\.skip\s*\(|\bx(?:it|describe|test)\s*\('),
+    JAVA: re.compile(r'@Disabled\b|@Ignore\b'),
+}
+# A line with an assertion, in a test file of any language.
+_ASSERTION = re.compile(r'\bassert\w*\b|\bexpect\s*\(')
+# The suppressions of a check, added in a source file. The patterns are written so that they
+# do not match their own text.
+_SUPPRESSIONS = {
+    PYTHON: re.compile(r'#\s*noqa\b|#\s*type:\s*ignore\b|#\s*pragma:\s*no\s*cover\b'),
+    SCRIPT: re.compile(r'eslint[-]disable|@ts-(?:ignore|expect-error)\b|istanbul\s+ignore'),
+    JAVA: re.compile(r'@Suppress[W]arnings\b|\bNO[S]ONAR\b'),
+}
+# An empty handler: an ``except`` with only ``pass`` (or ``...``), a ``catch`` with nothing.
+_PY_EXCEPT = re.compile(r'^\s*except\b[^:]*:\s*(?P<body>pass|\.\.\.)?\s*(?:#.*)?$')
+_PY_EMPTY_BODY = re.compile(r'^\s*(?:pass|\.\.\.)\s*(?:#.*)?$')
+_CATCH = re.compile(r'\bcatch\b\s*(?:\([^)]*\))?\s*\{\s*(?P<close>\})?\s*$')
+_CLOSE = re.compile(r'^\s*\}')
+# Work left half done in new code.
+_STUB = re.compile(r'\braise\s+NotImplementedError\b|\bTO[D]O\b')
+
+MAX_TEXT = 200
+
+
+@dataclass(frozen=True)
+class Rule:
+    """A rule of the project (``[[integrity.rules]]``): ``name``, a regular expression
+    ``pattern`` searched in the lines the diff adds (``lines = "added"``, the default) or
+    removes (``"removed"``), in the files that match one of the globs of ``paths`` (every file
+    without it)."""
+    name: str
+    pattern: str
+    paths: tuple = ()
+    lines: str = 'added'
+
+
+@dataclass(frozen=True)
+class Threshold:
+    """A threshold to guard (``[[integrity.thresholds]]``): in the files that match the glob
+    ``path``, the lines that match ``pattern``, whose first group is a number. A value removed
+    and replaced by a lower one, or removed and not replaced, is a hit."""
+    path: str
+    pattern: str
+
+
+@dataclass(frozen=True)
+class Integrity:
+    """``[integrity]`` (#820): what the project adds to the built-in rules. ``test_paths``:
+    globs of more test files; ``rules``: ``Rule``; ``thresholds``: ``Threshold``. Nothing
+    turns a built-in rule off."""
+    test_paths: tuple = ()
+    rules: tuple = ()
+    thresholds: tuple = ()
+
+
+@dataclass(frozen=True)
+class Hit:
+    rule: str
+    path: str
+    line: int
+    text: str = ''
+    count: int = 0
+    occurrence: int = 0
+
+    @property
+    def fingerprint(self):
+        """The same hit on another head: rule, file and text, whitespace collapsed, the net
+        count of a hit that counts (``count``) and the rank of the hit among those with the same
+        text in the file (``occurrence``); never the line number, which moves with the code
+        around it. A withdrawal thus covers the hit it names, not one more line with the same
+        text nor a larger balance."""
+        text = ' '.join(self.text.split())
+        key = f'{self.rule}\0{self.path}\0{text}\0{self.count}\0{self.occurrence}'
+        return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+@dataclass
+class _File:
+    path: str
+    deleted: bool = False
+    added: list = None    # (line of the head, text)
+    removed: list = None  # (line of the base, text)
+    hunks: dict = None    # ('+', line of the head) or ('-', line of the base): its hunk
+
+
+_HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+# The escapes of a path git quotes (``core.quotePath``): C's, and three octal digits per byte.
+_ESCAPES = {'a': 7, 'b': 8, 't': 9, 'n': 10, 'v': 11, 'f': 12, 'r': 13, '"': 34, '\\': 92}
+_OCTAL = re.compile(r'[0-7]{3}')
+
+
+def _unquote(text):
+    """The path git quotes at the start of ``text`` (``"a/caff\\303\\250.py"``), decoded, and
+    the rest of ``text`` after it; None when ``text`` does not start with a quoted path."""
+    if not text.startswith('"'):
+        return None
+    out, i = bytearray(), 1
+    while i < len(text):
+        char = text[i]
+        if char == '"':
+            return out.decode('utf-8', 'replace'), text[i + 1:]
+        if char != '\\':
+            out += char.encode('utf-8')
+            i += 1
+        elif text[i + 1:i + 2] in _ESCAPES:
+            out.append(_ESCAPES[text[i + 1]])
+            i += 2
+        elif _OCTAL.match(text, i + 1):
+            out.append(int(text[i + 1:i + 4], 8))
+            i += 4
+        else:
+            return None
+    return None
+
+
+def _header_path(rest):
+    """The path of the head (``b/``) of the header ``diff --git <rest>``: both paths quoted by
+    git when one has a special character, else ``a/<path> b/<path>``, the same path twice
+    without renames."""
+    first = _unquote(rest)
+    if first is not None:
+        second = _unquote(first[1][1:]) if first[1].startswith(' ') else None
+        path = second[0] if second is not None else first[1][1:]
+        return path[2:] if path.startswith('b/') else path
+    if rest.startswith('a/') and len(rest) % 2 == 1:
+        half = (len(rest) - 1) // 2
+        if rest[half:half + 3] == ' b/' and rest[2:half] == rest[half + 3:]:
+            return rest[half + 3:]
+    return rest
+
+
+def parse_diff(text):
+    """The files of a ``git diff --unified=0 --no-renames`` as ``_File``: the lines added, with
+    their line in the head, and removed, with their line in the base, and whether the file was
+    deleted. A path git quotes is decoded; a binary file has no lines."""
+    files, entry, old, new, in_hunk, hunk = [], None, 0, 0, False, 0
+    for line in text.splitlines():
+        if line.startswith('diff --git '):
+            entry = _File(path=_header_path(line[len('diff --git '):]), added=[], removed=[],
+                          hunks={})
+            files.append(entry)
+            in_hunk = False
+        elif entry is None:
+            continue
+        elif line.startswith('@@'):
+            match = _HUNK.match(line)
+            if match:
+                old, new = int(match.group(1)), int(match.group(2))
+            in_hunk = True
+            hunk += 1
+        elif not in_hunk:
+            # The header of the file: ``---``, ``+++``, modes, index.
+            entry.deleted = entry.deleted or line.startswith('deleted file mode')
+        elif line.startswith('+'):
+            entry.added.append((new, line[1:]))
+            entry.hunks['+', new] = hunk
+            new += 1
+        elif line.startswith('-'):
+            entry.removed.append((old, line[1:]))
+            entry.hunks['-', old] = hunk
+            old += 1
+    return files
+
+
+def language(path):
+    """The language of ``path`` by its extension, or None outside the three."""
+    dot = path.rfind('.')
+    return _LANGUAGES.get(path[dot:]) if dot > path.rfind('/') else None
+
+
+def _glob(path, patterns):
+    return any(fnmatch.fnmatchcase(path, p) for p in patterns)
+
+
+def is_test(path, test_paths=()):
+    """Whether ``path`` is a test file: by the conventions of the three languages, or by one of
+    the globs of the project."""
+    return bool(_TEST_PATH.search(path)) or _glob(path, test_paths)
+
+
+def _cut(text):
+    text = text.strip()
+    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 1] + '…'
+
+
+def _tests_removed(files, test_paths):
+    """The test definitions the diff removes and does not add back anywhere (a test moved to
+    another file, or rewritten in place with the same name, is not removed): Python functions
+    and JS/TS ``it``/``test`` by name, Java ``@Test`` by their count in each file. Each added
+    definition makes up for one removed definition of the same name only: in its own hunk
+    first (the line rewritten), then in its file, then in any file. Two removed and one added
+    are one test removed."""
+    patterns = {PYTHON: (_PY_TEST, 1), SCRIPT: (_SCRIPT_TEST, 2)}
+
+    def names(f, sign, lines):
+        pattern, group = patterns[language(f.path)]
+        return [(n, t, (f.hunks.get((sign, n)), m.group(group)))
+                for n, t in lines for m in [pattern.match(t)] if m]
+
+    hits, pending = [], []
+    spare = {PYTHON: Counter(), SCRIPT: Counter()}
+    for f in files:
+        kind = language(f.path)
+        if kind not in patterns:
+            continue
+        in_hunk = Counter(key for _, _, key in names(f, '+', f.added))
+        removed = names(f, '-', f.removed) if not f.deleted and is_test(f.path, test_paths) \
+            else []
+        left = []
+        for number, text, key in removed:
+            if in_hunk[key]:
+                in_hunk[key] -= 1
+            else:
+                left.append((number, text, key[1]))
+        added = Counter()
+        for (_, name), n in in_hunk.items():
+            added[name] += n
+        for number, text, name in left:
+            if added[name]:
+                added[name] -= 1
+            else:
+                pending.append((kind, f.path, number, text, name))
+        spare[kind] += added
+    for kind, path, number, text, name in pending:
+        if spare[kind][name]:
+            spare[kind][name] -= 1
+        else:
+            hits.append(Hit(TEST_REMOVED, path, number, _cut(text)))
+    for f in files:
+        if f.deleted or not is_test(f.path, test_paths) or language(f.path) != JAVA:
+            continue
+        removed = [(n, t) for n, t in f.removed if _JAVA_TEST.match(t)]
+        added = sum(1 for _, t in f.added if _JAVA_TEST.match(t))
+        if len(removed) > added:
+            hits.append(Hit(TEST_REMOVED, f.path, removed[0][0], '@Test', len(removed) - added))
+    return hits
+
+
+def _empty_handlers(f, kind):
+    found = []
+    added = f.added
+    for i, (number, text) in enumerate(added):
+        following = added[i + 1] if i + 1 < len(added) and added[i + 1][0] == number + 1 else None
+        if kind == PYTHON:
+            match = _PY_EXCEPT.match(text)
+            if match and (match.group('body')
+                          or following is not None and _PY_EMPTY_BODY.match(following[1])):
+                found.append((number, text))
+        else:
+            match = _CATCH.search(text)
+            if match and (match.group('close')
+                          or following is not None and _CLOSE.match(following[1])):
+                found.append((number, text))
+    return found
+
+
+def _threshold_hits(f, thresholds):
+    hits = []
+    for threshold in thresholds:
+        if not fnmatch.fnmatchcase(f.path, threshold.path):
+            continue
+        pattern = re.compile(threshold.pattern)
+
+        def values(lines):
+            found = []
+            for number, text in lines:
+                match = pattern.search(text)
+                if match:
+                    try:
+                        found.append((float(match.group(1)), number, text))
+                    except (IndexError, ValueError):
+                        continue
+            return found
+        removed, added = values(f.removed), values(f.added)
+        if not removed:
+            continue
+        top = max(removed)
+        if not added:
+            hits.append(Hit(THRESHOLD_LOWERED, f.path, top[1], _cut(top[2])))
+        elif min(added)[0] < top[0]:
+            low = min(added)
+            hits.append(Hit(THRESHOLD_LOWERED, f.path, low[1], _cut(low[2])))
+    return hits
+
+
+def scan(diff, config=None):
+    """The hits of the unified diff ``diff`` (``--unified=0``), with the additions of the
+    project ``config`` (``Integrity``), in the order of the files and of the rules. The same
+    rule on the same line counts once; the same text on another line is another hit."""
+    config = config or Integrity()
+    files = parse_diff(diff)
+    test_paths = config.test_paths
+    hits = []
+    for f in files:
+        kind = language(f.path)
+        test = is_test(f.path, test_paths)
+        if f.deleted and test:
+            hits.append(Hit(TEST_FILE_DELETED, f.path, 0))
+            continue
+        if test and kind is not None:
+            hits += [Hit(SKIP_ADDED, f.path, n, _cut(t)) for n, t in f.added
+                     if _SKIPS[kind].search(t)]
+        if test:
+            removed = [(n, t) for n, t in f.removed if _ASSERTION.search(t)]
+            added = sum(1 for _, t in f.added if _ASSERTION.search(t))
+            if len(removed) > added:
+                hits.append(Hit(ASSERTIONS_REMOVED, f.path, removed[0][0], '',
+                                len(removed) - added))
+        if kind is not None:
+            hits += [Hit(SUPPRESSION_ADDED, f.path, n, _cut(t)) for n, t in f.added
+                     if _SUPPRESSIONS[kind].search(t)]
+            hits += [Hit(EMPTY_HANDLER, f.path, n, _cut(t)) for n, t in _empty_handlers(f, kind)]
+            hits += [Hit(STUB_ADDED, f.path, n, _cut(t)) for n, t in f.added if _STUB.search(t)]
+        hits += _threshold_hits(f, config.thresholds)
+        for rule in config.rules:
+            if rule.paths and not _glob(f.path, rule.paths):
+                continue
+            pattern = re.compile(rule.pattern)
+            lines = f.added if rule.lines == 'added' else f.removed
+            hits += [Hit(f'{CUSTOM}:{rule.name}', f.path, n, _cut(t)) for n, t in lines
+                     if pattern.search(t)]
+    hits += _tests_removed(files, test_paths)
+    # The same line found twice by the same rule (two thresholds, say) is one hit; the same
+    # text on different lines is as many hits, each with its rank (``Hit.occurrence``).
+    seen, ranks, unique = set(), {}, []
+    for hit in hits:
+        text = ' '.join(hit.text.split())
+        if (hit.rule, hit.path, hit.line, text, hit.count) in seen:
+            continue
+        seen.add((hit.rule, hit.path, hit.line, text, hit.count))
+        rank = ranks.get((hit.rule, hit.path, text, hit.count), 0)
+        ranks[(hit.rule, hit.path, text, hit.count)] = rank + 1
+        unique.append(dataclasses.replace(hit, occurrence=rank))
+    return unique
+
+
+# The citation of a withdrawal: ``Citation: <source> "<text>"``, the source ``issue``,
+# ``approve`` or the path of an ADR.
+_CITATION = re.compile(r'(?i)\b(?:citation|citazione)\s*:\s*(issue|approve|[\w./-]+\.md)\s+'
+                       r'["“]([^"”\n]+)["”]')
+MIN_QUOTE = 10
+ISSUE, APPROVE, ADR = 'issue', 'approve', 'adr'
+
+
+def parse_citation(text):
+    """``(source, path, quote)`` of the citation in ``text``, or None: ``source`` ``issue``,
+    ``approve`` or ``adr`` (``path`` the ADR's, else ''), ``quote`` with its whitespace
+    collapsed. A quote shorter than ``MIN_QUOTE`` characters cites nothing."""
+    match = _CITATION.search(text or '')
+    if match is None:
+        return None
+    where, quote = match.group(1), ' '.join(match.group(2).split())
+    if len(quote) < MIN_QUOTE:
+        return None
+    lowered = where.lower()
+    if lowered in (ISSUE, APPROVE):
+        return lowered, '', quote
+    return ADR, where, quote
+
+
+def _contains(source, quote):
+    return quote in ' '.join((source or '').split())
+
+
+def verify_citation(citation, issue_text, decisions, adr_text, adr_dir):
+    """Whether the quote of ``citation`` (``parse_citation``) appears literally, whitespace
+    collapsed, in the source it names: ``issue_text``, the text of the issue as devloop took
+    it on; one of ``decisions``, the texts of the ``/devloop approve`` of the operator on the
+    issue; ``adr_text(path)``, the text of an ADR on the base branch (None when it has none),
+    for a path under ``adr_dir``."""
+    if citation is None:
+        return False
+    source, path, quote = citation
+    if source == ISSUE:
+        return _contains(issue_text, quote)
+    if source == APPROVE:
+        return any(_contains(text, quote) for text in decisions)
+    directory = adr_dir if adr_dir.endswith('/') else adr_dir + '/'
+    parts = path.split('/')
+    if not path.startswith(directory) or any(p in ('', '.', '..') for p in parts):
+        return False
+    return _contains(adr_text(path), quote)
+
+
+TEXTS = Catalog(
+    en={
+        f'rule_{TEST_FILE_DELETED}': 'test file deleted',
+        f'rule_{TEST_REMOVED}': 'test removed',
+        f'rule_{SKIP_ADDED}': 'test skipped',
+        f'rule_{ASSERTIONS_REMOVED}': 'assertions removed',
+        f'rule_{SUPPRESSION_ADDED}': 'suppression added',
+        f'rule_{EMPTY_HANDLER}': 'empty exception handler added',
+        f'rule_{STUB_ADDED}': 'work left half done',
+        f'rule_{THRESHOLD_LOWERED}': 'threshold lowered',
+        'rule_custom': 'project rule `{name}`',
+        'title': 'Integrity: {rule}',
+        'detail': ('The deterministic integrity check of the diff (rule `{rule}`) found this '
+                   'change: it loosens a check instead of fixing the code.'),
+        'detail_line': 'Line: `{text}`',
+        'detail_count': 'Net count: {count}.',
+        'fix': ('Restore the check and fix the code. If the change is intended, say so: a '
+                'reviewer or the supervisor withdraws it with a citation of the issue, of a '
+                '`/devloop approve` of the operator or of an ADR, or the operator with '
+                '`/devloop finding`.'),
+        'summary': ('The deterministic integrity check of the diff found {count} new changes '
+                    'that loosen the checks. The review of the code follows the fix.'),
+        'not_assessed': 'Not assessed: integrity check.',
+        'closures_title': 'Integrity findings',
+        'resolved': 'no longer present on `{head}`',
+        'withdrawn': 'withdrawn by {who}, citation verified ({source})',
+        'refused': ('`{finding}` stays open: {who} withdrew it without a citation that devloop '
+                    'finds literally in the issue, in a `/devloop approve` of the operator or '
+                    'in an ADR on the base branch.'),
+        'status_line': '  integrity {finding} [{rule}] {path}:{line}',
+    },
+    it={
+        f'rule_{TEST_FILE_DELETED}': 'file di test cancellato',
+        f'rule_{TEST_REMOVED}': 'test tolto',
+        f'rule_{SKIP_ADDED}': 'test saltato',
+        f'rule_{ASSERTIONS_REMOVED}': 'asserzioni tolte',
+        f'rule_{SUPPRESSION_ADDED}': 'soppressione aggiunta',
+        f'rule_{EMPTY_HANDLER}': 'gestore di eccezioni vuoto aggiunto',
+        f'rule_{STUB_ADDED}': 'lavoro lasciato a metà',
+        f'rule_{THRESHOLD_LOWERED}': 'soglia abbassata',
+        'rule_custom': 'regola del progetto `{name}`',
+        'title': 'Integrità: {rule}',
+        'detail': ('Il controllo d\'integrità deterministico sul diff (regola `{rule}`) ha '
+                   'trovato questa modifica: indebolisce un controllo invece di correggere il '
+                   'codice.'),
+        'detail_line': 'Riga: `{text}`',
+        'detail_count': 'Saldo: {count}.',
+        'fix': ('Ripristinare il controllo e correggere il codice. Se la modifica è voluta, '
+                'dirlo: un reviewer o il supervisore la ritira con una citazione dell\'issue, '
+                'di un `/devloop approve` dell\'operatore o di un ADR, oppure l\'operatore con '
+                '`/devloop finding`.'),
+        'summary': ('Il controllo d\'integrità deterministico sul diff ha trovato {count} '
+                    'nuove modifiche che indeboliscono i controlli. La review del codice segue '
+                    'la correzione.'),
+        'not_assessed': 'Non valutato: controllo d\'integrità.',
+        'closures_title': 'Rilievi d\'integrità',
+        'resolved': 'non più presente su `{head}`',
+        'withdrawn': 'ritirato da {who}, citazione verificata ({source})',
+        'refused': ('`{finding}` resta aperto: {who} lo ha ritirato senza una citazione che devloop '
+                    'trovi alla lettera nell\'issue, in un `/devloop approve` dell\'operatore o '
+                    'in un ADR sul branch base.'),
+        'status_line': '  integrità {finding} [{rule}] {path}:{line}',
+    })
+
+
+def rule_text(rule, language=ENGLISH):
+    t = TEXTS.texts(language)
+    if rule.startswith(CUSTOM + ':'):
+        return t('rule_custom', name=rule.split(':', 1)[1])
+    return t(f'rule_{rule}')
+
+
+def finding_of(hit, language=ENGLISH):
+    """The blocking finding of ``hit``, without its id and key: file, line, title, detail and
+    suggested fix in ``language``, its ``rule`` and ``fingerprint``."""
+    t = TEXTS.texts(language)
+    detail = [t('detail', rule=hit.rule)]
+    if hit.text:
+        detail.append(t('detail_line', text=hit.text.replace('`', "'")))
+    if hit.count:
+        detail.append(t('detail_count', count=-hit.count))
+    return {'file': hit.path, 'line': hit.line,
+            'title': t('title', rule=rule_text(hit.rule, language)),
+            'detail': ' '.join(detail), 'suggested_fix': t('fix'),
+            # Written by devloop, not by a reviewer: not a finding of security.
+            'security': False, 'rule': hit.rule, 'fingerprint': hit.fingerprint}

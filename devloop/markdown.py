@@ -22,6 +22,9 @@ from .acceptance import render_map
 from .agentchoice import KIND as AGENT_CHOICE
 from .agentchoice import response as agent_choice_response
 from .agentchoice import valid as valid_agent_choice
+from .agentdefault import KIND as AGENT_DEFAULT
+from .agentdefault import response as agent_default_response
+from .agentdefault import valid as valid_agent_default
 from .authorization import AUTHORIZE_COMMAND, PRIORITIES
 from .authorization import OUTCOMES as AUTHORIZE_OUTCOMES
 from .config import INSTALL_ROOT
@@ -217,6 +220,8 @@ TEXTS = Catalog(
                        'the branch, without conflicts: merge commit `{head}`, pushed with the '
                        'fix. The merge does not use up a review round.'),
         'responses_table': '| Finding | Action | Note |',
+        'merge_risk_title': ('### Merge risk, updated by this fix (it replaces the section of '
+                             'the description)'),
         'fix_conclave': ('The fix followed the resolution of the conclave recorded in comment '
                          '{comment}.'),
         # Readiness check.
@@ -364,6 +369,8 @@ TEXTS = Catalog(
                        '`{head}`, pubblicato con la correzione. Il merge non consuma un round di '
                        'review.'),
         'responses_table': '| Finding | Azione | Nota |',
+        'merge_risk_title': ('### Rischio del merge, aggiornato da questa correzione (sostituisce '
+                             'la sezione della descrizione)'),
         'fix_conclave': ('La correzione ha seguito la risoluzione del conclave registrata nel '
                          'commento {comment}.'),
         'gap_operator_decision': 'Decisione dell\'operatore',
@@ -547,7 +554,7 @@ def _valid_review(r):
     return ((r.get('verdict') in _VERDICT_TEXT or r.get('verdict') == LEGACY_VERDICT)
             and _is_int(r.get('round'), 1)
             and isinstance(r.get('head_sha'), str) and isinstance(r.get('summary'), str)
-            and r.get('source') in ('agent', 'ci')
+            and r.get('source') in ('agent', 'ci', 'integrity')
             and all(_list_of_dicts(r.get(k)) for k in ('blocking_findings',
                                                         'non_blocking_findings',
                                                         'previous_findings'))
@@ -605,7 +612,7 @@ def _valid_policy(p):
 def _valid_closure(c):
     return (isinstance(c, dict) and isinstance(c.get('key'), str)
             and c.get('status') in ('resolved', 'withdrawn')
-            and c.get('by') in ('ci', 'operator', 'coordinator')
+            and c.get('by') in ('ci', 'integrity', 'operator', 'coordinator')
             and all(isinstance(c.get(k), str) for k in ('author', 'reason', 'head_sha')))
 
 
@@ -941,7 +948,9 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
           'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
           # The implementer (P12-2) and the reviewers (P12-3) of ADR 0012.
-          AGENT_CHOICE: lambda r: valid_agent_choice(r) or valid_reviewer_choice(r)}
+          AGENT_CHOICE: lambda r: valid_agent_choice(r) or valid_reviewer_choice(r),
+          # The runtime default of the project (P12-5 of ADR 0012).
+          AGENT_DEFAULT: valid_agent_default}
 
 
 def read_marker(text, kind):
@@ -1168,6 +1177,13 @@ def render_fix(fix, head, round_no, language=ENGLISH):
         if step:
             parts += ['', render_operator_step(step, language)]
         payload['operator_step'] = step
+    risk = fix.get('merge_risk')
+    risk = risk.strip() if isinstance(risk, str) else ''
+    if risk:
+        # The section "Merge risk" of the description, updated (#825): devloop does not
+        # rewrite the description, and the reviewers of the next rounds read it from the record.
+        parts += ['', t('merge_risk_title'), '', risk]
+        payload['merge_risk'] = risk
     if 'profile' in fix:
         payload['profile'] = fix['profile']  # who wrote the fix (#111)
     if 'local_tests' in fix:
@@ -1549,6 +1565,18 @@ def render_agent_choice(record, current, removed=(), language=ENGLISH):
     return publishable(dispatcher_header() + '\n'
                        + agent_choice_response(record, current, removed, language),
                        AGENT_CHOICE, record)
+
+
+def render_agent_default(record, *, current=(), replaces=None, cause_text='',
+                         language=ENGLISH):
+    """The dispatcher's answer on ``[report] issue`` to a command that chooses the runtime
+    default of the implementer or of the reviewers of the project, or the notice that one lapsed
+    (ADR 0012, P12-5), with its ``agent-default`` record (``agentdefault.response``). In
+    ``language``."""
+    return publishable(dispatcher_header() + '\n'
+                       + agent_default_response(record, current=current, replaces=replaces,
+                                                cause_text=cause_text, language=language),
+                       AGENT_DEFAULT, record)
 
 
 def render_reviewer_choice(record, records, base=None, changes=(), language=ENGLISH):

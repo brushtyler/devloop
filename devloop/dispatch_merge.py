@@ -46,8 +46,8 @@ from .choice import check as check_choice
 from .reviewerchoice import RECEIPT_FIELD, valid_set
 from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
-from .review import (DECISION, FINDING_COMMAND, current_round, open_findings, owner_of,
-                     round_verdict, trust_policy, trust_policy_parts)
+from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
+                     owner_of, round_verdict, trust_policy, trust_policy_parts)
 from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_MERGE_BUDGET, MERGE,
                           MERGE_BUDGET, MERGE_OPINIONS, MERGED_ISSUE, adr_paths, adr_problems,
                           merge_arguments, rule_paths)
@@ -809,14 +809,17 @@ class MergeMixin:
         receipt of its latest agent round recorded while that round reviews the PR's head (the
         round open keeps its receipt, and so do its promotion and its merge); otherwise, and
         with ``fresh`` (a new round), the one in effect now (``PullRequest.reviewer_choice``).
-        A round of before P12-3 recorded none: the default."""
+        A round of before P12-3 recorded none: the default. Without a set chosen for the PR, the
+        set in effect now is the runtime default of the reviewers of the project (ADR 0012,
+        P12-5, ``_runtime_reviewers``), which the receipt records in the same way: an open round
+        keeps the one it chose with, and no approval is voided when it changes (D7 (b))."""
         if not fresh:
             records = [r for r in current_round(pr.reviews if reviews is None else reviews)
                        if r.get('source') == 'agent']
             receipt = receipt_of(records[0]) if records else None
             if receipt is not None and records[0].get('head_sha') == pr.head_sha:
                 return valid_set(receipt.get(RECEIPT_FIELD))
-        return valid_set(getattr(pr, 'reviewer_choice', None))
+        return valid_set(getattr(pr, 'reviewer_choice', None)) or self._runtime_reviewers()
 
     def _chosen_keys(self, pr, reviews=None, fresh=False):
         """The keys of ``_round_choice`` that are still admitted (``roles.reviewers``, the pool
@@ -1063,7 +1066,14 @@ class MergeMixin:
         user's native request for changes stands. Running checks are waited for; anything else
         goes to a human. The merge stays the operator's."""
         lb, t = self.cfg.labels, self._merge_texts()
-        left = open_findings(pr.reviews, pr.closures)
+        # The integrity check of the diff (#820) holds at level 0 too: a new hit is a finding
+        # that stays open, and the promotion goes to the operator, who withdraws it when it is
+        # intended.
+        record = self._integrity_check(
+            pr, receipt, last_round(pr.reviews) + 1,
+            self._last_round_allowed(pr.reviews, pr.granted_rounds, pr.fixes, pr.closures),
+            pr.checks)
+        left = open_findings(pr.reviews + ([record] if record else []), pr.closures)
         if left:
             return self._refuse_zero(pr, receipt, t(
                 'zero_open_findings', command=FINDING_COMMAND,

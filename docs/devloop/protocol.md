@@ -361,10 +361,11 @@ Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-pian
 a new PR also records `implementer_choice`, `{source, scope}`: how the implementer was chosen at
 the takeover (`source`: `command` or `label` for the [`agent-choice` record](#agent-choice-records)
 in effect on the issue, written for a `/devloop agent implementer` command or an `impl:<kind>`
-label, since P12-2; `area` for an area label of `[roles.implementers]`, `default` for
+label, since P12-2; `runtime default` for the [runtime default](#agent-default-records) of the
+project, since P12-5; `area` for an area label of `[roles.implementers]`, `default` for
 `roles.implementer`) and the scope of that choice (`scope`: `issue` for the command and the
-label, which hold for that issue only; `project` for the area map and the default, which hold
-for the whole project). It is informative only: no receipt, approval
+label, which hold for that issue only; `project` for the runtime default, the area map and the
+default, which hold for the whole project). It is informative only: no receipt, approval
 or check depends on it, and [`devloop status`](reference.md#implementer-and-reviewers-in-devloop-status)
 shows it. A PR opened before P12-1 lacks it, and its source is shown as not available, never
 deduced from the labels or the configuration of now.
@@ -518,7 +519,7 @@ Every agent review, CI round and promotion records a **receipt** in its marker:
 | `reviewers` | The reviewers the level requires, in order (none at level 0, or when the pool has not enough independent ones). With `review_policy.provider_quorum` (#409) a round keeps the reviewers its receipt recorded while they still meet the rules, and only a new round chooses again |
 | `profiles` | The identity and tuple `(kind, model, effort, review_args)` each required reviewer reviews with now, and its `provider` when declared (#409). At level 1 the PR's recorded reviewer stays required even when it is no longer in the pool, so the policy version does not cover it: its profile does |
 | `findings` | Only in the reviews of a round with a [findings-only review](#findings-only-reviews) (#416): its reviewer, never required and never compared when an approval is checked |
-| `choice` | Only when a set of reviewers chosen for the PR or carried from its issue held for the round (ADR 0012, P12-3, [Agent choice records](#agent-choice-records)): `{keys, source, scope, number}`, the set the round chose its `reviewers` from. Never compared when an approval is checked: the policy version stays that of the pool (D7 (b)). While the round reviews the PR's head, its promotion and the merge recompute the receipt with this set; a new round uses the set in effect. A reviewer with open findings outside `keys` and outside `reviewers` is left out of the round: the quorum closes its findings ([Findings and who closes them](#findings-and-who-closes-them)) |
+| `choice` | Only when a set of reviewers chosen for the PR or carried from its issue held for the round (ADR 0012, P12-3, [Agent choice records](#agent-choice-records)): `{keys, source, scope, number}`, the set the round chose its `reviewers` from; or, without one, when a runtime default of the reviewers of the project held (P12-5, [Agent default records](#agent-default-records)): `{keys, source, scope}` with `source` `runtime default` and `scope` `project`. Never compared when an approval is checked: the policy version stays that of the pool (D7 (b)). While the round reviews the PR's head, its promotion and the merge recompute the receipt with this set; a new round uses the set in effect. A reviewer with open findings outside `keys` and outside `reviewers` is left out of the round: the quorum closes its findings ([Findings and who closes them](#findings-and-who-closes-them)) |
 | `second_reviewer` | Only with two required reviewers and `review_policy.second_reviewer` other than `parallel` (#521): `sequential` or `parallel_cancel`. The round reads its mode here: when the record of the first of `reviewers` does not approve (an `approve`, or a `needs_operator` for the trust policy without findings of its own, approves), the round is complete with that verdict and waits for no other reviewer ([When the second reviewer starts](reference.md#when-the-second-reviewer-starts)). The policy version covers it, so it is not compared apart |
 
 Promotions and escalations for a pool without enough independent reviewers are dispatcher
@@ -902,6 +903,39 @@ event of the same second. On an issue the trusted users and the supervisor where
 labels count may choose; on a PR only the trusted users. There are no `rev:` labels of before:
 no migration.
 
+## Agent default records
+
+Since P12-5 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#34-il-default-a-runtime-d5-d6-d7)
+a `/devloop agent implementer|reviewers` command on the issue of the
+[daily summary](guide.md#daily-summary) (`[report] issue`) chooses the runtime default of the
+whole project ([The runtime default of the project](reference.md#the-runtime-default-of-the-project)).
+The dispatcher answers each command of a trusted user once, oldest first, and says when a runtime
+default lapses, in a comment on that issue ("Implementer of the whole project: `<key>`",
+"Reviewers of the whole project: …", "… the configured default", "Runtime default refused",
+"Runtime default lapsed"; in Italian "Implementer di tutto il progetto: …", "Reviewer di tutto
+il progetto: …", "Default a runtime rifiutato", "Default a runtime decaduto") that ends with an
+`agent-default` marker:
+
+| Field | Value |
+|---|---|
+| `role` | `implementer` or `reviewers`; in a refusal, the role the command named |
+| `keys` | the runtime default chosen (one key for the implementer; the reviewers in the order of the pool), `[]` for the configured default and in a refusal; with `lapsed`, the runtime default that lapsed |
+| `scope` | `project`: the runtime default holds for the whole project (clarification 2 of the operator) |
+| `by`, `at` | who wrote the command, and when; with `lapsed`, those of the command that chose the runtime default |
+| `comment` | the id of the comment of the command; with `lapsed`, of the command that chose it |
+| `reason` | the reason of the command (at most 2000 characters); `''` with `lapsed` |
+| `outcome` | `chosen`, `refused` (the runtime default does not change) or `lapsed` |
+| `refusal` | why a command is refused, in the project's language; `''` otherwise |
+| `cause` | only with `lapsed`: `default_changed`, `areas_changed` or `not_admitted` |
+
+The record is the answer; the runtime default in force is the state in
+`<state_dir>/agent-defaults.json`, which the dispatcher reads at each tick. A command is
+answered once, by the id of its comment; a command older than the latest one that changed the
+runtime default of its role is refused. Only the commands of the trusted users are answered;
+any other is ignored and only logged. An `agent-default` record counts only from the
+dispatcher's identity. A command on that issue is never a choice of the issue itself: no
+`agent-choice` record is written there.
+
 ## Base broken records
 
 When every failed test of an implementation or of a fix fails on the base commit of its branch
@@ -1241,6 +1275,13 @@ declaration is not empty until a trusted user confirms it with `/devloop operato
 a later declaration with another text needs a new confirmation
 ([Operator steps](guide.md#operator-steps)).
 
+The fixer also returns `merge_risk` (#825): empty, or the three items of the section "Merge
+risk" of the PR description updated, when the fix changes the risk or answers a finding on the
+section. devloop does not rewrite the description: a non-empty one is shown in the comment of
+the fix and recorded in its `fix` marker (`merge_risk`, absent when empty), and the reviewers of
+the next rounds receive it among the previous rounds, where the latest replaces the section of
+the description.
+
 The reviewer receives the criteria and the latest map, and must verify them: a criterion without
 real coverage, or with tests that do not actually verify it, is a blocking finding. A
 `not_covered` criterion with a reason is left to the reviewer's judgement. Independently of the
@@ -1274,7 +1315,11 @@ Every blocking finding has an owner, the reviewer that opened it, and its identi
 `round/reviewer/ID`, for example `2/codex/R2-1`. The key is recorded in the review marker; a
 review whose keys name another round or another owner is not accepted, and the PR goes to
 `agent:needs-operator` (#110). A CI round is
-a review of the reviewer `ci`. A finding stays open until one of these closes it:
+a review of the reviewer `ci`. A round of the integrity check of the diff (#820) is a review
+record of the dispatcher with `source` and `reviewer` `integrity`, verdict `request_changes`,
+whose blocking findings carry also their `rule` and `fingerprint`; it counts against
+`max_review_rounds` as a CI round, and its fix does not wait for the CI of the head. A finding
+stays open until one of these closes it:
 
 | Who | How |
 |---|---|
@@ -1282,8 +1327,10 @@ a review of the reviewer `ci`. A finding stays open until one of these closes it
 | The reviewers of the quorum, for a finding of a findings-only review | `resolved` or `withdrawn` from every reviewer the receipt of a later round requires, in that round ([Findings-only reviews](#findings-only-reviews)) |
 | The reviewers of the quorum, for a finding of a reviewer left out of the round | As for a finding of a findings-only review, when the receipt of the round records a set of reviewers chosen for the PR (`choice`) without its owner, and the owner is not among its `reviewers` (ADR 0012, P12-3, D10 (a)); its owner still closes it if it reviews again |
 | The dispatcher, for a `ci` finding | Automatically, when CI passes on the PR's current head (the same commit that failed after a re-run, or a later one), in `agent:review` or still in `agent:changes` before the implementer starts |
+| The dispatcher, for an `integrity` finding | `resolved`, when the [integrity check](reference.md#integrity-check-of-the-diff) of a new round, or of a level-0 promotion, no longer finds its hit on the head (#820) |
+| A reviewer or the supervisor, for an `integrity` finding | `withdrawn` only, with a citation the dispatcher finds literally in the issue, in a `/devloop approve` of the operator or in an ADR on the base branch: the reviewer in its assessment of the finding, the supervisor with the `/devloop finding` command below (#820) |
 | The operator | The `/devloop finding` command below |
-| The coordinator, with `[roles.coordinator]` | The same command, on an `open_findings` escalation only, never for a finding a `trust_policy` review marks nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator), #606) |
+| The coordinator, with `[roles.coordinator]` | The same command, on an `open_findings` escalation only, never for a finding a `trust_policy` review marks, never for an `integrity` finding, nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator), #606) |
 
 Another reviewer's assessment does not close a finding: it is recorded in its review, with a
 note, and the finding stays open. When every reviewer of a round approves but a finding of an
@@ -1301,10 +1348,15 @@ Once the operator has closed them, putting the PR back into `agent:review` appli
 approval again, without a new review; once the coordinator has closed the last one, the
 dispatcher puts the PR back there itself. The round count does not change.
 
-The closures made by CI, by the operator and by the coordinator are dispatcher comments with a
-`finding` marker, read only from the dispatcher's identity: each entry records the key,
-`resolved` or `withdrawn`, who closed it (`ci`, `operator` or `coordinator`, with the author),
-the reason and the head. The coordinator's are in the comment of the `supervision` record of its
+The closures made by CI, by the integrity check, by the operator and by the coordinator are
+dispatcher comments with a `finding` marker, read only from the dispatcher's identity: each entry
+records the key, `resolved` or `withdrawn`, who closed it (`ci`, `integrity`, `operator` or
+`coordinator`, with the author), the reason and the head. A closure by `integrity` closes only an
+integrity finding: `resolved` by the dispatcher, or `withdrawn` with the reviewer or the
+supervisor as author and the verified `citation` (`source` `issue`, `approve` or `adr`, the
+`path` of the ADR, the `quote`). A closure by `coordinator` never closes an integrity finding. A
+withdrawal of a reviewer without a citation the dispatcher finds is answered by a dispatcher
+comment without a marker, and the finding stays open. The coordinator's are in the comment of the `supervision` record of its
 command. A closed finding stays closed. When they close every finding of a request for changes, the PR
 goes back to `agent:review` and the head gets a new review. The tick that records closures
 does nothing else on that PR; the next tick continues with them.
@@ -1343,7 +1395,10 @@ A user in `trusted_users` comments on the PR with a line:
 
 The line can be anywhere in the comment, and a comment can hold more than one. The dispatcher
 recognises it, as it recognises `/devloop rereview`, and records the closure with the author
-and the reason; from then on the finding is closed. The reason is required. A command from
+and the reason; from then on the finding is closed. The reason is required. The supervisor's
+identity may write the same line, as the first line after the attribution header, for an
+integrity finding only, with `withdrawn` and a reason that holds a citation the dispatcher
+finds (#820): the closure is by `integrity`, with its citation. A command from
 anyone outside `trusted_users`, malformed, or naming a finding that does not exist is ignored
 and written to the dispatcher log; one naming a finding already closed has no effect. Text
 devloop publishes is never a command. devloop reads the comments of a PR only while it is in
@@ -1719,6 +1774,18 @@ their format does not change. The journal is append-only, one JSON event per lin
   ([The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)). It
   never counts against the cap of the delegated merges nor of the `grant` events. The events of the
   [publication outbox](#publication-outbox) start with `publication`.
+- `agent_default` (ADR 0012, P12-5): a change of the runtime default of the implementer or of
+  the reviewers of the project ([Agent default records](#agent-default-records)), recorded as a
+  change of a trust key: the `role`, the keys before and after (`old`, `new`; null for the
+  configured default), the `change` (`chosen`, `cleared` or `lapsed`), the author (`by`) and the
+  `comment` of the command that chose it, with `chosen` what the runtime default replaces
+  (`replaces`, as in `agent-defaults.json`) and with `lapsed` its `cause`. It is written before
+  the state: a command whose change cannot be written here is refused, and the runtime default
+  stays as it was; a change written here for a command not answered yet is completed as
+  recorded, without a second event. A runtime default lapses even when its event cannot be
+  written: the log says so, and the entry stays marked as lapsed in `agent-defaults.json`, so
+  that each tick, a restart included, tries the event again, and the comment of the lapse while
+  it is not published, until both are recorded, without a second comment.
 - `config` (ADR 0006, R2, trace T1 of K1): the configuration the dispatcher read, at each start
   of `tick` and `run` (`when: start`, before any tick: a start whose record cannot be written
   stops devloop) and at each reload of `run` whose hashes differ from the last `config` event

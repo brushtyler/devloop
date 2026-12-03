@@ -488,6 +488,8 @@ TEXTS = Catalog(
         'findings': '- Findings-only reviewer, which does not count for the quorum: {keys}.',
         'choice': ('- Reviewers chosen for this PR only, among whom the round chose: {keys} '
                    '(source {source}, on #{number}).'),
+        'choice_runtime': ('- Runtime default of the reviewers of the whole project, among whom '
+                           'the round chose: {keys}.'),
         'zero': '- Label `{label}` added by `{by}` at `{at}`',
         'zero_applied': ': level 0, the diff is entirely in the allowlist.',
         'zero_level': 'the computed level is 2, and the label waives level 1 only',
@@ -513,6 +515,8 @@ TEXTS = Catalog(
         'findings': '- Reviewer di soli finding, che non conta per il quorum: {keys}.',
         'choice': ('- Reviewer scelti solo per questa PR, fra i quali il round ha scelto: {keys} '
                    '(fonte {source}, su #{number}).'),
+        'choice_runtime': ('- Default a runtime dei reviewer di tutto il progetto, fra i quali il '
+                           'round ha scelto: {keys}.'),
         'zero': '- Label `{label}` messa da `{by}` il `{at}`',
         'zero_applied': ': livello 0, il diff è interamente nell\'allowlist.',
         'zero_level': 'il livello calcolato è 2, e la label deroga solo al livello 1',
@@ -559,7 +563,11 @@ def describe(receipt, language=ENGLISH):
         lines.append(t('findings', keys=', '.join(f'`{r}`' for r in findings)))
     # The set of reviewers chosen for the PR (ADR 0012, P12-3): outside the binding fields.
     choice = receipt.get('choice')
-    if isinstance(choice, dict) and isinstance(choice.get('keys'), list):
+    if (isinstance(choice, dict) and isinstance(choice.get('keys'), list)
+            and choice.get('scope') == 'project'):
+        # The runtime default of the reviewers of the project (ADR 0012, P12-5).
+        lines.append(t('choice_runtime', keys=', '.join(f'`{r}`' for r in choice['keys'])))
+    elif isinstance(choice, dict) and isinstance(choice.get('keys'), list):
         lines.append(t('choice', keys=', '.join(f'`{r}`' for r in choice['keys']),
                        source=('`command`' if choice.get('source') == 'command'
                                else '`label`'), number=choice.get('number')))

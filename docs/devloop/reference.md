@@ -486,7 +486,7 @@ names it (a key of the overlay is told so: `set it in the local overlay`):
 | Kind | Keys | How it composes |
 |---|---|---|
 | Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]` and `[prompts]` merge key by key); the overlay replaces them in turn |
-| Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
+| Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths`, [`[integrity]`](#integrity-check-of-the-diff) `test_paths`, `rules` and `thresholds` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
 
 Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode`, roles, review
 levels, the level-0 allowlist, the agents and their permissions, `[budget]`, `preflight`,
@@ -526,7 +526,7 @@ configuration, and the trust keys whose value changed since the previous one, wi
 before and after. The trust keys are `repo`, `base_branch`, `state_dir`, `source`, `test_cmd`,
 `trusted_users`, `preflight`, `conclave`, `[roles]`, `[agents]`, `[apps]`, `[merge]`,
 `[review_policy]`, `max_review_rounds`, `max_requested_fix_rounds`, `protected_paths`,
-`blocked_labels`, `[budget]`, `[delegations]`, `[agent_user]`, `[pin]` and `[prepare]`. The start records the files the dispatcher was
+`blocked_labels`, `[budget]`, `[delegations]`, `[agent_user]`, `[pin]`, `[prepare]` and `[integrity]`. The start records the files the dispatcher was
 built from, as they were read, never a second read of them. Its log says the same. A start whose
 record cannot be written stops devloop.
 
@@ -1174,6 +1174,113 @@ while the trust policy is still assessed on the whole diff. The advisory review 
 rules that apply to it, its PR description titled the same way: since it cannot edit files, it
 names the test and the inverted condition with the reasoning, without the experiment. They are
 rules of the prompts only: the schema of the findings and the verdicts do not change.
+
+**The risk of the merge** (#825). The implement prompt asks to end the description of the PR
+(`pr_body`) with the section `## Merge risk`, its title and items in the project's language
+(`## Rischio del merge` in Italian), with three items of one sentence each: the reversibility
+(whether a revert undoes the change, and if not why), the blast radius if it is wrong, and how
+to notice it (the symptom and where). The review prompt (item 10 of "What to check") asks to
+check it against the diff: a section missing, or one that does not match the diff, such as a
+reversibility declared but false, is a finding. The dispatcher does not rewrite the description
+after a fix: the output of a fix has the field `merge_risk`, empty unless the fix changes the
+risk or answers a finding on the section, and then the three items updated. devloop publishes
+them in the comment of the fix (under "Merge risk, updated by this fix"), records them in its
+marker (`merge_risk`, redacted as the other texts of the record) and gives them to the
+reviewers of the next rounds among the previous rounds of the review prompt, where the latest
+replaces the section of the description; an output without the field (written before it
+existed) keeps the section in force. The verdicts, the merge and the classes of escalation do
+not change.
+
+### Integrity check of the diff
+
+An agent can make the tests and the CI pass by loosening the checks instead of fixing the code.
+The integrity check (#820, [`devloop/integrity.py`](../../devloop/integrity.py)) finds those
+changes in the diff of the PR against its base, from their merge base as GitHub shows it, with
+regular expressions and counts: no agent turn, no token. The rules read only the lines the diff
+adds or removes, never whole files, so a file that already had a suppression is not flagged
+again.
+
+**When.** The dispatcher runs it before the reviewers of every new round, and before the
+promotion of a PR at [level 0](#level-0-no-review). On that head:
+
+- an open integrity finding the head no longer has is closed `resolved` by `integrity`, in a
+  `finding` record of the dispatcher;
+- a hit that no integrity finding covers yet (open, withdrawn, or closed by the operator) is a
+  new blocking finding. The new findings are a round of their own, a review record of the
+  dispatcher with source and owner `integrity`, which sends the PR to the fix as a CI failure
+  does, and counts against `max_review_rounds` as a CI round. No reviewer runs on that head:
+  the review starts on the head of the fix. At level 0 the findings stay open and the PR goes
+  to the operator.
+
+Each finding carries its file, its line (of the head for an added line, of the base for a
+removed one, 0 for a whole file), its `rule` and a `fingerprint` (rule, file and text of the
+line, whitespace collapsed, the net count of a rule that counts, and the rank of the hit among
+those with the same text in the file), so that the same hit on a later head is the same finding,
+wherever its line moved. A finding thus covers only the hit it names: one more line with the same
+text, or a larger or smaller net count, is a new hit and a new finding, and the old one, no
+longer on the head, is closed `resolved`. The reviewer sees it among the open findings, the fix
+receives it as the others, and the fix of a round of the check does not wait for the CI of its
+head.
+
+**The rules.** For Python (`.py`), JavaScript and TypeScript (`.js`, `.jsx`, `.mjs`, `.cjs`,
+`.ts`, `.tsx`, `.mts`, `.cts`) and Java (`.java`). A test file is one under a directory `test/`,
+`tests/`, `__tests__/`, `spec/` or `src/test/`, a `test_*.py` or `*_test.py`, a
+`*.test.*` or `*.spec.*` script, a `*Test.java` or `*Tests.java`, or one that matches a glob of
+`[integrity] test_paths`.
+
+| Rule | What counts |
+|---|---|
+| `test_file_deleted` | a test file deleted |
+| `test_removed` | in a test file, a Python `def test…` or a JS/TS `it(…)`/`test(…)` removed that no definition the diff adds with the same name or title makes up for (a test moved or rewritten in place is not removed). Each added definition makes up for one removed only, in its own hunk first, then in its file, then in any file: two `test_ok` removed, in two classes, and one added are one test removed. A Java `@Test` removed more than added in the file |
+| `skip_added` | in a test file, an added `@unittest.skip…`, `unittest.skip…(`, `pytest.mark.skip…`, `pytest.skip(`, `.skipTest(`, `.skip(`, `xit(`, `xdescribe(`, `xtest(`, `@Disabled`, `@Ignore` |
+| `assertions_removed` | in a test file, more removed than added lines with an assertion (`assert…`, `self.assert…`, `expect(`): one finding per file, with the net count |
+| `suppression_added` | in a source file, an added `# noqa`, `# type: ignore`, `# pragma: no cover`, `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `istanbul ignore`, `NOSONAR`, `@SuppressWarnings` |
+| `empty_handler` | an added `except …:` whose body is only `pass` or `...`, a `catch` with an empty block |
+| `stub_added` | an added `raise NotImplementedError` or `TODO` in a source file |
+| `threshold_lowered` | for a threshold of `[integrity] thresholds`, a value removed and replaced by a lower one, or removed and not replaced |
+| `custom:<name>` | a rule of `[integrity] rules` |
+
+**`[integrity]`**, in the [project file](#project-file) (or the installation, or the overlay):
+what the project adds. Each key is a restriction: the entries of the project file add to those of
+the installation and of the overlay, and nothing turns a built-in rule off. A key that does not
+parse stops devloop at startup. `[integrity]` is a trust key of the journal.
+
+```toml
+[integrity]
+test_paths = ["checks/*.py"]           # more test files, fnmatch globs
+
+[[integrity.rules]]
+name = "no-sleep"                      # the rule custom:no-sleep: lowercase, digits, "_", "-"
+pattern = 'time\.sleep\('             # a Python regular expression
+paths = ["src/*"]                      # optional: every file without it
+lines = "added"                        # optional: "added" (default) or "removed"
+
+[[integrity.thresholds]]
+path = "pyproject.toml"                # the glob of the files that hold the threshold
+pattern = 'fail_under\s*=\s*([0-9.]+)' # its first group captures the number to guard
+```
+
+**Who closes an integrity finding.** Never another reviewer's assessment alone, and never the
+coordinator (its `/devloop finding` on an `open_findings` escalation is refused for one):
+
+- the dispatcher, `resolved`, when a later head no longer has the hit;
+- a reviewer, `withdrawn`, in its assessment of the finding, when its `note` holds a citation
+  `Citation: <source> "<text>"` and devloop finds `<text>`, at least 10 characters, literally
+  (whitespace collapsed) in `<source>`: `issue`, the title and body of the issue as devloop took
+  it on (a text changed since the request snapshot of the ledger cites nothing); `approve`, a
+  [`/devloop approve`](guide.md#changes-to-the-trust-policy) of the operator on the issue; the
+  path of an ADR under the ADR directory (`[prompts.adr] dir`, by default
+  `docs/adr/`) on the base branch. Without one the finding stays open, and the dispatcher says
+  so on the PR; a round that approves with it open goes to the operator as `open_findings`;
+- the supervisor's identity, with `/devloop finding <key> withdrawn <reason>` as the first line
+  after the attribution header of a comment, the reason holding such a citation: only
+  `withdrawn`, only for an integrity finding; anything else of it is ignored and logged;
+- the operator, with `/devloop finding <key> resolved|withdrawn <reason>`, with no citation.
+
+The closure of a reviewer or of the supervisor is a `finding` record by `integrity`, with the
+author and the verified `citation` ([Findings and who closes them](protocol.md#findings-and-who-closes-them)).
+How to close an intended one: [Intended integrity findings](guide.md#intended-integrity-findings).
+`devloop status` lists, under each PR, its open integrity findings: key, rule, file and line.
 
 ### Documentation map
 
@@ -2083,6 +2190,10 @@ At level 0 the dispatcher runs no reviewer. Before promoting it re-reads the hea
   harness (for example `scripts/run-tests.py`).
 - **No open finding.** A blocking finding still open from an earlier round sends the PR to
   `agent:needs-operator`; the operator can close it with a `/devloop finding` command.
+- **The integrity check.** The [integrity check of the diff](#integrity-check-of-the-diff) runs
+  first, as before a review: a new hit is an integrity finding that stays open, and sends the
+  PR to `agent:needs-operator`. The operator withdraws it with `/devloop finding` when the
+  change is intended.
 - **No standing request for changes.** A native `REQUEST_CHANGES` review from a user in
   `trusted_users` blocks, also after new commits, until it is dismissed or the same user
   approves; a comment does not withdraw it. It sends the PR to `agent:needs-operator`.
@@ -2320,7 +2431,7 @@ body published. It covers every visible text: the output of the tests in a `host
   through the same substitutions, whatever they hold, spaces or not, and the marker is encoded
   again. They are the reasons (`notice`, `hold`, `supervision`, `recheck`, `authorize`, `pin`,
   the closures of a `finding`), the summary, notes, checks and finding texts of a `review`, the
-  notes and requests of a `fix`, the reasons of an acceptance map, the `host_step`, the
+  notes, requests and `merge_risk` of a `fix`, the reasons of an acceptance map, the `host_step`, the
   `operator_step` and the reasons of the skipped models of `pr`, `fix`, `sync` and `review`, the gaps, split and trust policy
   reason of a `preflight` and of the decisions of a `supervision`, the error, last command,
   denied command, test command and reason of a `ledger` record (in the sections of a register
@@ -3208,8 +3319,10 @@ in `config.toml`; this repository's overlay turns it on with `review_policy.advi
   the dispatcher's `agent-choice` record in effect, written for a `/devloop agent implementer`
   command or an `impl:<kind>` label
   ([The command `/devloop agent implementer`](#the-command-devloop-agent-implementer)); else
-  the area labels of `[roles.implementers]` (`"<label>" = "<implementer key>"`, empty by
-  default); else `roles.implementer`. The `impl:` labels are the projection of that record, and
+  the runtime default of the project (P12-5,
+  [The runtime default of the project](#the-runtime-default-of-the-project)), which takes the
+  place of the area map too; else the area labels of `[roles.implementers]` (`"<label>" =
+  "<implementer key>"`, empty by default); else `roles.implementer`. The `impl:` labels are the projection of that record, and
   the takeover does not read them. An area label counts only while the issue has it and its
   latest `labeled` event comes from a trusted user, or from the supervisor on an issue opened by
   a trusted user or by one of devloop's apps, as for the priority labels (#178); any other is
@@ -3416,6 +3529,103 @@ of the command follows (`Reason: …`), and the `rev:` labels devloop changed. A
 projection creates has the description `Reviewer of the issue or the PR: <key> (/devloop agent
 reviewers)`.
 
+#### The runtime default of the project
+
+Since P12-5 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#34-il-default-a-runtime-d5-d6-d7)
+the same command, written on the issue of the [daily summary](guide.md#daily-summary)
+(`[report] issue`), chooses the implementer or the reviewers **of the whole project**, without the
+overlay and without a restart:
+
+```text
+/devloop agent implementer codex <reason>
+/devloop agent reviewers codex,agy <reason>
+/devloop agent implementer default
+```
+
+- **Where and for what.** Only on `[report] issue`; without it the command does not exist, and
+  no runtime default applies (a file of before stays, and applies again, under the rules below,
+  when `[report] issue` is set again). Only the implementer and the reviewers have one (D11 (a)):
+  a command for another role is refused. A `/devloop agent` command on that issue is never a
+  choice of the issue itself.
+- **The grammar** is that of the command on an issue: the kind or the whole key, the reviewers as
+  a list with commas and without spaces (the whole set, used in the order of the pool), `default`
+  to go back to the configured default, a reason on the rest of the line and below. A reason that
+  begins with the name of an admitted agent is refused at once (clarification 3).
+- **Who.** Only the trusted users (D8 (a)). A command of anyone else, the supervisor and the
+  coordinator included, is ignored and only logged (`agent defaults: #<N>: ignored /devloop agent
+  by <login>: …`).
+- **The precedence** (clarification 1): the choice for the issue or the PR, then the runtime
+  default, then (for the implementer) the area map `[roles.implementers]`, then the configured
+  default. The runtime default of the implementer takes the place of the area map: an issue with
+  an area label goes to it too, and the answer lists the areas it replaces.
+- **The constraints.** A runtime default is refused as the configuration would be at startup,
+  with the one function of the constraints (`choice.check_default`, which calls `choice.check`):
+  an implementer among those admitted (`roles.implementer`, the keys of `[roles.implementers]`,
+  every `<kind>-implementer`), configured and not the same agent as `preflight`; reviewers of the
+  pool `roles.reviewers`, none twice, configured, none signing with a role app. At the takeover
+  and at the round the checks of each issue and PR stay, with the outcome of before
+  (`configuration` to the operator at the takeover; a PR without enough reviewers, for the
+  operator, at the round).
+- **When it holds.** The implementer from the next takeover: an implementation already started
+  and an open PR keep theirs. The reviewers from the next round of each PR without a choice of
+  its own: an open round keeps those of its receipt, which records the set it chose from
+  (`choice`, with source `runtime default`, [protocol](protocol.md#receipts)).
+  The version of the policy does not change and no approval is voided (D7 (b)); the open
+  findings of a reviewer the set leaves out are closed by the quorum, as for a set chosen for the
+  PR.
+- **The state** is `<state_dir>/agent-defaults.json`, never the overlay: for each role the
+  keys, the scope (`project`), who, when, the id of the comment that asked for it, its reason,
+  the number of the issue, and what it replaces, `replaces`: the configured default
+  (`roles.implementer`, or the pool) and, for the implementer, the area map, as
+  `[label, key]` pairs. It is written in one step (a temporary file and a rename), and the
+  dispatcher reads it at each tick, as the live keys of the configuration. **Its cleanup:** the
+  file is removed when no runtime default is left (both set back to `default`, or lapsed);
+  `devloop gc` does not touch it. A file that cannot be read counts as without any runtime
+  default, logged once: the configured defaults hold, and no command is answered until it can
+  be read again, so that it is not written over.
+- **The lapse** (D6 (b), clarification 1). At each tick, so at the first one after a restart, a
+  runtime default lapses when the configured default of its role is no longer the one it
+  replaced (`roles.implementer`, or the pool `roles.reviewers` with its order), when the area map
+  of the configuration is no longer the one it replaced (the implementer), or when it names an
+  agent no longer admitted, or that breaks a constraint of startup. The dispatcher marks it as
+  lapsed in the state (`lapse`, with its cause), where it no longer applies, and says so in its
+  log (`agent defaults: the runtime default of the <role> … lapsed (<cause>)`), in the journal
+  and with a comment on `[report] issue`; then it removes it from the state. While the journal
+  cannot take the lapse or that comment cannot be published (an error of the journal or of
+  GitHub, a stop), the mark stays: each tick, a restart included, tries the journal (when it
+  does not hold the lapse yet) and the comment (when it is not published yet) again, and
+  answers no command before them; `devloop status` shows the runtime default as `lapsed`, its
+  comment or journal event not recorded yet. A restart without these changes, such as a new pinned copy, keeps
+  it. `devloop status` and a dry run never apply a runtime default that the next tick removes.
+- **The journal.** Each change is an `agent_default` event of the
+  [turn journal](protocol.md#turn-journal), as a change of a trust key, with the keys before and
+  after. A command's change is written in the journal first, then in the state, where it
+  applies: a change the journal cannot take is refused, and nothing changes. A change the
+  journal holds for a command not answered yet (a stop between the two writes, or a state that
+  could not be written) is completed at the next tick as recorded, without a second event; a
+  command named by the state but missing from the journal is recorded before its answer.
+
+The answers, in the project's [language](#language-of-the-texts), each with its `agent-default`
+record ([protocol](protocol.md#agent-default-records)); every one says the scope, `the whole
+project` («per tutto il progetto»):
+
+| Case | Title | Text |
+|---|---|---|
+| Implementer | `Implementer of the whole project: <key>` | `<who> chose it with /devloop agent implementer of <time>. Scope: the whole project.`, that every issue taken from then on without a choice of its own goes to it, in place of the configured default and of the area map, with the areas it replaces (`area:docs → claude-implementer`, …), and that a choice for one issue still prevails |
+| Reviewers | `Reviewers of the whole project: <keys>` | `<who> chose them with /devloop agent reviewers of <time>. Scope: the whole project.`, the configured pool they replace, and that an open round keeps its reviewers, no approval is voided and the version of the policy does not change |
+| Default | `Implementer of the whole project: the configured default` (or `Reviewers …`) | who removed it and when, `Scope: the whole project.`, and the configured default that holds again |
+| Refused | `Runtime default refused` | `The command /devloop agent <role> of <who> of <time> does not change the runtime default: <why>. Scope: the whole project. The runtime default of the <role> stays <keys or none>` |
+| Lapsed | `Runtime default lapsed` | `The runtime default of the <role> <keys>, chosen by <who> at <time>, lapsed: <cause>. Scope: the whole project. The configured default holds again: <keys>` |
+
+`<why>` is one of the refusals of the command on an issue (the reason begins with the name of an
+agent, a list for the implementer, a key not of the form `<kind>-<role>`, the command not
+complete), or: a role other than the implementer or the reviewers; `<key> is not among the
+admitted implementers`; `<key> is not among the admitted reviewers (roles.reviewers)`; `<key> is
+not configured`; the same agent as the readiness check; a role app; an agent listed twice; a
+later command already answered; the change cannot be recorded in the journal or in the state of
+devloop (the log says why: the published text names no path). The reason of the command follows
+(`Reason: …`).
+
 #### The labels of the agents
 
 Since P12-4 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#33-le-label-degli-agent-configurati-d4)
@@ -3462,12 +3672,17 @@ source of each choice and its scope: `only #<issue>` for a choice that holds for
 only, `whole project` for one that holds for the whole project. The sources are `command` (a
 `/devloop agent implementer` command) and `label` (an `impl:<kind>` label), both the
 dispatcher's `agent-choice` record of the issue with the issue as scope (P12-2), `area` (an area
-label of `[roles.implementers]`) and `default` (`roles.implementer`, `roles.reviewers`), both
-with the whole project as scope; `runtime default` comes with a later step of the ADR. After the
-line of a ready issue, one line for each `impl:` label without the record that chooses it and
-for a record in effect without its label, which the next tick settles:
+label of `[roles.implementers]`), `runtime default` (the
+[runtime default of the project](#the-runtime-default-of-the-project), P12-5) and `default`
+(`roles.implementer`, `roles.reviewers`), the last three with the whole project as scope. Before
+these lines, one line for the runtime default of each role, with its scope (clarification 2): the
+one in force with who chose it and what it replaces, one that lapses at the next tick with why,
+or none. After the line of a ready issue, one line for each `impl:` label without the record
+that chooses it and for a record in effect without its label, which the next tick settles:
 
 ```text
+runtime default of the implementer: codex-implementer, scope whole project, by brushtyler at 2026-12-03T09:00:00Z on #256, replaces roles.implementer claude-implementer and the areas area:docs → claude-implementer
+runtime default of the reviewers: none, scope whole project: the configured default holds
 agents of issue #12: implementer codex-implementer, source command, scope only #12; reviewers from the pool codex-reviewer, agy-reviewer, source default, scope whole project: each round of the PR chooses among them
 issue #12: label impl:claude without an agent-choice record that chooses it: the next tick reads it as a request, or removes it
 issue #12: the agent-choice record chooses codex-implementer (source command, scope only #12) without its label impl:codex: the next tick adds it
@@ -3498,7 +3713,10 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
   PR's marker`), the set pending with what it lacks (`reviewers of PR #34: set codex-reviewer
   pending: at level 2 a second reviewer is needed …; the rounds use the set in effect`), and a
   line for each `rev:` label without the record that shows it and for each label of the records
-  that is missing, which the next tick settles.
+  that is missing, which the next tick settles. Without a set of their own, with a runtime
+  default of the reviewers (P12-5) the line of a ready issue says `reviewers from the set <keys>,
+  source runtime default, scope whole project`, and that of a PR ends with `next round:
+  reviewers from the set <keys>, source runtime default, scope whole project`.
 - **The choices of agents no longer configured** (P12-4). After all the lines above, one line
   for each open issue and each open devloop PR whose choice in effect names an agent no longer
   admitted: the ready issues and the PRs above, and every other open issue, whatever its

@@ -82,6 +82,14 @@ $ci_summary
    operator, and devloop may merge a change that is incomplete without it. A declaration where
    none is needed is only a non-blocking finding: it costs only the confirmation of the operator
    that devloop waits for before merging the PR.
+10. The section `Merge risk` of the description of the PR (its title in $language): its
+    reversibility, its blast radius if it is wrong and how to notice it. Check it against the
+    diff. A section that does not match the diff is a finding: a reversibility it declares that
+    is false, for one a revert said to be enough while the change needs a step on the host, a
+    migration of state or a change of the format of the records, or a blast radius that leaves
+    out what the diff touches. A missing section is a finding too. devloop does not rewrite the
+    description after a fix: the latest section a fix gave ("Merge risk updated by this fix",
+    under "Previous rounds") replaces it, and you check that one against the diff.
 
 The description of the PR, the coverage map and the declarations of the implementer (the
 sections below marked as the author's) are claims, not evidence: verify on the diff every
@@ -266,6 +274,16 @@ The limit on new findings in later rounds (see "How to classify") does not apply
   cannot approve. The same holds for a finding of a reviewer that is no longer among the
   reviewers of this PR (listed below under "Reviewers no longer among the reviewers of this
   PR").
+- A finding of the integrity check (reviewer `integrity`, its title starts with `Integrity:`)
+  marks a change that loosens a check: a test removed or skipped, assertions removed, a
+  suppression comment, an empty exception handler, a stub, a threshold lowered. devloop found it
+  in the diff, and closes it by itself when the head no longer has it: your `resolved` does not
+  close it. When the change is intended, mark it `withdrawn` and write in its `note` the source
+  that wants it, as `Citation: <source> "<text>"`: `<source>` is `issue` (the text of the
+  issue), `approve` (a decision of the operator listed above) or the path of an ADR on the base
+  branch, and `<text>` is copied literally from it, at least 10 characters. devloop closes the
+  finding only if it finds that text in that source; otherwise it stays open, and the operator
+  decides. Do not withdraw it without a source that asks for the change.
 
 ## Verdict
 

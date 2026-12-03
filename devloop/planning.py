@@ -11,12 +11,13 @@ these names: import them from here.
 from dataclasses import dataclass, field, replace
 
 from .budget import BUDGET
-from .choice import AREA, COMMAND, CONFIGURED, DEFAULT, IMPLEMENTER, LABEL, PREFLIGHT, check
+from .choice import (AREA, COMMAND, CONFIGURED, DEFAULT, IMPLEMENTER, LABEL, PREFLIGHT, RUNTIME,
+                     check)
 from .config import IMPLEMENTER_LABEL
 from .i18n import ENGLISH, Catalog
 from .policy import PARALLEL_CANCEL, SEQUENTIAL, receipt_of
-from .review import (CI, UNPROVEN, current_round, findings_only, flow_verdict, open_findings,
-                     owner_of, round_verdict)
+from .review import (CI, INTEGRITY, UNPROVEN, current_round, findings_only, flow_verdict,
+                     open_findings, owner_of, round_verdict)
 from .supervision import BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RETRY
 
 # The texts of the choice of the implementer and of the reasons of the review rounds, in the
@@ -27,6 +28,8 @@ TEXTS = Catalog(
         'why_label': 'label `{label}`',
         'why_command': 'command `/devloop agent implementer` of `{by}`',
         'why_area': 'area labels {labels}',
+        'why_runtime': ('runtime default of the project, `/devloop agent implementer` of `{by}` '
+                        'on the issue of the summary'),
         'not_configured': ('the label `{label}` chooses the implementer `{agent}`, which is not '
                            'configured'),
         'command_not_configured': ('the implementer chosen for the issue (`{agent}`, {why}) is '
@@ -42,6 +45,7 @@ TEXTS = Catalog(
         'round_base': 'new review of an approved head, after the revocation for the base',
         'round_replaced': 'round interrupted by the base moving and replaced by the next one',
         'round_ci': 'failed CI',
+        'round_integrity': 'integrity check of the diff',
         'round_sync': 'review after a sync with conflicts the agent resolved',
         'round_fix': 'review after a correction',
         'round_fix_requested': (' asked by {who} with `/devloop fix` on an approved head, beyond '
@@ -57,7 +61,9 @@ TEXTS = Catalog(
         'why_label': 'label `{label}`',
         'why_command': 'comando `/devloop agent implementer` di `{by}`',
         'why_area': 'label di area {labels}',
-        'not_configured': ('la label `{label}` sceglie l\'implementer `{agent}`, che non è '
+        'why_runtime': ('default a runtime del progetto, `/devloop agent implementer` di `{by}` '
+                        'sull\'issue del riassunto'),
+        'not_configured':('la label `{label}` sceglie l\'implementer `{agent}`, che non è '
                            'configurato'),
         'command_not_configured': ('l\'implementer scelto per l\'issue (`{agent}`, {why}) non è '
                                    'configurato'),
@@ -72,6 +78,7 @@ TEXTS = Catalog(
         'round_base': 'nuova review di un head approvato, dopo la revoca per la base',
         'round_replaced': 'round interrotto dall\'avanzare della base e sostituito dal successivo',
         'round_ci': 'CI fallita',
+        'round_integrity': 'controllo d\'integrità del diff',
         'round_sync': 'review dopo una sync con conflitti risolti dall\'agent',
         'round_fix': 'review dopo una correzione',
         'round_fix_requested': (' chiesta da {who} con `/devloop fix` su un head approvato, oltre '
@@ -449,23 +456,25 @@ def issue_priority(labels, events, trusted_users, priority_labels=()):
     return min(valid, key=PRIORITY_RANK.__getitem__, default='normal')
 
 
-def implementer_choice(cfg, labels, labeled, admitters, record=None):
+def implementer_choice(cfg, labels, labeled, admitters, record=None, runtime=None):
     """``(key, why, problem)``: the implementer of an issue at its takeover (ADR 0005, D7,
     #407), how it was chosen, and ``problem`` ('' when there is none, else why the choice is
     the operator's, as a ``configuration`` escalation, and ``key`` None). See
     ``implementer_decision``, which also gives the source of the choice."""
-    return implementer_decision(cfg, labels, labeled, admitters, record)[:3]
+    return implementer_decision(cfg, labels, labeled, admitters, record, runtime)[:3]
 
 
-def implementer_decision(cfg, labels, labeled, admitters, record=None):
+def implementer_decision(cfg, labels, labeled, admitters, record=None, runtime=None):
     """``(key, why, problem, source)``: ``implementer_choice`` and the source of the choice
-    (``choice.COMMAND``, ``LABEL``, ``AREA`` or ``DEFAULT``; '' with a problem), for the PR's
-    marker and ``devloop status`` (ADR 0012, P12-1).
+    (``choice.COMMAND``, ``LABEL``, ``RUNTIME``, ``AREA`` or ``DEFAULT``; '' with a problem),
+    for the PR's marker and ``devloop status`` (ADR 0012, P12-1).
 
     The choice for the issue is the dispatcher's ``agent-choice`` record in effect
     (``record``, ADR 0012, P12-2), the only data read for it: its key prevails, with its
     source, ``command`` or ``label``. The ``impl:`` labels are its projection and are not read
-    here. Without a record, or with one that chose the default, the area labels of
+    here. Without a record, or with one that chose the default, the runtime default of the
+    project (``runtime``, the entry of ``agentdefault.Store`` in force, P12-5, clarification 1
+    of the operator), which takes the place of the area map too; then the area labels of
     ``[roles.implementers]``, then ``roles.implementer``. An area label counts only while the
     issue has it and its latest ``labeled`` event (``labeled``: ``(label, login, at)``, oldest
     first) comes from one of ``admitters`` (``label_admitters``: the trusted users, and the
@@ -491,6 +500,9 @@ def implementer_decision(cfg, labels, labeled, admitters, record=None):
         else:
             label = f'{IMPLEMENTER_LABEL}{key.removesuffix("-implementer")}'
             source, why = LABEL, t('why_label', label=label)
+    elif runtime and runtime.get('keys'):
+        key, source = runtime['keys'][0], RUNTIME
+        why = t('why_runtime', by=runtime.get('by'))
     elif len(mapped) > 1:
         return None, '', t('many_areas', mapped='; '.join(
             f'{", ".join(f"`{n}`" for n in names)} → `{key}`'
@@ -506,7 +518,7 @@ def implementer_decision(cfg, labels, labeled, admitters, record=None):
         return key, why, '', source
     if verdict.rule == CONFIGURED and label:
         return None, '', t('not_configured', label=label, agent=key), ''
-    if verdict.rule == CONFIGURED and source == COMMAND:
+    if verdict.rule == CONFIGURED and source in (COMMAND, RUNTIME):
         return None, '', t('command_not_configured', agent=key, why=why), ''
     if verdict.rule == PREFLIGHT:
         return None, '', t('same_agent', agent=key, why=why, preflight=cfg.preflight), ''
@@ -1489,8 +1501,9 @@ def _resynced(reviews, record):
 def ci_unknown(records):
     """Whether a reviewer of the round ``records`` judged its head before the CI outcome was
     known (#271): its record says CI ``pending``, also for a head without CI yet in the window
-    of #263."""
-    return any(r.get('ci') == 'pending' for r in records)
+    of #263. A round of the integrity check (#820) judges no code: its fix does not wait for
+    the CI."""
+    return any(r.get('ci') == 'pending' for r in records if r.get('source') != INTEGRITY)
 
 
 def ci_in_round(records):
@@ -1557,7 +1570,7 @@ def last_counted_ci(reviews, fixes=(), trusted=(), cap=0, closures=()):
     is a CI failure, as ``round_reasons`` names it (#405)."""
     counted = sorted({r['round'] for r in reviews}
                      - waived_rounds(reviews, fixes, trusted, cap, closures))
-    return bool(counted) and _round_records(reviews, counted[-1])[0]['source'] != 'agent'
+    return bool(counted) and _round_records(reviews, counted[-1])[0]['source'] == 'ci'
 
 
 def findings_decreasing(reviews, closures=()):
@@ -1616,7 +1629,9 @@ def round_reasons(reviews, fixes=(), syncs=(), trusted=(), cap=0, closures=(), l
                 continue  # the round replacing it follows what came before it
             reasons.append((number, why, False))
         else:
-            if first['source'] != 'agent':
+            if first['source'] == INTEGRITY:
+                why = t('round_integrity')  # #820
+            elif first['source'] != 'agent':
                 why = t('round_ci')
             elif first.get('head_sha') in synced:
                 why = t('round_sync')

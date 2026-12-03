@@ -571,6 +571,13 @@ coordinator in the mailbox.
   choose the reviewers of a pull request: only the trusted users do, and there your command is
   ignored and your label removed. When a reviewer keeps failing on a pull request, ask the
   operator to choose its reviewers there.
+- **The default at runtime of the project is not yours** (ADR 0012, P12-5, D8 (a)). The same
+  `/devloop agent implementer|reviewers` command, on the issue of the daily summary, changes the
+  implementer or the reviewers of the whole project: only the trusted users write it, and yours
+  is ignored and only logged. When an agent is left without quota and the work should move to
+  another, tell the operator (or the coordinator, in the mailbox), with the evidence; meanwhile
+  you may still choose the implementer of single issues where your labels count. `devloop
+  status` shows the default at runtime in force, with its scope.
 - **Every stop of the queue on purpose** goes in the journal at once, with its reason: a likely
   conflict with an open pull request, `main` red, the quota of an agent spent. So the
   coordinator tells a stop on purpose from an accidental one without asking you. When it asks
@@ -588,6 +595,14 @@ coordinator in the mailbox.
   `[delegations] capacity`. Each with the analysis of the causes in its reason.
 - The delegated merges, when the operator delegated them
   ([Delegated merge](../guide.md#delegated-merge)).
+- **An intended finding of the integrity check** (#820, [Intended integrity
+  findings](../guide.md#intended-integrity-findings)): when the issue, a `/devloop approve` of the
+  operator or an ADR on the base branch asks for the change it marks, you may withdraw it with
+  `/devloop finding <key> withdrawn <reason>` as the first line after the attribution header of
+  a comment on the pull request,
+  the reason holding `Citation: <source> "<text>"` with the text copied literally. Only
+  `withdrawn`, only an integrity finding, and only with a citation the dispatcher finds: without
+  one the command is ignored, and the finding stays the operator's.
 - Analyse the runs, and open an issue for each problem you see, with its evidence, marked
   `agent:needs-coordinator` (#607), never `agent:ready`: the label wakes the coordinator.
   The alerts of the [cost of the local tests](../reference.md#cost-of-the-local-tests) ("Cost
