@@ -1223,6 +1223,15 @@ class ActionsMixin:
         if counted > limit:
             return self._do_round_limit(pr)
         max_rounds = limit + round_no - counted
+        if not joins:
+            # The integrity check of the diff (#820), before any reviewer of a new round: it
+            # closes the integrity findings the head no longer has, and new hits are a round of
+            # their own, which sends the PR to the fix as a CI failure does.
+            record = self._integrity_check(pr, receipt, round_no, max_rounds,
+                                           'pending' if pr.ci_wait else pr.checks)
+            if record is not None:
+                self._apply_round(pr, [record], announce=True, reviews=pr.reviews + [record])
+                return
         # The findings-only reviewer (ADR 0005, D8, #416): the one the round recorded when it
         # joins one, else the one a new round chooses now. It is never a required reviewer: the
         # receipt names it apart (``findings``), outside the fields an approval must match.
@@ -1478,6 +1487,9 @@ class ActionsMixin:
                                                              language=self.cfg.language))
             records.append(review)
         new = records[len(done):]
+        # An integrity finding a reviewer withdraws with a citation devloop finds is closed
+        # before the round is applied (#820); without one it stays open.
+        self._integrity_withdrawals(pr, new)
         if new and ci != 'pending':
             # The CI the round reviewed, whatever its verdict (#133).
             self._record_ci(pr, pr.head_sha, pr.checks, pr.check_details, round_no,

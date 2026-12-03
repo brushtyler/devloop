@@ -28,6 +28,12 @@ branch.
   only because fixing is the shorter way to converge: an unneeded change costs a round and can
   add a defect. In the next round the reviewer who opened it either withdraws it or answers with
   new evidence.
+- A finding of the integrity check (title starting with `Integrity:`) marks a change of yours
+  that loosens a check: a test removed or skipped, assertions removed, a suppression comment, an
+  empty exception handler, a stub, a threshold lowered. Restore the check and fix the code
+  instead. Only when the issue or a decision of the operator asks for that very change, dispute
+  it and quote in the `note` the text that asks for it: devloop closes it when the head no longer
+  has the change, or when a reviewer withdraws it citing that text.
 - When a finding, a request or the test failures below come from failing tests or CI, build the
   loop first: a command that reproduces the failure seen, deterministic, fast and runnable in
   this turn (for example the failing test module alone). No hypothesis before it fails as seen.
@@ -90,6 +96,13 @@ Return only the structured result:
   $language, of the actions the operator must do. Return the current declaration again when it
   still holds: a declaration whose text changes needs a new confirmation of the operator, and
   devloop does not merge the pull request until the operator confirms it.
+- `merge_risk`: the section `Merge risk` of the description of the pull request, updated:
+  empty, unless your changes alter it (the reversibility, the blast radius if it is wrong, or
+  how to notice) or a finding asks to correct it. Then its three items, one sentence each, in
+  $language, as in the description, without its title. devloop does not rewrite the
+  description: it publishes the section in the comment of the fix and gives it to the reviewers
+  of the next rounds, in place of the one of the description and of those of earlier fixes.
+  Empty keeps the section in force.
 - `blocked_reason`: empty unless `status` is `blocked`.
 
 ## Open findings

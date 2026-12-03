@@ -2364,6 +2364,17 @@ class FakeWS:
     def diff_stat(self, path):
         return ' x.py | 2 +-'
 
+    # The text of the PR's diff for the integrity check (#820): clean by default, and the
+    # files of the base branch its citations name (path -> text).
+    integrity_text = ''
+    base_texts = {}
+
+    def integrity_diff(self, base, head):
+        return self.integrity_text
+
+    def base_text(self, path):
+        return self.base_texts.get(path)
+
     def remove(self, name):
         self.removed.append(name)
 
@@ -2405,7 +2416,7 @@ def fixed(status='completed', acceptance_map=()):
     return {'status': status, 'summary': 'fixed', 'commit_message': 'fix: review',
             'responses': [{'finding_id': 'R1-1', 'action': 'fixed', 'note': 'done'}],
             'acceptance_map': list(acceptance_map), 'host_step': '', 'operator_step': '',
-            'blocked_reason': ''}
+            'merge_risk': '', 'blocked_reason': ''}
 
 
 class DispatcherTests(unittest.TestCase):

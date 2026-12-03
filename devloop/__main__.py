@@ -29,6 +29,7 @@ from .dispatch_actions import PendingPushes
 from .dispatch_advisory import AdvisoryFailures, AdvisoryResults
 from .dispatch_base import MainAlerts
 from .dispatch_choice import ChoiceStart
+from .dispatch_integrity import status_lines as integrity_status_lines
 from .dispatcher import (Dispatcher, TickLog, Workers, ensure_labels, pr_counts_line,
                          pr_status_line)
 from .github import GH_TMP_DIR, GitHub, GitHubError
@@ -1547,6 +1548,9 @@ def _command(parser, args, argv, command, timeout):
         for pr in snap.prs:
             reviews[pr.number] = dispatcher.status_reviews(pr)
             log(pr_status_line(pr, cfg, reviews[pr.number]))
+            # #820: the open findings of the integrity check of the diff, one per line.
+            for line in integrity_status_lines(reviews[pr.number], pr.closures, cfg.language):
+                log(line)
         # With the budget on (#393), the budget of the stories in progress; nothing when off.
         for line in dispatcher.budget_status(list(snap.working_issues)
                                              + [pr.issue for pr in snap.prs]):

@@ -1275,6 +1275,13 @@ declaration is not empty until a trusted user confirms it with `/devloop operato
 a later declaration with another text needs a new confirmation
 ([Operator steps](guide.md#operator-steps)).
 
+The fixer also returns `merge_risk` (#825): empty, or the three items of the section "Merge
+risk" of the PR description updated, when the fix changes the risk or answers a finding on the
+section. devloop does not rewrite the description: a non-empty one is shown in the comment of
+the fix and recorded in its `fix` marker (`merge_risk`, absent when empty), and the reviewers of
+the next rounds receive it among the previous rounds, where the latest replaces the section of
+the description.
+
 The reviewer receives the criteria and the latest map, and must verify them: a criterion without
 real coverage, or with tests that do not actually verify it, is a blocking finding. A
 `not_covered` criterion with a reason is left to the reviewer's judgement. Independently of the
@@ -1308,7 +1315,11 @@ Every blocking finding has an owner, the reviewer that opened it, and its identi
 `round/reviewer/ID`, for example `2/codex/R2-1`. The key is recorded in the review marker; a
 review whose keys name another round or another owner is not accepted, and the PR goes to
 `agent:needs-operator` (#110). A CI round is
-a review of the reviewer `ci`. A finding stays open until one of these closes it:
+a review of the reviewer `ci`. A round of the integrity check of the diff (#820) is a review
+record of the dispatcher with `source` and `reviewer` `integrity`, verdict `request_changes`,
+whose blocking findings carry also their `rule` and `fingerprint`; it counts against
+`max_review_rounds` as a CI round, and its fix does not wait for the CI of the head. A finding
+stays open until one of these closes it:
 
 | Who | How |
 |---|---|
@@ -1316,8 +1327,10 @@ a review of the reviewer `ci`. A finding stays open until one of these closes it
 | The reviewers of the quorum, for a finding of a findings-only review | `resolved` or `withdrawn` from every reviewer the receipt of a later round requires, in that round ([Findings-only reviews](#findings-only-reviews)) |
 | The reviewers of the quorum, for a finding of a reviewer left out of the round | As for a finding of a findings-only review, when the receipt of the round records a set of reviewers chosen for the PR (`choice`) without its owner, and the owner is not among its `reviewers` (ADR 0012, P12-3, D10 (a)); its owner still closes it if it reviews again |
 | The dispatcher, for a `ci` finding | Automatically, when CI passes on the PR's current head (the same commit that failed after a re-run, or a later one), in `agent:review` or still in `agent:changes` before the implementer starts |
+| The dispatcher, for an `integrity` finding | `resolved`, when the [integrity check](reference.md#integrity-check-of-the-diff) of a new round, or of a level-0 promotion, no longer finds its hit on the head (#820) |
+| A reviewer or the supervisor, for an `integrity` finding | `withdrawn` only, with a citation the dispatcher finds literally in the issue, in a `/devloop approve` of the operator or in an ADR on the base branch: the reviewer in its assessment of the finding, the supervisor with the `/devloop finding` command below (#820) |
 | The operator | The `/devloop finding` command below |
-| The coordinator, with `[roles.coordinator]` | The same command, on an `open_findings` escalation only, never for a finding a `trust_policy` review marks nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator), #606) |
+| The coordinator, with `[roles.coordinator]` | The same command, on an `open_findings` escalation only, never for a finding a `trust_policy` review marks, never for an `integrity` finding, nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator), #606) |
 
 Another reviewer's assessment does not close a finding: it is recorded in its review, with a
 note, and the finding stays open. When every reviewer of a round approves but a finding of an
@@ -1335,10 +1348,15 @@ Once the operator has closed them, putting the PR back into `agent:review` appli
 approval again, without a new review; once the coordinator has closed the last one, the
 dispatcher puts the PR back there itself. The round count does not change.
 
-The closures made by CI, by the operator and by the coordinator are dispatcher comments with a
-`finding` marker, read only from the dispatcher's identity: each entry records the key,
-`resolved` or `withdrawn`, who closed it (`ci`, `operator` or `coordinator`, with the author),
-the reason and the head. The coordinator's are in the comment of the `supervision` record of its
+The closures made by CI, by the integrity check, by the operator and by the coordinator are
+dispatcher comments with a `finding` marker, read only from the dispatcher's identity: each entry
+records the key, `resolved` or `withdrawn`, who closed it (`ci`, `integrity`, `operator` or
+`coordinator`, with the author), the reason and the head. A closure by `integrity` closes only an
+integrity finding: `resolved` by the dispatcher, or `withdrawn` with the reviewer or the
+supervisor as author and the verified `citation` (`source` `issue`, `approve` or `adr`, the
+`path` of the ADR, the `quote`). A closure by `coordinator` never closes an integrity finding. A
+withdrawal of a reviewer without a citation the dispatcher finds is answered by a dispatcher
+comment without a marker, and the finding stays open. The coordinator's are in the comment of the `supervision` record of its
 command. A closed finding stays closed. When they close every finding of a request for changes, the PR
 goes back to `agent:review` and the head gets a new review. The tick that records closures
 does nothing else on that PR; the next tick continues with them.
@@ -1377,7 +1395,10 @@ A user in `trusted_users` comments on the PR with a line:
 
 The line can be anywhere in the comment, and a comment can hold more than one. The dispatcher
 recognises it, as it recognises `/devloop rereview`, and records the closure with the author
-and the reason; from then on the finding is closed. The reason is required. A command from
+and the reason; from then on the finding is closed. The reason is required. The supervisor's
+identity may write the same line, as the first line after the attribution header, for an
+integrity finding only, with `withdrawn` and a reason that holds a citation the dispatcher
+finds (#820): the closure is by `integrity`, with its citation. A command from
 anyone outside `trusted_users`, malformed, or naming a finding that does not exist is ignored
 and written to the dispatcher log; one naming a finding already closed has no effect. Text
 devloop publishes is never a command. devloop reads the comments of a PR only while it is in

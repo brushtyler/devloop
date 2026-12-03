@@ -715,6 +715,28 @@ _FEEDBACK_LOOP_FIX = """\
   when none does, say so in the `summary`.
 """ + _DEBUG_MARKER_822
 
+# #820: the findings of the integrity check of the diff, closed by the dispatcher or withdrawn
+# with a citation.
+_INTEGRITY_FIX = """\
+- A finding of the integrity check (title starting with `Integrity:`) marks a change of yours
+  that loosens a check: a test removed or skipped, assertions removed, a suppression comment, an
+  empty exception handler, a stub, a threshold lowered. Restore the check and fix the code
+  instead. Only when the issue or a decision of the operator asks for that very change, dispute
+  it and quote in the `note` the text that asks for it: devloop closes it when the head no longer
+  has the change, or when a reviewer withdraws it citing that text.
+"""
+_INTEGRITY_REVIEW = """\
+- A finding of the integrity check (reviewer `integrity`, its title starts with `Integrity:`)
+  marks a change that loosens a check: a test removed or skipped, assertions removed, a
+  suppression comment, an empty exception handler, a stub, a threshold lowered. devloop found it
+  in the diff, and closes it by itself when the head no longer has it: your `resolved` does not
+  close it. When the change is intended, mark it `withdrawn` and write in its `note` the source
+  that wants it, as `Citation: <source> "<text>"`: `<source>` is `issue` (the text of the
+  issue), `approve` (a decision of the operator listed above) or the path of an ADR on the base
+  branch, and `<text>` is copied literally from it, at least 10 characters. devloop closes the
+  finding only if it finds that text in that source; otherwise it stays open, and the operator
+  decides. Do not withdraw it without a source that asks for the change.
+"""
 # #821: the reviewer verifies a finding before reporting it, tells the defects of the base from
 # the regressions, reads the tests first and the claims of the author as claims to verify, and
 # in a later round starts from the previous findings.
@@ -772,6 +794,39 @@ ten details, lead with the structural problem, and propose the move (where to mo
 to merge), not only the problem. The PR description is the author's claims, not evidence: verify
 on the diff what it declares. Empty lists are a valid outcome: do not invent a point to show work.
 """
+# #825: the section "Merge risk" of the PR description, written by the implementer, updated by a
+# fix in its field `merge_risk`, and checked by the reviewer against the diff.
+_MERGE_RISK_IMPLEMENT = """\
+  End it with the section `## Merge risk`, its title and its items in $language (`## Rischio
+  del merge` in Italian), with these three items, one sentence each, without repeating the rest
+  of the description:
+  - **Reversibility:** whether a revert undoes the change (yes / no, and why not: for example
+    a step on the host, a migration of state, a change of the format of the records).
+  - **Blast radius if it is wrong:** what stops working or behaves differently (the turns, the
+    review, the merge, a role, a served project).
+  - **How to notice:** the visible symptom and where (the log, `devloop status`, an
+    escalation).
+  The reviewer checks the section against the diff.
+"""
+_MERGE_RISK_FIX = """\
+- `merge_risk`: the section `Merge risk` of the description of the pull request, updated:
+  empty, unless your changes alter it (the reversibility, the blast radius if it is wrong, or
+  how to notice) or a finding asks to correct it. Then its three items, one sentence each, in
+  $language, as in the description, without its title. devloop does not rewrite the
+  description: it publishes the section in the comment of the fix and gives it to the reviewers
+  of the next rounds, in place of the one of the description and of those of earlier fixes.
+  Empty keeps the section in force.
+"""
+_MERGE_RISK_REVIEW = """\
+10. The section `Merge risk` of the description of the PR (its title in $language): its
+    reversibility, its blast radius if it is wrong and how to notice it. Check it against the
+    diff. A section that does not match the diff is a finding: a reversibility it declares that
+    is false, for one a revert said to be enough while the change needs a step on the host, a
+    migration of state or a change of the format of the records, or a blast radius that leaves
+    out what the diff touches. A missing section is a finding too. devloop does not rewrite the
+    description after a fix: the latest section a fix gave ("Merge risk updated by this fix",
+    under "Previous rounds") replaces it, and you check that one against the diff.
+"""
 
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
@@ -793,6 +848,9 @@ SINCE_R4 = {
         # #822
         ('- Add or update tests for the behaviour you change. Update user-facing docs when '
          'behaviour or limits change.\n', _BUG_TEST_IMPLEMENT),
+        # #825
+        ('  Do not include the attribution header or a "Closes" line; the dispatcher adds both.\n',
+         _MERGE_RISK_IMPLEMENT),
     ),
     'fix': (
         # #481
@@ -819,6 +877,11 @@ SINCE_R4 = {
         ('merge or rebase the branch yourself.\n', _BASE_INSTRUCTIONS_FIX),
         # #822: after the evidence of #481, which ends with the anchor.
         ('  new evidence.\n', _FEEDBACK_LOOP_FIX),
+        # #820: at the same anchor, so it comes before the loop of #822.
+        ('  new evidence.\n', _INTEGRITY_FIX),
+        # #825: after the actions of the operator of #762.
+        ('  devloop does not merge the pull request until the operator confirms it.\n',
+         _MERGE_RISK_FIX),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),
@@ -844,6 +907,8 @@ SINCE_R4 = {
                  '`unresolved` you\n  cannot approve. The same holds for a finding of a reviewer '
                  'that is no longer among the\n  reviewers of this PR (listed below under '
                  '"Reviewers no longer among the reviewers of this\n  PR").\n'),
+        # #820
+        ('"Reviewers no longer among the reviewers of this\n  PR").\n', _INTEGRITY_REVIEW),
         # #762
         Replaced('when the resulting mode is `off`, its diff touches operator-only paths or a '
                  'reviewer said it\nneeds the operator for the trust policy.\n',
@@ -876,6 +941,8 @@ SINCE_R4 = {
         ('- **Non-blocking**: worthwhile but optional.\n', _CLASSIFY_REVIEW),
         _LATER_ROUND_REVIEW,
         *_AUTHOR_TITLES_REVIEW,
+        # #825: after item 9, before the claims of #821 at the same anchor.
+        ('   that devloop waits for before merging the PR.\n', _MERGE_RISK_REVIEW),
     ),
     'advisory': (
         *_TRUST_POLICY_472,

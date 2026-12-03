@@ -16,8 +16,8 @@ from .choice import (AREA, COMMAND, CONFIGURED, DEFAULT, IMPLEMENTER, LABEL, PRE
 from .config import IMPLEMENTER_LABEL
 from .i18n import ENGLISH, Catalog
 from .policy import PARALLEL_CANCEL, SEQUENTIAL, receipt_of
-from .review import (CI, UNPROVEN, current_round, findings_only, flow_verdict, open_findings,
-                     owner_of, round_verdict)
+from .review import (CI, INTEGRITY, UNPROVEN, current_round, findings_only, flow_verdict,
+                     open_findings, owner_of, round_verdict)
 from .supervision import BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RETRY
 
 # The texts of the choice of the implementer and of the reasons of the review rounds, in the
@@ -45,6 +45,7 @@ TEXTS = Catalog(
         'round_base': 'new review of an approved head, after the revocation for the base',
         'round_replaced': 'round interrupted by the base moving and replaced by the next one',
         'round_ci': 'failed CI',
+        'round_integrity': 'integrity check of the diff',
         'round_sync': 'review after a sync with conflicts the agent resolved',
         'round_fix': 'review after a correction',
         'round_fix_requested': (' asked by {who} with `/devloop fix` on an approved head, beyond '
@@ -77,6 +78,7 @@ TEXTS = Catalog(
         'round_base': 'nuova review di un head approvato, dopo la revoca per la base',
         'round_replaced': 'round interrotto dall\'avanzare della base e sostituito dal successivo',
         'round_ci': 'CI fallita',
+        'round_integrity': 'controllo d\'integrità del diff',
         'round_sync': 'review dopo una sync con conflitti risolti dall\'agent',
         'round_fix': 'review dopo una correzione',
         'round_fix_requested': (' chiesta da {who} con `/devloop fix` su un head approvato, oltre '
@@ -1499,8 +1501,9 @@ def _resynced(reviews, record):
 def ci_unknown(records):
     """Whether a reviewer of the round ``records`` judged its head before the CI outcome was
     known (#271): its record says CI ``pending``, also for a head without CI yet in the window
-    of #263."""
-    return any(r.get('ci') == 'pending' for r in records)
+    of #263. A round of the integrity check (#820) judges no code: its fix does not wait for
+    the CI."""
+    return any(r.get('ci') == 'pending' for r in records if r.get('source') != INTEGRITY)
 
 
 def ci_in_round(records):
@@ -1567,7 +1570,7 @@ def last_counted_ci(reviews, fixes=(), trusted=(), cap=0, closures=()):
     is a CI failure, as ``round_reasons`` names it (#405)."""
     counted = sorted({r['round'] for r in reviews}
                      - waived_rounds(reviews, fixes, trusted, cap, closures))
-    return bool(counted) and _round_records(reviews, counted[-1])[0]['source'] != 'agent'
+    return bool(counted) and _round_records(reviews, counted[-1])[0]['source'] == 'ci'
 
 
 def findings_decreasing(reviews, closures=()):
@@ -1626,7 +1629,9 @@ def round_reasons(reviews, fixes=(), syncs=(), trusted=(), cap=0, closures=(), l
                 continue  # the round replacing it follows what came before it
             reasons.append((number, why, False))
         else:
-            if first['source'] != 'agent':
+            if first['source'] == INTEGRITY:
+                why = t('round_integrity')  # #820
+            elif first['source'] != 'agent':
                 why = t('round_ci')
             elif first.get('head_sha') in synced:
                 why = t('round_sync')

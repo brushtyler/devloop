@@ -40,8 +40,8 @@ from .i18n import ENGLISH, Catalog
 from .markdown import dispatcher_header, publishable, split_markers, with_record
 from .planning import counted_rounds
 from .policy import describe as describe_policy
-from .review import (AUTHORITIES, CI, CLOSING, FINDINGS_ONLY, finding_key, finding_state,
-                     findings_only, owner_of)
+from .review import (AUTHORITIES, CI, CLOSING, FINDINGS_ONLY, INTEGRITY, closes, finding_key,
+                     finding_state, findings_only, owner_of)
 
 # The class of the escalation of a receipt that contradicts the markers: critical.
 CONFLICT = 'receipt_conflict'
@@ -370,7 +370,7 @@ def _findings(reviews, closures):
         closed[key] = dict(closure, author=None)
     for c in closures:
         key = c['key']
-        if key in owners and key not in closed and (c['by'] in AUTHORITIES or owners[key] == CI):
+        if key in owners and key not in closed and closes(c, owners[key]):
             closed[key] = {'status': c['status'], 'by': c['by'], 'author': c.get('author'),
                            'round': None}
     still_open = {f['key'] for f in state.open}
@@ -697,7 +697,7 @@ def _findings_text(t, findings):
             state = _known(t, 'closed', f['status'], t('closed'))
             if f['by'] is None:
                 who = t('findings_legacy', not_reported=t('not_reported'))
-            elif f['by'] in (CI, *AUTHORITIES):
+            elif f['by'] in (CI, INTEGRITY, *AUTHORITIES):
                 who = f'`{f["by"]}`' + (f' (`{f["author"]}`)' if f.get('author') else '')
             else:
                 who = t('findings_round', by=f['by'], round=f['round'])
