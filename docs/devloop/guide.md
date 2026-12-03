@@ -793,7 +793,35 @@ change: the start order is still that of the priority labels, and the direction 
 the prompts of the implementer, the reviewers, the readiness check or the conclave. Without
 `[direction]` the roles behave as before: the priorities are those of the operator's labels.
 
-### Choosing the implementer
+### Choose who works on an issue or a PR
+
+Who does each job is chosen in one model for every role
+([ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md)): the agents the configuration admits
+to the role, the default of the project, and the choice for one issue or one PR. The table shows
+what exists today; the later steps of the ADR add the commands `/devloop agent …`, the `rev:`
+labels and the default at runtime, each in its row.
+
+| Role | Agents admitted (configuration key) | Choice for an issue or a PR (command and label) | Default at runtime (command) | Who may choose | When it holds | Constraints |
+|---|---|---|---|---|---|---|
+| Implementer | `roles.implementer`, the keys of `[roles.implementers]`, every `<kind>-implementer` | label `impl:<kind>`; an area label of `[roles.implementers]`; no command | none: the overlay and a restart | the trusted users; the supervisor on the issues of trusted users and of devloop's apps; never the coordinator | at the takeover, recorded in the `request` record and in the PR marker; a later label does not change the implementer of an open PR | the key serves the role; the agent is configured; not the same agent as the readiness check; one `impl:` label, areas that agree |
+| Reviewers | `roles.reviewers` (or `roles.reviewer`), with `[review_policy]` | none | none: the overlay and a restart; an open round keeps its reviewers | the operator, in the configuration | at each round, in its receipt; a round keeps its reviewers until it ends | the independence can be verified (at level 1 without `provider_quorum` the implementer is known; at level 2 and with `provider_quorum` every marker records who wrote the code); the key serves the role; the agent is configured; no reviewer signs with a role app; not the same agent as the implementer (level 1 without `provider_quorum`: the profile of the PR marker and the implementer's key) or as an author of the PR (level 2, or with `provider_quorum`); at level 2 two distinct reviewers independent of every author; `provider_quorum`; `fallback_provider_ban` |
+| Readiness check | `preflight` | none | none: the overlay and a restart | the operator, in the configuration | before each takeover | a reviewer key or a key without a role, never a key that may implement |
+| Advisory reviewer | `review_policy.advisory_reviewer` | none | none: the overlay and a restart | the operator, in the configuration | on a PR in `agent:needs-operator` | a reviewer key or a key without a role; outside the quorum |
+| Findings-only reviewer | `review_policy.findings_reviewer` | none | none: the overlay and a restart | the operator, in the configuration | each level 2 round of a PR signed with the implementer app | the same agent as the implementer, another model, outside the pool and the quorum |
+| Conclave | `conclave` | none | none: the overlay and a restart | the operator, in the configuration | on a block | three distinct agents, never an implementer key |
+| Supervisor | `[roles.supervisor]` (or `roles.supervisor`) | none | `devloop role switch supervisor`, a command of the host | the operator, on the host | from the restart of its session | a CLI ready for the user of the role |
+| Coordinator | `[roles.coordinator]` | none | `devloop role switch coordinator`, a command of the host | the operator, on the host | from the restart of its session | a CLI ready for the user of the role |
+| Host agent | the session of the host | none | `devloop role switch host`, a command of the host | the operator, on the host | from the restart of its session | a CLI ready for the user of the role |
+
+The takeover, the selection of the reviewers and the review turn evaluate these constraints with
+one function, with the data each of them reads (ADR 0012, P12-1): a choice that breaks one sends
+the issue to the operator as `configuration` at the takeover, and leaves the PR without
+reviewers, for the operator, at the round. `devloop status` shows, for each ready issue and each
+open PR, the implementer and the reviewers in effect, the source of the choice (`label`, `area`,
+`default`) and its scope, the issue or the PR only, or the whole project
+([Implementer and reviewers in `devloop status`](reference.md#implementer-and-reviewers-in-devloop-status)).
+`devloop role switch` changes the overlay with a copy, restarts the service and the session of
+the role ([Role setups of a project](#role-setups-of-a-project)).
 
 Every issue goes to `roles.implementer` unless a label chooses another (#407, ADR 0005, D7): an
 `impl:<kind>` label (`impl:codex`) gives it to the key `<kind>-implementer`, and prevails; an

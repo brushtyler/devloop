@@ -11,6 +11,7 @@ these names: import them from here.
 from dataclasses import dataclass, field, replace
 
 from .budget import BUDGET
+from .choice import AREA, CONFIGURED, DEFAULT, IMPLEMENTER, LABEL, PREFLIGHT, check
 from .config import IMPLEMENTER_LABEL
 from .i18n import ENGLISH, Catalog
 from .policy import PARALLEL_CANCEL, SEQUENTIAL, receipt_of
@@ -29,6 +30,8 @@ TEXTS = Catalog(
         'not_configured': ('the label `{label}` chooses the implementer `{agent}`, which is not '
                            'configured'),
         'many_areas': 'the area labels of the issue lead to different implementers: {mapped}',
+        'same_agent': ('the implementer chosen (`{agent}`, {why}) is the same agent as the '
+                       'readiness check (`{preflight}`)'),
         'round_requested': ('review after a correction {who} asked with `/devloop fix` on an '
                             'approved head'),
         'round_resync': 'review of an approved head, moved only by a sync without conflicts',
@@ -55,6 +58,8 @@ TEXTS = Catalog(
         'not_configured': ('la label `{label}` sceglie l\'implementer `{agent}`, che non è '
                            'configurato'),
         'many_areas': 'le label di area dell\'issue portano a implementer diversi: {mapped}',
+        'same_agent': ('l\'implementer scelto (`{agent}`, {why}) è lo stesso agent del controllo '
+                       'di prontezza (`{preflight}`)'),
         'round_requested': ('review dopo una correzione chiesta da {who} con `/devloop fix` su '
                             'un head approvato'),
         'round_resync': 'review di un head approvato, spostato solo da una sync senza conflitti',
@@ -439,15 +444,25 @@ def issue_priority(labels, events, trusted_users, priority_labels=()):
 def implementer_choice(cfg, labels, labeled, admitters):
     """``(key, why, problem)``: the implementer of an issue at its takeover (ADR 0005, D7,
     #407), how it was chosen, and ``problem`` ('' when there is none, else why the choice is
-    the operator's, as a ``configuration`` escalation, and ``key`` None).
+    the operator's, as a ``configuration`` escalation, and ``key`` None). See
+    ``implementer_decision``, which also gives the source of the choice."""
+    return implementer_decision(cfg, labels, labeled, admitters)[:3]
+
+
+def implementer_decision(cfg, labels, labeled, admitters):
+    """``(key, why, problem, source)``: ``implementer_choice`` and the source of the choice
+    (``choice.LABEL``, ``AREA`` or ``DEFAULT``; '' with a problem), for the PR's marker and
+    ``devloop status`` (ADR 0012, P12-1).
 
     A label counts only while the issue has it and its latest ``labeled`` event (``labeled``:
     ``(label, login, at)``, oldest first) comes from one of ``admitters`` (``label_admitters``:
     the trusted users, and the supervisor on the issues of trusted users and of devloop's apps,
     as for the priority labels of #178). An ``impl:<kind>`` label chooses ``<kind>-implementer``
     and prevails; then the area labels of ``[roles.implementers]``; then ``roles.implementer``.
-    Two different ``impl:`` labels, an ``impl:`` label of an implementer not configured, or
-    areas that lead to different implementers are the operator's."""
+    Two different ``impl:`` labels and areas that lead to different implementers are the
+    operator's; so is an implementer that breaks a constraint of its choice (``choice.check``,
+    ADR 0012, section 3.7): an ``impl:`` label of an implementer not configured, or the same
+    agent as the readiness check (``preflight``)."""
     latest = {}
     for name, who, _ in labeled:
         latest[name] = who
@@ -455,24 +470,32 @@ def implementer_choice(cfg, labels, labeled, admitters):
     counted = {name for name in label_names(labels) if latest.get(name) in admitters}
     chosen = sorted(name for name in counted if name.startswith(IMPLEMENTER_LABEL))
     if len(chosen) > 1:
-        return None, '', t('many_labels', labels=', '.join(f'`{name}`' for name in chosen))
-    if chosen:
-        key = f'{chosen[0][len(IMPLEMENTER_LABEL):]}-implementer'
-        if key not in cfg.agents:
-            return None, '', t('not_configured', label=chosen[0], agent=key)
-        return key, t('why_label', label=chosen[0]), ''
+        return None, '', t('many_labels', labels=', '.join(f'`{name}`' for name in chosen)), ''
     mapped = {}
     for label, key in cfg.implementers:
         if label in counted:
             mapped.setdefault(key, []).append(label)
-    if len(mapped) > 1:
+    if chosen:
+        key, label = f'{chosen[0][len(IMPLEMENTER_LABEL):]}-implementer', chosen[0]
+        why, source = t('why_label', label=label), LABEL
+    elif len(mapped) > 1:
         return None, '', t('many_areas', mapped='; '.join(
             f'{", ".join(f"`{n}`" for n in names)} → `{key}`'
-            for key, names in sorted(mapped.items())))
-    if mapped:
+            for key, names in sorted(mapped.items()))), ''
+    elif mapped:
         (key, names), = mapped.items()
-        return key, t('why_area', labels=', '.join(f'`{n}`' for n in names)), ''
-    return cfg.implementer, 'default', ''
+        label, source = '', AREA
+        why = t('why_area', labels=', '.join(f'`{n}`' for n in names))
+    else:
+        key, why, label, source = cfg.implementer, 'default', '', DEFAULT
+    verdict = check(cfg, IMPLEMENTER, key)
+    if verdict:
+        return key, why, '', source
+    if verdict.rule == CONFIGURED and label:
+        return None, '', t('not_configured', label=label, agent=key), ''
+    if verdict.rule == PREFLIGHT:
+        return None, '', t('same_agent', agent=key, why=why, preflight=cfg.preflight), ''
+    return None, '', verdict.reason, ''
 
 
 def start_order(issue):

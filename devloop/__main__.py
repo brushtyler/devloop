@@ -1525,8 +1525,10 @@ def _command(parser, args, argv, command, timeout):
         for line in command_lines(cfg):  # #697: only warnings
             log(line)
         snap = dispatcher.snapshot()
+        reviews = {}
         for pr in snap.prs:
-            log(pr_status_line(pr, cfg, dispatcher.status_reviews(pr)))
+            reviews[pr.number] = dispatcher.status_reviews(pr)
+            log(pr_status_line(pr, cfg, reviews[pr.number]))
         # With the budget on (#393), the budget of the stories in progress; nothing when off.
         for line in dispatcher.budget_status(list(snap.working_issues)
                                              + [pr.issue for pr in snap.prs]):
@@ -1536,6 +1538,9 @@ def _command(parser, args, argv, command, timeout):
         planned = dispatcher._capacity(dry_run=True)
         log(pr_counts_line(snap, planned))
         for line in queue_lines(snap):
+            log(line)
+        # ADR 0012, P12-1: the implementer and the reviewers in effect, with source and scope.
+        for line in dispatcher.choice_lines(snap, reviews):
             log(line)
         for action in plan(snap, planned):
             log(f'next: {action.kind} #{action.number}'

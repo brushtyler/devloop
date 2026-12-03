@@ -3162,6 +3162,11 @@ in `config.toml`; ssdlc's overlay turns it on with `review_policy.advisory_revie
   (`configuration`), without a takeover. The key chosen is in the `request` record of the ledger
   and in the PR marker, and a label changed later does not change the implementer of an open PR:
   its fixes and syncs run with the key of its marker.
+- **One function for the constraints** (ADR 0012, P12-1). The takeover, the selection of the
+  reviewers and the review turn evaluate the constraints of the choice with one function
+  (`devloop/choice.py`), with the data each of them used before and the same outcomes and texts:
+  the table is in the guide,
+  [Choose who works on an issue or a PR](guide.md#choose-who-works-on-an-issue-or-a-pr).
 - **Startup.** Before `tick` and `run` devloop moves the memory of the unavailable models to the
   keys by role ([Memory of unavailable models](#memory-of-unavailable-models)), then stops when
   an open devloop PR (of this repository, by a trusted user or one of devloop's apps, on a devloop
@@ -3176,6 +3181,40 @@ in `config.toml`; ssdlc's overlay turns it on with `review_policy.advisory_revie
   the agents have keys by role, use 'codex-reviewer' …`. Both name the step of
   `ops/host/migrate.md`, "Chiavi per ruolo su un host attivo". The pin of a copy checks its
   configuration with the overlay, so the same error stops the pin, and the copy in use stays.
+
+#### Implementer and reviewers in `devloop status`
+
+Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) `devloop
+status` shows, after the queue of the ready issues, one `agents of` line for each ready issue, in
+start order, and one for each open devloop PR, with the implementer and the reviewers in effect, the
+source of each choice and its scope: `only #<issue>` for a choice that holds for that issue or PR
+only, `whole project` for one that holds for the whole project. The sources are `label` (an
+`impl:<kind>` label, scope the issue), `area` (an area label of `[roles.implementers]`) and
+`default` (`roles.implementer`, `roles.reviewers`), both with the whole project as scope;
+`command` and `runtime default` come with the later steps of the ADR.
+
+```text
+agents of issue #12: implementer codex-implementer, source label, scope only #12; reviewers from the pool codex-reviewer, agy-reviewer, source default, scope whole project: each round of the PR chooses among them
+agents of issue #15: implementer not determined, to the operator at the takeover: <why>; reviewers from the pool …
+agents of PR #34 (issue #10): implementer claude-implementer, source default, scope whole project; reviewers agy-reviewer (level 1, round 2), source default, scope whole project
+agents of PR #31 (issue #8): implementer claude-implementer, source not available; reviewers not chosen yet: the first round chooses them on the diff of the PR, from the pool codex-reviewer, agy-reviewer, source default, scope whole project
+```
+
+- **A ready issue.** The implementer is the one its takeover would choose now, with the labels
+  that count (those of the trusted users, and of the supervisor where its labels count), or why
+  the takeover would send it to the operator as `configuration`, with the text of that
+  escalation, in the project's [language](#language-of-the-texts). The reviewers are the pool in
+  order: each round of the PR chooses among them on the diff of the PR, so the pool is not
+  necessarily who will review.
+- **An open PR.** The implementer is the key of its marker, with the source and the scope the
+  marker records (`implementer_choice`, [protocol](protocol.md#pr-marker)); a PR opened before
+  P12-1 records none, and its source is `not available`: it is never deduced from the labels or
+  the configuration of now, which may have changed since the takeover. The reviewers are those
+  of the receipt of its latest round, with its level; before the first round, none is chosen
+  yet.
+
+Nothing in these lines is a decision: they read what the takeover and the round decide. The
+ready issues need one more read of GitHub each, their history, as at the takeover.
 
 ### Reviewers by provider and the third reviewer
 

@@ -357,6 +357,16 @@ ends with a hidden marker that records the issue, implementer and reviewer: text
 above it, but the marker must stay the last line. With `attempt_identity` on (#384) it also
 records the [attempt](#attempt-identity) of the PR, which the journal must confirm.
 
+Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) the marker of
+a new PR also records `implementer_choice`, `{source, scope}`: how the implementer was chosen at
+the takeover (`source`: `label` for an `impl:<kind>` label, `area` for an area label of
+`[roles.implementers]`, `default` for `roles.implementer`) and the scope of that choice
+(`scope`: `issue` for the label, which holds for that issue only; `project` for the area map
+and the default, which hold for the whole project). It is informative only: no receipt, approval
+or check depends on it, and [`devloop status`](reference.md#implementer-and-reviewers-in-devloop-status)
+shows it. A PR opened before P12-1 lacks it, and its source is shown as not available, never
+deduced from the labels or the configuration of now.
+
 ## Readiness check records
 
 The outcome is a comment on the issue, written with the checker's identity and header, whose
