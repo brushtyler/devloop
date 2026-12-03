@@ -212,6 +212,7 @@ interval_minutes = 60
 [agent_user]
 name = ""
 check = true
+turn_helper = ""
 
 # `devloop run` (issue #177): after three consecutive failed ticks the loop stops and the
 # dispatcher posts an alert on this issue; without it the alert goes only to the local log, and

@@ -28,7 +28,8 @@ in ``config.toml``; the ``state_dir`` ``.devloop`` of #563, which replaces the v
 ``GEMINI.md`` and ``AGENTS.override.md`` in ``operator_only_paths``, advisory GHSA-3xpr-v9h8-27jh;
 the model of ``agy-reviewer``, Gemini 4 Neon since agy retired Argon, recorded among the
 reviewers of the policy by its name and its level apart, and the patterns of a model agy does
-not know in ``unavailable_patterns``, #763, which change the policy version too). A change of ssdlc's own
+not know in ``unavailable_patterns``, #763, which change the policy version too; the
+``agent_user.turn_helper`` of #742, none by default). A change of ssdlc's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
 which change the policy version too; the entries ``ops/`` and ``docs/devloop/roles/`` of

@@ -19,6 +19,7 @@ from . import (activity, direction, events, follow, notify, pin, redact, report,
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
 from .agentuser import check as check_isolation
+from .turnunit import TurnUnitError, TurnUnits
 from .apps import DISPATCHER, FETCH, MERGER, AppAuth, Identities, find_key, repo_url
 from .config import (INSTALL_ROOT, PROJECT_CONFIG, AppConfig, Config, ConfigError, Reloader,
                      compose_sources, fingerprint, key_role, load_config,
@@ -582,9 +583,30 @@ def agent_user_of(cfg, factory=AgentUser):
     if not name:
         return None
     try:
+        if cfg.agent_user.turn_helper:  # the turns in transient units (ADR 0011, #742)
+            return factory(name, cli_denied=cfg.agent_user.cli_denied,
+                           turn_helper=cfg.agent_user.turn_helper)
         return factory(name, cli_denied=cfg.agent_user.cli_denied)
     except AgentUserError as exc:
         raise ConfigError(str(exc)) from exc
+
+
+def sweep_turn_units(agent_user, log=log):
+    """At the start of ``tick`` and ``run``, under the dispatcher's lock (ADR 0011, 1.3): the
+    turn units of the project that an earlier run left (a dispatcher killed, a restart of the
+    host stopped halfway) are stopped and removed with their ``/tmp`` through the helper
+    (``turnunit.TurnUnits.sweep``). A helper that cannot run, or a unit it cannot stop, stops
+    devloop (``SystemExit``): no turn starts beside processes of an earlier one. Nothing
+    without the turn units, or with a stand-in of the agent user."""
+    units = getattr(agent_user, 'units', None)
+    if not isinstance(units, TurnUnits):
+        return
+    try:
+        lines = units.sweep()
+    except TurnUnitError as exc:
+        sys.exit(f'devloop: {exc}')
+    for line in lines:
+        log(f'turn units: {line}')
 
 
 def check_agent_user(cfg, state, local_config, agent_user, log=log, me=None, git_dir=None,
@@ -1546,6 +1568,9 @@ def _command(parser, args, argv, command, timeout):
     with single_instance(state / 'dispatcher.lock') as lock, \
             (repo_lock(cfg) if acting else nullcontext()) as repo:
         hold_lock(dispatcher, lock.fileno(), repo.fileno() if repo is not None else None)
+        if acting:
+            # The turn units an earlier run left, under the lock, before any turn (ADR 0011).
+            sweep_turn_units(getattr(getattr(dispatcher, 'ws', None), 'agent_user', None))
         recorder = None
         if args.command in ('tick', 'run'):
             # The trace T1 of the configuration (ADR 0006, K1), under the lock: no record, no

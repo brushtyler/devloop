@@ -171,7 +171,9 @@ use (#494), and `cli_denied` (default `[]`, #517), entries of the list of the co
 directories of its CLIs may hold (`CLI_ALLOWED` in `devloop/agentuser.py`, written as there,
 such as `".codex/memories_1.sqlite*"`) that they may not hold on this host: the configuration
 only shortens the list, so an entry that is not in it stops devloop at startup, and a new one
-goes through a pull request. Every claude turn, with or without an agent user, gets
+goes through a pull request; and `turn_helper` (default `""`, off, #742), the absolute path of
+the root helper of the host that runs every turn and the test command in a transient systemd
+unit ([turn units](#turn-units)), which needs `name`. Every claude turn, with or without an agent user, gets
 `--settings` with the auto memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`,
 `autoMemoryEnabled: false`), and `--setting-sources user`: the settings of the project
 (`.claude/settings.json`, `.claude/settings.local.json`), whose hooks would run commands, are
@@ -1908,7 +1910,8 @@ devloop at startup (`review_policy.second_reviewer: unknown mode`).
   no other reviewer, the [findings-only reviewer](#findings-only-reviewer) included, and lacks
   no verdict: the supervisor's `/devloop rereview` (#491) is refused on it, and the failure of
   another reviewer of the same action does not escalate, except a failed step that
-  [prepares its copy](#preparing-the-worktree) (`prepare_failed`, #696).
+  [prepares its copy](#preparing-the-worktree) (`prepare_failed`, #696) and a turn, a cancelled
+  one included, whose [unit](#turn-units) is not proven closed (a critical `failure`, ADR 0011).
 - **The cancelled turn.** With `parallel_cancel` the dispatcher kills the whole process group of
   the second's turn (checked every second) and closes its record in the round's register with
   the outcome `cancelled`: not a `tool_failure`, not uncertain, not a review. No fallback model
@@ -2430,6 +2433,9 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
   the agent user (`sudo -u <name> /usr/bin/kill -KILL -- -<pgid>`), then as the dispatcher's
   user, which may signal only its own processes. The sudoers rule sets `!use_pty`, so that the
   command stays in the process group devloop started and the stall check sees its processes.
+  A process that leaves the group (its own session) is not reached: with `[agent_user]
+  turn_helper` the turns and the test command run in [turn units](#turn-units) instead, whose
+  whole cgroup is stopped.
 - **Files outside the worktree.** What a turn reads or writes besides its worktree is in
   `<state_dir>/agent-shared`, which the agent user enters but cannot write: the empty `gh` config
   (`gh-config`), the schema of each turn (`schemas/`, which it cannot write either; codex and agy
@@ -2514,8 +2520,10 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     check. Review, preflight, advisory and conclave copies stay as evidence when the turn
     reports that files could not be moved, including when the turn also failed for another
     reason. The review's refusal is a `configuration` escalation. The checks apply to the
-    worktree at the moment they run. Isolation from processes that survive a turn is outside
-    their scope.
+    worktree at the moment they run. With the [turn units](#turn-units) (#742) no process of a
+    turn survives it: the check after a turn runs once the unit is proven stopped with an empty
+    cgroup, and nothing of the turn writes any more. Without them, isolation from processes that
+    survive a turn is outside the scope of these checks.
   - **Before a worktree is replaced or removed.** Before devloop replaces a worktree, and before
     it removes one, including in `cleanup` and `gc`, it tries to collect each of
     these paths found on disk and any altered `.git` it can identify. It moves the entries
@@ -2635,6 +2643,95 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
   `ops/host/check-host.sh` checks it too.
 - **Transcripts.** The stall check and `devloop follow` read the session transcripts in the agent
   user's home.
+
+### Turn units
+
+With `[agent_user] turn_helper` set (#742, [ADR
+0011](../adr/0011-turni-in-unita-systemd-temporanee.md)), every turn of an agent CLI and the
+test command (the local tests, the selected modules, their retries and `[prepare] cmd`) run in a
+transient service of the system manager, `devloop-turn-<project>-<id>.service`, as the agent
+user: no process of a turn outlives it. `--version` and the startup checks stay with `sudo -u`,
+as above. The installation is the step of [ops/host/migrate.md, «I turni in unità systemd
+temporanee (#742)»](../../ops/host/migrate.md#i-turni-in-unità-systemd-temporanee-742); without
+the key everything runs as before.
+
+- **The helper.** `ops/host/turn-unit.sh`, installed by `ops/host/setup-agent-user.sh` as root's
+  `TURN_HELPER` with the parameters of the host, is the only one that talks to systemd. devloop
+  runs it with `sudo -n` (a sudoers rule for root, without `SETENV`) and closed arguments: `start
+  <id> <worktree> [--env NAME=VALUE]... -- <command>`, `stop <id>`, `status <id>` and `sweep`.
+  The worktree must be a directory under `<state_dir>/worktrees`; the command one of the three
+  CLIs of the agent user's `~/.local/bin` or `/usr/bin/bash`; the variables of the isolated
+  environment pass only with the names of `ENV_NAMES` in `devloop/turnunit.py` (the locale,
+  `GH_CONFIG_DIR`, the `GIT_*` variables of the isolation and the `GIT_CONFIG_*` of
+  `safe.directory`, the Bash limits of Claude Code, `PYTHONDONTWRITEBYTECODE`,
+  `DEVLOOP_PREPARE_CACHE`, …), since any user reads the environment of a unit with `systemctl
+  show`: it holds no secret. `PATH` (`AGENT_PATH`), `HOME`, `USER` and `LOGNAME` are the
+  helper's. The user, the limits and every property below are fixed by the helper, never by the
+  arguments.
+- **The unit.** `systemd-run --wait --pipe`: stdin, stdout and stderr of the turn pass to the
+  dispatcher as before, the exit status is the command's, and arguments are not expanded
+  (`--expand-environment=no`). Its properties: `User=` the agent user; `WorkingDirectory=` the
+  worktree; `NoNewPrivileges=yes` (`crontab`, `at`, `sudo` and setuid binaries give nothing);
+  `PrivatePIDs=yes` with `ProtectProc=invisible` and `ProcSubset=pid` (a `/proc` of its own: a
+  turn neither sees the processes of another turn nor reaches its `/tmp` or working directory
+  through `/proc/<pid>/root` and `/proc/<pid>/cwd`); `PrivateIPC=yes` and a private `/dev/shm`;
+  `/tmp` and `/var/tmp` bound from a directory of the turn on disk, `<state_dir>/turn-tmp/<unit>`
+  (`turn-tmp` is root's, `0700`; the two directories the agent user's, `0700`), created by the
+  helper before the unit and removed after it, whatever its result (D8: what a turn leaves in
+  `/tmp` reaches neither the next turn nor the turns in parallel, and it is not memory);
+  `InaccessiblePaths=` for the entries of `workspace.CLI_CONFIG` in every directory above the
+  worktree up to `/`, for the entries of `state_dir` but `worktrees`, `agent-shared` and
+  `turn-tmp`, and for the dispatcher's `key_dir`, whatever their permissions (only what exists
+  when the unit starts); `KillMode=control-group`, `SendSIGKILL=yes`, `TimeoutStopSec=10s`;
+  `MemoryHigh=`, `MemoryMax=` and `MemorySwapMax=` from `TURN_MEMORY_HIGH` (40%),
+  `TURN_MEMORY_MAX` (50%) and `TURN_SWAP_MAX` (0); `OOMPolicy=stop`; `Slice=devloop-turns.slice`,
+  whose `MemoryMax=` (`TURNS_MEMORY_MAX`, 75%) caps all the turns of the host together;
+  `PartOf=` the service of devloop, so that stopping it stops its turns.
+- **The end of a turn.** A timeout, a stall `abort` or a cancellation stops the unit through
+  the helper (`systemctl stop`): every process of its cgroup is killed, also one that opened a
+  session of its own, and the processes of the agent user cannot leave the cgroup of a system
+  service. Once the command ended, the helper reads `Result=`, makes sure the cgroup is empty,
+  removes the unit and the turn's `/tmp`, and writes one last line on stderr
+  (`devloop-turn-unit: unit=… result=… closed=…`), which devloop takes out of the output.
+- **The proof.** After every run, before the check of the files of the worktree, devloop asks
+  the helper (`status`) whether the unit is stopped with an empty cgroup, once more after a
+  `stop` if not. Without that proof the turn fails with `turnunit.TurnNotClosed`: its result is
+  not used, its worktree stays as it is, and the escalation is critical, class `failure`, with
+  the name of the unit. It is a condition of the host (constraint 5 of ADR 0001).
+- **Memory.** A unit stopped by the kernel's OOM killer (`Result=oom-kill`) fails the turn with
+  `agents.TurnMemoryExceeded`, a `tool_failure` whose reason says `stopped: over the memory
+  limit of the turn (TURN_MEMORY_MAX=…)`: no automatic retry and no fallback model (D4); its
+  uncommitted work is kept as for a timeout (#374). The retry is the operator's or the
+  supervisor's `/devloop retry`. A test command stopped so fails with the same reason in its
+  output.
+- **Processes.** The stall check and the measures of the tests (#761) read the processes of the
+  turn from the cgroup of its unit (`/sys/fs/cgroup/devloop.slice/devloop-turns.slice/<unit>`):
+  its leader, the PID 1 of the unit, from which every process of the unit descends.
+- **Sweep.** At the start of `tick` and `run`, under the dispatcher's lock and before any turn,
+  devloop runs the helper's `sweep`: the units of the project left by an earlier run (a
+  dispatcher killed, a restart of the host stopped halfway) are stopped and removed, with the
+  `/tmp` of the turns without a unit. A helper that cannot run, a list of the units that
+  `systemctl list-units` does not give, or a unit it cannot stop, stops devloop with the
+  helper's lines.
+- **Checks of the host.** `ops/host/check-host.sh` checks systemd 257 or later, the helper and
+  the slice as the parameters compose them, `turn-tmp` root's `0700` with no directory of a
+  finished turn, and the key in the overlay; without `--read-only` and `--dry-run` it starts
+  probe units with the helper: the three CLIs and the sandbox of codex, the test command, a
+  process detached with `setsid` that must not survive, `/tmp`, `/var/tmp` and `/dev/shm`
+  gone with the unit, `crontab` and `at` refused, an allocation over a small fixed probe limit
+  that must end in `Result=oom-kill` (`turn-unit.sh oom-probe`, so that the probe does not take
+  the memory of the host), and the adversarial probe of `/proc` between two units, which
+  proves the isolation only when the probing unit exits with 0, is closed and reports its
+  attempts on every process of the other one.
+- **Limits.** The home of the agent user (the files of its shell and other start-up files) and
+  `cron`/`at` beyond `NoNewPrivileges=` are the decisions D6 and D7 of the ADR, in a separate
+  issue. The worktrees of other turns stay reachable by their path on the host (ADR 0011, Q8);
+  an entry created above the worktree after the unit started is not hidden, only refused by the
+  permissions. The helper creates and removes the turn's `/tmp` relative to `turn-tmp`, checked
+  as root's `0700` once entered, never through a path the dispatcher's user can swap; the bind
+  itself names the path under `state_dir`, which the dispatcher's user owns, and systemd resolves
+  it when the unit starts: a swap in that moment would give the turn another directory as `/tmp`,
+  with the agent user's permissions only.
 
 ### The merger app
 

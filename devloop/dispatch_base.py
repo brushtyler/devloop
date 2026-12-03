@@ -71,6 +71,7 @@ from .outbox import SENT as PUBLISHED
 from .ports import summarize_checks
 from .supervision import HOST_TESTS, PREFLIGHT_DEFAULT
 from .testcost import BASE
+from .turnunit import TurnNotClosed
 from .workspace import PrepareFailed, WorkspaceError
 
 # The failed tests a record and its comment list at most; the count is always the whole.
@@ -309,6 +310,7 @@ class BaseMixin:
             self.log(f'  the base commit of the branch not checked out: {exc}')
             return None
         found = set()
+        unclosed = False
         try:
             # The base commit's own dependencies (#696), before its tests: without them every
             # test would fail there, and the failure would look like the base's.
@@ -327,8 +329,15 @@ class BaseMixin:
         except WorkspaceError as exc:
             self.log(f'  the failed tests not run on the base commit {base[:12]}: {exc}')
             return None
+        except TurnNotClosed:
+            # Its processes may still write (ADR 0011, 1.3): the copy stays as it is.
+            unclosed = True
+            self.log(f'  the copy {name} of the base commit is kept: the unit of its tests is '
+                     'not proven closed')
+            raise
         finally:
-            self.ws.remove(name)
+            if not unclosed:
+                self.ws.remove(name)
         only = [c for c in cases if c not in found]
         if only:
             self.log(f'  {len(only)} of {len(cases)} failed tests pass on the base commit '

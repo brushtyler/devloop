@@ -16,9 +16,10 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from .agentuser import SHARED_DIR, TMP, SharedDir, with_git_config
+from .agentuser import BASH, SHARED_DIR, TMP, SharedDir, with_git_config
 from .localtests import failed_cases, prepared_output
 from .testcost import SAMPLE_SECONDS, Meter
+from .turnunit import split_outcome
 
 # The opening and closing lines git writes around a conflict (`=======` alone also underlines
 # Markdown and reST headings, so it is not a reliable sign).
@@ -1949,12 +1950,21 @@ class Workspace:
         if user is not None:
             env = user.git_env(os.environ if env is None else env, path)
         kwargs = {'env': env} if env is not None else {}
-        if user is not None:
+        # With the turn units of the host (ADR 0011, D2, #742) the command runs in a unit of
+        # its own, with a private /tmp: no temporary directory of the tests is needed.
+        units = getattr(user, 'units', None)
+        turn_id = None
+        if units is not None:
+            turn_id = units.new_id()
+            argv = units.command(turn_id, path, env, [BASH, '-c', command])
+            if run is run_in_group:
+                kwargs['kill'] = lambda _pgid: units.stop(turn_id)
+        elif user is not None:
             argv = user.shell(command)
             if run is run_in_group:
                 kwargs['kill'] = user.kill_group
         tmp = None
-        if self.private_tmp:
+        if self.private_tmp and units is None:
             tmp = (self._agent_tmp() if user is not None
                    else tempfile.mkdtemp(prefix='devloop-tests-'))
             kwargs['env'] = dict(os.environ if env is None else env, TMPDIR=tmp)
@@ -1963,7 +1973,8 @@ class Workspace:
         self._measures[str(path)] = None
         meter = Meter()
         if run is run_in_group:
-            kwargs.update(watch=meter.sample, watch_interval=SAMPLE_SECONDS)
+            sample = meter.sample if units is None else units.watching(turn_id, meter.sample)
+            kwargs.update(watch=sample, watch_interval=SAMPLE_SECONDS)
         done, timed_out = None, False
         try:
             try:
@@ -1972,6 +1983,10 @@ class Workspace:
             except subprocess.TimeoutExpired:
                 timed_out = True
                 return None
+            finally:
+                if units is not None:
+                    # The proof (ADR 0011, 1.3): no process of the command writes any more.
+                    units.prove_closed(turn_id, 'the command')
         finally:
             self._measures[str(path)] = meter.finish(getattr(done, 'returncode', None),
                                                      timeout=timed_out)
@@ -1979,6 +1994,13 @@ class Workspace:
                 self._remove_agent_tmp(tmp)
             elif tmp is not None:
                 shutil.rmtree(tmp, ignore_errors=True)
+        if units is not None:
+            stderr, outcome = split_outcome(done.stderr)
+            if outcome is not None and outcome.oom:
+                # Stopped for memory (ADR 0011, D2): it fails with the reason in its output.
+                stderr += f'\ndevloop: the command was {outcome.memory_text()}\n'
+            code = done.returncode or (1 if outcome is not None and outcome.oom else 0)
+            done = subprocess.CompletedProcess(done.args, code, done.stdout, stderr)
         return done
 
     def measures(self, path):

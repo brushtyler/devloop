@@ -279,6 +279,7 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, COORDINATOR_DELEGAT
 from .testcost import FULL, PREPARE, RETRY, SELECTION
 from .testcost import merge as merge_measures
 from .testcost import run_record as cost_run
+from .turnunit import TurnNotClosed
 from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
@@ -2887,8 +2888,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._ping_alert(issue)
 
     def _run_action(self, action, prs):
-        """Run one action; a failure of an agent, ``gh``, git or trust escalates its issue or
-        PR and is returned. Any other exception propagates."""
+        """Run one action; a failure of an agent, ``gh``, git or trust, or a turn unit not
+        proven closed (ADR 0011, a critical ``failure``), escalates its issue or PR and is
+        returned. Any other exception propagates."""
         handler = getattr(self, f'_do_{action.kind}')
         # Recorded for `devloop status` while it runs, removed afterwards even on error.
         running = (self.activity.action(action.kind, action.number) if self.activity
@@ -2896,7 +2898,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         with running:
             try:
                 handler(prs.get(action.number) or action.number)
-            except (AgentError, GitHubError, WorkspaceError, UntrustedChange) as exc:
+            except (AgentError, GitHubError, WorkspaceError, UntrustedChange,
+                    TurnNotClosed) as exc:
                 self.log(f'  failed: {exc}')
                 self._escalate_failure(action, prs.get(action.number), exc)
                 return exc
@@ -4331,17 +4334,23 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         turns that judge, fix or sync it; after it, whatever its outcome, the ones it changed
         are added to ``instructions.changed`` and all of them are set back as the first
         invocation found them in the index (``instructions.saved``), before anything is tested,
-        committed or pushed. Nothing without ``instructions``."""
+        committed or pushed. Nothing without ``instructions``. Nothing after a turn whose unit is
+        not proven closed (``TurnNotClosed``, ADR 0011, 1.3): its processes may still write, and
+        the worktree stays as it is, neither its commits recomposed nor its files set back."""
         if instructions is None:
             yield
             return
         if instructions.saved is None:
             instructions.saved = self.ws.saved_instructions(path)
         state = self.ws.base_instructions(path, instructions.head, instructions.saved)
+        unclosed = False
         try:
             yield
+        except TurnNotClosed:
+            unclosed = True
+            raise
         finally:
-            for name in self.ws.head_instructions(path, state):
+            for name in () if unclosed else self.ws.head_instructions(path, state):
                 if name not in instructions.changed:
                     instructions.changed.append(name)
 

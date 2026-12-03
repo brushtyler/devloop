@@ -1953,6 +1953,123 @@ passo sull'host](#ogni-cambio-con-un-passo-sullhost)), per il progetto i cui par
 --previous <parametri>`), che rimette i file di prima dalla stessa revisione; poi gli stessi
 riavvii. `<parametri di prima>` è la copia a parte del passo 1, rimasta com'era.
 
+## I turni in unità systemd temporanee (#742)
+
+Il passo sull'host di #742, secondo l'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)
+(decisioni D1-D5 e D8). Con la chiave `[agent_user] turn_helper` nell'overlay, devloop avvia ogni
+turno delle CLI degli agent e il comando dei test con l'helper di root dell'host, in un'unità
+systemd temporanea `devloop-turn-<progetto>-<id>.service` nella slice `devloop-turns.slice`:
+alla fine del turno il cgroup si chiude e nessun processo del turno sopravvive, l'unità ha un
+`/tmp` e un `/var/tmp` suoi su disco sotto `$STATE_DIR/turn-tmp` (rimossi alla sua fine, anche
+dopo un arresto per memoria o per timeout), un `/dev/shm`, un namespace dei PID e un `/proc` suoi,
+e un limite di memoria. Il modello è nella
+[reference](../../docs/devloop/reference.md#turn-units).
+
+Il passo aggiunge, con `setup-agent-user.sh`:
+
+- **l'helper** `TURN_HELPER` (per default `/usr/local/sbin/devloop-turn-unit`, con `PROJECT`
+  `-<progetto>`), 755 di root, composto da `ops/host/turn-unit.sh` con i parametri del progetto;
+- **la regola** nel sudoers dell'utente degli agent (`AGENT_SUDOERS_FILE`): l'utente devloop avvia
+  l'helper come root, senza `SETENV`;
+- **la slice** `devloop-turns.slice` in `SYSTEMD_DIR`, una per host, con `TURNS_MEMORY_MAX`, e
+  `systemctl daemon-reload`;
+- **la directory** `$STATE_DIR/turn-tmp`, 700 di root, dei `/tmp` dei turni.
+
+I parametri nuovi hanno i default della decisione D3 (`TURN_MEMORY_HIGH=40%`,
+`TURN_MEMORY_MAX=50%`, `TURN_SWAP_MAX=0`, `TURNS_MEMORY_MAX=75%`, `ops/params.env.example`): si
+scrivono in `params.env` solo per un valore diverso. Il passo vuole **systemd 257 o successivo**
+(`PrivatePIDs=`, [Piattaforma verificata](../README.md#piattaforma-verificata)): con una versione
+precedente `check-host.sh` lo segnala come errore, e il passo si ferma prima di scrivere la chiave.
+
+devloop mergia la PR di #742 come le altre, ma non fa il pin automatico di quel commit né dei
+successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)). Senza la chiave il codice nuovo avvia i turni con
+`sudo -u` come prima: il pin a mano si fa prima di scrivere la chiave, che il codice di prima
+rifiuterebbe.
+
+Fuori da questo passo: la home sigillata (D6) e `cron`/`at` (D7), in un'issue a parte.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #742), dentro la manutenzione
+dell'host, **per ogni progetto dell'host** con l'utente degli agent, con il suo file di parametri
+`<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **il loop fermo**: `systemctl stop <SERVICE_NAME>` (con la manutenzione aperta è già fermo).
+   Nessun turno deve girare durante il passo;
+
+2. **l'helper, la slice, la directory e il sudoers**, prima con `--dry-run`. Le azioni nuove
+   sono la scrittura di `TURN_HELPER` e della slice, il `systemctl daemon-reload`, la directory
+   `turn-tmp` e il sudoers con la regola dell'helper; fra le cose da fare a mano, la chiave
+   `[agent_user] turn_helper` (passo 5). Una riga `da fare a mano: systemd <versione>` vuol dire
+   una versione precedente alla 257: ci si ferma e si chiede all'operatore. Un'altra azione che il
+   passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si ferma e si chiede
+   all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri>
+   ```
+
+   Se il progetto ha il coordinatore, anche la sua copia di root di `ops/`, da cui esegue
+   `check-host.sh --read-only`: le sole azioni nuove sono le copie di `host/turn-unit.sh` e di
+   `host/devloop-turns.slice`, i modelli che `check-host.sh` confronta con l'helper e la slice.
+   Senza, `check-host.sh` segnala come errore i due file che mancano nella copia:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta come root, `devloop --project <progetto> pin
+   origin/main` (il comando dell'host); senza, come utente `DEVLOOP_USER`, `devloop pin
+   origin/main`. Il servizio resta fermo;
+
+4. **la verifica e le prove** (passi 3.7 e 3.8 dell'ADR): `check-host.sh` avvia con l'helper le
+   unità di prova (le CLI e la sandbox di codex, il comando dei test, un processo staccato con
+   `setsid`, `/tmp`, `/var/tmp` e `/dev/shm`, `crontab` e `at`, la memoria, la prova avversaria del
+   `/proc` fra due unità) e controlla i file:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Nel passo *Turni in unità systemd temporanee* l'unico `ERRORE` atteso è quello della chiave
+   che manca nell'overlay. Ogni altro `ERRORE` del passo, una prova compresa, ferma il passo: la
+   chiave non si scrive, e si torna all'operatore (ADR 0011, Q1 e Q9). Il loop può ripartire
+   senza la chiave, con i turni come prima (passo 6);
+
+5. **la chiave**, solo dopo le prove riuscite e dopo il pin del passo 3, nell'overlay
+   `<STATE_DIR>/config.local.toml`, nella tabella `[agent_user]` che già nomina l'utente degli
+   agent, con il valore di `TURN_HELPER` (il default, o quello dei parametri):
+
+   ```toml
+   [agent_user]
+   turn_helper = "/usr/local/sbin/devloop-turn-unit"
+   ```
+
+   Poi `check-host.sh` di nuovo, senza nessun `ERRORE` nel passo;
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, e la verifica
+   della regola: il servizio `active`, e in `run.log` dello `state_dir` nessun `Traceback` né
+   `ALERT:`. Un `devloop: the helper of the turn units … sweep failed` all'avvio vuol dire che
+   l'helper non gira come root dal sudoers, o che un'unità rimasta non si ferma: lo si dice
+   all'operatore.
+
+**I limiti di memoria cambiati dopo** si applicano con [Applicare un parametro cambiato
+(#740)](#applicare-un-parametro-cambiato-740): `apply-params.sh` rigenera l'helper e la slice
+(`TURN_MEMORY_HIGH`, `TURN_MEMORY_MAX`, `TURN_SWAP_MAX`, `TURNS_MEMORY_MAX`), a loop fermo. Un
+turno legge i limiti dell'helper al suo avvio.
+
+**Rollback**: la chiave `turn_helper` si toglie dall'overlay **prima** del pin della copia di
+prima, che la rifiuterebbe; poi il pin della copia di prima. L'helper, la slice, la directory e la
+regola del sudoers possono restare: senza la chiave devloop non li usa. Per toglierli,
+`setup-agent-user.sh` dal checkout della versione di prima riscrive il sudoers senza la regola;
+l'helper (`TURN_HELPER`), la slice (con `systemctl daemon-reload`) e la directory `turn-tmp` si
+rimuovono a mano, a loop fermo.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

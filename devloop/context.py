@@ -20,6 +20,7 @@ from .planning import FIX_COMMAND
 from .ports import Tracker
 from .review import CI, FINDING_COMMAND, finding_key, findings_only, owner_of
 from .supervision import DECIDE
+from .turnunit import TurnNotClosed
 from .workspace import PrepareFailed
 
 PROMPT_DIR = Path(__file__).resolve().parent / 'prompts'
@@ -560,7 +561,12 @@ def _review_failure(failures):
     failed: the only one, or one that lists them all when every one is an agent failure. A
     failed step that prepares a reviewer's copy (``PrepareFailed``, #696) comes first, whatever
     failed for the others: it is a critical escalation to the operator, with its output. Then
-    one refused for the configuration of the CLIs (``_cli_state_refused``)."""
+    one refused for the configuration of the CLIs (``_cli_state_refused``). Before them all, a
+    turn whose unit is not proven closed (``TurnNotClosed``, ADR 0011): a critical condition
+    of the host, never folded into the failures of the others."""
+    unclosed = [exc for _, exc in failures if isinstance(exc, TurnNotClosed)]
+    if unclosed:
+        return unclosed[0]
     prepare = [exc for _, exc in failures if isinstance(exc, PrepareFailed)]
     if prepare:
         return prepare[0]

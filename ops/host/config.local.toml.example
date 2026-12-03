@@ -86,6 +86,10 @@
 # Voci della lista del codice che le directory delle CLI non possono contenere su questo host
 # (#517): l'overlay può solo toglierne, mai aggiungerne.
 # cli_denied = [".codex/memories_1.sqlite*"]
+# L'helper di root che avvia ogni turno e il comando dei test in un'unità systemd temporanea
+# (ADR 0011, #742): TURN_HELPER di params.env, installato da setup-agent-user.sh; si scrive dopo
+# le prove di check-host.sh (ops/host/migrate.md, «I turni in unità systemd temporanee (#742)»).
+# turn_helper = "/usr/local/sbin/devloop-turn-unit"
 
 # Le revisioni consultive delle PR che arrivano all'operatore (#369), con il terzo reviewer.
 # [review_policy]
