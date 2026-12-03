@@ -2072,6 +2072,50 @@ regola del sudoers possono restare: senza la chiave devloop non li usa. Per togl
 l'helper (`TURN_HELPER`), la slice (con `systemctl daemon-reload`) e la directory `turn-tmp` si
 rimuovono a mano, a loop fermo.
 
+### Un host con l'helper di prima (#810)
+
+Con #810 l'unità del turno passa da `ProcSubset=pid` a `ProcSubset=all` (ADR 0011, sezione 1.6 e
+D8): con `pid` il `/proc` dell'unità non ha `/proc/sys`, e la sandbox di codex non parte. La prova
+di `check-host.sh` usa la forma attuale del comando, `codex sandbox`, e verifica il confinamento:
+una scrittura nel worktree dell'unità deve riuscire, una fuori deve fallire. Su un host dove
+l'helper di #742 è già installato, `check-host.sh` segnala l'helper diverso dal modello finché
+non si riscrive.
+
+Come root, dal checkout dell'operatore aggiornato con il merge di #810, dentro la manutenzione
+dell'host, **per ogni progetto dell'host** con l'utente degli agent, con il suo file di
+parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **il loop fermo**, come al passo 1 dei comandi qui sopra;
+2. **l'helper**: `setup-agent-user.sh`, prima con `--dry-run`. L'unica azione nuova attesa è la
+   scrittura di `TURN_HELPER`; un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore. Se il progetto ha il
+   coordinatore, anche `setup-coordinator.sh`, con le sole copie di `host/check-host.sh` e
+   `host/turn-unit.sh` come azioni nuove:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri>
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, come al passo 3 dei comandi qui sopra;
+4. **la verifica e le prove**:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Nel passo *Turni in unità systemd temporanee* servono le righe `ok: la sandbox di codex si
+   attiva in un'unità dell'helper` e `ok: un'unità non vede i processi di un'altra, né il suo /tmp
+   e il suo worktree attraverso /proc`. L'unico `ERRORE` atteso è quello della chiave che manca
+   nell'overlay, se non è ancora scritta. Ogni altro `ERRORE` del passo, una prova compresa, ferma
+   il passo: la chiave non si scrive, e si torna all'operatore (ADR 0011, Q1);
+5. **la chiave**, se manca, come al passo 5 dei comandi qui sopra, poi `check-host.sh` di nuovo,
+   senza nessun `ERRORE` nel passo;
+6. **la fine della manutenzione**, come al passo 6 dei comandi qui sopra.
+
 ## La home sigillata e cron e at dell'utente degli agent (#792)
 
 Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)

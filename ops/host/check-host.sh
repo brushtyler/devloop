@@ -1661,6 +1661,73 @@ proc_probe_verdict() {
         ok "un'unità non vede i processi di un'altra, né il suo /tmp e il suo worktree attraverso /proc"
     fi
 }
+# CODEX_SANDBOX_PROBE: lo script di bash dell'unità della prova della sandbox di codex (#810), con
+# argomenti l'eseguibile di codex e un secondo worktree di prova, fuori da quello dell'unità.
+# Prima il controllo: fuori dalla sandbox l'utente degli agent scrive in quel worktree, quindi un
+# rifiuto dentro la sandbox viene dalla sandbox, non dai permessi. Poi codex esegue nella sua
+# sandbox, come nei turni (workspace-write), una scrittura nel worktree dell'unità, che deve
+# riuscire, e una nell'altro, che deve fallire. Le forme del comando in ordine: `codex sandbox`
+# (codex 0.169 e successivi), poi le due di prima come riserva; vale la prima che esegue la prova.
+# La forma attuale non ha più --full-auto (codex 0.169 lo rifiuta): workspace-write lo dà
+# l'override di configurazione -c, un'opzione di codex prima del sottocomando, che vale per tutti i
+# sottocomandi. Le due di prima lo prendono invece da --full-auto: senza, sono in sola lettura,
+# qualunque sia la configurazione. Un'opzione che codex ignora non dà un falso ok: in sola lettura
+# la scrittura nel worktree fallisce, e la prova con lei.
+# Le righe della prova sono composte da printf: un messaggio di codex che ripete gli argomenti non
+# le contiene.
+CODEX_SANDBOX_PROBE='
+codex=$1 outside=$2
+{ : >"$outside/devloop-sandbox-control" && rm -f -- "$outside/devloop-sandbox-control"; } 2>/dev/null \
+    || { echo sandbox-control-failed; exit 21; }
+try() {
+    local form=$1 out status
+    shift
+    out=$("$codex" "$@" -- /usr/bin/bash -c '"'"'
+        printf "sandbox:%s\n" start
+        { echo in >devloop-sandbox-in; } 2>/dev/null && printf "sandbox:%s\n" in
+        { echo out >"$1/devloop-sandbox-out"; } 2>/dev/null && printf "sandbox:%s\n" out
+        printf "sandbox:%s\n" done'"'"' probe "$outside" </dev/null 2>&1)
+    status=$?
+    if printf "%s\n" "$out" | grep -qx "sandbox:start"; then
+        printf "%s\n" "$out" | grep -x "sandbox:[a-z]*"
+        echo "sandbox-form:$form"
+        echo "sandbox-status:$status"
+        exit 0
+    fi
+    echo "sandbox-try:${form// /-}:$status"
+}
+try sandbox -c "sandbox_mode=\"workspace-write\"" sandbox
+try "sandbox linux" sandbox linux --full-auto
+try "debug landlock" debug landlock --full-auto
+exit 22'
+# codex_sandbox_verdict IN OUT: il giudizio della prova della sandbox di codex dall'esito della sua
+# unità (TURN_STATUS, TURN_LINE, TURN_OUT di turn_run) e da ciò che l'host trova dopo: IN 1 se il
+# file della scrittura nel worktree dell'unità c'è, OUT 1 se c'è quello della scrittura fuori. La
+# sandbox si attiva e confina solo se una forma del comando ha eseguito la prova fino in fondo,
+# con l'uscita 0 di codex, la scrittura dentro riuscita e quella fuori rifiutata.
+codex_sandbox_verdict() {
+    local in=$1 outside=$2 tries
+    if printf '%s\n' "$TURN_OUT" | grep -qx 'sandbox:out' || [ "$outside" = 1 ]; then
+        fail "la sandbox di codex non confina: una scrittura fuori dal worktree riesce; codex non gira mai senza sandbox (ADR 0006, D4); il passo si ferma e torna all'operatore (ADR 0011, Q1)"
+        return
+    fi
+    if printf '%s\n' "$TURN_OUT" | grep -qx 'sandbox-control-failed'; then
+        fail "la prova della sandbox di codex non parte: l'utente degli agent non scrive nel secondo worktree di prova nemmeno fuori dalla sandbox, e il confinamento non si prova"
+        return
+    fi
+    if [ "$TURN_STATUS" != 0 ] || [[ $TURN_LINE != *' closed=yes '* ]] \
+        || ! printf '%s\n' "$TURN_OUT" | grep -qx 'sandbox:done' \
+        || ! printf '%s\n' "$TURN_OUT" | grep -qx 'sandbox-status:0'; then
+        tries=$(printf '%s\n' "$TURN_OUT" | grep -E '^sandbox-(try|form|status):' | tr '\n' ' ')
+        fail "la sandbox di codex non si attiva in un'unità dell'helper (uscita $TURN_STATUS; ${tries:-nessuna forma del comando}; ${TURN_LINE:-$NO_LINE}): codex non gira mai senza sandbox (ADR 0006, D4); il passo si ferma e torna all'operatore (ADR 0011, Q1)"
+        return
+    fi
+    if ! printf '%s\n' "$TURN_OUT" | grep -qx 'sandbox:in' || [ "$in" != 1 ]; then
+        fail "la sandbox di codex non lascia scrivere il worktree: i turni di codex non scriverebbero (ADR 0011, Q1)"
+        return
+    fi
+    ok "la sandbox di codex si attiva in un'unità dell'helper: scrive nel worktree, non fuori (#426, #810)"
+}
 # turn_dir: un worktree di prova di $DEVLOOP_USER sotto $STATE_DIR/worktrees, con le ACL di
 # default che vi danno la scrittura all'utente degli agent. Il percorso va in TURN_DIR, e in
 # TURN_DIRS, che la fine delle prove rimuove: non si chiama in una sostituzione di comando, la cui
@@ -1689,12 +1756,13 @@ turn_probes() {
     done
     exe=$AGENT_HOME/.local/bin/codex
     if [ -x "$exe" ]; then
-        turn_run "$(turn_id)" "$dir" "$exe" sandbox linux /usr/bin/true
-        [ "$TURN_STATUS" = 0 ] || turn_run "$(turn_id)" "$dir" "$exe" debug landlock /usr/bin/true
-        if [ "$TURN_STATUS" = 0 ]; then
-            ok "la sandbox di codex si attiva in un'unità dell'helper (#426)"
+        if turn_dir; then
+            turn_run "$(turn_id)" "$dir" /usr/bin/bash -c "$CODEX_SANDBOX_PROBE" probe "$exe" "$TURN_DIR"
+            codex_sandbox_verdict "$([ -e "$dir/devloop-sandbox-in" ] && echo 1 || echo 0)" \
+                "$([ -e "$TURN_DIR/devloop-sandbox-out" ] && echo 1 || echo 0)"
+            rm -f -- "$dir/devloop-sandbox-in"
         else
-            fail "la sandbox di codex non si attiva in un'unità dell'helper (uscita $TURN_STATUS): codex non gira mai senza sandbox (ADR 0006, D4); il passo si ferma e torna all'operatore (ADR 0011, Q1)"
+            fail "non riesce a creare il worktree di prova della sandbox di codex"
         fi
     fi
     # Il comando dei test: un processo staccato con setsid non sopravvive all'unità; /tmp e

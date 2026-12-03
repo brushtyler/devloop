@@ -130,13 +130,16 @@ plan_start() {
     hidden+=(-p "InaccessiblePaths=$(quoted "$KEY_DIR")")
     [[ $TMP_DIR != *[[:space:]:\\]* ]] \
         || die "lo state_dir contiene spazi, ':' o '\\': i /tmp dei turni non si montano"
+    # ProcSubset=all, non pid (#810): bwrap, la sandbox di codex, legge /proc/sys per il suo
+    # namespace utente. I processi degli altri turni restano fuori dal /proc dell'unità per
+    # PrivatePIDs=yes (ADR 0011, sezione 1.6).
     CMD=(systemd-run --quiet --wait --pipe --expand-environment=no --service-type=exec
          --unit="$UNIT" --slice="$SLICE" --uid="$AGENT_USER" --gid="$group"
          --working-directory="$WORKDIR"
          -p "Description=devloop turn $id"
          -p "PartOf=$SERVICE"
          -p NoNewPrivileges=yes
-         -p PrivatePIDs=yes -p ProtectProc=invisible -p ProcSubset=pid
+         -p PrivatePIDs=yes -p ProtectProc=invisible -p ProcSubset=all
          -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777
          -p "BindPaths=$TMP_DIR/tmp:/tmp $TMP_DIR/var-tmp:/var/tmp"
          -p KillMode=control-group -p SendSIGKILL=yes -p "TimeoutStopSec=$STOP_TIMEOUT"
