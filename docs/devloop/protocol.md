@@ -1762,8 +1762,9 @@ their format does not change. The journal is append-only, one JSON event per lin
   the state: a command whose change cannot be written here is refused, and the runtime default
   stays as it was; a change written here for a command not answered yet is completed as
   recorded, without a second event. A runtime default lapses even when its event cannot be
-  written: the log says so, and the event is tried again while the comment of the lapse is not
-  published.
+  written: the log says so, and the entry stays marked as lapsed in `agent-defaults.json`, so
+  that each tick, a restart included, tries the event again, and the comment of the lapse while
+  it is not published, until both are recorded, without a second comment.
 - `config` (ADR 0006, R2, trace T1 of K1): the configuration the dispatcher read, at each start
   of `tick` and `run` (`when: start`, before any tick: a start whose record cannot be written
   stops devloop) and at each reload of `run` whose hashes differ from the last `config` event

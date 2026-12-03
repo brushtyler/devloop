@@ -72,7 +72,9 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   replaces (``replaces``) and with ``lapsed`` the ``cause``. A command's change is written here
   before the state of ``state_dir``: a change that cannot be recorded does not apply, and one
   recorded before a stop is completed at the restart as recorded. A runtime default lapses all
-  the same; its event is tried again until the comment that says so is published.
+  the same: its entry stays marked in ``state_dir``, and each tick tries its event again, and
+  the comment that says so while it is not published, until both are recorded, without a
+  second comment.
 
 With ``story_identity`` on (#363, ADR 0004, P2-3a) it also holds the stories, the unit of the
 budget:
