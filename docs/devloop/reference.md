@@ -1171,8 +1171,9 @@ description of the PR, the coverage map, `host_step` and `operator_step` are tit
 prompt as the author's claims, to verify on the diff. From the second round on it verifies the
 previous round's blocking findings first, then what changed since the head that round reviewed,
 while the trust policy is still assessed on the whole diff. The advisory review prompt keeps the
-rules that apply to it, its PR description titled the same way. They are rules of the prompts
-only: the schema of the findings and the verdicts do not change.
+rules that apply to it, its PR description titled the same way: since it cannot edit files, it
+names the test and the inverted condition with the reasoning, without the experiment. They are
+rules of the prompts only: the schema of the findings and the verdicts do not change.
 
 ### Documentation map
 

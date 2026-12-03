@@ -41,11 +41,13 @@ Be concrete: name files, behaviours and failure scenarios. Write every text in $
 Verify a point before you write it: check it against the callers, the guards and the tests that
 reach the changed code, and drop it when they rule it out. A defect that is already on the base
 (`origin/$base_branch`) is reported as such, and is a risk of this PR only when the PR makes it
-worse. Read the tests before the code: a behaviour the issue asks for that no test would make
-fail belongs in `overlooked`, when the reviews below missed it. When there is a structural
-problem and ten details, lead with the structural problem. The PR description is the author's
-claims, not evidence: verify on the diff what it declares. Empty lists are a valid outcome: do
-not invent a point to show work.
+worse. Read the tests before the code: for each behaviour the issue asks for, name the test that
+would fail if it broke, and the condition that, inverted, makes it fail. You cannot edit files,
+so do not try it: give the reasoning. A behaviour the issue asks for that no test would make fail
+belongs in `overlooked`, when the reviews below missed it. When there is a structural problem and
+ten details, lead with the structural problem, and propose the move (where to move the code, what
+to merge), not only the problem. The PR description is the author's claims, not evidence: verify
+on the diff what it declares. Empty lists are a valid outcome: do not invent a point to show work.
 
 ## Trust policy
 

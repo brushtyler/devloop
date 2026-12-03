@@ -114,9 +114,14 @@ class AdvisoryPromptTests(unittest.TestCase):
                           'when they rule it out.', text)
             self.assertIn('A defect that is already on the base (`origin/main`) is reported as '
                           'such, and is a risk of this PR only when the PR makes it worse.', text)
-            self.assertIn('a behaviour the issue asks for that no test would make fail belongs '
+            self.assertIn('Read the tests before the code: for each behaviour the issue asks '
+                          'for, name the test that would fail if it broke, and the condition '
+                          'that, inverted, makes it fail. You cannot edit files, so do not try '
+                          'it: give the reasoning.', text)
+            self.assertIn('A behaviour the issue asks for that no test would make fail belongs '
                           'in `overlooked`', text)
-            self.assertIn('lead with the structural problem', text)
+            self.assertIn('lead with the structural problem, and propose the move (where to '
+                          'move the code, what to merge), not only the problem.', text)
             self.assertIn("The PR description is the author's claims, not evidence: verify on "
                           'the diff what it declares.', text)
             self.assertIn('Empty lists are a valid outcome: do not invent a point to show work.',
