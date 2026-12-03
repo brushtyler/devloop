@@ -217,6 +217,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from . import agentlabels
 from .agentchoice import in_effect, mismatch_lines
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
@@ -1930,19 +1931,21 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         for a record without its label (ADR 0012, P12-2), which the next tick settles. The
         reviewers chosen for the issue or the PR (ADR 0012, P12-3): the set in effect with its
         source and scope, the set pending with what it lacks, and the ``rev:`` labels that do
-        not show the records (``reviewerchoice.status_lines``)."""
-        lines = []
+        not show the records (``reviewerchoice.status_lines``). Last, a line for each of these
+        issues and PRs whose choice in effect names an agent no longer admitted (ADR 0012, P12-4,
+        ``agentlabels.choice_lines``); ``unconfigured_choice_lines`` adds the other open
+        issues."""
+        lines, unconfigured = [], []
         for issue in sorted(snap.ready_issues, key=start_order):
             history = self.gh.issue_history(issue['number'])
-            comments = self.gh.issue_comments(issue['number'])
-            records = self._choice_records(comments)
-            reviewers = self._choice_records(comments, REVIEWERS)
+            records, reviewers, chosen, named = self._issue_choices(issue['number'])
+            unconfigured += named
             key, _, problem, source = implementer_decision(
                 self.cfg, issue.get('labels') or [], history['labeled'],
                 self._admitters(history['author']), in_effect(records))
             labels = label_names(issue.get('labels') or [])
             lines.append(issue_choice_line(self.cfg, issue['number'], key, problem, source,
-                                           reviewer_effect_set(reviewers)))
+                                           chosen))
             lines += mismatch_lines(issue['number'], records, labels)
             lines += reviewer_status_lines(issue['number'], 'issue', reviewers, labels)
         for pr in snap.prs:
@@ -1951,9 +1954,39 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             base = valid_reviewer_set(pr.meta.get(REVIEWER_CHOICE_FIELD))
             if pr.meta:
                 pr.reviewer_choice = reviewer_effect_set(reviewers, base)
+                unconfigured.extend(agentlabels.choice_lines(
+                    self.cfg, f'PR #{pr.number}',
+                    reviewers=(pr.reviewer_choice or {}).get('keys') or ()))
             lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews)))
             if pr.meta:
                 lines += reviewer_status_lines(pr.number, 'pr', reviewers, pr.labels, base)
+        return lines + unconfigured
+
+    def _issue_choices(self, number):
+        """``(records, reviewers, chosen, named)`` of issue ``number``: its ``agent-choice``
+        records of the implementer and of the reviewers, its set of reviewers in effect, and the
+        lines of ``status`` of its choices that name an agent no longer admitted (ADR 0012,
+        P12-4)."""
+        comments = self.gh.issue_comments(number)
+        records = self._choice_records(comments)
+        reviewers = self._choice_records(comments, REVIEWERS)
+        chosen = reviewer_effect_set(reviewers)
+        named = agentlabels.choice_lines(self.cfg, f'issue #{number}',
+                                         (in_effect(records) or {}).get('key'),
+                                         chosen['keys'] if chosen else ())
+        return records, reviewers, chosen, named
+
+    def unconfigured_choice_lines(self, names, skip=()):
+        """The lines of ``status`` of the open issues, other than those of ``skip`` (the ready
+        ones, which ``choice_lines`` covers), whose choice in effect names an agent no longer
+        admitted (ADR 0012, P12-4): those with the label of such an agent among ``names``, the
+        labels of the repository, as the projection of that choice."""
+        lines, seen = [], set(skip)
+        for name in agentlabels.unconfigured_labels(self.cfg, names):
+            for raw in self.gh.issues_with_label(name):
+                if raw['number'] not in seen:
+                    seen.add(raw['number'])
+                    lines += self._issue_choices(raw['number'])[3]
         return lines
 
     def status_reviews(self, pr):
@@ -5038,10 +5071,12 @@ def _trust_policy_lines(t, parts):
     return lines
 
 
-def ensure_labels(gh: Tracker, labels, review_policy=None, language=ENGLISH):
+def ensure_labels(gh: Tracker, labels, review_policy=None, language=ENGLISH, cfg=None):
     """Create or update devloop's labels, their descriptions in ``language`` (#635), and return
     what the transition of #248 did, for the log ('' when nothing): see
-    ``transition_labels``."""
+    ``transition_labels``. With ``cfg``, also the labels of the agents admitted to each role,
+    and the description of those of the agents no longer admitted, which keep their name (ADR
+    0012, P12-4, ``agentlabels``): the note then names the latter too."""
     t = TEXTS.texts(language)
     transition, note = transition_labels(gh, labels, language)
     for attr, (color, description) in label_styles(language).items():
@@ -5054,4 +5089,10 @@ def ensure_labels(gh: Tracker, labels, review_policy=None, language=ENGLISH):
             gh.ensure_label(review_policy.zero_label, ZERO_LABEL_COLOR, t('label_zero'))
     for name, color in PRIORITY_LABEL_COLORS.items():
         gh.ensure_label(name, color, t('label_' + name.replace(':', '_')))
+    if cfg is not None:
+        stale = agentlabels.ensure(gh, cfg, language)
+        if stale:
+            kept = (f'the labels of agents not configured {", ".join(stale)} stay, with their '
+                    'description updated')
+            note = f'{note}; {kept}' if note else kept
     return note
