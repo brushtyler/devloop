@@ -199,6 +199,11 @@ class WithoutDataTests(unittest.TestCase):
         self.assertIn('so classify conservatively.\n\nA choice the repository', text)
         self.assertIn('**always**\n`operator_decision`', text)
         self.assertIn('operator_only_paths', text)
+        # The autonomy check names the ADRs only where they settle decisions.
+        self.assertIn('- the decisions it needs are taken, in the issue, in its comments or in '
+                      'the decisions\n  of the operator below;', text)
+        autonomy = text.split('## Autonomy\n', 1)[1].split('\n## ', 1)[0]
+        self.assertNotIn('ADR', autonomy)
 
 
 class PartialDataTests(unittest.TestCase):
