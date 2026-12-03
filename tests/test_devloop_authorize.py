@@ -566,8 +566,11 @@ class DatedTests(Case):
         self.assertEqual(self.ticked(d), [('authorize', 7)])
         self.assertEqual([(r['by'], r['outcome']) for r in self.records()],
                          [(COORDINATOR, 'authorized')])
-        self.assertEqual(self.gh.open_reads, 1)
+        # One read for the authorizations and one for the choices of the implementer (ADR
+        # 0012, P12-2), both at the first tick only.
+        self.assertEqual(self.gh.open_reads, 2)
         self.assertEqual(self.planned(d), [])
+        self.assertEqual(self.gh.open_reads, 2)
 
     def test_the_first_snapshot_reads_every_open_issue_beyond_the_first_300(self):
         self.make()
@@ -583,7 +586,8 @@ class DatedTests(Case):
         self.assertEqual(self.ticked(d), [('authorize', 307)])
         self.assertEqual([(r['by'], r['outcome']) for r in self.gh.records(307, 'authorize')],
                          [(COORDINATOR, 'authorized')])
-        self.assertEqual(self.gh.open_reads, 1)
+        # One read for the authorizations and one for the choices of the implementer.
+        self.assertEqual(self.gh.open_reads, 2)
         self.assertEqual(self.planned(d), [])
 
 

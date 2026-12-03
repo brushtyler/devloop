@@ -1007,6 +1007,7 @@ class AutoPinSmokeTests(GitCase):
                        pinner=pin.AutoPin(self.root, self.state, log=self.logs.append,
                                           smoke=self.refusing_smoke))
         d.labels_checked = True  # the label rename of #248 is not under test
+        d._agent_choices = lambda busy=(): None  # nor the choices of the implementer (P12-2)
         self.snapshots = []
         d.snapshot = lambda: self.snapshots.append(1) or Snapshot([], [], [])
         return d

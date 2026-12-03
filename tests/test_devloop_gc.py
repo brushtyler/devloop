@@ -421,6 +421,8 @@ class TickTests(HousekeepingCase):
         d = Dispatcher(CFG, None, FakeWS(), FakeRunner(), log=self.logs.append,
                        housekeeping=keeper)
         d.labels_checked = True
+        # No GitHub here: the choices of the implementer (ADR 0012, P12-2) read none.
+        d._agent_choices = lambda busy=(): None
         d.snapshot = mock.Mock(side_effect=AssertionError('plan'))
         if running is not None:
             d.workers = SimpleNamespace(clear=lambda: None, running=lambda: running)

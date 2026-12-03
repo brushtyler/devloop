@@ -549,6 +549,17 @@ coordinator in the mailbox.
   translate into the number of an issue (an external tool, a vague reference), do not queue the
   issue: write to the coordinator in the mailbox, with the issue and the prerequisite, and let
   it decide.
+- **The implementer of an issue** (ADR 0012, P12-2; [Choose who works on an issue or a
+  PR](../guide.md#choose-who-works-on-an-issue-or-a-pr)). On the issues where your labels count
+  (those of trusted users and of devloop's apps) you may choose it before the takeover, with
+  `/devloop agent implementer <kind> <reason>` as the first line of a comment on the issue, or
+  with the label `impl:<kind>`; `default` removes the choice. One agent only: a reason that
+  begins with the name of an agent is refused. The dispatcher answers at its next tick, with
+  the scope "only #N", and keeps the `impl:` labels in step with its record: it removes the
+  others and adds back the label of the choice if someone who may not choose removed it. Read
+  its answer: a refused choice (an agent not configured, the same agent as the readiness check)
+  changes nothing. A choice after the takeover does not change the implementer of the open
+  pull request. On any other issue your command is ignored and your label removed.
 - **Every stop of the queue on purpose** goes in the journal at once, with its reason: a likely
   conflict with an open pull request, `main` red, the quota of an agent spent. So the
   coordinator tells a stop on purpose from an accidental one without asking you. When it asks

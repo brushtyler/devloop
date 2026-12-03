@@ -69,7 +69,10 @@ Where a method went, when it was not obvious:
   ``[roles.coordinator]`` the dispatcher reads the threads of every open issue at its first
   snapshot, then the comments written since its previous snapshot, to find the coordinator's
   ``/devloop authorize`` on an issue whatever its labels. The ``watch`` command calls
-  ``comments_since`` too.
+  ``comments_since`` too. The choice of the implementer of an issue (ADR 0012, P12-2,
+  ``devloop/dispatch_choice.py``) reads both in the same way, for the ``/devloop agent``
+  commands, and ``issues_updated_since`` (in ``Tracker`` too): the open issues updated since
+  its previous read, among them those whose ``impl:`` labels were added or removed.
 - ``GitHub.open_issues``, ``issue_state``, ``issue_author`` and ``workflow_runs`` (#615) are not
   in any port: only the ``watch`` command (``devloop/watch.py``) calls them, not the dispatcher.
   Nor is ``issue_labels`` (#676), which the ``watch`` command alone calls too, nor
@@ -96,13 +99,17 @@ class Tracker(Protocol):
         """The numbers of every open issue, pull requests excluded, without a limit on their
         count (#656)."""
 
+    def issues_updated_since(self, since):
+        """The numbers of the open issues, pull requests excluded, updated at ``since`` (ISO
+        8601, UTC) or later: a label added or removed updates an issue (ADR 0012, P12-2)."""
+
     def issue(self, number):
         """Issue ``number`` as ``{number, title, body, labels, comments, state}``."""
 
     def issue_history(self, number):
         """Title, body and who changed them: ``{title, body, author, last_edited_at, editor,
-        labeled, renamed, complete}``, ``complete`` True only when every event was read (#483,
-        see ``GitHub.issue_history``)."""
+        labeled, unlabeled, label_events, timeline, renamed, complete}``, ``complete`` True
+        only when every event was read (#483, see ``GitHub.issue_history``)."""
 
     def issue_comments(self, number):
         """The comments of an issue, oldest first, as ``{id, author: {login}, body,

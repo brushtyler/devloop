@@ -217,6 +217,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from .agentchoice import in_effect, mismatch_lines
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
@@ -237,6 +238,7 @@ from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approva
 from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
 from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, MainAlerts,
                             _of_check)
+from .dispatch_choice import ChoiceMixin, ChoiceStart
 from .dispatch_conclave import ConclaveMixin
 from .dispatch_merge import MergeMixin
 from .dispatch_preflight import PreflightMixin
@@ -1164,7 +1166,7 @@ def untrusted_change(history, ready_label, trusted_users, admitters=None, langua
 
 
 class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, ConclaveMixin,
-                 AdvisoryMixin, BaseMixin):
+                 AdvisoryMixin, ChoiceMixin, BaseMixin):
     """``gh`` acts as the dispatcher: it implements the ports of ``ports.Backend`` (tracker,
     code review and CI), and the dispatcher uses nothing else of it. ``identities``
     (``apps.Identities``) gives each agent its own GitHub identity; without it every actor uses
@@ -1174,7 +1176,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def __init__(self, cfg, gh: Backend, ws, runner, log=print, identities=None, activity=None,
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
-                 main_alerts=None, pending_pushes=None, notifier=None, test_cost=None):
+                 main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
+                 choice_start=None):
         self.cfg = cfg
         # The history of the cost of the local tests and its alerts (#761,
         # ``testcost.History``), in ``state_dir`` from ``devloop``; None: no measure is kept nor
@@ -1204,6 +1207,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # older than the reads.
         self._authorize_since = None
         self._authorize_watch = ()
+        # The choices of the implementer of the issues (ADR 0012, P12-2, ``_agent_choices``):
+        # when the previous tick read them (None before the first), the number of ``impl:``
+        # label events of each issue after its latest answer, the issues to read again, the
+        # ignored commands already logged and the commands answered, by the ids of their
+        # comments.
+        self._choice_since = None
+        self._choice_counts = {}
+        self._choice_watch = ()
+        self._choice_ignored = set()
+        self._choice_done = set()
+        # The time of the migration of the impl: labels of before (``ChoiceStart``): in
+        # ``state_dir`` from ``devloop``, in memory without it.
+        self.choice_start = choice_start if choice_start is not None else ChoiceStart()
         # The pushes of a step's branch that failed twice for a transient error of the remote
         # (#645, ``PendingPushes``), by issue or PR, for a retry that pushes the commits of the
         # turn again without a new turn: in ``state_dir`` from ``devloop``, so that a restart
@@ -1894,15 +1910,20 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ready issue, in start order, and of each open PR of ``snap`` (ADR 0012, P12-1), with
         the source and the scope of the choice. ``reviews``: the review records of each PR, by
         number (``status_reviews``). For an issue, the implementer is the one its takeover would
-        choose now (``implementer_decision``, with the labels of its trusted admitters, read
-        from its history), or why it would go to the operator."""
+        choose now (``implementer_decision``, with the dispatcher's ``agent-choice`` record in
+        effect and the area labels of its trusted admitters, read from its history), or why it
+        would go to the operator; then a line for each ``impl:`` label without that record and
+        for a record without its label (ADR 0012, P12-2), which the next tick settles."""
         lines = []
         for issue in sorted(snap.ready_issues, key=start_order):
             history = self.gh.issue_history(issue['number'])
+            records = self._choice_records(self.gh.issue_comments(issue['number']))
             key, _, problem, source = implementer_decision(
                 self.cfg, issue.get('labels') or [], history['labeled'],
-                self._admitters(history['author']))
+                self._admitters(history['author']), in_effect(records))
             lines.append(issue_choice_line(self.cfg, issue['number'], key, problem, source))
+            lines += mismatch_lines(issue['number'], records, label_names(issue.get('labels')
+                                                                         or []))
         for pr in snap.prs:
             lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews)))
         return lines
@@ -2579,6 +2600,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self._flush_test_cost()
             self._watch_main()
         self._transition_labels(dry_run)
+        if not dry_run:
+            # The choices of the implementer not answered yet (ADR 0012, P12-2).
+            self._agent_choices()
         snap = self.snapshot()
         self._flag_incomplete(snap, dry_run)
         self._reconcile_turns(snap, dry_run)
@@ -2640,6 +2664,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._flush_test_cost()
         self._watch_main()
         self._transition_labels(False)
+        # The choices of the implementer not answered yet (ADR 0012, P12-2), but on the issues
+        # a running action holds: the takeover answers its own.
+        self._agent_choices(set().union(*(numbers for _, numbers in running)))
         snap = self.snapshot()
         prs = {pr.number: pr for pr in snap.prs}
         issue_of = {number: pr.issue for number, pr in prs.items()}

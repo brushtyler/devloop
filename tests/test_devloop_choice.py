@@ -22,7 +22,7 @@ from devloop.policy import agent_profile
 from helpers.devloop_fakes import META, FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, implemented, norm, pr, raw_review, ready
 from test_devloop_implementer_app import (CHOICE, CODEX_IMPL, DATA, IMPL_APP, LabeledGH,
-                                          RoleIdentities, migrated, parse)
+                                          RoleIdentities, choice_record, migrated, parse)
 from test_devloop_reviewer_provider import QUORUM, quorum_data
 from test_devloop_reviewer_provider import parse as parse_quorum
 
@@ -81,7 +81,8 @@ class ImplementerTests(unittest.TestCase):
         from devloop.planning import implementer_decision
         events = [('impl:agy', 'brushtyler', 't')]
         key, why, problem, source = implementer_decision(
-            CHOICE, [{'name': 'impl:agy'}], events, {'brushtyler'})
+            CHOICE, [{'name': 'impl:agy'}], events, {'brushtyler'},
+            choice_record('agy-implementer'))
         self.assertEqual((key, source), (None, ''))
         self.assertIn('`agy-implementer`, che non è configurato', problem)
         self.assertEqual(implementer_decision(CHOICE, [], [], {'brushtyler'}),

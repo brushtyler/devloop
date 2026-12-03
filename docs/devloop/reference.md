@@ -3152,17 +3152,20 @@ in `config.toml`; this repository's overlay turns it on with `review_policy.advi
   without running, and when no model of the chain is left the turn fails without a review. At
   level 2 the model must also stay independent by tuple of the authors and distinct from the
   other reviewers of the round, as before.
-- **Choice of the implementer** (D7). At the takeover of an issue, in order: an `impl:<kind>`
-  label chooses `<kind>-implementer`; else the area labels of `[roles.implementers]`
-  (`"<label>" = "<implementer key>"`, empty by default); else `roles.implementer`. A label counts
-  only while the issue has it and its latest `labeled` event comes from a trusted user, or from
-  the supervisor on an issue opened by a trusted user or by one of devloop's apps, as for the
-  priority labels (#178); any other is ignored. Two `impl:` labels, an `impl:` label of an
-  implementer not configured, area labels that lead to different implementers, and an
-  implementer that is the same agent as `preflight` send the issue to the operator
-  (`configuration`), without a takeover. The key chosen is in the `request` record of the ledger
-  and in the PR marker, and a label changed later does not change the implementer of an open PR:
-  its fixes and syncs run with the key of its marker.
+- **Choice of the implementer** (D7; ADR 0012, P12-2). At the takeover of an issue, in order:
+  the dispatcher's `agent-choice` record in effect, written for a `/devloop agent implementer`
+  command or an `impl:<kind>` label
+  ([The command `/devloop agent implementer`](#the-command-devloop-agent-implementer)); else
+  the area labels of `[roles.implementers]` (`"<label>" = "<implementer key>"`, empty by
+  default); else `roles.implementer`. The `impl:` labels are the projection of that record, and
+  the takeover does not read them. An area label counts only while the issue has it and its
+  latest `labeled` event comes from a trusted user, or from the supervisor on an issue opened by
+  a trusted user or by one of devloop's apps, as for the priority labels (#178); any other is
+  ignored. The takeover checks the record in effect again: an implementer no longer configured,
+  or the same agent as `preflight`, and area labels that lead to different implementers, send
+  the issue to the operator (`configuration`), without a takeover. The key chosen is in the
+  `request` record of the ledger and in the PR marker, and a choice made later does not change
+  the implementer of an open PR: its fixes and syncs run with the key of its marker.
 - **One function for the constraints** (ADR 0012, P12-1). The takeover, the selection of the
   reviewers and the review turn evaluate the constraints of the choice with one function
   (`devloop/choice.py`), with the data each of them used before and the same outcomes and texts:
@@ -3183,26 +3186,108 @@ in `config.toml`; this repository's overlay turns it on with `review_policy.advi
   `ops/host/migrate.md`, "Chiavi per ruolo su un host attivo". The pin of a copy checks its
   configuration with the overlay, so the same error stops the pin, and the copy in use stays.
 
+#### The command `/devloop agent implementer`
+
+Since P12-2 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) the
+implementer of one issue is chosen with a command or a label, and the dispatcher's
+`agent-choice` record on the issue ([protocol](protocol.md#agent-choice-records)) is the only
+data the takeover reads for it.
+
+- **The command.** `/devloop agent implementer <value> [reason]`, as the first line of a comment
+  on the issue (after the attribution header). `<value>` is the kind of an implementer
+  (`codex`, for the key `codex-implementer`), its whole key (`codex-implementer`), or `default`,
+  which removes the choice: the takeover then chooses as for any issue, with the area labels and
+  `roles.implementer`. The reason is the rest of the line and the lines below. A key that does
+  not follow `<kind>-implementer` (such as `claude-findings`) is not chosen for an issue. On a PR
+  the command is not read (the change of the implementer of an open PR is P12-6).
+- **One agent.** A command whose reason begins with the name of an admitted implementer (its
+  kind or its whole key: `roles.implementer`, the keys of `[roles.implementers]`, every
+  `<kind>-implementer`) is refused at once, before any constraint, and so is a value with a
+  comma: `/devloop agent implementer codex claude` is not read as "codex, because claude".
+- **The constraints.** At the next tick the dispatcher checks the choice with the constraints of
+  the takeover ([Choose who works on an issue or a PR](guide.md#choose-who-works-on-an-issue-or-a-pr)):
+  the key serves the role, the agent is configured, it is not the same agent as `preflight`. A
+  choice that breaks one is refused, with why, and the record in effect does not change. The
+  takeover checks the record in effect again, with the outcome of before.
+- **The labels.** The `impl:` labels are the projection of the record in effect: the dispatcher
+  adds the label of the agent chosen, creating it when the repository lacks it, and removes the
+  other `impl:` labels. An `impl:<kind>` label added by whoever may choose is a request with
+  source `label`, checked in the same way; the latest event, command or label, decides. A
+  refused label is removed; the label of anyone else is no request and is removed; the label of
+  the choice in effect removed by anyone else is added back; removed by whoever may choose, it
+  counts as `default`.
+- **Who may choose.** The trusted users, and the supervisor on the issues where its labels count
+  (an issue of a trusted user or of one of devloop's apps); never the coordinator. The command of
+  anyone else is ignored and only logged (`issue #N: ignored /devloop agent by <login>: the
+  author may not choose the implementer of this issue`), as for `capacity`.
+- **When it holds.** At the takeover: a choice made later does not change an implementation
+  already started nor an open PR, which keep the implementer of their marker.
+- **The labels of before.** The migration is made once, at the first tick of the dispatcher with
+  the command: its time is kept in `<state_dir>/agent-choice-start.json`, so that a restart does
+  not make it again. For an issue without any `agent-choice` record, the `impl:` labels it had
+  before the second of that time, each counted by the rules of before (its latest `labeled` event
+  comes from whoever may choose), are requests with source `label`, oldest first, checked like any
+  other; the answer says that the label of before counts as the choice. Every label event of that
+  second or later is a request like any other, replayed in its order, even while the issue has no
+  record yet: GitHub writes the time to the second, so an event of that second may come after the
+  first answer.
+- **The order.** The requests of an issue are answered in the order of its timeline, comments and
+  label events together: within the same second too, the later of a command and a label decides.
+- **When it is read.** At each tick, before the snapshot. At the first tick of the process: the
+  ready issues, those with an `impl:` label (of the repository, of the implementers configured,
+  or seen on a ready issue), and every open issue whose comments hold a `/devloop agent` command
+  or an `agent-choice` record, so that a command written while devloop was stopped is answered,
+  however long ago. Then: the issues with a `/devloop agent` comment written or edited since the
+  previous read (with a margin of 5 minutes); the open issues updated since then (GitHub's
+  `since`, with the same margin) whose `impl:` label events are not answered yet, even when their
+  labels end as they were, such as a label added and removed between two ticks; and those not
+  answered because of an error of GitHub. The takeover answers the issue it takes first. A dry
+  run answers nothing.
+
+The answers, in the project's [language](#language-of-the-texts), each with its `agent-choice`
+record; every one says the scope, `only #<issue>` («solo per #N»):
+
+| Case | Title | Text |
+|---|---|---|
+| Chosen | `Implementer of this issue: <key>` | `<who> chose it with /devloop agent implementer of <time>` (or `with the label impl:<kind>`, or for a label of before `the label … which chose the implementer before the /devloop agent command, counts as this choice`), `Scope: only #N`, the label that shows it, and that an implementation already started and an open PR keep their implementer |
+| Default | `Implementer of this issue: the default` | `<who> chose it with …` or `<who> removed the label impl:<kind> of the choice in effect`, `Scope: only #N`, and that the takeover chooses with an area label or `roles.implementer` |
+| Refused | `Choice of the implementer refused` | `The command /devloop agent implementer` (or `The label impl:<kind>`) `of <who> of <time> does not change the choice: <why>. Scope: only #N. The choice in effect stays <key or the default>` |
+
+`<why>` is one of: the reason begins with the name of an admitted agent, with the form to write
+(`the implementer is one agent only`); the value names more than one agent; the command is not
+complete; a role other than `implementer`; a key not of the form `<kind>-implementer`; `<key> is
+not configured`; `<key> is the same agent as the readiness check`; a later choice already
+replaced it (a command read after a later event). The reason of the command follows (`Reason:
+…`), and the `impl:` labels devloop removed (`devloop removed the impl: labels that do not show
+the choice in effect: …`). A label the projection creates has the description `Implementer of
+the issue: <key> (/devloop agent implementer)`.
+
 #### Implementer and reviewers in `devloop status`
 
 Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) `devloop
 status` shows, after the queue of the ready issues, one `agents of` line for each ready issue, in
 start order, and one for each open devloop PR, with the implementer and the reviewers in effect, the
 source of each choice and its scope: `only #<issue>` for a choice that holds for that issue or PR
-only, `whole project` for one that holds for the whole project. The sources are `label` (an
-`impl:<kind>` label, scope the issue), `area` (an area label of `[roles.implementers]`) and
-`default` (`roles.implementer`, `roles.reviewers`), both with the whole project as scope;
-`command` and `runtime default` come with the later steps of the ADR.
+only, `whole project` for one that holds for the whole project. The sources are `command` (a
+`/devloop agent implementer` command) and `label` (an `impl:<kind>` label), both the
+dispatcher's `agent-choice` record of the issue with the issue as scope (P12-2), `area` (an area
+label of `[roles.implementers]`) and `default` (`roles.implementer`, `roles.reviewers`), both
+with the whole project as scope; `runtime default` comes with a later step of the ADR. After the
+line of a ready issue, one line for each `impl:` label without the record that chooses it and
+for a record in effect without its label, which the next tick settles:
 
 ```text
-agents of issue #12: implementer codex-implementer, source label, scope only #12; reviewers from the pool codex-reviewer, agy-reviewer, source default, scope whole project: each round of the PR chooses among them
+agents of issue #12: implementer codex-implementer, source command, scope only #12; reviewers from the pool codex-reviewer, agy-reviewer, source default, scope whole project: each round of the PR chooses among them
+issue #12: label impl:claude without an agent-choice record that chooses it: the next tick reads it as a request, or removes it
+issue #12: the agent-choice record chooses codex-implementer (source command, scope only #12) without its label impl:codex: the next tick adds it
 agents of issue #15: implementer not determined, to the operator at the takeover: <why>; reviewers from the pool …
 agents of PR #34 (issue #10): implementer claude-implementer, source default, scope whole project; reviewers agy-reviewer (level 1, round 2), source default, scope whole project
 agents of PR #31 (issue #8): implementer claude-implementer, source not available; reviewers not chosen yet: the first round chooses them on the diff of the PR, from the pool codex-reviewer, agy-reviewer, source default, scope whole project
 ```
 
-- **A ready issue.** The implementer is the one its takeover would choose now, with the labels
-  that count (those of the trusted users, and of the supervisor where its labels count), or why
+- **A ready issue.** The implementer is the one its takeover would choose now, with the
+  `agent-choice` record in effect and the area labels that count (those of the trusted users,
+  and of the supervisor where its labels count), or why
   the takeover would send it to the operator as `configuration`, with the text of that
   escalation, in the project's [language](#language-of-the-texts). The reviewers are the pool in
   order: each round of the PR chooses among them on the diff of the PR, so the pool is not

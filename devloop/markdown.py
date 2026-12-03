@@ -19,6 +19,9 @@ import subprocess
 from pathlib import Path
 
 from .acceptance import render_map
+from .agentchoice import KIND as AGENT_CHOICE
+from .agentchoice import response as agent_choice_response
+from .agentchoice import valid as valid_agent_choice
 from .authorization import AUTHORIZE_COMMAND, PRIORITIES
 from .authorization import OUTCOMES as AUTHORIZE_OUTCOMES
 from .config import INSTALL_ROOT
@@ -36,7 +39,9 @@ from .supervision import MAX_RETRIES, OUTCOMES, critical, describe, recorded_com
 UNKNOWN = 'non noto'
 UNKNOWN_VERSION = 'non nota'
 _EFFORT_LABELS = {'xhigh': 'Extra High', 'max': 'Max'}
-_MARKER = re.compile(r'<!-- devloop:(?P<kind>[a-z]+):v1 (?P<payload>[A-Za-z0-9+/=]+) -->')
+# A kind is lower-case words joined by hyphens (``agent-choice``, ADR 0012, P12-2).
+_MARKER = re.compile(r'<!-- devloop:(?P<kind>[a-z]+(?:-[a-z]+)*):v1 '
+                     r'(?P<payload>[A-Za-z0-9+/=]+) -->')
 _VERSION = re.compile(r'\d+\.\d+(?:\.\d+)?')
 
 # Every text devloop publishes opens with the name of the identity it publishes with and the
@@ -932,7 +937,8 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'receipt': _valid_pr_receipt, 'conclave': _valid_conclave,
           'advisory': _valid_advisory, 'story': _valid_story, 'pin': _valid_pin,
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
-          'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite}
+          'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
+          AGENT_CHOICE: valid_agent_choice}
 
 
 def read_marker(text, kind):
@@ -1530,6 +1536,16 @@ def render_authorize(record, ready_label='agent:ready', language=ENGLISH):
                 + t('refused_text', by=record['by'], at=record['at'], reason=record['reason'])
                 + '\n')
     return publishable(dispatcher_header() + '\n' + text, 'authorize', record)
+
+
+def render_agent_choice(record, current, removed=(), language=ENGLISH):
+    """The dispatcher's answer to a choice of the implementer of an issue (ADR 0012, P12-2),
+    with its ``agent-choice`` record: each command and each label request is answered once.
+    ``current``: the key in effect after it ('' for the default); ``removed``: the other
+    ``impl:`` labels devloop removed. In ``language``."""
+    return publishable(dispatcher_header() + '\n'
+                       + agent_choice_response(record, current, removed, language),
+                       AGENT_CHOICE, record)
 
 
 def render_operator_merge(head, labeled, promotion, reasons, label, language=ENGLISH):

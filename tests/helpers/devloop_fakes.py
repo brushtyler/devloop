@@ -92,6 +92,10 @@ class FakeGH:
     def open_issue_numbers(self):
         return []
 
+    # The open issues updated since a time (ADR 0012, P12-2): none by default.
+    def issues_updated_since(self, since):
+        return []
+
     # Native dependencies (#277): none by default.
     def issue_dependencies(self, number):
         return {'author': 'brushtyler', 'blocked_by': [], 'added': []}

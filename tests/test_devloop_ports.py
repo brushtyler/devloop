@@ -34,10 +34,11 @@ from test_devloop_ports_equivalence import TrackerGH
 PACKAGE = Path(__file__).resolve().parents[1] / 'devloop'
 # The modules that act through the ports: the dispatcher (with ensure_labels) and its ledger.
 CLIENTS = ('dispatcher.py', 'ledger.py', 'context.py', 'dispatch_supervision.py',
-           'dispatch_preflight.py', 'dispatch_merge.py', 'dispatch_actions.py')
+           'dispatch_preflight.py', 'dispatch_merge.py', 'dispatch_actions.py',
+           'dispatch_choice.py')
 
 EXPECTED = {
-    ports.Tracker: ['issues_with_label', 'open_issue_numbers', 'issue', 'issue_history', 'issue_comments',
+    ports.Tracker: ['issues_with_label', 'open_issue_numbers', 'issues_updated_since', 'issue', 'issue_history', 'issue_comments',
                     'pr_comments', 'comments_since', 'issue_dependencies', 'issue_target', 'labelers', 'label_events', 'labeled_events', 'edit_labels',
                     'comment', 'close_issue', 'add_blocked_by', 'remove_blocked_by', 'edit_comment', 'ensure_label', 'repo_labels',
                     'rename_label'],

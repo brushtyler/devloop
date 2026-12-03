@@ -261,7 +261,9 @@ class IssueHistoryTests(unittest.TestCase):
         self.assertEqual(graphql_login({'__typename': 'Bot', 'login': 'x[bot]'}), 'x[bot]')
         self.assertEqual(graphql_login({'__typename': 'User', 'login': 'x'}), 'x')
         self.assertIsNone(graphql_login(None))
-        self.assertEqual(_ISSUE_HISTORY.count('__typename login'), 4)
+        # The author, the editor, the actors of the labeled, unlabeled (ADR 0012, P12-2)
+        # and renamed events, and the authors of the comments of the timeline.
+        self.assertEqual(_ISSUE_HISTORY.count('__typename login'), 6)
 
     def test_the_supervisors_app_label_starts_a_trusted_authors_issue(self):
         # End to end from the GraphQL read: the app's bare slug becomes its REST login and the

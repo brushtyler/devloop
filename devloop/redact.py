@@ -84,7 +84,8 @@ _AFTER_USER = r'(?![\w/-])'
 _BEFORE_NAME = r'(?<![\w.@-])'
 _AFTER_NAME = r'(?![\w@-])'
 # A marker of a record (``markdown.marker``): its payload, JSON in Base64.
-_MARKER = re.compile(r'<!-- devloop:(?P<kind>[a-z]+):v1 (?P<payload>[A-Za-z0-9+/=]+) -->')
+_MARKER = re.compile(r'<!-- devloop:(?P<kind>[a-z]+(?:-[a-z]+)*):v1 '
+                     r'(?P<payload>[A-Za-z0-9+/=]+) -->')
 
 # The free texts of the records of each kind of marker (#620), as paths of their fields: ``*``
 # is every item of a list. Only these are redacted; every other field, and every kind not
@@ -113,6 +114,7 @@ TEXT_FIELDS = {
     'finding': ('closed.*.reason',),
     'recheck': ('reason',),
     'authorize': ('reason',),
+    'agent-choice': ('reason', 'refusal'),
     'pin': ('reason',),
     'conclave': ('stale', *(f'proposal.{field}' for field in _CONTRIBUTION),
                  *(f'votes.*.{field}' for field in ('reason', *_CONTRIBUTION)),

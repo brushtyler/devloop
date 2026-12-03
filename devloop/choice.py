@@ -67,12 +67,14 @@ ROLE_APP = 'role_app'
 CANDIDATE, GROUP, TURN = 'candidate', 'group', 'turn'
 
 # The sources of a choice shown by ``devloop status`` (ADR 0012, section 3.1): ``command`` and
-# ``runtime default`` come with P12-2 and P12-5.
-LABEL, AREA, DEFAULT = 'label', 'area', 'default'
+# ``label`` are the dispatcher's ``agent-choice`` record of the issue (P12-2,
+# ``agentchoice``); ``runtime default`` comes with P12-5.
+COMMAND, LABEL, AREA, DEFAULT = 'command', 'label', 'area', 'default'
 # The scope of the choice in effect (clarification 2 of the operator): the issue or the PR only,
 # or the whole project.
 ISSUE_SCOPE, PROJECT_SCOPE = 'issue', 'project'
-SOURCE_SCOPES = {LABEL: ISSUE_SCOPE, AREA: PROJECT_SCOPE, DEFAULT: PROJECT_SCOPE}
+SOURCE_SCOPES = {COMMAND: ISSUE_SCOPE, LABEL: ISSUE_SCOPE, AREA: PROJECT_SCOPE,
+                 DEFAULT: PROJECT_SCOPE}
 # The key of the PR's marker with the source and the scope of the implementer's choice.
 CHOICE_FIELD = 'implementer_choice'
 
