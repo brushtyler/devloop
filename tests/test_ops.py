@@ -7882,6 +7882,40 @@ class CheckHostTests(OpsTestCase):
         self.assertIn(f'  ERRORE: {overlay} non imposta [agent_user] turn_helper = '
                       f'"{helper}"', out)
 
+    def test_the_worktrees_of_the_probes_of_the_units_are_removed(self):
+        # #742: turn_dir records each worktree of the probes in TURN_DIRS in the shell of
+        # turn_probes, never in the subshell of a command substitution, so that the end of the
+        # probes removes them all. The function, its two calls and the cleanup of check-host.sh,
+        # with a sudo that runs the command as the user of the tests.
+        script = (OPS / 'host/check-host.sh').read_text()
+        self.assertNotRegex(script, r'\$\(\s*turn_dir\b')
+        turn_id = re.search(r'^turn_id\(\) \{.*\}\n', script, re.M).group(0)
+        function = re.search(r'^turn_dir\(\) \{\n.*?^\}\n', script, re.M | re.S).group(0)
+        calls = re.findall(r'^    turn_dir \|\| \{.*\}\n    \w+=\$TURN_DIR\n', script, re.M)
+        self.assertEqual(len(calls), 2)
+        cleanup = re.search(r'^    for dir in "\$\{TURN_DIRS\[@\]\}"; do\n.*?^    done\n',
+                            script, re.M | re.S).group(0)
+        program = ('set -euo pipefail\nSTATE=$1\nDEVLOOP_USER=nobody\n'
+                   'sudo() { shift 4; "$@"; }\nfail() { echo "fail: $*"; }\n'
+                   + turn_id + function + 'TURN_DIRS=()\n'
+                   + 'probes() {\n    local dir dir_b\n' + ''.join(calls)
+                   + '    echo "made: $dir $dir_b"\n}\nprobes\n' + cleanup
+                   + 'ls -A "$STATE/worktrees"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / 'worktrees').mkdir()
+            (state / 'worktrees' / 'pr-1').mkdir()
+            done = subprocess.run(['bash', '-c', program, 'check', str(state)],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            made = done.stdout.splitlines()[0].split()[1:]
+            self.assertEqual(len(set(made)), 2, done.stdout)
+            for path in made:
+                self.assertTrue(Path(path).name.startswith('.check-turn-'), path)
+                self.assertFalse(Path(path).exists(), path)
+            # Only the worktree that was there before stays.
+            self.assertEqual(done.stdout.splitlines()[1:], ['pr-1'])
+
     def test_the_clis_ready_for_the_users_of_the_roles(self):
         # #753: for each user of a role, which CLIs are ready for devloop role switch; a line of
         # information, never an error.
@@ -9926,6 +9960,15 @@ esac''')
         # And those of the cleanup of done/ of the mailboxes (#707), in OPS_MAILBOX_UNITS.
         named |= {f'host/{unit}' for unit in re.search(
             r"^OPS_MAILBOX_UNITS='(.*)'$", lib, re.M).group(1).split()}
+        # And the templates that check_turn_file renders (#742), by a literal name or through a
+        # parameter of lib.sh: the helper of the turn units and their slice.
+        params = dict(re.findall(r'^([A-Z_]+)=(\S+)$', lib, re.M))
+        for template in re.findall(r'^check_turn_file \S+ (\S+) \d+$', script, re.M):
+            template = template.strip('"')
+            if template.startswith('$'):
+                template = params[template.strip('${}')]
+            named.add(f'host/{template}')
+        self.assertTrue({'host/turn-unit.sh', 'host/devloop-turns.slice'} <= named)
         # And the wake-up of the roles (#602; coordinator-wait.sh, #543), which the coordinator
         # runs from the copy, with its parameters, the watchdog's script, the sentinel's and the
         # script of the mailboxes (#707), which the timer of the cleanup runs from the copy.

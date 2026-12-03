@@ -1827,7 +1827,8 @@ devloop at startup (`review_policy.second_reviewer: unknown mode`).
   no other reviewer, the [findings-only reviewer](#findings-only-reviewer) included, and lacks
   no verdict: the supervisor's `/devloop rereview` (#491) is refused on it, and the failure of
   another reviewer of the same action does not escalate, except a failed step that
-  [prepares its copy](#preparing-the-worktree) (`prepare_failed`, #696).
+  [prepares its copy](#preparing-the-worktree) (`prepare_failed`, #696) and a turn, a cancelled
+  one included, whose [unit](#turn-units) is not proven closed (a critical `failure`, ADR 0011).
 - **The cancelled turn.** With `parallel_cancel` the dispatcher kills the whole process group of
   the second's turn (checked every second) and closes its record in the round's register with
   the outcome `cancelled`: not a `tool_failure`, not uncertain, not a review. No fallback model

@@ -1590,20 +1590,21 @@ proc_probe_verdict() {
     fi
 }
 # turn_dir: un worktree di prova di $DEVLOOP_USER sotto $STATE_DIR/worktrees, con le ACL di
-# default che vi danno la scrittura all'utente degli agent.
+# default che vi danno la scrittura all'utente degli agent. Il percorso va in TURN_DIR, e in
+# TURN_DIRS, che la fine delle prove rimuove: non si chiama in una sostituzione di comando, la cui
+# subshell perderebbe TURN_DIRS.
 turn_dir() {
-    local dir
-    dir=$STATE/worktrees/.check-turn-$(turn_id)
-    sudo -u "$DEVLOOP_USER" -H -- mkdir -m 770 -- "$dir" >/dev/null 2>&1 || return 1
-    TURN_DIRS+=("$dir")
-    printf '%s' "$dir"
+    TURN_DIR=$STATE/worktrees/.check-turn-$(turn_id)
+    sudo -u "$DEVLOOP_USER" -H -- mkdir -m 770 -- "$TURN_DIR" >/dev/null 2>&1 || return 1
+    TURN_DIRS+=("$TURN_DIR")
 }
 TURN_DIRS=()
 turn_probes() {
     local dir dir_b id id_b unit_b pids pid_list out status cli exe line i pid_b shm
     # La sandbox di codex e le tre CLI nell'unità (Q1): --version, e per codex un comando nella
     # sua sandbox Linux.
-    dir=$(turn_dir) || { fail "non riesce a creare un worktree di prova sotto $STATE/worktrees come $DEVLOOP_USER"; return; }
+    turn_dir || { fail "non riesce a creare un worktree di prova sotto $STATE/worktrees come $DEVLOOP_USER"; return; }
+    dir=$TURN_DIR
     for cli in "${AGENT_CLIS[@]}"; do
         exe=$AGENT_HOME/.local/bin/$cli
         [ -x "$exe" ] || continue
@@ -1683,7 +1684,8 @@ turn_probes() {
     # La prova avversaria del /proc (sezione 1.6): l'unità B lavora nel suo worktree con un
     # marcatore nel suo /tmp; l'unità A, con i PID di B presi dal cgroup di B sull'host, li cerca
     # nel proprio /proc e tenta /proc/<pid>/root e /proc/<pid>/cwd.
-    dir_b=$(turn_dir) || { fail "non riesce a creare il secondo worktree di prova"; return; }
+    turn_dir || { fail "non riesce a creare il secondo worktree di prova"; return; }
+    dir_b=$TURN_DIR
     id_b=$(turn_id)
     unit_b=devloop-turn-$OPS_INSTANCE-$id_b.service
     "$TURN_HELPER" start "$id_b" "$dir_b" -- /usr/bin/bash -c \

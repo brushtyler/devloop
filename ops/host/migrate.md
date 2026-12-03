@@ -2013,6 +2013,16 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
    sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri>
    ```
 
+   Se il progetto ha il coordinatore, anche la sua copia di root di `ops/`, da cui esegue
+   `check-host.sh --read-only`: le sole azioni nuove sono le copie di `host/turn-unit.sh` e di
+   `host/devloop-turns.slice`, i modelli che `check-host.sh` confronta con l'helper e la slice.
+   Senza, `check-host.sh` segnala come errore i due file che mancano nella copia:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
 3. **il pin a mano**, con la manutenzione aperta come root, `devloop --project <progetto> pin
    origin/main` (il comando dell'host); senza, come utente `DEVLOOP_USER`, `devloop pin
    origin/main`. Il servizio resta fermo;
