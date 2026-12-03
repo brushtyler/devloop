@@ -3002,6 +3002,8 @@ class SupervisionMixin:
         pr.policy = [record for _, record in policy]
         pr.granted_rounds = self._granted_rounds(comments)
         pr.operator_rounds = self._granted_rounds(comments, operator=True)
+        # The set of reviewers chosen for the PR (ADR 0012, P12-3): the next round's.
+        pr.reviewer_choice = self._pr_reviewer_set(pr, comments)
         if self.ledger is not None:
             pr.ci_recorded = [
                 (r.get('head'), r.get('state'), r.get('round'), r.get('checks'))

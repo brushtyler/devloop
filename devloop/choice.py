@@ -263,27 +263,39 @@ def _pool(cfg):
     return ', '.join(cfg.pool())
 
 
-def issue_choice_line(cfg, number, key, problem, source):
+def _chosen(choice):
+    """The words of ``devloop status`` for a set of reviewers chosen for an issue or a PR (ADR
+    0012, P12-3, ``reviewerchoice.valid_set``)."""
+    return (f'reviewers from the set {", ".join(choice["keys"])}, source {choice["source"]}, '
+            f'scope only #{choice["number"]}')
+
+
+def issue_choice_line(cfg, number, key, problem, source, reviewers=None):
     """The line of ``devloop status`` of the ready issue ``number``: the implementer ``key`` the
     takeover would choose now (``implementer_decision``), with its ``source`` and scope, or why
     it would go to the operator (``problem``, in the project's language, the text of its
-    escalation); and the reviewer pool in order, from the configuration for the whole project:
-    the reviewers are chosen on the PR, for each round."""
+    escalation); and the set of reviewers chosen for the issue (``reviewers``, ADR 0012,
+    P12-3), which passes to its PR, or else the reviewer pool in order, from the configuration
+    for the whole project: the reviewers are chosen on the PR, for each round."""
     if problem:
         implementer = f'implementer not determined, to the operator at the takeover: {problem}'
     else:
         implementer = (f'implementer {key}, source {source}, scope '
                        f'{_scope(SOURCE_SCOPES[source], number)}')
-    return (f'agents of issue #{number}: {implementer}; reviewers from the pool {_pool(cfg)}, '
-            'source default, scope whole project: each round of the PR chooses among them')
+    chosen = (_chosen(reviewers) if reviewers
+              else f'reviewers from the pool {_pool(cfg)}, source default, scope whole project')
+    return (f'agents of issue #{number}: {implementer}; {chosen}: each round of the PR chooses '
+            'among them')
 
 
 def pr_choice_line(cfg, pr, reviews):
     """The line of ``devloop status`` of the open PR ``pr``: the implementer of its marker, with
     the source and the scope the marker records (``CHOICE_FIELD``; a PR opened before P12-1
     records none, and the source is not deduced from the labels or the configuration of now);
-    and the reviewers of the receipt of its latest round (``reviews``), or, before its first
-    round, the pool they will be chosen from."""
+    the reviewers of the receipt of its latest round (``reviews``), or, before its first
+    round, the pool they will be chosen from; and the set of reviewers chosen for the PR in
+    effect (``PullRequest.reviewer_choice``, ADR 0012, P12-3), among which the next round
+    chooses, with its source and scope."""
     meta = pr.meta or {}
     record = meta.get(CHOICE_FIELD)
     if (isinstance(record, dict) and record.get('source') in SOURCE_SCOPES
@@ -294,11 +306,17 @@ def pr_choice_line(cfg, pr, reviews):
     implementer = f'implementer {meta.get("implementer") or "?"}, {known}'
     records = [r for r in current_round(reviews) if r.get('source') == 'agent']
     receipt = receipt_of(records[0]) if records else None
+    chosen = getattr(pr, 'reviewer_choice', None)
     if receipt is not None and receipt['reviewers']:
         reviewers = (f'reviewers {", ".join(receipt["reviewers"])} (level {receipt["level"]}, '
                      f'round {records[0].get("round")})')
+    elif chosen:
+        reviewers = 'reviewers not chosen yet: the first round chooses them on the diff of the PR'
     else:
         reviewers = (f'reviewers not chosen yet: the first round chooses them on the diff of '
                      f'the PR, from the pool {_pool(cfg)}')
+    if chosen:
+        return (f'agents of PR #{pr.number} (issue #{pr.issue}): {implementer}; {reviewers}; '
+                f'next round: {_chosen(chosen)}')
     return (f'agents of PR #{pr.number} (issue #{pr.issue}): {implementer}; {reviewers}, '
             'source default, scope whole project')

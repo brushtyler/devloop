@@ -114,7 +114,7 @@ TEXT_FIELDS = {
     'finding': ('closed.*.reason',),
     'recheck': ('reason',),
     'authorize': ('reason',),
-    'agent-choice': ('reason', 'refusal'),
+    'agent-choice': ('reason', 'refusal', 'missing'),
     'pin': ('reason',),
     'conclave': ('stale', *(f'proposal.{field}' for field in _CONTRIBUTION),
                  *(f'votes.*.{field}' for field in ('reason', *_CONTRIBUTION)),

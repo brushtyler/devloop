@@ -24,8 +24,17 @@ together; then the issue's ``impl:`` labels become the projection of the record 
 label, created when the repository lacks it (D4 (c)), and no other. The migration of the labels
 of before is made once, at the first tick ever (``ChoiceStart``, kept in ``state_dir``): later,
 on an issue still without a record, every event is a request.
+
+The reviewers (ADR 0012, P12-3, ``reviewerchoice``) are chosen in the same way, with
+``/devloop agent reviewers`` and the ``rev:<kind>`` labels: on an issue, in the same reads as its
+implementer (``_settle_choice``), by the same people; on a PR, after the snapshot
+(``_reviewer_choices``), only by the trusted users. On a PR the label events are read label by
+label (``Tracker.label_events``): those of the same second of two labels keep the order of their
+names. A PR is read again when a ``/devloop agent`` command is written on it, when its ``rev:``
+labels are not those the previous read left, and the first time this process sees it.
 """
 
+import copy
 import json
 import os
 import re
@@ -33,12 +42,15 @@ import threading
 import time
 from pathlib import Path
 
+from . import reviewerchoice as rv
 from .agentchoice import (KIND, LABEL_COLOR, LABELED, TEXTS, UNLABELED, admitted_keys,
-                          current_key, label_of, parse_command, projection, replay)
-from .config import IMPLEMENTER_LABEL
+                          current_key, in_effect, label_of, parse_command, projection, replay)
+from .choice import IMPLEMENTER, REVIEWERS, ReviewContext
+from .config import IMPLEMENTER_LABEL, REVIEWER_LABEL
 from .github import GitHubError
-from .markdown import carries_record, render_agent_choice
-from .planning import label_names
+from .markdown import carries_record, render_agent_choice, render_reviewer_choice
+from .planning import implementer_decision, label_names
+from .policy import MAX_LEVEL, MIN_LEVEL, SENSITIVE_LEVEL, recorded_level
 
 # How far back, in seconds, from the previous read the comments are read again: a comment
 # written while that read ran is not lost.
@@ -98,10 +110,11 @@ class ChoiceStart:
 
 
 class ChoiceMixin:
-    def _choice_records(self, comments):
-        """The dispatcher's ``agent-choice`` records of an issue's ``comments``, oldest
-        first."""
-        return [record for _, record in self._dispatcher_records(comments, KIND)]
+    def _choice_records(self, comments, role=IMPLEMENTER):
+        """The dispatcher's ``agent-choice`` records of ``role`` (the implementer, or the
+        reviewers) of an issue's or a PR's ``comments``, oldest first."""
+        return [record for _, record in self._dispatcher_records(comments, KIND)
+                if record.get('role') == role]
 
     def _may_choose(self, author):
         """Whether a login may choose the implementer of an issue opened by ``author``
@@ -112,10 +125,11 @@ class ChoiceMixin:
         return lambda login: bool(login) and login in admitters and login != coordinator
 
     @staticmethod
-    def _choice_commands(comments, history=None):
+    def _choice_commands(comments, history=None, role=IMPLEMENTER):
         """The ``/devloop agent`` commands of ``comments``, as ``{id, by, at, command}``, and
         ``seq``, the place of the comment in the ``timeline`` of the issue's ``history``, when
-        it has it (``_choice_events``)."""
+        it has it (``_choice_events``). ``role``: ``IMPLEMENTER``, every command of an issue
+        but those for the reviewers; ``REVIEWERS``, those for the reviewers; None, all."""
         places = {name: i for i, (kind, name, *_) in enumerate((history or {}).get('timeline')
                                                                or ()) if kind == COMMENT}
         found = []
@@ -124,7 +138,8 @@ class ChoiceMixin:
             if not _is_id(comment.get('id')) or carries_record(body):
                 continue
             command = parse_command(body)
-            if command is None:
+            if command is None or (role is not None
+                                   and (command.role == REVIEWERS) != (role == REVIEWERS)):
                 continue
             at = comment.get('created_at')
             found.append({'id': comment['id'], 'by': (comment.get('author') or {}).get('login')
@@ -134,8 +149,9 @@ class ChoiceMixin:
         return found
 
     @staticmethod
-    def _choice_events(history):
-        """The ``labeled`` and ``unlabeled`` events of the ``impl:`` labels of an issue's
+    def _choice_events(history, prefix=IMPLEMENTER_LABEL):
+        """The ``labeled`` and ``unlabeled`` events of the ``impl:`` labels (or of those of
+        ``prefix``, ``rev:`` for the reviewers) of an issue's
         ``history``, oldest first, as ``{event, label, by, at, seq}``, ``seq`` their place in
         the timeline. The events of the same second keep the order of the timeline
         (``timeline``, with the comments, so that a command and a label event of the same
@@ -152,7 +168,7 @@ class ChoiceMixin:
                   for i, (kind, name, who, at) in enumerate(raw) if kind in (LABELED, UNLABELED)]
         # ``sorted`` is stable: the same second keeps the order read.
         return sorted((e for e in events if isinstance(e['label'], str)
-                       and e['label'].startswith(IMPLEMENTER_LABEL)
+                       and e['label'].startswith(prefix)
                        and isinstance(e['at'], str)), key=lambda e: e['at'])
 
     def _choice_start(self):
@@ -181,9 +197,10 @@ class ChoiceMixin:
         events = self._choice_events(history)
         labels = label_names(issue.get('labels') or [])
         records = self._choice_records(comments)
+        may_choose = self._may_choose(history.get('author'))
         written, ignored = replay(self.cfg, number, records,
                                   self._choice_commands(comments, history), events, labels,
-                                  self._may_choose(history.get('author')), self._choice_start())
+                                  may_choose, self._choice_start())
         for command in ignored:
             if command['id'] not in self._choice_ignored:
                 self._choice_ignored.add(command['id'])
@@ -212,9 +229,13 @@ class ChoiceMixin:
             self.log(f'  issue #{number}: impl: labels '
                      + ', '.join([*(f'+{n}' for n in add), *(f'-{n}' for n in remove)])
                      + ', the projection of the choice in effect')
-        # The ``impl:`` events answered, with those of the projection just made: a later tick
-        # reads the issue again only for an event past them (``_choice_events_changed``).
-        self._choice_counts[number] = len(events) + len(add) + len(remove)
+        # The reviewers of the issue (ADR 0012, P12-3), with the same reads.
+        counted = self._settle_issue_reviewers(number, issue, comments, history, may_choose,
+                                               after)
+        # The ``impl:`` and ``rev:`` events answered, with those of the projections just made: a
+        # later tick reads the issue again only for an event past them
+        # (``_choice_events_changed``).
+        self._choice_counts[number] = len(events) + len(add) + len(remove) + counted
         return after, want
 
     def _agent_choices(self, busy=()):
@@ -230,11 +251,14 @@ class ChoiceMixin:
                 todo = self._choices_at_start()
             else:
                 stamp = time.strftime(STAMP, time.gmtime(self._choice_since - CHOICE_MARGIN))
-                todo = {c['number'] for c in self.gh.comments_since(stamp)
-                        if not c.get('pull_request') and _is_id(c.get('number'))
-                        and c.get('id') not in self._choice_done | self._choice_ignored
-                        and not carries_record(c.get('body') or '')
-                        and parse_command(c.get('body')) is not None}
+                commented = [c for c in self.gh.comments_since(stamp)
+                             if _is_id(c.get('number'))
+                             and c.get('id') not in self._choice_done | self._choice_ignored
+                             and not carries_record(c.get('body') or '')
+                             and parse_command(c.get('body')) is not None]
+                todo = {c['number'] for c in commented if not c.get('pull_request')}
+                # The PRs with a command, for ``_reviewer_choices`` after the snapshot.
+                self._choice_prs |= {c['number'] for c in commented if c.get('pull_request')}
                 todo |= set(self._choice_watch)
                 todo |= {n for n in self.gh.issues_updated_since(stamp)
                          if _is_id(n) and n not in todo
@@ -262,18 +286,21 @@ class ChoiceMixin:
         issue), and every open issue whose thread has a ``/devloop agent`` command or an
         ``agent-choice`` record. Any other open issue has nothing to answer: without a record
         only the ``impl:`` labels it has count (the migration)."""
-        names = {n for n in self.gh.repo_labels() if n.startswith(IMPLEMENTER_LABEL)}
+        prefixes = (IMPLEMENTER_LABEL, REVIEWER_LABEL)
+        names = {n for n in self.gh.repo_labels() if n.startswith(prefixes)}
         names |= {label_of(key) for key in admitted_keys(self.cfg)}
+        names |= {rv.label_of(key) for key in self.cfg.pool()}
         ready = self.gh.issues_with_label(self.cfg.labels.ready)
         names |= {n for raw in ready for n in label_names(raw.get('labels') or [])
-                  if n.startswith(IMPLEMENTER_LABEL)}
+                  if n.startswith(prefixes)}
         todo = {raw['number'] for raw in ready}
         for name in sorted(names):
             todo |= {raw['number'] for raw in self.gh.issues_with_label(name)}
         for number in self.gh.open_issue_numbers():
             if _is_id(number) and number not in todo:
                 comments = self.gh.issue_comments(number)
-                if self._choice_records(comments) or self._choice_commands(comments):
+                if (self._choice_records(comments) or self._choice_commands(comments, role=None)
+                        or self._choice_records(comments, REVIEWERS)):
                     todo.add(number)
         return todo
 
@@ -282,8 +309,203 @@ class ChoiceMixin:
         answered yet: past those its latest answer counted (``_choice_counts``), or, for an
         issue not answered by this process, one at ``stamp`` or later. An event that leaves
         the labels as they were counts too."""
-        events = self._choice_events(self.gh.issue_history(number))
+        history = self.gh.issue_history(number)
+        events = (self._choice_events(history)
+                  + self._choice_events(history, REVIEWER_LABEL))
         known = self._choice_counts.get(number)
         if known is not None:
             return len(events) != known
         return any(e['at'] >= stamp for e in events)
+
+    # The reviewers (ADR 0012, P12-3) ------------------------------------------------------
+    def _publish_reviewer_choice(self, number, target, records, written, labels, base=None):
+        """Answer each record of ``written``, then make the ``rev:`` labels of issue or PR
+        ``number`` (``labels``, its labels now) the projection of every record. Returns
+        ``(after, changes)``: the records after them, and the labels added (``+name``) and
+        removed (``-name``)."""
+        cfg = self.cfg
+        after = records + written
+        self._choice_done |= {r.get('comment') for r in written if r.get('source') == 'command'}
+        want = rv.projection(after, base)
+        present = {name for name in labels if name.startswith(REVIEWER_LABEL)}
+        remove, add = sorted(present - want), sorted(want - present)
+        changes = [*(f'+{n}' for n in add), *(f'-{n}' for n in remove)]
+        for i, record in enumerate(written):
+            last = i == len(written) - 1
+            self.gh.comment(number, render_reviewer_choice(
+                record, records + written[:i + 1], base, changes if last else (), cfg.language))
+            if record['outcome'] == rv.REFUSED:
+                what = f'refused: {record["refusal"]}'
+            elif record['outcome'] == rv.PENDING:
+                what = (f'leaves the set {", ".join(record["keys"])} pending: '
+                        f'{record["missing"]}')
+            else:
+                what = f'chooses the reviewers {", ".join(record["keys"]) or "default"}'
+            self.log(f'  {record["target"]} #{number}: {record["source"]} of {record["by"]} '
+                     f'{what}, scope only this one')
+        if add:
+            existing = set(self.gh.repo_labels())
+            for name in add:
+                if name not in existing:
+                    key = next((k for k in rv.working_keys(after, base)
+                                if rv.label_of(k) == name), name)
+                    self.gh.ensure_label(name, rv.LABEL_COLOR, rv.TEXTS.texts(cfg.language)(
+                        'label_description', agent=key))
+        if add or remove:
+            self.gh.edit_labels(number, add=add, remove=remove)
+            self.log(f'  #{number}: rev: labels {", ".join(changes)}, the projection of the '
+                     'choice of the reviewers')
+        return after, changes
+
+    def _log_ignored(self, number, ignored):
+        """Log once each command of whoever may not choose the reviewers of ``number``."""
+        for command in ignored:
+            if command['id'] not in self._choice_ignored:
+                self._choice_ignored.add(command['id'])
+                self.log(f'  #{number}: ignored `/devloop agent` by {command["by"]}: the author '
+                         'may not choose the reviewers here')
+
+    def _issue_review_context(self, issue, history, implementer_records):
+        """The ``choice.ReviewContext`` a set of reviewers of an issue is checked with: the
+        default level of the project (the PR's may rise, and the round checks it again), and the
+        implementer the takeover would choose now as the only author, or ``roles.implementer``
+        when it would go to the operator."""
+        cfg = self.cfg
+        key, _, problem, _ = implementer_decision(
+            cfg, issue.get('labels') or [], history.get('labeled') or [],
+            self._admitters(history.get('author')), in_effect(implementer_records))
+        if problem or key not in cfg.agents:
+            key = cfg.implementer
+        agent = cfg.agent(key)
+        level = min(MAX_LEVEL, max(MIN_LEVEL, cfg.review_policy.default_level))
+        return ReviewContext(level=level,
+                             profile=lambda k, model: self._profile(k, 'review', model),
+                             implementer=tuple(agent.chain()),
+                             authors=[self._profile(key, 'write', m) for m in agent.chain()])
+
+    def _settle_issue_reviewers(self, number, issue, comments, history, may_choose,
+                                implementer_records):
+        """Answer the choices of the reviewers of issue ``number`` not answered yet, with the
+        reads of ``_settle_choice``. Returns how many ``rev:`` events it counted, those of the
+        projection included."""
+        events = self._choice_events(history, REVIEWER_LABEL)
+        records = self._choice_records(comments, REVIEWERS)
+        commands = self._choice_commands(comments, history, REVIEWERS)
+        written = []
+        if rv.pending(records, commands, events):
+            judge = rv.Judge(self.cfg, self._issue_review_context(issue, history,
+                                                                  implementer_records),
+                             rv.TEXTS.texts(self.cfg.language))
+            written, ignored = rv.replay(self.cfg, number, rv.ISSUE, records, commands, events,
+                                         may_choose, judge)
+            self._log_ignored(number, ignored)
+        labels = label_names(issue.get('labels') or [])
+        _, changes = self._publish_reviewer_choice(number, rv.ISSUE, records, written, labels)
+        return len(events) + len(changes)
+
+    def _issue_reviewer_set(self, number):
+        """The set of reviewers the choice in effect on issue ``number`` gives its PR when it
+        opens (``reviewerchoice.MARKER_FIELD``), or None for the default."""
+        return rv.chosen_set(rv.in_effect(self._choice_records(self.gh.issue_comments(number),
+                                                               REVIEWERS)))
+
+    def _pr_reviewer_set(self, pr, comments):
+        """The set of reviewers in effect on ``pr`` (``reviewerchoice.effect_set``): the record
+        in effect of its ``comments``, or the set its marker carried from the issue; None for
+        the default."""
+        return rv.effect_set(self._choice_records(comments, REVIEWERS),
+                             rv.valid_set(pr.meta.get(rv.MARKER_FIELD)))
+
+    def _choice_level(self, pr):
+        """The level a set of reviewers of ``pr`` is checked at when it is chosen: the default
+        of the project, 2 with the level label of a trusted user, and the highest one already
+        recorded on it. The sensitive paths are read at the round, which checks the set again
+        with the level of its receipt."""
+        cfg, policy = self.cfg, self.cfg.review_policy
+        level = max(MIN_LEVEL, policy.default_level)
+        if any(who in cfg.trusted_users for who in self.gh.labelers(pr.number, policy.label)):
+            level = max(level, SENSITIVE_LEVEL)
+        return min(MAX_LEVEL, max(level, recorded_level(pr.reviews + pr.policy)))
+
+    def _pr_review_context(self, pr, comments):
+        """The ``choice.ReviewContext`` a set of reviewers of ``pr`` is checked with, from its
+        ``comments``: the data of ``_select`` (the implementer at level 1 without
+        ``provider_quorum``, every author otherwise)."""
+        view = copy.copy(pr)
+        entries = self._marker_entries(view, comments, 'review')
+        view.reviews = [record for _, record in sorted(entries,
+                                                       key=lambda e: (e[1]['round'], e[0]))]
+        view.fixes = self._fixes(view, comments, entries)
+        view.syncs = self._markers(view, comments, 'sync')
+        view.policy = self._markers(view, comments, 'policy')
+        level = self._choice_level(view)
+        if self.cfg.review_policy.provider_quorum or level > 1:
+            return self._review_context(view, level, authors=self._authors(view))
+        return self._review_context(view, level, implementer=self._implementer_agents(view))
+
+    def _pr_rev_events(self, number, names):
+        """The ``labeled`` and ``unlabeled`` events of the ``rev:`` labels ``names`` on PR
+        ``number``, oldest first, as ``_choice_events`` gives them: those of one label in the
+        order read, those of the same second of two labels in the order of their names."""
+        events = []
+        for name in sorted(names):
+            for event in self.gh.label_events(number, name):
+                if (event.get('event') in (LABELED, UNLABELED)
+                        and isinstance(event.get('at'), str)):
+                    events.append({'event': event['event'], 'label': name,
+                                   'by': event.get('by') or '', 'at': event['at']})
+        return sorted(events, key=lambda e: e['at'])
+
+    def _settle_pr_reviewers(self, pr):
+        """Answer the choices of the reviewers of ``pr`` (of the snapshot) not answered yet,
+        oldest first, then make its ``rev:`` labels the projection of the records; ``pr`` gets
+        its labels and its set in effect (``reviewer_choice``) of after them. Only the trusted
+        users choose on a PR (D8 (a)); a command for another role is refused."""
+        cfg, number = self.cfg, pr.number
+        comments = self.gh.pr_comments(number)
+        records = self._choice_records(comments, REVIEWERS)
+        commands = self._choice_commands(comments, role=None)
+        base = rv.valid_set(pr.meta.get(rv.MARKER_FIELD))
+        names = ({rv.label_of(key) for key in cfg.pool()}
+                 | {n for n in pr.labels if n.startswith(REVIEWER_LABEL)}
+                 | {r['label'] for r in records if r.get('label')})
+        events = self._pr_rev_events(number, names)
+        written = []
+        if rv.pending(records, commands, events):
+            judge = rv.Judge(cfg, self._pr_review_context(pr, comments),
+                             rv.TEXTS.texts(cfg.language))
+            written, ignored = rv.replay(cfg, number, rv.PR, records, commands, events,
+                                         lambda login: login in cfg.trusted_users, judge, base)
+            self._log_ignored(number, ignored)
+        after, changes = self._publish_reviewer_choice(number, rv.PR, records, written,
+                                                       pr.labels, base)
+        pr.labels = ((set(pr.labels) - {c[1:] for c in changes if c[0] == '-'})
+                     | {c[1:] for c in changes if c[0] == '+'})
+        pr.reviewer_choice = rv.effect_set(after, base)
+        self._rev_seen[number] = frozenset(n for n in pr.labels
+                                           if n.startswith(REVIEWER_LABEL))
+
+    def _reviewer_choices(self, snap, busy=()):
+        """Answer the choices of the reviewers of the PRs of ``snap`` where something may have
+        changed (see the module), each with ``_settle_pr_reviewers``. ``busy``: the numbers an
+        action is running on, read again at the next tick. A read that fails leaves the PR to
+        the next tick."""
+        todo = set(self._choice_prs) | set(self._rev_watch)
+        self._choice_prs = set()
+        watch = []
+        for pr in snap.prs:
+            if not pr.meta:
+                continue
+            present = frozenset(n for n in pr.labels if n.startswith(REVIEWER_LABEL))
+            if pr.number not in todo and self._rev_seen.get(pr.number) == present:
+                continue
+            if pr.number in busy:
+                watch.append(pr.number)
+                continue
+            try:
+                self._settle_pr_reviewers(pr)
+            except GitHubError as exc:
+                self.log(f'  PR #{pr.number}: the choice of the reviewers is not answered '
+                         f'({exc}); next tick')
+                watch.append(pr.number)
+        self._rev_watch = tuple(watch)

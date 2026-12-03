@@ -228,7 +228,11 @@ from .budget import BUDGET, OUTSIDE, BudgetRefused, extension_text
 from .budget import of_issue as budget_of_issue
 from .budget import reserve as budget_reserve
 from .budget import status_lines as budget_status_lines
-from .choice import issue_choice_line, pr_choice_line
+from .choice import REVIEWERS, issue_choice_line, pr_choice_line
+from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
+from .reviewerchoice import effect_set as reviewer_effect_set
+from .reviewerchoice import status_lines as reviewer_status_lines
+from .reviewerchoice import valid_set as valid_reviewer_set
 from .config import INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
 from .context import (_cli_state_refused, _describe_bases, _failure_text, label_styles,
                       _open_findings_reason, _worktree_config_refused, _worktree_refusal,
@@ -1217,6 +1221,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._choice_watch = ()
         self._choice_ignored = set()
         self._choice_done = set()
+        # The choices of the reviewers of the PRs (ADR 0012, P12-3, ``_reviewer_choices``): the
+        # PRs with a command found by ``_agent_choices``, the ``rev:`` labels of each PR the
+        # latest read left, and the PRs to read again.
+        self._choice_prs = set()
+        self._rev_seen = {}
+        self._rev_watch = ()
         # The time of the migration of the impl: labels of before (``ChoiceStart``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.choice_start = choice_start if choice_start is not None else ChoiceStart()
@@ -1913,19 +1923,33 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         choose now (``implementer_decision``, with the dispatcher's ``agent-choice`` record in
         effect and the area labels of its trusted admitters, read from its history), or why it
         would go to the operator; then a line for each ``impl:`` label without that record and
-        for a record without its label (ADR 0012, P12-2), which the next tick settles."""
+        for a record without its label (ADR 0012, P12-2), which the next tick settles. The
+        reviewers chosen for the issue or the PR (ADR 0012, P12-3): the set in effect with its
+        source and scope, the set pending with what it lacks, and the ``rev:`` labels that do
+        not show the records (``reviewerchoice.status_lines``)."""
         lines = []
         for issue in sorted(snap.ready_issues, key=start_order):
             history = self.gh.issue_history(issue['number'])
-            records = self._choice_records(self.gh.issue_comments(issue['number']))
+            comments = self.gh.issue_comments(issue['number'])
+            records = self._choice_records(comments)
+            reviewers = self._choice_records(comments, REVIEWERS)
             key, _, problem, source = implementer_decision(
                 self.cfg, issue.get('labels') or [], history['labeled'],
                 self._admitters(history['author']), in_effect(records))
-            lines.append(issue_choice_line(self.cfg, issue['number'], key, problem, source))
-            lines += mismatch_lines(issue['number'], records, label_names(issue.get('labels')
-                                                                         or []))
+            labels = label_names(issue.get('labels') or [])
+            lines.append(issue_choice_line(self.cfg, issue['number'], key, problem, source,
+                                           reviewer_effect_set(reviewers)))
+            lines += mismatch_lines(issue['number'], records, labels)
+            lines += reviewer_status_lines(issue['number'], 'issue', reviewers, labels)
         for pr in snap.prs:
+            comments = self.gh.pr_comments(pr.number) if pr.meta else []
+            reviewers = self._choice_records(comments, REVIEWERS)
+            base = valid_reviewer_set(pr.meta.get(REVIEWER_CHOICE_FIELD))
+            if pr.meta:
+                pr.reviewer_choice = reviewer_effect_set(reviewers, base)
             lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews)))
+            if pr.meta:
+                lines += reviewer_status_lines(pr.number, 'pr', reviewers, pr.labels, base)
         return lines
 
     def status_reviews(self, pr):
@@ -2604,6 +2628,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             # The choices of the implementer not answered yet (ADR 0012, P12-2).
             self._agent_choices()
         snap = self.snapshot()
+        if not dry_run:
+            # The choices of the reviewers of the PRs not answered yet (ADR 0012, P12-3).
+            self._reviewer_choices(snap)
         self._flag_incomplete(snap, dry_run)
         self._reconcile_turns(snap, dry_run)
         self._settle_attempts(snap, dry_run)
@@ -2675,6 +2702,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             busy |= numbers | numbers_of(action.number, issue_of)
         # A PR an implementation opened while it still runs belongs to it too.
         busy |= {number for number, issue in issue_of.items() if issue in busy}
+        # The choices of the reviewers of the PRs not answered yet (ADR 0012, P12-3), but on
+        # the PRs a running action holds: read again at the next tick.
+        self._reviewer_choices(snap, busy)
         self._flag_incomplete(snap, False, busy)
         self._reconcile_turns(snap, False)
         self._settle_attempts(snap, False)

@@ -1738,6 +1738,18 @@ that adds it gets level 2.
 
 **Level 1** works as before: one reviewer, the PR's recorded reviewer or else the first of the
 pool, never the PR's implementer. **Level 2** needs two independent reviewers (#111, below).
+With a set of reviewers chosen for the PR, or carried from its issue (ADR 0012, P12-3,
+[The command `/devloop agent reviewers`](#the-command-devloop-agent-reviewers)), the reviewers
+of a new round are chosen among that set, in the order of the pool, in place of the recorded
+reviewer and of the pool. The receipt of the round records the set it chose from (`choice`:
+`{keys, source, scope, number}`), outside the binding fields (`BINDING`): the version of the
+policy stays that of the pool (D7 (b)), so a choice voids no approval, of that PR or of any
+other, and the receipt of each round already binds the reviewers that worked and their
+profiles. While the round reviews the head, its promotion and the merge recompute the receipt
+with the set it recorded, not with a choice made since; a new round uses the set in effect. A set
+that is no longer enough for the round (the level rose, a fix added an author) leaves the PR
+without reviewers, with the escalation below. The description of the receipt shows the set
+(`Reviewers chosen for this PR only, among whom the round chose: …`).
 When the pool has not enough of them, the PR is neither reviewed nor promoted: it goes to
 `agent:needs-operator` with a dispatcher comment that gives the level, its reason (the label and
 who added it, or the sensitive paths) and why the pool falls short. Since the level does not go
@@ -1852,7 +1864,10 @@ implementer: [Author and reviewer independence](#author-and-reviewer-independenc
 `review_policy.provider_quorum` the quorum rule on the provider replaces this last condition
 ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). The dispatcher scans the pool in configuration order and takes the first such pair. The
 choice is deterministic, so it stays the same for the whole round, and it is recorded in the
-receipt (`reviewers`).
+receipt (`reviewers`). With a set of reviewers chosen for the PR (ADR 0012, P12-3) the pair is
+the first of that set, in the order of the pool; a set of `rev:` labels that does not give a pair
+yet stays pending, and the rounds use the set in effect, or the pool
+([The command `/devloop agent reviewers`](#the-command-devloop-agent-reviewers)).
 
 Since #111 the PR marker, every fix, every sync whose conflicts an agent resolved (`sync`
 marker) and every review record the identity and tuple actually used (`profile`). At level 2,
@@ -1889,7 +1904,9 @@ A round at level 2 works as follows:
 - **Another owner's findings.** An approval stays an approval even if another reviewer's
   finding is still open: only its owner, CI or the operator closes it (see
   [Findings](protocol.md#findings-and-who-closes-them)). The dispatcher checks every finding of the round
-  before promoting or starting the fix.
+  before promoting or starting the fix. The exception is a finding of a reviewer the set chosen
+  for the PR leaves out of the round (ADR 0012, D10 (a)): the reviewers of the round close it
+  together, and one that leaves it `unresolved` does not approve.
 - **Restarts and races.** A review already published for the round is never run again: after a
   crash or a failure following the first review, the next action runs only the missing one, and
   a round with both reviews published is applied without any inference. If the head moves while
@@ -1914,7 +1931,8 @@ devloop at startup (`review_policy.second_reviewer: unknown mode`).
 | `parallel_cancel` | Runs | Runs with it; its turn is stopped as soon as the first does not approve |
 
 - **The first reviewer** is the first of the receipt's `reviewers`, the first independent one in
-  the order of `roles.reviewers`. **Approved** is the verdict devloop acts on: an `approve`, or a
+  the order of `roles.reviewers` (of the set chosen for the PR, when there is one: ADR 0012,
+  P12-3). **Approved** is the verdict devloop acts on: an `approve`, or a
   `needs_operator` for the trust policy without blocking findings of its own (#434), which still
   takes the merge to the operator and needs the quorum. A `request_changes`, a `needs_operator`
   for a decision, or an `unproven` verdict does not approve.
@@ -3199,7 +3217,8 @@ data the takeover reads for it.
   which removes the choice: the takeover then chooses as for any issue, with the area labels and
   `roles.implementer`. The reason is the rest of the line and the lines below. A key that does
   not follow `<kind>-implementer` (such as `claude-findings`) is not chosen for an issue. On a PR
-  the command is not read (the change of the implementer of an open PR is P12-6).
+  the command of a trusted user is refused, since there only the reviewers are chosen (the change
+  of the implementer of an open PR is P12-6).
 - **One agent.** A command whose reason begins with the name of an admitted implementer (its
   kind or its whole key: `roles.implementer`, the keys of `[roles.implementers]`, every
   `<kind>-implementer`) is refused at once, before any constraint, and so is a value with a
@@ -3262,6 +3281,99 @@ replaced it (a command read after a later event). The reason of the command foll
 the choice in effect: …`). A label the projection creates has the description `Implementer of
 the issue: <key> (/devloop agent implementer)`.
 
+#### The command `/devloop agent reviewers`
+
+Since P12-3 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) (#784) the
+reviewers of one issue or one PR are chosen with a command or with the labels, and the
+dispatcher's `agent-choice` records of the reviewers on the issue or the PR
+([protocol](protocol.md#agent-choice-records)) are the only data the selection reads for it.
+
+- **The command.** `/devloop agent reviewers <value> [reason]`, as the first line of a comment on
+  the issue or the PR (after the attribution header). `<value>` is a reviewer (its kind, `codex`,
+  for the key `codex-reviewer`, or its whole key), a list of them separated by commas without
+  spaces (`codex,agy`), or `default`. The list is the whole set and replaces the one in effect;
+  `default` removes the set and every `rev:` label, and the rounds choose from `roles.reviewers`
+  again. The reason is the rest of the line and the lines below. On a PR a command for another
+  role is refused.
+- **A list with spaces.** A command whose reason begins with the name of an agent (the kind or
+  the whole key of a reviewer of the pool or of any other agent configured) is refused at once,
+  before any constraint, and the answer proposes the list with a comma:
+  `/devloop agent reviewers codex claude` is refused with `/devloop agent reviewers codex,claude`.
+- **The labels.** A `rev:<kind>` label added by whoever may choose adds `<kind>-reviewer` to the
+  set in effect, or opens one; removed, it removes it; without the last one the choice goes back
+  to the default. A new label does not replace the others. Commands and labels apply in the order
+  of their events: a command starts again from a whole list, the labels after it change it. The
+  labels show the record: the dispatcher adds those of the set, creating them when the
+  repository lacks them, and removes the others, the labels of anyone else included; while a set
+  is pending they show the pending set.
+- **The constraints of each reviewer.** Each reviewer added is in the pool (`roles.reviewers`), is
+  configured, does not sign with a role app, and is not the same agent as an author: at level 1
+  without `provider_quorum` the implementer, otherwise every author of the PR, as `_select` reads
+  them (on an issue, the implementer its takeover would choose now). A label that breaks one is
+  refused with why and removed, and the other events of the tick stay; a command with such a
+  reviewer is refused whole.
+- **The sufficiency.** The whole set must give as many reviewers as the level that meet every
+  constraint together: distinct, independent of the authors, `provider_quorum`. The level is the
+  default of the project, 2 with the `reviews:2` label of a trusted user, and the highest one
+  already recorded on the PR; the sensitive paths of the diff are read at the round. A command
+  whose list is not enough is refused (`the list is not enough for level <N>: …`). A set built
+  with the labels that is not enough yet stays **pending**: a record with outcome `pending`, the
+  record in effect unchanged, the labels kept, and the answer says what is missing (`at level 2 a
+  second reviewer is needed, distinct from <key> and independent of the authors of the code`). The
+  next `rev:` label reads it again: `rev:codex` and then `rev:agy` at level 2 form the pair. A
+  command, or the removal of the labels that form it, closes it. While a set is pending the rounds
+  use the record in effect, or the default.
+- **Who may choose.** On an issue, the trusted users and the supervisor where its labels count (an
+  issue of a trusted user or of one of devloop's apps); on a PR, only the trusted users; never
+  the coordinator. The command of anyone else is ignored and only logged (`#N: ignored /devloop
+  agent by <login>: the author may not choose the reviewers here`).
+- **When it holds.** From the next round (ADR 0012, section 3.5): the round open keeps the
+  reviewers of its receipt, and so do its promotion and its merge, so no approval is voided; the
+  receipt of each round records the set it chose from (`choice`, outside the binding fields,
+  [Review level and policy receipt](#review-level-and-policy-receipt)). A new round, also on the
+  same head (`/devloop rereview`, a base that touched the PR), chooses from the set in effect.
+  The choice of an issue passes to its PR when it opens, in the field `reviewer_choice` of the PR
+  marker ([protocol](protocol.md#pr-marker)); a choice on the PR replaces it, `default` included.
+  The version of the policy stays that of the pool (D7 (b)): the choice changes neither the
+  version nor the receipts of the other PRs.
+- **At the round.** The set is checked again with the data of the round: one no longer enough
+  (the level rose, a fix added an author) gives no reviewers, and the PR goes to the operator as
+  `review_level`, as before.
+- **The findings of a reviewer left out.** The open findings of a reviewer that the set leaves
+  out of a round stay open and go to the fix as any other. The reviewers of the round are told
+  ("Reviewers no longer among the reviewers of this PR"), judge them as their own (one left
+  `unresolved` keeps them from approving), and close them together when each marks them
+  `resolved` or `withdrawn` in the same round, as the findings of the
+  [findings-only reviewer](#findings-only-reviewer) (D10 (a)). Its owner still closes them if it
+  reviews again. An open finding never brings the reviewer left out back to the round.
+- **When it is read.** On an issue, with the implementer's choice, at the same reads (see
+  [above](#the-command-devloop-agent-implementer)). On a PR, at each tick after the snapshot: the
+  PRs with a `/devloop agent` comment written or edited since the previous read, those whose
+  `rev:` labels are not those the previous read left, those not answered because of an error of
+  GitHub, and every PR the first time the process sees it. On a PR the label events are read label
+  by label: two events of two labels in the same second are answered in the order of the names of
+  the labels, and a command after the label events of its second. A dry run answers nothing.
+
+The answers, in the project's [language](#language-of-the-texts), each with its `agent-choice`
+record; every one says the scope, `only #<N>` («solo per #N»):
+
+| Case | Title | Text |
+|---|---|---|
+| Chosen | `Reviewers of this issue: <keys>` (or `of this PR`) | `<who> chose them with /devloop agent reviewers of <time>` (or `<who> added the label rev:<kind>`, `<who> removed the label rev:<kind>`), `Scope: only #N`, the labels that show it, and, on an issue, that the choice passes to its PR when it opens, on a PR, that it holds from the next round and voids no approval |
+| Default | `Reviewers of this issue: the default` | `<who> chose them with …`, `Scope: only #N`, and that each round chooses from `roles.reviewers` |
+| Pending | `Reviewers of this PR: a set pending` | `<who> added the label rev:<kind>`, `Scope: only #N. The set <keys> is not enough yet: <what is missing>. The choice in effect does not change and stays <keys or the default>` |
+| Refused | `Choice of the reviewers refused` | `The command /devloop agent reviewers` (or `The label rev:<kind>`) `of <who> of <time> does not change the choice: <why>. Scope: only #N. The choice in effect stays <keys or the default>` |
+
+`<why>` is one of: the reason begins with the name of an agent, with the list to write; the
+command is not complete; a role other than `reviewers` on a PR; a key not of the form
+`<kind>-reviewer`; `<key> is not among the admitted reviewers (roles.reviewers)`; `<key> is not
+configured`; `<key> signs with a role app`; `<key> is the same agent as the implementer`; `<key>
+is the same agent as an author of the code, or not independent of one`; the independence cannot
+be verified; the list is not enough for the level; a later choice already replaced it. The reason
+of the command follows (`Reason: …`), and the `rev:` labels devloop changed. A label the
+projection creates has the description `Reviewer of the issue or the PR: <key> (/devloop agent
+reviewers)`.
+
 #### Implementer and reviewers in `devloop status`
 
 Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) `devloop
@@ -3298,6 +3410,16 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
   the configuration of now, which may have changed since the takeover. The reviewers are those
   of the receipt of its latest round, with its level; before the first round, none is chosen
   yet.
+- **The reviewers chosen** (P12-3). With a set chosen for a ready issue, its line says
+  `reviewers from the set <keys>, source <command|label>, scope only #<issue>`; with one in
+  effect on a PR, its line ends with `next round: reviewers from the set <keys>, source …, scope
+  only #<N>`, the issue's number when the marker carried it from the issue. Then the lines of
+  `reviewerchoice.status_lines`: the set in effect (`reviewers of PR #34: codex-reviewer,
+  agy-reviewer, source command, scope only #34`, or, carried from the issue, `…, carried into the
+  PR's marker`), the set pending with what it lacks (`reviewers of PR #34: set codex-reviewer
+  pending: at level 2 a second reviewer is needed …; the rounds use the set in effect`), and a
+  line for each `rev:` label without the record that shows it and for each label of the records
+  that is missing, which the next tick settles.
 
 Nothing in these lines is a decision: they read what the takeover and the round decide. The
 ready issues need one more read of GitHub each, their history, as at the takeover.

@@ -179,6 +179,10 @@ class PullRequest:
     # kept (#134), as the snapshot found re-checking it: the titles of the findings a review
     # would add. Empty when it holds or there is no such approval.
     acceptance: list = field(default_factory=list)
+    # The set of reviewers chosen for the PR in effect (ADR 0012, P12-3,
+    # ``reviewerchoice.effect_set``): ``{keys, source, scope, number}``, or None for the
+    # default. The next round chooses its reviewers among them.
+    reviewer_choice: dict = None
     # Merge (#172): GitHub's ``mergeable`` and ``mergeStateStatus`` as read, the hold or release
     # command still to apply (``{event, by, reason}``), and the merge mode of a PR in
     # agent:ready-to-merge (None when it is not, the mode is not computable or merging is off;

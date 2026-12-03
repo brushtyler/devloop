@@ -485,7 +485,10 @@ def _format_requested(fix):
             + '\n'.join(f'- by {r.get("by")}: {r.get("request", "")}' for r in fix['requests']))
 
 
-def format_previous_rounds(reviews, fixes, closures=()):
+def format_previous_rounds(reviews, fixes, closures=(), excluded=()):
+    """The previous rounds of the review prompt. ``excluded``: the reviewers the set chosen for
+    the PR left out of this round (ADR 0012, P12-3, ``review.excluded_owners``), whose open
+    findings the reviewers of the round close together."""
     rounds = {review['round'] for review in reviews}
     # Fixes asked with FIX_COMMAND before any review of their round (#195).
     parts = [_format_requested(fix) for fix in requested_fixes(fixes)
@@ -525,6 +528,11 @@ def format_previous_rounds(reviews, fixes, closures=()):
                          f'- {c["key"]}: {c["status"]} by '
                          + ('CI' if c['by'] == CI else f'the {c["by"]} ({c["author"]})')
                          + f': {c["reason"]}' for c in closures))
+    if excluded:
+        parts.append('### Reviewers no longer among the reviewers of this PR\n\n'
+                     + ', '.join(f'`{key}`' for key in sorted(excluded))
+                     + ': their open findings stay open, and the reviewers of this round close '
+                     'them together, as those of a findings-only reviewer.')
     return '\n\n'.join(parts)
 
 

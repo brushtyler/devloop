@@ -38,11 +38,12 @@ from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable,
 from .pin import HAND_PIN, ScanFailed, merge_known
 from .planning import MERGING, label_names, pending_reviewers, touched_by_base, waiver
 from .policy import describe as describe_receipt
-from .policy import (MAX_LISTED_PATHS, ZERO_LEVEL, another_model, changes_requested,
+from .policy import (MAX_LISTED_PATHS, PARALLEL, ZERO_LEVEL, another_model, changes_requested,
                      check_outcome, check_states, differences, evaluate, profile_of,
                      receipt_of, recorded_level, zero_refused)
 from .choice import CANDIDATE, REVIEWERS, UNVERIFIABLE, ReviewContext
 from .choice import check as check_choice
+from .reviewerchoice import RECEIPT_FIELD, valid_set
 from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, open_findings, owner_of,
@@ -678,6 +679,11 @@ class MergeMixin:
                            select=lambda level: self._select(pr, level, reviews=reviews)[0],
                            profile=lambda key: self._profile(key, 'review'),
                            zero_events=zero, refused=zero_refused(records))
+        # The set of reviewers chosen for the PR the selection used (ADR 0012, P12-3): not a
+        # binding field, it tells the rounds after which set this one used.
+        choice = self._round_choice(pr, reviews)
+        if choice is not None and receipt['level'] != ZERO_LEVEL:
+            receipt[RECEIPT_FIELD] = choice
         return receipt, sorted({c['path'] for c in changes})
 
     def _base_check(self, old, new, paths):
@@ -768,27 +774,58 @@ class MergeMixin:
         by ``_select_by_provider`` instead; ``fresh`` and ``reviews`` matter only there.
 
         Every constraint on a reviewer and on the group is that of ``choice.check`` (ADR 0012,
-        section 3.7), with the data of the round (``_review_context``)."""
+        section 3.7), with the data of the round (``_review_context``).
+
+        With a set of reviewers chosen for the PR (ADR 0012, P12-3, ``_round_choice``) the
+        reviewers are chosen among it, in the order of the pool, in place of the PR's recorded
+        reviewer and of the pool: a set that is no longer enough (the level rose, a fix added an
+        author) gives no reviewers, with the outcome of before."""
         if self.cfg.review_policy.provider_quorum:
             return self._select_by_provider(pr, level, fresh, reviews)
         cfg, implementer, t = self.cfg, pr.meta['implementer'], self._merge_texts()
+        chosen = self._chosen_keys(pr, reviews, fresh)
         if level == 1:
             context = self._review_context(pr, level, implementer=self._implementer_agents(pr))
             if self._unverifiable(context):
                 return [], t('select_unverifiable_one', implementer=implementer)
-            for key in (pr.meta['reviewer'], *cfg.pool()):
+            for key in (chosen if chosen is not None else (pr.meta['reviewer'], *cfg.pool())):
                 if check_choice(cfg, REVIEWERS, [key], context):
                     return [key], ''
             return [], t('select_none_one', implementer=implementer)
         context = self._review_context(pr, level, authors=self._authors(pr))
         if self._unverifiable(context):
             return [], t('select_unverifiable')
-        candidates = [key for key in cfg.pool()
+        pool = chosen if chosen is not None else cfg.pool()
+        candidates = [key for key in pool
                       if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]
         for group in itertools.combinations(candidates, level):
             if check_choice(cfg, REVIEWERS, group, context):
                 return list(group), ''
-        return [], t('select_pool', pool=', '.join(f'`{key}`' for key in cfg.pool()))
+        return [], t('select_pool', pool=', '.join(f'`{key}`' for key in pool))
+
+    def _round_choice(self, pr, reviews=None, fresh=False):
+        """The set of reviewers chosen for ``pr`` that its selection uses (ADR 0012, P12-3,
+        section 3.5), as ``reviewerchoice.valid_set``, or None for the default: the one the
+        receipt of its latest agent round recorded while that round reviews the PR's head (the
+        round open keeps its receipt, and so do its promotion and its merge); otherwise, and
+        with ``fresh`` (a new round), the one in effect now (``PullRequest.reviewer_choice``).
+        A round of before P12-3 recorded none: the default."""
+        if not fresh:
+            records = [r for r in current_round(pr.reviews if reviews is None else reviews)
+                       if r.get('source') == 'agent']
+            receipt = receipt_of(records[0]) if records else None
+            if receipt is not None and records[0].get('head_sha') == pr.head_sha:
+                return valid_set(receipt.get(RECEIPT_FIELD))
+        return valid_set(getattr(pr, 'reviewer_choice', None))
+
+    def _chosen_keys(self, pr, reviews=None, fresh=False):
+        """The keys of ``_round_choice`` in the order of the pool, or None for the default."""
+        choice = self._round_choice(pr, reviews, fresh)
+        if choice is None:
+            return None
+        pool = list(self.cfg.pool())
+        return [k for k in pool if k in choice['keys']] + [k for k in choice['keys']
+                                                            if k not in pool]
 
     def _review_context(self, pr, level, implementer=(), authors=()):
         """The ``choice.ReviewContext`` of a selection of the reviewers of ``pr`` at ``level``,
@@ -834,7 +871,11 @@ class MergeMixin:
         context = self._review_context(pr, level, authors=self._authors(pr))
         if self._unverifiable(context):
             return [], t('select_unverifiable')
-        keys =(pr.meta['reviewer'], *cfg.pool()) if level == 1 else cfg.pool()
+        # A set chosen for the PR (ADR 0012, P12-3) takes the place of the recorded reviewer and
+        # of the pool: an owner of open findings outside it never comes back to the round.
+        chosen = self._chosen_keys(pr, reviews, fresh)
+        keys = (chosen if chosen is not None
+                else (pr.meta['reviewer'], *cfg.pool()) if level == 1 else cfg.pool())
         # The reviewers that meet the constraints of each reviewer (``choice.check``).
         candidates = [key for key in dict.fromkeys(keys)
                       if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]
@@ -904,15 +945,28 @@ class MergeMixin:
         return all(self.memory.active(key, m.model) is not None for m in agent.chain())
 
     def _fresh_receipt(self, pr, receipt):
-        """``receipt`` with the reviewers a new round chooses (``_select_by_provider`` with
-        ``fresh``), with ``review_policy.provider_quorum``; else ``receipt`` as it is."""
-        if not self.cfg.review_policy.provider_quorum or receipt['level'] == ZERO_LEVEL:
+        """``receipt`` with the reviewers a new round chooses (``_select`` with ``fresh``):
+        with ``review_policy.provider_quorum``, or when the set of reviewers chosen for the PR
+        in effect now is not the one ``receipt`` was computed with (ADR 0012, P12-3: the choice
+        holds from the next round); else ``receipt`` as it is."""
+        if receipt['level'] == ZERO_LEVEL:
+            return receipt
+        policy = self.cfg.review_policy
+        choice = self._round_choice(pr, fresh=True)
+        if not policy.provider_quorum and choice == receipt.get(RECEIPT_FIELD):
             return receipt
         reviewers = self._select(pr, receipt['level'], fresh=True)[0]
-        if reviewers == receipt['reviewers']:
+        if reviewers == receipt['reviewers'] and choice == receipt.get(RECEIPT_FIELD):
             return receipt
-        return dict(receipt, reviewers=reviewers,
-                    profiles=[self._profile(key, 'review') for key in reviewers])
+        fresh = dict(receipt, reviewers=reviewers,
+                     profiles=[self._profile(key, 'review') for key in reviewers])
+        fresh.pop(RECEIPT_FIELD, None)
+        fresh.pop('second_reviewer', None)
+        if choice is not None:
+            fresh[RECEIPT_FIELD] = choice
+        if policy.second_reviewer != PARALLEL and len(reviewers) > 1:
+            fresh['second_reviewer'] = policy.second_reviewer  # as ``policy.evaluate``
+        return fresh
 
     def _policy_comment(self, pr, title, text, receipt, event, bases=(), cls=None,
                         prepared=None, operator=False):
@@ -954,14 +1008,16 @@ class MergeMixin:
             self.gh.comment(pr.number, pr_receipt.render(content, language=language))
         self.log(f'  receipt of promotion {content["promotion"]} written')
 
-    def _escalate_level(self, pr, receipt):
+    def _escalate_level(self, pr, receipt, fresh=False):
         """Not enough independent reviewers for the level: no review, no promotion, the
-        operator decides."""
+        operator decides. ``fresh``: the receipt of a new round (``_fresh_receipt``), whose
+        selection says why."""
         lb, level, t = self.cfg.labels, receipt['level'], self._merge_texts()
         needed = t('needed_one') if level == 1 else t('needed_many', level=level)
         self._policy_comment(
             pr, t('level_title', level=level),
-            t('level_text', level=level, needed=needed, why=self._select(pr, level)[1]),
+            t('level_text', level=level, needed=needed,
+              why=self._select(pr, level, fresh=fresh)[1]),
             receipt, 'level', cls='review_level', operator=True)
         self.gh.edit_labels(pr.number, add=[lb.needs_operator],
                             remove=[lb.review, lb.changes, lb.ready_to_merge])

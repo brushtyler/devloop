@@ -57,9 +57,10 @@ from .planning import TEXTS as PLANNING_TEXTS
 from .policy import (PARALLEL_CANCEL, SEQUENTIAL, ZERO_LEVEL, another_model, independent,
                      profile_of)
 from .ports import summarize_checks
-from .review import (FINDINGS_ONLY, ci_failure_review, current_round, findings_only,
-                     flow_verdict, last_round, normalize_review, open_findings, owner_of,
-                     round_verdict)
+from .review import (FINDINGS_ONLY, ci_failure_review, current_round, excluded_owners,
+                     findings_only, flow_verdict, last_round, normalize_review, open_findings,
+                     owner_of, round_verdict)
+from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
 from .turnunit import TurnNotClosed
@@ -855,6 +856,11 @@ class ActionsMixin:
         if chosen_from:
             # Informative only (ADR 0012, P12-1): no receipt nor approval depends on it.
             meta[CHOICE_FIELD] = choice_record(chosen_from)
+        # The set of reviewers chosen on the issue passes to the PR when it opens (ADR 0012,
+        # P12-3): its rounds choose their reviewers among it, until a choice on the PR.
+        reviewers = self._issue_reviewer_set(number)
+        if reviewers is not None:
+            meta[REVIEWER_CHOICE_FIELD] = reviewers
         if decision is not None:
             meta['conclave'] = decision  # the resolution its prompt had (#142)
         if attempt is not None:
@@ -1162,6 +1168,10 @@ class ActionsMixin:
             # A new round chooses its reviewers again (#409): one whose chain is remembered
             # unavailable gives its place to the next valid one of the pool.
             receipt = self._fresh_receipt(pr, receipt)
+            if len(receipt['reviewers']) < receipt['level']:
+                # The set of reviewers chosen for the PR is no longer enough (ADR 0012,
+                # P12-3): the check at the use, with the outcome of before.
+                return self._escalate_level(pr, receipt, fresh=True)
             if bases:
                 # Abandoned only because the base advanced: the round does not count.
                 restarts = {'round': latest[0]['round'], 'bases': bases}
@@ -1250,6 +1260,9 @@ class ActionsMixin:
         # Each reviewer of a round judges the head on its own: earlier rounds only.
         earlier = [r for r in pr.reviews if r['round'] < round_no]
         previous_open = open_findings(earlier, pr.closures)
+        # The owners of open findings the set of reviewers chosen for the PR left out (ADR 0012,
+        # P12-3, D10 (a)): the reviewers of the round close their findings together.
+        excluded = excluded_owners(receipt, previous_open)
         # The criteria of the issue text read now, and the latest map of the PR (#134).
         criteria = acceptance_criteria(issue.get('body'))
         acceptance_map = latest_map(pr.meta, pr.fixes)
@@ -1273,7 +1286,8 @@ class ActionsMixin:
                                latest_operator_step(pr.meta, pr.fixes)),
                            docs=docs_review_section(self._mapped_docs(path)),
                            diff_stat=self.ws.diff_stat(path),
-                           previous=format_previous_rounds(earlier, pr.fixes, pr.closures),
+                           previous=format_previous_rounds(earlier, pr.fixes, pr.closures,
+                                                           excluded),
                            operator_comments=format_operator_comments(comments),
                            language=cfg.language, conclave=resolution)
         level2 = receipt['level'] > 1
@@ -1346,7 +1360,7 @@ class ActionsMixin:
                                     ci=ci, reviewer=key, criteria=criteria,
                                     acceptance_map=acceptance_map,
                                     role=FINDINGS_ONLY if key in findings else None,
-                                    language=cfg.language)
+                                    excluded=excluded, language=cfg.language)
 
         def approves(key, raw):
             # Whether the verdict of the first reviewer leaves the round open (#521), as the

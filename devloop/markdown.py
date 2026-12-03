@@ -32,6 +32,8 @@ from .i18n import ENGLISH, Catalog
 from .journal import ATTEMPT_ID, PHASES, STORY_ID
 from .operatorstep import render_step as render_operator_step
 from .policy import EVENTS, valid_receipt
+from .reviewerchoice import response as reviewer_choice_response
+from .reviewerchoice import valid as valid_reviewer_choice
 from .review import (LEGACY_VERDICT, current_verdict, findings_only, own_open_findings,
                      trust_policy)
 from .supervision import MAX_RETRIES, OUTCOMES, critical, describe, recorded_command
@@ -938,7 +940,8 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'advisory': _valid_advisory, 'story': _valid_story, 'pin': _valid_pin,
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
           'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
-          AGENT_CHOICE: valid_agent_choice}
+          # The implementer (P12-2) and the reviewers (P12-3) of ADR 0012.
+          AGENT_CHOICE: lambda r: valid_agent_choice(r) or valid_reviewer_choice(r)}
 
 
 def read_marker(text, kind):
@@ -1545,6 +1548,17 @@ def render_agent_choice(record, current, removed=(), language=ENGLISH):
     ``impl:`` labels devloop removed. In ``language``."""
     return publishable(dispatcher_header() + '\n'
                        + agent_choice_response(record, current, removed, language),
+                       AGENT_CHOICE, record)
+
+
+def render_reviewer_choice(record, records, base=None, changes=(), language=ENGLISH):
+    """The dispatcher's answer to a choice of the reviewers of an issue or a PR (ADR 0012,
+    P12-3), with its ``agent-choice`` record: each command and each label request is answered
+    once. ``records``: every record of the reviewers up to it included; ``base``: the set the
+    issue carried into the PR's marker; ``changes``: the ``rev:`` labels devloop added or
+    removed (``+name``, ``-name``). In ``language``."""
+    return publishable(dispatcher_header() + '\n'
+                       + reviewer_choice_response(record, records, base, changes, language),
                        AGENT_CHOICE, record)
 
 
