@@ -790,6 +790,17 @@ no test runs locally and the PR goes on to the CI. `implement_test_retries` appl
 that ran: a failure goes back to the implementer with the output, and after the last attempt the
 issue or PR goes to `agent:needs-operator`, as with `"full"`.
 
+**The loop of verification in the prompts** (#822). For an issue that describes a bug, the
+implement prompt asks for a test that reproduces it and fails on the base before the correction,
+then passes after it, named in the summary; or, when no automated test can reproduce it, the
+reason and the verification used instead. When a fix starts from failing tests or CI (a finding,
+a request or the failures of the previous attempt), the fix prompt asks first for a command that
+reproduces the failure seen, deterministic, fast and runnable in the turn, then for 3 to 5
+falsifiable hypotheses checked one at a time with it, the cause found in the commit message or
+the summary, and a regression test where a suitable boundary exists. Both ask to mark the debug
+output added while diagnosing with `TEMP-DEBUG` and to remove it before finishing. They are
+rules of the prompts only: devloop does not check them, the reviewer judges the result.
+
 **Failures of the base.** With `selection = "python-unittest-modules"`, before a failure of an
 implementation or of a fix goes back to the implementer, the dispatcher runs the modules of the
 failed tests, read from the whole output, on the base commit of the branch (#459). When every

@@ -28,6 +28,15 @@ branch.
   only because fixing is the shorter way to converge: an unneeded change costs a round and can
   add a defect. In the next round the reviewer who opened it either withdraws it or answers with
   new evidence.
+- When a finding, a request or the test failures below come from failing tests or CI, build the
+  loop first: a command that reproduces the failure seen, deterministic, fast and runnable in
+  this turn (for example the failing test module alone). No hypothesis before it fails as seen.
+  Then list 3 to 5 falsifiable hypotheses, in order ("if the cause is X, changing Y makes the
+  command pass"), and check them one at a time with that command. Write the cause you found in
+  the `commit_message` or the `summary`. Add a regression test where a suitable boundary exists;
+  when none does, say so in the `summary`.
+- Mark the debug output you add while diagnosing with `TEMP-DEBUG`, and remove every such line
+  before finishing: search for the marker.
 - Do not make unrelated changes, and do not rewrite parts the reviewer did not question.
 - Before finishing, run the tests that cover what you changed{{?module_test_cmd:, one module at a time with
   `$module_test_cmd`}}{{?module_test_helpers:: this form works for every module,

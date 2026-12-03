@@ -8,6 +8,13 @@ The working directory is a git worktree on a fresh branch from `$base_branch`.
 
 - Implement what the issue asks, and nothing else. Keep the change as small as the issue allows.
 - Add or update tests for the behaviour you change. Update user-facing docs when behaviour or limits change.
+- When the issue describes a bug, first write a test that reproduces it and run it: it must fail
+  on the base, before your correction. Then correct the bug and run the same test: it must pass.
+  Name that test in the `summary` and say that it failed before the correction. When no
+  automated test can reproduce the bug, say why in the `summary`, and how you verified the
+  correction instead.
+- Mark the debug output you add while diagnosing with `TEMP-DEBUG`, and remove every such line
+  before finishing: search for the marker.
 - Before finishing, run the tests that cover what you changed{{?module_test_cmd:, one module at a time with
   `$module_test_cmd`}}{{?module_test_helpers:: this form works for every module,
   including those that import helpers from `$module_test_helpers`}}. Do not run the full suite (`$test_cmd`): it can outlast
