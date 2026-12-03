@@ -10,9 +10,9 @@ The working directory is a git worktree on a fresh branch from `$base_branch`.
 - Add or update tests for the behaviour you change. Update user-facing docs when behaviour or limits change.
 - When the issue describes a bug, first write a test that reproduces it and run it: it must fail
   on the base, before your correction. Then correct the bug and run the same test: it must pass.
-  Name that test in the `summary` and say that it failed before the correction. When no
-  automated test can reproduce the bug, say why in the `summary`, and how you verified the
-  correction instead.
+  Name that test in the `pr_body`, with the tests run, and say that it failed before the
+  correction. When no automated test can reproduce the bug, say why in the `pr_body`, and how
+  you verified the correction instead.
 - Mark the debug output you add while diagnosing with `TEMP-DEBUG`, and remove every such line
   before finishing: search for the marker.
 - Before finishing, run the tests that cover what you changed{{?module_test_cmd:, one module at a time with

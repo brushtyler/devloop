@@ -30,10 +30,12 @@ class PromptTests(unittest.TestCase):
                           'it and run it: it must fail on the base, before your correction.',
                           text)
             self.assertIn('Then correct the bug and run the same test: it must pass.', text)
-            self.assertIn('Name that test in the `summary` and say that it failed before the '
-                          'correction.', text)
+            # In the description of the PR, which the reviewer reads: the summary of an
+            # implementation is never published.
+            self.assertIn('Name that test in the `pr_body`, with the tests run, and say that it '
+                          'failed before the correction.', text)
             self.assertIn('When no automated test can reproduce the bug, say why in the '
-                          '`summary`, and how you verified the correction instead.', text)
+                          '`pr_body`, and how you verified the correction instead.', text)
 
     def test_the_fix_prompt_builds_the_loop_before_any_hypothesis(self):
         for text in self.render('fix', pr_number=7, issue_number=3, repo='o/r',

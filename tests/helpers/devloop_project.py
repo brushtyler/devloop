@@ -661,9 +661,9 @@ _DEBUG_MARKER_822 = """\
 _BUG_TEST_IMPLEMENT = """\
 - When the issue describes a bug, first write a test that reproduces it and run it: it must fail
   on the base, before your correction. Then correct the bug and run the same test: it must pass.
-  Name that test in the `summary` and say that it failed before the correction. When no
-  automated test can reproduce the bug, say why in the `summary`, and how you verified the
-  correction instead.
+  Name that test in the `pr_body`, with the tests run, and say that it failed before the
+  correction. When no automated test can reproduce the bug, say why in the `pr_body`, and how
+  you verified the correction instead.
 """ + _DEBUG_MARKER_822
 _FEEDBACK_LOOP_FIX = """\
 - When a finding, a request or the test failures below come from failing tests or CI, build the
