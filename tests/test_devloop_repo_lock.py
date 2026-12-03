@@ -15,7 +15,7 @@ from unittest import mock
 from devloop import __main__ as cli
 from devloop import config, pin
 from devloop.config import ConfigError, repo_lock_name
-from helpers.ssdlc_project import load as load_config
+from helpers.devloop_project import load as load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,14 +47,14 @@ class ConfigTests(unittest.TestCase):
             self.load('repo_lock_dir = 1\n')
 
     def test_a_repo_that_is_not_owner_and_name_stops_devloop_with_the_lock(self):
-        for repo in ('ssdlc', 'a/b/c', 'own--er/x', '-owner/x', 'owner/..', 'owner/', 'o w/x'):
+        for repo in ('devloop', 'a/b/c', 'own--er/x', '-owner/x', 'owner/..', 'owner/', 'o w/x'):
             with self.subTest(repo=repo), \
                     self.assertRaisesRegex(ConfigError, 'repo: expected owner/name'):
                 self.load(f'repo = "{repo}"\nrepo_lock_dir = "/run/devloop/repos"\n')
 
     def test_the_name_is_owner_and_name_in_lower_case(self):
-        self.assertEqual(repo_lock_name('brushtyler/ssdlc'), 'brushtyler--ssdlc.lock')
-        self.assertEqual(repo_lock_name('BrushTyler/SSDLC'), 'brushtyler--ssdlc.lock')
+        self.assertEqual(repo_lock_name('brushtyler/devloop'), 'brushtyler--devloop.lock')
+        self.assertEqual(repo_lock_name('BrushTyler/DevLoop'), 'brushtyler--devloop.lock')
         self.assertEqual(repo_lock_name('acme-corp/my.widget_2'), 'acme-corp--my.widget_2.lock')
         # Two hyphens never occur in an owner: the separator stays unambiguous.
         self.assertNotEqual(repo_lock_name('a-b/c'), repo_lock_name('a/b-c'))
@@ -81,7 +81,7 @@ class RepoLockTests(unittest.TestCase):
         log.start()
         self.addCleanup(log.stop)
 
-    def cfg(self, repo='brushtyler/ssdlc', locks=None):
+    def cfg(self, repo='brushtyler/devloop', locks=None):
         return SimpleNamespace(repo=repo, repo_lock_dir=str(self.locks if locks is None
                                                             else locks))
 
@@ -101,12 +101,12 @@ class RepoLockTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as raised:
                     self.main(argv, self.cfg(), 'state-b', second)
                 self.assertEqual(raised.exception.code,
-                                 'devloop: another dispatcher is running on brushtyler/ssdlc '
-                                 f'(repository lock {self.locks}/brushtyler--ssdlc.lock held)')
+                                 'devloop: another dispatcher is running on brushtyler/devloop '
+                                 f'(repository lock {self.locks}/brushtyler--devloop.lock held)')
             # The same repository in other letters is the same lock.
             with self.assertRaisesRegex(SystemExit, 'another dispatcher is running on '
-                                                    'BrushTyler/SSDLC'):
-                self.main(['tick'], self.cfg('BrushTyler/SSDLC'), 'state-c', second)
+                                                    'BrushTyler/DevLoop'):
+                self.main(['tick'], self.cfg('BrushTyler/DevLoop'), 'state-c', second)
         first = self.dispatcher(tick)
         with mock.patch.object(cli, 'run_loop') as loop:
             self.main(['tick'], self.cfg(), 'state-a', first)
@@ -114,7 +114,7 @@ class RepoLockTests(unittest.TestCase):
         second.tick.assert_not_called()
         loop.assert_not_called()
         self.assertEqual(sorted(p.name for p in self.locks.iterdir()),
-                         ['brushtyler--ssdlc.lock'])
+                         ['brushtyler--devloop.lock'])
         # Released at the end: the second one starts now.
         self.main(['tick'], self.cfg(), 'state-b', second)
         second.tick.assert_called_once_with(dry_run=False)
@@ -127,12 +127,12 @@ class RepoLockTests(unittest.TestCase):
         self.main(['tick'], self.cfg(), 'state-a', self.dispatcher(tick))
         other.tick.assert_called_once_with(dry_run=False)
         self.assertEqual(sorted(p.name for p in self.locks.iterdir()),
-                         ['acme--widget.lock', 'brushtyler--ssdlc.lock'])
+                         ['acme--widget.lock', 'brushtyler--devloop.lock'])
 
     def test_another_process_holds_the_lock(self):
         # A dispatcher of another process (or user) on the same repository: refused while it
         # holds the lock, which the kernel releases when it ends.
-        path = self.locks / 'brushtyler--ssdlc.lock'
+        path = self.locks / 'brushtyler--devloop.lock'
         holder = subprocess.Popen(
             [sys.executable, '-c',
              'import fcntl, sys\n'
@@ -147,7 +147,7 @@ class RepoLockTests(unittest.TestCase):
             self.assertEqual(holder.stdout.readline(), 'held\n')
             dispatcher = self.dispatcher()
             with self.assertRaisesRegex(SystemExit, 'another dispatcher is running on '
-                                                    'brushtyler/ssdlc'):
+                                                    'brushtyler/devloop'):
                 self.main(['run'], self.cfg(), 'state-b', dispatcher)
         finally:
             holder.stdin.close()
@@ -169,9 +169,9 @@ class RepoLockTests(unittest.TestCase):
         other = self.dispatcher()
 
         def tick(dry_run=False):
-            self.main(['tick'], SimpleNamespace(repo='brushtyler/ssdlc', repo_lock_dir=''),
+            self.main(['tick'], SimpleNamespace(repo='brushtyler/devloop', repo_lock_dir=''),
                       'state-b', other)
-        self.main(['tick'], SimpleNamespace(repo='brushtyler/ssdlc', repo_lock_dir=''),
+        self.main(['tick'], SimpleNamespace(repo='brushtyler/devloop', repo_lock_dir=''),
                   'state-a', self.dispatcher(tick))
         other.tick.assert_called_once()
         self.assertEqual(list(self.locks.iterdir()), [])
@@ -190,7 +190,7 @@ class RepoLockTests(unittest.TestCase):
     def test_a_symlink_in_place_of_the_lock_is_refused(self):
         target = self.tmp / 'elsewhere'
         target.write_text('not a lock\n')
-        (self.locks / 'brushtyler--ssdlc.lock').symlink_to(target)
+        (self.locks / 'brushtyler--devloop.lock').symlink_to(target)
         dispatcher = self.dispatcher()
         with self.assertRaisesRegex(SystemExit, 'the repository lock .* cannot be opened'):
             self.main(['tick'], self.cfg(), 'state-a', dispatcher)
@@ -198,7 +198,7 @@ class RepoLockTests(unittest.TestCase):
         self.assertEqual(target.read_text(), 'not a lock\n')
 
     def test_a_dry_run_cleanup_and_gc_do_not_take_it(self):
-        path = self.locks / 'brushtyler--ssdlc.lock'
+        path = self.locks / 'brushtyler--devloop.lock'
         with open(path, 'w') as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             dispatcher = self.dispatcher()
@@ -207,7 +207,7 @@ class RepoLockTests(unittest.TestCase):
             dispatcher.ws.names.return_value = []
             dispatcher.ws.kept_paths.return_value = []
             self.main(['cleanup'], self.cfg(), 'state-a', dispatcher)
-            gc = SimpleNamespace(repo='brushtyler/ssdlc', repo_lock_dir=str(self.locks),
+            gc = SimpleNamespace(repo='brushtyler/devloop', repo_lock_dir=str(self.locks),
                                  gc=SimpleNamespace(enabled=lambda: False))
             self.main(['gc'], gc, 'state-a', dispatcher)
 
@@ -219,13 +219,13 @@ class RepoLockTests(unittest.TestCase):
             value = os.environ[cli.REPO_LOCK_FD]
             seen['inheritable'] = os.get_inheritable(int(value))
             seen['same'] = os.path.samestat(os.fstat(int(value)),
-                                            os.stat(self.locks / 'brushtyler--ssdlc.lock'))
+                                            os.stat(self.locks / 'brushtyler--devloop.lock'))
         with mock.patch.object(cli.pin, 'reexec', reexec):
             self.main(['tick'], self.cfg(), 'state-a', dispatcher)
         self.assertEqual(seen, {'inheritable': True, 'same': True})
 
     def test_the_new_process_keeps_the_inherited_lock(self):
-        path = self.locks / 'brushtyler--ssdlc.lock'
+        path = self.locks / 'brushtyler--devloop.lock'
         with open(path, 'w') as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fd = os.dup(held.fileno())
@@ -263,7 +263,7 @@ class RepoLockTests(unittest.TestCase):
     def test_an_existing_lock_is_opened_as_it_is(self):
         # R1-2: without O_CREAT, so it is never created or replaced, with its owner and its
         # mode left alone.
-        path = self.locks / 'brushtyler--ssdlc.lock'
+        path = self.locks / 'brushtyler--devloop.lock'
         path.write_text('the host made it\n')
         path.chmod(0o640)
         inode = path.stat().st_ino
@@ -277,7 +277,7 @@ class RepoLockTests(unittest.TestCase):
         self.assertEqual((path.stat().st_ino, path.read_text()), (inode, 'the host made it\n'))
 
     def test_only_a_missing_lock_is_created(self):
-        path = self.locks / 'brushtyler--ssdlc.lock'
+        path = self.locks / 'brushtyler--devloop.lock'
         calls, patch = self.opens()
         with patch, cli.repo_lock(self.cfg()):
             pass
@@ -288,7 +288,7 @@ class RepoLockTests(unittest.TestCase):
 
     def test_a_lock_created_in_between_is_opened_as_it_is(self):
         # Another dispatcher creates it between the two opens: it is not taken over.
-        path = self.locks / 'brushtyler--ssdlc.lock'
+        path = self.locks / 'brushtyler--devloop.lock'
         real = os.open
         flags_seen = []
 
@@ -311,13 +311,13 @@ class RepoLockTests(unittest.TestCase):
         # the dispatcher lock, so that no dispatcher with another state_dir takes over in the
         # middle of a publication.
         from devloop.apps import Identities
-        path = self.locks / 'brushtyler--ssdlc.lock'
+        path = self.locks / 'brushtyler--devloop.lock'
         posts = []
 
         def run(cmd, **kwargs):
             posts.append(kwargs.get('pass_fds'))
             return SimpleNamespace(returncode=0, stdout='{"id": 1}', stderr='')
-        identities = Identities('brushtyler/ssdlc', {}, run=run)
+        identities = Identities('brushtyler/devloop', {}, run=run)
         identities.outbox = object()
         seen = {}
 
@@ -340,7 +340,7 @@ class RepoLockTests(unittest.TestCase):
         def run(cmd, **kwargs):
             posts.append(kwargs.get('pass_fds'))
             return SimpleNamespace(returncode=0, stdout='{"id": 1}', stderr='')
-        identities = Identities('brushtyler/ssdlc', {}, run=run)
+        identities = Identities('brushtyler/devloop', {}, run=run)
         identities.outbox = object()
 
         def tick(dry_run=False):
@@ -350,7 +350,7 @@ class RepoLockTests(unittest.TestCase):
             self.assertEqual(posts, [(client.lock_fd,)])
         dispatcher = self.dispatcher(tick)
         dispatcher.identities = identities
-        self.main(['tick'], SimpleNamespace(repo='brushtyler/ssdlc', repo_lock_dir=''),
+        self.main(['tick'], SimpleNamespace(repo='brushtyler/devloop', repo_lock_dir=''),
                   'state-a', dispatcher)
         dispatcher.tick.assert_called_once()
 
@@ -361,7 +361,7 @@ class RepoLockTests(unittest.TestCase):
                 pass
         finally:
             os.umask(before)
-        mode = (self.locks / 'brushtyler--ssdlc.lock').stat().st_mode & 0o777
+        mode = (self.locks / 'brushtyler--devloop.lock').stat().st_mode & 0o777
         self.assertEqual(mode, 0o644)
 
 

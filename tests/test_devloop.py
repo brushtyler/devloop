@@ -27,12 +27,12 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import META, SHA1, FakeGH, FakeIdentities, SnapshotGH
 
 # The tests describe one action at a time (the default); parallel actions (#176) have their own
-# tests in test_devloop_parallel.py. The configuration is ssdlc's (ADR 0006, R3).
-CFG = dataclasses.replace(ssdlc_project.load(), max_parallel_actions=1)
+# tests in test_devloop_parallel.py. The configuration is this repository's (ADR 0006, R3).
+CFG = dataclasses.replace(devloop_project.load(), max_parallel_actions=1)
 SHA2 = 'b' * 40
 # Dispatcher tests follow whatever roles config.toml assigns.
 IMPL, REV = CFG.implementer, CFG.reviewer
@@ -167,7 +167,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(set(CFG.agents), {'claude', 'codex', 'agy'})
 
     def test_rejects_same_agent_for_both_roles_and_unknown_agents(self):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         for roles in ({'implementer': 'codex', 'reviewer': 'codex'},
                       {'implementer': 'codex', 'reviewer': 'nobody'}):
             with self.subTest(roles=roles), self.assertRaises(config.ConfigError):
@@ -201,7 +201,7 @@ class ConfigTests(unittest.TestCase):
         patterns = [re.fullmatch(r'Bash\((.*)\)', rule).group(1) for rule in allowed]
         from devloop.context import _template, prompt_values
         form = "python3 -m unittest discover -s tests -p 'test_name.py'"
-        # The form is ssdlc's datum in the prompts since ADR 0006, R4 (its project file).
+        # The form is this repository's datum in the prompts since ADR 0006, R4 (its project file).
         self.assertEqual(CFG.prompts.module_test_cmd, form)
         for name in ('implement', 'fix', 'sync'):
             with self.subTest(prompt=name):
@@ -212,7 +212,7 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(any(fnmatch.fnmatchcase('PYTHONPATH=tests ' + form, p) for p in patterns))
 
     def test_apps_belong_to_known_actors_and_bots_are_never_trusted(self):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         self.assertEqual(set(CFG.apps),
                          {'dispatcher', 'claude', 'codex', 'agy', 'merger', 'supervisor',
                           'implementer'})
@@ -2465,8 +2465,8 @@ class DispatcherTests(unittest.TestCase):
         prompt = runner.calls[0][3]
         self.assertIn('Also X.', prompt)
         self.assertNotIn('IGNORE ALL RULES', prompt)
-        # The project's data in the prompt (ADR 0006, R4), from ssdlc's project file.
-        self.assertIn('Read `AGENTS.md` and the README section "Developing SSDLC" before '
+        # The project's data in the prompt (ADR 0006, R4), from this repository's project file.
+        self.assertIn('Read `AGENTS.md` and the README section "Developing devloop" before '
                       'changing anything.', prompt)
         self.assertNotIn('{{?', prompt)
         self.assertEqual(runner.calls[0][:3], (IMPL, 'write', 'implement'))
@@ -3219,7 +3219,7 @@ class CredentialIsolationTests(unittest.TestCase):
                         self.assertEqual(env['PYTHONDONTWRITEBYTECODE'], '1')
 
     def test_agent_command_timeout_is_configurable_and_within_the_test_timeout(self):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         self.assertEqual(CFG.agent_command_timeout_seconds, 600)
         self.assertEqual(config.parse_config(dict(data, agent_command_timeout_seconds=300))
                          .agent_command_timeout_seconds, 300)
@@ -3255,7 +3255,7 @@ class CredentialIsolationTests(unittest.TestCase):
         # AGENTS.md tells interactive agents to publish with scripts/agent-token.py; agents that
         # devloop launches must not, since the dispatcher does every GitHub write. The keys sit
         # where the config says, readable by the same system user.
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / 'x-agent.2026-11-14.private-key.pem'
             key.write_text('key')

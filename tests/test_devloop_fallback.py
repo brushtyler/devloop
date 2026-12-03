@@ -13,13 +13,13 @@ from devloop import activity, agents, config, markdown, policy
 from devloop.dispatch_actions import Models
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH, FakeIdentities
 from test_devloop import CFG, IMPL, SHA1, FakeRunner, FakeWS, implemented, pr, raw_review
 from test_devloop_quorum import FIRST, SECOND, Quorum
 
 # One action at a time, as in test_devloop.CFG: parallel actions (#176) are tested on their own.
-DATA = dict(ssdlc_project.data(), max_parallel_actions=1)
+DATA = dict(devloop_project.data(), max_parallel_actions=1)
 NEON, HYDROGEN = 'gemini-4-neon-high', 'gemini-4-hydrogen-high'
 QUOTA = 'Error: RESOURCE_EXHAUSTED: quota of gemini-4-neon-high exhausted for today'
 # What agy printed on 2026-12-01 for gemini-4-argon-high, which it no longer knows (#763): with
@@ -113,7 +113,7 @@ class FallbackConfigTests(unittest.TestCase):
         self.assertEqual((raw['model'], raw['model_label']), ('gemini-4-neon-high', 'Gemini 4 Neon'))
         self.assertNotIn('effort', raw)
         self.assertEqual([f['model'] for f in raw['fallback_models']], [HYDROGEN])
-        cfg = ssdlc_project.load_by_role()
+        cfg = devloop_project.load_by_role()
         reviewer = cfg.agent('agy-reviewer')
         self.assertEqual([(m.model, m.effort) for m in reviewer.chain()],
                          [(NEON, 'high'), (HYDROGEN, 'high')])

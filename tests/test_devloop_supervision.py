@@ -1060,7 +1060,7 @@ class AcceptDefaultsTests(Case):
     def test_the_prompt_counts_decisions_recorded_in_an_adr_on_the_base_branch(self):
         # #367: a decision recorded in an ADR on the base branch is the operator's; a point the
         # ADR leaves open is still a gap. Since ADR 0006, R4, the ADRs' directory and words are
-        # ssdlc's data in the prompts, from its project file.
+        # This repository's data in the prompts, from its project file.
         text = _template('preflight', **prompt_values(CFG))
         self.assertIn('"Decise dall\'operatore"', text)
         self.assertIn('`docs/adr/` reaches `$base_branch` only through the operator\'s merge', text)

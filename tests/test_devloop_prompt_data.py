@@ -1,16 +1,18 @@
 """devloop: the prompts as templates with the project's data (ADR 0006, R4).
 
-The text of ssdlc in the prompts (the instructions to read, the command of one test module, the
-rules on the ADRs the preflight cites) left the templates of the installation for ``[prompts]``
-in the project file; ssdlc's values are in its example, ``ops/host/ssdlc/project.toml``. A
-sentence whose data the project does not give is dropped, never left broken.
+The text of devloop's own project in the prompts (the instructions to read, the command of one
+test module, the rules on the ADRs the preflight cites) left the templates of the installation
+for ``[prompts]`` in the project file; this repository's values are in its example,
+``ops/host/devloop/project.toml``. A sentence whose data the project does not give is dropped,
+never left broken.
 
 The reference is ``tests/fixtures/ssdlc-pre-r4/prompts/``: the templates of ``devloop/prompts/``
 as they were at 52495a5d (``main`` before R4), the same as at the commit before R3
-(28eaf945), copied as they were. With ssdlc's project file the prompts render to the same bytes:
+(28eaf945), copied as they were. With this repository's project file the prompts render to the
+same bytes:
 every placeholder of the reference is filled with a value of its own, so the whole text is
 compared, not only the part R4 changed. The changes of the templates after R4 are listed, each
-with its issue, in ``ssdlc_project.SINCE_R4``: the frozen files stay as they were, and the
+with its issue, in ``devloop_project.SINCE_R4``: the frozen files stay as they were, and the
 reference is them with those changes, nothing else.
 """
 
@@ -23,7 +25,7 @@ from pathlib import Path
 
 from devloop import config, context
 from devloop.context import PROMPT_DIR, _template, prompt_values
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 REPO = Path(__file__).resolve().parent.parent
 FROZEN = REPO / 'tests' / 'fixtures' / 'ssdlc-pre-r4' / 'prompts'
@@ -43,25 +45,26 @@ def placeholders(text):
 
 def sentinels(name):
     """A value of its own for each placeholder of the reference of ``name``."""
-    text = ssdlc_project.pre_r4_prompt(name)
+    text = devloop_project.pre_r4_prompt(name)
     return {key: f'<{key}>' for key in placeholders(text)}
 
 
 def before(name, values):
     """The prompt ``name`` as the code before R4 rendered it, with the changes of the templates
-    made since (``ssdlc_project.SINCE_R4``, each with its issue)."""
-    text = ssdlc_project.pre_r4_prompt(name)
+    made since (``devloop_project.SINCE_R4``, each with its issue)."""
+    text = devloop_project.pre_r4_prompt(name)
     return string.Template(text).safe_substitute(values)
 
 
-def ssdlc():
-    """ssdlc's configuration as devloop composes it on the host."""
-    return config.load_config(None, ssdlc_project.OVERLAY, ssdlc_project.PROJECT)
+def own():
+    """The configuration of devloop's own project as devloop composes it on the host."""
+    return config.load_config(None, devloop_project.OVERLAY, devloop_project.PROJECT)
 
 
 def facts(**values):
-    """A configuration whose ``[prompts]`` is ``values``: ssdlc's, the table replaced."""
-    data = ssdlc_project.data()
+    """A configuration whose ``[prompts]`` is ``values``: this repository's, the table
+    replaced."""
+    data = devloop_project.data()
     data['prompts'] = values
     return config.parse_config(data)
 
@@ -76,7 +79,8 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(sorted(p.stem for p in FROZEN.glob('*.md')), list(NAMES))
         self.assertEqual(sorted(p.stem for p in PROMPT_DIR.glob('*.md')), list(NAMES))
 
-    def test_the_reference_has_the_text_of_ssdlc(self):
+    def test_the_reference_has_the_text_of_before(self):
+        # The frozen templates as they were, with the README section's title of before #797.
         implement = (FROZEN / 'implement.md').read_text(encoding='utf-8')
         self.assertIn('Read `AGENTS.md` and the README section "Developing SSDLC" before', implement)
         self.assertIn("`python3 -m unittest discover -s tests -p 'test_name.py'`", implement)
@@ -86,11 +90,11 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(placeholders(before(name, sentinels(name))), set(), name)
 
 
-class SsdlcTests(unittest.TestCase):
-    """With ssdlc's project file, the prompts are the same bytes as before R4."""
+class OwnProjectTests(unittest.TestCase):
+    """With this repository's project file, the prompts are the same bytes as before R4."""
 
     def test_the_rendered_prompts_are_identical_byte_for_byte(self):
-        cfg = ssdlc()
+        cfg = own()
         for name in NAMES:
             with self.subTest(prompt=name):
                 values = sentinels(name)
@@ -99,7 +103,7 @@ class SsdlcTests(unittest.TestCase):
 
     def test_also_with_the_values_of_the_configuration(self):
         # The placeholders of before with the values devloop gives them, the rest sentinels.
-        cfg = ssdlc()
+        cfg = own()
         real = dict(repo=cfg.repo, base_branch=cfg.base_branch, test_cmd=cfg.test_cmd,
                     language=cfg.language, docs=context.docs_map_section(cfg.docs.entries))
         for name in NAMES:
@@ -107,22 +111,32 @@ class SsdlcTests(unittest.TestCase):
                 values = dict(sentinels(name), **real)
                 self.assertEqual(render(name, cfg, **real), before(name, values))
 
-    def test_the_values_of_ssdlc_are_in_its_project_file(self):
-        prompts = ssdlc_project.project()['prompts']
+    def test_the_values_of_the_project_are_in_its_project_file(self):
+        prompts = devloop_project.project()['prompts']
+        # ADR 0009, Q3 (#797): the README section is "Developing devloop".
         self.assertEqual(prompts['instructions'],
-                         ['`AGENTS.md`', 'the README section "Developing SSDLC"'])
+                         ['`AGENTS.md`', 'the README section "Developing devloop"'])
         self.assertEqual(prompts['fix_instructions'], ['`AGENTS.md`'])
         self.assertEqual(prompts['adr']['dir'], 'docs/adr/')
-        self.assertTrue(ssdlc().merge.operator_only('docs/adr/'))
+        self.assertTrue(own().merge.operator_only('docs/adr/'))
 
-    def test_the_templates_hold_no_text_of_ssdlc(self):
+    def test_the_section_the_instructions_name_is_in_the_readme(self):
+        # #797: devloop does not check the name, so a title the README lacks would be skipped.
+        readme = (REPO / 'README.md').read_text(encoding='utf-8').splitlines()
+        for fragment in devloop_project.project()['prompts']['instructions']:
+            for title in re.findall(r'the README section "([^"]+)"', fragment):
+                with self.subTest(title=title):
+                    self.assertIn(f'## {title}', readme)
+
+    def test_the_templates_hold_no_text_of_the_project(self):
         # The text of ADR 0006, section 1 (inventory): the instructions in every prompt, the
         # command of one module in implement, fix and sync, the rules on the ADRs in preflight.
         # The trust policy of review and advisory is the installation's, and R4 leaves it.
         for name in NAMES:
             text = (PROMPT_DIR / f'{name}.md').read_text(encoding='utf-8')
             with self.subTest(prompt=name):
-                for words in ('Developing SSDLC', 'unittest discover', 'helpers from `tests/`',
+                for words in ('Developing SSDLC', 'Developing devloop', 'unittest discover',
+                              'helpers from `tests/`',
                               'Read `AGENTS.md`', 'Read\n`AGENTS.md`'):
                     self.assertNotIn(words, text)
         preflight = (PROMPT_DIR / 'preflight.md').read_text(encoding='utf-8')
@@ -215,7 +229,7 @@ class PartialDataTests(unittest.TestCase):
         self.assertIn('Read `AGENTS.md` before changing anything.', render('implement', cfg))
 
     def test_the_adr_rule_with_other_values(self):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         data['merge'] = dict(data['merge'], operator_only_paths=['adr/'])
         data['prompts'] = {'adr': {'dir': 'adr/', 'decided': 'Decided', 'open_value': 'TBD',
                                    'open_choice': 'open'}}
@@ -253,7 +267,7 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(self.template(text, x=''), 'one.\n\nthree')
 
     def test_a_span_without_its_value_is_an_error(self):
-        # A caller that forgot ``prompt_values`` fails, instead of dropping ssdlc's sentences.
+        # A caller that forgot ``prompt_values`` fails, instead of dropping the project's sentences.
         with self.assertRaises(KeyError):
             self.template('a{{?x:b}}')
 
@@ -280,13 +294,13 @@ class ConfigTests(unittest.TestCase):
 
     def test_the_overlay_replaces_the_project_file(self):
         data = config.compose(config.read_toml(config.DEFAULT_CONFIG),
-                              ssdlc_project.project(),
-                              {**ssdlc_project.identity(),
+                              devloop_project.project(),
+                              {**devloop_project.identity(),
                                'prompts': {'fix_instructions': ['`CONTRIBUTING.md`']}})
         cfg = config.parse_config(data)
         self.assertEqual(cfg.prompts.fix_instructions, ('`CONTRIBUTING.md`',))
         self.assertEqual(cfg.prompts.instructions,
-                         ('`AGENTS.md`', 'the README section "Developing SSDLC"'))
+                         ('`AGENTS.md`', 'the README section "Developing devloop"'))
 
     def test_invalid_values_stop_devloop(self):
         adr = {'dir': 'docs/adr/', 'decided': 'D', 'open_value': 'v', 'open_choice': 'c'}
@@ -311,7 +325,7 @@ class ConfigTests(unittest.TestCase):
     def test_the_adr_directory_is_reserved_to_the_operator(self):
         # The preflight takes the decisions of the ADRs as settled because only the operator
         # merges them: an ADR directory any PR can change is refused.
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         data['merge'] = dict(data['merge'], operator_only_paths=['AGENTS.md'])
         with self.assertRaisesRegex(config.ConfigError, 'operator_only_paths'):
             config.parse_config(data)

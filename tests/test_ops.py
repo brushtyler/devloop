@@ -32,7 +32,7 @@ from pathlib import Path
 import doc_contracts as docs
 from devloop import agentuser, apps, events, redact
 from devloop.config import load_config
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / 'ops'
@@ -423,7 +423,7 @@ class R3MigrationGuideTests(unittest.TestCase):
     UPDATED = '/tmp/ssdlc-r3/'                      # the updated checkout
     OPERATOR = '/root/repos/ssdlc'                  # the operator's checkout
     SAVED = 'config.local.toml.prima-r3'            # the overlay of before, made by step 2
-    SCRIPT = ROOT / 'ops/host/ssdlc/check-equivalence.py'
+    SCRIPT = ROOT / 'ops/host/devloop/check-equivalence.py'
     HOST_PATH = re.compile(r'(?<![\w.-])/(?:home|root|tmp|etc|usr|var|run)(?:/[\w.-]+)*')
     REPO_PATH = re.compile(r'`((?:ops|scripts|docs|devloop|tests)/[\w./-]*[\w])`')
 
@@ -461,9 +461,9 @@ class R3MigrationGuideTests(unittest.TestCase):
             for checkout in (self.UPDATED, self.CLONE):
                 if path.startswith(checkout):
                     cited.add(path[len(checkout):])
-        self.assertIn('ops/host/ssdlc/check-equivalence.py', cited)
-        self.assertIn('ops/host/ssdlc/project.toml', cited)
-        self.assertIn('ops/host/ssdlc/overlay.toml', cited)
+        self.assertIn('ops/host/devloop/check-equivalence.py', cited)
+        self.assertIn('ops/host/devloop/project.toml', cited)
+        self.assertIn('ops/host/devloop/overlay.toml', cited)
         self.assertIn('scripts/devloop-pinned', cited)
         for path in sorted(cited):
             with self.subTest(path=path):
@@ -499,7 +499,8 @@ class R3MigrationGuideTests(unittest.TestCase):
 
     def test_the_check_command_is_complete(self):
         argv = self.check_command()
-        self.assertEqual(argv[:2], ['python3', self.UPDATED + 'ops/host/ssdlc/check-equivalence.py'])
+        self.assertEqual(argv[:2],
+                         ['python3', self.UPDATED + 'ops/host/devloop/check-equivalence.py'])
         flags = dict(zip(argv[2::2], argv[3::2]))
         self.assertEqual(len(argv[2:]), 2 * len(flags))
         self.assertEqual(flags, {
@@ -2711,9 +2712,9 @@ class ManifestTests(unittest.TestCase):
     def test_the_configured_apps_have_a_manifest_and_the_prefix_of_params(self):
         params = (OPS / 'params.env.example').read_text()
         self.assertIn(f'APP_PREFIX={PREFIX}\n', params)
-        # ssdlc's apps are in its overlay since ADR 0006, R6.
-        cfg = load_config(ROOT / 'devloop/config.toml', ssdlc_project.OVERLAY,
-                          ssdlc_project.PROJECT)
+        # This repository's apps are in its overlay since ADR 0006, R6.
+        cfg = load_config(ROOT / 'devloop/config.toml', devloop_project.OVERLAY,
+                          devloop_project.PROJECT)
         self.assertTrue(cfg.apps)
         for actor, app in cfg.apps.items():
             self.assertTrue(app.slug.startswith(PREFIX), actor)
@@ -2903,8 +2904,8 @@ class DeclarativeFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             overlay = Path(tmp) / 'config.local.toml'
             overlay.write_text(active + '\n')
-            # With ssdlc's project file, as on its host (ADR 0006, R3).
-            cfg = load_config(ROOT / 'devloop/config.toml', overlay, ssdlc_project.PROJECT)
+            # With this repository's project file, as on its host (ADR 0006, R3).
+            cfg = load_config(ROOT / 'devloop/config.toml', overlay, devloop_project.PROJECT)
         self.assertEqual(cfg.repo, 'brushtyler/devloop')
 
 
@@ -4798,7 +4799,7 @@ esac''')
         # ADR 0006, R1: the state_dir of the host, absolute or relative to the clone, is passed
         # to the launcher, which then runs in the managed clone.
         clone = f'{self.home}/devloop/devloop'
-        for value, path in (('/var/lib/devloop/ssdlc', '/var/lib/devloop/ssdlc'),
+        for value, path in (('/var/lib/devloop/devloop', '/var/lib/devloop/devloop'),
                             ('custom-state', f'{clone}/custom-state')):
             with self.subTest(value=value):
                 params = self.params(DEVLOOP_USER='opsdry-nouser', STATE_DIR=value)
@@ -4820,7 +4821,7 @@ esac''')
 
     def source_params(self, **overrides):
         values = dict(REPO='acme/widget', DEVLOOP_USER='opsdry-nouser',
-                      SOURCE_REPO='brushtyler/ssdlc', SOURCE_REF='v1.2.0',
+                      SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0',
                       STATE_DIR=str(self.tmp / 'state' / 'widget'),
                       LAUNCHER_DIR=str(self.tmp / 'lib' / 'devloop'))
         values.update(overrides)
@@ -4920,7 +4921,7 @@ esac''')
         self.assertIn('[dry-run] sudo -u opsdry-nouser -H -- git clone '
                       f'https://github.com/acme/widget.git {home}/widget', out)
         self.assertIn('[dry-run] sudo -u opsdry-nouser -H -- git clone '
-                      f'https://github.com/brushtyler/ssdlc.git {home}/devloop-source', out)
+                      f'https://github.com/brushtyler/devloop.git {home}/devloop-source', out)
         self.assertIn(f'[dry-run] install -d -m 755 -o root -g root {lib}', out)
         self.assertIn(f'[dry-run] installerebbe {lib}/devloop-pinned (mode 755, proprietario '
                       'root): scripts/devloop-pinned del tag v1.2.0 di origin', out)
@@ -10686,9 +10687,10 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         (state / 'config.local.toml').write_text(f'repo_lock_dir = "{self.locks}"\n'
                                                  '[agent_user]\nname = "root"\n')
         (systemd / 'devloop@.service').write_text(render('host/devloop@.service', {}))
-        # ssdlc, another installation of the host, has a user of its own (R1-1).
+        # Another installation of the host, with the service without instance, has a user of
+        # its own (R1-1).
         unit = systemd / 'devloop.service'
-        unit.write_text(unit.read_text().replace(f'User={ME}\n', 'User=opsdry-ssdlc\n'))
+        unit.write_text(unit.read_text().replace(f'User={ME}\n', 'User=opsdry-other\n'))
         dropin = systemd / 'devloop@widget.service.d/project.conf'
         dropin.parent.mkdir()
         dropin.write_text(render('host/devloop-project.conf', {
@@ -10707,7 +10709,8 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         self.assertIn(f'ok: {dropin} coincide con ops/host/devloop-project.conf', out)
         self.assertIn('==> Servizio devloop@widget', out)
         self.assertNotIn('gestisce anche', out)
-        # devloop.service of ssdlc is another repository; a second instance on acme/widget is not.
+        # devloop.service of that installation is another repository; a second instance on
+        # acme/widget is not.
         other = systemd / 'devloop@widget2.service.d/project.conf'
         other.parent.mkdir()
         other.write_text(dropin.read_text().replace('Description=devloop continuous loop '
@@ -10732,7 +10735,7 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         # sudo-rs or the classic one.
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT,
                              REPO='acme/widget', DEVLOOP_CLONE=str(self.devloop / 'devloop'),
-                             SOURCE_REPO='brushtyler/ssdlc', SOURCE_REF='v1.2.0',
+                             SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0',
                              STATE_DIR=str(state), LAUNCHER_DIR=str(lib))
         for sudo in SUDO_FLAVORS:
             with self.subTest(sudo):
@@ -15420,8 +15423,8 @@ class RoleRunbookTests(unittest.TestCase):
                     self.assertIn(f' {heading} ', text)
                 startup = text.split('## At startup')[1].split('## ')[0]
                 self.assertIn(f'Read your mailbox, `to-{role}/`', startup)
-                self.assertIn('the journal of the project (issue #76 for ssdlc)', startup)
-                self.assertIn('#316 for ssdlc', startup)
+                self.assertIn('the journal of the project (issue #76 for devloop)', startup)
+                self.assertIn('#316 for devloop', startup)
                 self.assertIn('There is no local handoff file', startup)
                 channel = text.split(f'## Channel with the {other}')[1].split('## ')[0]
                 for phrase in ('**On GitHub**, for what must be tracked', '`agent:needs-operator`',
@@ -15632,7 +15635,7 @@ class RoleRunbookTests(unittest.TestCase):
         supervisor = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
         prohibitions = part(supervisor, 'Prohibitions')
         self.assertIn('Never publish a detail of the host in your texts on GitHub, the journal '
-                      '(#76 for ssdlc) included', prohibitions)
+                      '(#76 for devloop) included', prohibitions)
         self.assertIn(link, prohibitions)
         tasks = part(supervisor, 'Tasks')
         for phrase in ('**Detect the details of the host**', link,

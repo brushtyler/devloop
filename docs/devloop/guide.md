@@ -939,7 +939,7 @@ as an operator decision for the issues that cite it (#367): `docs/adr/` is in
 `operator_only_paths`, so it reaches `main` only through the operator's merge. A point the ADR
 leaves open, or an ADR that is only proposed, settles nothing and stays an `operator_decision`
 gap. The lifecycle of an ADR, from proposal to the recorded decisions, is in
-[`docs/adr/README.md`](../adr/README.md). This rule is ssdlc's datum in the prompt, in
+[`docs/adr/README.md`](../adr/README.md). This rule is this repository's datum in the prompt, in
 `[prompts.adr]` of its project file (ADR 0006, R4): the directory, which must be in
 `operator_only_paths`, and the words of the ADRs. A project without it gets no such rule, and
 a decision in its ADRs settles no gap
@@ -2120,7 +2120,7 @@ read), the command is refused, the answer says why, and the PR stays with the op
 - the diff touches no file of the trust rule: `AGENTS.md`, `CLAUDE.md`,
   `devloop/prompts/review.md`, `devloop/prompts/advisory.md`, `devloop/prompts/preflight.md`,
   `devloop/policy.py`, `devloop/supervision.py` (which holds this list), `devloop/context.py`,
-  `ops/host/ssdlc/project.toml` (`TRUST_RULE_PATHS`, a constant of the code that
+  `ops/host/devloop/project.toml` (`TRUST_RULE_PATHS`, a constant of the code that
   `[delegations] merge_trust_paths` may only lengthen), nor a file where the delegations, their
   caps, `operator_only_paths` and the merge conditions are set and applied: `devloop/config.py`,
   `devloop/config.toml`, `devloop/dispatch_merge.py`, `devloop/dispatch_supervision.py`
@@ -3650,8 +3650,8 @@ From the beginning to the end, as root or with `sudo`:
    manifests of [`ops/github/apps/`](../../ops/github/apps/) and never shared with another
    repository ([GitHub identities](reference.md#github-identities), and
    [The merger app](reference.md#the-merger-app) for the merger). Since ADR 0006, R6 they are
-   declared in `[apps]` of the local overlay (step 4), not in `devloop/config.toml`: ssdlc's are
-   in [`ops/host/ssdlc/overlay.toml`](../../ops/host/ssdlc/overlay.toml). Each private key goes to
+   declared in `[apps]` of the local overlay (step 4), not in `devloop/config.toml`: this repository's
+   are in [`ops/host/devloop/overlay.toml`](../../ops/host/devloop/overlay.toml). Each private key goes to
    `~/.ghapps` of the `devloop` user, under the name GitHub gives it,
    `<slug>.<date>.private-key.pem`, mode `600`; a configured app whose key is missing stops
    devloop at startup.
@@ -3669,8 +3669,8 @@ From the beginning to the end, as root or with `sudo`:
 4. **Overlay.** Write `/home/devloop/devloop/.devloop/config.local.toml`, owned by
    `devloop` ([Local config as an overlay](#local-config-as-an-overlay)). It is required: since
    ADR 0006, R6 it holds the project's `repo`, `trusted_users` and `[apps]`, with its `key_dir`
-   (step 2), and for ssdlc the agy commands too, all from
-   [`ops/host/ssdlc/overlay.toml`](../../ops/host/ssdlc/overlay.toml). Without the file, or
+   (step 2), and for devloop's own project the agy commands too, all from
+   [`ops/host/devloop/overlay.toml`](../../ops/host/devloop/overlay.toml). Without the file, or
    without `repo` and `trusted_users` in it, devloop stops at startup. The other keys are the
    operator's overrides, each the operator's choice: the merge mode, `[pin] auto`
    ([Pin after a merge](#pin-after-a-merge)) and `[run] alert_issue`
@@ -3681,8 +3681,8 @@ From the beginning to the end, as root or with `sudo`:
    through the [launcher](#launcher). The pin applies the overlay and runs the
    [smoke test](#pin), so a key the copy refuses stops here. Before it, the
    [project file](reference.md#project-file) is in the `state_dir` (copied from
-   [`ops/host/ssdlc/project.toml`](../../ops/host/ssdlc/project.toml), with the keys of
-   [`ops/host/ssdlc/overlay.toml`](../../ops/host/ssdlc/overlay.toml) in the overlay, ADR 0006,
+   [`ops/host/devloop/project.toml`](../../ops/host/devloop/project.toml), with the keys of
+   [`ops/host/devloop/overlay.toml`](../../ops/host/devloop/overlay.toml) in the overlay, ADR 0006,
    R3): the clone's devloop gets it and the overlay before the command, as the launcher would.
 
    ```bash
@@ -4029,8 +4029,8 @@ unless `source` names another:
    project whose `source` is another clone pins tags of it and has no such check;
 2. reads `devloop/config.toml` of that commit with the [project file](reference.md#project-file)
    of the `state_dir` and the local overlay applied, and takes the files
-   of `review_policy.sensitive_path_lists` (ssdlc's come from its project file since ADR 0006,
-   R3): each must be a relative path inside the root and a
+   of `review_policy.sensitive_path_lists` (this repository's come from its project file since
+   ADR 0006, R3): each must be a relative path inside the root and a
    regular file of the commit. The documents of the [documentation map](reference.md#documentation-map) are
    not taken: they belong to the repository, not to the installation;
 3. extracts `devloop/`, `core/` when the commit has it (devloop imports it for the
@@ -4136,7 +4136,7 @@ of the launcher. `check-host.sh` verifies it.
 
 The **installation's source** is the clone `devloop pin` takes the code from; the **managed
 repository** is the one of the worktrees, the issues and the PRs, whose main checkout is the
-directory devloop runs in (ADR 0006, R1). For devloop's own repository (the project ssdlc) they
+directory devloop runs in (ADR 0006, R1). For devloop's own repository (the project devloop) they
 are the same clone, and nothing above changes. For a project that does not contain devloop, the
 overlay names a clone of devloop (`brushtyler/devloop`) in
 `source` (absolute, with `~`, or relative to the managed checkout; it must be the top of a git
@@ -4195,7 +4195,7 @@ The facts of the project (`test_cmd`, `[docs.map]`, …) and the restrictions it
 [project file](reference.md#project-file) `DIR/project.toml` (ADR 0006, R2), on the host; the
 trust keys stay in the overlay. The whole installation of such a project, step by step, is in the
 [quick start for a new project](quickstart.md). The prompts and the selection of the tests are still those of
-ssdlc.
+devloop's own project.
 
 #### Releases of devloop
 
@@ -4356,10 +4356,10 @@ enters the default commands of agy: the overlay alone admits it. It must be a re
 its own: a symbolic link, or a file with other hard links, stops devloop. Its hash is part of
 the policy version, and each start and reload records the configuration in the journal.
 
-Since ADR 0006, R3 the installation's `config.toml` holds none of these keys: ssdlc's facts and
-restrictions are in its project file, whose example is
-[`ops/host/ssdlc/project.toml`](../../ops/host/ssdlc/project.toml), and the agy commands derived
-from its tests in its overlay ([`ops/host/ssdlc/overlay.toml`](../../ops/host/ssdlc/overlay.toml)).
+Since ADR 0006, R3 the installation's `config.toml` holds none of these keys: this repository's facts
+and restrictions are in its project file, whose example is
+[`ops/host/devloop/project.toml`](../../ops/host/devloop/project.toml), and the agy commands derived
+from its tests in its overlay ([`ops/host/devloop/overlay.toml`](../../ops/host/devloop/overlay.toml)).
 Without a project file, or a `test_cmd` in the overlay, devloop stops at startup (`missing
 'test_cmd'`), and so does the pin of a copy, whose check loads the configuration. The migration
 of a running host, and the order to follow so that the pin after the merge finds the project
@@ -4373,8 +4373,8 @@ choose instead a set shared between repositories of the same owner served by the
 the limits listed in [Identities of a project](reference.md#identities-of-a-project) (D3 and its
 clarification of 2026-11-23, #570). Each project has its own `key_dir` either way, and
 devloop's own repository keeps a set of its own; the merger app only where devloop merges (D3,
-[GitHub identities](reference.md#github-identities)). ssdlc's are in
-[`ops/host/ssdlc/overlay.toml`](../../ops/host/ssdlc/overlay.toml). Without `repo` and
+[GitHub identities](reference.md#github-identities)). This repository's are in
+[`ops/host/devloop/overlay.toml`](../../ops/host/devloop/overlay.toml). Without `repo` and
 `trusted_users` in the overlay devloop stops at startup, naming the overlay, and so does the pin
 of a copy. The overlay of a host gains them before devloop takes a copy of R6
 ([ops/host/migrate.md](../../ops/host/migrate.md#identità-di-ssdlc-nelloverlay)).
@@ -4391,7 +4391,7 @@ whose tables or values name the keys `claude`, `codex` or `agy` (`[agents.agy]`,
 key by role to use and the step of [ops/host/migrate.md](../../ops/host/migrate.md#chiavi-per-ruolo-su-un-host-attivo),
 which renames them with the queue empty. `preflight` and `conclave` take a reviewer key, such as
 `codex-reviewer`: the same app and model as `codex` before. With
-`review_policy.provider_quorum`, which ssdlc's overlay turns on, a new round of a level 2 PR whose
+`review_policy.provider_quorum`, which this repository's overlay turns on, a new round of a level 2 PR whose
 reviewer agy has every model remembered unavailable is reviewed by `codex-reviewer` and
 `claude-reviewer`; with agy available the pair stays `codex-reviewer` and `agy-reviewer`, and
 `claude-reviewer` never reviews a PR of claude without a reviewer of another provider beside it.

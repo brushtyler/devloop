@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from devloop.config import PromptFacts
 from devloop.context import PROMPT_DIR, _template, prompt_values, trust_policy_rule
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 PROMPTS = ('review', 'advisory')
 
@@ -256,7 +256,7 @@ class TrustPolicyPromptTest(unittest.TestCase):
                       'Write `description`, `proposed_default`, `split` and '
                       '`trust_policy_reason` in $language.'):
             self.assertIn(words, text)
-        rendered = _template('preflight', **prompt_values(ssdlc_project.load()),
+        rendered = _template('preflight', **prompt_values(devloop_project.load()),
                              trust_policy=rule, language='italiano')
         self.assertIn(flat(rule), flat(rendered))
         self.assertIn('1. It changes the value, the default', rendered)
@@ -381,9 +381,9 @@ class TrustPolicyPromptTest(unittest.TestCase):
         self.assertNotIn('needs_operator', text)
 
     def test_the_rendered_prompts_keep_the_rule_whole(self):
-        # With ssdlc's data in the prompts and without any (ADR 0006, R4): the rule is the
+        # With this repository's data in the prompts and without any (ADR 0006, R4): the rule is the
         # installation's, whatever the project gives.
-        configs = (ssdlc_project.load(), SimpleNamespace(prompts=PromptFacts()))
+        configs = (devloop_project.load(), SimpleNamespace(prompts=PromptFacts()))
         for name in PROMPTS:
             for cfg in configs:
                 with self.subTest(prompt=name, data=bool(cfg.prompts.instructions)):

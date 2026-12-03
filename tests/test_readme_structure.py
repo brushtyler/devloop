@@ -10,12 +10,15 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 
 import doc_contracts as docs
 
 README = docs.ROOT / 'README.md'
+# The example of devloop's own project file, whose [prompts] instructions name a README section.
+PROJECT = docs.ROOT / 'ops' / 'host' / 'devloop' / 'project.toml'
 DEVELOPMENT = 'docs/development.md'
 SOFT_WORD_LIMIT = 1500
 HARD_WORD_LIMIT = 2000
@@ -136,7 +139,7 @@ class ReadmeStructureTests(unittest.TestCase):
             'Merges are explicit by default',
             'Single Linux host',
             'Cost accounting is partial',
-            'ops/host/ssdlc/project.toml'], issues=[14, 43])
+            'ops/host/devloop/project.toml'], issues=[14, 43])
 
         audience = docs.plan_section('README.md', 'Documentation by audience', root=docs.ROOT)
         docs.assert_documented(self, audience, [
@@ -146,8 +149,13 @@ class ReadmeStructureTests(unittest.TestCase):
     def test_the_development_guide_is_linked_and_covers_its_scope(self):
         # Issue #246 (ADR 0003, I9): tests, documentation tests, devloop CI, map, pinned controller.
         self.assertIn(DEVELOPMENT, docs.user_facing_docs().names)
-        developing = docs.plan_section('README.md', 'Developing SSDLC', root=docs.ROOT)
+        # ADR 0009, Q3 (#797): the section is "Developing devloop", the name the project file
+        # gives in [prompts] instructions.
+        developing = docs.plan_section('README.md', 'Developing devloop', root=docs.ROOT)
         docs.assert_documented(self, developing, ['(docs/development.md)'])
+        self.assertNotIn('## Developing SSDLC', README.read_text(encoding='utf-8'))
+        project = tomllib.loads(PROJECT.read_text(encoding='utf-8'))
+        self.assertIn('the README section "Developing devloop"', project['prompts']['instructions'])
         sections = {
             'Running the tests': ['scripts/run-tests.py', '-j N',
                                   "python3 -m unittest discover -s tests -p 'test_name.py'",

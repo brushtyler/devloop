@@ -23,7 +23,7 @@ from devloop.config import ConfigError, MergePolicy, PinPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Snapshot
 from devloop.workspace import Workspace, WorkspaceError
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, REV_NAME, SHA1, FakeRunner, FakeWS, norm, raw_review, receipt)
 from test_devloop_merge import Identities, MergeGH, header, records
@@ -32,11 +32,11 @@ from test_devloop_zero import changes
 REPO = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO / 'scripts' / 'devloop-pinned'
 # A list of sensitive paths (review_policy.sensitive_path_lists) of the project in the commits of
-# these tests: ssdlc's project file has none since the engine left (ADR 0007, R1), and the pin
-# still extracts the lists a project declares.
+# these tests: this repository's project file has none since the engine left (ADR 0007, R1), and
+# the pin still extracts the lists a project declares.
 LIST = 'lists/sensitive.json'
 LIST_TEXT = '{"files": {"x.py": "0000"}}\n'
-DATA = ssdlc_project.data()
+DATA = devloop_project.data()
 # The documents of [docs] map (#203): the commits of these tests hold the map, not the documents.
 DOCUMENTS = list(dict.fromkeys(d for _, docs in config.docs_entries(DATA) for d in docs))
 
@@ -52,12 +52,12 @@ def load_launcher():
 def copy_package(dest):
     """The devloop and core packages of this checkout and a list file (``LIST``) into ``dest``:
     its configuration has a ``[docs] map``, but none of the documents it maps (#210). The
-    configuration is ssdlc's as one file (``ssdlc_project.text``, ADR 0006, R3), so that the
-    copy loads without a project file, with ``LIST`` in ``sensitive_path_lists``."""
+    configuration is this repository's as one file (``devloop_project.text``, ADR 0006, R3), so
+    that the copy loads without a project file, with ``LIST`` in ``sensitive_path_lists``."""
     for package in ('devloop', 'core'):  # devloop imports core since #365
         shutil.copytree(REPO / package, dest / package,
                         ignore=shutil.ignore_patterns('__pycache__'))
-    text = ssdlc_project.text()
+    text = devloop_project.text()
     assert text.count('\n[review_policy]\n') == 1
     text = text.replace('\n[review_policy]\n',
                         f'\n[review_policy]\nsensitive_path_lists = ["{LIST}"]\n')
@@ -338,9 +338,10 @@ class PinTests(GitCase):
         self.assertEqual(auto.current(), copy.resolve())
 
     def test_the_command_line(self):
-        # ssdlc's configuration as one file: the installation's has no test_cmd (ADR 0006, R3).
+        # This repository's configuration as one file: the installation's has no test_cmd
+        # (ADR 0006, R3).
         flat = self.tmp / 'config.toml'
-        flat.write_text(ssdlc_project.text(), encoding='utf-8')
+        flat.write_text(devloop_project.text(), encoding='utf-8')
         with mock.patch.object(cli, 'main_checkout', return_value=self.root), \
                 mock.patch.object(cli, 'log', self.logs.append), \
                 mock.patch.object(pin, 'Smoke') as smoke:
@@ -1266,10 +1267,10 @@ class MergeRequestTests(unittest.TestCase):
 
 class PinConfigTests(unittest.TestCase):
     def test_the_distributed_config_is_off(self):
-        cfg = ssdlc_project.load()
+        cfg = devloop_project.load()
         # ``core/`` too: devloop imports it since #365.
-        # ssdlc's project file lists no file of sensitive paths since the engine left (ADR 0007,
-        # R1).
+        # This repository's project file lists no file of sensitive paths since the engine left
+        # (ADR 0007, R1).
         self.assertEqual(cfg.pin, PinPolicy(auto=False, paths=('devloop/', 'core/')))
         self.assertEqual(DATA['pin'], {'auto': False, 'restart_max_wait_minutes': 30})
         self.assertEqual(cfg.pin.restart_max_wait_minutes, 30)
@@ -1307,7 +1308,7 @@ class PinConfigTests(unittest.TestCase):
         self.assertTrue(policy.touches([LIST]))
         self.assertFalse(policy.touches(['devloopx/a.py', 'schemas/other.json', 'README.md']))
         # #365: devloop imports core, and the distributed policy watches it.
-        self.assertTrue(ssdlc_project.load().pin.touches(['core/budget.py']))
+        self.assertTrue(devloop_project.load().pin.touches(['core/budget.py']))
 
 
 class OverlayTests(unittest.TestCase):
@@ -1318,13 +1319,13 @@ class OverlayTests(unittest.TestCase):
 
     def load(self, text):
         self.local.write_text(text)
-        return ssdlc_project.load(self.local)
+        return devloop_project.load(self.local)
 
     def test_only_the_keys_set_change(self):
         cfg = self.load('preflight = "codex"\nmax_open_prs = 5\n'
                         '[merge]\nmode = "strict"\n[merge.levels]\n"2" = "off"\n'
                         '[agents.codex]\neffort = "xhigh"\n[pin]\nauto = true\n')
-        base = ssdlc_project.load()
+        base = devloop_project.load()
         self.assertEqual((cfg.preflight, cfg.max_open_prs), ('codex', 5))
         self.assertEqual(cfg.merge, MergePolicy(mode='strict', levels=((2, 'off'),),
                                                 operator_only_paths=base.merge.operator_only_paths))
@@ -1802,7 +1803,7 @@ class RestartTests(unittest.TestCase):
 
     def test_agents_do_not_inherit_the_pinned_copy(self):
         with mock.patch.dict(os.environ, {'PYTHONPATH': '/pinned'}):
-            env = cli.agent_environment(ssdlc_project.load(), self.tmp)
+            env = cli.agent_environment(devloop_project.load(), self.tmp)
         self.assertNotIn('PYTHONPATH', env)
 
 

@@ -23,7 +23,7 @@ import devloop.__main__ as cli  # noqa: E402
 from devloop import config  # noqa: E402
 from devloop.agents import admits_command, command_key  # noqa: E402
 
-from helpers import ssdlc_project  # noqa: E402
+from helpers import devloop_project  # noqa: E402
 from test_devloop_quickstart import example  # noqa: E402
 
 RUN_TESTS = 'python3 scripts/run-tests.py'
@@ -133,10 +133,11 @@ class AdmitsCommandTests(unittest.TestCase):
 
 class CommandLinesTests(unittest.TestCase):
     def test_the_configuration_of_this_repository(self):
-        # ssdlc's installation, project file and overlay, as devloop composes them on the host.
+        # This repository's installation, project file and overlay, as devloop composes them on
+        # the host.
         # The warnings on claude are expected (#697): its permissions are the operator's, and
         # this issue does not change them; agy's overlay admits both, codex has no list.
-        cfg = config.load_config(None, ssdlc_project.OVERLAY, ssdlc_project.PROJECT)
+        cfg = config.load_config(None, devloop_project.OVERLAY, devloop_project.PROJECT)
         self.assertEqual((cfg.test_cmd, cfg.prompts.module_test_cmd), (RUN_TESTS, MODULE))
         self.assertEqual(cli.agent_modes(cfg),
                          {'claude-implementer': ('write',), 'codex-reviewer': ('review',),
@@ -150,10 +151,10 @@ class CommandLinesTests(unittest.TestCase):
 
     def test_agy_without_the_lists_of_the_overlay(self):
         # The test_cmd of the project file never becomes a command of agy (ADR 0006, D2).
-        overlay = config.read_toml(ssdlc_project.OVERLAY, 'local config')
+        overlay = config.read_toml(devloop_project.OVERLAY, 'local config')
         del overlay['agents']
         cfg = config.parse_config(config.compose(config.read_toml(config.DEFAULT_CONFIG),
-                                                 ssdlc_project.project(), overlay),
+                                                 devloop_project.project(), overlay),
                                   agent_test_cmd='')
         self.assertIn(f'agent commands: agy-reviewer: test_cmd `{RUN_TESTS}` not admitted in '
                       'its review turns (agents.agy-reviewer.review_commands)',

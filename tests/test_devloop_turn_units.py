@@ -21,12 +21,12 @@ from devloop.agentuser import AgentUser
 from devloop.turnunit import MARKER, TurnNotClosed, TurnUnits, TurnUnitError
 from devloop.workspace import Workspace
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / 'ops'
 HELPER_TEMPLATE = OPS / 'host' / 'turn-unit.sh'
-CFG = dataclasses.replace(ssdlc_project.load(), max_parallel_actions=1)
+CFG = dataclasses.replace(devloop_project.load(), max_parallel_actions=1)
 HELPER = '/usr/local/sbin/devloop-turn-unit'
 HOME = '/home/devloop-agent'
 BASH = '/usr/bin/bash'

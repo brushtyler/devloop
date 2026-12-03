@@ -18,7 +18,7 @@ from devloop.localtests import failed_modules
 from devloop.planning import plan
 from devloop.ports import summarize_checks
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import SHA1, FakeIdentities, SnapshotGH
 from test_devloop import CFG, FakeRunner, FakeWS, norm, raw_review
 
@@ -162,8 +162,9 @@ class RerunTests(unittest.TestCase):
                             for line in self.lines))
 
     def test_a_test_ops_failure_is_pertinent_to_ops_and_the_runbooks(self):
-        # #615: with ssdlc's project file, tests/test_ops.py checks ops/ and the runbooks of the
-        # roles, so its failure on a PR that changes them is a round at once, without a re-run.
+        # #615: with this repository's project file, tests/test_ops.py checks ops/ and the
+        # runbooks of the roles, so its failure on a PR that changes them is a round at once,
+        # without a re-run.
         for path in ('ops/host/check-host.sh', 'docs/devloop/roles/coordinator.md'):
             with self.subTest(path=path):
                 gh = CIGH()
@@ -447,11 +448,11 @@ class TmpDirTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def data(self):
-        return ssdlc_project.data()
+        return devloop_project.data()
 
     def test_on_by_default_and_a_boolean(self):
         self.assertTrue(config.Config.ci_rerun_unrelated)
-        self.assertTrue(ssdlc_project.load().ci_rerun_unrelated)
+        self.assertTrue(devloop_project.load().ci_rerun_unrelated)
         data = self.data()
         data.pop('ci_rerun_unrelated', None)
         self.assertTrue(config.parse_config(data).ci_rerun_unrelated)

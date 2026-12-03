@@ -1,5 +1,5 @@
-# The keys ssdlc's overlay gains with R3 and R6 (ADR 0006): add them to
-# <state_dir>/config.local.toml of ssdlc's host, beside the keys it already has
+# The keys the overlay of devloop's own project gains with R3 and R6 (ADR 0006): add them to
+# <state_dir>/config.local.toml of this repository's host, beside the keys it already has
 # (ops/host/migrate.md, "Migrazione di R3 su un host attivo" and "Identità di ssdlc
 # nell'overlay"). Not an overlay of its own: devloop never reads it from here.
 #
@@ -10,8 +10,9 @@
 # permissions"). The values are those agy had: the policy version keeps its reviewers' part.
 #
 # The project's identities and trust are the overlay's too (ADR 0006, R6): the managed
-# repository, the logins devloop trusts and ssdlc's set of GitHub Apps, installed on this
-# repository only, with its key_dir (D3). The values are those devloop/config.toml had before R6.
+# repository, the logins devloop trusts and this project's set of GitHub Apps, installed on this
+# repository only, with its key_dir (D3). The values are those devloop/config.toml had before R6:
+# the repository's name of before its rename (ADR 0007, R3), which GitHub redirects.
 repo = "brushtyler/ssdlc"
 # Only these logins may start work (`agent:ready`) or write markers that devloop reads.
 trusted_users = ["brushtyler"]
@@ -24,7 +25,7 @@ write_commands = ["python3 scripts/run-tests.py", "python3 -m unittest", "git st
 review_commands = ["python3 scripts/run-tests.py", "python3 -m unittest", "git status",
                    "git diff", "git log", "git show"]
 
-# ssdlc's set of apps (docs/devloop/reference.md, "GitHub identities"). Private keys are read
+# The project's set of apps (docs/devloop/reference.md, "GitHub identities"). Private keys are read
 # from key_dir (or $DEVLOOP_APP_KEY_DIR) as <slug>.<date>.private-key.pem, mode 600.
 [apps]
 key_dir = "~/.ghapps"

@@ -25,7 +25,7 @@ from unittest import mock
 
 import devloop.__main__ as cli
 from devloop import apps, config, token
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'scripts' / 'devloop-pinned'
@@ -63,8 +63,8 @@ WIDGET_APPS = {'implementer': {'app_id': 104, 'slug': 'acme-devloop-implementer'
 
 def widget_overlay(apps_table=None):
     """The overlay of another project: its repo, its trusted users and its own set of apps,
-    over ssdlc's agy commands."""
-    agents = config.read_toml(ssdlc_project.OVERLAY, 'local config')['agents']
+    over this repository's agy commands."""
+    agents = config.read_toml(devloop_project.OVERLAY, 'local config')['agents']
     agents = dict(agents, **{'agy-reviewer': dict(agents['agy-reviewer'], app='gemini')})
     table = {'repo': 'acme/widget', 'trusted_users': ['acme-operator'], 'agents': agents}
     table['apps'] = dict(apps_table if apps_table is not None else {
@@ -72,19 +72,19 @@ def widget_overlay(apps_table=None):
         'dispatcher': {'app_id': 101, 'slug': 'acme-devloop-dispatcher'},
         'claude': {'app_id': 102, 'slug': 'acme-devloop-claude-agent'},
         'codex': {'app_id': 103, 'slug': 'acme-devloop-codex-agent'}}, **WIDGET_APPS)
-    return ssdlc_project.toml_text(table) + '\n'
+    return devloop_project.toml_text(table) + '\n'
 
 
 class ProjectCase(unittest.TestCase):
-    """A managed repository's main checkout with the state_dir of its project: ssdlc's project
-    file and the overlay of another repository, ``acme/widget``."""
+    """A managed repository's main checkout with the state_dir of its project: this
+    repository's project file and the overlay of another repository, ``acme/widget``."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
         self.state = self.root / STATE
         self.state.mkdir(parents=True)
-        shutil.copy(ssdlc_project.PROJECT, self.state / 'project.toml')
+        shutil.copy(devloop_project.PROJECT, self.state / 'project.toml')
         self.overlay = self.state / 'config.local.toml'
         self.overlay.write_text(widget_overlay(), encoding='utf-8')
 
@@ -244,14 +244,14 @@ class IdentitiesTests(ProjectCase):
         self.assertNotIn('merger', out.split('\n')[1])
 
     def test_devloop_apps_notes_a_merger_without_merges(self):
-        # D3: the merger only where devloop merges. ssdlc's [merge] mode is off in the
+        # D3: the merger only where devloop merges. This repository's [merge] mode is off in the
         # installation: a note, nothing else changes.
-        cfg = ssdlc_project.load_by_role(ssdlc_project.OVERLAY)
+        cfg = devloop_project.load_by_role(devloop_project.OVERLAY)
         self.assertFalse(cfg.merge.enabled())
         out = self.apps_lines(cfg)
         self.assertIn('merger: [merge] mode is off: the merger app is only for a repository '
                       'where devloop merges', out)
-        strict = config.parse_config(config._merge(ssdlc_project.data(), {'merge': {'mode':
+        strict = config.parse_config(config._merge(devloop_project.data(), {'merge': {'mode':
                                                                                      'strict'}}))
         self.assertNotIn('[merge] mode is off', self.apps_lines(strict))
         # With the coordinator on, its reserved merge (#529) runs with the merger app in mode
@@ -376,12 +376,12 @@ class EndToEndTests(unittest.TestCase):
             shutil.copytree(ROOT / package, copy / package,
                             ignore=shutil.ignore_patterns('__pycache__'))
         # The lists of review_policy.sensitive_path_lists, which a pin extracts with the copy
-        # (none in ssdlc's project file since the engine left, ADR 0007, R1).
-        for name in config.sensitive_lists(config.read_toml(ssdlc_project.PROJECT)):
+        # (none in this repository's project file since the engine left, ADR 0007, R1).
+        for name in config.sensitive_lists(config.read_toml(devloop_project.PROJECT)):
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, copy / name)
         os.symlink(copy.name, self.state / 'current')
-        shutil.copy(ssdlc_project.PROJECT, self.state / 'project.toml')
+        shutil.copy(devloop_project.PROJECT, self.state / 'project.toml')
         self.keys = self.tmp / 'keys'
         self.keys.mkdir(mode=0o700)
         (self.state / 'config.local.toml').write_text(widget_overlay(

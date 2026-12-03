@@ -30,14 +30,14 @@ from devloop.ledger import Ledger
 from devloop.planning import implementer_choice, implementer_decision
 from devloop.policy import agent_profile
 from devloop.watch import Trust
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import META, SHA1, FakeGH, FakeIdentities
 from test_devloop import CFG, FakeRunner, FakeWS, implemented, pr, raw_review
 from test_devloop_ledger import LedgerGH, ReportingRunner, TreeWS
 from test_devloop_quorum import FIRST, SECOND, Quorum
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ssdlc_project.data()  # config.toml with ssdlc's project file (ADR 0006, R3)
+DATA = devloop_project.data()  # config.toml with this repository's project file (ADR 0006, R3)
 IMPL_APP = 'implementer[bot]'
 NEEDS_OPERATOR = 'agent:needs-operator'
 
@@ -83,7 +83,7 @@ class RoleIdentities(FakeIdentities):
 
 class ConfigTests(unittest.TestCase):
     def test_off_by_default_with_the_app_declared(self):
-        cfg = ssdlc_project.load()
+        cfg = devloop_project.load()
         self.assertEqual((cfg.implementer, cfg.reviewers), ('claude', ('codex', 'agy')))
         self.assertEqual(cfg.implementers, ())
         self.assertEqual(cfg.apps['implementer'],
@@ -196,7 +196,7 @@ class ConfigTests(unittest.TestCase):
             local = Path(tmp) / 'config.local.toml'
             local.write_text('[roles.implementers]\n"area:docs" = "claude"\n'
                              '[agents.claude]\napp = "claude"\n')
-            cfg = ssdlc_project.load(local)
+            cfg = devloop_project.load(local)
         self.assertEqual(cfg.implementers, (('area:docs', 'claude'),))
         self.assertEqual(cfg.app_of('claude'), 'claude')
 

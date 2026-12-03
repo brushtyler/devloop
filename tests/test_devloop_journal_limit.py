@@ -14,7 +14,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.journal import JOURNAL, MIB, SNAPSHOT, SIZE_WARNING, JournalError, TurnJournal
 from devloop.ledger import Ledger
 from helpers.devloop_fakes import FakeGH
-from helpers.ssdlc_project import data as load_data
+from helpers.devloop_project import data as load_data
 from test_devloop import CFG
 
 

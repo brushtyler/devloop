@@ -26,7 +26,7 @@ from devloop.supervision import PREPARE_FAILED
 from devloop.planning import Action, closed_by_first, missing_verdicts, pending_reviewers
 from devloop.turnunit import TurnNotClosed
 from devloop.workspace import Cancelled, run_in_group
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeIdentities
 from test_devloop import CFG, finding, raw_review
 from test_devloop_ledger import ledger_records
@@ -60,12 +60,12 @@ def decision():
 
 class ConfigTests(unittest.TestCase):
     def parse(self, **table):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         data['review_policy'] = dict(data['review_policy'], **table)
         return config.parse_config(data)
 
     def test_parallel_by_default_and_out_of_the_version(self):
-        self.assertEqual(ssdlc_project.load().review_policy.second_reviewer, 'parallel')
+        self.assertEqual(devloop_project.load().review_policy.second_reviewer, 'parallel')
         default = self.parse()
         self.assertEqual(default.review_policy.second_reviewer, 'parallel')
         explicit = self.parse(second_reviewer='parallel')

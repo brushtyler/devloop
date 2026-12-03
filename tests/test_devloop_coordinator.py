@@ -31,14 +31,14 @@ from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, plan
 from devloop.review import finding_state
 from devloop.watch import Trust
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, REV_NAME, FakeRunner, SnapshotGH, norm, pr, raw_review
 from test_devloop_grant_round import ON, REASON, GrantCase, ci_round, granted_record
 from test_devloop_preflight import checked, gap
 from test_devloop_supervision import (AUTO, HUMAN, PREFLIGHT_AUTO, READY, REVIEW, STRICT, SUPER,
                                       Case, crash)
 
-DATA = ssdlc_project.data()
+DATA = devloop_project.data()
 SLUG = 'brushtyler-devloop-coordinator'
 COORDINATOR = f'{SLUG}[bot]'
 TABLE = {'name': 'codex-coordinator', 'kind': 'codex', 'provider': 'openai',
@@ -73,8 +73,8 @@ def header():
 
 class ConfigTests(unittest.TestCase):
     def test_off_by_default(self):
-        self.assertIsNone(ssdlc_project.load().coordinator)
-        self.assertIsNone(ssdlc_project.load_by_role().coordinator)
+        self.assertIsNone(devloop_project.load().coordinator)
+        self.assertIsNone(devloop_project.load_by_role().coordinator)
         self.assertIsNone(CFG.coordinator)
         # Declared without the actor, the app is only declared.
         data = dict(DATA, apps=dict(DATA['apps'], coordinator=dict(APP)))

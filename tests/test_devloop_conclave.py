@@ -21,7 +21,7 @@ from devloop import (agents, conclave, config, markdown, planning, redact, revie
 from devloop.dispatcher import Dispatcher  # noqa: E402
 from devloop.planning import Snapshot, plan  # noqa: E402
 from devloop.workspace import Workspace  # noqa: E402
-from helpers import ssdlc_project  # noqa: E402
+from helpers import devloop_project  # noqa: E402
 from helpers.devloop_fakes import SHA1, FakeGH, FakeIdentities, at  # noqa: E402
 from test_devloop import CFG, FakeRunner, FakeWS, implemented, pr, receipt  # noqa: E402
 
@@ -784,7 +784,7 @@ class DisabledTests(Base):
         self.assertEqual(self.gh.conclaves(7), [])
 
     def test_the_distributed_configuration_leaves_it_disabled_with_an_example(self):
-        self.assertEqual(ssdlc_project.load_by_role().conclave, ())
+        self.assertEqual(devloop_project.load_by_role().conclave, ())
         text = (Path(config.__file__).parent / 'config.toml').read_text(encoding='utf-8')
         # #499: reviewer keys, read-only as a review.
         self.assertIn('# conclave = ["claude-reviewer", "codex-reviewer", "agy-reviewer"]', text)
@@ -809,7 +809,7 @@ class DisabledTests(Base):
         self.assertTrue(any('`other` is not a member' in line for line in self.logs))
 
     def test_the_configuration_requires_three_distinct_agents(self):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         self.assertEqual(config.parse_config(dict(data, conclave=list(MEMBERS))).conclave,
                          MEMBERS)
         for bad in (['claude', 'codex'], ['claude', 'codex', 'codex'],

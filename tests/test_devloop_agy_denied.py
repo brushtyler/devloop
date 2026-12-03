@@ -22,7 +22,7 @@ HELIUM = 'gemini-4-helium-high'
 # A denied action whose arguments carry the command line, as a later agy may report it.
 COMMAND_ENVELOPE = json.dumps({'status': 'SUCCESS', 'response': '', 'denied_actions': [
     {'action': 'command', 'display_name': 'Bash',
-     'args': {'command': 'grep -rn denied /home/op/ssdlc/devloop'}}]})
+     'args': {'command': 'grep -rn denied /home/op/project/devloop'}}]})
 COMMAND = 'grep -rn denied …/devloop'  # its absolute path reduced to the last segment
 NOTE = '\n\n## Denied in the previous attempt\n'
 

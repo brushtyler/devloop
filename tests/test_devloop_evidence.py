@@ -21,7 +21,7 @@ from devloop.dispatch_advisory import (TEXTS, UNFOUNDED_TITLE, advisory_titles,
                                        normalize_advisory, render_advisory_review)
 from devloop.dispatcher import Dispatcher
 from devloop.schema import load_schema
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import (CFG, IMPL, REV, SHA1, FakeGH, FakeRunner, FakeWS, finding, fixed, pr,
                           raw_review)
 from test_devloop_advisory import Base as AdvisoryBase
@@ -30,7 +30,7 @@ from test_devloop_findings import OTHER, Flow, reviewed_by
 from test_devloop_trust_loop import PARTS, resolving, trust
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIGS = (ssdlc_project.load(), SimpleNamespace(prompts=PromptFacts()))
+CONFIGS = (devloop_project.load(), SimpleNamespace(prompts=PromptFacts()))
 ITALIAN_UNFOUNDED = TEXTS.texts('Italian')('unfounded')
 
 

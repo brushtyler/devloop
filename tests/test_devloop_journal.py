@@ -16,7 +16,7 @@ from devloop.journal import (JOURNAL, LEGACY, SNAPSHOT, JournalError, TurnJourna
                              reconcile_command)
 from devloop.ledger import Ledger
 from devloop.planning import Action, Snapshot
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, META, REV, implemented, pr, raw_review
 from test_devloop_ledger import LedgerGH, ReportingRunner, TreeWS
 
@@ -758,8 +758,8 @@ class DispatcherJournalTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_the_block_is_off_by_default(self):
-        self.assertFalse(ssdlc_project.load().block_uncertain_turns)
-        data = ssdlc_project.data()
+        self.assertFalse(devloop_project.load().block_uncertain_turns)
+        data = devloop_project.data()
         data.pop('block_uncertain_turns', None)
         self.assertFalse(parse_config(data).block_uncertain_turns)
         self.assertTrue(parse_config(dict(data, block_uncertain_turns=True)).block_uncertain_turns)

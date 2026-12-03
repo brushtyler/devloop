@@ -35,12 +35,12 @@ from devloop.agentuser import AgentUser, AgentUserError
 from devloop.context import _cli_state_refused, _start_failure
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import FakeWS, raw_review
 from test_devloop_agent_user import LocalUser, cli_dirs, cli_listing
 
-CFG = dataclasses.replace(ssdlc_project.load(), max_parallel_actions=1)
+CFG = dataclasses.replace(devloop_project.load(), max_parallel_actions=1)
 HOME = Path('/home/devloop-agent')
 
 
@@ -1030,7 +1030,7 @@ class StartupTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_cli_denied_takes_entries_of_the_list_away_and_nothing_else(self):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         cfg = config.parse_config(dict(data, agent_user={
             'name': 'devloop-agent', 'cli_denied': ['.codex/memories_1.sqlite*']}))
         self.assertEqual(cfg.agent_user.cli_denied, ('.codex/memories_1.sqlite*',))
@@ -1051,7 +1051,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(user.cli_denied, ('.codex/tmp',))
 
     def test_the_claude_token_is_refused_with_its_reason(self):
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         table = {'enabled': False}
         checks = {
             'config': lambda: config.parse_config(dict(data, claude_token=table)),

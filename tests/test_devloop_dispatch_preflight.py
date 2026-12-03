@@ -11,7 +11,7 @@ import unittest
 
 from devloop import dispatch_preflight, dispatcher
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 # Every module-level name the move took out of devloop/dispatcher.py.
 MOVED = ('devloop_text', 'normalize_preflight')
@@ -39,7 +39,7 @@ class DispatchPreflightModuleTests(unittest.TestCase):
                               getattr(dispatch_preflight.PreflightMixin, name))
 
     def test_the_documentation_map_covers_the_module(self):
-        docs = ssdlc_project.load().docs
+        docs = devloop_project.load().docs
         self.assertEqual(dict(docs.entries)['devloop/dispatch_preflight.py'],
                          dict(docs.entries)['devloop/dispatcher.py'])
         self.assertEqual(sorted(docs.documents(['devloop/dispatch_preflight.py'])),

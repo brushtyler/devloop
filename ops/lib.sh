@@ -1247,7 +1247,7 @@ ops_load_params() {
         STATE_PATH=$DEVLOOP_CLONE/$STATE_DIR
     fi
     # La sorgente dell'installazione (ADR 0006, R1): vuota, è il repository gestito, come per
-    # ssdlc. Altrimenti un clone a parte, e l'avviatore installato dal suo tag SOURCE_REF.
+    # devloop stesso. Altrimenti un clone a parte, e l'avviatore installato dal suo tag SOURCE_REF.
     if [ -n "$SOURCE_REPO" ]; then
         [[ $SOURCE_REPO =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] \
             || die "SOURCE_REPO deve essere owner/nome: '$SOURCE_REPO'"

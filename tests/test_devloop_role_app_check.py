@@ -21,7 +21,7 @@ from unittest import mock
 import doc_contracts as docs
 from devloop import apps
 from devloop.github import GitHubError
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_IDS = {'supervisor': 5824243, 'coordinator': 7777777}
@@ -147,7 +147,7 @@ class RoleScriptCheckTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.state)
         self.keys = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.keys)
-        overlay = ssdlc_project.OVERLAY.read_text(encoding='utf-8')
+        overlay = devloop_project.OVERLAY.read_text(encoding='utf-8')
         if '[apps.coordinator]' not in overlay:
             overlay += (f'\n[apps.coordinator]\napp_id = {APP_IDS["coordinator"]}\n'
                         'slug = "brushtyler-devloop-coordinator"\n')

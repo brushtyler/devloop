@@ -50,7 +50,7 @@ the pinned copy and the last scan, ``pin-scanned.json``) and holds those that de
 for the comment alone): the dispatcher tries it again at each tick until it does.
 
 The installation's source (ADR 0006, R1) is the clone the pin takes the code from: the
-managed repository itself, as for ssdlc, unless the configuration names another clone in
+managed repository itself, as for devloop's own, unless the configuration names another clone in
 ``source`` (``source_root``). The smoke test still runs in the managed repository. The pin after
 a merge is only for a source that is the managed repository: a merge in another project never
 touches the installation.

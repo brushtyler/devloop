@@ -20,7 +20,7 @@ if _TESTS_DIR not in sys.path:
 from devloop import agents, conclave, config, markdown, report  # noqa: E402
 from devloop.activity import iso  # noqa: E402
 from devloop.config import AppConfig, ConfigError, CoordinatorActor  # noqa: E402
-from helpers import ssdlc_project  # noqa: E402
+from helpers import devloop_project  # noqa: E402
 from test_devloop_conclave import (CCFG, LOGINS, RESOLUTION, STARTED_WITHOUT_RESULT,  # noqa: E402
                                    Base, proposal, vote)
 from test_devloop_report import DISPATCHER as REPORT_DISPATCHER  # noqa: E402
@@ -395,8 +395,8 @@ class RecordTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_the_timeout_defaults_to_two_hours_and_must_be_positive(self):
-        self.assertEqual(ssdlc_project.load().conclave_substitute_timeout_seconds, 7200)
-        data = ssdlc_project.data()
+        self.assertEqual(devloop_project.load().conclave_substitute_timeout_seconds, 7200)
+        data = devloop_project.data()
         self.assertEqual(config.parse_config(dict(data, conclave_substitute_timeout_seconds=600))
                          .conclave_substitute_timeout_seconds, 600)
         for value in (0, -1, '7200', True):

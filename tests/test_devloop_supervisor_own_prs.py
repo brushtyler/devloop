@@ -14,7 +14,7 @@ from devloop import config, markdown
 from devloop.config import ConfigError, DelegationPolicy
 from devloop.planning import Action
 from devloop.supervision import MAX_RETRIES, NON_CRITICAL
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, REV, norm, pr, raw_review
 from test_devloop_supervision import AUTO, HUMAN, REVIEW, SUPER, Case, crash
 from test_devloop_supervisor_app import OWN as OWN_ROLE
@@ -31,11 +31,11 @@ OTHER = 'claude'  # a second reviewer of a recorded receipt
 
 class ConfigTests(unittest.TestCase):
     def test_the_key_is_still_accepted(self):
-        self.assertFalse(ssdlc_project.load().delegations.retry_own_prs)
+        self.assertFalse(devloop_project.load().delegations.retry_own_prs)
         with tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp) / 'config.local.toml'
             local.write_text('[delegations]\nretry_own_prs = true\n')
-            self.assertTrue(ssdlc_project.load(local).delegations.retry_own_prs)
+            self.assertTrue(devloop_project.load(local).delegations.retry_own_prs)
 
     def test_invalid_values_still_stop_devloop(self):
         for table, error in (({'retry_own_prs': 1}, 'delegations.retry_own_prs: expected true'),

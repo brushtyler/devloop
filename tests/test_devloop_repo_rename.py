@@ -28,7 +28,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.journal import JOURNAL, SNAPSHOT, JournalError, TurnJournal
 from devloop.ledger import Ledger
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, FakeRunner, FakeWS
 from test_devloop_delegated_merge import (ADR, DECISIONS, LINK, ON, PRECISION, STRANGER_COMMENT,
                                           TRUSTED_COMMENT, Case, adr_entry)
@@ -47,10 +47,10 @@ def renamed(cfg, aliases=(OLD,)):
 
 class ConfigTests(unittest.TestCase):
     def load(self, **overlay):
-        return config.parse_config(config.apply_overlay(ssdlc_project.data(), overlay))
+        return config.parse_config(config.apply_overlay(devloop_project.data(), overlay))
 
     def test_empty_by_default(self):
-        self.assertEqual(ssdlc_project.load().repo_aliases, ())
+        self.assertEqual(devloop_project.load().repo_aliases, ())
         self.assertEqual(config.Config.__dataclass_fields__['repo_aliases'].default, ())
 
     def test_the_overlay_declares_the_former_names(self):
@@ -68,7 +68,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIn('repo_aliases', config.TRUST_KEYS)
         self.assertNotIn('repo_aliases', config.LIVE_KEYS)
         with self.assertRaisesRegex(ConfigError, 'set it in the local overlay'):
-            config.compose(ssdlc_project.data(), project={'repo_aliases': [OLD]})
+            config.compose(devloop_project.data(), project={'repo_aliases': [OLD]})
 
 
 class LinkTests(unittest.TestCase):
@@ -297,7 +297,7 @@ class MigrateTests(unittest.TestCase):
         """The overlay of the temporary directory, as devloop reads it."""
         with open(self.tmp / 'config.local.toml', 'rb') as f:
             local = tomllib.load(f)
-        return config.parse_config(config.apply_overlay(ssdlc_project.data(), local))
+        return config.parse_config(config.apply_overlay(devloop_project.data(), local))
 
     def load_params(self, systemd=None):
         """``ops_load_params`` of ``ops/lib.sh`` on the temporary params.env. The units and the

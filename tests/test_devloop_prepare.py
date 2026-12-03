@@ -26,12 +26,12 @@ from devloop.planning import Action
 from devloop.supervision import PREPARE_FAILED, critical
 from devloop.workspace import PREPARE_CACHE_ENV, PrepareFailed, Workspace
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, FakeRunner, finding, fixed, implemented, norm, pr, raw_review
 from test_devloop_ledger import LedgerGH, TreeWS
 from test_devloop_quickstart import example
 
-CFG_DATA = ssdlc_project.data()
+CFG_DATA = devloop_project.data()
 
 NPM = Prepare(command='npm ci --ignore-scripts --cache "$DEVLOOP_PREPARE_CACHE"',
               inputs=('package-lock.json',), outputs=('node_modules/',))
