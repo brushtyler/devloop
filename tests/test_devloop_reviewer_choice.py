@@ -583,6 +583,38 @@ class RoundTests(unittest.TestCase):
         self.assertEqual([call[0] for call in runner.calls], [CODEX])
         self.assertNotIn(cfg.labels.needs_operator, gh.labels[100])
 
+    def test_an_open_round_left_without_enough_gives_way_to_the_new_choice(self):
+        # A level 2 round of the head reviewed by codex waits for agy-reviewer, since removed
+        # from the pool; a trusted user chooses claude and codex, without a rereview. The open
+        # round cannot go on with the reviewers of its receipt: a new round starts with the
+        # choice in effect, with no escalation.
+        policy = dataclasses.replace(CFG.review_policy, provider_quorum=True)
+        cfg = dataclasses.replace(CFG, reviewers=(CLAUDE, CODEX), review_policy=policy)
+        gh = PRGH()
+        runner = FakeRunner(raw_review('approve'))
+        d = Dispatcher(cfg, gh, FakeWS(), runner, log=lambda m: None,
+                       identities=RoleIdentities(gh))
+        d.ws.diff = [{'path': 'devloop/config.py', 'links': []}]
+        change = the_pr(gh)
+        old = dict(self.AGY_SET, keys=[CODEX, AGY])
+        done = dict(round_record(CODEX, change.head_sha, old, level=2), summary='s')
+        done['receipt'] = dict(done['receipt'], reviewers=[CODEX, AGY])
+        change.reviews = [done]
+        self.assertTrue(d._open_round(change, change.reviews))
+        self.assertEqual(d._select(change, 2)[0], [])
+        gh.command('/devloop agent reviewers claude,codex')
+        d._settle_pr_reviewers(change)
+        self.assertEqual(change.reviewer_choice['keys'], [CLAUDE, CODEX])
+        d._do_review(change)
+        # The first reviewer of the new round, one per action.
+        self.assertEqual([call[0] for call in runner.calls], [CLAUDE])
+        bodies = [body for _, body in gh.comments] + [r['body'] for _, r in gh.native]
+        (record,) = [r for body in bodies if (r := markdown.read_marker(body, 'review'))]
+        self.assertEqual(record['round'], 2)
+        self.assertEqual(record['receipt']['reviewers'], [CLAUDE, CODEX])
+        self.assertEqual(record['receipt']['choice']['keys'], [CLAUDE, CODEX])
+        self.assertNotIn(cfg.labels.needs_operator, gh.labels[100])
+
     def test_the_other_prs_do_not_change(self):
         d = make(PRGH())
         chosen, other = the_pr(PRGH()), the_pr(PRGH())
