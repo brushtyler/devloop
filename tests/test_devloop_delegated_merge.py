@@ -23,7 +23,7 @@ from devloop.ledger import Ledger
 from devloop.planning import Action
 from devloop.review import ci_failure_review
 from devloop.workspace import Workspace
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS, norm, raw_review,
                           receipt)
@@ -180,7 +180,7 @@ class Case(unittest.TestCase):
 
 class OffTests(Case):
     def test_off_by_default(self):
-        self.assertFalse(ssdlc_project.load().delegations.merge)
+        self.assertFalse(devloop_project.load().delegations.merge)
         self.assertFalse(AUTO.delegations.merge)
         self.assertEqual(parse_delegations({}).max_merges_per_day, 5)
         self.assertEqual(supervision.MAX_DELEGATED_MERGES, 5)
@@ -334,7 +334,7 @@ class RefusalTests(Case):
                       'fidato ha confermato con `/devloop operator-step done`', self.text())
 
     def test_a_change_of_the_trust_rule(self):
-        for path in ('ops/host/ssdlc/project.toml', 'devloop/prompts/review.md',
+        for path in ('ops/host/devloop/project.toml', 'devloop/prompts/review.md',
                      'devloop/supervision.py', 'devloop/config.toml'):
             with self.subTest(path=path):
                 d = self.make(diff=(ADR, path))
@@ -609,7 +609,7 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(supervision.TRUST_RULE_PATHS, (
             'AGENTS.md', 'CLAUDE.md', 'devloop/prompts/review.md', 'devloop/prompts/advisory.md',
             'devloop/prompts/preflight.md', 'devloop/policy.py', 'devloop/supervision.py',
-            'devloop/context.py', 'ops/host/ssdlc/project.toml'))
+            'devloop/context.py', 'ops/host/devloop/project.toml'))
         # The file that holds the list is in it.
         self.assertTrue(supervision.__file__.endswith('/devloop/supervision.py'))
         self.assertIn('devloop/supervision.py', supervision.TRUST_RULE_PATHS)
@@ -642,7 +642,7 @@ class UnitTests(unittest.TestCase):
                       {'merge_trust_paths': 'docs/'}, {'merge_trust_paths': ['']}):
             with self.subTest(table=table), self.assertRaises(ConfigError):
                 parse_delegations(table)
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         on = config.apply_overlay(data, {'delegations': {'merge': True},
                                          'review_policy': {'advisory_reviewer': 'claude'}})
         self.assertTrue(config.parse_config(on).delegations.merge)

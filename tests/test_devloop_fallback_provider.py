@@ -15,7 +15,7 @@ from devloop import agents, config
 from devloop.config import ConfigError
 from devloop.dispatcher import Dispatcher
 from devloop.policy import agent_profile
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import FakeRunner, FakeWS, raw_review
 from test_devloop_implementer_app import IMPL_APP, RoleIdentities
@@ -55,7 +55,7 @@ def parse(data):
 
 class ConfigTests(unittest.TestCase):
     def test_off_by_default(self):
-        cfg = ssdlc_project.load()
+        cfg = devloop_project.load()
         self.assertFalse(cfg.review_policy.fallback_provider_ban)
         self.assertIn('fallback_provider_ban', config.OVERLAY_KEYS['review_policy'])
         # Off, it stays out of the policy version: no approval is voided.

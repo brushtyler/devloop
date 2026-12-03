@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from devloop import config
-from helpers import engine, ssdlc_project
+from helpers import engine, devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 # What devloop runs, installs and documents for the host.
@@ -50,7 +50,7 @@ class EnginePathsTests(unittest.TestCase):
                 self.assertTrue(engine.is_engine_path(path))
         for path in ('devloop/schemas/review.json', 'devloop/policy.py', 'core/budget.py',
                      'docs/devloop/guide.md', 'docs/architecture.md', 'tests/test_core.py',
-                     'tests/helpers/ssdlc_project.py', 'pkg/ssdlc_impact.py', 'ssdlc_', ''):
+                     'tests/helpers/devloop_project.py', 'pkg/ssdlc_impact.py', 'ssdlc_', ''):
             with self.subTest(path=path):
                 self.assertFalse(engine.is_engine_path(path))
 
@@ -108,8 +108,8 @@ class EngineRemovedTests(unittest.TestCase):
         self.assertEqual(without_removal_step(name, text).count('ssdlc-engine-final'),
                          text.count('ssdlc-engine-final') - section.count('ssdlc-engine-final'))
 
-    def test_ssdlc_project_file_has_no_constraint_of_the_engine(self):
-        project = ssdlc_project.project()
+    def test_devloop_project_file_has_no_constraint_of_the_engine(self):
+        project = devloop_project.project()
         policy = project['review_policy']
         self.assertNotIn('sensitive_path_lists', policy)
         self.assertEqual([p for p in policy['sensitive_paths'] if p.rstrip('/') == 'schemas'

@@ -87,7 +87,7 @@ class ReviewPolicy:
     label: str = 'reviews:2'
     # Directory prefixes (``devloop/``) or file names (``AGENTS.md``), relative to the root.
     # None by default: they are restrictions of the managed repository, which its project file
-    # adds (ADR 0006, R3; ssdlc's in ops/host/ssdlc/project.toml).
+    # adds (ADR 0006, R3; this repository's in ops/host/devloop/project.toml).
     sensitive_paths: tuple = ()
     # Files listed by ``sensitive_path_lists``, read when the configuration is loaded.
     sensitive_files: tuple = ()

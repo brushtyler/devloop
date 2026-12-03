@@ -27,7 +27,7 @@ from devloop.config import ConfigError, NotifyPolicy  # noqa: E402
 from devloop.dispatcher import Dispatcher  # noqa: E402
 from devloop.markdown import read_marker, with_mentions, publishable  # noqa: E402
 
-from helpers import ssdlc_project  # noqa: E402
+from helpers import devloop_project  # noqa: E402
 from helpers.devloop_fakes import FakeGH  # noqa: E402
 from test_devloop import CFG, FakeRunner, FakeWS, implemented  # noqa: E402
 
@@ -293,14 +293,14 @@ class ConfigTests(unittest.TestCase):
                 config.parse_notify(table)
 
     def test_the_overlay_sets_them(self):
-        data = config.apply_overlay(ssdlc_project.data(), {
+        data = config.apply_overlay(devloop_project.data(), {
             'notify': {'backend': 'telegram', 'chat_id': 42, 'token_file': '/k/bot.token'},
             'operator_mentions': ['brushtyler']})
         cfg = config.parse_config(data)
         self.assertEqual(cfg.notify.backend, 'telegram')
         self.assertEqual(cfg.operator_mentions, ('brushtyler',))
         with self.assertRaises(ConfigError):
-            config.apply_overlay(ssdlc_project.data(), {'notify': {'other': 1}})
+            config.apply_overlay(devloop_project.data(), {'notify': {'other': 1}})
 
     def test_not_keys_of_the_project_file(self):
         self.assertNotIn('notify', config.PROJECT_KEYS)

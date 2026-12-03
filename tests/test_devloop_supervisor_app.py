@@ -23,12 +23,12 @@ from devloop import apps, config, token
 from devloop.config import AppConfig, ConfigError, SupervisorActor
 from devloop.dispatcher import Dispatcher
 from devloop.watch import Trust
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, FakeGH, FakeIdentities, FakeRunner, FakeWS, pr, raw_review
 from test_devloop_supervision import AUTO, HUMAN, REVIEW, SUPER, Case, crash
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ssdlc_project.data()
+DATA = devloop_project.data()
 SUPERVISOR_APP = 'brushtyler-devloop-supervisor[bot]'
 AGENT_APP = 'agy-agent[bot]'  # the app of the agent the supervisor of AUTO names
 TABLE = {'name': 'agy-supervisor', 'kind': 'agy', 'provider': 'google',
@@ -55,7 +55,7 @@ def with_roles(**roles):
 
 class ConfigTests(unittest.TestCase):
     def test_off_by_default_with_the_app_declared(self):
-        cfg = ssdlc_project.load()
+        cfg = devloop_project.load()
         self.assertEqual((cfg.supervisor, cfg.supervisor_actor), ('', None))
         self.assertEqual(cfg.apps['supervisor'],
                          AppConfig(5824243, 'brushtyler-devloop-supervisor'))
@@ -73,7 +73,7 @@ class ConfigTests(unittest.TestCase):
             local = Path(tmp) / 'config.local.toml'
             local.write_text('[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n'
                              'provider = "anthropic"\nmodel = "claude-opus-5-5"\n')
-            cfg = ssdlc_project.load(local)
+            cfg = devloop_project.load(local)
         self.assertEqual(cfg.supervisor_actor,
                          SupervisorActor('claude-supervisor', 'claude', 'anthropic',
                                          'claude-opus-5-5'))
@@ -127,7 +127,7 @@ class ConfigTests(unittest.TestCase):
 
 class IdentityTests(unittest.TestCase):
     def test_devloop_never_reads_the_supervisors_key(self):
-        cfg = ssdlc_project.load()
+        cfg = devloop_project.load()
         with tempfile.TemporaryDirectory() as tmp:
             for actor, app in cfg.apps.items():
                 if actor != apps.SUPERVISOR:
@@ -268,10 +268,10 @@ class SupervisorTokenTests(unittest.TestCase):
         cls.script = script('supervisor-token')
 
     def setUp(self):
-        # The project's state_dir, with ssdlc's overlay (ADR 0006, R6): repo and [apps].
+        # The project's state_dir, with this repository's overlay (ADR 0006, R6): repo and [apps].
         self.state = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.state)
-        shutil.copy(ssdlc_project.OVERLAY, self.state / 'config.local.toml')
+        shutil.copy(devloop_project.OVERLAY, self.state / 'config.local.toml')
         # A GH_REPO of the environment running the tests would change what the script refuses.
         environ = mock.patch.dict(os.environ)
         environ.start()

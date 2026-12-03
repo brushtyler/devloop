@@ -22,7 +22,7 @@ from unittest import mock
 import devloop.__main__ as cli
 from devloop import apps, config, pin
 from devloop.config import ConfigError
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG
 from test_devloop_pin import LAUNCHER, copy_package, git, load_launcher
 
@@ -116,7 +116,7 @@ class SourceRootTests(TwoRepositoriesCase):
 class SourcePinTests(TwoRepositoriesCase):
     def setUp(self):
         super().setUp()
-        ssdlc_project.as_default(self)  # the installation's file has no test_cmd (R3)
+        devloop_project.as_default(self)  # the installation's file has no test_cmd (R3)
 
     def run_pin(self, ref):
         with mock.patch.object(cli, 'main_checkout', return_value=self.managed), \
@@ -218,11 +218,11 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             overlay = Path(tmp) / 'config.local.toml'
             overlay.write_text(text)
-            return ssdlc_project.load(overlay)
+            return devloop_project.load(overlay)
 
     def test_source_is_a_key_of_the_overlay(self):
-        self.assertEqual(ssdlc_project.load().source, '')
-        self.assertEqual(self.load('source = "/srv/ssdlc"\n').source, '/srv/ssdlc')
+        self.assertEqual(devloop_project.load().source, '')
+        self.assertEqual(self.load('source = "/srv/devloop"\n').source, '/srv/devloop')
 
     def test_an_empty_or_wrong_source_is_refused(self):
         with self.assertRaisesRegex(ConfigError, 'source: expected the path'):
@@ -300,8 +300,8 @@ class LauncherTests(TwoRepositoriesCase):
         self.assertEqual(os.getcwd(), str(self.managed))
 
     def test_without_the_parameter_no_state_dir_reaches_devloop(self):
-        # The launcher of the clone, as for ssdlc: today's behaviour, and a stale variable of the
-        # caller does not reach devloop.
+        # The launcher of the clone, as for devloop's own repository: today's behaviour, and a
+        # stale variable of the caller does not reach devloop.
         root = self.tmp / 'clone'
         (root / 'scripts').mkdir(parents=True)
         state = root / '.devloop'

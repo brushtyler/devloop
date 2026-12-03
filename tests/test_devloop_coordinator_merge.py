@@ -27,7 +27,7 @@ from devloop.config import ConfigError, DelegationPolicy, MergePolicy
 from devloop.journal import COORDINATOR_MERGE, DELEGATED_MERGE, JournalError
 from devloop.planning import Action
 from devloop.review import ci_failure_review
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG, REV_NAME, SHA1, SHA2, norm, raw_review, receipt
 from test_devloop_coordinator import ACTOR, COORDINATOR, TABLE, coordinated, with_coordinator
 from test_devloop_delegated_merge import ADR, OFF, OPERATOR, PRECISION, READY, REASON, adr_entry
@@ -134,10 +134,10 @@ class MergeTests(Case):
     """Criterion 1: with every condition true the PR is merged."""
 
     def test_every_condition_holds_and_the_pr_is_merged(self):
-        # ops/host/ssdlc/project.toml is a path of the trust rule: the supervisor's delegation
+        # ops/host/devloop/project.toml is a path of the trust rule: the supervisor's delegation
         # never merges it, the coordinator's merge does. No reviewer declared the trust policy
         # and no ADR is touched: no approval of the operator is needed.
-        d = self.make(diff=('x.py', 'ops/host/ssdlc/project.toml'))
+        d = self.make(diff=('x.py', 'ops/host/devloop/project.toml'))
         comment = self.merge()
         self.d = d
         self.assertEqual(d.tick(), [Action('delegated_merge', 100, f'merge by {COORDINATOR}')])
@@ -175,7 +175,7 @@ class MergeTests(Case):
         # not only added lines with a link: the operator approved.
         for cfg in (COORD, COORD_AUTO):
             with self.subTest(mode=cfg.merge.mode):
-                d = self.make(cfg, diff=(ADR, 'ops/host/ssdlc/project.toml'),
+                d = self.make(cfg, diff=(ADR, 'ops/host/devloop/project.toml'),
                               adr=[adr_entry(ADR, PRECISION, removed=True)], approve=True)
                 self.merge()
                 decision = self.assert_merged(d)
@@ -626,7 +626,7 @@ class CapTests(Case):
             with self.subTest(cap=cap), self.assertRaisesRegex(ConfigError,
                                                                'max_merges_per_day'):
                 parsed(cap)
-        overlay = config.apply_overlay(ssdlc_project.data(), {
+        overlay = config.apply_overlay(devloop_project.data(), {
             'roles': {'coordinator': dict(TABLE, max_merges_per_day=2)},
             'apps': {'coordinator': {'app_id': 7777777,
                                      'slug': 'brushtyler-devloop-coordinator'}}})

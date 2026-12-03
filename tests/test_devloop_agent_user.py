@@ -24,9 +24,9 @@ from devloop.agentuser import AgentUser, AgentUserError
 from devloop.context import _start_failure
 from devloop.workspace import Workspace, WorkspaceError, run_in_group
 
-from helpers import ssdlc_project
+from helpers import devloop_project
 
-CFG = dataclasses.replace(ssdlc_project.load(), max_parallel_actions=1)
+CFG = dataclasses.replace(devloop_project.load(), max_parallel_actions=1)
 ME = getpass.getuser()
 SUDO = ['sudo', '-n', '-E', '-u', 'devloop-agent', '--']
 
@@ -1636,7 +1636,7 @@ class AgyWrapperTests(unittest.TestCase):
 class ConfigTests(unittest.TestCase):
     def test_the_agent_user_is_off_by_default_and_checked_when_set(self):
         self.assertEqual(CFG.agent_user, config.AgentUserPolicy(name='', check=True))
-        data = ssdlc_project.data()
+        data = devloop_project.data()
         cfg = config.parse_config(dict(data, agent_user={'name': 'devloop-agent',
                                                          'check': False}))
         self.assertEqual(cfg.agent_user, config.AgentUserPolicy('devloop-agent', False))
@@ -1645,7 +1645,7 @@ class ConfigTests(unittest.TestCase):
                 config.parse_config(dict(data, agent_user=table))
 
     def test_the_local_overlay_may_set_it(self):
-        data = config.apply_overlay(ssdlc_project.data(),
+        data = config.apply_overlay(devloop_project.data(),
                                     {'agent_user': {'name': 'devloop-agent'}})
         self.assertEqual(config.parse_config(data).agent_user.name, 'devloop-agent')
 

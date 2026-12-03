@@ -3,8 +3,8 @@
 
 ``devloop/config.toml`` names the agents by role: ``claude-implementer`` with the implementer app,
 ``codex-reviewer``, ``agy-reviewer`` and, last in the pool, ``claude-reviewer`` with Sonnet and
-the app of claude. With ``review_policy.provider_quorum``, which ssdlc's overlay turns on, a new
-round of a level 2 PR of ``claude-implementer`` skips agy when every model of its chain is
+the app of claude. With ``review_policy.provider_quorum``, which this repository's overlay turns on,
+a new round of a level 2 PR of ``claude-implementer`` skips agy when every model of its chain is
 remembered unavailable, and ``claude-reviewer`` takes its place beside codex; with agy available
 the pair is codex and agy, and ``claude-reviewer`` never reviews without a reviewer of another
 provider in the round. ``preflight`` and ``conclave``, read-only as a review, take a reviewer key
@@ -22,7 +22,7 @@ from pathlib import Path
 from devloop import config, markdown, unavailability
 from devloop.config import ConfigError
 from devloop.dispatcher import Dispatcher
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import FakeRunner, FakeWS, implemented, pr
 from test_devloop_implementer_app import RoleIdentities, role_meta
@@ -34,25 +34,26 @@ POOL =('codex-reviewer', 'agy-reviewer', 'claude-reviewer')
 
 
 def overlay(case, text):
-    """A local overlay with ssdlc's identities and the TOML ``text``, for the test ``case``."""
+    """A local overlay with this repository's identities and the TOML ``text``, for the test
+    ``case``."""
     tmp = Path(tempfile.mkdtemp())
     case.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
     path = tmp / 'config.local.toml'
-    table = config._merge(ssdlc_project.identity(), tomllib.loads(text))
-    path.write_text(ssdlc_project.toml_text(table) + '\n', encoding='utf-8')
+    table = config._merge(devloop_project.identity(), tomllib.loads(text))
+    path.write_text(devloop_project.toml_text(table) + '\n', encoding='utf-8')
     return path
 
 
-def ssdlc(case, extra=''):
-    """config.toml as it is, with ssdlc's project file and an overlay that turns on the reviewer
-    rules of P5-5 (ssdlc's), plus the TOML ``extra``."""
+def own(case, extra=''):
+    """config.toml as it is, with this repository's project file and an overlay that turns on the
+    reviewer rules of P5-5 (this repository's), plus the TOML ``extra``."""
     local = overlay(case, config_text(extra, '[review_policy]\nprovider_quorum = true\n'))
-    return dataclasses.replace(ssdlc_project.load_by_role(local), max_parallel_actions=1)
+    return dataclasses.replace(devloop_project.load_by_role(local), max_parallel_actions=1)
 
 
 def config_text(text, more):
     """The TOML ``text`` and ``more`` as one table."""
-    return ssdlc_project.toml_text(config._merge(tomllib.loads(more), tomllib.loads(text)))
+    return devloop_project.toml_text(config._merge(tomllib.loads(more), tomllib.loads(text)))
 
 
 def unavailable(tmp, cfg, key):
@@ -76,7 +77,7 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(sorted(raw['agents']), sorted(('claude-implementer',) + POOL))
         self.assertEqual(raw['roles'], {'implementer': 'claude-implementer',
                                         'reviewers': list(POOL)})
-        cfg = ssdlc_project.load_by_role()
+        cfg = devloop_project.load_by_role()
         self.assertEqual(cfg.pool(), POOL)
         self.assertEqual({key: cfg.app_of(key) for key in cfg.agents},
                          {'claude-implementer': 'implementer', 'codex-reviewer': 'codex',
@@ -97,12 +98,12 @@ class DefaultsTests(unittest.TestCase):
         self.assertFalse(cfg.review_policy.provider_quorum)
         self.assertEqual(cfg.preflight, '')
 
-    def test_ssdlc_overlay_and_rules_on(self):
-        cfg = ssdlc(self, '[review_policy]\nadvisory_reviewer = "claude-reviewer"\n')
+    def test_own_overlay_and_rules_on(self):
+        cfg = own(self, '[review_policy]\nadvisory_reviewer = "claude-reviewer"\n')
         self.assertTrue(cfg.review_policy.provider_quorum)
         self.assertEqual(cfg.review_policy.advisory_reviewer, 'claude-reviewer')
         self.assertIn('python3 scripts/run-tests.py',
-                      ssdlc_project.load_by_role(ssdlc_project.OVERLAY)
+                      devloop_project.load_by_role(devloop_project.OVERLAY)
                       .agent('agy-reviewer').review_commands)
 
 
@@ -114,7 +115,7 @@ class SelectionTests(unittest.TestCase):
                           identities=RoleIdentities(gh), memory=memory)
 
     def test_agy_unavailable_claude_reviewer_takes_its_place(self):
-        cfg = ssdlc(self)
+        cfg = own(self)
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(cfg, unavailable(tmp, cfg, 'agy-reviewer'))
             self.assertEqual(d._select(change(cfg), 2, fresh=True),
@@ -123,7 +124,7 @@ class SelectionTests(unittest.TestCase):
                       'unavailable', '\n'.join(self.logs))
 
     def test_agy_available_the_pair_stays_codex_and_agy(self):
-        cfg = ssdlc(self)
+        cfg = own(self)
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(cfg, unavailability.Memory(tmp, clock=lambda: NOW))
             self.assertEqual(d._select(change(cfg), 2, fresh=True),
@@ -136,21 +137,21 @@ class SelectionTests(unittest.TestCase):
     def test_claude_reviewer_needs_a_reviewer_of_another_provider(self):
         # Only claude-reviewer and agy, run on a Claude model, are left: no reviewer of the round
         # is of a provider other than claude-implementer's, so no review at all.
-        cfg = ssdlc(self, '[roles]\nreviewers = ["agy-reviewer", "claude-reviewer"]\n'
+        cfg = own(self, '[roles]\nreviewers = ["agy-reviewer", "claude-reviewer"]\n'
                           '[agents.agy-reviewer]\nmodel = "claude-haiku-5-5"\n'
                           'provider = "anthropic"\nfallback_models = []\n')
         reviewers, problem = self.make(cfg)._select(change(cfg, 'agy-reviewer'), 2)
         self.assertEqual(reviewers, [])
         self.assertIn('non ne ha abbastanza', problem)
         # Level 1: claude-reviewer alone is never the only reviewer of a PR of claude.
-        cfg = ssdlc(self, '[roles]\nreviewers = ["claude-reviewer"]\n')
+        cfg = own(self, '[roles]\nreviewers = ["claude-reviewer"]\n')
         reviewers, problem = self.make(cfg)._select(change(cfg, 'claude-reviewer'), 1)
         self.assertEqual(reviewers, [])
         self.assertIn('almeno un reviewer deve essere di un fornitore diverso', problem)
         # Without codex and with agy unavailable, the only valid pair has agy, the reviewer of
         # another provider: it is kept, and its turn fails as before; claude-reviewer never
         # reviews in its place without one.
-        cfg = ssdlc(self, '[roles]\nreviewers = ["agy-reviewer", "claude-reviewer"]\n')
+        cfg = own(self, '[roles]\nreviewers = ["agy-reviewer", "claude-reviewer"]\n')
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(cfg, unavailable(tmp, cfg, 'agy-reviewer'))
             self.assertEqual(d._select(change(cfg, 'agy-reviewer'), 2, fresh=True),
@@ -161,7 +162,7 @@ class SelectionTests(unittest.TestCase):
         # the configured effort. agy-implementer has moved to Hydrogen since; agy-reviewer, on
         # Neon high, now records ('agy', 'gemini-4-neon', 'high'): the same model, so not a
         # reviewer of this PR, and claude-reviewer takes its place beside codex.
-        cfg = ssdlc(self, '[agents.agy-implementer]\nkind = "agy"\napp = "implementer"\n'
+        cfg = own(self, '[agents.agy-implementer]\nkind = "agy"\napp = "implementer"\n'
                           'provider = "google"\ndisplay_name = "Antigravity"\n'
                           'model = "gemini-4-hydrogen-high"\nmodel_label = "Gemini 4 Hydrogen"\n')
         self.assertEqual(cfg.agent('agy-reviewer').model, 'gemini-4-neon-high')
@@ -182,7 +183,7 @@ class SelectionTests(unittest.TestCase):
     def test_without_the_rules_claude_reviewer_never_reviews_claude(self):
         # provider_quorum off (the default): claude-reviewer is the same agent as the
         # implementer, and with agy unavailable the pair is codex and agy all the same.
-        cfg = dataclasses.replace(ssdlc_project.load_by_role(), max_parallel_actions=1)
+        cfg = dataclasses.replace(devloop_project.load_by_role(), max_parallel_actions=1)
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(cfg, unavailable(tmp, cfg, 'agy-reviewer'))
             self.assertEqual(d._select(change(cfg), 2, fresh=True),
@@ -191,19 +192,19 @@ class SelectionTests(unittest.TestCase):
 
 class ReadOnlyRolesTests(unittest.TestCase):
     def test_preflight_and_conclave_take_a_reviewer_key(self):
-        cfg = ssdlc(self, 'preflight = "codex-reviewer"\n'
+        cfg = own(self, 'preflight = "codex-reviewer"\n'
                           'conclave = ["claude-reviewer", "codex-reviewer", "agy-reviewer"]\n')
         self.assertEqual(cfg.preflight, 'codex-reviewer')
         self.assertEqual(cfg.conclave, ('claude-reviewer', 'codex-reviewer', 'agy-reviewer'))
         # The same app and the same model as preflight = "codex" before the keys by role.
-        before = ssdlc_project.load()
+        before = devloop_project.load()
         self.assertEqual((cfg.app_of('codex-reviewer'), cfg.agent('codex-reviewer').model,
                           cfg.agent('codex-reviewer').effort),
                          (before.app_of('codex'), before.agent('codex').model,
                           before.agent('codex').effort))
 
     def test_never_an_implementer_key(self):
-        data = ssdlc_project.by_role()
+        data = devloop_project.by_role()
         for change_, error in (
                 ({'preflight': 'claude-implementer'},
                  "preflight: 'claude-implementer' is a implementer key"),
@@ -213,7 +214,7 @@ class ReadOnlyRolesTests(unittest.TestCase):
                 config.parse_config(dict(data, **change_))
 
     def test_the_readiness_check_runs_with_codex_reviewer(self):
-        cfg = ssdlc(self, 'preflight = "codex-reviewer"\n')
+        cfg = own(self, 'preflight = "codex-reviewer"\n')
         gh, ws = IssueGH((READY,)), FakeWS()
         runner = FakeRunner(checked(True), implemented())
         d = Dispatcher(cfg, gh, ws, runner, log=lambda *_: None)
@@ -236,7 +237,7 @@ class StartupTests(unittest.TestCase):
                       '[agents.claude]\nprovider = "anthropic"\n',
                       '[agents.codex]\nprovider = "openai"\n'):
             with self.subTest(table=table), self.assertRaises(ConfigError) as ctx:
-                ssdlc_project.load_by_role(overlay(self, table))
+                devloop_project.load_by_role(overlay(self, table))
             message = str(ctx.exception)
             self.assertIn('the agents have keys by role: rename', message)
             self.assertIn('ops/host/migrate.md', message)
@@ -275,7 +276,7 @@ class StartupTests(unittest.TestCase):
 
     def _error(self, text):
         with self.assertRaises(ConfigError) as ctx:
-            ssdlc_project.load_by_role(overlay(self, text))
+            devloop_project.load_by_role(overlay(self, text))
         return ctx.exception
 
 

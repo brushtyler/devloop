@@ -386,8 +386,8 @@ class FaithfulMergeTests(Case):
     def test_a_class_a_decision_names_is_merged_like_any_other_pr(self):
         # The reviewers judged it a faithful implementation (ADR 0005, D2 and P5-1): they
         # approve, and devloop merges the PR, which adds a class to NON_CRITICAL. The level is
-        # not what this test is about: with `devloop/` among the sensitive paths, as in ssdlc,
-        # the PR is merged the same way at level 2 once its two approvals are in.
+        # not what this test is about: with `devloop/` among the sensitive paths, as in this
+        # repository, the PR is merged the same way at level 2 once its two approvals are in.
         self.assertIn('round_grantable', NON_CRITICAL)
         files = ('devloop/supervision.py', 'tests/test_devloop_supervision.py',
                  'docs/devloop/guide.md')

@@ -28,7 +28,7 @@ DEFAULT_CONFIG = Path(__file__).resolve().parent / 'config.toml'
 # relative ``sensitive_path_lists`` are read from here, never from a PR branch.
 INSTALL_ROOT = Path(__file__).resolve().parent.parent
 # The installation has no list of its own: the lists are facts of the managed repository, added
-# by the project file (ADR 0006, R3; ssdlc's in ops/host/ssdlc/project.toml).
+# by the project file (ADR 0006, R3; this repository's in ops/host/devloop/project.toml).
 DEFAULT_SENSITIVE_LISTS = ()
 AGENT_KINDS = ('claude', 'codex', 'agy')
 STALL_ACTIONS = ('warn', 'abort')
@@ -462,7 +462,7 @@ class PromptFacts:
     the sentence that names it (``context._template``). The text around them stays the
     installation's: the project gives data, never rules."""
     # What the agents read before starting a turn on an issue or a PR, each a Markdown fragment
-    # (``\\`AGENTS.md\\```, ``the README section "Developing SSDLC"``), joined as an English list.
+    # (``\\`AGENTS.md\\```, ``the README section "Developing devloop"``), joined as an English list.
     instructions: tuple = ()
     # What the implementer reads before a fix or a sync of its pull request.
     fix_instructions: tuple = ()
@@ -706,7 +706,7 @@ class Config:
     trusted_users: tuple
     # The clone of the installation's source (ADR 0006, R1), where ``devloop pin`` takes the
     # code from: absolute, with ``~``, or relative to the managed repository's main checkout.
-    # '' when the source is the managed repository itself, as for ssdlc.
+    # '' when the source is the managed repository itself, as for devloop's own repository.
     source: str = ''
     # The host directory of the repository locks (ADR 0006, R8), common to every devloop user of
     # the host: absolute, or with ``~``. A dispatcher holds ``<dir>/<owner>--<name>.lock`` of

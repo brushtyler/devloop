@@ -20,7 +20,7 @@ from devloop import agents, config, markdown, review, unavailability
 from devloop.config import ConfigError
 from devloop.dispatcher import Dispatcher
 from devloop.policy import ReviewPolicy, agent_profile
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH, FakeIdentities
 from test_devloop import (SHA1, SHA2, FakeRunner, FakeWS, finding, implemented, pr,
                           raw_review)
@@ -28,7 +28,7 @@ from test_devloop_implementer_app import IMPL_APP, RoleIdentities, role_meta
 from test_devloop_parallel import CopyWS
 from test_devloop_quorum import Quorum
 
-DATA = ssdlc_project.data()
+DATA = devloop_project.data()
 OPUS, SONNET = 'claude-opus-5-5', 'claude-sonnet-5-5'
 PROVIDERS = {'claude': 'anthropic', 'codex': 'openai', 'agy': 'google'}
 NOW = 1_800_000_000
@@ -90,7 +90,7 @@ def memory_of(tmp, *keys):
 
 class ConfigTests(unittest.TestCase):
     def test_off_by_default(self):
-        cfg = ssdlc_project.load()
+        cfg = devloop_project.load()
         self.assertFalse(cfg.review_policy.provider_quorum)
         self.assertEqual({agent.provider for agent in cfg.agents.values()}, {''})
         # Without a declared provider the version is the one before: the providers enter it only
@@ -193,7 +193,7 @@ class ConfigTests(unittest.TestCase):
                          '[agents.agy]\nprovider = "google"\n'
                          'fallback_models = [{ model = "gemini-4-hydrogen-high", '
                          'model_label = "Gemini 4 Hydrogen", provider = "google" }]\n')
-            cfg = ssdlc_project.load(local)
+            cfg = devloop_project.load(local)
         self.assertTrue(cfg.review_policy.provider_quorum)
         self.assertEqual(cfg.agent('codex').provider, 'openai')
 

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Check that ssdlc's configuration is the same before and after its migration to the project
-file (ADR 0006, R3).
+"""Check that the configuration of devloop's own project is the same before and after its
+migration to the project file (ADR 0006, R3).
 
-    python3 ops/host/ssdlc/check-equivalence.py --before DIR [--before-local FILE]
+    python3 ops/host/devloop/check-equivalence.py --before DIR [--before-local FILE]
         [--before-project FILE] --after DIR [--after-local FILE] --after-project FILE
         [--root CHECKOUT]
 
 ``DIR`` is an installation of devloop: a pinned copy (``<state_dir>/current``) or the top of a
 checkout, holding ``devloop/`` with its ``config.toml``. "Before" is the installation of before
 R3 with the overlay of before; "after" the installation of R3 with the project file and the
-overlay that gains the keys of ``ops/host/ssdlc/overlay.toml``. Each side runs in a Python of
+overlay that gains the keys of ``ops/host/devloop/overlay.toml``. Each side runs in a Python of
 its own, with only its installation on the module path, as ``devloop pin`` checks a copy. For
 R4 (the project's data in the prompts) on a host already migrated to R3, "before" is the
 installation of R3 with its project file (``--before-project``), and "after" the installation
@@ -169,7 +169,7 @@ def main(argv=None):
                         help='the installation of R3')
     parser.add_argument('--after-local', metavar='FILE', help='the overlay of after R3')
     parser.add_argument('--after-project', required=True, metavar='FILE',
-                        help="ssdlc's project file")
+                        help="the project file of devloop's own project")
     parser.add_argument('--root', default=str(ROOT), metavar='CHECKOUT',
                         help='the checkout whose tracked files select the tests')
     args = parser.parse_args(argv)

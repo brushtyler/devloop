@@ -25,7 +25,7 @@ import devloop.__main__ as cli
 from devloop import apps, config
 from devloop.github import GitHubError
 from devloop.workspace import Workspace, WorkspaceError, clone
-from helpers import ssdlc_project
+from helpers import devloop_project
 
 URL = 'https://github.com/o/r.git'
 SECRET = 'ghs_SECRET-TOKEN'
@@ -353,7 +353,7 @@ class CloneCommandTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         # The overlay alone: no project file, which the whole configuration needs.
-        overlay = config.read_toml(ssdlc_project.OVERLAY, 'local config')
+        overlay = config.read_toml(devloop_project.OVERLAY, 'local config')
         self.repo = overlay['repo']
         self.slug = overlay['apps']['dispatcher']['slug']
         key = self.tmp / f'{self.slug}.2026-01-01.private-key.pem'
@@ -363,7 +363,7 @@ class CloneCommandTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def args(self, local=ssdlc_project.OVERLAY):
+    def args(self, local=devloop_project.OVERLAY):
         return SimpleNamespace(config=None, local_config=local and str(local), project_config=None,
                                dest=str(self.tmp / 'clone'))
 
@@ -387,13 +387,13 @@ class CloneCommandTests(unittest.TestCase):
 
     def test_without_the_dispatcher_app_or_its_token_it_stops(self):
         overlay = self.tmp / 'overlay.toml'
-        table = config.read_toml(ssdlc_project.OVERLAY, 'local config')
+        table = config.read_toml(devloop_project.OVERLAY, 'local config')
         table['apps'] = {k: v for k, v in table['apps'].items() if k != 'dispatcher'}
-        overlay.write_text(ssdlc_project.toml_text(table) + '\n')
+        overlay.write_text(devloop_project.toml_text(table) + '\n')
         with self.assertRaisesRegex(SystemExit, 'no GitHub App of the dispatcher'):
             cli.run_clone(self.args(overlay), clone=lambda *a: self.fail('cloned'))
         table['repo'] = 'o/r/../x'
-        overlay.write_text(ssdlc_project.toml_text(table) + '\n')
+        overlay.write_text(devloop_project.toml_text(table) + '\n')
         with self.assertRaisesRegex(SystemExit, 'invalid config: repo: expected owner/name'):
             cli.run_clone(self.args(overlay), clone=lambda *a: self.fail('cloned'))
         with self.assertRaisesRegex(SystemExit, 'give the overlay with --local-config'):
@@ -407,7 +407,7 @@ class CloneCommandTests(unittest.TestCase):
     def test_the_subcommand_is_wired(self):
         with mock.patch.object(cli, 'run_clone', return_value=0) as run_clone, \
                 self.assertRaises(SystemExit) as caught:
-            cli.main(['--local-config', str(ssdlc_project.OVERLAY), 'clone', 'dest'])
+            cli.main(['--local-config', str(devloop_project.OVERLAY), 'clone', 'dest'])
         self.assertEqual(caught.exception.code, 0)
         self.assertEqual(run_clone.call_args[0][0].dest, 'dest')
 

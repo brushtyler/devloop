@@ -13,7 +13,7 @@ from devloop import agents, config, markdown, policy, schema
 from devloop.dispatch_conclave import ConclaveMixin
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, norm, pr, raw_review
 from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
@@ -127,14 +127,14 @@ def _table(base, over):
 
 
 def agy_reviewer(raw, **table):
-    """``raw`` (``ssdlc_project.by_role``) with ``agy-reviewer`` set over with ``table``."""
+    """``raw`` (``devloop_project.by_role``) with ``agy-reviewer`` set over with ``table``."""
     raw['agents'] = dict(raw['agents'],
                          **{'agy-reviewer': _table(raw['agents']['agy-reviewer'], table)})
     return raw
 
 
 def two_agy(raw, implementer, reviewer):
-    """``raw`` (``ssdlc_project.by_role``) with ``agy-implementer`` and ``agy-reviewer``, each
+    """``raw`` (``devloop_project.by_role``) with ``agy-implementer`` and ``agy-reviewer``, each
     the table of ``agy-reviewer`` without fallbacks set over with ``implementer`` and
     ``reviewer``."""
     base = dict(raw['agents']['agy-reviewer'], fallback_models=[])
@@ -166,7 +166,7 @@ class AgyModelLevelTests(unittest.TestCase):
         runner = agents.AgentRunner(Path(tempfile.mkdtemp()), 60)
         for name, form in forms.items():
             with self.subTest(name):
-                cfg = config.parse_config(agy_reviewer(ssdlc_project.by_role(), **form))
+                cfg = config.parse_config(agy_reviewer(devloop_project.by_role(), **form))
                 agent = cfg.agent('agy-reviewer')
                 self.assertEqual((agent.model, agent.effort), (NEON, 'high'))
                 for mode in agents.MODES:
@@ -198,7 +198,7 @@ class AgyModelLevelTests(unittest.TestCase):
         }
         for name, (table, message) in cases.items():
             with self.subTest(name), self.assertRaisesRegex(config.ConfigError, message):
-                config.parse_config(agy_reviewer(ssdlc_project.by_role(), **table))
+                config.parse_config(agy_reviewer(devloop_project.by_role(), **table))
 
     def test_one_model_at_two_levels_is_one_model_and_two_tuples(self):
         # The implementer on gemini-4-neon-high, the reviewer on gemini-4-neon-medium, in
@@ -206,7 +206,7 @@ class AgyModelLevelTests(unittest.TestCase):
         for reviewer in ({'model': 'gemini-4-neon-medium', 'effort': None},
                          {'model': 'gemini-4-neon', 'effort': 'medium'}):
             with self.subTest(reviewer):
-                cfg = config.parse_config(two_agy(ssdlc_project.by_role(),
+                cfg = config.parse_config(two_agy(devloop_project.by_role(),
                                                   {'model': NEON}, reviewer))
                 implementer, agent = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
                 self.assertEqual(agent.model, 'gemini-4-neon-medium')
@@ -220,7 +220,7 @@ class AgyModelLevelTests(unittest.TestCase):
                 self.assertTrue(policy.distinct(review,
                                                 self.profile(implementer, 'implementer[bot]')))
         # At one level, in the two forms: one tuple.
-        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': NEON},
+        cfg = config.parse_config(two_agy(devloop_project.by_role(), {'model': NEON},
                                           {'model': 'gemini-4-neon', 'effort': 'high'}))
         implementer = cfg.agent('agy-implementer')
         review = self.profile(cfg.agent('agy-reviewer'))
@@ -228,7 +228,7 @@ class AgyModelLevelTests(unittest.TestCase):
             review, self.profile(implementer, 'implementer[bot]', 'write')))
         self.assertFalse(policy.distinct(review, self.profile(implementer, 'implementer[bot]')))
         # Another model is another model.
-        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': NEON},
+        cfg = config.parse_config(two_agy(devloop_project.by_role(), {'model': NEON},
                                           {'model': HYDROGEN}))
         self.assertTrue(policy.another_model(
             self.profile(cfg.agent('agy-reviewer')),
@@ -237,7 +237,7 @@ class AgyModelLevelTests(unittest.TestCase):
     def test_a_profile_recorded_before_763_is_read_as_one_after(self):
         # Before #763 a profile recorded agy's full id and the configured effort: read so, it is
         # the same model as one recorded after, with the name and the level apart.
-        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': HYDROGEN},
+        cfg = config.parse_config(two_agy(devloop_project.by_role(), {'model': HYDROGEN},
                                           {'model': NEON}))
         review = self.profile(cfg.agent('agy-reviewer'))
         author = dict(self.profile(cfg.agent('agy-implementer'), 'implementer[bot]', 'write'),
@@ -255,7 +255,7 @@ class AgyModelLevelTests(unittest.TestCase):
         self.assertTrue(policy.another_model(review, author))
         # An id without a level: the effort once passed to agy is not known to differ from
         # agy's own level, which the profiles record as ''.
-        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': HYDROGEN},
+        cfg = config.parse_config(two_agy(devloop_project.by_role(), {'model': HYDROGEN},
                                           {'model': PLAIN}))
         review = self.profile(cfg.agent('agy-reviewer'))
         author = dict(author, model=PLAIN, effort='high')
@@ -267,7 +267,7 @@ class AgyModelLevelTests(unittest.TestCase):
         self.assertTrue(policy.independent(base, dict(base, identity='b[bot]', effort='high')))
 
     def test_the_fallbacks_take_the_same_two_forms(self):
-        raw = agy_reviewer(ssdlc_project.by_role(), model='gemini-4-neon', effort='xhigh',
+        raw = agy_reviewer(devloop_project.by_role(), model='gemini-4-neon', effort='xhigh',
                            fallback_models=[
                                {'model': HYDROGEN, 'model_label': 'H'},
                                {'model': 'gemini-4-helium', 'effort': 'max', 'model_label': 'He'},
@@ -285,8 +285,8 @@ class AgyModelLevelTests(unittest.TestCase):
         self.assertEqual([tuple(f) for f in row[6]],
                          [('gemini-4-hydrogen', 'high'), ('gemini-4-helium', 'max'), (PLAIN, '')])
         # The default fallback in the form of its name and its effort: the same configuration.
-        default = config.parse_config(ssdlc_project.by_role())
-        named = config.parse_config(agy_reviewer(ssdlc_project.by_role(), fallback_models=[
+        default = config.parse_config(devloop_project.by_role())
+        named = config.parse_config(agy_reviewer(devloop_project.by_role(), fallback_models=[
             {'model': 'gemini-4-hydrogen', 'effort': 'high', 'model_label': 'Gemini 4 Hydrogen',
              'provider': 'google'}]))
         self.assertEqual(named.agent('agy-reviewer').fallback_models,
@@ -296,11 +296,11 @@ class AgyModelLevelTests(unittest.TestCase):
         for fallback in ({'model': 'gemini-4-hydrogen', 'effort': 'medium'},
                          {'model': 'gemini-4-hydrogen-medium'}):
             with self.subTest(fallback), self.assertRaises(config.ConfigError):
-                config.parse_config(agy_reviewer(ssdlc_project.by_role(), fallback_models=[
+                config.parse_config(agy_reviewer(devloop_project.by_role(), fallback_models=[
                     dict(fallback, model_label='H')]))
 
     def test_an_id_without_a_level_keeps_its_name_at_a_level_not_known(self):
-        cfg = config.parse_config(two_agy(ssdlc_project.by_role(), {'model': PLAIN},
+        cfg = config.parse_config(two_agy(devloop_project.by_role(), {'model': PLAIN},
                                           {'model': PLAIN}))
         implementer, reviewer = cfg.agent('agy-implementer'), cfg.agent('agy-reviewer')
         self.assertEqual([(a.model, a.effort) for a in (implementer, reviewer)],
@@ -323,14 +323,14 @@ class AgyModelLevelTests(unittest.TestCase):
                 self.assertNotIn('High', text)
         # With an effort, devloop composes the id: the Claude models of agy end with a level.
         cfg = config.parse_config(agy_reviewer(
-            ssdlc_project.by_role(), model='claude-opus-5-5', effort='high', provider='anthropic',
+            devloop_project.by_role(), model='claude-opus-5-5', effort='high', provider='anthropic',
             fallback_models=[]))
         agent = cfg.agent('agy-reviewer')
         self.assertEqual((agent.model, agent.effort), ('claude-opus-5-5-high', 'high'))
         self.assertEqual(self.profile(agent)['model'], 'claude-opus-5-5')
 
     def test_the_conclave_compares_the_name_and_the_level(self):
-        raw = ssdlc_project.data()
+        raw = devloop_project.data()
         agy = _table(raw['agents']['agy'], {'effort': None})
         raw['agents'] = dict(raw['agents'], agy=dict(agy, model=NEON),
                              other=dict(agy, model='gemini-4-neon', effort='high'))

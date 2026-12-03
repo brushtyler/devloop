@@ -20,7 +20,7 @@ from devloop.config import ConfigError
 from devloop.dispatcher import Dispatcher
 from devloop.planning import counted_rounds, pending_reviewers
 from devloop.review import FINDINGS_ONLY
-from helpers import ssdlc_project
+from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH, FakeIdentities
 from test_devloop import CFG, FakeRunner, FakeWS, finding, fixed, pr, raw_review
 from test_devloop_fallback import unavailable
@@ -28,7 +28,7 @@ from test_devloop_implementer_app import (IMPL_APP, SONNET, RoleIdentities, migr
                                           role_meta)
 from test_devloop_quorum import CORE, Identities, Quorum, QuorumGH
 
-DATA = ssdlc_project.data()
+DATA = devloop_project.data()
 KEY = 'claude-reviewer'
 QUORUM = ['codex-reviewer', 'agy-reviewer']
 # The implementer's model, and an effort allowed for a fallback other than its.
@@ -62,7 +62,7 @@ def level(n, reviewers=QUORUM):
 
 class ConfigTests(unittest.TestCase):
     def test_off_by_default(self):
-        self.assertEqual(ssdlc_project.load().review_policy.findings_reviewer, '')
+        self.assertEqual(devloop_project.load().review_policy.findings_reviewer, '')
         self.assertEqual(OFF.review_policy.findings_reviewer, '')
         self.assertEqual(FINDINGS.review_policy.findings_reviewer, KEY)
         # Out of the policy version, as the advisory review: turning it on voids no approval.
@@ -140,7 +140,7 @@ class SelectionTests(unittest.TestCase):
 
 
 EXAMPLE_KEY = 'claude-findings'
-REFERENCE = ssdlc_project.ROOT / 'docs' / 'devloop' / 'reference.md'
+REFERENCE = devloop_project.ROOT / 'docs' / 'devloop' / 'reference.md'
 
 
 def uncommented_config():
@@ -188,7 +188,7 @@ class ExampleTests(unittest.TestCase):
 
     def test_the_config_example_uncommented_is_accepted(self):
         raw = config._merge(tomllib.loads(uncommented_config()),
-                            {**ssdlc_project.identity(), **ssdlc_project.project()})
+                            {**devloop_project.identity(), **devloop_project.project()})
         # Its own app, in the overlay as the comment says: [apps.claude] is claude-reviewer's.
         app = {'apps': {EXAMPLE_KEY: {'app_id': 1234567, 'slug': f'x-{EXAMPLE_KEY}'}}}
         with self.assertRaises(ConfigError) as ctx:
@@ -199,11 +199,11 @@ class ExampleTests(unittest.TestCase):
     def test_the_reference_example_is_accepted_in_the_overlay(self):
         example = reference_example()
         self.assertEqual(example['review_policy']['findings_reviewer'], EXAMPLE_KEY)
-        raw = config.apply_overlay(ssdlc_project.by_role(), example)
+        raw = config.apply_overlay(devloop_project.by_role(), example)
         self.check(config.parse_config(raw, config.INSTALL_ROOT))
 
     def test_no_example_names_a_key_of_the_pool(self):
-        pool = ssdlc_project.load_by_role().reviewers
+        pool = devloop_project.load_by_role().reviewers
         for where, text in (('config.toml', config.DEFAULT_CONFIG.read_text(encoding='utf-8')),
                             ('reference.md', REFERENCE.read_text(encoding='utf-8'))):
             for key in pool:

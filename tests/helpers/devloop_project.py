@@ -1,20 +1,20 @@
-"""ssdlc's configuration for the tests (ADR 0006, R3).
+"""The configuration of devloop's own project, this repository, for the tests (ADR 0006, R3).
 
-Since R3 ``devloop/config.toml`` holds the installation's defaults only: ssdlc's facts and
-restrictions are in its project file, on the host, of which ``ops/host/ssdlc/project.toml`` is
-the example, and the agy commands derived from its tests in the overlay
-(``ops/host/ssdlc/overlay.toml``). devloop never reads either from the repository.
+Since R3 ``devloop/config.toml`` holds the installation's defaults only: this repository's facts
+and restrictions are in its project file, on the host, of which ``ops/host/devloop/project.toml``
+is the example, and the agy commands derived from its tests in the overlay
+(``ops/host/devloop/overlay.toml``). devloop never reads either from the repository.
 
-Since R6 ssdlc's identities and trust (``repo``, ``trusted_users``, ``[apps]``) are in the
-overlay too, beside the agy commands: ``IDENTITY_KEYS`` of ``ops/host/ssdlc/overlay.toml``.
+Since R6 the project's identities and trust (``repo``, ``trusted_users``, ``[apps]``) are in the
+overlay too, beside the agy commands: ``IDENTITY_KEYS`` of ``ops/host/devloop/overlay.toml``.
 
-The tests describe devloop on ssdlc as before R3: ``by_role()`` is the single file the
-configuration was, the installation's ``config.toml`` with the project file's keys and the
+The tests describe devloop on its own repository as before R3: ``by_role()`` is the single file
+the configuration was, the installation's ``config.toml`` with the project file's keys and the
 overlay's identity keys set in it; ``load_by_role()`` parses it, with an overlay when given.
 Since #499 ``config.toml`` names the agents by role: ``data()`` and ``load()`` give the same
 configuration with the keys of before (``before_499``), which the tests written before #499
 describe.
-``tests/test_devloop_ssdlc_project.py`` proves that it is the configuration devloop composes
+``tests/test_devloop_own_project.py`` proves that it is the configuration devloop composes
 from the installation, the project file and the overlay, apart from the project file's hash in
 the policy version.
 """
@@ -29,25 +29,25 @@ from unittest import mock
 from devloop import config
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / 'ops' / 'host' / 'ssdlc' / 'project.toml'
-OVERLAY = ROOT / 'ops' / 'host' / 'ssdlc' / 'overlay.toml'
+PROJECT = ROOT / 'ops' / 'host' / 'devloop' / 'project.toml'
+OVERLAY = ROOT / 'ops' / 'host' / 'devloop' / 'overlay.toml'
 # The keys of the overlay that left config.toml with ADR 0006, R6.
 IDENTITY_KEYS = ('repo', 'trusted_users', 'apps')
 
 
 def project():
-    """The table of ssdlc's project file."""
+    """The table of the project file of devloop's own project."""
     return config.read_toml(PROJECT, 'project file')
 
 
 def identity():
-    """ssdlc's identities and trust: the ``IDENTITY_KEYS`` of its overlay."""
+    """The project's identities and trust: the ``IDENTITY_KEYS`` of its overlay."""
     overlay = config.read_toml(OVERLAY, 'local config')
     return {key: overlay[key] for key in IDENTITY_KEYS}
 
 
 def by_role():
-    """ssdlc's raw configuration as one file: ``config.toml`` with the overlay's identity keys
+    """The project's raw configuration as one file: ``config.toml`` with the overlay's identity keys
     and the project file composed over it as devloop composes it (its facts set, its
     restrictions added to the defaults). Since #499 its agents have keys by role (ADR 0005,
     P5-3)."""
@@ -84,13 +84,13 @@ def before_499(raw):
 
 
 def data():
-    """ssdlc's raw configuration as one file, with the agents as before #499
+    """The project's raw configuration as one file, with the agents as before #499
     (``before_499``)."""
     return before_499(by_role())
 
 
 def load(local=None, root=config.INSTALL_ROOT):
-    """ssdlc's configuration (``data``), with the overlay ``local`` when given."""
+    """The project's configuration (``data``), with the overlay ``local`` when given."""
     raw = data()
     if local:
         raw = config.apply_overlay(raw, config.read_toml(local, 'local config'))
@@ -98,7 +98,7 @@ def load(local=None, root=config.INSTALL_ROOT):
 
 
 def load_by_role(local=None, root=config.INSTALL_ROOT):
-    """ssdlc's configuration as config.toml sets it since #499 (``by_role``), with the overlay
+    """The project's configuration as config.toml sets it since #499 (``by_role``), with the overlay
     ``local`` when given."""
     raw = by_role()
     if local:
@@ -161,8 +161,8 @@ def toml_text(table, path=()):
 
 
 def identity_overlay(case):
-    """For the test ``case``, an overlay with ssdlc's identity keys only (``identity``), without
-    the agy commands. Returns the file."""
+    """For the test ``case``, an overlay with the project's identity keys only (``identity``),
+    without the agy commands. Returns the file."""
     tmp = Path(tempfile.mkdtemp())
     case.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
     overlay = tmp / 'config.local.toml'
@@ -171,7 +171,7 @@ def identity_overlay(case):
 
 
 def as_default(case):
-    """For the test ``case``, ``config.DEFAULT_CONFIG`` is ssdlc's configuration as one file
+    """For the test ``case``, ``config.DEFAULT_CONFIG`` is the project's configuration as one file
     (``text``): the command line that reads the installation's file without a project file
     then loads as before R3. Returns the file."""
     tmp = Path(tempfile.mkdtemp())
@@ -587,6 +587,10 @@ same line and cites that link: the missing link is not a gap.
 # among the decisions reserved to the operator.
 _NO_REPLAY_GATE_CONCLAVE = Replaced('- trust rules;\n- revisions of the replay gate baseline;\n',
                                     '- trust rules;\n')
+# #797: the section of the README that the instructions name is "Developing devloop" (ADR 0009,
+# Q3, P7). Applied last, after the anchors that still read the name of before.
+_DEVLOOP_SECTION = Replaced('the README section "Developing SSDLC"',
+                            'the README section "Developing devloop"')
 # #762: the actions of the operator, declared by implementer and fixer (``operator_step``),
 # checked by the reviewer, and the criterion of the issue that asks for one.
 _OPERATOR_STEP_IMPLEMENT = """\
@@ -664,6 +668,7 @@ SINCE_R4 = {
                  'and a `reason` that refers to that declaration.\n'),
         ('  empty otherwise, and that its reference names such a section or script.\n',
          _OPERATOR_STEP_IMPLEMENT),
+        _DEVLOOP_SECTION,
     ),
     'fix': (
         # #481
@@ -731,6 +736,7 @@ SINCE_R4 = {
         # #759
         ('`git diff origin/$base_branch...HEAD` and read whatever surrounding code you need.\n',
          _BASE_INSTRUCTIONS_JUDGE.format(where='worktree')),
+        _DEVLOOP_SECTION,
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -763,6 +769,7 @@ SINCE_R4 = {
         # #759
         ('surrounding code and docs you need. Read `AGENTS.md` and the README section '
          '"Developing SSDLC".\n', _BASE_INSTRUCTIONS_JUDGE.format(where='checkout')),
+        _DEVLOOP_SECTION,
     ),
     'preflight': (
         ('external tool, access or resource can close.\n\n', _TRUST_POLICY_PREFLIGHT),
@@ -782,6 +789,7 @@ SINCE_R4 = {
                  'permissions, trust rules, the merge mode, '),
         # #672: after the trust policy's insertion at the same anchor, so it comes before it.
         ('external tool, access or resource can close.\n\n', _PREREQUISITE_PREFLIGHT),
+        _DEVLOOP_SECTION,
     ),
     'sync': (
         # #759
@@ -792,8 +800,8 @@ SINCE_R4 = {
          'your turn the dispatcher sets\nthem back as the merge has them, and a sync that changed '
          'one goes to the operator.\n'),
     ),
-    'conclave_proposal': (_NO_REPLAY_GATE_CONCLAVE, _BASE_INSTRUCTIONS_CONCLAVE),
-    'conclave_vote': (_NO_REPLAY_GATE_CONCLAVE, _BASE_INSTRUCTIONS_CONCLAVE),
+    'conclave_proposal': (_NO_REPLAY_GATE_CONCLAVE, _BASE_INSTRUCTIONS_CONCLAVE, _DEVLOOP_SECTION),
+    'conclave_vote': (_NO_REPLAY_GATE_CONCLAVE, _BASE_INSTRUCTIONS_CONCLAVE, _DEVLOOP_SECTION),
 }
 
 

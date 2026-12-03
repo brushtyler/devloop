@@ -143,7 +143,7 @@ sorveglia ciascuno e cosa fa all'avvio:
 
 - **su GitHub**, per ciò che va tracciato: `agent:needs-operator` con un commento, o un'issue con
   le sue prove. Anche lo stato del lavoro (cosa è in corso, cosa aspetta l'operatore) sta su
-  GitHub, nel diario del progetto (#76 per ssdlc) e nelle issue, mai in un file locale;
+  GitHub, nel diario del progetto (#76 per devloop) e nelle issue, mai in un file locale;
 - **la casella**, per gli avvisi rapidi, sempre disponibile anche senza GitHub:
   `COORDINATION_DIR` (`/var/lib/devloop-coordination`; con `PROJECT`,
   `/var/lib/devloop-coordination-<progetto>`), con `to-coordinator/`, `to-supervisor/` e
@@ -447,11 +447,11 @@ ops/
     start-role.sh            avvia in tmux la sessione di supervisore, coordinatore o agent
                              dell'host, con il suo utente, CLI, modello e runbook
     migrate.md               cosa copiare dalla macchina vecchia e cosa ricreare, e la
-                             configurazione di ssdlc nel suo file di progetto (ADR 0006, R3)
-    ssdlc/project.toml       il file di progetto di ssdlc, d'esempio: l'operatore lo copia in
-                             <state_dir>/project.toml
-    ssdlc/overlay.toml       le chiavi che l'overlay di ssdlc riceve con R3 (comandi di agy)
-    ssdlc/check-equivalence.py  confronta la configurazione prima e dopo R3 su un host
+                             configurazione di devloop nel suo file di progetto (ADR 0006, R3)
+    devloop/project.toml     il file di progetto di devloop stesso, d'esempio: l'operatore lo
+                             copia in <state_dir>/project.toml
+    devloop/overlay.toml     le chiavi che l'overlay di devloop riceve con R3 (comandi di agy)
+    devloop/check-equivalence.py  confronta la configurazione prima e dopo R3 su un host
   github/
     apps/<ruolo>.json        manifest delle GitHub App (flusso "manifest" di GitHub)
     create-apps.html         pagina statica che compone i manifest nel browser, dal prefisso
@@ -687,8 +687,8 @@ proprietario del repository (`GITHUB_OWNER_TYPE=org` per un'organizzazione). Per
    `<slug>.<data>.private-key.pem`, va nella `key_dir` dell'utente che usa l'app (sezioni 4 e 7),
    mode 600, e poi tolto dai Download. Le chiavi che non servono più si revocano lì.
 5. **Configurazione**: `app_id` e `slug` (non segreti), con la `key_dir`, in `[apps]`
-   dell'overlay locale dello `state_dir` del progetto (`config.local.toml`; per ssdlc dalle chiavi
-   di [`ssdlc/overlay.toml`](host/ssdlc/overlay.toml)), non in `devloop/config.toml`, che da
+   dell'overlay locale dello `state_dir` del progetto (`config.local.toml`; per devloop dalle chiavi
+   di [`devloop/overlay.toml`](host/devloop/overlay.toml)), non in `devloop/config.toml`, che da
    ADR 0006, R6 non ha identità di progetto (sezione 4). L'app `supervisor` è in
    `[apps.supervisor]` (ADR 0005, P5-4): devloop non ne legge la
    chiave, che sta solo nella `key_dir` del supervisore. L'app `coordinator` è in
@@ -822,11 +822,11 @@ checkout dell'operatore (`ROLES_CHECKOUT`); ogni altro sottocomando è di devloo
 manutenzione il suo `pin` passa a devloop l'inizio della manutenzione: è il pin del passo
 sull'host, l'unico che devloop accetta finché la manutenzione c'è.
 
-Per ssdlc servono anche il **file di progetto** e le chiavi che l'overlay riceve con l'ADR 0006,
-R3 e R6: lo script non li crea. L'operatore copia [`ssdlc/project.toml`](host/ssdlc/project.toml) in
+Per devloop stesso servono anche il **file di progetto** e le chiavi che l'overlay riceve con l'ADR 0006,
+R3 e R6: lo script non li crea. L'operatore copia [`devloop/project.toml`](host/devloop/project.toml) in
 `<state_dir>/project.toml` (mode 600, utente `devloop`) e aggiunge all'overlay le chiavi di
-[`ssdlc/overlay.toml`](host/ssdlc/overlay.toml): i comandi di agy e, da R6, `repo`,
-`trusted_users` e l'insieme di app di ssdlc (`[apps]`), che `devloop/config.toml` non ha più.
+[`devloop/overlay.toml`](host/devloop/overlay.toml): i comandi di agy e, da R6, `repo`,
+`trusted_users` e l'insieme di app di devloop (`[apps]`), che `devloop/config.toml` non ha più.
 Senza `repo` e `trusted_users` nell'overlay devloop non parte; senza file di progetto devloop non parte e il
 primo pin fallisce ([migrate.md](host/migrate.md#configurazione-di-ssdlc-nel-suo-file-di-progetto)).
 Su un host già in servizio l'ordine conta: vedi [Migrazione di R3 su un host
@@ -1064,8 +1064,8 @@ L'overlay `/home/devloop/devloop/.devloop/config.local.toml` contiene solo le ch
 l'operatore sovrascrive (merge mode, `[pin] auto`, `[run] alert_issue`, …); quello d'esempio è
 tutto commentato. Su questo host ha anche `repo_lock_dir = "/run/devloop/repos"`. Accanto, il
 file di progetto `/home/devloop/devloop/.devloop/project.toml`, copiato da
-[`ssdlc/project.toml`](host/ssdlc/project.toml), e nell'overlay le chiavi di
-[`ssdlc/overlay.toml`](host/ssdlc/overlay.toml) (vedi sopra). Poi il primo pin, che fa anche lo
+[`devloop/project.toml`](host/devloop/project.toml), e nell'overlay le chiavi di
+[`devloop/overlay.toml`](host/devloop/overlay.toml) (vedi sopra). Poi il primo pin, che fa anche lo
 smoke test. Lo esegue il devloop del clone, non il launcher: file di progetto e overlay si passano
 a mano, prima del comando, perché dall'ADR 0006, R3 `devloop/config.toml` non ha `test_cmd`:
 
@@ -2091,7 +2091,7 @@ confronta le copie con quelle del checkout da cui gira, e con `SOURCE_REPO` avvi
 checkout non è al tag `SOURCE_REF` (o non ha il tag). Il repository di devloop, senza
 `SOURCE_REPO`, resta su `main`.
 
-**devloop nel repository gestito**, come il repository di devloop stesso (il progetto ssdlc):
+**devloop nel repository gestito**, come il repository di devloop stesso (il progetto devloop):
 
 1. **Portare devloop nel repository** (con una PR, come ogni cambiamento):
    - `devloop/` (con i prompt, `devloop/prompts/`, e gli schemi, `devloop/schemas/`);
@@ -2099,7 +2099,7 @@ checkout non è al tag `SOURCE_REF` (o non ha il tag). Il repository di devloop,
    - `scripts/devloop-pinned` (il launcher), `scripts/agent-token.py` (le scritture delle
      sessioni con le app del progetto, attraverso `devloop token`) e
      `scripts/supervisor-token.py` (quelle del supervisore con la sua app);
-   - i file che `review_policy.sensitive_path_lists` elenca, se il progetto ne ha (ssdlc non ne
+   - i file che `review_policy.sensitive_path_lists` elenca, se il progetto ne ha (devloop non ne
      ha più da ADR 0007, R1): `pin` li estrae e rifiuta una copia in cui mancano;
    - `ops/`, per ricreare l'installazione;
    - le istruzioni per gli agent (per esempio un `AGENTS.md`): i prompt di `devloop/prompts/`
@@ -2203,7 +2203,7 @@ Con un insieme condiviso che esiste già:
 Un host può servire più progetti (ADR 0006, R8), ciascuno con **il suo utente di sistema** e il suo
 utente degli agent (decisione D6), quindi con la sua home, il suo clone, il suo `state_dir`, la sua
 `key_dir` con le chiavi del suo insieme di app (D3) e il suo servizio. Un progetto di terzi sta
-sullo stesso host di ssdlc solo così, con utenti separati.
+sullo stesso host di devloop solo così, con utenti separati.
 
 **Un repository, un host.** Ogni repository ha un solo dispatcher, su un solo host. Il lock per
 repository lo garantisce sull'host: ogni dispatcher prende all'avvio, senza attendere, il lock del

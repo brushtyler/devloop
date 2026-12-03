@@ -18,7 +18,7 @@ from devloop.dispatcher import (Dispatcher, pr_status_line, round_limit_reason,
 from devloop.planning import (Snapshot, counted_rounds, next_requested, plan, requested_rounds,
                               round_reasons, waived_rounds, waiver)
 from devloop.review import CI, ci_failure_review, normalize_review, open_findings, owner_of
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import (CFG, REV, REV_NAME, SHA1, SHA2, SHA3, FakeRunner, finding, fixed,
                           norm, pr, raw_review)
 from test_devloop_fix_command import REQUEST, Case, header, records
@@ -337,11 +337,11 @@ class CapTests(unittest.TestCase):
         self.assertIn('max_requested_fix_rounds', TRUST_KEYS)
         for value in (0, 1, 2):
             with self.subTest(value=value):
-                cfg = parse_config(dict(ssdlc_project.data(), max_requested_fix_rounds=value))
+                cfg = parse_config(dict(devloop_project.data(), max_requested_fix_rounds=value))
                 self.assertEqual(cfg.max_requested_fix_rounds, value)
         for value in (3, -1, True, '1'):
             with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
-                parse_config(dict(ssdlc_project.data(), max_requested_fix_rounds=value))
+                parse_config(dict(devloop_project.data(), max_requested_fix_rounds=value))
             self.assertIn('may only lower', str(caught.exception))
 
 

@@ -36,8 +36,8 @@ A new session, of any CLI, starts here, without instructions from the operator:
 1. Read your mailbox, `to-supervisor/` of the mailbox (below), with `mailbox.sh list` and
    `show <id>`: every message there is not read yet. Act on each, then move it to
    `to-supervisor/done/` with `mailbox.sh done <id>`.
-2. Read the state of the work on GitHub: the journal of the project (issue #76 for ssdlc), the
-   daily summary (`[report] issue`, #316 for ssdlc) and the open issues and pull requests with
+2. Read the state of the work on GitHub: the journal of the project (issue #76 for devloop), the
+   daily summary (`[report] issue`, #316 for devloop) and the open issues and pull requests with
    `agent:needs-supervisor` or `agent:needs-operator`. There is no local handoff file: what is
    in progress and what waits for the operator is in the journal and in the issues.
 3. Start watching (below).
@@ -624,7 +624,7 @@ coordinator in the mailbox.
 - Never write with the operator's `gh` login, never push, never merge with an app: a merge
   passes through devloop.
 - Never print a token, never export one in an assignment.
-- Never publish a detail of the host in your texts on GitHub, the journal (#76 for ssdlc)
+- Never publish a detail of the host in your texts on GitHub, the journal (#76 for devloop)
   included, nor in what you paste there (a traceback, a log, the output of `check-host.sh`):
   use the names of the parameters (`$STATE_DIR`, `$DEVLOOP_KEY_DIR`, `$DEVLOOP_HOME`,
   `$AGENT_HOME`, …) or a generic description (AGENTS.md, ["Dettagli dell'host nei testi

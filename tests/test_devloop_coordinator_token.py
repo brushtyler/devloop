@@ -23,7 +23,7 @@ from unittest import mock
 
 import devloop.__main__ as cli
 from devloop import apps, token
-from helpers import ssdlc_project
+from helpers import devloop_project
 from test_devloop import CFG
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,10 +46,11 @@ class CoordinatorTokenTests(unittest.TestCase):
         cls.script = script()
 
     def setUp(self):
-        # The project's state_dir, with ssdlc's overlay (ADR 0006, R6) and the coordinator's app.
+        # The project's state_dir, with this repository's overlay (ADR 0006, R6) and the
+        # coordinator's app.
         self.state = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.state)
-        overlay = ssdlc_project.OVERLAY.read_text(encoding='utf-8')
+        overlay = devloop_project.OVERLAY.read_text(encoding='utf-8')
         (self.state / 'config.local.toml').write_text(
             overlay + f'\n[apps.coordinator]\napp_id = {APP_ID}\nslug = "{SLUG}"\n',
             encoding='utf-8')
