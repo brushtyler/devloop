@@ -194,7 +194,11 @@ class SchemaTests(FilesCase):
         self.assertEqual(set(config.PROJECT_KEYS), {
             'test_cmd', 'local_tests', 'language', 'priority_labels', 'docs', 'protected_paths',
             'blocked_labels', 'review_policy', 'merge', 'tests', 'prompts', 'prepare',
-            'test_cost'})
+            'test_cost', 'integrity'})
+        # #820: what the project adds to the integrity check, a restriction: it only adds.
+        self.assertEqual(config.PROJECT_KEYS['integrity'],
+                         {'test_paths': None, 'rules': None, 'thresholds': None})
+        self.assertEqual(config.OVERLAY_KEYS['integrity'], config.PROJECT_KEYS['integrity'])
         # #761: the thresholds of the cost of the local tests, a fact the overlay may replace.
         self.assertEqual(config.PROJECT_KEYS['test_cost'], dict.fromkeys(
             ('duration_percent', 'growth_percent', 'memory_percent', 'load_per_cpu',

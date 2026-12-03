@@ -402,6 +402,41 @@ A PR whose marker is missing stays in the flow
 was opened, is put back into `agent:review`, and its issue loses `agent:working`. How devloop
 recognises its PRs and their marker: [PR marker](protocol.md#pr-marker).
 
+### Intended integrity findings
+
+Before the reviewers of every new round, and before a promotion at level 0, devloop checks the
+diff of the PR for changes that loosen a check: a test deleted, removed or skipped, assertions
+removed, a suppression comment, an empty exception handler, a stub, a guarded threshold lowered
+([Integrity check of the diff](reference.md#integrity-check-of-the-diff), #820). Each hit is a
+blocking finding of the owner `integrity`, with file, line and rule: the PR goes to the fix
+first, and the finding closes by itself (`resolved`) on a head that no longer has it.
+`devloop status` lists the open ones under each PR.
+
+Sometimes the change is what the issue asks: an issue that removes obsolete tests, a suppression
+an ADR allows. Such a finding is closed as `withdrawn`, with a reason:
+
+- **By a reviewer, with a citation.** The reviewer marks it `withdrawn` and writes in its note
+  `Citation: <source> "<text>"`: `<source>` is `issue` (the text of the issue as devloop took it
+  on), `approve` (a `/devloop approve` of the operator on the issue) or the path of an ADR on
+  the base branch, and `<text>` is copied from it literally, at least 10 characters. devloop
+  checks that the text is there; otherwise the finding stays open, and the PR says so. To make
+  it easy, write in the issue, or in a `/devloop approve`, the sentence that asks for the change
+  (for example "remove the tests of the old parser"). A withdrawal covers the hit it names
+  only: a later head that removes more assertions, or adds the same line once more, has a new
+  finding to close.
+- **By the supervisor, with a citation.** A comment on the PR whose first line after the
+  attribution header is `/devloop finding <key> withdrawn <reason>`, the reason holding the same
+  citation: only for an integrity finding, and only `withdrawn`.
+- **By the operator, without a citation.** A user in `trusted_users` comments on the PR with
+  `/devloop finding <key> withdrawn <reason>`, as for any finding
+  ([Closing a finding as the operator](protocol.md#closing-a-finding-as-the-operator)); a PR
+  in `agent:needs-operator` takes it once it is back in `agent:review`.
+
+The coordinator never closes an integrity finding: its `/devloop finding` on an
+`open_findings` escalation is refused for one. A finding without a valid citation, in a round
+that otherwise approves, sends the PR to `agent:needs-operator` with the list of the open
+findings, as for any finding no agent can close.
+
 ### Open PR limits
 
 Open devloop PRs are capped by two limits (#199), so unattended work cannot outrun review
@@ -2569,7 +2604,8 @@ When every reviewer of a round approves but a finding no agent can close any mor
 class `open_findings` ([Findings and who closes them](protocol.md#findings-and-who-closes-them)).
 The coordinator handles these findings, except those on the trust policy
 ([ADR 0002, second precision of 2026-11-23](../adr/0002-ruoli-e-responsabilita.md#seconda-precisazione-del-2026-11-23-modello-operativo-dei-ruoli-597),
-point 3, #606). With `[roles.coordinator]`, it reads each open finding and the code of the PR,
+point 3, #606) and those of the integrity check, which stay with the reviewers, the supervisor
+and the operator ([Intended integrity findings](#intended-integrity-findings), #820). With `[roles.coordinator]`, it reads each open finding and the code of the PR,
 and for each one:
 
 - **resolved or not blocking**: it closes it with the form of the operator's closure, as the

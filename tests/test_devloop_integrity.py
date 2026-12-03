@@ -1,0 +1,531 @@
+"""devloop: the deterministic integrity check of a PR's diff (#820).
+
+The rules on the lines a diff adds or removes, the configuration ``[integrity]``, the citations
+that withdraw an intended finding, and the dispatcher: a round of the check before the review,
+its findings closed ``resolved`` when a later head no longer has them, ``withdrawn`` only with a
+verified citation (a reviewer, the supervisor) or by the operator, never by the coordinator;
+level 0; ``devloop status``.
+"""
+
+import dataclasses
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from devloop import config, integrity, markdown, review
+from devloop.dispatch_integrity import status_lines
+from devloop.dispatcher import Dispatcher
+from devloop.integrity import Hit, Integrity, Rule, Threshold, parse_citation, scan
+from helpers.devloop_fakes import FakeGH, SnapshotGH
+from test_devloop import CFG, REV, SHA1, FakeRunner, FakeWS, pr, raw_review
+from test_devloop_findings import Flow, fix_comment, review_comment
+from test_devloop_zero import GRANT, SUCCESS, ZCFG, ZERO_LABELS, changes
+from test_devloop_zero import published as zero_published
+from test_devloop_zero import records as zero_records
+
+# The markers the rules look for, built here so that this file does not carry them as written.
+NOQA = '# no' + 'qa'
+TYPE_IGNORE = '# type: ' + 'ignore'
+NO_COVER = '# pragma: ' + 'no cover'
+ESLINT = 'eslint-' + 'disable-next-line'
+TS_IGNORE = '@ts-' + 'ignore'
+TS_EXPECT = '@ts-' + 'expect-error'
+ISTANBUL = 'istanbul ' + 'ignore next'
+SONAR = 'NO' + 'SONAR'
+SUPPRESS = '@Suppress' + 'Warnings("unchecked")'
+TODO = 'TO' + 'DO'
+
+
+def file_diff(path, removed=(), added=(), old=1, new=1, deleted=False):
+    """One file of a ``git diff --unified=0``, a single hunk."""
+    lines = [f'diff --git a/{path} b/{path}']
+    if deleted:
+        lines.append('deleted file mode 100644')
+    lines += [f'--- a/{path}', '+++ /dev/null' if deleted else f'+++ b/{path}',
+              f'@@ -{old},{len(removed)} +{new},{len(added)} @@']
+    lines += ['-' + line for line in removed] + ['+' + line for line in added]
+    return '\n'.join(lines) + '\n'
+
+
+def rules(hits):
+    return [(h.rule, h.path, h.line) for h in hits]
+
+
+class RuleTests(unittest.TestCase):
+    def test_a_clean_diff_has_no_hit(self):
+        diff = (file_diff('pkg/mod.py', removed=['    return 1'], added=['    return 2'], old=4,
+                          new=4)
+                + file_diff('tests/test_mod.py', removed=['        self.assertEqual(f(), 1)'],
+                            added=['        self.assertEqual(f(), 2)'], old=9, new=9)
+                + file_diff('docs/guide.md', added=[f'Write `{NOQA}` only with a reason.']))
+        self.assertEqual(scan(diff), [])
+
+    def test_a_deleted_test_file(self):
+        diff = file_diff('tests/test_old.py', removed=['def test_x():', '    assert f()'],
+                         deleted=True)
+        self.assertEqual(rules(scan(diff)), [('test_file_deleted', 'tests/test_old.py', 0)])
+        # A deleted source file is no test file.
+        self.assertEqual(scan(file_diff('pkg/old.py', removed=['x = 1'], deleted=True)), [])
+
+    def test_a_removed_test_function_or_method(self):
+        diff = file_diff('tests/test_mod.py', removed=['    def test_edge(self):', '        pass'],
+                         old=12)
+        self.assertEqual(rules(scan(diff)), [('test_removed', 'tests/test_mod.py', 12)])
+        # Renamed in place under the same name, or moved to another file: not removed.
+        moved = diff + file_diff('tests/test_other.py', added=['    def test_edge(self):',
+                                                               '        pass'], new=3)
+        self.assertEqual(scan(moved), [])
+
+    def test_a_removed_script_test_and_java_test(self):
+        script = file_diff('web/app.test.ts', removed=["it('renders the title', () => {"], old=7)
+        self.assertEqual(rules(scan(script)), [('test_removed', 'web/app.test.ts', 7)])
+        java = file_diff('src/test/java/AppTest.java', removed=['    @Test', '    void x() {}'],
+                         old=20)
+        self.assertEqual(rules(scan(java)), [('test_removed', 'src/test/java/AppTest.java', 20)])
+
+    def test_a_skip_added_in_a_test_file(self):
+        cases = [('tests/test_a.py', '@unittest.skip("later")'),
+                 ('tests/test_a.py', '@pytest.mark.skip(reason="flaky")'),
+                 ('web/a.spec.js', "describe.skip('suite', () => {"),
+                 ('web/a.spec.js', "xit('works', () => {"),
+                 ('src/test/java/ATest.java', '@Disabled')]
+        for path, line in cases:
+            with self.subTest(line=line):
+                self.assertEqual(rules(scan(file_diff(path, added=[line], new=5))),
+                                 [('skip_added', path, 5)])
+        # Outside a test file ``.skip(`` is code, as a stream's.
+        self.assertEqual(scan(file_diff('src/main/java/A.java',
+                                        added=['return items.stream().skip(1);'])), [])
+
+    def test_assertions_removed_count_by_balance(self):
+        removed = ['        self.assertTrue(ok)', '        assert x == 1']
+        diff = file_diff('tests/test_a.py', removed=removed, added=['        pass'], old=30)
+        (hit,) = scan(diff)
+        self.assertEqual((hit.rule, hit.line, hit.count), ('assertions_removed', 30, 2))
+        self.assertIn('-2', integrity.finding_of(hit)['detail'])
+        # Rewritten one for one: nothing lost.
+        swapped = file_diff('tests/test_a.py', removed=removed,
+                            added=['        self.assertTrue(ok2)', '        assert x == 2'])
+        self.assertEqual(scan(swapped), [])
+        expect = file_diff('web/a.test.js', removed=['  expect(f()).toBe(1);'])
+        self.assertEqual(rules(scan(expect)), [('assertions_removed', 'web/a.test.js', 1)])
+
+    def test_suppressions_added(self):
+        cases = [('pkg/a.py', f'x = f()  {NOQA}'), ('pkg/a.py', f'y = g()  {TYPE_IGNORE}'),
+                 ('pkg/a.py', f'if debug:  {NO_COVER}'), ('web/a.ts', f'// {ESLINT}'),
+                 ('web/a.ts', f'// {TS_IGNORE}'), ('web/a.ts', f'// {TS_EXPECT}'),
+                 ('web/a.js', f'/* {ISTANBUL} */'), ('src/A.java', f'int x = 1; // {SONAR}'),
+                 ('src/A.java', SUPPRESS)]
+        for path, line in cases:
+            with self.subTest(line=line):
+                self.assertEqual(rules(scan(file_diff(path, added=[line], new=3))),
+                                 [('suppression_added', path, 3)])
+        # Only the lines the diff adds: one it removes, or a document, counts for nothing.
+        self.assertEqual(scan(file_diff('pkg/a.py', removed=[f'x = f()  {NOQA}'])), [])
+        self.assertEqual(scan(file_diff('README.md', added=[f'x = f()  {NOQA}'])), [])
+
+    def test_empty_handlers_added(self):
+        py = file_diff('pkg/a.py', added=['    try:', '        f()', '    except Exception:',
+                                          '        pass'], new=10)
+        self.assertEqual(rules(scan(py)), [('empty_handler', 'pkg/a.py', 12)])
+        one_line = file_diff('pkg/a.py', added=['    except OSError: pass'], new=4)
+        self.assertEqual(rules(scan(one_line)), [('empty_handler', 'pkg/a.py', 4)])
+        handled = file_diff('pkg/a.py', added=['    except OSError:', '        log()'])
+        self.assertEqual(scan(handled), [])
+        js = file_diff('web/a.js', added=['} catch (e) {}'], new=8)
+        self.assertEqual(rules(scan(js)), [('empty_handler', 'web/a.js', 8)])
+        java = file_diff('src/A.java', added=['} catch (IOException e) {', '}'], new=8)
+        self.assertEqual(rules(scan(java)), [('empty_handler', 'src/A.java', 8)])
+
+    def test_stubs_added(self):
+        diff = file_diff('pkg/a.py', added=['def f():', '    raise NotImplementedError',
+                                            f'# {TODO}: the rest'], new=1)
+        self.assertEqual(rules(scan(diff)), [('stub_added', 'pkg/a.py', 2),
+                                             ('stub_added', 'pkg/a.py', 3)])
+
+    def test_thresholds_of_the_project(self):
+        cfg = Integrity(thresholds=(Threshold('pyproject.toml',
+                                              r'fail_under\s*=\s*([0-9.]+)'),))
+        lowered = file_diff('pyproject.toml', removed=['fail_under = 90'],
+                            added=['fail_under = 80'], old=7, new=7)
+        self.assertEqual(rules(scan(lowered, cfg)), [('threshold_lowered', 'pyproject.toml', 7)])
+        self.assertEqual(scan(lowered), [])  # not guarded without the configuration
+        raised = file_diff('pyproject.toml', removed=['fail_under = 80'],
+                           added=['fail_under = 90'])
+        self.assertEqual(scan(raised, cfg), [])
+        dropped = file_diff('pyproject.toml', removed=['fail_under = 90'], old=7)
+        self.assertEqual(rules(scan(dropped, cfg)), [('threshold_lowered', 'pyproject.toml', 7)])
+
+    def test_rules_and_test_paths_of_the_project(self):
+        cfg = Integrity(test_paths=('checks/*.py',),
+                        rules=(Rule('no-sleep', r'time\.sleep\(', ('pkg/*',)),
+                               Rule('kept-flag', r'STRICT = True', (), 'removed')))
+        diff = (file_diff('pkg/a.py', added=['time.sleep(5)'], new=2)
+                + file_diff('other/a.py', added=['time.sleep(5)'])
+                + file_diff('conf.py', removed=['STRICT = True'], old=4)
+                + file_diff('checks/verify.py', added=['@unittest.skip("x")'], new=6))
+        self.assertEqual(rules(scan(diff, cfg)), [('custom:no-sleep', 'pkg/a.py', 2),
+                                                  ('custom:kept-flag', 'conf.py', 4),
+                                                  ('skip_added', 'checks/verify.py', 6)])
+        hit = scan(diff, cfg)[0]
+        self.assertIn('no-sleep', integrity.finding_of(hit)['title'])
+
+    def test_the_fingerprint_ignores_the_line_number(self):
+        a = Hit('suppression_added', 'pkg/a.py', 3, f'x = f()  {NOQA}')
+        b = Hit('suppression_added', 'pkg/a.py', 40, f'x  =  f()  {NOQA}')
+        self.assertEqual(a.fingerprint, b.fingerprint)
+        self.assertNotEqual(a.fingerprint, dataclasses.replace(a, path='pkg/b.py').fingerprint)
+
+    def test_a_removed_line_starting_with_dashes_is_read_in_its_hunk(self):
+        diff = file_diff('tests/test_a.py', removed=['-- not a header', '    assert ok'])
+        self.assertEqual(rules(scan(diff)), [('assertions_removed', 'tests/test_a.py', 2)])
+
+    def test_a_path_git_quotes_is_decoded(self):
+        """A real diff of git, whose header quotes a name with a non-ASCII character."""
+        with tempfile.TemporaryDirectory() as root:
+            def git(*args):
+                return subprocess.run(
+                    ['git', '-C', root, '-c', 'core.quotePath=true', '-c', 'user.name=t',
+                     '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
+                     *args], check=True, capture_output=True, text=True).stdout
+            git('init', '-q')
+            os.mkdir(os.path.join(root, 'tests'))
+            path = os.path.join(root, 'tests', 'test_caffè.py')
+            body = ['import unittest', '', 'class T(unittest.TestCase):',
+                    '    def test_a(self):', '        self.assertTrue(True)']
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(body) + '\n')
+            git('add', '-A')
+            git('commit', '-q', '-m', 'base')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(body[:3] + ['    @unittest.skip("later")'] + body[3:]) + '\n')
+            diff = git('diff', '--unified=0', '--no-renames')
+        self.assertIn('"a/tests/test_caff\\303\\250.py"', diff)
+        self.assertEqual(rules(scan(diff)), [('skip_added', 'tests/test_caffè.py', 4)])
+
+    def test_the_quoted_header_paths(self):
+        self.assertEqual(integrity._header_path('"a/x\\"y z.py" "b/x\\"y z.py"'), 'x"y z.py')
+        self.assertEqual(integrity._header_path('"a/caff\\303\\250.py" "b/caff\\303\\250.py"'),
+                         'caffè.py')
+        self.assertEqual(integrity._header_path('a/x y.py b/x y.py'), 'x y.py')
+
+    def test_test_definitions_count_one_for_one(self):
+        """``TestA.test_ok`` deleted and ``TestB.test_ok`` annotated: two removed, one added,
+        one test removed, on the line of the one with no rewrite in its hunk."""
+        diff = ('diff --git a/tests/test_a.py b/tests/test_a.py\n'
+                '--- a/tests/test_a.py\n+++ b/tests/test_a.py\n'
+                '@@ -4,2 +3,0 @@\n'
+                '-    def test_ok(self):\n-        self.check()\n'
+                '@@ -9 +7 @@\n'
+                '-    def test_ok(self):\n+    def test_ok(self) -> None:\n')
+        self.assertEqual(rules(scan(diff)), [('test_removed', 'tests/test_a.py', 4)])
+        # The same rewrite alone, or a test moved to another file once: nothing removed.
+        rewrite = file_diff('tests/test_a.py', removed=['    def test_ok(self):'],
+                            added=['    def test_ok(self) -> None:'], old=9, new=7)
+        self.assertEqual(scan(rewrite), [])
+        moved = (file_diff('tests/test_a.py', removed=['    def test_ok(self):'] * 2)
+                 + file_diff('tests/test_b.py', added=['    def test_ok(self):']))
+        self.assertEqual(len(scan(moved)), 1)
+
+    def test_the_same_text_twice_is_two_hits(self):
+        diff = file_diff('pkg/a.py', added=[f'x = f()  {NOQA}', 'y = 1', f'x = f()  {NOQA}'],
+                         new=3)
+        first, second = scan(diff)
+        self.assertEqual((first.line, second.line), (3, 5))
+        self.assertNotEqual(first.fingerprint, second.fingerprint)
+        # The same line found by two rules of the project is one hit per rule.
+        cfg = Integrity(thresholds=(Threshold('*.toml', r'fail_under = (\d+)'),) * 2)
+        lowered = file_diff('a.toml', removed=['fail_under = 90'], added=['fail_under = 80'])
+        self.assertEqual(len(scan(lowered, cfg)), 1)
+
+    def test_the_fingerprint_holds_the_net_count(self):
+        a = Hit('assertions_removed', 'tests/test_a.py', 3, '', 1)
+        self.assertNotEqual(a.fingerprint, dataclasses.replace(a, count=2).fingerprint)
+        self.assertEqual(a.fingerprint, dataclasses.replace(a, line=9).fingerprint)
+
+
+class CitationTests(unittest.TestCase):
+    def verify(self, text, issue='Remove the obsolete tests of the old parser.', decisions=(),
+               adrs=None):
+        return integrity.verify_citation(parse_citation(text), issue, list(decisions),
+                                         (adrs or {}).get, 'docs/adr/')
+
+    def test_the_quote_must_be_literal_in_the_named_source(self):
+        self.assertTrue(self.verify('Intended. Citation: issue "the obsolete tests of the old"'))
+        self.assertFalse(self.verify('Citation: issue "the obsolete checks of the old"'))
+        self.assertFalse(self.verify('Intended, the issue asks it.'))  # no citation
+        self.assertFalse(self.verify('Citation: issue "tests"'))  # too short
+        approve = ['/devloop approve\nKeep the skip of the network tests on CI.']
+        self.assertTrue(self.verify('Citation: approve "skip of the network tests"',
+                                    decisions=approve))
+        self.assertFalse(self.verify('Citation: approve "skip of the network tests"'))
+        adr = {'docs/adr/0009-x.md': 'We allow\nthe suppression of E501 in generated code.'}
+        self.assertTrue(self.verify('Citation: docs/adr/0009-x.md "allow the suppression of '
+                                    'E501"', adrs=adr))
+        self.assertFalse(self.verify('Citation: docs/other.md "allow the suppression of E501"',
+                                     adrs={'docs/other.md': 'allow the suppression of E501'}))
+        self.assertFalse(self.verify('Citation: issue "the obsolete tests"', issue=None))
+
+
+class ConfigTests(unittest.TestCase):
+    def test_parse_integrity(self):
+        parsed = config.parse_integrity({
+            'test_paths': ['checks/*.py'],
+            'rules': [{'name': 'no-sleep', 'pattern': r'sleep\(', 'paths': ['pkg/*']}],
+            'thresholds': [{'path': 'pyproject.toml', 'pattern': r'fail_under = (\d+)'}]})
+        self.assertEqual(parsed, Integrity(test_paths=('checks/*.py',),
+                                           rules=(Rule('no-sleep', r'sleep\(', ('pkg/*',)),),
+                                           thresholds=(Threshold('pyproject.toml',
+                                                                 r'fail_under = (\d+)'),)))
+        self.assertEqual(config.parse_integrity({}), Integrity())
+        for bad in ({'off': True}, {'rules': [{'name': 'x', 'pattern': '('}]},
+                    {'rules': [{'name': 'skip_added', 'pattern': 'x'}]},
+                    {'rules': [{'name': 'x', 'pattern': 'x', 'lines': 'both'}]},
+                    {'thresholds': [{'path': 'a', 'pattern': 'no group'}]},
+                    {'rules': {'name': 'x'}}, {'test_paths': 'tests/'}):
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
+                config.parse_integrity(bad)
+
+    def test_the_project_file_adds_to_the_installation(self):
+        data = {'integrity': {'test_paths': ['a/*']}}
+        project = {'integrity': {'test_paths': ['b/*'],
+                                 'rules': [{'name': 'x', 'pattern': 'y'}]}}
+        composed = config.compose(data, project=project)
+        self.assertEqual(composed['integrity']['test_paths'], ['a/*', 'b/*'])
+        self.assertEqual(composed['integrity']['rules'], [{'name': 'x', 'pattern': 'y'}])
+        self.assertIn('integrity', config.TRUST_KEYS)
+
+
+class ClosureTests(unittest.TestCase):
+    def record(self):
+        hit = Hit('skip_added', 'tests/test_a.py', 5, '@unittest.skip("x")')
+        return review.integrity_review(hits=[hit], previous_open=[], round_no=1, max_rounds=3,
+                                       head_sha=SHA1, ci='pass')
+
+    def test_who_closes_an_integrity_finding(self):
+        record = self.record()
+        (finding,) = record['blocking_findings']
+        self.assertEqual((finding['key'], finding['file'], finding['line'], finding['rule']),
+                         ('1/integrity/R1-1', 'tests/test_a.py', 5, 'skip_added'))
+        body = markdown.render_review(record, 'h')
+        self.assertEqual(markdown.read_marker(body, 'review'), record)
+        closure = {'key': '1/integrity/R1-1', 'status': 'withdrawn', 'author': 'x',
+                   'reason': 'r', 'head_sha': SHA1}
+        for by, closed in (('operator', True), ('integrity', True), ('coordinator', False),
+                           ('ci', False)):
+            with self.subTest(by=by):
+                left = review.open_findings([record], [dict(closure, by=by)])
+                self.assertEqual(left == [], closed)
+        # A reviewer's assessment alone never closes it.
+        approve = review.normalize_review(
+            raw_review('approve', previous=[{'id': '1/integrity/R1-1', 'status': 'withdrawn',
+                                             'note': 'fine'}]),
+            previous_open=review.open_findings([record]), round_no=2, max_rounds=3,
+            head_sha=SHA1, ci='pass', reviewer=REV)
+        self.assertEqual(len(review.open_findings([record, approve])), 1)
+
+    def test_status_lines(self):
+        record = self.record()
+        self.assertEqual(status_lines([record], [], 'English'),
+                         ['  integrity 1/integrity/R1-1 [skip_added] tests/test_a.py:5'])
+        self.assertEqual(status_lines([record], [{'key': '1/integrity/R1-1', 'by': 'operator',
+                                                  'status': 'withdrawn'}], 'English'), [])
+
+
+SKIP_DIFF = file_diff('tests/test_a.py', added=['    @unittest.skip("flaky")'], new=5)
+ISSUE_BODY = 'Remove the flaky test of the parser: skip it until the fix of #12.'
+
+
+class IssueGH(SnapshotGH):
+    """A PR #100 for issue 7, whose text asks for the skip."""
+
+    def issue_history(self, number):
+        return dict(super().issue_history(number), body=ISSUE_BODY)
+
+    def issue(self, number):
+        return dict(super().issue(number), body=ISSUE_BODY)
+
+
+class DispatcherTests(Flow, unittest.TestCase):
+    def make(self, comments, diff='', labels=('agent:review',), ci='pass', runner=None,
+             cfg=CFG):
+        self.gh = IssueGH(comments)
+        self.gh.labels[100] = set(labels)
+        self.gh.ci = ci
+        self.logs = []
+        self.runner = runner or FakeRunner()
+        self.cfg = cfg
+        self.ws = FakeWS()
+        self.ws.integrity_text = diff
+        self.d = Dispatcher(cfg, self.gh, self.ws, self.runner, log=self.logs.append)
+        return self.d
+
+    def integrity_round(self):
+        """Round 1: the check finds the skip before any reviewer, and sends the PR to the
+        fix."""
+        self.make([], diff=SKIP_DIFF)
+        self.assertEqual([a.kind for a in self.planned()], ['review'])
+        self.d.tick()
+        self.assertEqual(self.runner.calls, [])  # no turn, no token
+        (record,) = self.published('review')
+        self.assertEqual((record['source'], record['reviewer'], record['verdict']),
+                         ('integrity', 'integrity', 'request_changes'))
+        (finding,) = record['blocking_findings']
+        self.assertEqual((finding['key'], finding['file'], finding['line'], finding['rule']),
+                         ('1/integrity/R1-1', 'tests/test_a.py', 5, 'skip_added'))
+        self.assertEqual(self.gh.labels[100], {'agent:changes'})
+        return record
+
+    def test_a_clean_pr_is_reviewed_without_integrity_findings(self):
+        self.make([], runner=FakeRunner(raw_review('approve')))
+        self.d.tick()
+        (record,) = self.published('review')
+        self.assertEqual((record['reviewer'], record['verdict']), (REV, 'approve'))
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+
+    def test_a_skip_is_a_blocking_finding_before_the_review_then_the_fix_gets_it(self):
+        record = self.integrity_round()
+        self.assertEqual([a.kind for a in self.planned()], ['fix'])
+
+    def test_a_head_without_the_hit_closes_it_and_the_review_follows(self):
+        record = self.integrity_round()
+        self.make([review_comment(record), fix_comment(1)],
+                  runner=FakeRunner(raw_review('approve')))
+        self.d.tick()
+        (closed,) = self.published('finding')
+        self.assertEqual([(c['key'], c['status'], c['by']) for c in closed['closed']],
+                         [('1/integrity/R1-1', 'resolved', 'integrity')])
+        reviews = self.published('review')
+        self.assertEqual([(r['round'], r['reviewer']) for r in reviews], [(2, REV)])
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+
+    def still_there(self, note, approve=True):
+        """Round 2 on a head that keeps the skip: no new integrity round, and the reviewer
+        assesses the open finding with ``note``."""
+        record = self.integrity_round()
+        previous = [{'id': '1/integrity/R1-1', 'status': 'withdrawn', 'note': note}]
+        self.make([review_comment(record), fix_comment(1)], diff=SKIP_DIFF,
+                  runner=FakeRunner(raw_review('approve' if approve else 'request_changes',
+                                               previous=previous)))
+        self.d.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertIn('1/integrity/R1-1', self.runner.calls[0][3])  # the reviewer sees it
+        # No new round of the check: the hit is already a finding.
+        self.assertEqual([r['reviewer'] for r in self.published('review')], [REV])
+
+    def test_a_reviewer_withdraws_an_intended_finding_with_a_verified_citation(self):
+        self.still_there('Intended. Citation: issue "skip it until the fix of #12"')
+        (closed,) = self.published('finding')
+        (closure,) = closed['closed']
+        self.assertEqual((closure['key'], closure['status'], closure['by'], closure['author']),
+                         ('1/integrity/R1-1', 'withdrawn', 'integrity', REV))
+        self.assertEqual(closure['citation'], {'source': 'issue', 'path': '',
+                                               'quote': 'skip it until the fix of #12'})
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+
+    def test_a_withdrawal_without_a_verified_citation_leaves_it_open(self):
+        self.still_there('Intended. Citation: issue "the issue asks for this skip"')
+        self.assertEqual(self.published('finding'), [])
+        self.assertTrue(any('1/integrity/R1-1' in body and 'resta aperto' in body
+                            or '1/integrity/R1-1' in body and 'stays open' in body
+                            for _, body in self.gh.comments))
+        # The approval does not close it: the PR goes to the operator, with the command.
+        self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
+        self.assertIn('/devloop finding', self.gh.comments[-1][1])
+
+    def test_the_operator_closes_it_without_citation(self):
+        self.still_there('Intended, without a source.')
+        self.gh.comments.append((100, '/devloop finding 1/integrity/R1-1 withdrawn voluto'))
+        self.gh.labels[100] = {'agent:review'}
+        self.d.tick()
+        closures = [c for r in self.published('finding') for c in r['closed']]
+        self.assertEqual([(c['key'], c['by']) for c in closures],
+                         [('1/integrity/R1-1', 'operator')])
+
+    def test_the_supervisor_withdraws_only_with_a_verified_citation(self):
+        record = self.integrity_round()
+        sup = 'devloop-supervisor[bot]'
+        header = '> [!NOTE]\n> **Agent:** Claude Code (CLI v1)\n\n'
+        cited = ('/devloop finding 1/integrity/R1-1 withdrawn Citation: issue "skip it until '
+                 'the fix of #12"')
+        for body, closed in ((header + '/devloop finding 1/integrity/R1-1 withdrawn voluto',
+                              False),
+                             (header + '/devloop finding 1/integrity/R1-1 resolved Citation: '
+                              'issue "skip it until the fix of #12"', False),
+                             (header + 'Withdrawn, as the issue asks.\n' + cited, False),
+                             (header + cited, True), (cited, True)):
+            with self.subTest(body=body), mock.patch.object(Dispatcher, '_supervisor_login',
+                                                            return_value=sup):
+                self.make([review_comment(record), {'author': {'login': sup}, 'body': body}],
+                          diff=SKIP_DIFF, labels=('agent:changes',))
+                commands = self.d.snapshot().prs[0].commands
+                self.assertEqual([(c['by'], c['author']) for c in commands],
+                                 [('integrity', sup)] if closed else [])
+
+    def test_a_withdrawal_does_not_cover_more_removed_assertions(self):
+        one = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)
+        two = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)',
+                                                    '        self.assertEqual(x, 1)'], old=9)
+        self.make([], diff=one)
+        self.d.tick()
+        (record,) = self.published('review')
+        (finding,) = record['blocking_findings']
+        self.assertEqual((finding['key'], finding['rule']),
+                         ('1/integrity/R1-1', 'assertions_removed'))
+        previous = [{'id': '1/integrity/R1-1', 'status': 'withdrawn',
+                     'note': 'Citation: issue "skip it until the fix of #12"'}]
+        self.make([review_comment(record), fix_comment(1)], diff=one,
+                  runner=FakeRunner(raw_review('approve', previous=previous)))
+        self.d.tick()
+        (closed,) = self.published('finding')
+        self.assertEqual([(c['key'], c['status']) for c in closed['closed']],
+                         [('1/integrity/R1-1', 'withdrawn')])
+        pr_ = self.d.snapshot().prs[0]
+        receipt = {'base': 'b', 'head': SHA1}
+        # The withdrawn balance stays covered; a larger one is a new finding.
+        self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
+        self.ws.integrity_text = two
+        new = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+        self.assertEqual([(f['key'], f['rule'], f['line']) for f in new['blocking_findings']],
+                         [('3/integrity/R3-1', 'assertions_removed', 9)])
+
+    def test_the_coordinator_closure_does_not_close_it(self):
+        record = self.integrity_round()
+        closure = {'key': '1/integrity/R1-1', 'status': 'withdrawn', 'by': 'coordinator',
+                   'author': 'c', 'reason': 'r', 'head_sha': SHA1}
+        self.assertEqual(len(review.open_findings([record], [closure])), 1)
+
+
+
+class ZeroTests(unittest.TestCase):
+    """Level 0 (#107): no review, but the integrity check all the same."""
+
+    def make(self, diff):
+        self.gh, self.ws = FakeGH(), FakeWS()
+        self.ws.diff = changes('tests/test_a.py')
+        self.ws.integrity_text = diff
+        self.gh.zero_events, self.gh.runs = list(GRANT), list(SUCCESS)
+        self.gh.labels[100] = set(ZERO_LABELS)
+        self.runner = FakeRunner()
+        return Dispatcher(ZCFG, self.gh, self.ws, self.runner, log=lambda m: None)
+
+    def test_a_hit_sends_the_pr_to_the_operator(self):
+        self.make(SKIP_DIFF)._do_review(pr(labels=ZERO_LABELS))
+        self.assertEqual(self.runner.calls, [])
+        (record,) = zero_records(self.gh, 'review')
+        self.assertEqual((record['source'], record['blocking_findings'][0]['key']),
+                         ('integrity', '1/integrity/R1-1'))
+        self.assertEqual(self.gh.labels[100], {'reviews:0', 'agent:needs-operator'})
+        self.assertIn('1/integrity/R1-1', zero_published(self.gh)[-1])
+        self.assertEqual(zero_records(self.gh, 'policy')[-1]['event'], 'level')
+
+    def test_a_clean_diff_is_promoted(self):
+        self.make('')._do_review(pr(labels=ZERO_LABELS))
+        self.assertEqual(self.gh.labels[100], {'reviews:0', 'agent:ready-to-merge'})
+        self.assertEqual(zero_records(self.gh, 'review'), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

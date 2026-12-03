@@ -274,6 +274,16 @@ The limit on new findings in later rounds (see "How to classify") does not apply
   cannot approve. The same holds for a finding of a reviewer that is no longer among the
   reviewers of this PR (listed below under "Reviewers no longer among the reviewers of this
   PR").
+- A finding of the integrity check (reviewer `integrity`, its title starts with `Integrity:`)
+  marks a change that loosens a check: a test removed or skipped, assertions removed, a
+  suppression comment, an empty exception handler, a stub, a threshold lowered. devloop found it
+  in the diff, and closes it by itself when the head no longer has it: your `resolved` does not
+  close it. When the change is intended, mark it `withdrawn` and write in its `note` the source
+  that wants it, as `Citation: <source> "<text>"`: `<source>` is `issue` (the text of the
+  issue), `approve` (a decision of the operator listed above) or the path of an ADR on the base
+  branch, and `<text>` is copied literally from it, at least 10 characters. devloop closes the
+  finding only if it finds that text in that source; otherwise it stays open, and the operator
+  decides. Do not withdraw it without a source that asks for the change.
 
 ## Verdict
 

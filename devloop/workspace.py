@@ -1606,6 +1606,19 @@ class Workspace:
             entry['blocks'] = [b for b in entry['blocks'] if b]
         return files
 
+    def integrity_diff(self, base, head):
+        """The text of the diff from ``base`` to ``head`` (from their merge base, as
+        ``review_diff``), with no context line, for the integrity check (#820): only the lines
+        the PR adds or removes."""
+        return self._git('diff', '--unified=0', '--no-renames', '--no-ext-diff', '--no-color',
+                         '--no-textconv', f'{base}...{head}')
+
+    def base_text(self, path):
+        """The text of ``path`` on the base branch as last fetched, or None when it has no such
+        file: the ADRs a citation of the integrity check names (#820)."""
+        out = self._git_run('cat-file', 'blob', f'origin/{self.base_branch}:{path}', check=False)
+        return out.stdout if out.returncode == 0 else None
+
     def base_paths(self, old, new):
         """Every path that a commit of the base branch after ``old``, up to ``new``, changed
         (#160): the union over each commit of the first-parent chain of ``new`` back to ``old``

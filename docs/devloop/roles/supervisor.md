@@ -588,6 +588,14 @@ coordinator in the mailbox.
   `[delegations] capacity`. Each with the analysis of the causes in its reason.
 - The delegated merges, when the operator delegated them
   ([Delegated merge](../guide.md#delegated-merge)).
+- **An intended finding of the integrity check** (#820, [Intended integrity
+  findings](../guide.md#intended-integrity-findings)): when the issue, a `/devloop approve` of the
+  operator or an ADR on the base branch asks for the change it marks, you may withdraw it with
+  `/devloop finding <key> withdrawn <reason>` as the first line after the attribution header of
+  a comment on the pull request,
+  the reason holding `Citation: <source> "<text>"` with the text copied literally. Only
+  `withdrawn`, only an integrity finding, and only with a citation the dispatcher finds: without
+  one the command is ignored, and the finding stays the operator's.
 - Analyse the runs, and open an issue for each problem you see, with its evidence, marked
   `agent:needs-coordinator` (#607), never `agent:ready`: the label wakes the coordinator.
   The alerts of the [cost of the local tests](../reference.md#cost-of-the-local-tests) ("Cost

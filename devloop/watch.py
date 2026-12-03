@@ -893,9 +893,10 @@ class Watcher:
             return None  # the ledger (#133): recorded on GitHub, too frequent to report
         review = read_marker(body, 'review')
         if review is not None:
-            actor = DISPATCHER if review['source'] == 'ci' else review.get('reviewer')
+            own = review['source'] in ('ci', 'integrity')  # the dispatcher's (#820)
+            actor = DISPATCHER if own else review.get('reviewer')
             if isinstance(actor, str) and self.trust.wrote(login, actor):
-                who = 'ci' if review['source'] == 'ci' else actor
+                who = review['source'] if own else actor
                 return (f'{kind} #{number} review {who} {review["verdict"]} round '
                         f'{review["round"]} @{review["head_sha"][:7]}')
         text = clean(first_line(body), TEXT_LEN)

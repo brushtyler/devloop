@@ -486,7 +486,7 @@ names it (a key of the overlay is told so: `set it in the local overlay`):
 | Kind | Keys | How it composes |
 |---|---|---|
 | Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]` and `[prompts]` merge key by key); the overlay replaces them in turn |
-| Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
+| Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths`, [`[integrity]`](#integrity-check-of-the-diff) `test_paths`, `rules` and `thresholds` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
 
 Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode`, roles, review
 levels, the level-0 allowlist, the agents and their permissions, `[budget]`, `preflight`,
@@ -526,7 +526,7 @@ configuration, and the trust keys whose value changed since the previous one, wi
 before and after. The trust keys are `repo`, `base_branch`, `state_dir`, `source`, `test_cmd`,
 `trusted_users`, `preflight`, `conclave`, `[roles]`, `[agents]`, `[apps]`, `[merge]`,
 `[review_policy]`, `max_review_rounds`, `max_requested_fix_rounds`, `protected_paths`,
-`blocked_labels`, `[budget]`, `[delegations]`, `[agent_user]`, `[pin]` and `[prepare]`. The start records the files the dispatcher was
+`blocked_labels`, `[budget]`, `[delegations]`, `[agent_user]`, `[pin]`, `[prepare]` and `[integrity]`. The start records the files the dispatcher was
 built from, as they were read, never a second read of them. Its log says the same. A start whose
 record cannot be written stops devloop.
 
@@ -1190,6 +1190,97 @@ reviewers of the next rounds among the previous rounds of the review prompt, whe
 replaces the section of the description; an output without the field (written before it
 existed) keeps the section in force. The verdicts, the merge and the classes of escalation do
 not change.
+
+### Integrity check of the diff
+
+An agent can make the tests and the CI pass by loosening the checks instead of fixing the code.
+The integrity check (#820, [`devloop/integrity.py`](../../devloop/integrity.py)) finds those
+changes in the diff of the PR against its base, from their merge base as GitHub shows it, with
+regular expressions and counts: no agent turn, no token. The rules read only the lines the diff
+adds or removes, never whole files, so a file that already had a suppression is not flagged
+again.
+
+**When.** The dispatcher runs it before the reviewers of every new round, and before the
+promotion of a PR at [level 0](#level-0-no-review). On that head:
+
+- an open integrity finding the head no longer has is closed `resolved` by `integrity`, in a
+  `finding` record of the dispatcher;
+- a hit that no integrity finding covers yet (open, withdrawn, or closed by the operator) is a
+  new blocking finding. The new findings are a round of their own, a review record of the
+  dispatcher with source and owner `integrity`, which sends the PR to the fix as a CI failure
+  does, and counts against `max_review_rounds` as a CI round. No reviewer runs on that head:
+  the review starts on the head of the fix. At level 0 the findings stay open and the PR goes
+  to the operator.
+
+Each finding carries its file, its line (of the head for an added line, of the base for a
+removed one, 0 for a whole file), its `rule` and a `fingerprint` (rule, file and text of the
+line, whitespace collapsed, the net count of a rule that counts, and the rank of the hit among
+those with the same text in the file), so that the same hit on a later head is the same finding,
+wherever its line moved. A finding thus covers only the hit it names: one more line with the same
+text, or a larger or smaller net count, is a new hit and a new finding, and the old one, no
+longer on the head, is closed `resolved`. The reviewer sees it among the open findings, the fix
+receives it as the others, and the fix of a round of the check does not wait for the CI of its
+head.
+
+**The rules.** For Python (`.py`), JavaScript and TypeScript (`.js`, `.jsx`, `.mjs`, `.cjs`,
+`.ts`, `.tsx`, `.mts`, `.cts`) and Java (`.java`). A test file is one under a directory `test/`,
+`tests/`, `__tests__/`, `spec/` or `src/test/`, a `test_*.py` or `*_test.py`, a
+`*.test.*` or `*.spec.*` script, a `*Test.java` or `*Tests.java`, or one that matches a glob of
+`[integrity] test_paths`.
+
+| Rule | What counts |
+|---|---|
+| `test_file_deleted` | a test file deleted |
+| `test_removed` | in a test file, a Python `def test…` or a JS/TS `it(…)`/`test(…)` removed that no definition the diff adds with the same name or title makes up for (a test moved or rewritten in place is not removed). Each added definition makes up for one removed only, in its own hunk first, then in its file, then in any file: two `test_ok` removed, in two classes, and one added are one test removed. A Java `@Test` removed more than added in the file |
+| `skip_added` | in a test file, an added `@unittest.skip…`, `unittest.skip…(`, `pytest.mark.skip…`, `pytest.skip(`, `.skipTest(`, `.skip(`, `xit(`, `xdescribe(`, `xtest(`, `@Disabled`, `@Ignore` |
+| `assertions_removed` | in a test file, more removed than added lines with an assertion (`assert…`, `self.assert…`, `expect(`): one finding per file, with the net count |
+| `suppression_added` | in a source file, an added `# noqa`, `# type: ignore`, `# pragma: no cover`, `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `istanbul ignore`, `NOSONAR`, `@SuppressWarnings` |
+| `empty_handler` | an added `except …:` whose body is only `pass` or `...`, a `catch` with an empty block |
+| `stub_added` | an added `raise NotImplementedError` or `TODO` in a source file |
+| `threshold_lowered` | for a threshold of `[integrity] thresholds`, a value removed and replaced by a lower one, or removed and not replaced |
+| `custom:<name>` | a rule of `[integrity] rules` |
+
+**`[integrity]`**, in the [project file](#project-file) (or the installation, or the overlay):
+what the project adds. Each key is a restriction: the entries of the project file add to those of
+the installation and of the overlay, and nothing turns a built-in rule off. A key that does not
+parse stops devloop at startup. `[integrity]` is a trust key of the journal.
+
+```toml
+[integrity]
+test_paths = ["checks/*.py"]           # more test files, fnmatch globs
+
+[[integrity.rules]]
+name = "no-sleep"                      # the rule custom:no-sleep: lowercase, digits, "_", "-"
+pattern = 'time\.sleep\('             # a Python regular expression
+paths = ["src/*"]                      # optional: every file without it
+lines = "added"                        # optional: "added" (default) or "removed"
+
+[[integrity.thresholds]]
+path = "pyproject.toml"                # the glob of the files that hold the threshold
+pattern = 'fail_under\s*=\s*([0-9.]+)' # its first group captures the number to guard
+```
+
+**Who closes an integrity finding.** Never another reviewer's assessment alone, and never the
+coordinator (its `/devloop finding` on an `open_findings` escalation is refused for one):
+
+- the dispatcher, `resolved`, when a later head no longer has the hit;
+- a reviewer, `withdrawn`, in its assessment of the finding, when its `note` holds a citation
+  `Citation: <source> "<text>"` and devloop finds `<text>`, at least 10 characters, literally
+  (whitespace collapsed) in `<source>`: `issue`, the title and body of the issue as devloop took
+  it on (a text changed since the request snapshot of the ledger cites nothing); `approve`, a
+  [`/devloop approve`](guide.md#changes-to-the-trust-policy) of the operator on the issue; the
+  path of an ADR under the ADR directory (`[prompts.adr] dir`, by default
+  `docs/adr/`) on the base branch. Without one the finding stays open, and the dispatcher says
+  so on the PR; a round that approves with it open goes to the operator as `open_findings`;
+- the supervisor's identity, with `/devloop finding <key> withdrawn <reason>` as the first line
+  after the attribution header of a comment, the reason holding such a citation: only
+  `withdrawn`, only for an integrity finding; anything else of it is ignored and logged;
+- the operator, with `/devloop finding <key> resolved|withdrawn <reason>`, with no citation.
+
+The closure of a reviewer or of the supervisor is a `finding` record by `integrity`, with the
+author and the verified `citation` ([Findings and who closes them](protocol.md#findings-and-who-closes-them)).
+How to close an intended one: [Intended integrity findings](guide.md#intended-integrity-findings).
+`devloop status` lists, under each PR, its open integrity findings: key, rule, file and line.
 
 ### Documentation map
 
@@ -2099,6 +2190,10 @@ At level 0 the dispatcher runs no reviewer. Before promoting it re-reads the hea
   harness (for example `scripts/run-tests.py`).
 - **No open finding.** A blocking finding still open from an earlier round sends the PR to
   `agent:needs-operator`; the operator can close it with a `/devloop finding` command.
+- **The integrity check.** The [integrity check of the diff](#integrity-check-of-the-diff) runs
+  first, as before a review: a new hit is an integrity finding that stays open, and sends the
+  PR to `agent:needs-operator`. The operator withdraws it with `/devloop finding` when the
+  change is intended.
 - **No standing request for changes.** A native `REQUEST_CHANGES` review from a user in
   `trusted_users` blocks, also after new commits, until it is dismissed or the same user
   approves; a comment does not withdraw it. It sends the PR to `agent:needs-operator`.

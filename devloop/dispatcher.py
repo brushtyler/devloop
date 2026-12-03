@@ -245,6 +245,7 @@ from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, Ma
                             _of_check)
 from .dispatch_choice import ChoiceMixin, ChoiceStart
 from .dispatch_conclave import ConclaveMixin
+from .dispatch_integrity import IntegrityMixin
 from .dispatch_merge import MergeMixin
 from .dispatch_preflight import PreflightMixin
 from .dispatch_supervision import TEXTS as SUPERVISION_TEXTS
@@ -280,11 +281,13 @@ from .planning import (BASE_CHANGED, MERGE_LANE, MERGING, PREREQUISITES_CLOSED,
 from .policy import (BINDING, MAX_LISTED_PATHS, agent_profile, differences, model_name,
                      profile_of, receipt_of)
 from .ports import Backend, Tracker, summarize_checks
-from .review import (CI, OPERATOR, UNPROVEN, current_round, finding_commands, finding_key,
-                     flow_verdict, open_findings, owner_of, round_verdict, trust_policy_parts)
+from .review import (CI, FINDING_COMMAND, INTEGRITY, OPERATOR, UNPROVEN, current_round,
+                     finding_commands,
+                     finding_key, flow_verdict, open_findings, owner_of, round_verdict,
+                     trust_policy_parts)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, COORDINATOR_DELEGATED, DECIDE,
                           PREPARE_FAILED, PREREQUISITE_DROPPED, PUSH_FAILED, RETRY,
-                          ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN,
+                          ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN, command_line,
                           operator_rounds_text, supervisor_command)
 from .testcost import FULL, PREPARE, RETRY, SELECTION
 from .testcost import merge as merge_measures
@@ -522,6 +525,7 @@ TEXTS = Catalog(
         'closed_resolved': 'resolved',
         'closed_withdrawn': 'withdrawn',
         'closed_by_ci': 'the CI',
+        'closed_by_integrity': 'the integrity check',
         'closed_by_operator': 'the operator `{author}`',
         'closed_line': '- `{finding}`: {status} by {who}: {reason}',
         'findings_title': 'Findings closed',
@@ -760,6 +764,7 @@ TEXTS = Catalog(
         'closed_resolved': 'risolto',
         'closed_withdrawn': 'ritirato',
         'closed_by_ci': 'la CI',
+        'closed_by_integrity': 'il controllo d\'integrità',
         'closed_by_operator': 'l\'operatore `{author}`',
         'closed_line': '- `{finding}`: {status} da {who}: {reason}',
         'findings_title': 'Finding chiusi',
@@ -1171,7 +1176,7 @@ def untrusted_change(history, ready_label, trusted_users, admitters=None, langua
 
 
 class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, ConclaveMixin,
-                 AdvisoryMixin, ChoiceMixin, BaseMixin):
+                 AdvisoryMixin, ChoiceMixin, BaseMixin, IntegrityMixin):
     """``gh`` acts as the dispatcher: it implements the ports of ``ports.Backend`` (tracker,
     code review and CI), and the dispatcher uses nothing else of it. ``identities``
     (``apps.Identities``) gives each agent its own GitHub identity; without it every actor uses
@@ -1361,14 +1366,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 actor = implementer
             elif kind in ('policy', 'finding', 'rerun'):
                 actor = DISPATCHER
-            elif record['source'] == 'ci':
+            elif record['source'] in ('ci', INTEGRITY):
+                # A CI round, or a round of the integrity check of the diff (#820).
                 actor = DISPATCHER
             elif not isinstance(record.get('reviewer'), str) or not record['reviewer']:
                 if problems is not None and self._writes_records(login):
                     problems.append(TEXTS.texts(self.cfg.language)(
                         'review_no_reviewer', round=record['round']))
                 continue
-            elif (record['reviewer'] in (implementer, CI) or record['reviewer'] not in self.cfg.agents
+            elif (record['reviewer'] in (implementer, CI, INTEGRITY)
+                  or record['reviewer'] not in self.cfg.agents
                   or self.cfg.signs_for_role(record['reviewer'])):
                 # Only a configured agent reviews: never the implementer, nor one of devloop's
                 # own apps, such as the merger, whose app only merges (#201), nor an agent that
@@ -1412,30 +1419,69 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         finding, from comments trusted users wrote in person. A command from anyone else,
         malformed, or naming a finding that never existed is ignored and logged; one naming a
         finding already closed has nothing left to do. The coordinator's lines are none of this
-        reader's (#606): its closures are commands of an ``open_findings`` escalation."""
+        reader's (#606): its closures are commands of an ``open_findings`` escalation.
+
+        The supervisor's identity may withdraw an integrity finding (#820) with the same
+        command: only ``withdrawn``, only of an integrity finding, and only with a citation
+        devloop finds in its source (``_supervisor_withdrawal``); anything else of it is
+        ignored and logged."""
         open_keys = {f['key'] for f in state.open}
+        integrity = {f['key'] for f in state.open if f['owner'] == INTEGRITY}
+        supervisor = self._supervisor_login()
+        read = []
+
+        def sources():
+            if not read:
+                try:
+                    read.append(self._citation_sources(pr.issue))
+                except (UntrustedChange, GitHubError) as exc:
+                    # No source that can be read: nothing is cited, the finding stays open.
+                    self.log(f'  PR #{pr.number}: the sources of the citations cannot be '
+                             f'read: {exc}')
+                    read.append((None, []))
+            return read[0]
         pending = {}
         for comment in comments:
             body = comment.get('body') or ''
-            if body.lstrip().startswith('> [!NOTE]'):
-                continue  # text devloop or its agents published: never a command
             login = (comment.get('author') or {}).get('login')
+            trusted = login in self.cfg.trusted_users
+            by_supervisor = not trusted and bool(supervisor) and login == supervisor
+            if by_supervisor:
+                # The supervisor writes its commands as the first line after the attribution
+                # header, as those of its escalations (``supervision.command_line``).
+                if not command_line(body).startswith(FINDING_COMMAND):
+                    continue
+            elif body.lstrip().startswith('> [!NOTE]'):
+                continue  # text devloop or its agents published: never a command
             if self._is_coordinator(login):
                 # The coordinator's closures are commands of an ``open_findings`` escalation
                 # (#606, ``_coordinator_findings``), recorded there after their checks.
                 continue
             for line, parsed in finding_commands(body):
-                why = ('the author is not a trusted user' if login not in self.cfg.trusted_users
+                why = ('the author is not a trusted user' if not (trusted or by_supervisor)
                        else 'malformed, expected `/devloop finding <round/reviewer/ID> '
                             'resolved|withdrawn <reason>`' if parsed is None
-                       else 'no such finding' if parsed[0] not in state.known else None)
+                       else 'no such finding' if parsed[0] not in state.known
+                       else 'the supervisor only withdraws an open integrity finding'
+                       if by_supervisor and (parsed[0] not in integrity
+                                             or parsed[1] != 'withdrawn') else None)
                 if why:
                     self.log(f'  PR #{pr.number}: ignored `{line[:120]}` by {login}: {why}')
                     continue
                 key, status, reason = parsed
-                if key in open_keys and key not in pending:
-                    pending[key] = {'key': key, 'status': status, 'by': OPERATOR,
-                                    'author': login, 'reason': reason, 'head_sha': pr.head_sha}
+                if key not in open_keys or key in pending:
+                    continue
+                if by_supervisor:
+                    closure = self._supervisor_withdrawal(pr, key, reason, login, sources)
+                    if closure is None:
+                        self.log(f'  PR #{pr.number}: ignored `{line[:120]}` by {login}: no '
+                                 'citation found literally in the issue, in a /devloop approve '
+                                 'of the operator or in an ADR on the base branch')
+                        continue
+                    pending[key] = closure
+                    continue
+                pending[key] = {'key': key, 'status': status, 'by': OPERATOR,
+                                'author': login, 'reason': reason, 'head_sha': pr.head_sha}
         return list(pending.values())
 
     def _supervisor_login(self):
@@ -4972,17 +5018,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                             'head_sha': pr.head_sha} for f in ci]
         if not closed:
             return
-        lines = []
-        for c in closed:
-            who = (t('closed_by_ci') if c['by'] == CI
-                   else t('closed_by_operator', author=c['author']))
-            lines.append(t('closed_line', finding=c['key'], status=t(f'closed_{c["status"]}'),
-                           who=who, reason=' '.join(c['reason'].split())))
-        self.gh.comment(pr.number, publishable(
-            dispatcher_header() + f'\n## {t("findings_title")}\n\n' + '\n'.join(lines)
-            + '\n\n' + t('findings_text'), 'finding', {'closed': closed}))
-        pr.closures = pr.closures + closed
+        # The supervisor's withdrawals of integrity findings (#820) carry their verified
+        # citation; ``_publish_closures`` renders them as the reviewers'.
+        self._publish_closures(pr, closed)
         pr.commands = []
+
+    def _findings_texts(self):
+        """The texts of the dispatcher's ``finding`` records, in the project's language."""
+        return TEXTS.texts(self.cfg.language)
 
     def _do_unattributable(self, pr):
         lb = self.cfg.labels

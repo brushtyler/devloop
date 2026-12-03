@@ -1,0 +1,182 @@
+"""The integrity check of the dispatcher (#820): ``IntegrityMixin`` of ``Dispatcher``.
+
+Before the reviewers of a new round, and before a promotion of level 0, the dispatcher runs the
+deterministic check of :mod:`.integrity` on the diff of the PR against its base (no turn, no
+token). On that head:
+
+- an open integrity finding the head no longer has is closed ``resolved`` by ``integrity``;
+- a hit that no integrity finding covers yet (open, withdrawn, or closed by the operator) opens a
+  round of its own: a review record of the dispatcher, owner ``integrity``, that sends the PR to
+  the fix as a CI failure does (``review.integrity_review``). At level 0 its findings stay open,
+  and the promotion goes to the operator.
+
+A reviewer who marks an integrity finding ``withdrawn``, or the supervisor with ``/devloop
+finding <key> withdrawn <reason>``, closes it only with a citation devloop finds literally in
+its source (``integrity.parse_citation``, ``integrity.verify_citation``): the text of the issue
+as devloop took it on, a ``/devloop approve`` of the operator on the issue, an ADR on the base
+branch. Without one it stays open. The operator closes it with ``/devloop finding``, with a
+reason and no citation; the coordinator never does.
+"""
+
+from .apps import DISPATCHER
+from .integrity import TEXTS, parse_citation, scan, verify_citation
+from .ledger import collect as ledger_collect
+from .ledger import request_hash
+from .markdown import dispatcher_header, publishable, render_review
+from .review import (INTEGRITY, OPERATOR, closes, integrity_findings, integrity_review,
+                     open_findings)
+from .supervision import ADR_DIR
+
+
+def covered_fingerprints(reviews, closures):
+    """The fingerprints of the hits the integrity findings of ``reviews`` already cover: those
+    still open, those withdrawn, and those the operator closed. One closed ``resolved`` by the
+    check covers nothing: when the hit comes back, it is a new finding."""
+    opened = integrity_findings(reviews)
+    still_open = {f['key'] for f in open_findings(reviews, closures)}
+    kept = {c['key'] for c in closures if closes(c, INTEGRITY)
+            and (c.get('status') == 'withdrawn' or c.get('by') == OPERATOR)}
+    return {f.get('fingerprint') for key, f in opened.items() if key in still_open | kept}
+
+
+def open_integrity(reviews, closures):
+    """The integrity findings of ``reviews`` still open, oldest first (#820)."""
+    return [f for f in open_findings(reviews, closures) if f['owner'] == INTEGRITY]
+
+
+def status_lines(reviews, closures, language):
+    """The lines ``devloop status`` shows under a PR: one per open integrity finding, with its
+    key, its rule, its file and its line."""
+    t = TEXTS.texts(language)
+    return [t('status_line', finding=f['key'], rule=f.get('rule', '?'), path=f.get('file', ''),
+              line=f.get('line', 0)) for f in open_integrity(reviews, closures)]
+
+
+class IntegrityMixin:
+    """The integrity check of the dispatcher (#820)."""
+
+    def _integrity_check(self, pr, receipt, round_no, max_rounds, ci):
+        """Run the integrity check on the head of ``receipt`` against its base: record
+        ``resolved`` the open integrity findings the head no longer has, then publish a round of
+        the check, ``round_no``, with the hits no finding covers yet. Returns that record, or
+        None when there is no new hit. A diff that cannot be read raises, as any other step:
+        the check never passes by default."""
+        cfg = self.cfg
+        t = TEXTS.texts(cfg.language)
+        hits = scan(self.ws.integrity_diff(receipt['base'], receipt['head']), cfg.integrity)
+        present = {hit.fingerprint for hit in hits}
+        author = self._app_login(DISPATCHER) or 'devloop dispatcher'
+        resolved = [{'key': f['key'], 'status': 'resolved', 'by': INTEGRITY, 'author': author,
+                     'reason': t('resolved', head=pr.head_sha[:12]), 'head_sha': pr.head_sha}
+                    for f in open_integrity(pr.reviews, pr.closures)
+                    if f.get('fingerprint') not in present]
+        if resolved:
+            self._publish_closures(pr, resolved)
+            self.log(f'  integrity: {len(resolved)} findings resolved on {pr.head_sha[:12]}')
+        covered = covered_fingerprints(pr.reviews, pr.closures)
+        new = [hit for hit in hits if hit.fingerprint not in covered]
+        if not new:
+            return None
+        record = integrity_review(hits=new, previous_open=open_findings(pr.reviews, pr.closures),
+                                  round_no=round_no, max_rounds=max_rounds,
+                                  head_sha=pr.head_sha, ci=ci, language=cfg.language)
+        record['receipt'] = receipt
+        self.gh.comment(pr.number, render_review(record, dispatcher_header(),
+                                                 language=cfg.language))
+        self.log(f'  integrity: {len(new)} new findings on {pr.head_sha[:12]} ('
+                 + ', '.join(sorted({hit.rule for hit in new})) + ')')
+        return record
+
+    def _citation_sources(self, number):
+        """``(issue_text, decisions)`` the citations of issue ``number`` are checked against:
+        its title and body, None when they changed since the takeover the ledger recorded, and
+        the ``/devloop approve`` of the operator on it."""
+        issue, _ = self._issue_context(number)
+        request = ledger_collect(issue.get('thread') or [], self._signed)['request']
+        text = None
+        if request is None or request.get('hash') == request_hash(issue['title'],
+                                                                   issue.get('body')):
+            text = f'{issue["title"]}\n\n{issue.get("body") or ""}'
+        return text, [c.get('body') or '' for c in issue.get('decisions') or []]
+
+    def _cited(self, sources, text):
+        """The citation of ``text`` as a record, when devloop finds its quote in its source;
+        None otherwise."""
+        citation = parse_citation(text)
+        if citation is None:
+            return None
+        issue_text, decisions = sources
+        if not verify_citation(citation, issue_text, decisions, self.ws.base_text,
+                               self.cfg.prompts.adr_dir or ADR_DIR):
+            return None
+        source, path, quote = citation
+        return {'source': source, 'path': path, 'quote': quote}
+
+    def _integrity_withdrawals(self, pr, records):
+        """Close the integrity findings the reviewers of ``records`` mark ``withdrawn`` with a
+        citation devloop finds in its source; one without stays open, and the comment says
+        so. The closures join ``pr.closures`` at once, for the round that follows."""
+        still_open = {f['key'] for f in open_integrity(pr.reviews, pr.closures)}
+        asked = []
+        for record in records:
+            if record.get('source') != 'agent':
+                continue
+            for p in record['previous_findings']:
+                if p.get('key') in still_open and p.get('status') == 'withdrawn':
+                    asked.append((p['key'], record['reviewer'], p.get('note') or ''))
+        if not asked:
+            return
+        sources = self._citation_sources(pr.issue)
+        closed, refused, done = [], [], set()
+        for key, who, note in asked:
+            if key in done:
+                continue
+            citation = self._cited(sources, note)
+            if citation is None:
+                refused.append((key, who))
+                continue
+            done.add(key)
+            closed.append({'key': key, 'status': 'withdrawn', 'by': INTEGRITY, 'author': who,
+                           'reason': note, 'head_sha': pr.head_sha, 'citation': citation})
+        refused = [(key, who) for key, who in refused if key not in done]
+        self._publish_closures(pr, closed, refused)
+
+    def _supervisor_withdrawal(self, pr, key, reason, login, sources):
+        """The closure of the supervisor's ``/devloop finding <key> withdrawn <reason>`` of an
+        integrity finding, when ``reason`` holds a citation devloop finds in its source; None
+        otherwise. ``sources`` is called once, and only here, to read them."""
+        citation = self._cited(sources(), reason)
+        if citation is None:
+            return None
+        return {'key': key, 'status': 'withdrawn', 'by': INTEGRITY, 'author': login,
+                'reason': reason, 'head_sha': pr.head_sha, 'citation': citation}
+
+    def _publish_closures(self, pr, closed, refused=()):
+        """Publish the dispatcher's ``finding`` record of ``closed``, with a line per closure,
+        and a line per integrity finding of ``refused`` (``(key, who)``) left open; only those
+        lines when nothing is closed. ``closed`` joins ``pr.closures``."""
+        t = self._findings_texts()
+        it = TEXTS.texts(self.cfg.language)
+        lines = []
+        for c in closed:
+            if c['by'] == INTEGRITY and c['status'] == 'resolved':
+                who = t('closed_by_integrity')
+            elif c['by'] == INTEGRITY:
+                who = it('withdrawn', who=f'`{c["author"]}`', source=c['citation']['source'])
+            elif c['by'] == 'ci':
+                who = t('closed_by_ci')
+            else:
+                who = t('closed_by_operator', author=c['author'])
+            lines.append(t('closed_line', finding=c['key'], status=t(f'closed_{c["status"]}'),
+                           who=who, reason=' '.join(c['reason'].split())))
+        lines += ['- ' + it('refused', finding=key, who=f'`{who}`') for key, who in refused]
+        if not lines:
+            return
+        title = t('findings_title') if closed else it('closures_title')
+        head = dispatcher_header() + f'\n## {title}\n\n' + '\n'.join(lines)
+        if closed:
+            self.gh.comment(pr.number, publishable(head + '\n\n' + t('findings_text'), 'finding',
+                                                   {'closed': closed}))
+            pr.closures = pr.closures + closed
+        else:
+            self.gh.comment(pr.number, publishable(head))

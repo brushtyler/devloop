@@ -46,8 +46,8 @@ from .choice import check as check_choice
 from .reviewerchoice import RECEIPT_FIELD, valid_set
 from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
-from .review import (DECISION, FINDING_COMMAND, current_round, open_findings, owner_of,
-                     round_verdict, trust_policy, trust_policy_parts)
+from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
+                     owner_of, round_verdict, trust_policy, trust_policy_parts)
 from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_MERGE_BUDGET, MERGE,
                           MERGE_BUDGET, MERGE_OPINIONS, MERGED_ISSUE, adr_paths, adr_problems,
                           merge_arguments, rule_paths)
@@ -1063,7 +1063,14 @@ class MergeMixin:
         user's native request for changes stands. Running checks are waited for; anything else
         goes to a human. The merge stays the operator's."""
         lb, t = self.cfg.labels, self._merge_texts()
-        left = open_findings(pr.reviews, pr.closures)
+        # The integrity check of the diff (#820) holds at level 0 too: a new hit is a finding
+        # that stays open, and the promotion goes to the operator, who withdraws it when it is
+        # intended.
+        record = self._integrity_check(
+            pr, receipt, last_round(pr.reviews) + 1,
+            self._last_round_allowed(pr.reviews, pr.granted_rounds, pr.fixes, pr.closures),
+            pr.checks)
+        left = open_findings(pr.reviews + ([record] if record else []), pr.closures)
         if left:
             return self._refuse_zero(pr, receipt, t(
                 'zero_open_findings', command=FINDING_COMMAND,
