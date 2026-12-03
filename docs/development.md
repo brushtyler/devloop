@@ -56,7 +56,7 @@ name no path of it; the engine's paths are listed once, in `tests/helpers/engine
 
 ## Documentation tests
 
-Two kinds of test read the documentation. Both are part of the suite and run like any other
+Three kinds of test read the documentation. All are part of the suite and run like any other
 module.
 
 - **Links** (`tests/test_doc_links.py`): relative links, anchors and repository paths cited in
@@ -75,6 +75,12 @@ module.
   from it through relative links, so a contract keeps passing when a page moves, as long as it
   stays linked; a page that nothing links does not count. `plan_section()` reads one section of a
   page, for a check bound to that section.
+- **Sizes**, in words as `wc -w` counts them ([ADR 0009](adr/0009-documentazione-audit-e-limiti-di-crescita.md#45-il-limite-doppio-del-readme)):
+  `tests/test_readme_structure.py` for the README and `docs/self-hosting.md`, and
+  `tests/test_adr_limits.py` for the ADRs. A document over its soft limit passes with a warning
+  line, over its hard limit fails. A new ADR has the dual limit of
+  [section 4.6](adr/0009-documentazione-audit-e-limiti-di-crescita.md#46-quando-serve-un-adr-e-comè-fatto);
+  the ADRs 0001-0012 have their size of 2026-12-03 as a ceiling, which a PR can only lower.
 
 When you move or rename a page, keep it reachable from the README and keep the phrases its
 contracts require; `tests/test_readme_structure.py` fails when a page under `docs/` or

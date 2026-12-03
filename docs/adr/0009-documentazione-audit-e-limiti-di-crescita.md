@@ -1,6 +1,6 @@
 # ADR 0009: secondo audit della documentazione di devloop e struttura con limiti di crescita
 
-- **Stato:** approvato dall'operatore con il merge della PR #756 (2026-12-01), modificato il 2026-12-02 da #789 con le decisioni P9-P13 e il 2026-12-03 da #798 con la pagina `docs/self-hosting.md` e il suo limite doppio ([sotto](#decisioni-riservate-alloperatore)); resta aperto il criterio di Q8 (P4) (modificata il 2026-12-03 da #798).
+- **Stato:** approvato dall'operatore con il merge della PR #756 (2026-12-01), modificato il 2026-12-02 da #789 con le decisioni P9-P13, il 2026-12-03 da #798 con la pagina `docs/self-hosting.md` e il suo limite doppio e il 2026-12-03 da #824 con le regole sugli ADR nuovi (sezione 4.6) ([sotto](#decisioni-riservate-alloperatore)); restano aperti il criterio di Q8 (P4) e i valori del limite degli ADR nuovi (P16) (modificata il 2026-12-03 da #824).
 - **Sostituisce:** l'[ADR 0003](0003-struttura-della-documentazione.md), che all'approvazione riceve solo la riga di stato «superato dall'ADR 0009».
 - **Fase:** design (#755).
 - **Data:** 2026-12-01.
@@ -29,7 +29,7 @@
   - **per i ruoli** il runbook intero è il primo messaggio di ogni sessione (ops/host/start-role.sh:226-254): il coordinatore parte con 59 KB di istruzioni, quasi metà del limite del kernel oltre il quale `start-role.sh` rifiuta di avviare la sessione (ops/host/start-role.sh:256-264, 128 KiB);
   - **per la coerenza** convivono frasi valide e superate, la stessa regola scritta in più posti con parole diverse, e descrizioni che presuppongono un solo assetto dei ruoli (#751).
 
-Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. **Sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera della documentazione, e riprende dall'ADR 0003 ciò che resta valido. Le scelte che spettano all'operatore sono in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore), decise il 2026-12-01, con l'approvazione dell'ADR nel merge della PR #756, il 2026-12-02 (P9-P13, con #789) e il 2026-12-02 e 2026-12-03 (#798), salvo il criterio di Q8 (P4), ancora aperto (modificata il 2026-12-03 da #798). L'attuazione si fa dopo, con issue separate (sezione 5).
+Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. **Sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera della documentazione, e riprende dall'ADR 0003 ciò che resta valido. Le scelte che spettano all'operatore sono in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore), decise il 2026-12-01, con l'approvazione dell'ADR nel merge della PR #756, il 2026-12-02 (P9-P13, con #789) e il 2026-12-02 e 2026-12-03 (#798) e il 2026-12-03 (#824, P15), salvo il criterio di Q8 (P4) e i valori del limite degli ADR nuovi (P16), ancora aperti (modificata il 2026-12-03 da #824). L'attuazione si fa dopo, con issue separate (sezione 5).
 
 ## Metodo
 
@@ -216,7 +216,7 @@ Non restano: i nomi pubblici (decisione 3), che ha deciso l'ADR 0007; le righe s
 | Sviluppatori | `docs/development.md` e la sezione "Developing devloop" del README (P7) | Test, test della documentazione, CI, mappa, rimando a `docs/self-hosting.md` (modificata il 2026-12-03 da #798) | Il tetto di oggi (Q1) | 1.199 |
 | Chi vuole capire il modello, sviluppatori | `docs/self-hosting.md` | Come devloop sviluppa sé stesso, al presente: chi fa cosa, controller fissato, pin dopo un merge, regole che una PR non può cambiare per sé, configurazione sull'host, passi sull'host e manutenzione, limiti; niente storia, solo il rimando agli ADR 0001, 0006 e 0007 (modificata il 2026-12-03 da #798) | Doppio, in parole (sezione 4.5): soft 1.500, hard 2.000 | nuova (#798) |
 | Sviluppatori | `docs/architecture.md` | Componenti, porte e adattatori, confine di devloop | Il tetto di oggi (Q1) | 2.278 |
-| Decisioni | `docs/adr/` | Le decisioni in vigore, con i motivi che servono a leggerle. Una decisione che cambia si riscrive sul posto, con una riga «modificata il … da #NNN»; un cambio sostanziale è un ADR nuovo che sostituisce il vecchio, marcato con la riga di stato «superato dall'ADR NNNN» (sezione 4.1) | Nessuno fisso; la sezione 2.5 per quelli da riscrivere | 8.517, 12.274 e 11.481 per gli ADR 0002, 0005 e 0006 |
+| Decisioni | `docs/adr/` | Le decisioni in vigore, con i motivi che servono a leggerle. Una decisione che cambia si riscrive sul posto, con una riga «modificata il … da #NNN»; un cambio sostanziale è un ADR nuovo che sostituisce il vecchio, marcato con la riga di stato «superato dall'ADR NNNN» (sezione 4.1). Un ADR solo per le decisioni con i tre criteri della sezione 4.6, con la decisione prima dell'analisi (modificata il 2026-12-03 da #824) | ADR nuovi: doppio, in parole (sezione 4.6, P16). ADR 0001-0012: le dimensioni del 2026-12-03 come tetti, che possono solo scendere; la sezione 2.5 per quelli da riscrivere (modificata il 2026-12-03 da #824) | 8.517, 12.274 e 11.481 per gli ADR 0002, 0005 e 0006 |
 
 **Conseguenze.**
 
@@ -237,13 +237,13 @@ Non restano: i nomi pubblici (decisione 3), che ha deciso l'ADR 0007; le righe s
 | Un passo su un host già attivo | Una sezione nuova di `ops/host/migrate.md`, con lo schema fisso | `ops/README.md`, guida |
 | Cosa fa un ruolo | Il suo runbook, o la parte comune se vale per tutti i ruoli | Guida |
 | Una regola per tutti gli agent | `AGENTS.md` | Runbook, guida |
-| Perché si è scelto così | L'ADR in vigore che contiene la decisione, riscritto sul posto; un ADR nuovo se la decisione cambia in modo sostanziale | Guida, reference, runbook |
+| Perché si è scelto così | L'ADR in vigore che contiene la decisione, riscritto sul posto; un ADR nuovo se la decisione cambia in modo sostanziale. Una decisione senza i tre criteri della sezione 4.6 sta nella decisione dell'operatore sull'issue o in una riga della documentazione (modificata il 2026-12-03 da #824) | Guida, reference, runbook |
 | Come ci si è arrivati | PR, commit, diario del progetto; per un ADR, la riga «modificata il … da #NNN» | Ogni documento |
 
 **Gli ADR.** Un ADR contiene le decisioni in vigore, non la loro storia:
 
 - **una decisione che cambia si riscrive sul posto**, al presente, con una riga «modificata il <data> da #NNN» accanto alla decisione; la storia sta in git e nelle PR. Non si aggiunge una precisazione in coda;
-- **un cambio di una decisione sostanziale è un ADR nuovo**, che sostituisce il vecchio; il vecchio riceve solo la riga di stato «superato dall'ADR NNNN»;
+- **un cambio di una decisione sostanziale è un ADR nuovo**, che sostituisce il vecchio; il vecchio riceve solo la riga di stato «superato dall'ADR NNNN», e resta. Un ADR nuovo nasce solo con i criteri della sezione 4.6, e segue la sua forma (modificata il 2026-12-03 da #824);
 - **le ancore** citate da altri ADR, dai documenti e dai test e controllate da `tests/test_doc_links.py` restano risolvibili (titolo invariato, `<a id="…">`, o i link aggiornati nella stessa PR): un vincolo da rispettare, non un motivo per non riscrivere.
 
 ### 4.2 Riscrivere o togliere invece di aggiungere
@@ -296,6 +296,30 @@ Il limite del README è in parole e doppio (P10): **spazio per essere chiari, no
   3. il reviewer verifica che il testo in più serva alla chiarezza (un esempio, una riga di tabella, una risposta a una domanda frequente) e non ripeta la guida o la reference; se no, un finding chiede la sintesi. Una PR oltre il soft limit senza la motivazione nella descrizione riceve lo stesso finding.
 - **I valori**: soft limit 1.500 parole, hard limit 2.000 ([P12](#decisioni-riservate-alloperatore)); si cambiano solo con una modifica di questo ADR, come gli altri limiti della sezione 3.
 - **Gli altri documenti** ([P13](#decisioni-riservate-alloperatore)). Lo schema non vale per i tetti di Q1, che sono le dimensioni di oggi e possono solo scendere: restano singoli e bloccanti. Vale per i limiti finali di Q11: l'hard limit è il valore della sezione 3 e fa fallire la suite, il soft limit è l'80% di esso e fa scattare la revisione di sintesi con lo stesso meccanismo del README.
+- **Gli ADR nuovi** hanno lo stesso limite doppio, con i valori della sezione 4.6 (P16) (modificata il 2026-12-03 da #824).
+
+### 4.6 Quando serve un ADR, e com'è fatto
+
+(modificata il 2026-12-03 da #824)
+
+Ogni ADR costa la scrittura dell'agent, la review, il merge riservato all'operatore e la lettura dell'operatore, che è il collo di bottiglia. Le due regole valgono per gli ADR nuovi, dal 0013; quelli in vigore non si riscrivono per seguirle (P15).
+
+**Quando serve un ADR.** Solo per una decisione che è insieme:
+
+1. **difficile da tornare indietro**;
+2. **sorprendente senza il contesto**: chi legge il codice o la documentazione si chiederebbe perché;
+3. **il risultato di un compromesso reale** fra alternative.
+
+Altrimenti basta la decisione dell'operatore sull'issue, un `/devloop approve <testo>` che i reviewer vedono, o una riga della documentazione nella sua sede (sezione 4.1). Un ADR che ha i tre criteri può essere di poche frasi.
+
+**Com'è fatto un ADR.**
+
+- **Prima la decisione e le sue conseguenze, poi l'analisi.** Chi legge solo l'inizio sa cosa è deciso e cosa cambia; contesto, metodo e verifica vengono dopo.
+- **Un limite doppio, in parole**, con il meccanismo della sezione 4.5: l'hard limit fa fallire la suite, il soft limit fa scattare la revisione di sintesi. Le parole si contano sul file intero, come `wc -w`. I valori sono P16.
+- **Le alternative scartate in una riga ciascuna**, con il motivo.
+- **Il registro delle domande «come proposte» resta, breve**: la domanda, le alternative e la scelta, senza ripetere l'analisi.
+
+I tetti degli ADR 0001-0012 sono le loro dimensioni in parole al 2026-12-03, che possono solo scendere, come i tetti di Q1: una PR che riscrive sul posto una loro decisione resta sotto il tetto condensando nella stessa PR (sezione 4.2, regola 5), e una che li accorcia abbassa il tetto. Li controlla `tests/test_adr_limits.py`, che tratta come nuovo ogni ADR senza tetto.
 
 ## 5. Piano a passi
 
@@ -350,9 +374,20 @@ Decise dall'operatore il 2026-12-02 e il 2026-12-03, con i commenti sull'issue #
 
 14. **Pagina sul self-hosting (`docs/self-hosting.md`).** Pagina nuova nella sezione 3, con limite doppio in parole come il README (sezione 4.5): soft limit 1.500 parole, hard limit 2.000, controllato dal test dei limiti di dimensione. La sezione "The pinned controller" di `docs/development.md` diventa un rimando alla pagina. Scartate: sezione dentro `docs/development.md`; soli rimandi senza testo nuovo.
 
-Restano **aperti**, e chi li incontra li tratta come decisioni dell'operatore ancora da prendere (modificata il 2026-12-02 da #789):
+Decise dall'operatore il 2026-12-03, con l'[issue #824](https://github.com/brushtyler/devloop/issues/824) (modificata il 2026-12-03 da #824):
 
-- il criterio con cui Q8 stabilisce che un passo di `ops/host/migrate.md` è applicato su ogni host servito (P4).
+15. **P15, quando serve un ADR e com'è fatto.** Le due regole della sezione 4.6, per gli ADR nuovi; gli ADR in vigore non si riscrivono per seguirle. Un test dei limiti per `docs/adr/` parte dalle dimensioni di oggi per quelli esistenti, che possono solo scendere.
+
+Proposta da #824, da decidere dall'operatore (modificata il 2026-12-03 da #824):
+
+16. **P16, i valori del limite degli ADR nuovi.** Proposta: **soft 2.000 parole, hard 2.500**. Il soft limit è l'80% dell'hard, come P13. Gli ADR recenti misurano 5.832 (0011), 6.196 (0010) e 6.847 (0012) parole, le loro sezioni delle decisioni 959, 2.023 e 1.095; l'ADR 0007, il più breve, 930. L'hard limit tiene la decisione dell'ADR recente più lungo con un'analisi breve, e porta un ADR a poco più di un terzo di quelli recenti.
+    - Alternativa, non raccomandata: soft 1.200, hard 1.500. Non tiene le sole decisioni dell'ADR 0010.
+    - Alternativa, non raccomandata: soft 3.200, hard 4.000. Circa il 60% degli ADR recenti: poca spinta alla sintesi.
+
+Restano **aperti**, e chi li incontra li tratta come decisioni dell'operatore ancora da prendere (modificata il 2026-12-03 da #824):
+
+- il criterio con cui Q8 stabilisce che un passo di `ops/host/migrate.md` è applicato su ogni host servito (P4);
+- i valori del limite degli ADR nuovi (P16), che `tests/test_adr_limits.py` applica con la proposta finché l'operatore non decide.
 
 Dell'ADR 0003 restano in vigore le decisioni riprese nella sezione 3. Restano valide le decisioni riservate degli ADR 0001, 0002, 0006 e 0007.
 
