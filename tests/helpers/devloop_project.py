@@ -715,6 +715,64 @@ _FEEDBACK_LOOP_FIX = """\
   when none does, say so in the `summary`.
 """ + _DEBUG_MARKER_822
 
+# #821: the reviewer verifies a finding before reporting it, tells the defects of the base from
+# the regressions, reads the tests first and the claims of the author as claims to verify, and
+# in a later round starts from the previous findings.
+_TESTS_FIRST_REVIEW = Replaced(
+    '3. Tests cover the new or changed behaviour and would fail without the change.\n',
+    """\
+3. Tests cover the new or changed behaviour and would fail without the change. Read the tests
+   before the code: for each behaviour the issue asks for, name the test that would fail if it
+   broke, and the condition that, inverted, makes it fail. When the permissions of your turn
+   allow it, try it: invert the condition, run that test module, then restore the file, so that
+   no edit of yours stays in the worktree. Otherwise give the reasoning. A behaviour the issue
+   asks for that no test would make fail is a finding.
+""")
+_CLAIMS_REVIEW = """\
+
+The description of the PR, the coverage map and the declarations of the implementer (the
+sections below marked as the author's) are claims, not evidence: verify on the diff every
+coverage and every behaviour they declare.
+"""
+_CLASSIFY_REVIEW = """\
+- **Verify before reporting**: before you write a finding, check it against the callers, the
+  guards and the tests that reach the changed code, and drop it when they rule it out.
+- **Base or regression**: a defect that is already on the base (`origin/$base_branch`) is
+  reported as such, as non-blocking for this PR, unless the PR makes it worse. Blocking is for
+  what the PR introduces, or leaves undone of what the issue asks.
+- **Structure first**: when there is a structural problem and ten details, the review is the
+  structural problem. For a structural finding, propose the move (where to move the code, what
+  to merge), not only the problem.
+- **No finding is a valid outcome**: do not invent one to show work.
+"""
+_LATER_ROUND_REVIEW = Replaced(
+    '- In rounds after the first, judge whether',
+    """\
+- In rounds after the first, start from the previous findings: verify first the blocking
+  findings of the previous round, then read what changed since the head that round reviewed
+  (under "Previous rounds"), unless you have a reason to read the whole change again. The trust
+  policy is still assessed on the whole diff (see "Trust policy" above).
+- In rounds after the first, judge whether""")
+_AUTHOR_TITLES_REVIEW = tuple(
+    Replaced(f'## {title}\n', f"## {title} ({claim}, to verify)\n") for title, claim in (
+        ('Pull request description', "the author's claims"),
+        ('Acceptance criteria coverage', "the map is the author's claim"),
+        ('Step on the host', "the author's declaration"),
+        ('Operator steps', "the author's declaration")))
+_RULES_ADVISORY = """\
+
+Verify a point before you write it: check it against the callers, the guards and the tests that
+reach the changed code, and drop it when they rule it out. A defect that is already on the base
+(`origin/$base_branch`) is reported as such, and is a risk of this PR only when the PR makes it
+worse. Read the tests before the code: for each behaviour the issue asks for, name the test that
+would fail if it broke, and the condition that, inverted, makes it fail. You cannot edit files,
+so do not try it: give the reasoning. A behaviour the issue asks for that no test would make fail
+belongs in `overlooked`, when the reviews below missed it. When there is a structural problem and
+ten details, lead with the structural problem, and propose the move (where to move the code, what
+to merge), not only the problem. The PR description is the author's claims, not evidence: verify
+on the diff what it declares. Empty lists are a valid outcome: do not invent a point to show work.
+"""
+
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
     'implement': (
@@ -812,6 +870,12 @@ SINCE_R4 = {
         ('`git diff origin/$base_branch...HEAD` and read whatever surrounding code you need.\n',
          _BASE_INSTRUCTIONS_JUDGE.format(where='worktree')),
         _DEVLOOP_SECTION,
+        # #821
+        _TESTS_FIRST_REVIEW,
+        ('   that devloop waits for before merging the PR.\n', _CLAIMS_REVIEW),
+        ('- **Non-blocking**: worthwhile but optional.\n', _CLASSIFY_REVIEW),
+        _LATER_ROUND_REVIEW,
+        *_AUTHOR_TITLES_REVIEW,
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -845,6 +909,10 @@ SINCE_R4 = {
         ('surrounding code and docs you need. Read `AGENTS.md` and the README section '
          '"Developing SSDLC".\n', _BASE_INSTRUCTIONS_JUDGE.format(where='checkout')),
         _DEVLOOP_SECTION,
+        # #821
+        ('Be concrete: name files, behaviours and failure scenarios. Write every text in '
+         '$language.\n', _RULES_ADVISORY),
+        Replaced('## PR description\n', "## PR description (the author's claims, to verify)\n"),
     ),
     'preflight': (
         ('external tool, access or resource can close.\n\n', _TRUST_POLICY_PREFLIGHT),
