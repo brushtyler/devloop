@@ -46,6 +46,7 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_
                           coordinator_refusal, critical,
                           merge_budget_arguments, operator_rounds_text, preflight_class,
                           retries_done, supervisor_command)
+from .turnunit import TurnNotClosed
 from .workspace import WorkspaceError
 
 # The fields of a turn the budget envelope refused (#411) that a ``budget`` escalation to the
@@ -2071,7 +2072,7 @@ class SupervisionMixin:
         self.gh.edit_labels(number, remove=remove)
         try:
             getattr(self, f'_do_{step}')(number)
-        except (AgentError, GitHubError, WorkspaceError, UntrustedChange) as exc:
+        except (AgentError, GitHubError, WorkspaceError, UntrustedChange, TurnNotClosed) as exc:
             self.log(f'  failed: {exc}')
             self._escalate_failure(Action(step, number, 'grant-budget'), None, exc)
         return None
@@ -2386,7 +2387,7 @@ class SupervisionMixin:
         self.gh.edit_labels(number, remove=remove)
         try:
             getattr(self, f'_do_{step}')(number)
-        except (AgentError, GitHubError, WorkspaceError, UntrustedChange) as exc:
+        except (AgentError, GitHubError, WorkspaceError, UntrustedChange, TurnNotClosed) as exc:
             self.log(f'  failed: {exc}')
             self._escalate_failure(Action(step, number, 'retry'), None, exc)
 

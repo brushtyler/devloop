@@ -7,8 +7,15 @@
 # SETENV: devloop passa con `sudo -E` l'ambiente isolato che prepara (agents.isolated_env).
 # !use_pty: il comando resta nel gruppo di processi che devloop ha avviato, così un timeout lo
 # ferma tutto. secure_path: le CLI si trovano in ~/.local/bin dell'utente degli agent.
+#
+# I turni nelle unità systemd temporanee (ADR 0011, #742): l'utente devloop avvia come root
+# l'helper dei turni (TURN_HELPER, ops/host/turn-unit.sh), senza SETENV: l'ambiente isolato gli
+# arriva come argomenti, con i nomi controllati dall'helper, che fissa utente, limiti e proprietà
+# dell'unità. Con l'helper la regola qui sopra resta per ciò che non gira in un'unità: --version,
+# i controlli all'avvio e kill.
 
 Defaults>@AGENT_USER@ !use_pty, secure_path="@AGENT_PATH@"
+Defaults!@TURN_HELPER@ !use_pty
 
 @DEVLOOP_USER@ ALL=(@AGENT_USER@) NOPASSWD:SETENV: \
     @AGENT_HOME@/.local/bin/claude, \
@@ -16,3 +23,4 @@ Defaults>@AGENT_USER@ !use_pty, secure_path="@AGENT_PATH@"
     @AGENT_HOME@/.local/bin/agy, \
     /usr/bin/bash, \
     /usr/bin/kill
+@DEVLOOP_USER@ ALL=(root) NOPASSWD: @TURN_HELPER@

@@ -51,6 +51,7 @@ from .planning import (Action, PullRequest, label_names, operator_blocked, opera
                        preflight_state, waiting_reviewers)
 from .policy import independent, split_model
 from .review import current_round, flow_verdict, owner_of, round_verdict
+from .turnunit import TurnNotClosed
 from .workspace import WorkspaceError
 
 # The steps whose ``blocked`` notice convenes a conclave (#141): the sync is not one of them.
@@ -859,7 +860,7 @@ class ConclaveMixin:
         self.gh.edit_labels(number, remove=sorted(lb.operator()))
         try:
             self._do_implement(number)
-        except (AgentError, GitHubError, WorkspaceError, UntrustedChange) as exc:
+        except (AgentError, GitHubError, WorkspaceError, UntrustedChange, TurnNotClosed) as exc:
             # Escalated as the step's own failure: the conclave action itself never escalates.
             self.log(f'  failed: {exc}')
             self._escalate_failure(Action('implement', number, 'conclave'), None, exc)

@@ -1,0 +1,12 @@
+# La slice di tutti i turni di devloop dell'host (ADR 0011, #742): le unità temporanee che l'helper
+# dei turni (ops/host/turn-unit.sh) avvia per le CLI degli agent e per il comando dei test. Il suo
+# MemoryMax= (TURNS_MEMORY_MAX) è il tetto comune dei turni in parallelo e dei progetti
+# dell'host: il dispatcher, i ruoli e il sistema tengono sempre la parte restante.
+# setup-agent-user.sh la installa in SYSTEMD_DIR, una per host, con i parametri del progetto.
+[Unit]
+Description=devloop: i turni degli agent
+Before=slices.target
+
+[Slice]
+MemoryAccounting=yes
+MemoryMax=@TURNS_MEMORY_MAX@

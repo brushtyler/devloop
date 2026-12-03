@@ -28,13 +28,23 @@ VERIFIED_ARCH=aarch64
 OPS_STATE_DIR=.devloop
 
 # I segnaposto @NOME@ che `render` sostituisce nei file dichiarativi (unità, sudoers).
-OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT'
+OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX'
+
+# I turni nelle unità systemd temporanee (ADR 0011, #742): la slice di tutti i turni dell'host,
+# in SYSTEMD_DIR, il suo cgroup, il prefisso delle unità del progetto (devloop-turn-<istanza>-) e
+# la directory di root dei /tmp dei turni nello state_dir, come in host/turn-unit.sh.
+TURNS_SLICE=devloop-turns.slice
+TURNS_CGROUP=/sys/fs/cgroup/devloop.slice/devloop-turns.slice
+TURN_TMP_NAME=turn-tmp
+# La versione minima di systemd, per PrivatePIDs= (ADR 0011, passo 3.8).
+SYSTEMD_MIN=257
 
 # I file di ops/ che check-host.sh legge (#530): setup-coordinator.sh li copia, con i parametri
 # (params.env), nella directory di root COORDINATOR_OPS_DIR, da cui il coordinatore esegue come
 # root `check-host.sh --read-only`, mai dal clone di devloop né da un checkout scrivibile. Con
 # loro il risveglio dei ruoli (role-wait.sh, #602) e il suo involucro coordinator-wait.sh (#543).
-OPS_COORDINATOR_FILES='lib.sh host/check-host.sh host/role-wait.sh host/coordinator-wait.sh host/mailbox.sh host/devloop-mailbox-prune@.service host/devloop-mailbox-prune@.timer host/mailbox-prune-project.conf host/role-watchdog.sh host/role-sentinel.sh host/sudoers-supervisor host/sudoers-agent host/sudoers-coordinator host/tmpfiles-devloop-repos.conf host/devloop.service host/devloop@.service host/devloop-project.conf host/devloop-role-watchdog@.service host/devloop-role-watchdog@.timer host/devloop-role-watchdog-failed@.service host/devloop-role-watchdog-notify@.service host/role-watchdog-project.conf host/devloop-role-sentinel@.service host/devloop-role-sentinel-failed@.service host/role-sentinel-project.conf host/devloop-command host/devloop-command-project host/devloop-failed@.service host/devloop-maintenance@.service host/devloop-maintenance@.timer'
+# Anche i modelli dell'helper e della slice dei turni (#742), che check-host.sh confronta.
+OPS_COORDINATOR_FILES='lib.sh host/check-host.sh host/role-wait.sh host/coordinator-wait.sh host/mailbox.sh host/devloop-mailbox-prune@.service host/devloop-mailbox-prune@.timer host/mailbox-prune-project.conf host/role-watchdog.sh host/role-sentinel.sh host/sudoers-supervisor host/sudoers-agent host/sudoers-coordinator host/tmpfiles-devloop-repos.conf host/devloop.service host/devloop@.service host/devloop-project.conf host/devloop-role-watchdog@.service host/devloop-role-watchdog@.timer host/devloop-role-watchdog-failed@.service host/devloop-role-watchdog-notify@.service host/role-watchdog-project.conf host/devloop-role-sentinel@.service host/devloop-role-sentinel-failed@.service host/role-sentinel-project.conf host/devloop-command host/devloop-command-project host/devloop-failed@.service host/devloop-maintenance@.service host/devloop-maintenance@.timer host/turn-unit.sh host/devloop-turns.slice'
 # Il risveglio del supervisore (#602): setup-supervisor.sh copia questi file, con i parametri,
 # nella directory di root SUPERVISOR_OPS_DIR, da cui il supervisore lo esegue. Con loro lo script
 # delle caselle (#707), che anche il coordinatore ha nella sua copia.
@@ -757,7 +767,7 @@ ops_devloop_keys() {
 # per valore un percorso, sostituiti dal più lungo (STATE_DIR è STATE_PATH, lo state_dir risolto),
 # e quelli che sono nomi di utenti dei ruoli, sostituiti solo da soli e solo se non sono i default
 # documentati (OPS_PUBLIC_USERS, come PUBLIC_USERS di devloop/redact.py).
-OPS_REDACT_PATHS='STATE_DIR DEVLOOP_KEY_DIR SUPERVISOR_KEY_DIR COORDINATOR_KEY_DIR COORDINATOR_CLONE DEVLOOP_HOME AGENT_HOME SUPERVISOR_HOME COORDINATOR_HOME COORDINATION_DIR COORDINATOR_OPS_DIR SUPERVISOR_OPS_DIR WATCHDOG_OPS_DIR LAUNCHER_DIR REPO_LOCK_DIR SYSTEMD_DIR SUDOERS_FILE AGENT_SUDOERS_FILE COORDINATOR_SUDOERS_FILE TMPFILES_FILE DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND'
+OPS_REDACT_PATHS='STATE_DIR DEVLOOP_KEY_DIR SUPERVISOR_KEY_DIR COORDINATOR_KEY_DIR COORDINATOR_CLONE DEVLOOP_HOME AGENT_HOME SUPERVISOR_HOME COORDINATOR_HOME COORDINATION_DIR COORDINATOR_OPS_DIR SUPERVISOR_OPS_DIR WATCHDOG_OPS_DIR LAUNCHER_DIR REPO_LOCK_DIR SYSTEMD_DIR SUDOERS_FILE AGENT_SUDOERS_FILE COORDINATOR_SUDOERS_FILE TMPFILES_FILE DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND TURN_HELPER'
 OPS_REDACT_USERS='DEVLOOP_USER AGENT_USER SUPERVISOR_USER COORDINATOR_USER WATCHDOG_USER SENTINEL_USER'
 # Gli altri nomi dell'installazione, sostituiti da soli e nei nomi dei percorsi e delle unità
 # ($SYSTEMD_DIR/$SERVICE_NAME.service), alle condizioni degli utenti.
@@ -955,6 +965,8 @@ ops_load_params() {
         : "${COORDINATION_GROUP:=devloop-roles-$PROJECT}"
         : "${COORDINATOR_SUDOERS_FILE:=/etc/sudoers.d/devloop-coordinator-$PROJECT}"
         : "${COORDINATOR_OPS_DIR:=/usr/local/lib/devloop-coordinator-$PROJECT}"
+        # L'helper dei turni (ADR 0011, #742): del progetto, con i suoi parametri.
+        : "${TURN_HELPER:=/usr/local/sbin/devloop-turn-unit-$PROJECT}"
         # La key_dir del supervisore è dell'insieme, nella sua home (una sola copia della chiave);
         # il suo clone del repository gestito è del progetto.
         : "${SUPERVISOR_KEY_DIR:=${SUPERVISOR_HOME:-/home/$SUPERVISOR_USER}/.ghapps}"
@@ -1069,6 +1081,16 @@ ops_load_params() {
     # La pulizia di done/ delle caselle (#707): i giorni oltre cui mailbox.sh prune toglie un
     # messaggio già letto (scelta dell'operatore: 30).
     : "${MAILBOX_DONE_DAYS:=30}"
+    # I turni nelle unità systemd temporanee (ADR 0011, #742, decisione D3): l'helper di root che
+    # le avvia, e i limiti di memoria di ogni turno e della slice di tutti i turni dell'host, in
+    # percentuale della RAM fisica o in byte con suffisso. L'helper li legge dai segnaposto con cui
+    # setup-agent-user.sh lo installa; TURNS_MEMORY_MAX va nella slice, una per host.
+    : "${TURN_HELPER:=/usr/local/sbin/devloop-turn-unit}"
+    : "${TURN_MEMORY_HIGH:=40%}"
+    : "${TURN_MEMORY_MAX:=50%}"
+    : "${TURN_SWAP_MAX:=0}"
+    : "${TURNS_MEMORY_MAX:=75%}"
+    TURNS_SLICE_FILE=$SYSTEMD_DIR/$TURNS_SLICE
     # Il nome del progetto nei nomi per progetto dei ruoli (#602): PROJECT, o _default senza
     # PROJECT. '_' non è ammesso in PROJECT, così l'installazione senza PROJECT non coincide mai
     # con un progetto (PROJECT=default compreso): unità, drop-in e stato restano distinti.
@@ -1251,6 +1273,20 @@ ops_load_params() {
     [ -z "$ROLES_CHECKOUT" ] || { [[ $ROLES_CHECKOUT =~ ^/[A-Za-z0-9._/-]*$ ]] \
         && ! [[ $ROLES_CHECKOUT/ =~ /\.\.?/ ]]; } \
         || die "ROLES_CHECKOUT deve essere un percorso assoluto senza spazi né '.' o '..': '$ROLES_CHECKOUT'"
+    # L'helper dei turni (ADR 0011, #742), che root esegue dal sudoers dell'utente devloop: fuori
+    # dalle home, dallo state_dir e dal clone, come le copie di root qui sopra.
+    [[ $TURN_HELPER =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]] && ! [[ $TURN_HELPER/ =~ /\.\.?/ ]] \
+        || die "TURN_HELPER deve essere un percorso assoluto di almeno due livelli, senza spazi né '.' o '..': '$TURN_HELPER'"
+    for inside in "$DEVLOOP_HOME" "$SUPERVISOR_HOME" "$AGENT_HOME" "$COORDINATOR_HOME" \
+        "$STATE_PATH" "$DEVLOOP_CLONE" "$COORDINATION_DIR"; do
+        [[ $TURN_HELPER/ != "$inside"/* ]] || die "TURN_HELPER non può stare dentro $inside"
+    done
+    # I limiti di memoria dei turni (D3): una percentuale della RAM fisica, byte con un suffisso
+    # K, M, G o T, o infinity, come li accetta systemd.
+    for copy in TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX; do
+        [[ ${!copy} =~ ^([0-9]{1,15}[KMGT]?|([1-9]?[0-9]|100)%|infinity)$ ]] \
+            || die "$copy è una percentuale della RAM (40%), byte con suffisso (4G) o infinity: '${!copy}'"
+    done
     ops_check_host_users
 }
 
@@ -1604,6 +1640,10 @@ ops_param_files() {
     printf '%s\t440\tops/host/sudoers-supervisor\n' "$SUDOERS_FILE"
     printf '%s\t440\tops/host/sudoers-agent\n' "$AGENT_SUDOERS_FILE"
     printf '%s\t440\tops/host/sudoers-coordinator\n' "$COORDINATOR_SUDOERS_FILE"
+    # I turni nelle unità systemd temporanee (ADR 0011, #742): l'helper, con i limiti di memoria
+    # di ogni turno, e la slice di tutti i turni dell'host.
+    printf '%s\t755\tops/host/turn-unit.sh\n' "$TURN_HELPER"
+    printf '%s\t644\tops/host/%s\n' "$TURNS_SLICE_FILE" "$TURNS_SLICE"
     for dir in "$COORDINATOR_OPS_DIR" "$SUPERVISOR_OPS_DIR" "$WATCHDOG_OPS_DIR"; do
         printf '%s/params.env\t644\tparams\n' "$dir"
     done

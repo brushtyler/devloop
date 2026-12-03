@@ -15,6 +15,7 @@ from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
 from .config import agy_effort
 from .markdown import agent_bot, devloop_version, header, parse_version
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
+from .turnunit import TurnNotClosed, split_outcome
 from .unavailability import delimited, reset_seconds
 from .workspace import (Cancelled, WorkspaceError, cli_config_in, git_config_env,
                         partial_text, run_in_group)
@@ -877,6 +878,14 @@ class WorktreeConfigRefused(CliStateRefused):
     operator that names the entries."""
 
 
+class TurnMemoryExceeded(AgentError):
+    """A turn stopped by the OOM killer of its unit (``Result=oom-kill``, ADR 0011, D4): a
+    ``tool_failure`` with its reason and the limit in force, never retried by itself nor passed
+    to a fallback model. Its uncommitted work is kept as for a timeout (``timed_out``, #374)."""
+
+    timed_out = True
+
+
 class ToolChanged(StartFailure):
     """An agy turn refused before it started (#494): the agent user's ``bin`` of agy's shell
     tool holds something other than the wrapper agy writes there, which a turn may have left
@@ -1032,6 +1041,9 @@ class AgentRunner:
                     with self._cli_idle:
                         self._running[agent.kind] -= 1
                         self._cli_idle.notify_all()
+        except TurnNotClosed:
+            # Its processes may still write (ADR 0011, 1.3): the worktree stays as it is.
+            raise
         except BaseException as exc:
             refused = self._seal_after(agent, workdir)
             if refused is not None:
@@ -1227,7 +1239,11 @@ class AgentRunner:
         argv, stdin = build_command(agent, mode, prompt, schema_file=schema_file,
                                     out_file=out_file)
         cli = argv[0]
-        if self.agent_user is not None:
+        # With the turn units of the host (ADR 0011, #742) the helper starts the turn: its argv
+        # is made at each start (``launch``), with an id of its own.
+        units = getattr(self.agent_user, 'units', None)
+        command = argv
+        if self.agent_user is not None and units is None:
             argv = self.agent_user.command(argv)
         prompt_file = stem.with_suffix('.prompt.md')
         prompt_file.write_text(prompt, encoding='utf-8')
@@ -1257,8 +1273,31 @@ class AgentRunner:
             cancel = getattr(self._local, 'cancel', None)
             if run is run_in_group and cancel is not None:
                 extra['cancel'] = cancel  # stopped once no longer needed (#521)
-            return run(argv, input=stdin, cwd=workdir, capture_output=True, text=True,
-                       timeout=self.timeout, **extra)
+            if units is None:
+                return run(argv, input=stdin, cwd=workdir, capture_output=True, text=True,
+                           timeout=self.timeout, **extra)
+            turn_id = units.new_id()
+            unit_argv = units.command(turn_id, workdir, kwargs.get('env', os.environ),
+                                      command)
+            if run is run_in_group:
+                # The unit is stopped through the helper: every process of its cgroup (#742).
+                extra['kill'] = lambda _pgid: units.stop(turn_id)
+                if 'watch' in extra:  # the processes of the unit, not those of sudo
+                    extra['watch'] = units.watching(turn_id, extra['watch'])
+            try:
+                done = run(unit_argv, input=stdin, cwd=workdir, capture_output=True, text=True,
+                           timeout=self.timeout, **extra)
+            finally:
+                # The proof (ADR 0011, 1.3), before the check of the files of the worktree.
+                units.prove_closed(turn_id, agent.key)
+            stderr, outcome = split_outcome(done.stderr)
+            done = subprocess.CompletedProcess(done.args, done.returncode, done.stdout, stderr)
+            if outcome is not None and outcome.oom:
+                error = TurnMemoryExceeded(f'{agent.key} {outcome.memory_text()}', log)
+                error.partial_output = (done.stdout, done.stderr)  # in the log, below
+                error.tail = output_tail(done.stdout, done.stderr, workdir, self._env)
+                raise error
+            return done
 
         def write_log(status, stdout, stderr):
             log.write_text(f'$ {cli} ({mode})\n{status}\n--- stdout\n{stdout}'

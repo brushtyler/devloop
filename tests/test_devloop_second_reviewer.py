@@ -24,6 +24,7 @@ from devloop.ledger import Ledger
 from devloop.localtests import Prepare
 from devloop.supervision import PREPARE_FAILED
 from devloop.planning import Action, closed_by_first, missing_verdicts, pending_reviewers
+from devloop.turnunit import TurnNotClosed
 from devloop.workspace import Cancelled, run_in_group
 from helpers import ssdlc_project
 from helpers.devloop_fakes import FakeIdentities
@@ -268,6 +269,24 @@ class ParallelCancelTests(Quorum):
                          [('configuration', 'operator')])
         self.assertFalse(any('the failures above do not escalate' in line for line in self.logs))
         # The copy holds what could not be moved: it stays, as evidence.
+        self.assertNotIn(f'pr-100-review-{SECOND}', self.ws.removed)
+        self.assertIn(f'pr-100-review-{FIRST}', self.ws.removed)
+
+    def test_a_second_not_proven_closed_in_a_closed_round_escalates(self):
+        # ADR 0011, 1.3: the unit of the second, cancelled or failed, is not proven closed. Its
+        # processes may still write: a critical condition of the host, of class failure, with
+        # the name of the unit, whatever the round; its copy stays as it is.
+        unclosed = TurnNotClosed(f'{SECOND}: the unit devloop-turn-x-0123456789ab.service of '
+                                 'the turn is not proven stopped')
+        self.make_cancel({FIRST: [changes()], SECOND: [unclosed]})
+        self.runner.slow = None
+        self.d.tick()
+        escalations = [r for r in self.records('notice') if r.get('event') == 'escalation']
+        self.assertEqual([(r['class'], r['critical'], r['to']) for r in escalations],
+                         [('failure', True, 'operator')])
+        self.assertTrue(any('devloop-turn-x-0123456789ab.service' in c['body']
+                            for c in self.d._pr_thread(100)))
+        self.assertFalse(any('the failures above do not escalate' in line for line in self.logs))
         self.assertNotIn(f'pr-100-review-{SECOND}', self.ws.removed)
         self.assertIn(f'pr-100-review-{FIRST}', self.ws.removed)
 

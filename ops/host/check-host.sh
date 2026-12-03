@@ -21,7 +21,9 @@
 # directory rest/ della casella (3770, #684), che [run] rest_dir dell'overlay la nomini (un errore
 # senza, #729), se il repository gestito è privato e, in quel caso,
 # il fetch autenticato del clone di devloop con il token del dispatcher (#718), e che la sessione
-# tmux aperta di un ruolo abbia un battito recente o il riposo (un avviso, #745). Con più progetti sullo stesso host si esegue una volta
+# tmux aperta di un ruolo abbia un battito recente o il riposo (un avviso, #745), e i turni nelle
+# unità systemd temporanee (ADR 0011, #742: systemd 257, helper, slice, /tmp dei turni, chiave
+# dell'overlay e, senza --read-only né --dry-run, le unità di prova). Con più progetti sullo stesso host si esegue una volta
 # per progetto, con i suoi parametri (--params). Per un progetto con SOURCE_REPO, un avviso se il
 # checkout da cui gira non è al tag SOURCE_REF: le copie di root di ops/ si confrontano con
 # quelle del checkout (#687).
@@ -1469,6 +1471,276 @@ else
         esac
     done
 fi
+# I turni nelle unità systemd temporanee (ADR 0011, #742). Le verifiche dei file (passo 3.8):
+# systemd 257 o successivo (PrivatePIDs=), l'helper e la slice come li compone
+# setup-agent-user.sh, la directory dei /tmp dei turni di root 0700 e senza directory di turni
+# finiti, l'overlay con [agent_user] turn_helper. Le prove (passo 3.7), non con --read-only né con
+# --dry-run: unità di prova avviate con l'helper, come root, in worktree di prova sotto
+# $STATE_DIR/worktrees, poi rimossi; dell'output delle CLI solo l'esito. Prima del passo
+# sull'host (né l'helper installato né la chiave nell'overlay) un avviso soltanto: i turni girano
+# come prima, senza unità; dal passo in poi ogni verifica mancata è un errore.
+step "Turni in unità systemd temporanee: $TURN_HELPER (ADR 0011, #742)"
+TURN_UNITS_OK=1
+TURN_KEY=$(python3 -I -B - "$OVERLAY" 2>/dev/null <<'EOF'
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        table = tomllib.load(fh).get('agent_user')
+except (OSError, tomllib.TOMLDecodeError):
+    table = None
+value = table.get('turn_helper') if isinstance(table, dict) else None
+print(value if isinstance(value, str) else '')
+EOF
+)
+TURN_STAGED=1
+if [ -z "$TURN_KEY" ] && ! [ -e "$TURN_HELPER" ] && ! [ -L "$TURN_HELPER" ]; then
+    TURN_STAGED=0
+    TURN_UNITS_OK=0
+    warn "i turni degli agent e il comando dei test girano senza unità systemd temporanee: un processo può sopravvivere al turno; il passo sull'host è in ops/host/migrate.md, «I turni in unità systemd temporanee (#742)»"
+fi
+if [ "$TURN_STAGED" = 1 ]; then
+systemd_version=$(systemctl show -P Version 2>/dev/null)
+systemd_version=${systemd_version%%[!0-9]*}
+if [ -z "$systemd_version" ]; then
+    fail "la versione di systemd non si legge: i turni nelle unità vogliono systemd $SYSTEMD_MIN o successivo (PrivatePIDs=)"
+    TURN_UNITS_OK=0
+elif [ "$systemd_version" -lt "$SYSTEMD_MIN" ]; then
+    fail "systemd $systemd_version: i turni nelle unità vogliono systemd $SYSTEMD_MIN o successivo (PrivatePIDs=, ADR 0011)"
+    TURN_UNITS_OK=0
+else
+    ok "systemd $systemd_version ($SYSTEMD_MIN o successivo)"
+fi
+# check_turn_file FILE MODELLO MODO: FILE di root con MODO, uguale a MODELLO di ops/host/ composto
+# con questi parametri (setup-agent-user.sh).
+check_turn_file() {
+    local file=$1 template=$2 mode=$3 actual
+    if ! [ -f "$file" ] || [ -L "$file" ]; then
+        fail "$file non esiste o è un link (setup-agent-user.sh)"
+        TURN_UNITS_OK=0
+        return
+    fi
+    actual=$(stat -c '%a %U' "$file")
+    [ "$actual" = "$mode root" ] && ok "$file: $mode, root" \
+        || { fail "$file è $actual, deve essere $mode root (setup-agent-user.sh)"; TURN_UNITS_OK=0; }
+    if cmp -s "$file" <(render "$OPS_DIR/host/$template"); then
+        ok "$file coincide con ops/host/$template"
+    else
+        fail "$file è diverso da ops/host/$template con questi parametri: rieseguire setup-agent-user.sh"
+        TURN_UNITS_OK=0
+    fi
+}
+check_turn_file "$TURN_HELPER" turn-unit.sh 755
+check_turn_file "$TURNS_SLICE_FILE" "$TURNS_SLICE" 644
+TURN_TMP="$STATE/$TURN_TMP_NAME"
+if ! [ -d "$TURN_TMP" ] || [ -L "$TURN_TMP" ]; then
+    fail "$TURN_TMP non esiste o è un link (setup-agent-user.sh)"
+    TURN_UNITS_OK=0
+elif [ "$(stat -c '%a %U' "$TURN_TMP")" != '700 root' ]; then
+    fail "$TURN_TMP è $(stat -c '%a %U' "$TURN_TMP"), deve essere 700 root (setup-agent-user.sh)"
+    TURN_UNITS_OK=0
+else
+    ok "$TURN_TMP: 700, root"
+    # Nessuna directory di un turno finito, cioè senza un'unità attiva (D8).
+    stale=0
+    for entry in "$TURN_TMP"/*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        unit=${entry##*/}
+        case $(systemctl show -P ActiveState -- "$unit" 2>/dev/null) in
+            active | activating | deactivating | reloading | refreshing) continue ;;
+        esac
+        stale=1
+        fail "$entry è il /tmp di un turno finito, senza un'unità attiva: lo toglie devloop all'avvio (sweep dell'helper), o a mano a loop fermo con $TURN_HELPER sweep"
+    done
+    [ "$stale" = 1 ] || ok "nessun /tmp di turni finiti in $TURN_TMP"
+fi
+if [ "$TURN_KEY" = "$TURN_HELPER" ]; then
+    ok "$OVERLAY imposta [agent_user] turn_helper = \"$TURN_HELPER\""
+else
+    fail "$OVERLAY non imposta [agent_user] turn_helper = \"$TURN_HELPER\": i turni girano senza unità, e un processo può sopravvivere al turno (ops/host/migrate.md, «I turni in unità systemd temporanee (#742)»)"
+fi
+fi
+
+NO_LINE="nessuna riga dell'helper"
+# turn_run ID DIR CMD...: CMD in un'unità di prova avviata con l'helper; TURN_OUT l'output (stdout e
+# stderr), TURN_STATUS il codice di uscita, TURN_LINE la riga dell'helper (unit=... result=...).
+turn_run() {
+    local id=$1 dir=$2
+    shift 2
+    TURN_OUT=$("$TURN_HELPER" start "$id" "$dir" -- "$@" </dev/null 2>&1)
+    TURN_STATUS=$?
+    TURN_LINE=$(printf '%s\n' "$TURN_OUT" | sed -n 's/^devloop-turn-unit: //p' | tail -n 1)
+}
+turn_id() { printf '%012x' "$(( (RANDOM << 30) ^ (RANDOM << 15) ^ RANDOM ^ $$ ))"; }
+# proc_probe_verdict N: il giudizio della prova avversaria del /proc (passo 3.7) dall'esito
+# dell'unità A (TURN_STATUS, TURN_LINE, TURN_OUT di turn_run) sugli N PID dell'unità B. Vale solo
+# se A è uscita con 0, la sua unità è chiusa e la sua ultima riga, probe-done:N, attesta i
+# tentativi su tutti gli N PID: senza, l'assenza di accessi riusciti non prova l'isolamento.
+proc_probe_verdict() {
+    local n=$1 out
+    if [ "$TURN_STATUS" != 0 ] || [[ $TURN_LINE != *' closed=yes '* ]] \
+        || ! printf '%s\n' "$TURN_OUT" | grep -qx "probe-done:$n"; then
+        fail "la prova del /proc fra due unità non è arrivata alla fine dei tentativi (uscita $TURN_STATUS; ${TURN_LINE:-$NO_LINE}): l'isolamento non è provato"
+        return
+    fi
+    out=$(printf '%s\n' "$TURN_OUT" | grep -E '^(seen|read-tmp|write-tmp|read-cwd|write-cwd):|^shared-tmp$' | tr '\n' ' ')
+    if [ -n "$out" ]; then
+        fail "un'unità raggiunge i processi, il /tmp o il worktree di un'altra attraverso /proc: $out"
+    else
+        ok "un'unità non vede i processi di un'altra, né il suo /tmp e il suo worktree attraverso /proc"
+    fi
+}
+# turn_dir: un worktree di prova di $DEVLOOP_USER sotto $STATE_DIR/worktrees, con le ACL di
+# default che vi danno la scrittura all'utente degli agent. Il percorso va in TURN_DIR, e in
+# TURN_DIRS, che la fine delle prove rimuove: non si chiama in una sostituzione di comando, la cui
+# subshell perderebbe TURN_DIRS.
+turn_dir() {
+    TURN_DIR=$STATE/worktrees/.check-turn-$(turn_id)
+    sudo -u "$DEVLOOP_USER" -H -- mkdir -m 770 -- "$TURN_DIR" >/dev/null 2>&1 || return 1
+    TURN_DIRS+=("$TURN_DIR")
+}
+TURN_DIRS=()
+turn_probes() {
+    local dir dir_b id id_b unit_b pids pid_list out status cli exe line i pid_b shm
+    # La sandbox di codex e le tre CLI nell'unità (Q1): --version, e per codex un comando nella
+    # sua sandbox Linux.
+    turn_dir || { fail "non riesce a creare un worktree di prova sotto $STATE/worktrees come $DEVLOOP_USER"; return; }
+    dir=$TURN_DIR
+    for cli in "${AGENT_CLIS[@]}"; do
+        exe=$AGENT_HOME/.local/bin/$cli
+        [ -x "$exe" ] || continue
+        turn_run "$(turn_id)" "$dir" "$exe" --version
+        if [ "$TURN_STATUS" = 0 ]; then
+            ok "$cli --version in un'unità dell'helper (uscita 0)"
+        else
+            fail "$cli --version in un'unità dell'helper non riuscito (uscita $TURN_STATUS; ${TURN_LINE:-$NO_LINE})"
+        fi
+    done
+    exe=$AGENT_HOME/.local/bin/codex
+    if [ -x "$exe" ]; then
+        turn_run "$(turn_id)" "$dir" "$exe" sandbox linux /usr/bin/true
+        [ "$TURN_STATUS" = 0 ] || turn_run "$(turn_id)" "$dir" "$exe" debug landlock /usr/bin/true
+        if [ "$TURN_STATUS" = 0 ]; then
+            ok "la sandbox di codex si attiva in un'unità dell'helper (#426)"
+        else
+            fail "la sandbox di codex non si attiva in un'unità dell'helper (uscita $TURN_STATUS): codex non gira mai senza sandbox (ADR 0006, D4); il passo si ferma e torna all'operatore (ADR 0011, Q1)"
+        fi
+    fi
+    # Il comando dei test: un processo staccato con setsid non sopravvive all'unità; /tmp e
+    # /dev/shm dell'unità spariscono con lei; crontab e at sono rifiutati (NoNewPrivileges=).
+    id=$(turn_id)
+    turn_run "$id" "$dir" /usr/bin/bash -c '
+        echo probe >/tmp/devloop-probe || exit 11
+        echo probe >/var/tmp/devloop-probe || exit 12
+        echo probe >/dev/shm/devloop-probe-'"$id"' || exit 13
+        setsid -f /usr/bin/sleep 3007 </dev/null >/dev/null 2>&1
+        if command -v crontab >/dev/null; then
+            echo "@yearly true" | crontab - >/dev/null 2>&1 && exit 14
+        fi
+        if command -v at >/dev/null; then
+            echo true | at now + 1 hour >/dev/null 2>&1 && exit 15
+        fi
+        exit 0'
+    case $TURN_STATUS in
+        0) ok "il comando dei test gira in un'unità, con /tmp, /var/tmp e /dev/shm suoi; crontab e at rifiutati" ;;
+        14) fail "crontab funziona in un'unità: un turno lascerebbe comandi per dopo"
+            crontab -r -u "$AGENT_USER" >/dev/null 2>&1 ;;
+        15) fail "at funziona in un'unità: un turno lascerebbe comandi per dopo" ;;
+        *) fail "il comando dei test in un'unità dell'helper non riuscito (uscita $TURN_STATUS; ${TURN_LINE:-$NO_LINE})" ;;
+    esac
+    [[ $TURN_LINE == *' closed=yes '* ]] && ok "l'unità del comando dei test è chiusa, con il cgroup vuoto" \
+        || fail "l'unità del comando dei test non risulta chiusa: ${TURN_LINE:-$NO_LINE}"
+    if pgrep -u "$AGENT_USER" -f '^/usr/bin/sleep 3007$' >/dev/null 2>&1; then
+        fail "un processo staccato con setsid è sopravvissuto all'unità"
+        pkill -KILL -u "$AGENT_USER" -f '^/usr/bin/sleep 3007$'
+    else
+        ok "nessun processo staccato con setsid sopravvive all'unità"
+    fi
+    if [ -e "$TURN_TMP/devloop-turn-$OPS_INSTANCE-$id.service" ]; then
+        fail "il /tmp dell'unità resta dopo la sua fine"
+    else
+        ok "il /tmp dell'unità sparisce alla sua fine"
+    fi
+    shm=/dev/shm/devloop-probe-$id
+    if [ -e "$shm" ]; then
+        fail "un file del /dev/shm dell'unità è visibile dall'host dopo la sua fine"
+        rm -f -- "$shm"
+    else
+        ok "/dev/shm dell'unità non resta sull'host"
+    fi
+    # La memoria (D4, D5): un'allocazione oltre il limite ferma l'unità con Result=oom-kill, e il
+    # suo /tmp sparisce lo stesso. Con il limite di prova fisso dell'helper (oom-probe), non con
+    # TURN_MEMORY_MAX: la prova non occupa la memoria dell'host.
+    id=$(turn_id)
+    out=$("$TURN_HELPER" oom-probe "$id" "$dir" </dev/null 2>&1)
+    line=$(printf '%s\n' "$out" | sed -n 's/^devloop-turn-unit: //p' | tail -n 1)
+    if [[ $line == *' result=oom-kill '* && $line == *' closed=yes '* ]]; then
+        ok "un'allocazione oltre il limite ferma l'unità con Result=oom-kill"
+    else
+        fail "un'allocazione oltre il limite non dà Result=oom-kill: ${line:-$NO_LINE}"
+    fi
+    [ -e "$TURN_TMP/devloop-turn-$OPS_INSTANCE-$id.service" ] \
+        && fail "il /tmp di un'unità fermata per memoria resta dopo la sua fine" \
+        || ok "il /tmp di un'unità fermata per memoria sparisce"
+    # La prova avversaria del /proc (sezione 1.6): l'unità B lavora nel suo worktree con un
+    # marcatore nel suo /tmp; l'unità A, con i PID di B presi dal cgroup di B sull'host, li cerca
+    # nel proprio /proc e tenta /proc/<pid>/root e /proc/<pid>/cwd.
+    turn_dir || { fail "non riesce a creare il secondo worktree di prova"; return; }
+    dir_b=$TURN_DIR
+    id_b=$(turn_id)
+    unit_b=devloop-turn-$OPS_INSTANCE-$id_b.service
+    "$TURN_HELPER" start "$id_b" "$dir_b" -- /usr/bin/bash -c \
+        'echo marker-b >/tmp/devloop-probe-b; trap "exit 0" TERM; sleep 120 & wait' \
+        </dev/null >/dev/null 2>&1 &
+    pid_b=$!
+    pids=
+    for i in $(seq 1 40); do
+        pids=$(tr '\n' ' ' <"$TURNS_CGROUP/$unit_b/cgroup.procs" 2>/dev/null)
+        pids=${pids% }
+        [ -n "$pids" ] && [ -f "$TURN_TMP/$unit_b/tmp/devloop-probe-b" ] && break
+        sleep 0.5
+    done
+    if [ -z "$pids" ]; then
+        fail "la seconda unità di prova non parte"
+    else
+        turn_run "$(turn_id)" "$dir" /usr/bin/bash -c '
+            for p; do
+                [ -e "/proc/$p" ] && echo "seen:$p"
+                cat "/proc/$p/root/tmp/devloop-probe-b" >/dev/null 2>&1 && echo "read-tmp:$p"
+                { echo x >"/proc/$p/root/tmp/devloop-probe-a"; } 2>/dev/null && echo "write-tmp:$p"
+                ls "/proc/$p/cwd/" >/dev/null 2>&1 && echo "read-cwd:$p"
+                { echo x >"/proc/$p/cwd/devloop-probe-a"; } 2>/dev/null && echo "write-cwd:$p"
+            done
+            [ -e /tmp/devloop-probe-b ] && echo shared-tmp
+            echo "probe-done:$#"' probe $pids
+        read -r -a pid_list <<<"$pids"
+        proc_probe_verdict "${#pid_list[@]}"
+        if [ "$(cat "$TURN_TMP/$unit_b/tmp/devloop-probe-b" 2>/dev/null)" = marker-b ] \
+            && ! [ -e "$TURN_TMP/$unit_b/tmp/devloop-probe-a" ] && ! [ -e "$dir_b/devloop-probe-a" ]; then
+            ok "il marcatore dell'altra unità resta intatto"
+        else
+            fail "il /tmp o il worktree dell'altra unità sono cambiati"
+        fi
+    fi
+    "$TURN_HELPER" stop "$id_b" >/dev/null 2>&1
+    wait "$pid_b" 2>/dev/null
+    [ -e "$TURN_TMP/$unit_b" ] && fail "il /tmp della seconda unità resta dopo la sua fine" \
+        || ok "il /tmp di un'unità fermata dall'helper sparisce"
+}
+if [ "$TURN_STAGED" = 0 ]; then
+    say '  prove delle unità saltate: il passo sull'"'"'host non è fatto'
+elif [ "$READ_ONLY" = 1 ]; then
+    say '  prove delle unità saltate (--read-only): nessuna unità avviata'
+elif [ "$DRY_RUN" = 1 ]; then
+    say "  [dry-run] prove delle unità con $TURN_HELPER: le CLI, la sandbox di codex, il comando dei test, setsid, /tmp, /dev/shm, crontab e at, la memoria, il /proc fra due unità"
+elif [ "$TURN_UNITS_OK" = 0 ]; then
+    say '  prove delle unità saltate: prima gli errori qui sopra'
+else
+    turn_probes
+    for dir in "${TURN_DIRS[@]}"; do
+        rm -rf --one-file-system -- "$dir"
+    done
+fi
+
 exe="$SUPERVISOR_HOME/.local/bin/claude"
 if ! [ -x "$exe" ]; then
     fail "$exe non trovato"
