@@ -96,6 +96,13 @@ Return only the structured result:
   $language, of the actions the operator must do. Return the current declaration again when it
   still holds: a declaration whose text changes needs a new confirmation of the operator, and
   devloop does not merge the pull request until the operator confirms it.
+- `merge_risk`: the section `Merge risk` of the description of the pull request, updated:
+  empty, unless your changes alter it (the reversibility, the blast radius if it is wrong, or
+  how to notice) or a finding asks to correct it. Then its three items, one sentence each, in
+  $language, as in the description, without its title. devloop does not rewrite the
+  description: it publishes the section in the comment of the fix and gives it to the reviewers
+  of the next rounds, in place of the one of the description and of those of earlier fixes.
+  Empty keeps the section in force.
 - `blocked_reason`: empty unless `status` is `blocked`.
 
 ## Open findings

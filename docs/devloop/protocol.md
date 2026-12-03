@@ -1241,6 +1241,13 @@ declaration is not empty until a trusted user confirms it with `/devloop operato
 a later declaration with another text needs a new confirmation
 ([Operator steps](guide.md#operator-steps)).
 
+The fixer also returns `merge_risk` (#825): empty, or the three items of the section "Merge
+risk" of the PR description updated, when the fix changes the risk or answers a finding on the
+section. devloop does not rewrite the description: a non-empty one is shown in the comment of
+the fix and recorded in its `fix` marker (`merge_risk`, absent when empty), and the reviewers of
+the next rounds receive it among the previous rounds, where the latest replaces the section of
+the description.
+
 The reviewer receives the criteria and the latest map, and must verify them: a criterion without
 real coverage, or with tests that do not actually verify it, is a blocking finding. A
 `not_covered` criterion with a reason is left to the reviewer's judgement. Independently of the

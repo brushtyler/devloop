@@ -1572,6 +1572,17 @@ not confirmed refuse too. A label that is not the dispatcher's (an escalation, a
 person) is never removed. If a reason comes back later on the same head, the dispatcher edits
 the comment again and adds the label back.
 
+To weigh such a merge, the description of the PR ends with the section "Merge risk" ("Rischio
+del merge" in Italian, #825), one sentence per item: the **reversibility** (whether a revert
+undoes the change, and if not why: a step on the host, a migration of state, a change of the
+format of the records), the **blast radius** if it is wrong (the turns, the review, the merge, a
+role, a served project) and **how to notice** it (the symptom and where: the log,
+`devloop status`, an escalation). The implementer writes it and the reviewer checks it against
+the diff: a false reversibility, such as a step on the host not declared, is a finding. devloop
+does not rewrite the description after a fix: a fix that changes the risk gives the section
+updated in its comment ("Merge risk, updated by this fix", "Rischio del merge, aggiornato da
+questa correzione"), and the reviewers of the next rounds check that one against the diff.
+
 ### Operator steps
 
 A change may need something that devloop does not publish or that the project reserves to the

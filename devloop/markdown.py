@@ -217,6 +217,8 @@ TEXTS = Catalog(
                        'the branch, without conflicts: merge commit `{head}`, pushed with the '
                        'fix. The merge does not use up a review round.'),
         'responses_table': '| Finding | Action | Note |',
+        'merge_risk_title': ('### Merge risk, updated by this fix (it replaces the section of '
+                             'the description)'),
         'fix_conclave': ('The fix followed the resolution of the conclave recorded in comment '
                          '{comment}.'),
         # Readiness check.
@@ -364,6 +366,8 @@ TEXTS = Catalog(
                        '`{head}`, pubblicato con la correzione. Il merge non consuma un round di '
                        'review.'),
         'responses_table': '| Finding | Azione | Nota |',
+        'merge_risk_title': ('### Rischio del merge, aggiornato da questa correzione (sostituisce '
+                             'la sezione della descrizione)'),
         'fix_conclave': ('La correzione ha seguito la risoluzione del conclave registrata nel '
                          'commento {comment}.'),
         'gap_operator_decision': 'Decisione dell\'operatore',
@@ -1168,6 +1172,13 @@ def render_fix(fix, head, round_no, language=ENGLISH):
         if step:
             parts += ['', render_operator_step(step, language)]
         payload['operator_step'] = step
+    risk = fix.get('merge_risk')
+    risk = risk.strip() if isinstance(risk, str) else ''
+    if risk:
+        # The section "Merge risk" of the description, updated (#825): devloop does not
+        # rewrite the description, and the reviewers of the next rounds read it from the record.
+        parts += ['', t('merge_risk_title'), '', risk]
+        payload['merge_risk'] = risk
     if 'profile' in fix:
         payload['profile'] = fix['profile']  # who wrote the fix (#111)
     if 'local_tests' in fix:
