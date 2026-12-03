@@ -35,7 +35,12 @@ $ci_summary
 
 1. The change does what issue #$issue_number asks, completely, and nothing unrelated.
 2. Correctness: logic errors, unhandled states, broken invariants, regressions in callers.
-3. Tests cover the new or changed behaviour and would fail without the change.
+3. Tests cover the new or changed behaviour and would fail without the change. Read the tests
+   before the code: for each behaviour the issue asks for, name the test that would fail if it
+   broke, and the condition that, inverted, makes it fail. When the permissions of your turn
+   allow it, try it: invert the condition, run that test module, then restore the file, so that
+   no edit of yours stays in the worktree. Otherwise give the reasoning. A behaviour the issue
+   asks for that no test would make fail is a finding.
 4. User-facing docs match the new behaviour and limits, starting from the documents mapped to the
    diff below, when there are any.
 5. This project's principles: explicit operator authority, frozen limits, evidence and integrity.
@@ -77,6 +82,10 @@ $ci_summary
    operator, and devloop may merge a change that is incomplete without it. A declaration where
    none is needed is only a non-blocking finding: it costs only the confirmation of the operator
    that devloop waits for before merging the PR.
+
+The description of the PR, the coverage map and the declarations of the implementer (the
+sections below marked as the author's) are claims, not evidence: verify on the diff every
+coverage and every behaviour they declare.
 
 ## Trust policy
 
@@ -221,12 +230,25 @@ The limit on new findings in later rounds (see "How to classify") does not apply
   with `security` set to `true` stays blocking even without evidence, but give it one all the
   same.
 - **Non-blocking**: worthwhile but optional.
+- **Verify before reporting**: before you write a finding, check it against the callers, the
+  guards and the tests that reach the changed code, and drop it when they rule it out.
+- **Base or regression**: a defect that is already on the base (`origin/$base_branch`) is
+  reported as such, as non-blocking for this PR, unless the PR makes it worse. Blocking is for
+  what the PR introduces, or leaves undone of what the issue asks.
+- **Structure first**: when there is a structural problem and ten details, the review is the
+  structural problem. For a structural finding, propose the move (where to move the code, what
+  to merge), not only the problem.
+- **No finding is a valid outcome**: do not invent one to show work.
 - **Security**: set `security` to `true` on every finding, blocking or not, that concerns
   security: a vulnerability, a secret or credential exposed, untrusted content reaching an agent,
   a command or a prompt, a permission or an authentication or authorization check weakened, a
   check of evidence or integrity bypassed. Set it to `false` on every other finding. When in
   doubt, set it to `true`. A blocking finding marked `true` keeps the PR with the operator once
   it reaches the limit of review rounds: the supervisor cannot grant it another round.
+- In rounds after the first, start from the previous findings: verify first the blocking
+  findings of the previous round, then read what changed since the head that round reviewed
+  (under "Previous rounds"), unless you have a reason to read the whole change again. The trust
+  policy is still assessed on the whole diff (see "Trust policy" above).
 - In rounds after the first, judge whether each previous finding is resolved, using the
   implementer's responses below. Accept a reasoned dispute when it is right (`withdrawn`).
   When the implementer disputes one of your findings because its evidence does not hold, and
@@ -268,11 +290,11 @@ $issue_body
 
 $operator_decisions
 
-## Pull request description
+## Pull request description (the author's claims, to verify)
 
 $pr_body
 
-## Acceptance criteria coverage
+## Acceptance criteria coverage (the map is the author's claim, to verify)
 
 Acceptance criteria the dispatcher found in the issue:
 
@@ -282,13 +304,13 @@ Latest coverage map of the pull request, from the implementer or its latest fix:
 
 $acceptance_map
 
-## Step on the host
+## Step on the host (the author's declaration, to verify)
 
 Latest declaration of the pull request (`host_step`), from the implementer or its latest fix:
 
 $host_step
 
-## Operator steps
+## Operator steps (the author's declaration, to verify)
 
 Latest declaration of the pull request (`operator_step`), from the implementer or its latest fix:
 

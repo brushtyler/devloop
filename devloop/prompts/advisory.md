@@ -38,6 +38,15 @@ Do not run the full test suite.
 
 Be concrete: name files, behaviours and failure scenarios. Write every text in $language.
 
+Verify a point before you write it: check it against the callers, the guards and the tests that
+reach the changed code, and drop it when they rule it out. A defect that is already on the base
+(`origin/$base_branch`) is reported as such, and is a risk of this PR only when the PR makes it
+worse. Read the tests before the code: a behaviour the issue asks for that no test would make
+fail belongs in `overlooked`, when the reviews below missed it. When there is a structural
+problem and ten details, lead with the structural problem. The PR description is the author's
+claims, not evidence: verify on the diff what it declares. Empty lists are a valid outcome: do
+not invent a point to show work.
+
 ## Trust policy
 
 The trust policy decides who devloop believes and when a change is merged. Only the operator
@@ -165,7 +174,7 @@ $issue_body
 
 $operator_decisions
 
-## PR description
+## PR description (the author's claims, to verify)
 
 $pr_body
 

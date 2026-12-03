@@ -1159,6 +1159,21 @@ review of the same head, within the round limit. The field is in the output
 schema the CLIs enforce: a review whose blocking finding lacks it fails validation like any
 other incomplete answer.
 
+**How the reviewer judges** (#821). The review prompt asks the reviewer to verify a finding
+against the callers, the guards and the tests that reach the changed code before reporting it;
+to report a defect already on the base as such, non-blocking unless the PR makes it worse, and
+to block on what the PR introduces or leaves undone of the issue; to accept that a review may
+have no finding; to lead with a structural problem, proposing the move. It reads the tests
+before the code: for each behaviour the issue asks for it names the test that would fail and the
+condition that, inverted, makes it fail, and tries it (inverts, runs the module, restores) when
+the permissions of its turn allow it; a behaviour no test would make fail is a finding. The
+description of the PR, the coverage map, `host_step` and `operator_step` are titled in the
+prompt as the author's claims, to verify on the diff. From the second round on it verifies the
+previous round's blocking findings first, then what changed since the head that round reviewed,
+while the trust policy is still assessed on the whole diff. The advisory review prompt keeps the
+rules that apply to it, its PR description titled the same way. They are rules of the prompts
+only: the schema of the findings and the verdicts do not change.
+
 ### Documentation map
 
 `[docs] map` (#203) maps code paths to the documents that describe them, so that the documents
