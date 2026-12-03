@@ -2642,9 +2642,10 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
   refused, #525), the sealed entries and
   the directories of the CLIs, these two root's. Anything else stops devloop at startup, or
   refuses the turn before its CLI starts (`agents.CliStateRefused`), with an escalation of class
-  `configuration` that names the entry; so does a listing that fails or does not end. Before
-  the listing, before an agy turn, the entries of `CLI_CLEARED` (the memories, knowledge and
-  summaries of agy) are removed, without following links. The turns of agy run one at a time,
+  `configuration` that names the entry; so does a listing that fails or does not end. The same
+  listing reads the root of the home too, with its own lists (`HOME_SEALED` and `HOME_ALLOWED`,
+  [turn units](#turn-units), #792). Before the listing, before an agy turn, the entries of
+  `CLI_CLEARED` (the memories, knowledge and summaries of agy) are removed, without following links. The turns of agy run one at a time,
   also with [parallel actions](#parallel-actions): a turn waits until the agy turn that runs in
   the same process ends, so that no turn reads what another one writes there meanwhile, and a
   turn cancelled while it waits never starts. The memories of codex (`memories_1.sqlite*`) are
@@ -2736,9 +2737,42 @@ the key everything runs as before.
   the memory of the host), and the adversarial probe of `/proc` between two units, which
   proves the isolation only when the probing unit exits with 0, is closed and reports its
   attempts on every process of the other one.
-- **Limits.** The home of the agent user (the files of its shell and other start-up files) and
-  `cron`/`at` beyond `NoNewPrivileges=` are the decisions D6 and D7 of the ADR, in a separate
-  issue. The worktrees of other turns stay reachable by their path on the host (ADR 0011, Q8);
+- **What the cgroup does not cover** (#792, decisions D6 and D7 of the ADR). What a turn leaves
+  written, and what another service starts for the agent user, are closed on the host, by
+  `ops/host/setup-agent-user.sh` and checked by `ops/host/check-host.sh`:
+  - **the root of the home.** The home is root's, `1770`, so the agent user may create new
+    entries there. The files of the shell and of start-up (`AGENT_HOME_SEALED` of `ops/lib.sh`:
+    `~/.profile`, `~/.bashrc` and the other files of bash and zsh, `~/.inputrc`,
+    `~/.pam_environment`, `~/.gitconfig`, the whole `~/.config` (git, pip, the user manager of
+    systemd), `~/.ssh`, `~/.npmrc`, `~/.yarnrc`, `~/.yarnrc.yml`, `~/.pip`,
+    `~/.pydistutils.cfg`, `~/.curlrc`, `~/.wgetrc`) are root's and not writable, as the sealed
+    entries of the CLIs, with a root placeholder of their type where missing (an empty file or
+    directory). Besides them, the directories of the CLIs and `~/.local`, the root of the home
+    may hold only the entries of `AGENT_HOME_ALLOWED`, of their type, the agent user's: the state
+    of Claude Code (`~/.claude.json` and its temporary files), the caches of the CLIs and of the
+    tests (`~/.cache`, `~/.npm`) and the histories of the operator's interactive sessions. A new
+    entry goes into the list with a PR, in `AGENT_HOME_ALLOWED` of `ops/lib.sh` and in
+    `HOME_ALLOWED` of `devloop/agentuser.py`. `check-host.sh` reports as an error a missing
+    placeholder, one not root's (or with something not root's inside), one the agent user can
+    write or replace, and an entry not in the lists or of another type; `setup-agent-user.sh`
+    seals and creates the placeholders, and reports the other entries with the command to remove
+    them. Before each turn devloop lists the root of the home as the agent user, with the
+    directories of the CLIs (`AgentUser.cli_state`): an entry not in the lists or of another
+    type, a directory of the CLIs or a sealed entry not root's (a file of the shell a turn made
+    where its placeholder was missing) refuses the turn before the CLI starts, an escalation
+    `configuration` that names it. The caches stay writable from turn to turn;
+  - **`cron`, `at` and the linger.** `NoNewPrivileges=yes` of the unit already refuses `crontab`
+    and `at`. As a second layer, `setup-agent-user.sh` writes the agent user in
+    `/etc/cron.deny` (created if missing) and in `/etc/at.deny` when it exists (without
+    `/etc/at.allow` and `/etc/at.deny`, `at` admits root only), and turns its linger off
+    (`loginctl disable-linger`: with the linger its user manager of systemd, and its timers,
+    would run without a session); it reports, without changing them, a `/etc/cron.allow` or
+    `/etc/at.allow` that names it and its jobs in the queues. `check-host.sh` reports as an error
+    an agent user that may use `cron` or `at` by those files (as `cron` and `at` of Debian and
+    Ubuntu read them), a crontab of it in `/var/spool/cron/crontabs` (or `/var/spool/cron`), a
+    job of `at` of it in `/var/spool/cron/atjobs` (or `/var/spool/at`), and its linger
+    (`/var/lib/systemd/linger/<user>`).
+- **Limits.** The worktrees of other turns stay reachable by their path on the host (ADR 0011, Q8);
   an entry created above the worktree after the unit started is not hidden, only refused by the
   permissions. The helper creates and removes the turn's `/tmp` relative to `turn-tmp`, checked
   as root's `0700` once entered, never through a path the dispatcher's user can swap; the bind

@@ -19,7 +19,11 @@
 # sconosciute (#572). --unseal rende all'utente degli agent le directory delle CLI, per installarle, aggiornarle
 # o fare un login a loop fermo; devloop non parte finché lo script non viene rieseguito senza.
 # Installa anche l'helper di root dei turni (TURN_HELPER, da turn-unit.sh), la slice
-# devloop-turns.slice e la directory dei /tmp dei turni (ADR 0011, #742).
+# devloop-turns.slice e la directory dei /tmp dei turni (ADR 0011, #742). Alla radice della home
+# rende di root, con un segnaposto dove mancano, i file della shell e di avvio
+# (AGENT_HOME_SEALED), e segnala le voci che non sono nelle liste (ADR 0011, D6, #792); mette
+# l'utente degli agent nei file deny di cron e di at, gli toglie il linger e segnala i suoi
+# lavori in coda (D7, #792).
 # Idempotente: si può rieseguire, fa solo ciò che manca. Non scrive segreti. Le CLI, i loro
 # login e la chiave [agent_user] nell'overlay restano passi manuali (ops/README.md).
 # Va eseguito dopo setup-devloop.sh, e di nuovo dopo aver copiato file nello state_dir.
@@ -195,16 +199,20 @@ if [ "$UNSEAL" != 1 ]; then
             -o \( ! -type l \( -perm /022 -o ! -perm -040 \) \) \
             -o \( -type d ! -perm -010 \) \) -print -quit 2>/dev/null)" ]
     }
-    # placeholder ENTRY: il segnaposto di root della voce sigillata ENTRY che non esiste (#517),
-    # perché nelle directory delle CLI, scrivibili, l'utente degli agent non possa crearla: un
-    # file vuoto se il nome ha un'estensione ({} per un .json, che la CLI legge), altrimenti una
-    # directory vuota. Di root e del gruppo dell'utente degli agent, che lo legge ma non lo
-    # scrive, e non lo rinomina né lo rimuove (sticky bit). Il file entra nel registro
-    # dell'installazione (#740) con il suo modello, o con questo script se è vuoto.
+    # placeholder ENTRY [TYPE]: il segnaposto di root della voce sigillata ENTRY che non esiste
+    # (#517), perché nelle directory delle CLI e nella home, scrivibili, l'utente degli agent non
+    # possa crearla: un file vuoto se il nome ha un'estensione ({} per un .json, che la CLI
+    # legge), altrimenti una directory vuota; con TYPE (f o d, di AGENT_HOME_SEALED, #792) quel
+    # tipo. Di root e del gruppo dell'utente degli agent, che lo legge ma non lo scrive, e non lo
+    # rinomina né lo rimuove (sticky bit). Il file entra nel registro dell'installazione (#740)
+    # con il suo modello, o con questo script se è vuoto.
     placeholder() {
-        local path=$AGENT_HOME/$1 name=${1##*/} source=/dev/null origin
-        case $name in
-            ?*.*)
+        local path=$AGENT_HOME/$1 name=${1##*/} type=${2:-} source=/dev/null origin
+        if [ -z "$type" ]; then
+            case $name in ?*.*) type=f ;; *) type=d ;; esac
+        fi
+        case $type in
+            f)
                 origin=$OPS_DIR/host/setup-agent-user.sh
                 case $name in
                     *.json) source=$OPS_DIR/host/placeholder.json; origin=$source ;;
@@ -214,10 +222,18 @@ if [ "$UNSEAL" != 1 ]; then
             *) run install -d -m 755 -o root -g "$AGENT_GROUP" "$path" ;;
         esac
     }
-    for entry in "${AGENT_CLI_SEALED[@]}"; do
+    # Le voci sigillate delle directory delle CLI e, dal #792, i file della shell e di avvio
+    # della radice della home (AGENT_HOME_SEALED, con il loro tipo).
+    SEALED=("${AGENT_CLI_SEALED[@]}")
+    declare -A SEALED_TYPE=()
+    for spec in "${AGENT_HOME_SEALED[@]}"; do
+        SEALED+=("${spec%:*}")
+        SEALED_TYPE[${spec%:*}]=${spec##*:}
+    done
+    for entry in "${SEALED[@]}"; do
         path="$AGENT_HOME/$entry"
         if ! [ -e "$path" ] && ! [ -L "$path" ]; then
-            placeholder "$entry"
+            placeholder "$entry" "${SEALED_TYPE[$entry]:-}"
         elif unsealed "$path"; then
             run chown -hR "root:$AGENT_GROUP" "$path"
             # chmod segue un link dato come argomento: il target si controlla qui sotto.
@@ -232,7 +248,7 @@ if [ "$UNSEAL" != 1 ]; then
     home_real=$(readlink -f -- "$AGENT_HOME" 2>/dev/null || printf '%s' "$AGENT_HOME")
     sealed_target() {
         local entry
-        for entry in "${AGENT_CLI_SEALED[@]}"; do
+        for entry in "${SEALED[@]}"; do
             case $1 in "$home_real/$entry" | "$home_real/$entry/"*) return 0 ;; esac
         done
         return 1
@@ -243,7 +259,7 @@ if [ "$UNSEAL" != 1 ]; then
         [ -L "$AGENT_HOME/$dir" ] \
             && todo "$AGENT_HOME/$dir è un link: sostituirlo con una directory di root"
     done
-    for entry in "${AGENT_CLI_SEALED[@]}"; do
+    for entry in "${SEALED[@]}"; do
         path="$AGENT_HOME/$entry"
         [ -e "$path" ] || [ -L "$path" ] || continue
         while IFS= read -r -d '' link; do
@@ -374,6 +390,85 @@ if [ "$UNSEAL" != 1 ]; then
     else
         ok "le directory delle CLI contengono solo voci della lista"
     fi
+
+    step "Voci della radice di $AGENT_HOME: solo quelle delle liste (ADR 0011, D6, #792)"
+    # Le directory delle CLI, le voci sigillate e quelle di AGENT_HOME_ALLOWED: check-host.sh
+    # segnala le altre come errori. Lo script le segnala, non le rimuove, e stampa il comando per
+    # toglierle, come per le directory delle CLI.
+    remove=()
+    while IFS= read -r -d '' record; do
+        type=${record%%/*} name=${record#*/}
+        if agent_home_entry_known "$name" "$type"; then
+            continue
+        else
+            known=$?
+        fi
+        remove+=("$AGENT_HOME/$name")
+        if [ "$known" = 2 ]; then
+            todo "$AGENT_HOME/$name è di tipo $type, che la lista AGENT_HOME_ALLOWED non ammette per quel nome: rimuoverla come $AGENT_USER, a loop fermo"
+        else
+            todo "$AGENT_HOME/$name non è nella lista AGENT_HOME_ALLOWED: un turno vi lascerebbe ciò che i turni dopo leggono; rimuoverla come $AGENT_USER, a loop fermo, o aggiungerla alla lista con una PR (ops/host/migrate.md)"
+        fi
+    done < <(find "$AGENT_HOME" -mindepth 1 -maxdepth 1 -printf '%y/%f\0' 2>/dev/null)
+    if [ "${#remove[@]}" -gt 0 ]; then
+        remove_cmd="sudo -u $(printf '%q' "$AGENT_USER") rm -rf --"
+        for path in "${remove[@]}"; do
+            remove_cmd+=" $(printf '%q' "$path")"
+        done
+        todo "per togliere queste voci come $AGENT_USER, a loop fermo e dopo aver fermato i suoi processi: $remove_cmd"
+    else
+        ok "la radice di $AGENT_HOME contiene solo voci delle liste"
+    fi
+fi
+
+step "cron, at e linger di $AGENT_USER (ADR 0011, D7, #792)"
+# Un turno non lascia lavori che un altro servizio avvia dopo, fuori dalla sua unità: crontab e at
+# sono rifiutati nell'unità (NoNewPrivileges=yes); qui, come secondo strato, l'utente degli agent
+# nei file deny, nessun suo lavoro in coda e nessun linger (con il linger il gestore utente di
+# systemd, e i suoi timer, partirebbe senza una sessione). Lo script non cambia un file allow che
+# lo nomina e non toglie i lavori in coda: li segnala.
+# deny_user FILE: aggiunge l'utente degli agent, su una riga sua, al file deny FILE, che crea se
+# manca.
+deny_user() {
+    local file=$1 on_disk
+    on_disk=$(host_path "$file")
+    if ops_listed "$on_disk" "$AGENT_USER"; then
+        ok "$file nomina $AGENT_USER"
+        return
+    fi
+    if [ -L "$on_disk" ] || { [ -e "$on_disk" ] && ! [ -f "$on_disk" ]; }; then
+        todo "$file non è un file regolare: aggiungervi a mano $AGENT_USER, su una riga sua"
+        return
+    fi
+    [ -e "$on_disk" ] || run install -m 644 -o root -g root /dev/null "$on_disk"
+    # Su una riga sua, anche se il file non finisce con un a capo.
+    run sh -c '[ -z "$(tail -c 1 "$2")" ] || echo >>"$2"; printf "%s\n" "$1" >>"$2"' _ \
+        "$AGENT_USER" "$on_disk"
+}
+access=$(jobs_access "$CRON_ALLOW" "$CRON_DENY" "$AGENT_USER" allow) || true
+case $access in
+    allow-absent) ok "$CRON_ALLOW non nomina $AGENT_USER: non può usare cron" ;;
+    allow-named) todo "$CRON_ALLOW nomina $AGENT_USER: toglierlo a mano, perché non possa usare cron" ;;
+    *) deny_user "$CRON_DENY" ;;
+esac
+access=$(jobs_access "$AT_ALLOW" "$AT_DENY" "$AGENT_USER" deny) || true
+case $access in
+    allow-absent) ok "$AT_ALLOW non nomina $AGENT_USER: non può usare at" ;;
+    allow-named) todo "$AT_ALLOW nomina $AGENT_USER: toglierlo a mano, perché non possa usare at" ;;
+    none) ok "né $AT_ALLOW né $AT_DENY: at ammette solo root" ;;
+    *) deny_user "$AT_DENY" ;;
+esac
+jobs=$(queued_jobs "$AGENT_USER") || true
+if [ -n "$jobs" ]; then
+    todo "lavori di $AGENT_USER in coda: $(printf '%s\n' "$jobs" | paste -sd ' '); toglierli a loop fermo (crontab -r -u $AGENT_USER per la crontab, atq e atrm per i lavori di at)"
+else
+    ok "nessun lavoro di $AGENT_USER nelle code di cron e at"
+fi
+linger=$(host_path "$LINGER_DIR/$AGENT_USER")
+if [ -e "$linger" ] || [ -L "$linger" ]; then
+    run loginctl disable-linger "$AGENT_USER"
+else
+    ok "$AGENT_USER senza linger"
 fi
 
 step "Sessioni di $AGENT_USER leggibili da $DEVLOOP_USER"

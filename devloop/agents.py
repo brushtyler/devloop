@@ -865,9 +865,10 @@ class StartFailure(AgentError):
 
 
 class CliStateRefused(AgentError):
-    """A turn refused before it started (#517): a directory of the agent user's CLIs holds an
-    entry that is not in the list of the code (``agentuser.CLI_ALLOWED``), a sealed entry that
-    is not root's, or cannot be read. Not a failure of the tool nor of the change: its
+    """A turn refused before it started (#517): a directory of the agent user's CLIs, or the
+    root of its home (#792), holds an entry that is not in the list of the code
+    (``agentuser.CLI_ALLOWED``, ``agentuser.HOME_ALLOWED``), a sealed entry that is not root's,
+    or cannot be read. Not a failure of the tool nor of the change: its
     escalation is a ``configuration``, to the operator, and names the entry."""
 
 
@@ -923,8 +924,8 @@ class AgentRunner:
     agy's shell tool in that user's home is read as that user: anything but the wrapper agy
     writes there refuses the turn before it starts (``ToolChanged``, #494).
 
-    Before every turn, with an agent user, the directories of its CLIs are listed as that user
-    (``AgentUser.cli_state``, #517): an entry that is not in the list of the code refuses the
+    Before every turn, with an agent user, the directories of its CLIs and the root of its home
+    are listed as that user (``AgentUser.cli_state``, #517, #792): an entry that is not in the list of the code refuses the
     turn before it starts (``CliStateRefused``). Before it, what the CLI of the turn would read
     again as context (``agentuser.CLI_CLEARED``) is removed. The turns of a CLI that keeps such
     memories (agy) run one at a time: a turn waits for the one of the same CLI that runs,
@@ -1129,8 +1130,8 @@ class AgentRunner:
         (``agentuser.cleared_for``), wait until no other turn of that CLI runs, so that no turn
         reads what another one leaves there, and remove them; a turn cancelled while it waits
         raises ``TurnCancelled`` (#521). Then refuse the turn (``CliStateRefused``) when a
-        directory of the CLIs holds an entry that is not in the list of the code, or cannot be
-        read. Otherwise the turn counts as running until it ends."""
+        directory of the CLIs or the root of the home (#792) holds an entry that is not in the
+        list of the code, or cannot be read. Otherwise the turn counts as running until it ends."""
         clear = cleared_for(agent.kind)
         cancel = getattr(self._local, 'cancel', None)
         with self._cli_idle:
@@ -1146,7 +1147,8 @@ class AgentRunner:
             if problems:
                 raise CliStateRefused(
                     f'{agent.key}: turn refused before it started, the directories of the CLIs '
-                    f'of {self.agent_user.name} hold what devloop does not admit: '
+                    f'or the root of the home of {self.agent_user.name} hold what devloop does '
+                    'not admit: '
                     f'{"; ".join(problems)}. With the loop stopped, remove it as '
                     f'{self.agent_user.name} and find which turn or test wrote it, or add the '
                     'entry to the list with a PR (ops/host/migrate.md)')

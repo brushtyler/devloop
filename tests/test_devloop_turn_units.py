@@ -46,10 +46,10 @@ def cli_listing():
     """An empty listing of the directories of the CLIs (#517), with every directory there."""
     from devloop import agentuser
     out = []
-    for d in agentuser.CLI_DIRS:
+    for d in (*agentuser.CLI_DIRS, agentuser.HOME_ROOT):  # and the root of the home (#792)
         out.append(f'D:{d}')
         out += [f'e:d:0:{c.rpartition("/")[2]}' for c in agentuser.CLI_DIRS
-                if c.rpartition('/')[0] == d]
+                if (c.rpartition('/')[0] or agentuser.HOME_ROOT) == d]
     return ''.join(f'{r}\0' for r in [*out, 'E:']).encode()
 
 

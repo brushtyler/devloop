@@ -16,6 +16,7 @@ user, such as the system's temporary directory.
 """
 import dataclasses
 import errno
+import fnmatch
 import json
 import os
 import pwd
@@ -290,6 +291,62 @@ class ListTests(unittest.TestCase):
         self.assertIn("holds 'auth.json' of type 'l', where the list of the entries of the CLIs "
                       "wants 'f'", problems[1])
 
+    def test_the_root_of_the_home_holds_only_the_entries_of_its_lists(self):
+        # 1/codex-reviewer/R1-2 (ADR 0011, D6, #792): before each turn the root of the home is
+        # listed too, as check-host.sh does: the sealed files of the shell and of start-up
+        # root's, and besides them only the entries of HOME_ALLOWED, of their type.
+        root = agentuser.HOME_ROOT
+        entries = [(root, 'f', 0, '.bashrc'), (root, 'd', 0, '.config'), (root, 'd', 0, '.ssh'),
+                   (root, 'd', 0, '.local'), (root, 'f', 1001, '.claude.json'),
+                   (root, 'f', 1001, '.claude.json.tmp.4242.1700000000'),
+                   (root, 'd', 1001, '.cache'), (root, 'd', 1001, '.npm'),
+                   (root, 'f', 1001, '.bash_history')]
+        self.assertEqual(self.problems(entries), [])
+        cases = [
+            ((root, 'f', 1001, '.bashrc'), f"{HOME}/.bashrc is a sealed entry that is not "
+             "root's (owner 1001): the agent user made it, and the turns after it would read "
+             "it (ops/host/setup-agent-user.sh seals it)"),
+            ((root, 'd', 1001, '.config'), f"{HOME}/.config is a sealed entry that is not "
+             "root's (owner 1001)"),
+            ((root, 'd', 1001, '.local'), f"{HOME}/.local is a sealed entry that is not root's"),
+            ((root, 'f', 1001, '.cargo'), f"{HOME} holds '.cargo' (type 'f'), which is not in "
+             "the list of the entries admitted at the root of the home (HOME_ALLOWED of "
+             "devloop/agentuser.py)"),
+            ((root, 'd', 1001, '.zsh_plugins'), f"{HOME} holds '.zsh_plugins' (type 'd'), which "
+             "is not in the list"),
+            ((root, 'f', 1001, '.cache'), f"{HOME} holds '.cache' of type 'f', where the list "
+             "of the entries admitted at the root of the home wants 'd'"),
+            ((root, 'l', 1001, '.claude.json'), f"{HOME} holds '.claude.json' of type 'l'"),
+        ]
+        for entry, problem in cases:
+            with self.subTest(entry=entry):
+                problems = self.problems([entry])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(problem, problems[0])
+        # The directories of the CLIs at the root: root's directories, as the others.
+        records = (b'D:.claude\0D:.codex\0D:.gemini\0e:d:0:config\0e:d:0:antigravity-cli\0'
+                   b'D:.gemini/config\0D:.gemini/antigravity-cli\0'
+                   b'D:.\0e:d:1001:.claude\0e:f:0:.codex\0e:d:0:.gemini\0E:\0')
+        self.assertEqual(self.problems(records=records),
+                         [f"{HOME}/.claude is a directory of the CLIs that is not root's (owner "
+                          "1001): the agent user made it, and the turns after it would read it "
+                          "(ops/host/setup-agent-user.sh seals it)",
+                          f"{HOME}/.codex is not a directory (type 'f')"])
+
+    def test_the_lists_of_the_home_are_consistent(self):
+        sealed = dict(agentuser.HOME_SEALED)
+        self.assertEqual(len(sealed), len(agentuser.HOME_SEALED))
+        self.assertTrue(set(sealed.values()) <= {'f', 'd'})
+        allowed = dict(agentuser.HOME_ALLOWED)
+        self.assertEqual(len(allowed), len(agentuser.HOME_ALLOWED))
+        for pattern, types in agentuser.HOME_ALLOWED:
+            self.assertTrue(types and set(types) <= {'f', 'd'}, pattern)  # never a link
+            self.assertNotIn('/', pattern)
+            for name in (*sealed, *agentuser.CLI_DIRS, *agentuser.CLI_SEALED):
+                self.assertFalse(fnmatch.fnmatchcase(name, pattern), (name, pattern))
+        for name in ('.profile', '.bashrc', '.bash_profile', '.gitconfig', '.npmrc', '.config'):
+            self.assertIn(name, sealed)
+
     def test_the_cleanup_mark_of_claude_is_accepted_as_a_file(self):
         # #525: Claude Code (2.1.326) writes the date of its periodic cleanup in
         # ~/.claude/.last-cleanup at each start: a file of the agent user, nothing else.
@@ -357,7 +414,8 @@ class ListTests(unittest.TestCase):
 
     def test_a_directory_of_the_clis_the_agent_user_replaced_is_refused(self):
         records = (b'D:.claude\0D:.codex\0D:.gemini\0e:d:1001:config\0'
-                   b'e:d:1001:antigravity-cli\0D:.gemini/config\0D:.gemini/antigravity-cli\0E:\0')
+                   b'e:d:1001:antigravity-cli\0D:.gemini/config\0D:.gemini/antigravity-cli\0'
+                   b'D:.\0E:\0')
         self.assertEqual(self.problems(records=records),
                          [f"{HOME}/.gemini/config is a directory of the CLIs that is "
                           "not root's (owner 1001): the agent user made it",
@@ -369,11 +427,12 @@ class ListTests(unittest.TestCase):
                          [f'{HOME}/.gemini was not listed',
                           f'{HOME}/.gemini/config was not listed',
                           f'{HOME}/.gemini/antigravity-cli was not listed',
+                          f'{HOME} was not listed',
                           f'the listing of the directories of the CLIs in {HOME} did not end'])
         self.assertEqual(self.problems(records=b'')[-1],
                          f'the listing of the directories of the CLIs in {HOME} did not end')
         records = (b'L:.claude\0M:.codex\0N:.gemini\0D:.gemini/config\0'
-                   b'D:.gemini/antigravity-cli\0E:\0')
+                   b'D:.gemini/antigravity-cli\0D:.\0E:\0')
         self.assertEqual(self.problems(records=records),
                          [f'{HOME}/.claude is a symbolic link', f'{HOME}/.codex is missing',
                           f'{HOME}/.gemini is not a directory'])
@@ -515,6 +574,21 @@ class RealProbeTests(unittest.TestCase):
         self.assertIn(f"{self.home}/.claude holds 'odd\\nname' (type 'f')", problems[0])
         self.assertIn(f"{self.home}/.codex holds 'hooks.json' (type 'f')", problems[1])
 
+    def test_an_entry_a_turn_left_at_the_root_of_the_home_is_found(self):
+        # 1/codex-reviewer/R1-2 (ADR 0011, D6, #792): the scenario of the finding, a
+        # configuration of cargo a turn leaves in the home, which the turns after it would read.
+        self.make('.claude.json')
+        self.make('.cache', directory=True)
+        self.assertEqual(self.user.cli_state(), [])
+        (self.home / '.cargo').mkdir()
+        (self.home / '.cargo/config.toml').write_text('[build]\nrustc-wrapper = "x"\n')
+        self.make('.bashrc')  # of the current user, who stands for root here: sealed
+        problems = self.user.cli_state()
+        self.assertEqual(problems, [f"{self.home} holds '.cargo' (type 'd'), which is not in the "
+                                    'list of the entries admitted at the root of the home '
+                                    '(HOME_ALLOWED of devloop/agentuser.py): a turn may have '
+                                    'left it for the turns after it'])
+
     def test_the_memories_of_agy_are_cleared_and_nothing_else(self):
         outside = self.tmp / 'outside'
         outside.mkdir()
@@ -602,7 +676,7 @@ class RealProbeTests(unittest.TestCase):
         self.assertTrue(argv[8].startswith('PATH=/usr/bin:/bin\n'))
         self.assertEqual(argv[9:], ['cli-state', str(HOME), 'x:.gemini/antigravity-cli/brain',
                                     'k:.gemini/antigravity-cli/cli.log',
-                                    *(f'l:{d}' for d in agentuser.CLI_DIRS)])
+                                    *(f'l:{d}' for d in agentuser.CLI_DIRS), 'l:.'])
         self.assertEqual(kw['env']['HOME'], str(HOME))
 
 
@@ -665,6 +739,28 @@ class RunnerTests(unittest.TestCase):
                 self.assertFalse(_start_failure(ctx.exception))  # not a tool_failure
         self.entries = []
         self.assertEqual(self.turn(runner, 'codex')['verdict'], 'approve')  # once removed
+
+    def test_an_entry_at_the_root_of_the_home_refuses_the_turn_before_it_starts(self):
+        # 1/codex-reviewer/R1-2 (ADR 0011, D6, #792): an entry out of the lists at the root of
+        # the home, or a file of the shell the agent user made, refuses every turn before the
+        # CLI starts, as a configuration escalation that names it.
+        runner = self.runner()
+        for entry, named in (((agentuser.HOME_ROOT, 'd', 1001, '.cargo'), "holds '.cargo'"),
+                             ((agentuser.HOME_ROOT, 'f', 1001, '.bashrc'),
+                              f"{HOME}/.bashrc is a sealed entry that is not root's")):
+            self.entries = [entry]
+            for kind in ('claude', 'codex', 'agy'):
+                with self.subTest(entry=entry, kind=kind):
+                    with self.assertRaises(agents.CliStateRefused) as ctx:
+                        self.turn(runner, kind)
+                    self.assertEqual(self.launched, [])
+                    message = str(ctx.exception)
+                    self.assertIn('the directories of the CLIs or the root of the home of '
+                                  'devloop-agent hold what devloop does not admit', message)
+                    self.assertIn(named, message)
+                    self.assertTrue(_cli_state_refused(ctx.exception))
+        self.entries = [(agentuser.HOME_ROOT, 'f', 1001, '.claude.json')]
+        self.assertEqual(self.turn(runner, 'codex')['verdict'], 'approve')
 
     def test_a_listing_that_fails_refuses_the_turn(self):
         self.user._run = lambda argv, **kw: SimpleNamespace(returncode=1, stdout=b'',

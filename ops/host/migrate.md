@@ -1987,7 +1987,9 @@ sull'host](#ogni-cambio-con-un-passo-sullhost)). Senza la chiave il codice nuovo
 `sudo -u` come prima: il pin a mano si fa prima di scrivere la chiave, che il codice di prima
 rifiuterebbe.
 
-Fuori da questo passo: la home sigillata (D6) e `cron`/`at` (D7), in un'issue a parte.
+Fuori da questo passo: la home sigillata (D6) e `cron`/`at` (D7), nella sezione [La home
+sigillata e cron e at dell'utente degli agent
+(#792)](#la-home-sigillata-e-cron-e-at-dellutente-degli-agent-792).
 
 ### Comandi
 
@@ -2069,6 +2071,123 @@ regola del sudoers possono restare: senza la chiave devloop non li usa. Per togl
 `setup-agent-user.sh` dal checkout della versione di prima riscrive il sudoers senza la regola;
 l'helper (`TURN_HELPER`), la slice (con `systemctl daemon-reload`) e la directory `turn-tmp` si
 rimuovono a mano, a loop fermo.
+
+## La home sigillata e cron e at dell'utente degli agent (#792)
+
+Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)
+(decisioni D6 e D7): ciò che il cgroup dell'unità del turno non copre, cioè ciò che un turno
+lascia scritto nella home dell'utente degli agent e i lavori che un altro servizio avvia per lui
+fuori da un turno. Il modello è nella
+[reference](../../docs/devloop/reference.md#turn-units) («What the cgroup does not cover»).
+Il passo non cambia l'overlay: lo fa `setup-agent-user.sh`, e `check-host.sh` lo verifica. Il
+codice nuovo di devloop, prima di ogni turno, controlla come l'utente degli agent anche la radice
+della home, con le stesse liste (`HOME_SEALED` e `HOME_ALLOWED` di `devloop/agentuser.py`): una
+voce fuori dalle liste, o un file della shell o di avvio che non è di root, rifiuta il turno con
+un'escalation `configuration` che la nomina. Per questo lo script va eseguito prima del pin: su
+una home non ancora sigillata (per esempio con `.bashrc` e `.profile` dell'utente degli agent,
+copiati da `/etc/skel`) il codice nuovo rifiuterebbe ogni turno.
+
+- **La radice della home** (D6). I file della shell e di avvio (`AGENT_HOME_SEALED` di
+  `ops/lib.sh`: `.profile`, `.bashrc` e gli altri file di bash e zsh, `.inputrc`,
+  `.pam_environment`, `.gitconfig`, tutta `.config`, `.ssh`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`,
+  `.pip`, `.pydistutils.cfg`, `.curlrc`, `.wgetrc`) diventano di root, del gruppo dell'utente
+  degli agent, leggibili e non scrivibili, come le voci sigillate delle CLI; quelli che mancano
+  diventano un segnaposto di root del loro tipo (un file vuoto o una directory vuota). Un file
+  che c'è già (per esempio `.bashrc` e `.profile` copiati da `/etc/skel` alla creazione
+  dell'utente) resta con il suo contenuto. Oltre a questi, alle directory delle CLI e a
+  `.local`, la radice della home può contenere solo le voci di `AGENT_HOME_ALLOWED`
+  (`.claude.json` e i suoi temporanei, `.cache`, `.npm`, le storie delle sessioni interattive):
+  lo script segnala le altre con il comando per toglierle, e `check-host.sh` le segnala come
+  errori.
+- **`cron`, `at` e il linger** (D7). L'utente degli agent in `/etc/cron.deny` (creato se manca)
+  e in `/etc/at.deny` se esiste (senza `/etc/at.allow` né `/etc/at.deny` `at` ammette solo
+  root, e lo script non crea `at.deny`, che aprirebbe `at` agli altri utenti); il linger tolto
+  con `loginctl disable-linger`. Lo script non cambia un `/etc/cron.allow` o `/etc/at.allow`
+  che lo nomina e non toglie i lavori in coda: li segnala da fare a mano. `NoNewPrivileges=yes`
+  dell'unità, già messo da #742, resta il primo strato.
+
+devloop mergia la PR di #792 come le altre, ma non fa il pin automatico di quel commit né dei
+successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)).
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #792), dentro la manutenzione
+dell'host, **per ogni progetto dell'host** con l'utente degli agent, con il suo file di parametri
+`<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)). Più progetti con lo stesso
+`AGENT_USER` lo condividono: il secondo passaggio trova già fatto ciò che il primo ha fatto.
+
+1. **il loop fermo**: `systemctl stop <SERVICE_NAME>` (con la manutenzione aperta è già fermo).
+   Nessun turno deve girare durante il passo;
+
+2. **lo script, in prova**:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri> --dry-run
+   ```
+
+   Le azioni nuove attese sono, nel passo *Istruzioni, configurazione e binari delle CLI*, il
+   `chown -hR` e il `chmod -R g+rX,go-w` dei file della shell e di avvio che esistono e
+   l'`install` dei segnaposto di quelli che mancano, tutti in `$AGENT_HOME`; nel passo *cron, at e
+   linger*, l'`install` di `/etc/cron.deny` se manca, la riga dell'utente degli agent aggiunta a
+   `/etc/cron.deny` e a `/etc/at.deny` se non c'è, e `loginctl disable-linger` se ha il linger.
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci
+   si ferma e si chiede all'operatore;
+
+3. **le voci da guardare prima della chiusura**. Fra le cose da fare a mano della prova:
+   - una voce della radice di `$AGENT_HOME` che non è nella lista `AGENT_HOME_ALLOWED`: si dice
+     all'operatore, con il nome e il tipo e senza il contenuto, e si aspetta la sua decisione.
+     Se è di una CLI o dei test, si aggiunge alla lista con una PR, e il passo riprende dopo il
+     suo merge; altrimenti l'operatore la fa togliere con il comando che lo script stampa (come
+     l'utente degli agent, a loop fermo, dopo aver fermato i suoi processi, che lo script
+     segnala nel passo *Processi*);
+   - un `/etc/cron.allow` o `/etc/at.allow` che nomina l'utente degli agent, o un suo lavoro in
+     coda: si dice all'operatore, che lo toglie lui (un allow file dell'host serve anche ad altri
+     utenti);
+   - un file della shell o di avvio che esiste già e che lo script sta per sigillare con il suo
+     contenuto: finora l'utente degli agent, quindi ogni turno, poteva scriverlo. Se il suo
+     contenuto non è quello di `/etc/skel` (`sudo diff /etc/skel/.bashrc <file>`, e così per
+     `.profile` e `.bash_logout`) o il file non c'è in `/etc/skel`, lo si dice all'operatore
+     prima di sigillarlo, senza riportarne il contenuto;
+
+4. **lo script**, dopo le decisioni del passo 3:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri>
+   ```
+
+5. **il pin a mano**, con la manutenzione aperta come root, `devloop --project <progetto> pin
+   origin/main` (il comando dell'host); senza, come utente `DEVLOOP_USER`, `devloop pin
+   origin/main`. Da qui devloop controlla la radice della home prima di ogni turno, e il pin
+   automatico riprende;
+
+6. **la verifica**:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Nessun `ERRORE` nei passi *Radice della home* (un segnaposto che manca, che non è di root o
+   che l'utente degli agent può scrivere o sostituire; una voce fuori dalle liste) e *cron, at e
+   linger* (l'utente degli agent che può usare `cron` o `at`, un suo lavoro in coda, il linger).
+   Un `ERRORE` di questi passi si dice all'operatore, e la manutenzione resta aperta finché non
+   decide;
+
+7. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, e la verifica
+   della regola: il servizio `active`, e in `run.log` dello `state_dir` nessun `Traceback` né
+   `ALERT:`. Al primo turno di ogni CLI, controllare che non fallisca con un `permission denied`
+   su un file della radice della home o di `~/.config`, e che non sia rifiutato con
+   un'escalation `configuration` per una voce della radice della home: una CLI che deve
+   scriverne una vuole quella voce fra quelle ammesse, con una PR, e intanto si torna indietro
+   come qui sotto.
+
+**Rollback**: a loop fermo, il pin a mano del commit di prima del merge di #792, che non controlla
+la radice della home prima dei turni; poi, per rendere all'utente degli agent un file della shell
+o di avvio, `chown <AGENT_USER>:<gruppo> $AGENT_HOME/<file>` (con il codice di #792 fissato,
+devloop rifiuterebbe i turni per quel file); un segnaposto vuoto si può rimuovere come root. La riga dell'utente degli agent in `/etc/cron.deny` e `/etc/at.deny` si
+toglie a mano, se l'operatore lo decide; `/etc/cron.deny` creato dal passo si può rimuovere.
 
 ## Configurazione di ssdlc nel suo file di progetto
 

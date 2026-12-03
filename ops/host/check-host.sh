@@ -23,7 +23,10 @@
 # il fetch autenticato del clone di devloop con il token del dispatcher (#718), e che la sessione
 # tmux aperta di un ruolo abbia un battito recente o il riposo (un avviso, #745), e i turni nelle
 # unità systemd temporanee (ADR 0011, #742: systemd 257, helper, slice, /tmp dei turni, chiave
-# dell'overlay e, senza --read-only né --dry-run, le unità di prova). Con più progetti sullo stesso host si esegue una volta
+# dell'overlay e, senza --read-only né --dry-run, le unità di prova), la radice della home
+# dell'utente degli agent (i segnaposto di root dei file della shell e di avvio, solo le voci
+# delle liste) e che non possa usare cron né at, senza lavori in coda né linger (ADR 0011, D6 e
+# D7, #792). Con più progetti sullo stesso host si esegue una volta
 # per progetto, con i suoi parametri (--params). Per un progetto con SOURCE_REPO, un avviso se il
 # checkout da cui gira non è al tag SOURCE_REF: le copie di root di ops/ si confrontano con
 # quelle del checkout (#687).
@@ -1167,6 +1170,75 @@ for entry in "${AGENT_CLI_WRITABLE[@]}"; do
         /usr/bin/bash -c '[ -d "$1" ] && ! [ -L "$1" ] && [ -w "$1" ] && [ -x "$1" ]' _ \
         "$AGENT_HOME/$entry"
 done
+
+step "Radice della home di $AGENT_USER: file della shell e di avvio di root, solo le voci delle liste (ADR 0011, D6, #792)"
+# I segnaposto di root di AGENT_HOME_SEALED (setup-agent-user.sh): ognuno esiste ed è di root,
+# con tutto ciò che contiene, e l'utente degli agent non lo scrive né lo sostituisce (la prova
+# delle voci sigillate qui sopra). Senza, un turno lascerebbe un file della shell, di git o di un
+# gestore di pacchetti che i turni dopo leggono.
+for spec in "${AGENT_HOME_SEALED[@]}"; do
+    path=$AGENT_HOME/${spec%:*}
+    if ! [ -e "$path" ] && ! [ -L "$path" ]; then
+        fail "$path non esiste: senza il segnaposto di root $AGENT_USER può crearlo, e un turno lo lascerebbe ai turni dopo (setup-agent-user.sh)"
+        continue
+    fi
+    not_root=$(find "$path" ! -user root -print -quit 2>/dev/null)
+    if [ "$not_root" = "$path" ]; then
+        fail "$path è di $(stat -c %U -- "$path"), deve essere un segnaposto di root (setup-agent-user.sh)"
+    elif [ -n "$not_root" ]; then
+        fail "$not_root, dentro $path, è di $(stat -c %U -- "$not_root"), deve essere di root (setup-agent-user.sh)"
+    else
+        ok "$path: di root"
+    fi
+    check_as "$AGENT_USER" "$AGENT_USER non scrive né sostituisce $path" \
+        /usr/bin/bash -c "$CLI_PROBE" _ sealed "$path"
+done
+# Alla radice solo le directory delle CLI, le voci sigillate e quelle di AGENT_HOME_ALLOWED, del
+# loro tipo: una voce nuova è ciò che un turno ha lasciato, o che una CLI crea e la lista non ha.
+bad=0
+while IFS= read -r -d '' record; do
+    type=${record%%/*} name=${record#*/}
+    agent_home_entry_known "$name" "$type"
+    case $? in
+        1) fail "$AGENT_HOME/$name non è nella lista AGENT_HOME_ALLOWED delle voci ammesse alla radice della home: un turno vi lascerebbe ciò che i turni dopo leggono (rimuoverla come $AGENT_USER a loop fermo, o aggiungerla alla lista con una PR)"; bad=1 ;;
+        2) fail "$AGENT_HOME/$name è di tipo $type, che la lista AGENT_HOME_ALLOWED non ammette per quel nome (rimuoverla come $AGENT_USER a loop fermo)"; bad=1 ;;
+    esac
+done < <(find "$AGENT_HOME" -mindepth 1 -maxdepth 1 -printf '%y/%f\0' 2>/dev/null)
+[ "$bad" = 1 ] || ok "$AGENT_HOME contiene alla radice solo voci delle liste"
+
+step "cron, at e linger di $AGENT_USER (ADR 0011, D7, #792)"
+# Nessun lavoro che un altro servizio avvia per l'utente degli agent fuori da un turno: crontab e
+# at sono rifiutati nell'unità (NoNewPrivileges=yes, le prove delle unità qui sotto); come secondo
+# strato, i file allow e deny non gli permettono di usarli, le code non hanno suoi lavori, e non ha
+# il linger (il gestore utente di systemd, e i suoi timer, partirebbe senza una sessione).
+case $(jobs_access "$CRON_ALLOW" "$CRON_DENY" "$AGENT_USER" allow) in
+    allow-absent) ok "$AGENT_USER non può usare cron: $CRON_ALLOW non lo nomina" ;;
+    deny-named) ok "$AGENT_USER non può usare cron: $CRON_DENY lo nomina" ;;
+    allow-named) fail "$AGENT_USER può usare cron: $CRON_ALLOW lo nomina, e un turno lascerebbe comandi che cron esegue dopo, fuori dalla sua unità (toglierlo a mano)" ;;
+    deny-absent) fail "$AGENT_USER può usare cron: $CRON_DENY non lo nomina, e un turno lascerebbe comandi che cron esegue dopo, fuori dalla sua unità (setup-agent-user.sh lo aggiunge)" ;;
+    *) fail "$AGENT_USER può usare cron: né $CRON_ALLOW né $CRON_DENY esistono, e un turno lascerebbe comandi che cron esegue dopo, fuori dalla sua unità (setup-agent-user.sh lo mette in $CRON_DENY)" ;;
+esac
+case $(jobs_access "$AT_ALLOW" "$AT_DENY" "$AGENT_USER" deny) in
+    allow-absent) ok "$AGENT_USER non può usare at: $AT_ALLOW non lo nomina" ;;
+    deny-named) ok "$AGENT_USER non può usare at: $AT_DENY lo nomina" ;;
+    none) ok "$AGENT_USER non può usare at: né $AT_ALLOW né $AT_DENY esistono, e at ammette solo root" ;;
+    allow-named) fail "$AGENT_USER può usare at: $AT_ALLOW lo nomina, e un turno lascerebbe comandi che at esegue dopo, fuori dalla sua unità (toglierlo a mano)" ;;
+    *) fail "$AGENT_USER può usare at: $AT_DENY non lo nomina, e un turno lascerebbe comandi che at esegue dopo, fuori dalla sua unità (setup-agent-user.sh lo aggiunge)" ;;
+esac
+jobs=$(queued_jobs "$AGENT_USER")
+if [ -n "$jobs" ]; then
+    while IFS= read -r job; do
+        fail "$job è un lavoro di $AGENT_USER in coda, che cron o at eseguirebbero fuori da un turno (toglierlo a loop fermo: crontab -r -u $AGENT_USER per la crontab, atq e atrm per at)"
+    done <<<"$jobs"
+else
+    ok "nessun lavoro di $AGENT_USER nelle code di cron e at"
+fi
+linger=$(host_path "$LINGER_DIR/$AGENT_USER")
+if [ -e "$linger" ] || [ -L "$linger" ]; then
+    fail "$AGENT_USER ha il linger ($LINGER_DIR/$AGENT_USER): il suo gestore utente di systemd, con i suoi timer, gira senza una sessione (setup-agent-user.sh lo toglie con loginctl disable-linger)"
+else
+    ok "$AGENT_USER senza linger"
+fi
 
 step "sudoers dell'utente degli agent ($AGENT_SUDOERS_FILE)"
 check_sudoers "$AGENT_SUDOERS_FILE" sudoers-agent setup-agent-user.sh

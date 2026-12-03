@@ -380,11 +380,13 @@ TEXTS = Catalog(
                           'story covers the turn. A new head does not stay suspended in silence: '
                           'its advisory review is tried again and, if refused, reported with '
                           'another escalation.'),
-        'cli_state': ('\n\nThe directories of the CLIs of the agent user hold an entry devloop '
-                      'does not admit (#517). With the loop stopped, the operator removes it as '
-                      'the agent user and looks for the turn or the tests that wrote it, or adds '
-                      'it to the list with a PR, as in `ops/host/migrate.md`, section "Directory '
-                      'delle CLI con lo sticky bit (#517)".'),
+        'cli_state': ('\n\nThe directories of the CLIs of the agent user, or the root of its '
+                      'home, hold an entry devloop does not admit (#517, #792). With the loop '
+                      'stopped, the operator removes it as the agent user and looks for the turn '
+                      'or the tests that wrote it, or adds it to the list with a PR, as in '
+                      '`ops/host/migrate.md`, sections "Directory delle CLI con lo sticky bit '
+                      '(#517)" and "La home sigillata e cron e at dell\'utente degli agent '
+                      '(#792)".'),
         'worktree_config': ('\n\nThe working directory of the turn holds configuration of the '
                             'agent CLIs that devloop could not move out of it (advisory '
                             'GHSA-3xpr-v9h8-27jh). With the loop stopped, the operator removes '
@@ -614,11 +616,12 @@ TEXTS = Catalog(
                           'storia non copre il turno. Una nuova head non resta sospesa in '
                           'silenzio: la sua review consultiva viene ritentata e, se rifiutata, '
                           'segnalata con un\'altra escalation.'),
-        'cli_state': ('\n\nLe directory delle CLI dell\'utente degli agent contengono una voce '
-                      'che devloop non ammette (#517). A loop fermo, l\'operatore la rimuove come '
-                      'utente degli agent e cerca il turno o i test che l\'hanno scritta, oppure '
-                      'la aggiunge alla lista con una PR, come in `ops/host/migrate.md`, sezione '
-                      '"Directory delle CLI con lo sticky bit (#517)".'),
+        'cli_state': ('\n\nLe directory delle CLI dell\'utente degli agent, o la radice della '
+                      'sua home, contengono una voce che devloop non ammette (#517, #792). A loop '
+                      'fermo, l\'operatore la rimuove come utente degli agent e cerca il turno o i '
+                      'test che l\'hanno scritta, oppure la aggiunge alla lista con una PR, come '
+                      'in `ops/host/migrate.md`, sezioni "Directory delle CLI con lo sticky bit '
+                      '(#517)" e "La home sigillata e cron e at dell\'utente degli agent (#792)".'),
         'worktree_config': ('\n\nLa directory di lavoro del turno contiene configurazione delle '
                             'CLI degli agent che devloop non è riuscito a spostare (advisory '
                             'GHSA-3xpr-v9h8-27jh). A loop fermo, l\'operatore la rimuove dal '

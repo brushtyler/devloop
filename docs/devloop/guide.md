@@ -1542,7 +1542,7 @@ next to the review; one for the trust policy gets none (#434, see
 | `review_level`, `level_zero` | Not enough independent reviewers; a level-0 head that cannot be promoted | Yes |
 | `sync_sensitive`, `protected_paths` | A sync conflict on a sensitive or operator-only path; a change to `protected_paths` | Yes |
 | `instruction_files` | A fix or a sync whose turn changed, added or removed an [instruction file of the agent CLIs](#merge-modes): devloop set them back as the turn found them and pushed nothing of the turn | Yes |
-| `tests_failed`, `blocked`, `interrupted`, `unattributable`, `lost_meta`, `inconsistent`, `configuration`, `failure` | Tests still failing (or no change), an agent that declared itself blocked, an interrupted implementation, findings without an owner, a lost PR marker, an inconsistent PR state, a configuration to decide (a turn refused for an entry of the directories of the CLIs that is not in the [list](#agent-user), #517, also in a sync), a `gh`, git or dispatcher error (a push the remote refused, for its permissions, the rules of the branch or a conflict, included) | Yes |
+| `tests_failed`, `blocked`, `interrupted`, `unattributable`, `lost_meta`, `inconsistent`, `configuration`, `failure` | Tests still failing (or no change), an agent that declared itself blocked, an interrupted implementation, findings without an owner, a lost PR marker, an inconsistent PR state, a configuration to decide (a turn refused for an entry of the directories of the CLIs, #517, or of the root of the home of the agent user, #792, that is not in the [list](#agent-user), also in a sync), a `gh`, git or dispatcher error (a push the remote refused, for its permissions, the rules of the branch or a conflict, included) | Yes |
 | `host_tests` | Local tests that fail on the base commit of the branch too, but pass in the CI of that commit: a [failure of the host](#tests-red-on-the-base-too), not of `main` | Yes |
 | `prepare_failed` | The step that [prepares a worktree](reference.md#preparing-the-worktree) (`[prepare] cmd`, #696) failed or reached its time limit, before a turn or a test | Yes |
 | `receipt_conflict` | The [receipt of the PR](protocol.md#pr-receipt) contradicts the markers at its promotion | Yes |
@@ -3742,7 +3742,7 @@ a host already in service is in
   CLIs are root's, and `devloop-agent` writes only its credentials, sessions, caches and logs.
   Its home is root's and sticky (`1770`, its group): it creates the state and cache entries of
   the CLIs there (such as `~/.claude.json`, which stays its own) but cannot rename nor remove
-  root's. `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config` and
+  root's, such as the sealed files of the shell and of start-up (#792, below). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config` and
   `~/.gemini/antigravity-cli` are the same
   (#517, decision of the operator): root's, of its group, `1770`, so the CLIs save their logins
   with a temporary file and a `rename` (`.credentials.json` of claude, `auth.json` of codex with
@@ -3781,8 +3781,34 @@ a host already in service is in
   `AGENT_CLI_LINKS` in `ops/lib.sh`), or a sealed one that `devloop-agent` made, refuses the turn before its CLI starts, with an
   escalation `configuration` to the operator that names the entry (also in a sync, and when the
   chain of models wraps it); a listing that fails refuses it too. `[agent_user] cli_denied` in
-  the overlay may take entries away from the list ([reference](reference.md#agent-user)), never
-  add one: a new entry goes through a pull request.
+  the overlay may take entries away from this list, `CLI_ALLOWED`
+  ([reference](reference.md#agent-user)), never add one: a new entry goes through a pull
+  request.
+- The root of the home of `devloop-agent` (#792, [ADR
+  0011](../adr/0011-turni-in-unita-systemd-temporanee.md), D6) is closed the same way, with
+  lists of its own. The files of the shell and of start-up (`HOME_SEALED` in
+  `devloop/agentuser.py`, `AGENT_HOME_SEALED` in `ops/lib.sh`: `~/.profile`, `~/.bashrc` and
+  the other files of bash and zsh, `~/.inputrc`, `~/.pam_environment`, `~/.gitconfig`, the
+  whole `~/.config`, `~/.ssh`, the configuration of npm, yarn, pip, curl and wget) are sealed
+  as the entries of `CLI_SEALED`: root's, not writable by `devloop-agent`, a placeholder of
+  root of their type where missing, made by the setup script. Besides them, the directories of
+  the CLIs and `~/.local`, the root of the home may hold only the entries of another list
+  (`HOME_ALLOWED` in `devloop/agentuser.py`, `AGENT_HOME_ALLOWED` in `ops/lib.sh`: the state of
+  Claude Code, the caches of the CLIs and of the tests, the histories of the interactive
+  sessions), of their type, never a link. At the start, in `ops/host/check-host.sh` and before
+  every turn, devloop lists the root of the home as `devloop-agent` with the directories of the
+  CLIs: an entry not in the lists or of another type, or a directory of the CLIs or a sealed
+  entry that is not root's (a file of the shell a turn made where its placeholder was missing),
+  refuses the turn before its CLI starts, with the same escalation `configuration`.
+  `cli_denied` does not touch this list; a new entry goes through a pull request, in both lists.
+- `cron`, `at` and the linger of `devloop-agent` (#792, ADR 0011, D7): with the turn units,
+  `NoNewPrivileges=yes` already refuses `crontab` and `at`. As a second layer, the setup script
+  writes `devloop-agent` in the `deny` files of `cron` and `at` and turns off its linger (with
+  it, its user manager of systemd and its timers would run without a session), and reports the
+  `allow` files that name it and its jobs in the queues; `check-host.sh` reports as an error an
+  agent user that may use `cron` or `at`, a crontab or a job of `at` of it, and its linger. The
+  details are in the [reference](reference.md#turn-units), the host step in
+  [ops/host/migrate.md](../../ops/host/migrate.md#la-home-sigillata-e-cron-e-at-dellutente-degli-agent-792).
 - What a CLI may read again as context in a later session (#517): the memories, knowledge and
   summaries of agy (`brain`, `implicit`, `builtin`, `conversation_summaries.db*` and
   `jetbox_summaries_proto.pb*` of `~/.gemini/antigravity-cli`), which no known setting of agy
