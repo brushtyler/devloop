@@ -140,12 +140,14 @@ The codebase consists of `devloop/` (the dispatcher) and `core/` (pure budget va
 | **Operator** | [Operator guide](docs/devloop/guide.md), [Reference](docs/devloop/reference.md), [devloop index](docs/devloop.md) | Daily loop, labels, `/devloop` commands, merge modes, escalations, configuration keys, review levels, identities |
 | **Installer & host ops** | [Quick start](docs/devloop/quickstart.md), [Ops guide](ops/README.md) (IT), [Host migrations](ops/host/migrate.md) (IT) | New project setup, VM installation, multi-project hosts, GitHub Apps, host steps |
 | **Roles** | [Supervisor](docs/devloop/roles/supervisor.md), [Coordinator](docs/devloop/roles/coordinator.md), [Host agent](docs/devloop/roles/host.md), [ADR 0002](docs/adr/0002-ruoli-e-responsabilita.md) (IT) | Role boundaries, responsibilities, and operational runbooks |
-| **Developers** | [Development guide](docs/development.md), [Architecture](docs/architecture.md), [Protocol](docs/devloop/protocol.md), [AGENTS.md](AGENTS.md) (IT) | Components (`devloop/`, `core/`), ports and adapters, tests, CI, markers and records, agent rules |
+| **Developers** | [Development guide](docs/development.md), [Self-hosting](docs/self-hosting.md), [Architecture](docs/architecture.md), [Protocol](docs/devloop/protocol.md), [AGENTS.md](AGENTS.md) (IT) | Components (`devloop/`, `core/`), self-hosting, ports and adapters, tests, CI, markers and records, agent rules |
 | **Decisions** | [ADR index](docs/adr/README.md) (IT) | Architecture decision records in force |
 
 ## Developing devloop
 
-Read the [development guide](docs/development.md): the test suite (`scripts/run-tests.py`) and how to run a single module, the documentation tests, the CI, the `[docs.map]` rule that keeps documents in step with the code, and the pinned controller.
+devloop is developed by devloop itself under the project owner's direction (issues, priorities, ADRs, and reserved merges), implementing, reviewing, and merging its own code from a pinned copy. See [How devloop develops itself](docs/self-hosting.md) for the model, safeguards, and limits.
+
+Read the [development guide](docs/development.md): the test suite (`scripts/run-tests.py`) and how to run a single module, the documentation tests, the CI, and the `[docs.map]` rule that keeps documents in step with the code.
 
 ```bash
 python3 scripts/run-tests.py                             # the whole suite, what CI runs

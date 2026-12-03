@@ -1,8 +1,9 @@
 # Developing devloop
 
 This guide is for anyone who changes this repository, people or agents. It covers the test suite,
-the documentation tests, the CI, the rule that keeps documents in step with the code, and how
-devloop runs on its own code. Agents also follow [AGENTS.md](../AGENTS.md).
+the documentation tests, the CI, and the rule that keeps documents in step with the code. For how
+devloop runs on its own code, see [How devloop develops itself](self-hosting.md). Agents also follow
+[AGENTS.md](../AGENTS.md).
 
 ## Setup
 
@@ -117,11 +118,9 @@ Its format, checks and prompts are in [Documentation map](devloop/reference.md#d
 
 ## The pinned controller
 
-devloop is developed with devloop, so the code that runs must not be the code being changed.
-devloop runs from a read-only copy of one commit of `origin`, made with
-`python3 -m devloop pin <ref>` and started with `scripts/devloop-pinned`, never from the checkout
-it is changing. A merge to `main` changes nothing in the running copy until the next pin. See
-[Run from a pinned installation](devloop/guide.md#run-from-a-pinned-installation).
+devloop develops itself from a pinned, read-only copy of one commit of `origin`, never from the
+checkout it modifies. See [How devloop develops itself](self-hosting.md) for the pinned controller,
+automatic pins after merges, review and path safeguards, host configuration, and limits.
 
 ## Contributing
 

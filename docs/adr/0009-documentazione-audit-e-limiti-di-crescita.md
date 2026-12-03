@@ -1,6 +1,6 @@
 # ADR 0009: secondo audit della documentazione di devloop e struttura con limiti di crescita
 
-- **Stato:** approvato dall'operatore con il merge della PR #756 (2026-12-01), modificato il 2026-12-02 da #789 con le decisioni P9-P13 ([sotto](#decisioni-riservate-alloperatore)); resta aperto il criterio di Q8 (P4) (modificata il 2026-12-02 da #789).
+- **Stato:** approvato dall'operatore con il merge della PR #756 (2026-12-01), modificato il 2026-12-02 da #789 con le decisioni P9-P13 e il 2026-12-03 da #798 con la pagina `docs/self-hosting.md` e il suo limite doppio ([sotto](#decisioni-riservate-alloperatore)); resta aperto il criterio di Q8 (P4) (modificata il 2026-12-03 da #798).
 - **Sostituisce:** l'[ADR 0003](0003-struttura-della-documentazione.md), che all'approvazione riceve solo la riga di stato «superato dall'ADR 0009».
 - **Fase:** design (#755).
 - **Data:** 2026-12-01.
@@ -29,7 +29,7 @@
   - **per i ruoli** il runbook intero è il primo messaggio di ogni sessione (ops/host/start-role.sh:226-254): il coordinatore parte con 59 KB di istruzioni, quasi metà del limite del kernel oltre il quale `start-role.sh` rifiuta di avviare la sessione (ops/host/start-role.sh:256-264, 128 KiB);
   - **per la coerenza** convivono frasi valide e superate, la stessa regola scritta in più posti con parole diverse, e descrizioni che presuppongono un solo assetto dei ruoli (#751).
 
-Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. **Sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera della documentazione, e riprende dall'ADR 0003 ciò che resta valido. Le scelte che spettano all'operatore sono in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore), decise il 2026-12-01, con l'approvazione dell'ADR nel merge della PR #756, e il 2026-12-02 (P9-P13, con #789), salvo il criterio di Q8 (P4), ancora aperto (modificata il 2026-12-02 da #789). L'attuazione si fa dopo, con issue separate (sezione 5).
+Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive nessun documento esistente**, salvo la sua riga nell'indice degli ADR. **Sostituisce l'ADR 0003**: la sezione 3 descrive la struttura intera della documentazione, e riprende dall'ADR 0003 ciò che resta valido. Le scelte che spettano all'operatore sono in [Decisioni riservate all'operatore](#decisioni-riservate-alloperatore), decise il 2026-12-01, con l'approvazione dell'ADR nel merge della PR #756, il 2026-12-02 (P9-P13, con #789) e il 2026-12-02 e 2026-12-03 (#798), salvo il criterio di Q8 (P4), ancora aperto (modificata il 2026-12-03 da #798). L'attuazione si fa dopo, con issue separate (sezione 5).
 
 ## Metodo
 
@@ -213,7 +213,8 @@ Non restano: i nomi pubblici (decisione 3), che ha deciso l'ADR 0007; le righe s
 | Operatore, agent dell'host | `ops/README.md` e `docs/devloop/quickstart.md` | **L'unico posto delle procedure dell'host**: installazione nuova, progetto nuovo, più progetti, servizi dei ruoli | 12.000 e 5.000 parole | 19.879 e 4.961 |
 | Agent dell'host | `ops/host/migrate.md` | Solo passi sull'host, con uno schema fisso: perché, prima, comandi, verifica, rollback; i passi già applicati su ogni host servito ridotti a una riga con il rimando al commit che conteneva il testo intero (P4) | 1.500 parole per sezione | 39.535 in tutto |
 | Ruoli | Runbook: parte comune più parte del ruolo, composte da `start-role.sh` nel primo messaggio (P6) | Solo ciò che il ruolo deve fare, per assetto (con e senza coordinatore, #751); ogni spiegazione è un rimando | Primo messaggio composto: 32 KiB, un quarto del limite del kernel; parte del ruolo: 3.000 parole | 59 KB e 39 KB, ciascuno da solo |
-| Sviluppatori | `docs/development.md` e la sezione "Developing devloop" del README (P7) | Test, test della documentazione, CI, mappa, controller fissato | Il tetto di oggi (Q1) | 1.199 |
+| Sviluppatori | `docs/development.md` e la sezione "Developing devloop" del README (P7) | Test, test della documentazione, CI, mappa, rimando a `docs/self-hosting.md` (modificata il 2026-12-03 da #798) | Il tetto di oggi (Q1) | 1.199 |
+| Chi vuole capire il modello, sviluppatori | `docs/self-hosting.md` | Come devloop sviluppa sé stesso, al presente: chi fa cosa, controller fissato, pin dopo un merge, regole che una PR non può cambiare per sé, configurazione sull'host, passi sull'host e manutenzione, limiti; niente storia, solo il rimando agli ADR 0001, 0006 e 0007 (modificata il 2026-12-03 da #798) | Doppio, in parole (sezione 4.5): soft 1.500, hard 2.000 | nuova (#798) |
 | Sviluppatori | `docs/architecture.md` | Componenti, porte e adattatori, confine di devloop | Il tetto di oggi (Q1) | 2.278 |
 | Decisioni | `docs/adr/` | Le decisioni in vigore, con i motivi che servono a leggerle. Una decisione che cambia si riscrive sul posto, con una riga «modificata il … da #NNN»; un cambio sostanziale è un ADR nuovo che sostituisce il vecchio, marcato con la riga di stato «superato dall'ADR NNNN» (sezione 4.1) | Nessuno fisso; la sezione 2.5 per quelli da riscrivere | 8.517, 12.274 e 11.481 per gli ADR 0002, 0005 e 0006 |
 
@@ -344,6 +345,10 @@ Decise dall'operatore il 2026-12-02, con l'[issue #789](https://github.com/brush
 
 12. **P12, i valori del limite del README.** Soft limit 1.500 parole, hard limit 2.000 (sezione 4.5): il doppio del README di oggi (738 parole) per il contenuto che la sua riga nella sezione 3 chiede, e un margine di un terzo fra i due limiti. Scartati: soft 1.200 e hard 1.600, che rischiano la revisione già alla prima riscrittura; soft 2.000 e hard 3.000, che porterebbero il README a quasi un terzo della guida breve.
 13. **P13, lo schema soft/hard per gli altri documenti.** Non vale per i tetti di Q1, che possono solo scendere; vale per i limiti finali di Q11, con l'hard limit uguale al valore della sezione 3 e il soft limit all'80% di esso (sezione 4.5). Scartati: lo schema solo per il README; un soft limit anche sotto i tetti di Q1, che segnalerebbe ogni PR.
+
+Decise dall'operatore il 2026-12-02 e il 2026-12-03, con i commenti sull'issue #798 ([sede della pagina](https://github.com/brushtyler/devloop/issues/798#issuecomment-7362514786) e [limite doppio](https://github.com/brushtyler/devloop/issues/798#issuecomment-7379547393)) (modificata il 2026-12-03 da #798):
+
+14. **Pagina sul self-hosting (`docs/self-hosting.md`).** Pagina nuova nella sezione 3, con limite doppio in parole come il README (sezione 4.5): soft limit 1.500 parole, hard limit 2.000, controllato dal test dei limiti di dimensione. La sezione "The pinned controller" di `docs/development.md` diventa un rimando alla pagina. Scartate: sezione dentro `docs/development.md`; soli rimandi senza testo nuovo.
 
 Restano **aperti**, e chi li incontra li tratta come decisioni dell'operatore ancora da prendere (modificata il 2026-12-02 da #789):
 

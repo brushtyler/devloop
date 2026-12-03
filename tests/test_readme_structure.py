@@ -1,7 +1,8 @@
 """The README presents devloop to newcomers and indexes its documentation (ADR 0009, Q16, #790).
 
-Its length is guarded by ADR 0009's dual word limit (section 4.5, P10 and P12): passing with a
-warning line above ``SOFT_WORD_LIMIT``, and failing above ``HARD_WORD_LIMIT``.
+The lengths of ``README.md`` and ``docs/self-hosting.md`` (#798) are guarded by ADR 0009's dual
+word limit (section 4.5, P10 and P12): passing with a warning line above ``SOFT_WORD_LIMIT``, and
+failing above ``HARD_WORD_LIMIT``.
 """
 import io
 import re
@@ -20,8 +21,12 @@ README = docs.ROOT / 'README.md'
 # The example of devloop's own project file, whose [prompts] instructions name a README section.
 PROJECT = docs.ROOT / 'ops' / 'host' / 'devloop' / 'project.toml'
 DEVELOPMENT = 'docs/development.md'
+SELF_HOSTING = 'docs/self-hosting.md'
+SELF_HOSTING_PATH = docs.ROOT / SELF_HOSTING
 SOFT_WORD_LIMIT = 1500
 HARD_WORD_LIMIT = 2000
+SELF_HOSTING_SOFT_WORD_LIMIT = 1500
+SELF_HOSTING_HARD_WORD_LIMIT = 2000
 _HOST_PATH = re.compile(r'(?:^|[\s`("\'])/(?:home|etc|var/lib|usr/local/lib|run|root)/')
 
 
@@ -66,6 +71,22 @@ class WordLimitTests(unittest.TestCase):
                       f'{HARD_WORD_LIMIT} (soft {SOFT_WORD_LIMIT})', str(ctx.exception))
         self.assertEqual(buf.getvalue(), '')
 
+    def test_word_limit_reports_the_given_document_name(self):
+        buf = io.StringIO()
+        check_word_limit(self, ' '.join(['word'] * (SELF_HOSTING_SOFT_WORD_LIMIT + 1)),
+                         soft=SELF_HOSTING_SOFT_WORD_LIMIT, hard=SELF_HOSTING_HARD_WORD_LIMIT,
+                         name=SELF_HOSTING, stream=buf)
+        self.assertIn(f'{SELF_HOSTING}: {SELF_HOSTING_SOFT_WORD_LIMIT + 1} words, over the soft '
+                      f'limit of {SELF_HOSTING_SOFT_WORD_LIMIT} '
+                      f'(hard {SELF_HOSTING_HARD_WORD_LIMIT})', buf.getvalue())
+        with self.assertRaises(AssertionError) as ctx:
+            check_word_limit(self, ' '.join(['word'] * (SELF_HOSTING_HARD_WORD_LIMIT + 1)),
+                             soft=SELF_HOSTING_SOFT_WORD_LIMIT, hard=SELF_HOSTING_HARD_WORD_LIMIT,
+                             name=SELF_HOSTING, stream=io.StringIO())
+        self.assertIn(f'{SELF_HOSTING}: {SELF_HOSTING_HARD_WORD_LIMIT + 1} words, over the hard '
+                      f'limit of {SELF_HOSTING_HARD_WORD_LIMIT} '
+                      f'(soft {SELF_HOSTING_SOFT_WORD_LIMIT})', str(ctx.exception))
+
     def test_soft_limit_warning_is_visible_in_unittest_and_run_tests(self):
         expected = (f'README.md: {SOFT_WORD_LIMIT + 1} words, over the soft limit of '
                     f'{SOFT_WORD_LIMIT} (hard {HARD_WORD_LIMIT})')
@@ -96,6 +117,12 @@ class WordLimitTests(unittest.TestCase):
 class ReadmeStructureTests(unittest.TestCase):
     def test_the_readme_stays_within_its_word_limits(self):
         check_word_limit(self, README.read_text(encoding='utf-8'))
+
+    def test_the_self_hosting_page_stays_within_its_word_limits(self):
+        check_word_limit(self, SELF_HOSTING_PATH.read_text(encoding='utf-8'),
+                         soft=SELF_HOSTING_SOFT_WORD_LIMIT,
+                         hard=SELF_HOSTING_HARD_WORD_LIMIT,
+                         name=SELF_HOSTING)
 
     def test_the_readme_presents_devloop_without_history(self):
         text = README.read_text(encoding='utf-8')
@@ -152,7 +179,12 @@ class ReadmeStructureTests(unittest.TestCase):
         # ADR 0009, Q3 (#797): the section is "Developing devloop", the name the project file
         # gives in [prompts] instructions.
         developing = docs.plan_section('README.md', 'Developing devloop', root=docs.ROOT)
-        docs.assert_documented(self, developing, ['(docs/development.md)'])
+        docs.assert_documented(self, developing, [
+            'devloop is developed by devloop',
+            "project owner's direction",
+            '(docs/self-hosting.md)',
+            '(docs/development.md)',
+        ])
         self.assertNotIn('## Developing SSDLC', README.read_text(encoding='utf-8'))
         project = tomllib.loads(PROJECT.read_text(encoding='utf-8'))
         self.assertIn('the README section "Developing devloop"', project['prompts']['instructions'])
@@ -168,11 +200,55 @@ class ReadmeStructureTests(unittest.TestCase):
             'Documents follow the code': ['[docs.map]', '#203',
                                           'Who changes a mapped file updates its documents',
                                           'blocking finding'],
-            'The pinned controller': ['python3 -m devloop pin <ref>', 'scripts/devloop-pinned'],
+            'The pinned controller': ['(self-hosting.md)'],
         }
         for heading, phrases in sections.items():
             docs.assert_documented(self, docs.plan_section(DEVELOPMENT, heading, root=docs.ROOT),
                                    phrases)
+
+    def test_the_self_hosting_page_is_linked_and_covers_its_scope(self):
+        # Issue #798 (ADR 0009): dedicated self-hosting page, present tense, no history,
+        # linked from README.md and docs/development.md, with ADR 0001/0006/0007 pointers.
+        self.assertIn(SELF_HOSTING, docs.user_facing_docs().names)
+        text = SELF_HOSTING_PATH.read_text(encoding='utf-8')
+        self.assertEqual(text.splitlines()[0], '# How devloop develops itself')
+        self.assertIsNone(_HOST_PATH.search(text), f'{SELF_HOSTING} must not contain real host paths')
+        sections = {
+            'Who does what': ['agent:ready', 'docs/adr/', 'independent reviewers',
+                              'Supervisor', 'Coordinator',
+                              '(adr/0002-ruoli-e-responsabilita.md)'],
+            'The pinned controller': ['python3 -m devloop pin <ref>', 'scripts/devloop-pinned',
+                                      'read-only copy', 'smoke test',
+                                      '(devloop/guide.md#run-from-a-pinned-installation)'],
+            'Pinning after a merge': ['[pin] auto', 'devloop/', 'core/',
+                                      'sensitive_path_lists', 'auto = false',
+                                      '(devloop/guide.md#pin-after-a-merge)'],
+            'Rules a PR cannot change for itself': [
+                'devloop/config.toml', 'devloop/schemas/', 'devloop/prompts/',
+                'sensitive_paths', 'protected_paths', 'operator_only_paths',
+                'two independent reviewers',
+                '(devloop/guide.md#changes-to-the-trust-policy)',
+            ],
+            'Host configuration, host steps, and maintenance': [
+                'ops/host/devloop/project.toml', 'ops/host/devloop/overlay.toml',
+                'ops/host/migrate.md', 'host_step', 'maintenance start',
+                '(devloop/reference.md#project-file)',
+                '(devloop/guide.md#the-maintenance-of-the-host)',
+            ],
+            'Limits': [
+                'Agent reviews do not replace operator judgment',
+                'smoke test is not full runtime verification',
+                'Prompt injection', 'Host isolation boundaries',
+                '(devloop/guide.md#limits)',
+            ],
+        }
+        for heading, phrases in sections.items():
+            docs.assert_documented(self, docs.plan_section(SELF_HOSTING, heading, root=docs.ROOT),
+                                   phrases)
+        for adr in ('adr/0001-prodotto-unico-fasi-su-tracker.md',
+                    'adr/0006-devloop-su-altri-repository.md',
+                    'adr/0007-da-ssdlc-a-devloop.md'):
+            self.assertIn(adr, text)
 
     def test_the_minimum_python_version_is_declared(self):
         # Issue #736: Python 3.11 is the minimum supported version, in the README, in the
