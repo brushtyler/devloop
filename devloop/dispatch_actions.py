@@ -685,10 +685,12 @@ class ActionsMixin:
         # The implementer is chosen at the takeover (ADR 0005, D7, #407) and recorded in the
         # request and in the PR marker: a choice made later does not change it. The
         # constraints of the choice (ADR 0012, section 3.7), the readiness check's included, are
-        # those of ``choice.check``, checked again here on the record in effect.
+        # those of ``choice.check``, checked again here on the record in effect. The runtime
+        # default of the project (ADR 0012, P12-5) comes after the choice for the issue and
+        # before the area map.
         key, why, problem, chosen_from = implementer_decision(
             cfg, issue.get('labels') or [], issue['labeled'], issue['admitters'],
-            in_effect(records or []))
+            in_effect(records or []), self._runtime_implementer())
         if problem:
             return self._escalate(number, TEXTS.texts(cfg.language)('no_implementer',
                                                                     problem=problem),

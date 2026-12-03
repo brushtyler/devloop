@@ -64,8 +64,8 @@ TEXTS = Catalog(
         'chosen': ('{how}. Scope: only #{issue}. devloop shows the choice with the label '
                    '`{label}`.'),
         'default': ('{how}. Scope: only #{issue}. The takeover chooses the implementer as for any '
-                    'issue: an area label of `[roles.implementers]`, otherwise '
-                    '`roles.implementer`.'),
+                    'issue: the runtime default of the project, if any, otherwise an area label '
+                    'of `[roles.implementers]`, otherwise `roles.implementer`.'),
         'reason': 'Reason: {reason}',
         'removed': ('devloop removed the `impl:` labels that do not show the choice in effect: '
                     '{labels}.'),
@@ -110,7 +110,8 @@ TEXTS = Catalog(
         'chosen': ('{how}. Portata: solo per #{issue}. devloop mostra la scelta con la label '
                    '`{label}`.'),
         'default': ('{how}. Portata: solo per #{issue}. La presa in carico sceglie l\'implementer '
-                    'come per ogni issue: una label d\'area di `[roles.implementers]`, altrimenti '
+                    'come per ogni issue: il default a runtime del progetto, se c\'è, altrimenti '
+                    'una label d\'area di `[roles.implementers]`, altrimenti '
                     '`roles.implementer`.'),
         'reason': 'Motivo: {reason}',
         'removed': ('devloop ha tolto le label `impl:` che non mostrano la scelta in vigore: '

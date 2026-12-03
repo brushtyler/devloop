@@ -22,6 +22,9 @@ from .acceptance import render_map
 from .agentchoice import KIND as AGENT_CHOICE
 from .agentchoice import response as agent_choice_response
 from .agentchoice import valid as valid_agent_choice
+from .agentdefault import KIND as AGENT_DEFAULT
+from .agentdefault import response as agent_default_response
+from .agentdefault import valid as valid_agent_default
 from .authorization import AUTHORIZE_COMMAND, PRIORITIES
 from .authorization import OUTCOMES as AUTHORIZE_OUTCOMES
 from .config import INSTALL_ROOT
@@ -941,7 +944,9 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
           'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
           # The implementer (P12-2) and the reviewers (P12-3) of ADR 0012.
-          AGENT_CHOICE: lambda r: valid_agent_choice(r) or valid_reviewer_choice(r)}
+          AGENT_CHOICE: lambda r: valid_agent_choice(r) or valid_reviewer_choice(r),
+          # The runtime default of the project (P12-5 of ADR 0012).
+          AGENT_DEFAULT: valid_agent_default}
 
 
 def read_marker(text, kind):
@@ -1549,6 +1554,18 @@ def render_agent_choice(record, current, removed=(), language=ENGLISH):
     return publishable(dispatcher_header() + '\n'
                        + agent_choice_response(record, current, removed, language),
                        AGENT_CHOICE, record)
+
+
+def render_agent_default(record, *, current=(), replaces=None, cause_text='',
+                         language=ENGLISH):
+    """The dispatcher's answer on ``[report] issue`` to a command that chooses the runtime
+    default of the implementer or of the reviewers of the project, or the notice that one lapsed
+    (ADR 0012, P12-5), with its ``agent-default`` record (``agentdefault.response``). In
+    ``language``."""
+    return publishable(dispatcher_header() + '\n'
+                       + agent_default_response(record, current=current, replaces=replaces,
+                                                cause_text=cause_text, language=language),
+                       AGENT_DEFAULT, record)
 
 
 def render_reviewer_choice(record, records, base=None, changes=(), language=ENGLISH):

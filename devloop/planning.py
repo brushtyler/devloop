@@ -11,7 +11,8 @@ these names: import them from here.
 from dataclasses import dataclass, field, replace
 
 from .budget import BUDGET
-from .choice import AREA, COMMAND, CONFIGURED, DEFAULT, IMPLEMENTER, LABEL, PREFLIGHT, check
+from .choice import (AREA, COMMAND, CONFIGURED, DEFAULT, IMPLEMENTER, LABEL, PREFLIGHT, RUNTIME,
+                     check)
 from .config import IMPLEMENTER_LABEL
 from .i18n import ENGLISH, Catalog
 from .policy import PARALLEL_CANCEL, SEQUENTIAL, receipt_of
@@ -27,6 +28,8 @@ TEXTS = Catalog(
         'why_label': 'label `{label}`',
         'why_command': 'command `/devloop agent implementer` of `{by}`',
         'why_area': 'area labels {labels}',
+        'why_runtime': ('runtime default of the project, `/devloop agent implementer` of `{by}` '
+                        'on the issue of the summary'),
         'not_configured': ('the label `{label}` chooses the implementer `{agent}`, which is not '
                            'configured'),
         'command_not_configured': ('the implementer chosen for the issue (`{agent}`, {why}) is '
@@ -57,7 +60,9 @@ TEXTS = Catalog(
         'why_label': 'label `{label}`',
         'why_command': 'comando `/devloop agent implementer` di `{by}`',
         'why_area': 'label di area {labels}',
-        'not_configured': ('la label `{label}` sceglie l\'implementer `{agent}`, che non è '
+        'why_runtime': ('default a runtime del progetto, `/devloop agent implementer` di `{by}` '
+                        'sull\'issue del riassunto'),
+        'not_configured':('la label `{label}` sceglie l\'implementer `{agent}`, che non è '
                            'configurato'),
         'command_not_configured': ('l\'implementer scelto per l\'issue (`{agent}`, {why}) non è '
                                    'configurato'),
@@ -449,23 +454,25 @@ def issue_priority(labels, events, trusted_users, priority_labels=()):
     return min(valid, key=PRIORITY_RANK.__getitem__, default='normal')
 
 
-def implementer_choice(cfg, labels, labeled, admitters, record=None):
+def implementer_choice(cfg, labels, labeled, admitters, record=None, runtime=None):
     """``(key, why, problem)``: the implementer of an issue at its takeover (ADR 0005, D7,
     #407), how it was chosen, and ``problem`` ('' when there is none, else why the choice is
     the operator's, as a ``configuration`` escalation, and ``key`` None). See
     ``implementer_decision``, which also gives the source of the choice."""
-    return implementer_decision(cfg, labels, labeled, admitters, record)[:3]
+    return implementer_decision(cfg, labels, labeled, admitters, record, runtime)[:3]
 
 
-def implementer_decision(cfg, labels, labeled, admitters, record=None):
+def implementer_decision(cfg, labels, labeled, admitters, record=None, runtime=None):
     """``(key, why, problem, source)``: ``implementer_choice`` and the source of the choice
-    (``choice.COMMAND``, ``LABEL``, ``AREA`` or ``DEFAULT``; '' with a problem), for the PR's
-    marker and ``devloop status`` (ADR 0012, P12-1).
+    (``choice.COMMAND``, ``LABEL``, ``RUNTIME``, ``AREA`` or ``DEFAULT``; '' with a problem),
+    for the PR's marker and ``devloop status`` (ADR 0012, P12-1).
 
     The choice for the issue is the dispatcher's ``agent-choice`` record in effect
     (``record``, ADR 0012, P12-2), the only data read for it: its key prevails, with its
     source, ``command`` or ``label``. The ``impl:`` labels are its projection and are not read
-    here. Without a record, or with one that chose the default, the area labels of
+    here. Without a record, or with one that chose the default, the runtime default of the
+    project (``runtime``, the entry of ``agentdefault.Store`` in force, P12-5, clarification 1
+    of the operator), which takes the place of the area map too; then the area labels of
     ``[roles.implementers]``, then ``roles.implementer``. An area label counts only while the
     issue has it and its latest ``labeled`` event (``labeled``: ``(label, login, at)``, oldest
     first) comes from one of ``admitters`` (``label_admitters``: the trusted users, and the
@@ -491,6 +498,9 @@ def implementer_decision(cfg, labels, labeled, admitters, record=None):
         else:
             label = f'{IMPLEMENTER_LABEL}{key.removesuffix("-implementer")}'
             source, why = LABEL, t('why_label', label=label)
+    elif runtime and runtime.get('keys'):
+        key, source = runtime['keys'][0], RUNTIME
+        why = t('why_runtime', by=runtime.get('by'))
     elif len(mapped) > 1:
         return None, '', t('many_areas', mapped='; '.join(
             f'{", ".join(f"`{n}`" for n in names)} → `{key}`'
@@ -506,7 +516,7 @@ def implementer_decision(cfg, labels, labeled, admitters, record=None):
         return key, why, '', source
     if verdict.rule == CONFIGURED and label:
         return None, '', t('not_configured', label=label, agent=key), ''
-    if verdict.rule == CONFIGURED and source == COMMAND:
+    if verdict.rule == CONFIGURED and source in (COMMAND, RUNTIME):
         return None, '', t('command_not_configured', agent=key, why=why), ''
     if verdict.rule == PREFLIGHT:
         return None, '', t('same_agent', agent=key, why=why, preflight=cfg.preflight), ''

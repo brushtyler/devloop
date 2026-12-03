@@ -64,6 +64,13 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   file), that of the effective configuration (null, with the ``error``, for one that does not
   load) and the trust keys whose value changed since the previous ``config`` event, each with its
   ``key``, ``old`` and ``new`` value (null when not set). The first one lists every trust key.
+- ``agent_default``: a change of the runtime default of the implementer or of the reviewers of
+  the project (ADR 0012, P12-5, ``agentdefault``), recorded as a change of a trust key: the
+  ``role``, the ``old`` and ``new`` keys (null for the configured default), the ``change``
+  (``chosen``, ``cleared`` or ``lapsed``), its author (``by``) and the ``comment`` of the
+  command on ``[report] issue`` that chose it, and for ``lapsed`` the ``cause``. It is written
+  before the change applies: a change that cannot be recorded does not apply, but a runtime
+  default lapses all the same.
 
 With ``story_identity`` on (#363, ADR 0004, P2-3a) it also holds the stories, the unit of the
 budget:
@@ -155,6 +162,7 @@ LAPSED = 'grant_lapsed'  # an extension no turn used, its first turn refused all
 DELEGATED_MERGE = 'delegated_merge'  # a merge delegated to the supervisor (#486), for its cap
 COORDINATOR_MERGE = 'coordinator_merge'  # a reserved merge of the coordinator (#529), for its cap
 CONFIG = 'config'  # the configuration read at a start or a reload (ADR 0006, T1)
+AGENT_DEFAULT = 'agent_default'  # a change of a runtime default of the project (ADR 0012, P12-5)
 CONFIG_HASHES = ('overlay', 'project', 'effective')
 # A turn's id: its sequence (or, for a legacy one, its number) and 8 hex digits that differ
 # between journals, so that a command written for the turns of a journal since lost never
@@ -1224,6 +1232,29 @@ class TurnJournal:
                 data['error'] = fingerprint['error']
             self._append(CONFIG, data)
             return changes
+
+    # Runtime defaults (ADR 0012, P12-5) --------------------------------------
+    def agent_default(self, role, old, new, *, change, by, comment, cause=''):
+        """Record a change of the runtime default of ``role`` (``AGENT_DEFAULT``): ``old`` and
+        ``new`` the keys before and after (None for the configured default). Raises
+        ``JournalError`` if it cannot be written."""
+        if self.read_only:
+            raise JournalError(f'{self.path}: read-only journal: no runtime default is recorded '
+                               'in it')
+        data = {'role': role, 'old': list(old) if old else None,
+                'new': list(new) if new else None, 'change': change, 'by': by,
+                'comment': comment}
+        if cause:
+            data['cause'] = cause
+        with self._lock:
+            self._load()
+            return self._append(AGENT_DEFAULT, data)
+
+    def agent_defaults(self):
+        """The ``agent_default`` events, oldest first."""
+        with self._lock:
+            self._load()
+            return [e['data'] for e in self._events if e['event'] == AGENT_DEFAULT]
 
     # Attempts (#384) -------------------------------------------------------
     def _attempts(self):

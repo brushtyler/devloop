@@ -3181,8 +3181,10 @@ in `config.toml`; this repository's overlay turns it on with `review_policy.advi
   the dispatcher's `agent-choice` record in effect, written for a `/devloop agent implementer`
   command or an `impl:<kind>` label
   ([The command `/devloop agent implementer`](#the-command-devloop-agent-implementer)); else
-  the area labels of `[roles.implementers]` (`"<label>" = "<implementer key>"`, empty by
-  default); else `roles.implementer`. The `impl:` labels are the projection of that record, and
+  the runtime default of the project (P12-5,
+  [The runtime default of the project](#the-runtime-default-of-the-project)), which takes the
+  place of the area map too; else the area labels of `[roles.implementers]` (`"<label>" =
+  "<implementer key>"`, empty by default); else `roles.implementer`. The `impl:` labels are the projection of that record, and
   the takeover does not read them. An area label counts only while the issue has it and its
   latest `labeled` event comes from a trusted user, or from the supervisor on an issue opened by
   a trusted user or by one of devloop's apps, as for the priority labels (#178); any other is
@@ -3389,6 +3391,95 @@ of the command follows (`Reason: …`), and the `rev:` labels devloop changed. A
 projection creates has the description `Reviewer of the issue or the PR: <key> (/devloop agent
 reviewers)`.
 
+#### The runtime default of the project
+
+Since P12-5 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#34-il-default-a-runtime-d5-d6-d7)
+the same command, written on the issue of the [daily summary](guide.md#daily-summary)
+(`[report] issue`), chooses the implementer or the reviewers **of the whole project**, without the
+overlay and without a restart:
+
+```text
+/devloop agent implementer codex <reason>
+/devloop agent reviewers codex,agy <reason>
+/devloop agent implementer default
+```
+
+- **Where and for what.** Only on `[report] issue`; without it the command does not exist, and
+  no runtime default applies (a file of before stays, and applies again, under the rules below,
+  when `[report] issue` is set again). Only the implementer and the reviewers have one (D11 (a)):
+  a command for another role is refused. A `/devloop agent` command on that issue is never a
+  choice of the issue itself.
+- **The grammar** is that of the command on an issue: the kind or the whole key, the reviewers as
+  a list with commas and without spaces (the whole set, used in the order of the pool), `default`
+  to go back to the configured default, a reason on the rest of the line and below. A reason that
+  begins with the name of an admitted agent is refused at once (clarification 3).
+- **Who.** Only the trusted users (D8 (a)). A command of anyone else, the supervisor and the
+  coordinator included, is ignored and only logged (`agent defaults: #<N>: ignored /devloop agent
+  by <login>: …`).
+- **The precedence** (clarification 1): the choice for the issue or the PR, then the runtime
+  default, then (for the implementer) the area map `[roles.implementers]`, then the configured
+  default. The runtime default of the implementer takes the place of the area map: an issue with
+  an area label goes to it too, and the answer lists the areas it replaces.
+- **The constraints.** A runtime default is refused as the configuration would be at startup,
+  with the one function of the constraints (`choice.check_default`, which calls `choice.check`):
+  an implementer among those admitted (`roles.implementer`, the keys of `[roles.implementers]`,
+  every `<kind>-implementer`), configured and not the same agent as `preflight`; reviewers of the
+  pool `roles.reviewers`, none twice, configured, none signing with a role app. At the takeover
+  and at the round the checks of each issue and PR stay, with the outcome of before
+  (`configuration` to the operator at the takeover; a PR without enough reviewers, for the
+  operator, at the round).
+- **When it holds.** The implementer from the next takeover: an implementation already started
+  and an open PR keep theirs. The reviewers from the next round of each PR without a choice of
+  its own: an open round keeps those of its receipt, which records the set it chose from
+  (`choice`, with source `runtime default`, [protocol](protocol.md#receipts)).
+  The version of the policy does not change and no approval is voided (D7 (b)); the open
+  findings of a reviewer the set leaves out are closed by the quorum, as for a set chosen for the
+  PR.
+- **The state** is `<state_dir>/agent-defaults.json`, never the overlay: for each role the
+  keys, the scope (`project`), who, when, the id of the comment that asked for it, its reason,
+  the number of the issue, and what it replaces, `replaces`: the configured default
+  (`roles.implementer`, or the pool) and, for the implementer, the area map, as
+  `[label, key]` pairs. It is written in one step (a temporary file and a rename), and the
+  dispatcher reads it at each tick, as the live keys of the configuration. **Its cleanup:** the
+  file is removed when no runtime default is left (both set back to `default`, or lapsed);
+  `devloop gc` does not touch it. A file that cannot be read counts as without any runtime
+  default, logged once: the configured defaults hold, and no command is answered until it can
+  be read again, so that it is not written over.
+- **The lapse** (D6 (b), clarification 1). At each tick, so at the first one after a restart, a
+  runtime default lapses when the configured default of its role is no longer the one it
+  replaced (`roles.implementer`, or the pool `roles.reviewers` with its order), when the area map
+  of the configuration is no longer the one it replaced (the implementer), or when it names an
+  agent no longer admitted, or that breaks a constraint of startup. The dispatcher removes it
+  from the state and says so in its log (`agent defaults: the runtime default of the <role> …
+  lapsed (<cause>)`), in the journal and with a comment on `[report] issue`. A restart without
+  these changes, such as a new pinned copy, keeps it. `devloop status` and a dry run never apply
+  a runtime default that the next tick removes.
+- **The journal.** Each change is an `agent_default` event of the
+  [turn journal](protocol.md#turn-journal), as a change of a trust key, with the keys before and
+  after. The state is written first and the journal right after, before the change applies; a
+  change the journal cannot take is refused, and the state goes back to what it was.
+
+The answers, in the project's [language](#language-of-the-texts), each with its `agent-default`
+record ([protocol](protocol.md#agent-default-records)); every one says the scope, `the whole
+project` («per tutto il progetto»):
+
+| Case | Title | Text |
+|---|---|---|
+| Implementer | `Implementer of the whole project: <key>` | `<who> chose it with /devloop agent implementer of <time>. Scope: the whole project.`, that every issue taken from then on without a choice of its own goes to it, in place of the configured default and of the area map, with the areas it replaces (`area:docs → claude-implementer`, …), and that a choice for one issue still prevails |
+| Reviewers | `Reviewers of the whole project: <keys>` | `<who> chose them with /devloop agent reviewers of <time>. Scope: the whole project.`, the configured pool they replace, and that an open round keeps its reviewers, no approval is voided and the version of the policy does not change |
+| Default | `Implementer of the whole project: the configured default` (or `Reviewers …`) | who removed it and when, `Scope: the whole project.`, and the configured default that holds again |
+| Refused | `Runtime default refused` | `The command /devloop agent <role> of <who> of <time> does not change the runtime default: <why>. Scope: the whole project. The runtime default of the <role> stays <keys or none>` |
+| Lapsed | `Runtime default lapsed` | `The runtime default of the <role> <keys>, chosen by <who> at <time>, lapsed: <cause>. Scope: the whole project. The configured default holds again: <keys>` |
+
+`<why>` is one of the refusals of the command on an issue (the reason begins with the name of an
+agent, a list for the implementer, a key not of the form `<kind>-<role>`, the command not
+complete), or: a role other than the implementer or the reviewers; `<key> is not among the
+admitted implementers`; `<key> is not among the admitted reviewers (roles.reviewers)`; `<key> is
+not configured`; the same agent as the readiness check; a role app; an agent listed twice; a
+later command already answered; the change cannot be recorded in the journal or in the state of
+devloop (the log says why: the published text names no path). The reason of the command follows
+(`Reason: …`).
+
 #### The labels of the agents
 
 Since P12-4 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#33-le-label-degli-agent-configurati-d4)
@@ -3435,12 +3526,17 @@ source of each choice and its scope: `only #<issue>` for a choice that holds for
 only, `whole project` for one that holds for the whole project. The sources are `command` (a
 `/devloop agent implementer` command) and `label` (an `impl:<kind>` label), both the
 dispatcher's `agent-choice` record of the issue with the issue as scope (P12-2), `area` (an area
-label of `[roles.implementers]`) and `default` (`roles.implementer`, `roles.reviewers`), both
-with the whole project as scope; `runtime default` comes with a later step of the ADR. After the
-line of a ready issue, one line for each `impl:` label without the record that chooses it and
-for a record in effect without its label, which the next tick settles:
+label of `[roles.implementers]`), `runtime default` (the
+[runtime default of the project](#the-runtime-default-of-the-project), P12-5) and `default`
+(`roles.implementer`, `roles.reviewers`), the last three with the whole project as scope. Before
+these lines, one line for the runtime default of each role, with its scope (clarification 2): the
+one in force with who chose it and what it replaces, one that lapses at the next tick with why,
+or none. After the line of a ready issue, one line for each `impl:` label without the record
+that chooses it and for a record in effect without its label, which the next tick settles:
 
 ```text
+runtime default of the implementer: codex-implementer, scope whole project, by brushtyler at 2026-12-03T09:00:00Z on #256, replaces roles.implementer claude-implementer and the areas area:docs → claude-implementer
+runtime default of the reviewers: none, scope whole project: the configured default holds
 agents of issue #12: implementer codex-implementer, source command, scope only #12; reviewers from the pool codex-reviewer, agy-reviewer, source default, scope whole project: each round of the PR chooses among them
 issue #12: label impl:claude without an agent-choice record that chooses it: the next tick reads it as a request, or removes it
 issue #12: the agent-choice record chooses codex-implementer (source command, scope only #12) without its label impl:codex: the next tick adds it
@@ -3471,7 +3567,10 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
   PR's marker`), the set pending with what it lacks (`reviewers of PR #34: set codex-reviewer
   pending: at level 2 a second reviewer is needed …; the rounds use the set in effect`), and a
   line for each `rev:` label without the record that shows it and for each label of the records
-  that is missing, which the next tick settles.
+  that is missing, which the next tick settles. Without a set of their own, with a runtime
+  default of the reviewers (P12-5) the line of a ready issue says `reviewers from the set <keys>,
+  source runtime default, scope whole project`, and that of a PR ends with `next round:
+  reviewers from the set <keys>, source runtime default, scope whole project`.
 - **The choices of agents no longer configured** (P12-4). After all the lines above, one line
   for each open issue and each open devloop PR whose choice in effect names an agent no longer
   admitted: the ready issues and the PRs above, and every other open issue, whatever its

@@ -802,13 +802,14 @@ the prompts of the implementer, the reviewers, the readiness check or the concla
 
 Who does each job is chosen in one model for every role
 ([ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md)): the agents the configuration admits
-to the role, the default of the project, and the choice for one issue or one PR. The table shows
-what exists today; the later steps of the ADR add the default at runtime, each in its row.
+to the role, the default of the project, configured or chosen at runtime, and the choice for one
+issue or one PR. The precedence: the choice for the issue or the PR, then the default at runtime,
+then, for the implementer, the area map `[roles.implementers]`, then the configured default.
 
 | Role | Agents admitted (configuration key) | Choice for an issue or a PR (command and label) | Default at runtime (command) | Who may choose | When it holds | Constraints |
 |---|---|---|---|---|---|---|
-| Implementer | `roles.implementer`, the keys of `[roles.implementers]`, every `<kind>-implementer` | on an issue, `/devloop agent implementer <kind>\|<kind>-implementer\|default [reason]` or the label `impl:<kind>`, scope only that issue; an area label of `[roles.implementers]` | none: the overlay and a restart | the trusted users; the supervisor on the issues of trusted users and of devloop's apps; never the coordinator | at the takeover, recorded in the `request` record and in the PR marker; a later choice does not change the implementer of an open PR | one agent, never a reason that begins with the name of an admitted agent; the key serves the role; the agent is configured; not the same agent as the readiness check; areas that agree |
-| Reviewers | `roles.reviewers` (or `roles.reviewer`), with `[review_policy]` | on an issue or a PR, `/devloop agent reviewers <kind>[,<kind>…]\|default [reason]` (the whole set, with commas and without spaces) or the labels `rev:<kind>` (each adds or removes one), scope only that issue or PR; the choice of an issue passes to its PR | none: the overlay and a restart; an open round keeps its reviewers | on an issue, the trusted users and the supervisor on the issues of trusted users and of devloop's apps; on a PR, only the trusted users; never the coordinator | from the next round, recorded in its receipt; a round keeps its reviewers until it ends | a list never followed by a reason that begins with the name of an agent; the reviewers are in the pool; a set of labels not enough for the level stays pending; the independence can be verified (at level 1 without `provider_quorum` the implementer is known; at level 2 and with `provider_quorum` every marker records who wrote the code); the key serves the role; the agent is configured; no reviewer signs with a role app; not the same agent as the implementer (level 1 without `provider_quorum`: the profile of the PR marker and the implementer's key) or as an author of the PR (level 2, or with `provider_quorum`); at level 2 two distinct reviewers independent of every author; `provider_quorum`; `fallback_provider_ban` |
+| Implementer | `roles.implementer`, the keys of `[roles.implementers]`, every `<kind>-implementer` | on an issue, `/devloop agent implementer <kind>\|<kind>-implementer\|default [reason]` or the label `impl:<kind>`, scope only that issue; an area label of `[roles.implementers]` | `/devloop agent implementer <kind>\|<kind>-implementer\|default [reason]` on the issue of the [daily summary](#daily-summary), scope the whole project, in place of the area map too; it lapses when the overlay changes the default, the area map or the agents admitted | for one issue, the trusted users and the supervisor on the issues of trusted users and of devloop's apps; at runtime, only the trusted users; never the coordinator | at the takeover, recorded in the `request` record and in the PR marker; a later choice does not change the implementer of an open PR | one agent, never a reason that begins with the name of an admitted agent; the key serves the role; the agent is configured; not the same agent as the readiness check; areas that agree |
+| Reviewers | `roles.reviewers` (or `roles.reviewer`), with `[review_policy]` | on an issue or a PR, `/devloop agent reviewers <kind>[,<kind>…]\|default [reason]` (the whole set, with commas and without spaces) or the labels `rev:<kind>` (each adds or removes one), scope only that issue or PR; the choice of an issue passes to its PR | `/devloop agent reviewers <kind>[,<kind>…]\|default [reason]` on the issue of the [daily summary](#daily-summary), scope the whole project: a subset of the pool, in its order; an open round keeps its reviewers; it lapses when the overlay changes the pool or the agents admitted | on an issue, the trusted users and the supervisor on the issues of trusted users and of devloop's apps; on a PR and at runtime, only the trusted users; never the coordinator | from the next round, recorded in its receipt; a round keeps its reviewers until it ends | a list never followed by a reason that begins with the name of an agent; the reviewers are in the pool; a set of labels not enough for the level stays pending; the independence can be verified (at level 1 without `provider_quorum` the implementer is known; at level 2 and with `provider_quorum` every marker records who wrote the code); the key serves the role; the agent is configured; no reviewer signs with a role app; not the same agent as the implementer (level 1 without `provider_quorum`: the profile of the PR marker and the implementer's key) or as an author of the PR (level 2, or with `provider_quorum`); at level 2 two distinct reviewers independent of every author; `provider_quorum`; `fallback_provider_ban` |
 | Readiness check | `preflight` | none | none: the overlay and a restart | the operator, in the configuration | before each takeover | a reviewer key or a key without a role, never a key that may implement |
 | Advisory reviewer | `review_policy.advisory_reviewer` | none | none: the overlay and a restart | the operator, in the configuration | on a PR in `agent:needs-operator` | a reviewer key or a key without a role; outside the quorum |
 | Findings-only reviewer | `review_policy.findings_reviewer` | none | none: the overlay and a restart | the operator, in the configuration | each level 2 round of a PR signed with the implementer app | the same agent as the implementer, another model, outside the pool and the quorum |
@@ -822,14 +823,15 @@ one function, with the data each of them reads (ADR 0012, P12-1): a choice that 
 the issue to the operator as `configuration` at the takeover, and leaves the PR without
 reviewers, for the operator, at the round. `devloop status` shows, for each ready issue and each
 open PR, the implementer and the reviewers in effect, the source of the choice (`command`,
-`label`, `area`, `default`) and its scope, the issue or the PR only, or the whole project, and a
+`label`, `runtime default`, `area`, `default`) and its scope, the issue or the PR only, or the
+whole project, the default at runtime of each role with its scope, and a
 line for each `impl:` label without the record of its choice or record without its label
 ([Implementer and reviewers in `devloop status`](reference.md#implementer-and-reviewers-in-devloop-status)).
 `devloop role switch` changes the overlay with a copy, restarts the service and the session of
 the role ([Role setups of a project](#role-setups-of-a-project)).
 
-Every issue goes to `roles.implementer` unless a choice for the issue, or an area label, gives it
-to another (#407, ADR 0005, D7; ADR 0012, P12-2). The choice for one issue is a command on the
+Every issue goes to `roles.implementer` unless a choice for the issue, the default at runtime
+(below), or an area label, gives it to another (#407, ADR 0005, D7; ADR 0012, P12-2, P12-5). The choice for one issue is a command on the
 issue, `/devloop agent implementer codex <reason>` (the kind, or the whole key
 `codex-implementer`; `default` removes the choice; the reason may continue on the lines below),
 or the label `impl:codex`. The dispatcher answers at the next tick with an `agent-choice` record
@@ -894,6 +896,28 @@ together, when each marks them `resolved` or `withdrawn`, as the findings of the
 reviewer (D10 (a)); an open finding never brings the reviewer left out back to the round. The
 texts of the answers are in the
 [reference](reference.md#the-command-devloop-agent-reviewers).
+
+**The default at runtime** (ADR 0012, P12-5). The same command, written on the issue of the
+[daily summary](#daily-summary) (`[report] issue`), changes the implementer or the reviewers of
+**the whole project**, without the overlay and without a restart: the typical case is an
+implementer left without quota, whose work all goes to another agent.
+`/devloop agent implementer codex <reason>` gives every issue taken from then on to
+`codex-implementer`, the issues with an area label of `[roles.implementers]` included, unless a
+choice for the issue holds; the answer lists the areas it takes the place of.
+`/devloop agent reviewers agy <reason>` makes each new round of a PR without a choice of its own
+choose among `agy-reviewer` only; an open round keeps its reviewers, no approval is voided and the
+version of the policy, that of the pool, does not change (D7 (b)). `default` goes back to the
+configured default. Every answer says the scope, the whole project, and `devloop status` shows the
+default at runtime of each role. Only the trusted users choose it: the command of the supervisor,
+of the coordinator or of anyone else is ignored and only logged. A default at runtime that the
+overlay would refuse at startup (an agent not admitted, an implementer that is the same agent as
+the readiness check) is refused; at the takeover and at the round the checks of before stay. It
+is kept in `state_dir` (`agent-defaults.json`), never in the overlay, and every change is in the
+journal. It survives a restart, a new pinned copy included, and **lapses** when the overlay no
+longer has the configured default or the area map it replaced, or no longer admits its agent:
+devloop says so in its log, in the journal and with a comment on the issue of the summary.
+Without `[report] issue` the command does not exist. The details and the texts are in the
+[reference](reference.md#the-runtime-default-of-the-project).
 
 The labels of the agents (ADR 0012, P12-4, D4 (a) and (c)): `devloop setup` creates `impl:<kind>`
 for every implementer admitted, the default's included, and `rev:<kind>` for every reviewer of
@@ -3586,6 +3610,14 @@ index, and keeps today's summary as it is; a future day is refused. Without `[re
 `devloop report` exits with a non-zero code and its message. The issue may stay closed, with the
 label `tracking:attiva`, and must not be locked
 ([Tracking issues in use](#tracking-issues-in-use)).
+
+**Commands on the issue of the summary.** Besides `/devloop capacity` and `/devloop merge-budget`
+([Temporary capacity limits](#temporary-capacity-limits), [Delegated merge](#delegated-merge)), a
+trusted user writes there `/devloop agent implementer|reviewers <value> [reason]` to choose the
+default at runtime of the whole project (ADR 0012, P12-5,
+[Choose who works on an issue or a PR](#choose-who-works-on-an-issue-or-a-pr)). The dispatcher
+answers on the same issue, with the scope, and comments there when a default at runtime lapses.
+Without `[report] issue` these commands do not exist.
 
 **In `devloop run`.** With `[report] issue`, the [continuous loop](#continuous-loop) publishes
 the summary at the end of a tick, at most every `[report] interval` minutes (default 15): the

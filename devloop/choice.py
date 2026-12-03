@@ -55,6 +55,10 @@ PROVIDER_QUORUM = 'provider_quorum'
 FALLBACK_PROVIDER = 'fallback_provider'
 FALLBACK_PROVIDER_BAN = 'fallback_provider_ban'
 ROLE_APP = 'role_app'
+# A runtime default of the project (ADR 0012, P12-5) names an agent the configuration does not
+# admit to the role: ``roles.implementer``, ``[roles.implementers]`` and every
+# ``<kind>-implementer`` for the implementer, ``roles.reviewers`` for the reviewers.
+ADMITTED = 'admitted'
 
 # The stages a set of reviewers is checked at (``ReviewContext.stage``):
 # - ``candidate``: one reviewer of the pool, on its own, before the groups are formed: only the
@@ -63,18 +67,22 @@ ROLE_APP = 'role_app'
 #   and the quorum rule;
 # - ``turn``: a model the review turn is about to run for a reviewer (a fallback included), with
 #   the profiles of the round's other reviewers (``peers``, distinct from it and counted in the
-#   quorum) and of those not run yet (``waiting``, counted in the quorum only).
-CANDIDATE, GROUP, TURN = 'candidate', 'group', 'turn'
+#   quorum) and of those not run yet (``waiting``, counted in the quorum only);
+# - ``project``: a runtime default of the project (ADR 0012, P12-5, ``check_default``), without a
+#   PR: only the constraints of each reviewer the configuration checks at startup.
+CANDIDATE, GROUP, TURN, PROJECT = 'candidate', 'group', 'turn', 'project'
 
 # The sources of a choice shown by ``devloop status`` (ADR 0012, section 3.1): ``command`` and
 # ``label`` are the dispatcher's ``agent-choice`` record of the issue (P12-2,
-# ``agentchoice``); ``runtime default`` comes with P12-5.
+# ``agentchoice``); ``runtime default`` the runtime default of the project (P12-5,
+# ``agentdefault``).
 COMMAND, LABEL, AREA, DEFAULT = 'command', 'label', 'area', 'default'
+RUNTIME = 'runtime default'
 # The scope of the choice in effect (clarification 2 of the operator): the issue or the PR only,
 # or the whole project.
 ISSUE_SCOPE, PROJECT_SCOPE = 'issue', 'project'
 SOURCE_SCOPES = {COMMAND: ISSUE_SCOPE, LABEL: ISSUE_SCOPE, AREA: PROJECT_SCOPE,
-                 DEFAULT: PROJECT_SCOPE}
+                 DEFAULT: PROJECT_SCOPE, RUNTIME: PROJECT_SCOPE}
 # The key of the PR's marker with the source and the scope of the implementer's choice.
 CHOICE_FIELD = 'implementer_choice'
 
@@ -137,6 +145,35 @@ def check(cfg, role, choice, context=None):
     raise ValueError(f'unknown role {role!r}')
 
 
+def admitted_implementers(cfg):
+    """The keys admitted to implement (ADR 0012, section 2): ``roles.implementer``, the keys of
+    ``[roles.implementers]`` and every ``<kind>-implementer`` configured."""
+    return ({cfg.implementer} | {key for _, key in cfg.implementers}
+            | {key for key in cfg.agents if key_role(key) == 'implementer'})
+
+
+def check_default(cfg, role, choice):
+    """The ``Verdict`` of a runtime default of the project (ADR 0012, P12-5, section 3.7):
+    ``IMPLEMENTER`` with a key, ``REVIEWERS`` with a list of keys. It is refused as the
+    configuration would be at startup, with ``check``: an admitted implementer
+    (``admitted_implementers``) that meets the constraints of its choice, the readiness check's
+    included; reviewers of the pool, none twice, each meeting its own constraints (the key
+    serves the role, configured, no role app). The constraints of a PR (its authors, its level)
+    are checked at each round, as for any choice."""
+    if role == IMPLEMENTER:
+        if choice not in admitted_implementers(cfg):
+            return Verdict(False, ADMITTED, choice, f'`{choice}` is not an admitted implementer')
+        return check(cfg, IMPLEMENTER, choice)
+    keys = list(choice)
+    if not keys or len(set(keys)) != len(keys):
+        return Verdict(False, COUNT, '', 'a runtime default names one reviewer or more, each '
+                                         'once')
+    for key in keys:
+        if key not in cfg.pool():
+            return Verdict(False, ADMITTED, key, f'`{key}` is not in the reviewer pool')
+    return check(cfg, REVIEWERS, keys, ReviewContext(level=1, profile=None, stage=PROJECT))
+
+
 def _role(key, role):
     """The ``Verdict`` of the role the key names (``_check_role`` at startup)."""
     named = key_role(key)
@@ -172,7 +209,7 @@ def banned_fallback(cfg, model, profile, authors):
 def _reviewers(cfg, members, ctx):
     rp = cfg.review_policy
     by_provider = rp.provider_quorum
-    if ctx.stage != TURN:
+    if ctx.stage not in (TURN, PROJECT):
         # When choosing, an independence that cannot be verified holds no reviewer: the
         # selection reports it before anything else (``select_unverifiable``). The review turn
         # runs only after a selection that verified it, and keeps the checks of before.
@@ -203,6 +240,8 @@ def _reviewers(cfg, members, ctx):
             return Verdict(False, CONFIGURED, key, f'`{key}` is not configured')
         if cfg.signs_for_role(key):
             return Verdict(False, ROLE_APP, key, f'`{key}` signs with a role app')
+        if ctx.stage == PROJECT:
+            continue
         agent = model or cfg.agent(key)
         own = functools.partial(profile, i, key, model)
         fallback = bool(getattr(model, 'fallback_for', ''))
@@ -229,7 +268,7 @@ def _reviewers(cfg, members, ctx):
                            f'`{key}` is the same agent as an author of the PR, or not '
                            'independent of one')
         checked.append((key, own))
-    if ctx.stage == CANDIDATE:
+    if ctx.stage in (CANDIDATE, PROJECT):
         return HOLDS
     keys = [key for key, _ in checked]
     if ctx.stage == GROUP and (len(set(keys)) != len(keys) or len(keys) != ctx.level):
@@ -263,39 +302,50 @@ def _pool(cfg):
     return ', '.join(cfg.pool())
 
 
+def runtime_set(keys):
+    """The runtime default of the reviewers of the project (ADR 0012, P12-5) as a set of
+    ``reviewerchoice.valid_set``: ``{keys, source, scope}``, with source ``runtime default`` and
+    scope the whole project; None without one."""
+    return {'keys': list(keys), 'source': RUNTIME, 'scope': PROJECT_SCOPE} if keys else None
+
+
 def _chosen(choice):
     """The words of ``devloop status`` for a set of reviewers chosen for an issue or a PR (ADR
-    0012, P12-3, ``reviewerchoice.valid_set``)."""
+    0012, P12-3, ``reviewerchoice.valid_set``), or for the whole project (P12-5,
+    ``runtime_set``)."""
     return (f'reviewers from the set {", ".join(choice["keys"])}, source {choice["source"]}, '
-            f'scope only #{choice["number"]}')
+            f'scope {_scope(choice["scope"], choice.get("number"))}')
 
 
-def issue_choice_line(cfg, number, key, problem, source, reviewers=None):
+def issue_choice_line(cfg, number, key, problem, source, reviewers=None, runtime=None):
     """The line of ``devloop status`` of the ready issue ``number``: the implementer ``key`` the
     takeover would choose now (``implementer_decision``), with its ``source`` and scope, or why
     it would go to the operator (``problem``, in the project's language, the text of its
     escalation); and the set of reviewers chosen for the issue (``reviewers``, ADR 0012,
-    P12-3), which passes to its PR, or else the reviewer pool in order, from the configuration
-    for the whole project: the reviewers are chosen on the PR, for each round."""
+    P12-3), which passes to its PR, or else the runtime default of the reviewers (``runtime``,
+    ``runtime_set``, P12-5), or else the reviewer pool in order, from the configuration, both for
+    the whole project: the reviewers are chosen on the PR, for each round."""
     if problem:
         implementer = f'implementer not determined, to the operator at the takeover: {problem}'
     else:
         implementer = (f'implementer {key}, source {source}, scope '
                        f'{_scope(SOURCE_SCOPES[source], number)}')
-    chosen = (_chosen(reviewers) if reviewers
+    chosen = reviewers or runtime
+    chosen = (_chosen(chosen) if chosen
               else f'reviewers from the pool {_pool(cfg)}, source default, scope whole project')
     return (f'agents of issue #{number}: {implementer}; {chosen}: each round of the PR chooses '
             'among them')
 
 
-def pr_choice_line(cfg, pr, reviews):
+def pr_choice_line(cfg, pr, reviews, runtime=None):
     """The line of ``devloop status`` of the open PR ``pr``: the implementer of its marker, with
     the source and the scope the marker records (``CHOICE_FIELD``; a PR opened before P12-1
     records none, and the source is not deduced from the labels or the configuration of now);
     the reviewers of the receipt of its latest round (``reviews``), or, before its first
     round, the pool they will be chosen from; and the set of reviewers chosen for the PR in
-    effect (``PullRequest.reviewer_choice``, ADR 0012, P12-3), among which the next round
-    chooses, with its source and scope."""
+    effect (``PullRequest.reviewer_choice``, ADR 0012, P12-3), or else the runtime default of
+    the reviewers (``runtime``, ``runtime_set``, P12-5), among which the next round chooses,
+    with its source and scope."""
     meta = pr.meta or {}
     record = meta.get(CHOICE_FIELD)
     if (isinstance(record, dict) and record.get('source') in SOURCE_SCOPES
@@ -306,7 +356,7 @@ def pr_choice_line(cfg, pr, reviews):
     implementer = f'implementer {meta.get("implementer") or "?"}, {known}'
     records = [r for r in current_round(reviews) if r.get('source') == 'agent']
     receipt = receipt_of(records[0]) if records else None
-    chosen = getattr(pr, 'reviewer_choice', None)
+    chosen = getattr(pr, 'reviewer_choice', None) or runtime
     if receipt is not None and receipt['reviewers']:
         reviewers = (f'reviewers {", ".join(receipt["reviewers"])} (level {receipt["level"]}, '
                      f'round {records[0].get("round")})')

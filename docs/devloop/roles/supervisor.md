@@ -571,6 +571,13 @@ coordinator in the mailbox.
   choose the reviewers of a pull request: only the trusted users do, and there your command is
   ignored and your label removed. When a reviewer keeps failing on a pull request, ask the
   operator to choose its reviewers there.
+- **The default at runtime of the project is not yours** (ADR 0012, P12-5, D8 (a)). The same
+  `/devloop agent implementer|reviewers` command, on the issue of the daily summary, changes the
+  implementer or the reviewers of the whole project: only the trusted users write it, and yours
+  is ignored and only logged. When an agent is left without quota and the work should move to
+  another, tell the operator (or the coordinator, in the mailbox), with the evidence; meanwhile
+  you may still choose the implementer of single issues where your labels count. `devloop
+  status` shows the default at runtime in force, with its scope.
 - **Every stop of the queue on purpose** goes in the journal at once, with its reason: a likely
   conflict with an open pull request, `main` red, the quota of an agent spent. So the
   coordinator tells a stop on purpose from an accidental one without asking you. When it asks
