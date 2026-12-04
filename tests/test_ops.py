@@ -411,6 +411,47 @@ class LayoutTests(unittest.TestCase):
         self.assertIn('(../../ops/README.md)', (ROOT / 'docs/devloop/guide.md').read_text())
 
 
+class InstallationPathsTests(unittest.TestCase):
+    """#835: ops/host/migrate.md and this file name no path of a real installation under root's
+    home, nor a temporary directory of a past step with the old name of the project; the
+    placeholders of migrate.md stand for them, and the documented defaults stay."""
+
+    FILES = ('ops/host/migrate.md', 'tests/test_ops.py')
+    # A path under root's home: /root followed by a name, not the bare prefix of a list.
+    ROOT_HOME = re.compile(r'(?<![\w./-])/root/[\w.-]')
+    # A temporary directory with the old name of the project.
+    OLD_TMP = re.compile(r'(?<![\w./-])(?:/var)?/tmp/[\w./-]*ssdlc')
+
+    def found(self, text):
+        return [m.group(0) for p in (self.ROOT_HOME, self.OLD_TMP) for m in p.finditer(text)]
+
+    def test_no_path_of_the_installation(self):
+        for name in self.FILES:
+            with self.subTest(file=name):
+                self.assertEqual(self.found((ROOT / name).read_text(encoding='utf-8')), [])
+
+    def test_the_check_finds_a_path_put_back(self):
+        # Synthetic paths of both kinds, built in pieces so this file does not contain them.
+        for path in ('/ro' + 'ot/esempio/devloop', '/tm' + 'p/ssdlc' + '-esempio',
+                     '/var/tm' + 'p/esempio/ssdlc'):
+            with self.subTest(path=path):
+                self.assertNotEqual(self.found(f'cd {path}\n`{path}/ops`'), [])
+        # Not the placeholders, the documented defaults, a bare prefix of a list or a file of
+        # the host named root.
+        for text in ('<checkout>/ops/host/setup-devloop.sh', '<tmp>/r3', '<lavoro>/copie',
+                     '/home/devloop/devloop', '$DEVLOOP_HOME', "('/home/', '/ro" + "ot/')",
+                     '/var/spool/cron/crontabs/root', '/tmp/x'):
+            with self.subTest(text=text):
+                self.assertEqual(self.found(text), [])
+
+    def test_the_defaults_and_the_placeholders_stay(self):
+        migrate = (ROOT / 'ops/host/migrate.md').read_text(encoding='utf-8')
+        for kept in ('/home/devloop/devloop', '/home/supervisor/devloop', 'ops/host/',
+                     '**Segnaposto dei comandi.**', '`<checkout>`', '`<lavoro>`', '`<tmp>`'):
+            with self.subTest(kept=kept):
+                self.assertIn(kept, migrate)
+
+
 class R3MigrationGuideTests(unittest.TestCase):
     """ops/host/migrate.md, "Migrazione di R3 su un host attivo" (#452): the order, the user, the
     complete commands of check-equivalence.py and its exit codes. Every path it cites exists: a
@@ -420,11 +461,13 @@ class R3MigrationGuideTests(unittest.TestCase):
     ANCHOR = 'host/migrate.md#migrazione-di-r3-su-un-host-attivo'
     STATE = '/home/devloop/ssdlc/.ssdlc/devloop/'   # devloop's state_dir
     CLONE = '/home/devloop/ssdlc/'                  # devloop's clone: a checkout of this repo
-    UPDATED = '/tmp/ssdlc-r3/'                      # the updated checkout
-    OPERATOR = '/root/repos/ssdlc'                  # the operator's checkout
+    UPDATED = '<tmp>/r3/'                           # the updated checkout, under a placeholder
+    OPERATOR = '<checkout>'                         # the operator's checkout: its placeholder
     SAVED = 'config.local.toml.prima-r3'            # the overlay of before, made by step 2
     SCRIPT = ROOT / 'ops/host/devloop/check-equivalence.py'
-    HOST_PATH = re.compile(r'(?<![\w.-])/(?:home|root|tmp|etc|usr|var|run)(?:/[\w.-]+)*')
+    # A path of the host: absolute, or under a placeholder of the top of migrate.md (#835).
+    HOST_PATH = re.compile(r'(?:(?<![\w.-])/(?:home|root|tmp|etc|usr|var|run)'
+                           r'|<(?:checkout|lavoro|tmp)>)(?:/[\w.-]+)*')
     REPO_PATH = re.compile(r'`((?:ops|scripts|docs|devloop|tests)/[\w./-]*[\w])`')
 
     def section(self):
@@ -489,9 +532,9 @@ class R3MigrationGuideTests(unittest.TestCase):
                     self.assertIn(path[len(self.STATE):], names)
                 elif path.startswith(self.UPDATED) or path.startswith(self.CLONE):
                     continue  # checkouts of this repository: the test above
-                else:  # the checkouts themselves (devloop's clone too) and the operator's home
+                else:  # the checkouts themselves (devloop's clone too)
                     self.assertIn(path, {self.UPDATED.rstrip('/'), self.CLONE.rstrip('/'),
-                                         self.OPERATOR, '/root'})
+                                         self.OPERATOR})
         saved = self.STATE + self.SAVED
         install = [line for block in self.blocks() for line in block.splitlines()
                    if line.startswith('test -e') or line.startswith('install ')]
@@ -619,7 +662,8 @@ class DevloopPathsGuideTests(unittest.TestCase):
     HEADING = '## Percorsi devloop e istanza devloop@devloop (#563)'
     ANCHOR = 'host/migrate.md#percorsi-devloop-e-istanza-devloopdevloop-563'
     OLD, NEW = '/home/devloop/ssdlc', '/home/devloop/devloop'
-    OPERATOR = '/root/repos/ssdlc'
+    OPERATOR = '<checkout>'
+    COPIES = '<lavoro>/devloop-563-prima'   # the copies of before, under a placeholder (#835)
 
     def section(self):
         return RootStepsGuideTests().section(self.HEADING)
@@ -662,7 +706,7 @@ class DevloopPathsGuideTests(unittest.TestCase):
         # The pin with the state_dir of before, from the launcher of the clone not updated yet,
         # with the line of the state_dir of before at the top of the overlay for its time.
         line = 'printf \'state_dir = ".ssdlc/devloop"\\n\' | cat - config.local.toml > ' \
-               '/root/devloop-563-prima/overlay-pin'
+               f'{self.COPIES}/overlay-pin'
         fetch = self.index(commands, f'sudo -u devloop -H git -C {self.OLD} fetch origin')
         pin = self.index(commands, f'sudo -u devloop -H python3 {self.OLD}/scripts/devloop-pinned '
                                    'pin origin/main')
@@ -682,11 +726,11 @@ class DevloopPathsGuideTests(unittest.TestCase):
                          commands[:move])
         # The line goes away after the move: the overlay is the one of before.
         remove = self.index(commands, 'grep -vx \'state_dir = ".ssdlc/devloop"\' config.local.toml'
-                                      ' > /root/devloop-563-prima/overlay-dopo')
+                                      f' > {self.COPIES}/overlay-dopo')
         self.assertLess(move, remove)
         self.assertLess(remove, detach)
-        self.assertIn('cmp config.local.toml /root/devloop-563-prima/config.local.toml && echo '
-                      'uguale', commands)
+        self.assertIn(f'cmp config.local.toml {self.COPIES}/config.local.toml && echo uguale',
+                      commands)
         # The new copy refuses the state_dir of before without the line, as the guide says.
         from devloop import __main__ as cli
         self.assertIn('is not {expected}', inspect.getsource(cli.check_project))
@@ -732,8 +776,8 @@ class DevloopPathsGuideTests(unittest.TestCase):
         commands = self.commands()
         path = '/home/devloop-agent/.gemini/antigravity-cli/settings.json'
         self.assertIn(f'f={path}', commands)
-        self.assertIn('cat /root/devloop-563-prima/agy-settings-dopo > "$f"', commands)
-        self.assertIn('python3 -I -m json.tool /root/devloop-563-prima/agy-settings-dopo > '
+        self.assertIn(f'cat {self.COPIES}/agy-settings-dopo > "$f"', commands)
+        self.assertIn(f'python3 -I -m json.tool {self.COPIES}/agy-settings-dopo > '
                       '/dev/null && echo json', commands)
         # A sealed file of the agent user (#438): root writes it, in place.
         self.assertIn('.gemini/antigravity-cli/settings.json', agentuser.CLI_SEALED)
@@ -821,7 +865,7 @@ class DevloopPathsGuideTests(unittest.TestCase):
                 '/etc/sudoers.d/devloop-agent-devloop /etc/sudoers.d/devloop-coordinator-devloop',
                 'rm -rf /usr/local/lib/devloop-coordinator-devloop',
                 'cp -p devloop.service /etc/systemd/system/devloop.service',
-                'cp -p params.env /root/repos/ssdlc/ops/params.env',
+                f'cp -p params.env {self.OPERATOR}/ops/params.env',
                 'cat agy-settings.json > /home/devloop-agent/.gemini/antigravity-cli/settings.json',
                 'mv /var/lib/devloop-coordination-devloop /var/lib/devloop-coordination',
                 'mv /home/coordinator/devloop /home/coordinator/ssdlc',
@@ -829,17 +873,17 @@ class DevloopPathsGuideTests(unittest.TestCase):
                 f'mv {self.NEW}/.devloop {self.NEW}/.ssdlc/devloop',
                 f'mv {self.NEW} {self.OLD}',
                 f'sudo -u devloop -H git -C {self.OLD} checkout --detach "$(cat clone-head)"',
-                'cat /root/devloop-563-prima/overlay-pin > config.local.toml',
-                'cat /root/devloop-563-prima/config.local.toml > config.local.toml',
+                f'cat {self.COPIES}/overlay-pin > config.local.toml',
+                f'cat {self.COPIES}/config.local.toml > config.local.toml',
                 'systemctl start devloop'):
             self.assertIn(command, commands)
         pin = [c for c in commands if c.startswith(f'sudo -u devloop -H python3 {self.OLD}/'
                                                     'scripts/devloop-pinned pin ')]
         self.assertEqual(len(pin), 1, pin)
-        self.assertLess(commands.index('cat /root/devloop-563-prima/overlay-pin > '
-                                       'config.local.toml'), commands.index(pin[0]))
+        self.assertLess(commands.index(f'cat {self.COPIES}/overlay-pin > config.local.toml'),
+                        commands.index(pin[0]))
         self.assertLess(commands.index(pin[0]), commands.index(
-            'cat /root/devloop-563-prima/config.local.toml > config.local.toml'))
+            f'cat {self.COPIES}/config.local.toml > config.local.toml'))
         # The tag of the old engine is never touched, nor removed.
         self.assertNotIn('ssdlc-engine-final', ' '.join(self.commands()))
 
@@ -894,9 +938,8 @@ class KeyDirMoveGuideTests(OpsTestCase):
         move = self.index(commands, 'find "$vecchia" -mindepth 1 -maxdepth 1 -exec mv -n -t '
                                     '"$nuova" -- {} +')
         params = self.index(commands, 'printf \'%s=%s\\n\' "$parametro" "$nuova" >> "$params"')
-        setup = self.index(commands, 'sudo bash /root/repos/ssdlc/ops/host/setup-$ruolo.sh')
-        check = self.index(commands, 'sudo bash /root/repos/ssdlc/ops/host/check-host.sh '
-                                     '--no-apps')
+        setup = self.index(commands, 'sudo bash <checkout>/ops/host/setup-$ruolo.sh')
+        check = self.index(commands, 'sudo bash <checkout>/ops/host/check-host.sh --no-apps')
         start = self.index(commands, 'systemctl start devloop@devloop')
         self.assertLess(stop, move)
         self.assertLess(move, params)
@@ -905,7 +948,7 @@ class KeyDirMoveGuideTests(OpsTestCase):
         self.assertLess(check, start)
         for role in ('supervisor', 'coordinator'):
             self.assertLess(check, self.index(
-                commands, f'sudo bash /root/repos/ssdlc/ops/host/start-role.sh {role}'))
+                commands, f'sudo bash <checkout>/ops/host/start-role.sh {role}'))
         # The keys move, never copied; the new name is never printed, only written to files.
         for command in commands + self.commands(self.section()[self.section().index(
                 '**Rollback.**'):]):
@@ -942,14 +985,15 @@ class KeyDirMoveGuideTests(OpsTestCase):
 
     def run_blocks(self, blocks, base, role, param, params, overlay):
         """The blocks, in one shell as the section asks, with the values of the role, ``ME`` as
-        its user and the paths of the host replaced by those under ``base``."""
+        its user and the paths of the host, and the placeholders of the operator's checkout and
+        of root's work directory, replaced by those under ``base``."""
         script = 'set -e\n' + '\n'.join(b for b in blocks if not any(h in b for h in self.HOST))
         for name, value in (('ruolo', role), ('utente', ME), ('parametro', param)):
             script = re.sub(rf'^{name}=\S+', f'{name}={value}', script, count=1, flags=re.M)
-        for old, new in (('/root/repos/ssdlc/ops/params.env', str(params)),
-                         ('/root/repos/ssdlc/ops', str(OPS)),
+        for old, new in (('<checkout>/ops/params.env', str(params)),
+                         ('<checkout>/ops', str(OPS)),
                          ('/home/devloop/devloop/.devloop/config.local.toml', str(overlay)),
-                         ('/root/keydir-582-', f'{base}/root/keydir-582-')):
+                         ('<lavoro>/keydir-582-', f'{base}/lavoro/keydir-582-')):
             self.assertIn(old, script)
             script = script.replace(old, new)
         return subprocess.run([BASH, '-c', script], capture_output=True, text=True,
@@ -999,7 +1043,7 @@ class KeyDirMoveGuideTests(OpsTestCase):
                 data = tomllib.loads(overlay.read_text())
                 self.assertEqual(data['apps']['key_dir'], str(new))
                 self.assertEqual(data['apps']['dispatcher'], {'app_id': 1, 'slug': 'x-dispatcher'})
-                copies = base / 'root/keydir-582-devloop'
+                copies = base / 'lavoro/keydir-582-devloop'
                 self.assertEqual((copies / 'vecchia').read_text(), f'{old}\n')
                 self.assertEqual((copies / 'config.local.toml').read_text(), text)
                 # The other roles do not change.
@@ -1043,7 +1087,7 @@ class RootStepsGuideTests(unittest.TestCase):
     turns on the agent user (#415)."""
 
     CLONE = '/home/devloop/ssdlc'
-    OPERATOR = '/root/repos/ssdlc'
+    OPERATOR = '<checkout>'
     SECTIONS = ('## Migrazione di R3 su un host attivo',
                 '## File delle CLI di root sull\'utente degli agent (#438)',
                 '## Attivazione dell\'utente degli agent (#415)')
@@ -2436,7 +2480,7 @@ class CoordinatorGuideTests(unittest.TestCase):
     the script run as root from the operator's checkout, the reading commands of its sudoers with
     the values of the installation, check-host.sh --read-only and the rollback."""
 
-    OPERATOR = '/root/repos/ssdlc'
+    OPERATOR = '<checkout>'
     VALUES = {'DEVLOOP_USER': 'devloop', 'COORDINATOR_USER': 'coordinator',
               'LAUNCHER_CMD': '/usr/bin/python3 /home/devloop/devloop/scripts/devloop-pinned',
               'STATE_PATH': '/home/devloop/devloop/.devloop', 'SERVICE_NAME': 'devloop',
@@ -15596,9 +15640,9 @@ class RoleRunbookTests(unittest.TestCase):
         start = migrate.index("\n## ACL dell'overlay e del file di progetto (#543)\n")
         acl = ' '.join(migrate[start:migrate.index('\n## ', start + 1)].split())
         self.assertIn('**Sostituire uno dei due file cancella le ACL.** Un `install -m 600`', acl)
-        for command in ('sudo bash /root/repos/ssdlc/ops/host/setup-supervisor.sh',
-                        'sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh',
-                        'sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps'):
+        for command in ('sudo bash <checkout>/ops/host/setup-supervisor.sh',
+                        'sudo bash <checkout>/ops/host/setup-coordinator.sh',
+                        'sudo bash <checkout>/ops/host/check-host.sh --no-apps'):
             self.assertIn(command, acl)
         step = RootStepsGuideTests().section('## Casella fra i ruoli e sveglia del coordinatore '
                                              '(#543)')
@@ -15606,7 +15650,7 @@ class RoleRunbookTests(unittest.TestCase):
         self.assertIn('for f in to-coordinator to-supervisor; do test -f "$f" && mv "$f" '
                       '"$f.prima-543"; done', commands)
         for script in ('setup-supervisor.sh', 'setup-coordinator.sh'):
-            self.assertIn(f'sudo bash /root/repos/ssdlc/ops/host/{script}', commands)
+            self.assertIn(f'sudo bash <checkout>/ops/host/{script}', commands)
         self.assertIn('il coordinatore** (non l\'agent dell\'host, che non legge i messaggi degli '
                       'agent)', ' '.join(step.split()))
 
