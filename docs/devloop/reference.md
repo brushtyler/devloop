@@ -1602,7 +1602,8 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   none, preceded by ``command `<command line>`, <class>;`` when agy's JSON reports the command
   line of that action (#479), or by `command not reported by agy;` for a denied `command`
   permission whose line agy does not report (#836). `<class>` reads the command against the
-  prefixes of the turn's `--settings`, word by word as `devloop status` does (#836):
+  prefixes of the turn's `--settings`, word by word as `devloop status` does, on the whole
+  line agy reports, before devloop puts it on one line and cuts it for the log (#836):
   `outside the allowed prefixes` (the model ran a command the `## Shell commands` block forbids),
   `starts with an allowed prefix` (the list, or agy, denied a command it should admit), with
   `, chained with other commands` when the line joins more than one command (`&&`, `;`, `|`).

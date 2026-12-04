@@ -228,6 +228,25 @@ class DeniedClassTests(Base):
                               f'`{command}`, {kind}; {agents.denied_target("agy", out)}); '
                               'retrying once', log)
 
+    def test_the_class_is_read_on_the_whole_command(self):
+        # The command of the log is on one line and cut to COMMAND_WIDTH: the class is read
+        # before that, so a newline, or a chain past the cut, still counts as a chain.
+        long = 'git diff -- ' + 'x' * 220
+        cases = (('git diff\ncat x.log', 'git diff cat x.log'),
+                 (f'{long} && cat x.log', agents._cut(f'{long} && cat x.log',
+                                                      agents.COMMAND_WIDTH)))
+        for command, shown in cases:
+            with self.subTest(command=command):
+                self.assertNotIn('&&', shown)
+                out = envelope(command)
+                cli = SequenceCLI(gemini_4_neon_high=[(0, out, JETSKI)])
+                turns, log = self.records(cli)
+                self.assertEqual(turns[0][0]['denied_command'], shown)
+                self.assertIn(f'agy: model {NEON} denied the "command" permission (command '
+                              f'`{shown}`, starts with an allowed prefix, chained with other '
+                              f'commands; {agents.denied_target("agy", out)}); retrying once',
+                              log)
+
     def test_the_class_is_of_the_mode_of_the_turn(self):
         # A prefix of the review turns only: outside the list of a turn that writes.
         agy = config.parse_config(with_agent('agy', review_commands=['git diff'],

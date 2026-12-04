@@ -255,13 +255,17 @@ class PermissionDenied(AgentError):
     denied one, as agy names it; ``target`` the last action agy's JSON lists as denied, as
     compact JSON, or None when agy does not report it."""
 
-    def __init__(self, message, log=None, permission='', target=None, command=None):
+    def __init__(self, message, log=None, permission='', target=None, command=None,
+                 command_class=''):
         super().__init__(message, log)
         self.permission = permission
         self.target = target
         # The command line of that action, cleaned by ``public_text``, or None when agy's JSON
         # does not report it (#319).
         self.command = command
+        # How that command line, read whole before it is cleaned and cut, stands against the
+        # prefixes of the turn (``denied_class``, #836), '' without a command.
+        self.command_class = command_class
 
     def denied(self):
         """What was denied, for the retry prompt, the log and the escalation (#319): the
@@ -635,9 +639,10 @@ def admits_command(agent, mode, command):
 
 
 def denied_class(agent, mode, command):
-    """How the command headless agy denied (``command``, as ``denied_command`` gives it) reads
-    against the prefixes of the turn's ``--settings`` (#836), for the dispatcher's log: ``outside
-    the allowed prefixes``, a command the prompt forbids; ``starts with an allowed prefix``, a
+    """How the command headless agy denied (``command``, as agy's JSON reports it, before
+    ``denied_command`` puts it on one line and cuts it) reads against the prefixes of the turn's
+    ``--settings`` (#836), for the dispatcher's log: ``outside the allowed prefixes``, a command
+    the prompt forbids; ``starts with an allowed prefix``, a
     command the list should admit, so a defect of that list or of agy; ``chained with other
     commands`` added when the line holds more than one command (``_shell_commands``), which agy
     may judge one by one. '' without a command, or for an agent with no list of prefixes."""
@@ -782,10 +787,10 @@ def _command_of(action):
     return None
 
 
-def denied_command(kind, stdout, workdir=None, env=None, width=COMMAND_WIDTH):
-    """The command line of the last action agy's JSON envelope lists in ``denied_actions``,
-    cleaned by ``public_text``, on one line and cut to ``width``, or None when agy does not
-    report it (#319)."""
+def raw_denied_command(kind, stdout):
+    """The command line of the last action agy's JSON envelope lists in ``denied_actions``, as
+    agy reports it (not cleaned: never to publish), or None (#319). ``denied_class`` reads it
+    whole, newlines and all, before ``denied_command`` flattens and cuts it (#836)."""
     if kind != 'agy':
         return None
     try:
@@ -795,7 +800,14 @@ def denied_command(kind, stdout, workdir=None, env=None, width=COMMAND_WIDTH):
     denied = envelope.get('denied_actions') if isinstance(envelope, dict) else None
     if not isinstance(denied, list) or not denied:
         return None
-    command = _command_of(denied[-1])
+    return _command_of(denied[-1])
+
+
+def denied_command(kind, stdout, workdir=None, env=None, width=COMMAND_WIDTH):
+    """The command line of the last action agy's JSON envelope lists in ``denied_actions``,
+    cleaned by ``public_text``, on one line and cut to ``width``, or None when agy does not
+    report it (#319)."""
+    command = raw_denied_command(kind, stdout)
     if command is None:
         return None
     return _cut(' '.join(public_text(command, workdir, env).split()), width) or None
@@ -1387,7 +1399,9 @@ class AgentRunner:
                 raise PermissionDenied(message, log, permission,
                                        denied_target(agent.kind, done.stdout),
                                        denied_command(agent.kind, done.stdout, workdir,
-                                                      self._env))
+                                                      self._env),
+                                       denied_class(agent, mode, raw_denied_command(
+                                           agent.kind, done.stdout)))
             # No diagnostic of a denial, only agy's note of an empty run (#222).
             empty = stopped == 'no output' and empty_run(agent.kind, done.stdout, done.stderr)
             if empty:
