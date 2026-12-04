@@ -923,8 +923,12 @@ without `provider_quorum`, in the selection and in every model the review turn r
 claude, then codex, then agy, none of the three reviews that PR; when the pool has no other
 agent, the answer to the change says so, and the next round goes to the operator. A record
 without a profile leaves the independence unverifiable, at level 1 too. At the fix and at the
-sync the new implementer is checked again (configured, not the same agent as the readiness
-check), with the outcome of before: the PR goes to the operator as `configuration`. The texts
+sync the implementer chosen is checked again, after any change, `default` included (configured,
+not the same agent as the readiness check), with the outcome of before: the PR goes to the
+operator as `configuration`. The commands for the implementer and the choices of the reviewers
+of the PR are answered in the order they were written, each with what the choices before it
+left. Every implementer of the PR also counts for the extension of the budget: on a PR that the
+supervisor's agent implemented, before or after a change, it stays with the operator. The texts
 of the answers are in the
 [reference](reference.md#the-implementer-of-an-open-pr).
 
@@ -1835,7 +1839,9 @@ stays with the operator, with a comment that says why, when:
   that sets it keeps loading. The PR is the supervisor's agent's when the `kind`, the `model` or
   the provider of its implementer, as the PR's marker records them, is the supervisor's: the
   supervisor actor's, with `[roles.supervisor]` as a table (#408), or the agent's that
-  `roles.supervisor` names (#407, which also counts a PR whose implementer is that key)
+  `roles.supervisor` names (#407, which also counts a PR whose implementer is that key); since
+  ADR 0012, P12-6 every implementer of the PR counts, those a change of the implementer chose or
+  replaced too
   ([The supervisor app](reference.md#the-supervisor-app),
   [the keys by role](reference.md#the-implementer-app-and-the-keys-by-role));
 - the issue was opened by someone outside `trusted_users` and devloop's apps, or its text is no

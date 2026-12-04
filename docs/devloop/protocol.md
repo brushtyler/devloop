@@ -921,7 +921,7 @@ Italian "Implementer di questa PR: …", "Cambio dell'implementer di questa PR r
 | `role`, `target` | `implementer`, `pr` |
 | `number` | the number of the PR |
 | `key` | the implementer after the change (`codex-implementer`); with `default`, that of the PR marker; `''` in a refusal |
-| `replaced`, `replaced_profile` | the implementer the change replaces, and its profile, as the [PR marker](#pr-marker) and the fix records keep theirs: as it writes now, or, for a key no longer configured, the latest profile a record of the PR keeps; `null` when none is known. `''` and `null` in a refusal |
+| `replaced`, `replaced_profile` | the implementer the change replaces, and its profile, as the [PR marker](#pr-marker) and the fix records keep theirs: as it writes now, or, for a key no longer configured, the latest profile a record of the PR keeps of that same implementer (the marker, when it is the marker's; a fix or a sync written while it was in effect; a change that replaced it); `null` when none is known, never the profile of another implementer. `''` and `null` in a refusal |
 | `default` | `true` for `/devloop agent implementer default` |
 | `scope` | `issue`: the change holds for this PR only (clarification 2 of the operator) |
 | `by`, `at` | who wrote the command, and when |
@@ -938,7 +938,8 @@ of each fix and of each sync in their records, and that of each implementer repl
 record of its change; no record removes one. Each is an author of the PR, compared with every
 reviewer at every level; a `chosen` record with `replaced_profile` `null` leaves the independence
 of the reviewers unverifiable. A command is answered once, by the id of its comment, in the order
-of the PR's timeline; a command older than the latest record is refused. Only the commands of the
+of the PR's timeline, among the choices of the reviewers of the PR: each is checked with what the
+choices before it left; a command older than the latest record is refused. Only the commands of the
 trusted users are answered; any other is ignored and only logged.
 
 ## Agent default records

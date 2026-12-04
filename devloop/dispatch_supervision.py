@@ -32,6 +32,7 @@ from .planning import (FIX_COMMAND, Action, PullRequest, closed_by_first, findin
                        label_names, last_counted_ci, missing_verdicts, operator_blocked,
                        waiver)
 from .policy import ZERO_LEVEL, profile_of
+from .agentchoice import pr_changes, pr_implementers, replaced_profiles
 from .review import COORDINATOR as CLOSED_BY_COORDINATOR
 from .review import INTEGRITY
 from .review import (FINDING_COMMAND, current_round, current_verdict, finding_commands,
@@ -909,12 +910,22 @@ class SupervisionMixin:
         PR whose implementer is that key is the supervisor's in any case. A PR whose agent
         cannot be read counts as the supervisor's, so it goes to the operator. Since #527 it
         holds back only an extension of the budget (``_supervised``): the escalations of process
-        the supervisor decides on its agent's PRs too."""
+        the supervisor decides on its agent's PRs too.
+
+        Since ADR 0012, P12-6 (D9 (b)) the implementer of a PR may change: every implementer of
+        the PR counts, as every author of its code does (``_authors``): the key of each one, its
+        marker's and those its changes chose, each configured agent among them, the profile of
+        every fix, of every sync and of every implementer a change replaced. After a change, a
+        fix, a sync or a change whose record does not keep the profile makes the PR count as the
+        supervisor's; without one, a fix or a sync without it (a marker before #111) was the
+        marker's implementer's, as before."""
         cfg = self.cfg
         implementer = pr.meta.get('implementer')
+        records = getattr(pr, 'implementer_records', None) or []
+        keys = pr_implementers(pr.meta, records) or [implementer]
         actor = cfg.supervisor_actor
         if actor is None:
-            if implementer == cfg.supervisor:
+            if cfg.supervisor in keys:
                 return True
             # With the agent key of before, too, the agent is compared and not only the key
             # (ADR 0005, P5-3, #407): the keys renamed by role (``claude-implementer``) never
@@ -926,9 +937,15 @@ class SupervisionMixin:
         if profile is None and implementer in cfg.agents:
             agent = cfg.agents[implementer]
             profile = {'kind': agent.kind, 'model': agent.model}
-        if profile is None:
+        others = [*map(profile_of, (getattr(pr, 'fixes', None) or [])
+                       + (getattr(pr, 'syncs', None) or [])),
+                  *replaced_profiles(records)]
+        changes = pr_changes(records)
+        if profile is None or (changes and None in others):
             return True
-        return same_agent(profile, actor)
+        chosen = [cfg.agents[r['key']] for r in changes if r['key'] in cfg.agents]
+        return any(same_agent(author, actor)
+                   for author in [profile, *(p for p in others if p is not None), *chosen])
 
     def _supervised(self, number, cls, step, pr=None, reviewer=None, key=None, any_merge=False):
         """``(route, why)`` of an escalation of class ``cls`` raised by ``step`` on issue or PR

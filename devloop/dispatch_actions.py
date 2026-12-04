@@ -27,7 +27,7 @@ from .budget import BudgetRefused
 from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
                      banned_fallback, choice_record)
 from .choice import check as check_choice
-from .agentchoice import in_effect
+from .agentchoice import in_effect, pr_changes
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
@@ -1709,9 +1709,10 @@ class ActionsMixin:
         """Whether the implementer ``key`` of ``pr`` that a change chose (ADR 0012, P12-6) no
         longer meets the constraints of the implementer (``choice.check``: they are checked when
         the change is written, and again at its use): then the PR goes to the operator as
-        ``configuration``, removing ``remove``. The implementer of the PR's marker keeps the
-        checks of before."""
-        if key == pr.meta.get('implementer'):
+        ``configuration``, removing ``remove``. Any change counts, ``default`` too, which goes
+        back to the implementer of the PR's marker by a choice; without one, that implementer
+        keeps the checks of before."""
+        if not pr_changes(pr.implementer_records):
             return False
         verdict = check_choice(self.cfg, IMPLEMENTER, key)
         if verdict:

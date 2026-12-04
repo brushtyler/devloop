@@ -16,9 +16,11 @@ from unittest import mock
 from devloop import agents, markdown
 from devloop import agentchoice as ac
 from devloop.choice import pr_choice_line
+from devloop.config import SupervisorActor
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Snapshot
 from devloop.policy import agent_profile
+from devloop.supervision import BUDGET_GRANTABLE
 from helpers.devloop_fakes import FakeGH
 from test_devloop import FakeRunner, FakeWS, finding, fixed, norm, pr, raw_review
 from test_devloop_agent_choice import COORDINATOR, SUPERVISOR, TRUSTED
@@ -198,6 +200,151 @@ class CommandTests(unittest.TestCase):
                          [])
 
 
+def unconfigure(d, key):
+    """``d`` with the agent ``key`` no longer configured."""
+    d.cfg = dataclasses.replace(d.cfg, agents={k: v for k, v in d.cfg.agents.items()
+                                               if k != key})
+
+
+def fix_comment(gh, profile):
+    """A fix record of PR #100, written with the implementer app now, with ``profile``."""
+    gh.command(markdown.render_fix({'round': 1, 'head_sha': 'a' * 40, 'responses': [],
+                                    'summary': 'fix', 'profile': profile}, '', 1), by=IMPL_APP)
+
+
+class ReplacedProfileTests(unittest.TestCase):
+    """The profile of an implementer no longer configured is taken only from the records of
+    that same implementer, never from those of another one."""
+
+    def test_another_implementers_profile_is_never_taken(self):
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        passages(gh, d, change, 'codex')
+        unconfigure(d, CODEX_IMPL)
+        passages(gh, d, change, 'agy')
+        last = implementer_records(gh)[-1]
+        self.assertEqual((last['outcome'], last['key'], last['replaced']),
+                         ('chosen', AGY_IMPL, CODEX_IMPL))
+        self.assertIsNone(last['replaced_profile'])
+        self.assertIn('il profilo non è noto', gh.comments[-1][1])
+        # The independence of the reviewers cannot be verified, at either level.
+        self.assertIsNone(d._authors(change))
+        for level in (1, 2):
+            with self.subTest(level=level):
+                self.assertEqual(d._select(change, level, fresh=True),
+                                 ([], d._merge_texts()('select_unverifiable')))
+
+    def test_the_profile_of_its_own_fix(self):
+        # claude fixes, codex takes over and fixes, then codex is no longer configured: the
+        # change to agy keeps the profile of codex's fix, not that of claude's.
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        claude = agent_profile(CFG.agent(CLAUDE_IMPL), IMPL_APP, 'write')
+        codex = agent_profile(CFG.agent(CODEX_IMPL), IMPL_APP, 'write')
+        fix_comment(gh, claude)
+        passages(gh, d, change, 'codex')
+        fix_comment(gh, codex)
+        unconfigure(d, CODEX_IMPL)
+        passages(gh, d, change, 'agy')
+        self.assertEqual(implementer_records(gh)[-1]['replaced_profile'], codex)
+
+    def test_the_profile_a_change_before_kept(self):
+        # claude → codex → claude, then claude is no longer configured: the change to agy keeps
+        # the profile of claude, from the marker or the change that replaced it.
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        passages(gh, d, change, 'codex', 'default')
+        unconfigure(d, CLAUDE_IMPL)
+        passages(gh, d, change, 'agy')
+        last = implementer_records(gh)[-1]
+        self.assertEqual((last['replaced'], last['replaced_profile']),
+                         (CLAUDE_IMPL, implementer_records(gh)[0]['replaced_profile']))
+
+
+class OrderTests(unittest.TestCase):
+    """The choices of the implementer and of the reviewers of a PR are answered in the order of
+    its timeline, each with what the choices before it left."""
+
+    def test_reviewers_chosen_before_the_change_of_the_implementer(self):
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        gh.command('/devloop agent reviewers codex')
+        d._settle_pr_reviewers(change)
+        gh.command('/devloop agent reviewers agy')
+        gh.command('/devloop agent implementer codex')
+        d._settle_pr_reviewers(change)
+        records = gh.records()[1:]
+        self.assertEqual([(r['role'], r['outcome']) for r in records],
+                         [('reviewers', 'chosen'), ('implementer', 'chosen')])
+        self.assertEqual(records[0]['keys'], [AGY])
+        self.assertEqual(d._pr_implementer(change), CODEX_IMPL)
+        self.assertEqual(change.reviewer_choice['keys'], [AGY])
+
+    def test_reviewers_chosen_after_the_change_of_the_implementer(self):
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        gh.command('/devloop agent implementer codex')
+        gh.command('/devloop agent reviewers codex')
+        d._settle_pr_reviewers(change)
+        implementer, reviewers = gh.records()
+        self.assertEqual((implementer['role'], implementer['outcome']), ('implementer', 'chosen'))
+        self.assertEqual((reviewers['role'], reviewers['outcome']), ('reviewers', 'refused'))
+        self.assertEqual(d._pr_implementer(change), CODEX_IMPL)
+
+
+class SupervisorBudgetTests(unittest.TestCase):
+    """The extension of the budget stays with the operator on a PR the supervisor's agent
+    implemented, after a change of the implementer too."""
+
+    def setUp(self):
+        actor = SupervisorActor('agy-supervisor', 'agy', 'google', CFG.agent(AGY_IMPL).model)
+        self.cfg = dataclasses.replace(CFG, supervisor=actor.name, supervisor_actor=actor,
+                                       merge=dataclasses.replace(CFG.merge, mode='auto'))
+        self.gh = PRGH()
+        self.d = make(self.gh, self.cfg)
+        self.change = the_pr(self.gh, self.cfg)
+
+    def own(self):
+        return self.d._supervisor_implemented(self.change)
+
+    def test_every_implementer_of_the_pr_counts(self):
+        self.assertFalse(self.own())
+        passages(self.gh, self.d, self.change, 'agy')
+        self.assertTrue(self.own())
+        self.assertEqual(self.d._supervised(100, BUDGET_GRANTABLE, 'fix', self.change),
+                         (None, self.d._texts()('why_own_budget')))
+        # agy fixes, then codex takes over: agy stays among the implementers of the PR.
+        self.change.fixes = [{'round': 1, 'head_sha': 'a' * 40, 'responses': [],
+                              'profile': agent_profile(CFG.agent(AGY_IMPL), IMPL_APP, 'write')}]
+        passages(self.gh, self.d, self.change, 'codex')
+        self.assertEqual(self.d._pr_implementer(self.change), CODEX_IMPL)
+        self.assertTrue(self.own())
+        # Only the record of the change keeps agy now: it is enough.
+        self.change.fixes = []
+        self.assertTrue(self.own())
+        self.change.implementer_records = []
+        self.assertFalse(self.own())
+
+    def test_a_record_without_a_profile_counts_as_the_supervisors(self):
+        passages(self.gh, self.d, self.change, 'codex')
+        self.assertFalse(self.own())
+        self.change.implementer_records = [dict(self.change.implementer_records[0],
+                                                replaced_profile=None)]
+        self.assertTrue(self.own())
+        # So does a fix without one, after a change.
+        self.change.implementer_records = [dict(self.change.implementer_records[0],
+                                                replaced_profile=self.d._profile(CLAUDE_IMPL,
+                                                                                 'write'))]
+        self.assertFalse(self.own())
+        self.change.fixes = [{'round': 1, 'head_sha': 'a' * 40, 'responses': []}]
+        self.assertTrue(self.own())
+
+
 class RunningTurnTests(unittest.TestCase):
     def test_a_command_during_a_running_turn_holds_from_the_next_one(self):
         # Acceptance: a fix runs on the PR; the command written meanwhile is answered at the next
@@ -260,6 +407,18 @@ class FixTests(unittest.TestCase):
         except agents.AgentError:
             pass
         self.assertEqual([call[:3] for call in d.runner.calls], [(CODEX_IMPL, 'write', 'sync')])
+
+    def test_the_constraints_are_checked_again_after_default(self):
+        # claude → codex → default: claude, back by a choice, is checked again at its use.
+        gh, d, runner, change = self.changed()
+        gh.command('/devloop agent implementer default')
+        d._settle_pr_reviewers(change)
+        self.assertEqual(d._pr_implementer(change), CLAUDE_IMPL)
+        d.cfg = dataclasses.replace(CFG, preflight=CLAUDE)
+        d._do_fix(change)
+        self.assertEqual(runner.calls, [])
+        self.assertIn('agent:needs-operator', gh.labels[100])
+        self.assertIn('scelto con `/devloop agent implementer`', gh.comments[-1][1])
 
     def test_the_constraints_are_checked_again_at_its_use(self):
         # The readiness check becomes codex after the change: the fix goes to the operator.

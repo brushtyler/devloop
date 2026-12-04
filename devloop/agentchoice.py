@@ -567,8 +567,9 @@ def pr_replay(cfg, number, meta, records, commands, may_choose, profile_of, judg
     """``(written, ignored)`` for the commands for the implementer of PR ``number`` not answered
     yet (``pr_pending``), oldest first: the ``agent-choice`` records to write, and the commands
     of whoever may not choose, ignored, for the log. ``meta``: the PR's marker; ``records``: its
-    records of the implementer; ``profile_of(key)``: the profile of the implementer ``key`` that
-    a change replaces, or None when it cannot be known; ``judge(key, records)``: ``(why,
+    records of the implementer; ``profile_of(key, records)``: the profile of the implementer
+    ``key`` that a change replaces, ``records`` those before the change, or None when it cannot
+    be known; ``judge(key, records)``: ``(why,
     note)`` with ``key`` the implementer after ``records`` (the records before the change, the
     change included): ``why`` the change is refused, because the set of reviewers chosen for
     the PR would no longer be enough with ``key`` among the authors, or ``note``, why the next
@@ -595,7 +596,8 @@ def pr_replay(cfg, number, meta, records, commands, may_choose, profile_of, judg
         else:
             key, why = resolve_pr_command(cfg, data['command'], initial, current, t)
         if not why:
-            change = dict(record, key=key, replaced=current, replaced_profile=profile_of(current),
+            change = dict(record, key=key, replaced=current,
+                          replaced_profile=profile_of(current, list(done)),
                           outcome=CHOSEN, refusal='', note='')
             problem, note = judge(key, done + [change])
             if problem:

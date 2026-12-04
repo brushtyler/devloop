@@ -3057,7 +3057,10 @@ model = "claude-opus-5-5"
   `budget_grantable` escalation on it with the operator) when the `kind`, the `model` or the provider of its
   implementer, as the profile of the PR's marker records them, is the actor's (the configured
   agent the marker names, for a marker without a profile); a PR whose agent cannot be read counts
-  as the supervisor's. The actor's provider is the `provider` it declares; the implementer's is
+  as the supervisor's. Since ADR 0012, P12-6 every implementer of the PR counts: the agent of each
+  key a [change of the implementer](#the-implementer-of-an-open-pr) chose, the profile of every
+  fix and of every sync, and that of every implementer a change replaced; after a change, a
+  record without a profile makes the PR count as the supervisor's. The actor's provider is the `provider` it declares; the implementer's is
   read from the prefix of its model
   ([the keys by role](#the-implementer-app-and-the-keys-by-role)). The keys are never compared,
   since `claude-supervisor` is never an implementer's key.
@@ -3463,8 +3466,14 @@ the PR ([protocol](protocol.md#agent-choice-records)) are the only data it reads
   among the authors, as the next round will check it. Without a set of its own the change holds
   even when no reviewer of the pool would be independent of every author: the answer says so,
   and the next round goes to the operator, as for any PR without enough reviewers.
+- **The order.** The commands for the implementer and the choices of the reviewers of the PR
+  (commands and `rev:` labels) are answered in the order of its timeline, each with what the
+  choices before it left: a change of the implementer is checked with the set of reviewers in
+  effect at its command, and a choice of the reviewers written after a change with the new
+  implementer among the authors.
 - **The constraints, at its use.** Before each fix and each sync the implementer chosen is
-  checked again with the constraints of the implementer: one no longer configured, or that has
+  checked again with the constraints of the implementer, after any change, `default` included
+  (the implementer of the marker, back by a choice): one no longer configured, or that has
   become the same agent as `preflight`, sends the PR to the operator as `configuration`
   (`The implementer of the PR (<key>), chosen with /devloop agent implementer, no longer meets
   the constraints of the implementer: …`). The reviewers are checked at each round, as always.
@@ -3473,8 +3482,10 @@ the PR ([protocol](protocol.md#agent-choice-records)) are the only data it reads
 - **The authors.** The marker keeps the initial implementer; each fix and each sync keeps the
   profile of who wrote it; each change keeps the key and the profile of the implementer it
   replaced (its profile as configured now, or, for a key no longer configured, the latest one
-  a record of the PR keeps). No change removes a profile: every one of them is an author of the
-  PR, at every level ([Review level and policy receipt](#review-level-and-policy-receipt)). The
+  a record of the PR keeps of that same implementer: the marker, when it is the marker's, a fix
+  or a sync written while it was in effect, a change before that replaced it; `null` when none
+  does, never the profile of another implementer). No change removes a profile: every one of
+  them is an author of the PR, at every level ([Review level and policy receipt](#review-level-and-policy-receipt)). The
   fixes and the syncs of the PR count when written by any of its implementers, that of the marker
   or one a change chose, and so do their turns in the [PR receipt](protocol.md#pr-receipt).
 - **`devloop status`** shows the implementer in effect, with source `command`, scope only the
