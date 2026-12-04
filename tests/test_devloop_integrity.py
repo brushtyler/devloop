@@ -17,7 +17,8 @@ from unittest import mock
 from devloop import config, integrity, markdown, review
 from devloop.dispatch_integrity import status_lines
 from devloop.dispatcher import Dispatcher
-from devloop.integrity import Hit, Integrity, Rule, Threshold, parse_citation, scan
+from devloop.integrity import (Hit, Integrity, Rename, Rule, Threshold, check, parse_citation,
+                               scan)
 from helpers.devloop_fakes import FakeGH, SnapshotGH
 from test_devloop import CFG, REV, SHA1, FakeRunner, FakeWS, pr, raw_review
 from test_devloop_findings import Flow, fix_comment, review_comment
@@ -229,6 +230,63 @@ class RuleTests(unittest.TestCase):
                  + file_diff('tests/test_b.py', added=['    def test_ok(self):']))
         self.assertEqual(len(scan(moved)), 1)
 
+    def test_a_test_renamed_in_place_is_not_removed(self):
+        """#857: in the same hunk, a test removed and one added with another name are a test
+        renamed in place, named among the renames, with no hit when its assertions stay."""
+        diff = file_diff('tests/test_a.py',
+                         removed=['    def test_preserves_manual_requirements(self):',
+                                  '        self.assertEqual(f(), 1)'],
+                         added=['    def test_computes_the_practical_ratio(self):',
+                                '        self.assertEqual(f(), 6)'], old=9, new=9)
+        self.assertEqual(scan(diff), [])
+        self.assertEqual(check(diff)[1], [Rename('tests/test_a.py', 9,
+                                                 'test_preserves_manual_requirements',
+                                                 'test_computes_the_practical_ratio')])
+        script = file_diff('web/app.test.ts', removed=["it('keeps the title', () => {"],
+                           added=["it('renders the new title', () => {"], old=7, new=7)
+        self.assertEqual(scan(script), [])
+        self.assertEqual([(r.old, r.new) for r in check(script)[1]],
+                         [('keeps the title', 'renders the new title')])
+
+    def test_a_renamed_test_with_fewer_assertions_still_counts_them(self):
+        diff = file_diff('tests/test_a.py',
+                         removed=['    def test_old(self):', '        self.assertTrue(a)',
+                                  '        self.assertTrue(b)'],
+                         added=['    def test_new(self):', '        self.assertTrue(a)'],
+                         old=4, new=4)
+        hits, renames = check(diff)
+        self.assertEqual([(h.rule, h.count) for h in hits], [('assertions_removed', 1)])
+        self.assertEqual([(r.old, r.new) for r in renames], [('test_old', 'test_new')])
+
+    def test_a_rename_needs_the_same_hunk_and_pairs_one_to_one(self):
+        """Removed in one hunk and added with another name in another: removed, as before
+        #857. Two removed and one added in a hunk: one renamed, one removed."""
+        diff = ('diff --git a/tests/test_a.py b/tests/test_a.py\n'
+                '--- a/tests/test_a.py\n+++ b/tests/test_a.py\n'
+                '@@ -4,2 +3,0 @@\n'
+                '-    def test_old(self):\n-        self.check()\n'
+                '@@ -20,0 +18,2 @@\n'
+                '+    def test_new(self):\n+        self.check()\n')
+        self.assertEqual(rules(scan(diff)), [('test_removed', 'tests/test_a.py', 4)])
+        self.assertEqual(check(diff)[1], [])
+        two = file_diff('tests/test_a.py',
+                        removed=['    def test_a(self):', '    def test_b(self):'],
+                        added=['    def test_c(self):'], old=5, new=5)
+        hits, renames = check(two)
+        self.assertEqual(rules(hits), [('test_removed', 'tests/test_a.py', 6)])
+        self.assertEqual([(r.old, r.new) for r in renames], [('test_a', 'test_c')])
+
+    def test_the_match_by_name_comes_before_a_rename(self):
+        """``test_x`` moved to another file and ``test_y`` renamed in its hunk: nothing removed,
+        and ``test_new`` makes up for ``test_y``, not for the moved ``test_x``."""
+        diff = (file_diff('tests/test_a.py', removed=['    def test_x(self):',
+                                                      '    def test_y(self):'],
+                          added=['    def test_new(self):'], old=3, new=3)
+                + file_diff('tests/test_b.py', added=['    def test_x(self):'], new=8))
+        hits, renames = check(diff)
+        self.assertEqual(hits, [])
+        self.assertEqual([(r.old, r.new) for r in renames], [('test_y', 'test_new')])
+
     def test_the_same_text_twice_is_two_hits(self):
         diff = file_diff('pkg/a.py', added=[f'x = f()  {NOQA}', 'y = 1', f'x = f()  {NOQA}'],
                          new=3)
@@ -335,6 +393,8 @@ class ClosureTests(unittest.TestCase):
 
 
 SKIP_DIFF = file_diff('tests/test_a.py', added=['    @unittest.skip("flaky")'], new=5)
+RENAME_DIFF = file_diff('tests/test_b.py', removed=['    def test_old(self):'],
+                        added=['    def test_new(self):'], old=3, new=3)
 ISSUE_BODY = 'Remove the flaky test of the parser: skip it until the fix of #12.'
 
 
@@ -388,6 +448,24 @@ class DispatcherTests(Flow, unittest.TestCase):
     def test_a_skip_is_a_blocking_finding_before_the_review_then_the_fix_gets_it(self):
         record = self.integrity_round()
         self.assertEqual([a.kind for a in self.planned()], ['fix'])
+
+    def test_the_round_names_the_tests_renamed_in_place(self):
+        """#857: a rename alone opens no integrity round, and the reviewer's record names it;
+        with a hit, the record of the check names it too."""
+        self.make([], diff=RENAME_DIFF, runner=FakeRunner(raw_review('approve')))
+        self.d.tick()
+        renamed = [{'path': 'tests/test_b.py', 'line': 3, 'old': 'test_old', 'new': 'test_new'}]
+        (record,) = self.published('review')
+        self.assertEqual((record['reviewer'], record['renamed_tests']), (REV, renamed))
+        (body,) = [b for _, b in self.gh.comments if markdown.read_marker(b, 'review')]
+        self.assertIn('`test_old` → `test_new` (`tests/test_b.py:3`)', body)
+        self.assertTrue(any('renamed in place' in line for line in self.logs))
+        self.make([], diff=SKIP_DIFF + RENAME_DIFF)
+        self.d.tick()
+        self.assertEqual(self.runner.calls, [])
+        (record,) = self.published('review')
+        self.assertEqual((record['reviewer'], record['renamed_tests']), ('integrity', renamed))
+        self.assertEqual([f['rule'] for f in record['blocking_findings']], ['skip_added'])
 
     def test_a_head_without_the_hit_closes_it_and_the_review_follows(self):
         record = self.integrity_round()

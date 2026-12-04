@@ -27,7 +27,6 @@ import dataclasses
 import fnmatch
 import hashlib
 import re
-from collections import Counter
 from dataclasses import dataclass
 
 from .i18n import ENGLISH, Catalog
@@ -250,49 +249,59 @@ def _cut(text):
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 1] + '…'
 
 
+@dataclass(frozen=True)
+class Rename:
+    """A test rewritten in place with a new name (#857): in the hunk of ``path`` where the diff
+    removes the definition ``old``, it adds ``new``, at ``line`` of the head."""
+    path: str
+    line: int
+    old: str
+    new: str
+
+
 def _tests_removed(files, test_paths):
     """The test definitions the diff removes and does not add back anywhere (a test moved to
-    another file, or rewritten in place with the same name, is not removed): Python functions
-    and JS/TS ``it``/``test`` by name, Java ``@Test`` by their count in each file. Each added
-    definition makes up for one removed definition of the same name only: in its own hunk
-    first (the line rewritten), then in its file, then in any file. Two removed and one added
-    are one test removed."""
+    another file, or rewritten in place with the same name, is not removed), and the tests
+    renamed in place (``Rename``): Python functions and JS/TS ``it``/``test`` by name, Java
+    ``@Test`` by their count in each file. Each added definition makes up for one removed
+    definition of the same name only: in its own hunk first (the line rewritten), then in its
+    file, then in any file. Two removed and one added are one test removed. Only then, in the
+    same hunk, a removed definition left and an added one left with another name make up for
+    each other one to one, as a test renamed in place (#857); its assertions still count for
+    ``assertions_removed``. Returns ``(hits, renames)``."""
     patterns = {PYTHON: (_PY_TEST, 1), SCRIPT: (_SCRIPT_TEST, 2)}
 
     def names(f, sign, lines):
         pattern, group = patterns[language(f.path)]
-        return [(n, t, (f.hunks.get((sign, n)), m.group(group)))
+        return [{'kind': language(f.path), 'path': f.path, 'line': n, 'text': t,
+                 'hunk': f.hunks.get((sign, n)), 'name': m.group(group)}
                 for n, t in lines for m in [pattern.match(t)] if m]
 
-    hits, pending = [], []
-    spare = {PYTHON: Counter(), SCRIPT: Counter()}
+    removed, added = [], []
     for f in files:
-        kind = language(f.path)
-        if kind not in patterns:
+        if language(f.path) not in patterns:
             continue
-        in_hunk = Counter(key for _, _, key in names(f, '+', f.added))
-        removed = names(f, '-', f.removed) if not f.deleted and is_test(f.path, test_paths) \
-            else []
-        left = []
-        for number, text, key in removed:
-            if in_hunk[key]:
-                in_hunk[key] -= 1
-            else:
-                left.append((number, text, key[1]))
-        added = Counter()
-        for (_, name), n in in_hunk.items():
-            added[name] += n
-        for number, text, name in left:
-            if added[name]:
-                added[name] -= 1
-            else:
-                pending.append((kind, f.path, number, text, name))
-        spare[kind] += added
-    for kind, path, number, text, name in pending:
-        if spare[kind][name]:
-            spare[kind][name] -= 1
-        else:
-            hits.append(Hit(TEST_REMOVED, path, number, _cut(text)))
+        added += names(f, '+', f.added)
+        if not f.deleted and is_test(f.path, test_paths):
+            removed += names(f, '-', f.removed)
+    # The steps of the match, in order: by name in the hunk, in the file, in any file of the
+    # language; then a rename in the hunk.
+    steps = (('path', 'hunk', 'name'), ('path', 'name'), ('kind', 'name'), ('path', 'hunk'))
+    used, matched, renames = set(), {}, []
+    for fields in steps:
+        for i, gone in enumerate(removed):
+            if i in matched:
+                continue
+            for j, new in enumerate(added):
+                if j not in used and all(gone[k] == new[k] for k in fields):
+                    used.add(j)
+                    matched[i] = j
+                    if fields == steps[-1]:
+                        renames.append(Rename(new['path'], new['line'], gone['name'],
+                                              new['name']))
+                    break
+    hits = [Hit(TEST_REMOVED, gone['path'], gone['line'], _cut(gone['text']))
+            for i, gone in enumerate(removed) if i not in matched]
     for f in files:
         if f.deleted or not is_test(f.path, test_paths) or language(f.path) != JAVA:
             continue
@@ -300,7 +309,7 @@ def _tests_removed(files, test_paths):
         added = sum(1 for _, t in f.added if _JAVA_TEST.match(t))
         if len(removed) > added:
             hits.append(Hit(TEST_REMOVED, f.path, removed[0][0], '@Test', len(removed) - added))
-    return hits
+    return hits, renames
 
 
 def _empty_handlers(f, kind):
@@ -354,6 +363,12 @@ def scan(diff, config=None):
     """The hits of the unified diff ``diff`` (``--unified=0``), with the additions of the
     project ``config`` (``Integrity``), in the order of the files and of the rules. The same
     rule on the same line counts once; the same text on another line is another hit."""
+    return check(diff, config)[0]
+
+
+def check(diff, config=None):
+    """``(hits, renames)`` of the unified diff ``diff``: the hits of ``scan``, and the tests the
+    check took as renamed in place (``Rename``, #857), for the record of the round."""
     config = config or Integrity()
     files = parse_diff(diff)
     test_paths = config.test_paths
@@ -386,7 +401,8 @@ def scan(diff, config=None):
             lines = f.added if rule.lines == 'added' else f.removed
             hits += [Hit(f'{CUSTOM}:{rule.name}', f.path, n, _cut(t)) for n, t in lines
                      if pattern.search(t)]
-    hits += _tests_removed(files, test_paths)
+    removed, renames = _tests_removed(files, test_paths)
+    hits += removed
     # The same line found twice by the same rule (two thresholds, say) is one hit; the same
     # text on different lines is as many hits, each with its rank (``Hit.occurrence``).
     seen, ranks, unique = set(), {}, []
@@ -398,7 +414,12 @@ def scan(diff, config=None):
         rank = ranks.get((hit.rule, hit.path, text, hit.count), 0)
         ranks[(hit.rule, hit.path, text, hit.count)] = rank + 1
         unique.append(dataclasses.replace(hit, occurrence=rank))
-    return unique
+    return unique, renames
+
+
+def rename_records(renames):
+    """``renames`` (``Rename``) as the field ``renamed_tests`` of a review record (#857)."""
+    return [{'path': r.path, 'line': r.line, 'old': r.old, 'new': r.new} for r in renames]
 
 
 # The citation of a withdrawal: ``Citation: <source> "<text>"``, the source ``issue``,

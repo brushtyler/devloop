@@ -191,6 +191,10 @@ TEXTS = Catalog(
                                     'approves; if it opens blocking findings it counts'),
         'resync_counts': 'this round does not count toward the round limit',
         'resync': '> Round {round} had approved `{sha}`; {why}: {counts}.',
+        'renamed_tests': ('> The integrity check took these tests as renamed in place, not '
+                          'removed: {tests}. Check that each still verifies what the issue '
+                          'asks.'),
+        'renamed_test': '`{old}` → `{new}` (`{path}:{line}`)',
         'trust_touched': 'Trust policy touched',
         'decision_required': 'Decision required',
         'trust_note': ('> The PR touches the trust policy: devloop does not stop. With open '
@@ -340,6 +344,10 @@ TEXTS = Catalog(
                                     'se apre finding bloccanti conta'),
         'resync_counts': 'questo round non conta per il limite dei round',
         'resync': '> Il round {round} aveva approvato `{sha}`; {why}: {counts}.',
+        'renamed_tests': ('> Il controllo d\'integrità ha preso questi test come rinominati sul '
+                          'posto, non tolti: {tests}. Verificare che ciascuno verifichi ancora '
+                          'ciò che chiede l\'issue.'),
+        'renamed_test': '`{old}` → `{new}` (`{path}:{line}`)',
         'trust_touched': 'Policy di fiducia toccata',
         'decision_required': 'Decisione richiesta',
         'trust_note': ('> La PR tocca la policy di fiducia: devloop non si ferma. Con finding '
@@ -1053,6 +1061,13 @@ def render_review(review, head, native=None, language=ENGLISH):
                    else 'resync_counts')
         parts += ['', t('resync', round=review['resync']['round'],
                         sha=review['resync']['from'][:12], why=why, counts=counts)]
+    # #857: the tests the integrity check took as renamed in place.
+    renamed = [r for r in review.get('renamed_tests') or [] if isinstance(r, dict)]
+    if renamed:
+        tests = ', '.join(t('renamed_test', old=str(r.get('old', '')).replace('`', "'"),
+                            new=str(r.get('new', '')).replace('`', "'"),
+                            path=r.get('path', ''), line=r.get('line', 0)) for r in renamed)
+        parts += ['', t('renamed_tests', tests=tests)]
     parts += ['', review['summary'].strip()]
     if review['verdict'] == 'needs_operator' and review['human_reason']:
         title = t('trust_touched') if trust else t('decision_required')
