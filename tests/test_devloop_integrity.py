@@ -604,6 +604,19 @@ class ZeroTests(unittest.TestCase):
         self.assertEqual(self.gh.labels[100], {'reviews:0', 'agent:ready-to-merge'})
         self.assertEqual(zero_records(self.gh, 'review'), [])
 
+    def test_the_promotion_names_the_tests_renamed_in_place(self):
+        """#857: at level 0 a rename alone opens no round and no review; the promotion names it,
+        in its record and in its text."""
+        self.make(RENAME_DIFF)._do_review(pr(labels=ZERO_LABELS))
+        self.assertEqual(self.runner.calls, [])
+        self.assertEqual(self.gh.labels[100], {'reviews:0', 'agent:ready-to-merge'})
+        self.assertEqual(zero_records(self.gh, 'review'), [])
+        (policy,) = [p for p in zero_records(self.gh, 'policy') if p['event'] == 'promoted']
+        self.assertEqual(policy['renamed_tests'], [{'path': 'tests/test_b.py', 'line': 3,
+                                                    'old': 'test_old', 'new': 'test_new'}])
+        self.assertIn('`test_old` → `test_new` (`tests/test_b.py:3`)',
+                      zero_published(self.gh)[-1])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -415,8 +415,9 @@ removed, a suppression comment, an empty exception handler, a stub, a guarded th
 blocking finding of the owner `integrity`, with file, line and rule: the PR goes to the fix
 first, and the finding closes by itself (`resolved`) on a head that no longer has it.
 `devloop status` lists the open ones under each PR. A test rewritten in place under a new name,
-in the same hunk, is no test removed (#857): the review comments of the round name it, so that a
-reviewer checks that it still verifies what the issue asks, and its assertions still count.
+in the same hunk, is no test removed (#857): the review comments of the round name it (at level
+0, the comment of the promotion), so that a reviewer checks that it still verifies what the issue
+asks, and its assertions still count.
 
 Sometimes the change is what the issue asks: an issue that removes obsolete tests, a suppression
 an ADR allows. Such a finding is closed as `withdrawn`, with a reason:

@@ -1025,6 +1025,20 @@ def _findings(t, findings):
     return '\n'.join(lines)
 
 
+def renamed_note(renamed, language=ENGLISH):
+    """The readable note of ``renamed`` (#857), the field ``renamed_tests`` of a review record
+    or of a level-0 promotion: the tests the integrity check took as renamed in place, for a
+    reviewer to look at; empty when there are none."""
+    renamed = [r for r in renamed or [] if isinstance(r, dict)]
+    if not renamed:
+        return ''
+    t = TEXTS.texts(language)
+    tests = ', '.join(t('renamed_test', old=str(r.get('old', '')).replace('`', "'"),
+                        new=str(r.get('new', '')).replace('`', "'"),
+                        path=r.get('path', ''), line=r.get('line', 0)) for r in renamed)
+    return t('renamed_tests', tests=tests)
+
+
 def render_review(review, head, native=None, language=ENGLISH):
     """Markdown body (after the header) for a normalized review record. ``native``: the event
     of the native review that carries it, stated for a ``needs_operator`` verdict (#418).
@@ -1062,12 +1076,9 @@ def render_review(review, head, native=None, language=ENGLISH):
         parts += ['', t('resync', round=review['resync']['round'],
                         sha=review['resync']['from'][:12], why=why, counts=counts)]
     # #857: the tests the integrity check took as renamed in place.
-    renamed = [r for r in review.get('renamed_tests') or [] if isinstance(r, dict)]
+    renamed = renamed_note(review.get('renamed_tests'), language)
     if renamed:
-        tests = ', '.join(t('renamed_test', old=str(r.get('old', '')).replace('`', "'"),
-                            new=str(r.get('new', '')).replace('`', "'"),
-                            path=r.get('path', ''), line=r.get('line', 0)) for r in renamed)
-        parts += ['', t('renamed_tests', tests=tests)]
+        parts += ['', renamed]
     parts += ['', review['summary'].strip()]
     if review['verdict'] == 'needs_operator' and review['human_reason']:
         title = t('trust_touched') if trust else t('decision_required')

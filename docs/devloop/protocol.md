@@ -1359,8 +1359,9 @@ record of the dispatcher with `source` and `reviewer` `integrity`, verdict `requ
 whose blocking findings carry also their `rule` and `fingerprint`; it counts against
 `max_review_rounds` as a CI round, and its fix does not wait for the CI of the head. The tests
 the check took as renamed in place (#857) are in the field `renamed_tests` of the review records
-of the round, the integrity round's or else the reviewers': one `{path, line, old, new}` per
-rename, `line` of the head, and the readable comment names them. A finding stays open until one
+of the round, the integrity round's or else the reviewers', and at level 0, with no review, in
+the `policy` record `promoted`: one `{path, line, old, new}` per rename, `line` of the head, and
+the readable comment names them. A finding stays open until one
 of these closes it:
 
 | Who | How |
