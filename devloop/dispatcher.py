@@ -4275,13 +4275,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _permission_denied(self, candidate, exc, retry):
         """Log an agy turn stopped on a denied permission (``PermissionDenied``, #180) with the
-        permission and its target, preceded by the command when agy reports it (#479). Returns
+        permission and its target, preceded by the command when agy reports it (#479), with how
+        it reads against the prefixes of the turn's ``--settings`` (``exc.command_class``, read
+        by the runner on the whole command line, before it is put on one line and cut, #836),
+        or by ``command not reported by agy`` for a denied command agy does not name. Returns
         None when ``retry``, the turn being run once more; otherwise the error to escalate,
-        which names the permission denied again, the model and what was denied: the command, or
-        ``command not reported by agy`` (#319)."""
+        which names the permission denied again, the model and what was denied: the command,
+        or ``command not reported by agy`` (#319)."""
         target = exc.target or 'target not reported by agy'
         if exc.command:
-            target = f'command `{exc.command}`; {target}'
+            kind = f', {exc.command_class}' if exc.command_class else ''
+            target = f'command `{exc.command}`{kind}; {target}'
+        elif exc.permission == 'command':
+            target = f'command not reported by agy; {target}'
         if retry:
             self.log(f'  {candidate.key}: model {candidate.model} denied the '
                      f'"{exc.permission}" permission ({target}); retrying once')
