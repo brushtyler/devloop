@@ -19,7 +19,7 @@ reason and no citation; the coordinator never does.
 """
 
 from .apps import DISPATCHER
-from .integrity import TEXTS, parse_citation, scan, verify_citation
+from .integrity import TEXTS, check, parse_citation, rename_records, verify_citation
 from .ledger import collect as ledger_collect
 from .ledger import request_hash
 from .markdown import dispatcher_header, publishable, render_review
@@ -63,7 +63,9 @@ class IntegrityMixin:
         the check never passes by default."""
         cfg = self.cfg
         t = TEXTS.texts(cfg.language)
-        hits = scan(self.ws.integrity_diff(receipt['base'], receipt['head']), cfg.integrity)
+        hits, renames = check(self.ws.integrity_diff(receipt['base'], receipt['head']),
+                              cfg.integrity)
+        self._log_renames(renames, pr.head_sha)
         present = {hit.fingerprint for hit in hits}
         author = self._app_login(DISPATCHER) or 'devloop dispatcher'
         resolved = [{'key': f['key'], 'status': 'resolved', 'by': INTEGRITY, 'author': author,
@@ -81,11 +83,26 @@ class IntegrityMixin:
                                   round_no=round_no, max_rounds=max_rounds,
                                   head_sha=pr.head_sha, ci=ci, language=cfg.language)
         record['receipt'] = receipt
+        if renames:
+            record['renamed_tests'] = rename_records(renames)
         self.gh.comment(pr.number, render_review(record, dispatcher_header(),
                                                  language=cfg.language))
         self.log(f'  integrity: {len(new)} new findings on {pr.head_sha[:12]} ('
                  + ', '.join(sorted({hit.rule for hit in new})) + ')')
         return record
+
+    def _log_renames(self, renames, head):
+        if renames:
+            self.log(f'  integrity: tests renamed in place on {head[:12]}: '
+                     + ', '.join(f'{r.path} {r.old} -> {r.new}' for r in renames))
+
+    def _integrity_renames(self, receipt):
+        """The ``renamed_tests`` of a review record of the round on the head of ``receipt``
+        (#857): the tests the integrity check took as renamed in place, not removed, so that a
+        reviewer can look at them; empty when there are none."""
+        _, renames = check(self.ws.integrity_diff(receipt['base'], receipt['head']),
+                           self.cfg.integrity)
+        return rename_records(renames)
 
     def _citation_sources(self, number):
         """``(issue_text, decisions)`` the citations of issue ``number`` are checked against:

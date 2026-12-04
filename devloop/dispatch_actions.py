@@ -1270,6 +1270,9 @@ class ActionsMixin:
         if self.ws.head(path) != pr.head_sha:
             self.log('  head moved since the snapshot; retrying next tick')
             return
+        # The tests the integrity check took as renamed in place (#857): each review record of
+        # the round names them, so that a reviewer can look at them.
+        renamed = self._integrity_renames(receipt)
         # Within the window of a just pushed head (#263) the review starts as if its CI were
         # pending (#271): the reviewer is told so, and no full suite runs locally in its place.
         ci = 'pending' if pr.ci_wait else pr.checks
@@ -1471,6 +1474,8 @@ class ActionsMixin:
         for key, (raw, used), _ in (turn for turn in turns if turn[2] is None):
             review = normalized(key, raw)
             review['receipt'] = receipt
+            if renamed:
+                review['renamed_tests'] = renamed
             if joins and bases:
                 review['bases'] = bases  # the round's earlier bases, checked up to this one
             if restarts:

@@ -34,7 +34,7 @@ from .journal import COORDINATOR_MERGE, DELEGATED_MERGE, JournalError
 from .ledger import collect as ledger_collect
 from .ledger import timestamp as ledger_timestamp
 from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable, read_marker,
-                       split_markers, with_record)
+                       renamed_note, split_markers, with_record)
 from .pin import HAND_PIN, ScanFailed, merge_known
 from .planning import MERGING, label_names, pending_reviewers, touched_by_base, waiver
 from .policy import describe as describe_receipt
@@ -1130,11 +1130,18 @@ class MergeMixin:
         coherent, prepared = self._checked_receipt(pr, receipt, head, None, pr.reviews)
         if not coherent:
             return None
+        # The tests the integrity check took as renamed in place (#857): with no review, the
+        # promotion names them, in its record and in its text, for the operator who merges.
+        payload = {'event': 'promoted', 'receipt': receipt, 'checks': states}
+        renamed = self._integrity_renames(receipt)
+        if renamed:
+            payload['renamed_tests'] = renamed
+        note = renamed_note(renamed, self.cfg.language)
         self._publish_policy(
             pr, dispatcher_header() + f'\n## {t("zero_ready_title")}\n\n'
             + t('zero_ready_text', head=head[:12]) + '\n\n'
-            + listed + '\n\n' + self._describe_receipt(receipt),
-            {'event': 'promoted', 'receipt': receipt, 'checks': states}, prepared)
+            + listed + '\n\n' + (note + '\n\n' if note else '') + self._describe_receipt(receipt),
+            payload, prepared)
         self.gh.edit_labels(pr.number, add=[lb.ready_to_merge], remove=[lb.review, lb.changes])
         return None
 
