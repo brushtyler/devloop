@@ -1934,7 +1934,15 @@ one wins; without one, the latest that does not apply is answered.
   trusted comment, as it does with accepted defaults (they count in the hash of the request and
   reach the prompts of the check and of the implementer). The decisions reach the prompts **only
   through that record**: the supervisor's own comment, as any comment of an author outside
-  `trusted_users`, never does. Gaps reserved to the operator (`operator_decision`) are not the
+  `trusted_users`, never does. Since #848 the reviewers of the PR get these records too, those of
+  `accept-defaults` included, each with its author and the gaps it answers, under "Decisions on
+  the gaps of the readiness check" in their prompt, apart from the "Decisions of the operator on
+  the issue": they are decisions delegated on those gaps, not decisions of the operator, and
+  count for nothing under the trust policy, where only a `/devloop approve` the operator wrote
+  in person is one. A finding that asks for what one of them settled otherwise (for example a
+  part of the issue the decision left out of the scope) is non-blocking at most; it stays
+  blocking only when the decision contradicts an ADR, the trust policy or an acceptance
+  criterion of the issue, and the reviewer says which. Gaps reserved to the operator (`operator_decision`) are not the
   supervisor's: the operator decides them with a comment of their own on GitHub.
 - `/devloop escalate <reason>` hands the escalation to the operator: `agent:needs-operator`, with
   the reason (`supervisor_escalated`). It needs a reason.

@@ -308,6 +308,8 @@ $issue_body
 
 $operator_decisions
 
+$readiness_decisions
+
 ## Pull request description (the author's claims, to verify)
 
 $pr_body
