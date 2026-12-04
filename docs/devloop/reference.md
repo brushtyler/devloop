@@ -3487,9 +3487,12 @@ the PR ([protocol](protocol.md#agent-choice-records)) are the only data it reads
   does, never the profile of another implementer). No change removes a profile: every one of
   them is an author of the PR, at every level ([Review level and policy receipt](#review-level-and-policy-receipt)). The
   fixes and the syncs of the PR count when written by any of its implementers, that of the marker
-  or one a change chose, and so do their turns in the [PR receipt](protocol.md#pr-receipt).
+  or one a change chose. Their turns in the [PR receipt](protocol.md#pr-receipt) count only
+  when run by the implementer in effect when they started (#834): one outside its period
+  blocks the promotion.
 - **`devloop status`** shows the implementer in effect, with source `command`, scope only the
-  PR, and the marker's it replaced.
+  PR, and the marker's it replaced; and a line when the implementer chosen is no longer
+  configured ([Implementer and reviewers in `devloop status`](#implementer-and-reviewers-in-devloop-status)).
 
 The answers, in the project's language, each with its `agent-choice` record; every one says the
 scope, `only #<PR>` («solo per #N»):
@@ -3515,8 +3518,9 @@ dispatcher's `agent-choice` records of the reviewers on the issue or the PR
   for the key `codex-reviewer`, or its whole key), a list of them separated by commas without
   spaces (`codex,agy`), or `default`. The list is the whole set and replaces the one in effect;
   `default` removes the set and every `rev:` label, and the rounds choose from `roles.reviewers`
-  again. The reason is the rest of the line and the lines below. On a PR a command for another
-  role is refused.
+  again. The reason is the rest of the line and the lines below. On a PR a command for the
+  implementer changes it ([The implementer of an open PR](#the-implementer-of-an-open-pr)), and
+  one for any other role is refused.
 - **A list with spaces.** A command whose reason begins with the name of an agent (the kind or
   the whole key of a reviewer of the pool or of any other agent configured) is refused at once,
   before any constraint, and the answer proposes the list with a comma:
@@ -3529,9 +3533,10 @@ dispatcher's `agent-choice` records of the reviewers on the issue or the PR
   repository lacks them, and removes the others, the labels of anyone else included; while a set
   is pending they show the pending set.
 - **The constraints of each reviewer.** Each reviewer added is in the pool (`roles.reviewers`), is
-  configured, does not sign with a role app, and is not the same agent as an author: at level 1
-  without `provider_quorum` the implementer, otherwise every author of the PR, as `_select` reads
-  them (on an issue, the implementer its takeover would choose now). A label that breaks one is
+  configured, does not sign with a role app, and is not the same agent as an author: on a PR
+  every author, at every level since P12-6 (the implementer of the marker, of every fix and sync,
+  each implementer a change replaced and the one in effect), as `_select` reads them (on an
+  issue, the implementer its takeover would choose now). A label that breaks one is
   refused with why and removed, and the other events of the tick stay; a command with such a
   reviewer is refused whole.
 - **The sufficiency.** The whole set must give as many reviewers as the level that meet every
@@ -3802,10 +3807,12 @@ agents of PR #31 (issue #8): implementer claude-implementer, source not availabl
   labels: the `impl:` and `rev:` labels project the set pending, and a choice still in effect
   may name an agent whose label the issue no longer has (a pair at level 2 with one of its
   labels removed). For an issue, the implementer of its `agent-choice` record and the
-  reviewers of its set; for a PR, the reviewers of its set:
+  reviewers of its set; for a PR, the implementer its latest change chose (P12-6, #834; not
+  the marker's, without a change) and the reviewers of its set:
 
   ```text
   issue #12: its choice names the implementer codex-implementer, which is not configured: the takeover does not apply it and sends the issue to the operator as configuration
+  PR #34: its choice names the implementer codex-implementer, which is not configured: the next fix or sync does not run it and sends the PR to the operator as configuration
   PR #34: its choice names the reviewers agy-reviewer, not configured in roles.reviewers: the rounds leave them out, and a set left without enough reviewers goes to the operator as before
   ```
 

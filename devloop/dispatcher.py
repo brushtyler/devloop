@@ -218,8 +218,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import agentlabels
-from .agentchoice import (in_effect, mismatch_lines, pr_implementer, pr_implementers,
-                          replaced_profiles)
+from .agentchoice import (in_effect, mismatch_lines, pr_changes, pr_implementer,
+                          pr_implementers, replaced_profiles)
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
@@ -2023,9 +2023,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 pr.reviewer_choice = reviewer_effect_set(reviewers, base)
                 # The changes of its implementer (ADR 0012, P12-6).
                 pr.implementer_records = self._pr_implementer_records(comments)
+                # The implementer a change chose (P12-6), not the marker's without one.
+                changed = (pr_implementer(pr.meta, pr.implementer_records)
+                           if pr_changes(pr.implementer_records) else None)
                 unconfigured.extend(agentlabels.choice_lines(
-                    self.cfg, f'PR #{pr.number}',
-                    reviewers=(pr.reviewer_choice or {}).get('keys') or ()))
+                    self.cfg, f'PR #{pr.number}', changed,
+                    reviewers=(pr.reviewer_choice or {}).get('keys') or (), pr=True))
             lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews),
                                         runtime))
             if pr.meta:

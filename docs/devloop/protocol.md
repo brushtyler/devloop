@@ -2229,9 +2229,13 @@ record nor the receipt is written. These are contradictions:
 - the latest `ci_round` the ledger records for the approved head and round has a state other
   than `pass` or `none`, while the promotion relies on a CI passed or absent;
 - the request snapshot names another issue than the PR marker;
-- a `fix` or `sync` turn on the PR was run by another agent than the implementers of the PR (the
-  one the PR marker names and each one a [change of the implementer](#agent-choice-records)
-  chose, ADR 0012, P12-6), or a `review` turn by one of them.
+- a `fix` or `sync` turn on the PR was run by another agent than the implementer of the PR when
+  it started (ADR 0012, P12-6, #834): the one the PR marker names, up to the first
+  [change of the implementer](#agent-choice-records), then the one each change chose. A change
+  holds from the next fix or sync and is answered at a tick, so the implementer it replaces
+  counts up to the dispatcher's comment that answers it, and the one it chooses from its command
+  (`at`); without the time of the answer, from the command. A turn without its start counts for
+  any implementer of the PR. Or a `review` turn by any implementer of the PR.
 
 **Missing data** does not block: a PR or issue started before #133 or #134 has no snapshot, no
 turns, no turn of the implementation, no `ci_round` for the approved head, or no map, and the

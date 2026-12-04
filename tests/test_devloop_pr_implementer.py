@@ -18,10 +18,11 @@ from devloop import agentchoice as ac
 from devloop.choice import pr_choice_line
 from devloop.config import SupervisorActor
 from devloop.dispatcher import Dispatcher
+from devloop.ledger import Ledger
 from devloop.planning import Snapshot
 from devloop.policy import agent_profile
 from devloop.supervision import BUDGET_GRANTABLE
-from helpers.devloop_fakes import FakeGH
+from helpers.devloop_fakes import FakeGH, at
 from test_devloop import FakeRunner, FakeWS, finding, fixed, norm, pr, raw_review
 from test_devloop_agent_choice import COORDINATOR, SUPERVISOR, TRUSTED
 from test_devloop_implementer_app import (DATA, IMPL_APP, SONNET, RoleIdentities, migrated, parse,
@@ -503,19 +504,124 @@ class IndependenceTests(unittest.TestCase):
         self.assertEqual(d._select(change, 1, fresh=True), ([AGY], ''))
 
 
+def receipt_content(*turns):
+    """The content of a receipt of PR #100 with ``turns``, ``(kind, agent, started_at)``."""
+    return {'head': 'h', 'policy': {'head': 'h'}, 'issue': 7, 'request': None,
+            'verifications': {'ci': None},
+            'turns': [{'on': 'pr', 'kind': kind, 'agent': agent, 'started_at': started}
+                      for kind, agent, started in turns]}
+
+
 class ReceiptTests(unittest.TestCase):
+    """The receipt checks who ran each fix and sync of the PR against the implementer in effect
+    when it started (#834): the marker's up to the answer of the first change, then the one each
+    change chose, from its command to the answer of the next change."""
+
     def test_every_implementer_of_the_pr_runs_its_fixes(self):
         from devloop import receipt
-        content = {'head': 'h', 'policy': {'head': 'h'}, 'issue': 7, 'request': None,
-                   'verifications': {'ci': None},
-                   'turns': [{'on': 'pr', 'kind': 'fix', 'agent': CODEX_IMPL, 'started_at': 't'},
-                             {'on': 'pr', 'kind': 'review', 'agent': CODEX_IMPL,
-                              'started_at': 'u'}]}
-        problems = receipt.contradictions(content, implementer=[CLAUDE_IMPL, CODEX_IMPL],
-                                          approved_head='h')
+        content = receipt_content(('fix', CODEX_IMPL, at(115)), ('review', CODEX_IMPL, at(116)))
+        periods = ac.pr_periods({'implementer': CLAUDE_IMPL},
+                                [{'target': 'pr', 'outcome': 'chosen', 'key': CODEX_IMPL,
+                                  'at': at(110)}], [at(112)])
+        problems = receipt.contradictions(content, implementer=periods, approved_head='h')
         self.assertEqual(len(problems), 1)  # the review by an implementer, not the fix
         self.assertEqual(len(receipt.contradictions(content, implementer=CLAUDE_IMPL,
                                                     approved_head='h')), 1)
+
+    def test_each_fix_in_the_period_of_its_implementer(self):
+        # Acceptance (#834): two changes, claude → codex → agy. A fix of claude after the first
+        # change, and one of codex after the second, are contradictions; the fixes of each in
+        # its own period are not, nor one of the implementer replaced started before the answer
+        # of the change, nor one of the new one started after its command.
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        passages(gh, d, change, 'codex', 'agy')  # commands at(110) and at(120)
+        thread = [{'author': {'login': DISPATCHER}, 'body': body, 'created_at': answered}
+                  for (_, body), answered in zip(
+                      [(n, b) for n, b in gh.comments if markdown.read_marker(b, 'agent-choice')],
+                      (at(115), at(125)))]
+        self.assertEqual([r['at'] for r in implementer_records(gh)], [at(110), at(120)])
+        gh.pr_comments = lambda number: thread
+        d.ledger = Ledger(gh)
+        within = [('fix', CLAUDE_IMPL, at(105)), ('fix', CLAUDE_IMPL, at(113)),
+                  ('fix', CODEX_IMPL, at(111)), ('sync', CODEX_IMPL, at(117)),
+                  ('fix', CODEX_IMPL, at(123)), ('fix', AGY_IMPL, at(121)),
+                  ('sync', AGY_IMPL, at(130))]
+        outside = [('fix', CLAUDE_IMPL, at(118)), ('sync', CODEX_IMPL, at(126)),
+                   ('fix', AGY_IMPL, at(108))]
+
+        def promote(turns):
+            with mock.patch.object(Dispatcher, '_receipt_content',
+                                   return_value=receipt_content(*turns)):
+                return d._checked_receipt(change, {'head': 'h'}, 'h', 1, [])
+
+        self.assertTrue(promote(within)[0])
+        self.assertNotIn('agent:needs-operator', gh.labels[100])
+        coherent, _ = promote(within + outside)
+        self.assertFalse(coherent)
+        self.assertIn('agent:needs-operator', gh.labels[100])
+        escalation = gh.comments[-1][1]
+        for kind, agent, started in outside:
+            self.assertIn(f'`{kind}` del {started} è di `{agent}`', escalation)
+        for kind, agent, started in within:
+            self.assertNotIn(f'del {started} è di', escalation)
+        # Each names the implementer in effect when it started.
+        self.assertIn(f'`sync` del {at(126)} è di `{CODEX_IMPL}`, ma l\'implementer della PR in '
+                      f'quel momento era `{AGY_IMPL}`', escalation)
+        self.assertIn(f'`fix` del {at(118)} è di `{CLAUDE_IMPL}`, ma l\'implementer della PR in '
+                      f'quel momento era `{CODEX_IMPL}`', escalation)
+
+    def test_a_turn_without_its_start_is_checked_against_every_implementer(self):
+        from devloop import receipt
+        periods = ac.pr_periods({'implementer': CLAUDE_IMPL},
+                                [{'target': 'pr', 'outcome': 'chosen', 'key': CODEX_IMPL,
+                                  'at': at(110)}], [None])
+        # Without the time of the answer, the change holds from its command.
+        self.assertEqual(periods, [(CLAUDE_IMPL, None, at(110)), (CODEX_IMPL, at(110), None)])
+        content = receipt_content(('fix', CLAUDE_IMPL, None), ('fix', AGY_IMPL, None))
+        (problem,) = receipt.contradictions(content, implementer=periods, approved_head='h')
+        self.assertIn(AGY_IMPL, problem)
+
+
+class StatusTests(unittest.TestCase):
+    def test_an_implementer_chosen_on_the_pr_no_longer_configured(self):
+        # Acceptance (#834): as for an issue (P12-4), a line for the PR whose implementer chosen
+        # is no longer configured; none for the implementer of the marker without a change.
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        snap = Snapshot(prs=[change], working_issues=[], ready_issues=[])
+        unconfigure(d, CLAUDE_IMPL)
+        self.assertFalse(any('not configured' in line for line in d.choice_lines(snap, {})))
+        d = make(gh)
+        passages(gh, d, change, 'codex')
+        line = ('PR #100: its choice names the implementer codex-implementer, which is not '
+                'configured: the next fix or sync does not run it and sends the PR to the '
+                'operator as configuration')
+        self.assertNotIn(line, d.choice_lines(snap, {}))
+        unconfigure(d, CODEX_IMPL)
+        lines = d.choice_lines(snap, {})
+        self.assertEqual(lines.count(line), 1)
+        self.assertEqual(lines[-1], line)
+
+
+class ProfileOrderTests(unittest.TestCase):
+    def test_profiles_at_the_same_place_keep_the_order_they_are_read_in(self):
+        # Two records of the implementer replaced at the same place among the comments, with
+        # different profiles: the order is by place only, never by the profiles, and the one
+        # read last holds.
+        gh = PRGH()
+        d = make(gh)
+        change = the_pr(gh)
+        claude = agent_profile(CFG.agent(CLAUDE_IMPL), IMPL_APP, 'write')
+        other = dict(claude, model='claude-other')
+        entries = {'fix': [(3, {'profile': claude})], 'sync': [(3, {'profile': other})]}
+        unconfigure(d, CLAUDE_IMPL)
+        with mock.patch.object(Dispatcher, '_marker_entries',
+                               side_effect=lambda view, comments, kind: entries[kind]):
+            found = d._replaced_profile(change, [{}] * 5, CLAUDE_IMPL, [])
+        self.assertEqual(found, other)
 
 
 if __name__ == '__main__':

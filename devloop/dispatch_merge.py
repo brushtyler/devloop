@@ -1152,10 +1152,11 @@ class MergeMixin:
         # The advisory review of the same head, already recorded (#369), goes in the receipt.
         content = self._receipt_content(pr, current, pr.promotions + 1, approved_round, reviews,
                                         thread, self._advisory_record(thread, current['head']))
-        # Every implementer of the PR (ADR 0012, P12-6) ran its fixes and syncs.
+        # Each implementer of the PR (ADR 0012, P12-6) ran the fixes and syncs of its own
+        # period (#834), as the dispatcher's records in ``thread`` say.
         problems = pr_receipt.contradictions(content,
-                                             implementer=pr_implementers(pr.meta,
-                                                                         pr.implementer_records),
+                                             implementer=self._pr_implementer_periods(pr,
+                                                                                      thread),
                                              approved_head=approved_head,
                                              language=self.cfg.language)
         if problems:
