@@ -272,8 +272,8 @@ The limit on new findings in later rounds (see "How to classify") does not apply
   below): the reviewers of the quorum close it together, when each of them marks it `resolved` or
   `withdrawn` in the same round. Judge it as if it were yours: while you keep it `unresolved` you
   cannot approve. The same holds for a finding of a reviewer that is no longer among the
-  reviewers of this PR (listed below under "Reviewers no longer among the reviewers of this
-  PR").
+  reviewers of this PR. There is such a reviewer only if "Previous rounds" below has a section
+  "Reviewers no longer among the reviewers of this PR"; without that section there is none.
 - A finding of the integrity check (reviewer `integrity`, its title starts with `Integrity:`)
   marks a change that loosens a check: a test removed or skipped, assertions removed, a
   suppression comment, an empty exception handler, a stub, a threshold lowered. devloop found it

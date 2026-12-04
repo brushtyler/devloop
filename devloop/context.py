@@ -497,6 +497,11 @@ def _format_merge_risk(fix):
             + '\n'.join('> ' + line for line in without_attribution(risk).splitlines()))
 
 
+# The title of the section of the reviewers left out, which the review prompt names (#816): the
+# section is there only in a round with such reviewers.
+EXCLUDED_REVIEWERS_TITLE = 'Reviewers no longer among the reviewers of this PR'
+
+
 def format_previous_rounds(reviews, fixes, closures=(), excluded=()):
     """The previous rounds of the review prompt. ``excluded``: the reviewers the set chosen for
     the PR left out of this round (ADR 0012, P12-3, ``review.excluded_owners``), whose open
@@ -546,7 +551,7 @@ def format_previous_rounds(reviews, fixes, closures=(), excluded=()):
                             else f'the {c["by"]} ({c["author"]})')
                          + f': {c["reason"]}' for c in closures))
     if excluded:
-        parts.append('### Reviewers no longer among the reviewers of this PR\n\n'
+        parts.append(f'### {EXCLUDED_REVIEWERS_TITLE}\n\n'
                      + ', '.join(f'`{key}`' for key in sorted(excluded))
                      + ': their open findings stay open, and the reviewers of this round close '
                      'them together, as those of a findings-only reviewer.')

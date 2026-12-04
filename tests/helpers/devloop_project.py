@@ -907,8 +907,14 @@ SINCE_R4 = {
                  '`unresolved` you\n  cannot approve. The same holds for a finding of a reviewer '
                  'that is no longer among the\n  reviewers of this PR (listed below under '
                  '"Reviewers no longer among the reviewers of this\n  PR").\n'),
+        # #816: the section is there only in a round with reviewers left out.
+        Replaced('  reviewers of this PR (listed below under "Reviewers no longer among the '
+                 'reviewers of this\n  PR").\n',
+                 '  reviewers of this PR. There is such a reviewer only if "Previous rounds" '
+                 'below has a section\n  "Reviewers no longer among the reviewers of this PR"; '
+                 'without that section there is none.\n'),
         # #820
-        ('"Reviewers no longer among the reviewers of this\n  PR").\n', _INTEGRITY_REVIEW),
+        ('without that section there is none.\n', _INTEGRITY_REVIEW),
         # #762
         Replaced('when the resulting mode is `off`, its diff touches operator-only paths or a '
                  'reviewer said it\nneeds the operator for the trust policy.\n',
