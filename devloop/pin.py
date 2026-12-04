@@ -695,15 +695,56 @@ def _uids(entry):
 GONE = (FileNotFoundError, ProcessLookupError)
 
 
-def copies_in_use(copies, proc=Path('/proc'), uid=None):
+def _unescape_mount(field):
+    """A path of ``mountinfo``, whose spaces, tabs, newlines and backslashes are octal escapes."""
+    return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _hides_processes(proc, mountinfo):
+    """Whether the mount that holds ``proc`` may hide a process of the user (#851): a ``proc``
+    mounted with ``hidepid`` other than ``0``/``off``, as in a unit with ``ProtectProc=`` (a
+    process not dumpable then has no entry at all). Read in ``mountinfo``: the last mount at
+    the longest mount point that holds ``proc``. True when it cannot be read."""
+    path = os.path.realpath(proc)
+    try:
+        lines = Path(mountinfo).read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return True
+    found = None
+    for line in lines:
+        fields = line.split()
+        if '-' not in fields[6:]:
+            continue
+        sep = fields.index('-', 6)
+        if len(fields) < sep + 4:
+            continue
+        point = _unescape_mount(fields[4])
+        if not (path == point or path.startswith(point.rstrip('/') + '/')):
+            continue
+        if found is None or len(point) >= len(found[0]):
+            found = (point, fields[sep + 1], fields[5].split(',') + fields[sep + 3].split(','))
+    if found is None:
+        return True
+    _, fstype, options = found
+    if fstype != 'proc':
+        return False
+    return any(opt.startswith('hidepid=') and opt not in ('hidepid=0', 'hidepid=off')
+               for opt in options)
+
+
+def copies_in_use(copies, proc=Path('/proc'), uid=None, mountinfo=Path('/proc/self/mountinfo')):
     """The names of ``copies`` that a process uses (#380): one whose ``PYTHONPATH``, working
     directory or command line names the copy or a path inside it, as the launcher, a restart
     and the checks of a pin do. The processes of the user ``uid`` (default: this one) count,
     those of other users do not; a process gone meanwhile does not count either. None when it
     cannot be told: ``proc`` is not there, or a live process of the user cannot be read (one
-    not dumpable, ``PR_SET_DUMPABLE`` 0, hides its environment and working directory)."""
+    not dumpable, ``PR_SET_DUMPABLE`` 0, hides its environment and working directory), or may
+    be hidden: ``proc`` is mounted with ``hidepid`` (#851, read in ``mountinfo``), where such a
+    process has no entry, or its mount options cannot be read."""
     proc = Path(proc)
     if not proc.is_dir():
+        return None
+    if _hides_processes(proc, mountinfo):
         return None
     uid = os.getuid() if uid is None else uid
     roots = {os.path.realpath(c): Path(c).name for c in copies}

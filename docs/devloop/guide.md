@@ -3078,8 +3078,12 @@ of the log that starts with `gc:`; a cleanup that fails is logged and never stop
   uses it: the copy the dispatcher runs from, or one named by the `PYTHONPATH`, the command line
   or the working directory of a process of the same user (read in `/proc`). Where `/proc` cannot
   be read, or a live process of the same user cannot be inspected (one that is not dumpable, as
-  `ssh-agent`, hides its environment and its working directory), no copy is removed: it cannot
-  be told which copies are unused. Such a copy stays, and a later cleanup tries again. The rejected
+  `ssh-agent`, hides its environment and its working directory), or `/proc` is mounted with
+  `hidepid` other than `0`/`off` (as in a unit of the turns, `[agent_user] turn_helper`, [ADR
+  0011](../adr/0011-turni-in-unita-systemd-temporanee.md), with
+  `ProtectProc=invisible`, where such a process has no entry at all) or its mount options cannot
+  be read in `/proc/self/mountinfo`, no copy is removed: it cannot be told which copies are
+  unused. Such a copy stays, and a later cleanup tries again. The rejected
   copies (`rejected-<sha12>`) are never touched. A pin that runs meanwhile leaves the copies to a
   later cleanup.
 - **Worktrees** (`worktrees`, on by default). The worktrees of a closed issue (`issue-<n>` and
