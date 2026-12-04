@@ -19,6 +19,7 @@ from devloop import markdown
 from devloop import reviewerchoice as rv
 from devloop.agentchoice import parse_command
 from devloop.choice import ReviewContext
+from devloop.context import EXCLUDED_REVIEWERS_TITLE
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHub
 from devloop.planning import Snapshot
@@ -653,6 +654,40 @@ class ReviewTurnTests(unittest.TestCase):
         state = finding_state([earlier, record])
         self.assertEqual(state.open, [])
         self.assertEqual(state.quorum_closed[key]['by'], AGY)
+
+    def review_prompt(self, choice):
+        """The prompt of the second round after an open finding of codex-reviewer, with the
+        reviewers of ``choice`` (``None``: no choice)."""
+        key = f'1/{CODEX}/R1-1'
+        earlier = dict(round_record(CODEX, 'b' * 40), verdict='request_changes', summary='s',
+                       blocking_findings=[dict(finding(), id='R1-1', key=key)])
+        gh = PRGH()
+        runner = FakeRunner(raw_review('approve', previous=[
+            {'id': key, 'status': 'resolved', 'note': 'fixed'}]))
+        d = Dispatcher(CFG, gh, FakeWS(), runner, log=lambda m: None,
+                       identities=RoleIdentities(gh))
+        change = the_pr(gh, reviews=[earlier])
+        if choice:
+            gh.command(f'/devloop agent reviewers {choice}')
+            d._settle_pr_reviewers(change)
+        d._do_review(change)
+        ((_, _, _, prompt),) = runner.calls
+        # The prompt wraps its lines: the reference is read with its spaces normalized.
+        return prompt, ' '.join(prompt.split())
+
+    def test_the_prompt_names_the_section_of_the_excluded_reviewers_only_as_a_condition(self):
+        # #816: the rule names the section exactly, and does not refer to one that is missing.
+        title = EXCLUDED_REVIEWERS_TITLE
+        reference = f'only if "Previous rounds" below has a section "{title}"; without that section'
+        prompt, flat = self.review_prompt('agy')
+        self.assertIn(f'### {title}\n\n`{CODEX}`: their open findings stay open', prompt)
+        self.assertGreater(prompt.index(f'### {title}'), prompt.index('## Previous rounds'))
+        self.assertIn(reference, flat)
+        prompt, flat = self.review_prompt(None)
+        self.assertNotIn(title + '\n', prompt)
+        # The only mention of the section is the condition, true in no round without it.
+        self.assertEqual(flat.count(title), 1)
+        self.assertIn(reference, flat)
 
 
 class IssueTests(unittest.TestCase):
