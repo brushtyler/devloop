@@ -3592,7 +3592,9 @@ measure check` and `devloop measure add` record in the registry when they first 
 new end forgets it. A step never seen pending stays *not verified*: its absence from the holds
 does not prove it was done, for instance with `[pin] auto` off, where no step holds. A reference
 devloop cannot read stays *not verified* too, with the reason: GitHub not read (`devloop measure
-list`), a PR it cannot read, the holds not readable. `devloop status`, `devloop measure list` and
+list`), a PR it cannot read, the holds not readable, a hold of its PR still there but with a
+merge commit that cannot be read or an uncertain merge (only a PR absent from holds that can be
+read is released). `devloop status`, `devloop measure list` and
 today's summary show the state of each such end (met, not met yet, PR closed without merge, not
 verified); `devloop measure check` reads GitHub only when an end `pr-merged:<PR>` is there. A
 condition met only brings the notice, as a past date: the measure stays, and a measure on the

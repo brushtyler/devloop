@@ -434,6 +434,34 @@ class ConditionTest(Case):
         self.assertEqual((found['pin-auto'].condition, found['pin-auto'].note, sent),
                          (measures.UNVERIFIED, 'holds', []))
 
+    def test_a_hold_still_there_but_not_readable_is_not_a_release(self):
+        # A step seen pending whose hold stays, with a merge commit that cannot be read or an
+        # uncertain merge: no release, so no notice; not verified until it is readable again.
+        self.registry.add('pin-auto', what='x', until='host-step:12')
+        pin.hold_merged(self.state, 12, 'b' * 40, MERGE, 'il passo')
+        found, _, _ = self.checked()
+        self.assertEqual(found['pin-auto'].condition, measures.WAITING)
+        path = self.state / pin.HELD
+        data = json.loads(path.read_text())
+        for broken in ({'merge': 'illeggibile'}, {'merge': MERGE, 'uncertain': True}):
+            with self.subTest(broken=broken):
+                data['steps'][0].update(broken)
+                path.write_text(json.dumps(data))
+                self.assertEqual([s['pr'] for s in pin.held(self.state)], [12])
+                found, sent, _ = self.checked()
+                self.assertEqual((found['pin-auto'].condition, found['pin-auto'].note, sent),
+                                 (measures.UNVERIFIED, 'step_unsure', []))
+                self.assertIn('non verificata', measures.markdown(found.values(), 'it',
+                                                                  self.clock()))
+        # Readable again and pending: waiting; then released: met.
+        data['steps'][0].pop('uncertain')
+        path.write_text(json.dumps(data))
+        found, sent, _ = self.checked()
+        self.assertEqual((found['pin-auto'].condition, sent), (measures.WAITING, []))
+        pin.unhold(self.state, 12)
+        found, sent, _ = self.checked()
+        self.assertEqual(sent, ['measure-met:pin-auto:host-step:12'])
+
     def test_another_end_forgets_the_step_seen(self):
         self.registry.add('pin-auto', what='x', until='host-step:12')
         pin.hold_merged(self.state, 12, 'b' * 40, MERGE, 'il passo')

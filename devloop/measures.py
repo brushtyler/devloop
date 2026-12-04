@@ -148,6 +148,8 @@ TEXTS = Catalog(
         'note_pr': 'the PR cannot be read',
         'note_holds': 'the holds of the auto-pin cannot be read',
         'note_never_seen': 'devloop never saw its step pending',
+        'note_step_unsure': ('its step still holds the auto-pin, but the merge of its hold '
+                             'cannot be read or is not certain'),
     },
     it={
         'what_pause': "la pausa dell'operatore",
@@ -188,6 +190,8 @@ TEXTS = Catalog(
         'note_pr': 'la PR non si legge',
         'note_holds': "i trattenimenti dell'auto-pin non si leggono",
         'note_never_seen': 'devloop non ha mai visto il suo passo in sospeso',
+        'note_step_unsure': ("il suo passo trattiene ancora l'auto-pin, ma il merge del "
+                             'trattenimento non si legge o non è certo'),
     })
 
 
@@ -540,16 +544,21 @@ def active(cfg, state_dir, entries=None, observed=None):
 
 
 def pending_steps(steps):
-    """The PRs whose step on the host devloop sees pending (#846), from the holds of the auto-pin
-    ``steps`` (``pin.held``: None when nothing holds it): only the holds of a merged PR, whose
-    merge commit is known and not uncertain. Only a pin by hand releases those; a hold whose
-    merge is not known yet may go because its PR was closed without merge. None when the holds
-    cannot be read."""
+    """The PRs whose step on the host holds the auto-pin (#846), from its holds ``steps``
+    (``pin.held``: None when nothing holds it), each with whether devloop sees that step pending:
+    only for the hold of a merged PR whose merge commit is known and not uncertain. Only a pin by
+    hand releases those; a hold whose merge is not known yet, or uncertain, may go because its
+    PR was closed without merge, and one whose commit cannot be read is no proof of a step. A PR
+    held either way is not released. None when the holds cannot be read."""
     if steps is None:
-        return set()
+        return {}
     if any(_int(s.get('pr')) is None for s in steps):
         return None
-    return {s['pr'] for s in steps if merge_known(s) and not s.get('uncertain')}
+    pending = {}
+    for s in steps:
+        pending[s['pr']] = (pending.get(s['pr'], False)
+                            or bool(merge_known(s) and not s.get('uncertain')))
+    return pending
 
 
 def pending_in(state_dir):
@@ -560,15 +569,15 @@ def pending_in(state_dir):
 def observe(registry, pending):
     """Record in ``registry`` the steps on the host of the ends ``host-step:<PR>`` that devloop
     sees pending now (``pending``, of ``pending_steps``), from the periodic check of the host and
-    from ``devloop measure add``: only a step seen pending, once no longer pending, meets its
-    end. The keys recorded now."""
+    from ``devloop measure add``: only a step seen pending, once no longer held, meets its end.
+    The keys recorded now."""
     if not pending:
         return []
     recorded = []
     for key, record in registry.entries().items():
         until = _str(record.get('until'))
         found = condition(until)
-        if (found and found[0] == HOST_STEP and found[1] in pending
+        if (found and found[0] == HOST_STEP and pending.get(found[1])
                 and _int(record.get(SEEN)) is None and registry.see(key, until)):
             recorded.append(key)
     return recorded
@@ -577,9 +586,11 @@ def observe(registry, pending):
 def verify(measures, pending, pr_state=None):
     """Set the state of each end devloop verifies (#846, ``Measure.condition``): ``pr_state``
     gives the state of a PR on GitHub (``MERGED``, ``OPEN``, ``CLOSED``, or None when it cannot
-    be read), None when GitHub is not read; ``pending`` the steps on the host pending
-    (``pending_steps``). A reference devloop cannot read stays ``UNVERIFIED``, with its
-    reason. The measures."""
+    be read), None when GitHub is not read; ``pending`` the steps on the host held
+    (``pending_steps``). A step is released only when its PR is absent from holds that can be
+    read: a hold still there, even one whose merge commit cannot be read or is uncertain, is
+    not a release. A reference devloop cannot read stays ``UNVERIFIED``, with its reason. The
+    measures."""
     for m in measures:
         found = condition(m.until)
         if found is None:
@@ -594,8 +605,11 @@ def verify(measures, pending, pr_state=None):
                 m.note = 'github' if pr_state is None else 'pr'
         elif pending is None:
             m.condition, m.note = UNVERIFIED, 'holds'
-        elif number in pending:
+        elif pending.get(number):
             m.condition = WAITING
+        elif number in pending:
+            # Still held, but its hold is no proof of a pending step: neither waiting nor met.
+            m.condition, m.note = UNVERIFIED, 'step_unsure' if m.seen else 'never_seen'
         elif m.seen:
             m.condition = MET
         else:
