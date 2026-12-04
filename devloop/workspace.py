@@ -1984,7 +1984,7 @@ class Workspace:
         # Its cost (#761): the tree of the command is sampled while it runs, by run_in_group
         # only; any other runner gives the host before and after, and no sample.
         self._measures[str(path)] = None
-        meter = Meter()
+        meter = Meter(unit=units is not None)
         if run is run_in_group:
             sample = meter.sample if units is None else units.watching(turn_id, meter.sample)
             kwargs.update(watch=sample, watch_interval=SAMPLE_SECONDS)
@@ -2012,7 +2012,11 @@ class Workspace:
             if outcome is not None and outcome.oom:
                 # Stopped for memory (ADR 0011, D2): it fails with the reason in its output.
                 stderr += f'\ndevloop: the command was {outcome.memory_text()}\n'
-            code = done.returncode or (1 if outcome is not None and outcome.oom else 0)
+                # The OOM kill of this command, not of the host (#847).
+                measures = self._measures.get(str(path))
+                if measures is not None:
+                    measures['unit_oom'] = True
+            code =done.returncode or (1 if outcome is not None and outcome.oom else 0)
             done = subprocess.CompletedProcess(done.args, code, done.stdout, stderr)
         return done
 

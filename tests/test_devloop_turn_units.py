@@ -301,6 +301,23 @@ class TestCommandTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn('stopped: over the memory limit of the turn', tail)
 
+    def test_only_an_oom_kill_of_the_unit_alerts_oom(self):
+        """#847: an OOM kill elsewhere on the host, while the command runs in its unit, stays a
+        count of the host in the measures and alerts nothing; one that stopped the unit of the
+        command alerts ``oom``."""
+        from devloop import testcost
+        for result, unit_oom in (('success', False), ('oom-kill', True)):
+            with self.subTest(result=result), mock.patch.object(
+                    testcost, 'oom_kills', side_effect=[3, 5]):
+                ws = self.workspace(FakeHost(), stderr=marker(result), returncode=0)
+                ws.run_tests(self.worktree, 'make test', 5)
+                measures = ws.measures(self.worktree)
+                self.assertEqual(measures['oom_kills'], 2)  # the host's, as context
+                self.assertIs(measures['unit_oom'], unit_oom)
+                found = testcost.exceeded(measures, [], testcost.Thresholds(), 100)
+                self.assertEqual(found.get('oom'),
+                                 {'count': 2, 'source': 'unit'} if unit_oom else None)
+
     def test_a_test_command_not_proven_closed_raises(self):
         ws = self.workspace(FakeHost(closed=False), stderr=marker())
         with self.assertRaises(TurnNotClosed):

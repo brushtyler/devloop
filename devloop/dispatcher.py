@@ -449,6 +449,8 @@ TEXTS = Catalog(
         'test_cost_oom': ('\n- `oom`: the OOM killer of the kernel killed {count} processes on '
                           'the host during the run, of the tests or not: the count of the kernel '
                           'does not say whose'),
+        'test_cost_oom_unit': ('\n- `oom`: the OOM killer of the kernel stopped the unit of the '
+                               'command (`Result=oom-kill`), over the memory limit of the turn'),
         'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
         'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
                            'with something else, not necessarily a problem of the suite'),
@@ -685,6 +687,9 @@ TEXTS = Catalog(
         'test_cost_oom': ('\n- `oom`: l\'OOM killer del kernel ha terminato {count} processi '
                           'sull\'host durante l\'esecuzione, dei test o no: il conteggio del '
                           'kernel non dice di chi'),
+        'test_cost_oom_unit': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità del '
+                               'comando (`Result=oom-kill`), oltre il limite di memoria del '
+                               'turno'),
         'test_cost_timeout': ('\n- `timeout`: il comando ha raggiunto il suo limite di tempo ed '
                               'è stato terminato'),
         'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
@@ -4025,7 +4030,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         t = TEXTS.texts(self.cfg.language)
         lines = ''
         for kind, detail in due.items():
-            key = (f'test_cost_signal_{detail.get("source")}' if kind == 'signal'
+            key = (f'test_cost_{kind}_{detail["source"]}' if 'source' in detail
                    else f'test_cost_{kind}')
             lines += t(key, **detail)
 
@@ -4270,13 +4275,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _permission_denied(self, candidate, exc, retry):
         """Log an agy turn stopped on a denied permission (``PermissionDenied``, #180) with the
-        permission and its target, preceded by the command when agy reports it (#479). Returns
+        permission and its target, preceded by the command when agy reports it (#479), with how
+        it reads against the prefixes of the turn's ``--settings`` (``exc.command_class``, read
+        by the runner on the whole command line, before it is put on one line and cut, #836),
+        or by ``command not reported by agy`` for a denied command agy does not name. Returns
         None when ``retry``, the turn being run once more; otherwise the error to escalate,
-        which names the permission denied again, the model and what was denied: the command, or
-        ``command not reported by agy`` (#319)."""
+        which names the permission denied again, the model and what was denied: the command,
+        or ``command not reported by agy`` (#319)."""
         target = exc.target or 'target not reported by agy'
         if exc.command:
-            target = f'command `{exc.command}`; {target}'
+            kind = f', {exc.command_class}' if exc.command_class else ''
+            target = f'command `{exc.command}`{kind}; {target}'
+        elif exc.permission == 'command':
+            target = f'command not reported by agy; {target}'
         if retry:
             self.log(f'  {candidate.key}: model {candidate.model} denied the '
                      f'"{exc.permission}" permission ({target}); retrying once')
