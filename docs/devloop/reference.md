@@ -1569,7 +1569,12 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   prefixes allowed in that mode, the instruction to read and search files only with agy's own
   file tools, with paths relative to the working directory and without `grep`, `ls`, `cat`,
   `find`, `sed` or other shell commands, and the warning that a command outside the list ends
-  the turn with no result. The same block (#180) asks to run commands so that their output stays
+  the turn with no result. After the prefixes, the block (#858) asks to run one command at a
+  time, without pipes (`|`), `&&`, `||`, `;` or redirections, which headless agy denies even
+  after an allowed prefix; to limit the output with the command's own options (`git diff
+  --stat`, `git log -n 20`, `git show <rev>:<file>`) instead of `| head` or `| sed -n`; and to
+  search several alternatives with `git grep` with one `-e` each (`git grep -n -e A -e B`),
+  never `A\|B`. The same block (#180) asks to run commands so that their output stays
   short and complete (one test module at a time, with `-q`; a truncated output is rerun on a
   narrower scope) and never to read logs or files outside the working directory, the logs of
   agy's own background tasks included. The prompt file in the turn's log includes it. The other
@@ -1618,7 +1623,8 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   denied action, when agy's JSON reports it, cleaned as the [failure comment](protocol.md#failed-agent-turns)
   cleans commands; for a `command` permission without it, `command not reported by agy` with
   the action agy reports; for another permission, its target), not to run it again, and the
-  command prefixes the turn may run, from the same list as `--settings`. agy 1.5 reports no
+  command prefixes the turn may run, from the same list as `--settings`, followed by the same
+  rules on running one command at a time (#858). agy 1.5 reports no
   command line (`{"action":"command","display_name":"Bash"}`).
 - **A model denied twice leaves the turn to the next one.** A second denial on the same model,
   when the [fallback chain](#fallback-models) has another model after it, moves the turn to that

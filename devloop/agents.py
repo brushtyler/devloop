@@ -670,16 +670,32 @@ def command_key(agent, mode):
     return ''
 
 
+AGY_COMMAND_RULES = (
+    'Run one command at a time: no pipes (`|`), no `&&`, `||` or `;`, no redirections (`>`, '
+    '`<`). A command joined to another asks for a permission even when it starts with an '
+    'allowed prefix, and is denied. To limit the output, use the options of the command itself '
+    'instead of `| head`, `| tail` or `| sed -n`: for example `git diff --stat`, '
+    '`git log -n 20`, `git show <rev>:<file>` for one file at a revision, and the files of the '
+    'working directory read with your own file tools. To search for several alternatives with '
+    '`git grep`, give one `-e` for each (`git grep -n -e A -e B`), never `A\\|B` in the '
+    'pattern.\n')
+# How an agy turn must shape each command it runs (#858), after the list of its prefixes in the
+# `## Shell commands` block and in the retry's note: headless agy denies a pipe, a chain or a
+# `\|` in a pattern even after an allowed prefix, since each asks for a confirmation.
+
+
 def agy_prompt_block(agent, mode):
     """What an agy turn is told about its shell commands (issue #155), generated from the same
     list as its ``--settings``: headless agy cannot ask for a permission, and a command outside
-    the list ends the turn with no result. Empty for the other agents."""
+    the list ends the turn with no result; with a list, how to run each command
+    (``AGY_COMMAND_RULES``, #858). Empty for the other agents."""
     if agent.kind != 'agy':
         return ''
     commands = agy_commands(agent, mode)
     if commands:
         allowed = ('The only shell commands you may run in this turn are those that start with '
-                   'one of these prefixes:\n\n' + ''.join(f'- `{c}`\n' for c in commands))
+                   'one of these prefixes:\n\n' + ''.join(f'- `{c}`\n' for c in commands)
+                   + '\n' + AGY_COMMAND_RULES)
     else:
         allowed = 'You may run no shell command in this turn.\n'
     return ('\n\n## Shell commands\n\nThis session cannot ask for permissions. ' + allowed +
@@ -697,11 +713,12 @@ def agy_prompt_block(agent, mode):
 def denied_retry_note(agent, mode, denial):
     """What the retry of a turn stopped on a denied permission (``denial``, a
     ``PermissionDenied``) is told before it runs (#319): what was denied, and the command
-    prefixes it may run, from the same list as its ``--settings``."""
+    prefixes it may run, from the same list as its ``--settings``, and how to run each command
+    (``AGY_COMMAND_RULES``, #858)."""
     commands = agy_commands(agent, mode) if agent.kind == 'agy' else ()
     if commands:
         allowed = ('Use only shell commands that start with one of these prefixes:\n\n'
-                   + ''.join(f'- `{c}`\n' for c in commands))
+                   + ''.join(f'- `{c}`\n' for c in commands) + '\n' + AGY_COMMAND_RULES)
     else:
         allowed = 'Run no shell command in this turn.\n'
     return ('\n\n## Denied in the previous attempt\n\nThe previous attempt at this turn, on this '

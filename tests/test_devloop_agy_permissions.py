@@ -849,6 +849,16 @@ class PreflightPermissionRetryTests(unittest.TestCase):
                 self.assertNotIn('retrying once', log)
 
 
+# The three rules on how agy runs each command (#858): one at a time, the output limited by the
+# command's own options, several alternatives of `git grep` with one `-e` each.
+COMMAND_RULES = (
+    'Run one command at a time: no pipes (`|`), no `&&`, `||` or `;`, no redirections',
+    'use the options of the command itself instead of `| head`, `| tail` or `| sed -n`: for '
+    'example `git diff --stat`, `git log -n 20`, `git show <rev>:<file>`',
+    'give one `-e` for each (`git grep -n -e A -e B`), never `A\\|B` in the pattern.',
+)
+
+
 def block_commands(prompt):
     """The command prefixes listed by the ``## Shell commands`` block at the end of ``prompt``."""
     block = prompt[prompt.index('\n\n## Shell commands\n'):]
@@ -910,11 +920,30 @@ class PromptBlockTests(unittest.TestCase):
                     self.assertGreater(block.index('Never read logs'),
                                        block.index('Shell commands'))
 
+    def test_the_block_says_to_run_one_command_at_a_time(self):
+        """#858: no pipe, chain or redirection; the command's own options to limit the output;
+        one `-e` for each alternative of `git grep`, after the same list as `--settings`."""
+        custom = dataclasses.replace(CFG.agent('agy'), write_commands=('make check',))
+        for agent in (CFG.agent('agy'), custom):
+            for mode in agents.MODES:
+                with self.subTest(model=agent.model, mode=mode):
+                    block = agents.agy_prompt_block(agent, mode)
+                    for rule in COMMAND_RULES:
+                        self.assertIn(rule, block)
+                    last = '- `' + agents.agy_commands(agent, mode)[-1] + '`\n'
+                    self.assertGreater(block.index(COMMAND_RULES[0]), block.index(last))
+                    argv, _ = agents.build_command(agent, mode, block,
+                                                   schema_file=schema.schema_path('review'),
+                                                   out_file='o')
+                    self.assertEqual([f'command({c})' for c in block_commands(block)],
+                                     settings(argv)['permissions']['allow'])
+
     def test_no_commands_says_so(self):
         agy = dataclasses.replace(CFG.agent('agy'), review_commands=())
         sent = self.run_agy(agy, 'review')
         self.assertEqual(block_commands(sent), [])
         self.assertIn('You may run no shell command in this turn.', sent)
+        self.assertNotIn(COMMAND_RULES[0], sent)
 
     def test_other_agents_prompts_are_unchanged(self):
         for key in ('claude', 'codex'):
