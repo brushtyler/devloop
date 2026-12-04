@@ -2116,6 +2116,22 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
    senza nessun `ERRORE` nel passo;
 6. **la fine della manutenzione**, come al passo 6 dei comandi qui sopra.
 
+### Un host con l'helper di prima (#818)
+
+Con #818 l'unità del turno monta il `/tmp` e il `/var/tmp` del turno anche al loro percorso
+reale sotto `$STATE_DIR/turn-tmp`, su un tmpfs vuoto di root che copre `turn-tmp` nell'unità
+(ADR 0011, passo 3.1): bwrap, la sandbox di codex, ricostruisce il socket del demone di codex
+(`/tmp/codex-daemon-<uid>`) da quel percorso, e senza si ferma con `Can't mkdir parents for
+$STATE_DIR/turn-tmp/<unità>/tmp/codex-daemon-<uid>: Permission denied`. Il `/tmp` resta su disco
+(D8) e `turn-tmp` resta 700 di root sull'host. La prova avversaria del `/proc` di `check-host.sh`
+tenta anche il `/tmp` dell'altra unità al suo percorso reale. Su un host dove l'helper è già
+installato, `check-host.sh` segnala l'helper diverso dal modello finché non si riscrive.
+
+I passi sono quelli di [Un host con l'helper di prima (#810)](#un-host-con-lhelper-di-prima-810),
+dal checkout dell'operatore aggiornato con il merge di #818, con le stesse azioni nuove attese
+(la scrittura di `TURN_HELPER`; con il coordinatore, le copie di `host/check-host.sh` e
+`host/turn-unit.sh`) e le stesse righe `ok:` richieste al passo 4.
+
 ## La home sigillata e cron e at dell'utente degli agent (#792)
 
 Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)

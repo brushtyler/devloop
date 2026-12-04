@@ -1654,7 +1654,7 @@ proc_probe_verdict() {
         fail "la prova del /proc fra due unità non è arrivata alla fine dei tentativi (uscita $TURN_STATUS; ${TURN_LINE:-$NO_LINE}): l'isolamento non è provato"
         return
     fi
-    out=$(printf '%s\n' "$TURN_OUT" | grep -E '^(seen|read-tmp|write-tmp|read-cwd|write-cwd):|^shared-tmp$' | tr '\n' ' ')
+    out=$(printf '%s\n' "$TURN_OUT" | grep -E '^(seen|read-tmp|write-tmp|read-cwd|write-cwd|read-path|write-path):|^shared-tmp$' | tr '\n' ' ')
     if [ -n "$out" ]; then
         fail "un'unità raggiunge i processi, il /tmp o il worktree di un'altra attraverso /proc: $out"
     else
@@ -1842,7 +1842,13 @@ turn_probes() {
     if [ -z "$pids" ]; then
         fail "la seconda unità di prova non parte"
     else
+        # A tenta anche il /tmp di B al suo percorso reale sotto turn-tmp, che nell'unità copre un
+        # tmpfs con i soli punti di montaggio di A (#818).
         turn_run "$(turn_id)" "$dir" /usr/bin/bash -c '
+            tmp_b=$1
+            shift
+            cat "$tmp_b/devloop-probe-b" >/dev/null 2>&1 && echo "read-path:$tmp_b"
+            { echo x >"$tmp_b/devloop-probe-a"; } 2>/dev/null && echo "write-path:$tmp_b"
             for p; do
                 [ -e "/proc/$p" ] && echo "seen:$p"
                 cat "/proc/$p/root/tmp/devloop-probe-b" >/dev/null 2>&1 && echo "read-tmp:$p"
@@ -1851,7 +1857,7 @@ turn_probes() {
                 { echo x >"/proc/$p/cwd/devloop-probe-a"; } 2>/dev/null && echo "write-cwd:$p"
             done
             [ -e /tmp/devloop-probe-b ] && echo shared-tmp
-            echo "probe-done:$#"' probe $pids
+            echo "probe-done:$#"' probe "$(realpath -m -- "$TURN_TMP")/$unit_b/tmp" $pids
         read -r -a pid_list <<<"$pids"
         proc_probe_verdict "${#pid_list[@]}"
         if [ "$(cat "$TURN_TMP/$unit_b/tmp/devloop-probe-b" 2>/dev/null)" = marker-b ] \
