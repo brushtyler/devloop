@@ -14,8 +14,9 @@ import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import (activity, agentdefault, agentlabels, direction, events, follow, measures, notify, pin,
-               redact, report, rest, runloop, testcost, token, unavailability, watch)
+from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
+               measures, notify, pin, redact, report, rest, runloop, testcost, token,
+               unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
 from .agentuser import check as check_isolation
@@ -1008,13 +1009,17 @@ def run_report(parser, args):
         sys.exit(f'devloop: report: {exc}')
 
 
-def measure_lines(cfg, state, now=None):
-    """The lines of ``devloop status`` on the temporary measures in force (#838)."""
+def measure_lines(cfg, state, now=None, gh=None):
+    """The lines of ``devloop status`` on the temporary measures in force (#838): with ``gh``,
+    also the holds, the capacity limits and the rounds granted read on GitHub (#845)."""
+    now = time.time() if now is None else now
+    observed = (None if gh is None else
+                github_measures.read(cfg, gh, watch.Trust.from_config(cfg), now, log=log))
     try:
-        found = measures.active(cfg, state)
+        found = measures.active(cfg, state, observed=observed)
     except measures.MeasureError as exc:
         return [f'measures: {exc}']
-    return measures.status_lines(found, time.time() if now is None else now)
+    return measures.status_lines(found, now)
 
 
 def run_measure(args):
@@ -1403,15 +1408,17 @@ def main(argv=None):
     measure_sub = measure_cmd.add_subparsers(dest='measure_command', required=True)
     add_cmd = measure_sub.add_parser('add', help='record a measure, or complete its record')
     add_cmd.add_argument('key', help='pause, role-stop:<role> and role-disable:coordinator for '
-                                     'those of the devloop command of the host; another key '
-                                     '(pin-auto, say) for a key of the overlay changed by hand')
+                                     'those of the devloop command of the host; merge-hold:<PR>, '
+                                     'capacity:<key> and grant-round:<PR>.<n> for those read on '
+                                     'GitHub (#845); another key (pin-auto, say) for a key of '
+                                     'the overlay changed by hand')
     add_cmd.add_argument('--reason', help='why the measure is in force')
     add_cmd.add_argument('--until', help='until when: a date (YYYY-MM-DD, the last day, or '
                                          'YYYY-MM-DDTHH:MMZ), or a condition in words')
     add_cmd.add_argument('--what', help='what the measure is (a key other than those of the '
-                                        'host command)')
+                                        'host command and of GitHub)')
     add_cmd.add_argument('--undo', help='how the measure is removed (a key other than those of '
-                                        'the host command)')
+                                        'the host command and of GitHub)')
     add_cmd.add_argument('--by', default='operator', help='who put it on (default: operator)')
     close_cmd = measure_sub.add_parser('close', help='close the record of a measure, once it is '
                                                      'removed: it removes nothing itself')
@@ -1632,7 +1639,8 @@ def _command(parser, args, argv, command, timeout):
                 log(line)
         for line in unavailability.describe(state):
             log(line)
-        for line in measure_lines(cfg, state):  # #838: the temporary measures in force
+        # #838, #845: the temporary measures in force, those read on GitHub too.
+        for line in measure_lines(cfg, state, gh=dispatcher.gh):
             log(line)
         log(direction_line(cfg, dispatcher.gh))  # #604: the operator's direction in force
         for line in attention_lines(cfg):  # #593: how the operator is warned

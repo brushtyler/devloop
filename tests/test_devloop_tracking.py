@@ -48,6 +48,9 @@ class Tracking:
     def issue_comments(self, number):
         return []
 
+    def open_prs(self):  # #845: no PR, so no hold and no round granted in force
+        return []
+
 
 # The diary and the summary closed, as the operator left them on 2026-11-26.
 ISSUES = {REPORT: ('closed', {'tracking', LABEL}),

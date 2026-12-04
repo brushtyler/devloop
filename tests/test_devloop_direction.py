@@ -58,6 +58,9 @@ class Comments:
             raise self.fail
         return list(self.comments) if number == ISSUE else []
 
+    def open_prs(self):  # #845: no PR, so no hold and no round granted in force
+        return []
+
 
 class FindTests(unittest.TestCase):
     def find(self, comments, logs=None):

@@ -106,6 +106,22 @@ class ReportGH:
     def _now(self):
         return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.clock()))
 
+    # The open PRs, as ``gh.open_prs`` gives them (#845): none by default.
+    opened = ()
+
+    def open_prs(self):
+        self.calls.append(('open_prs',))
+        return [dict(p) for p in self.opened]
+
+    def pr_comments(self, number):
+        """The comments of ``number`` as REST gives them (``author.login``)."""
+        self.calls.append(('pr_comments', number))
+        return [{'id': c['id'], 'author': {'login': c['login']}, 'body': c['body'],
+                 'created_at': c['created_at']} for c in self.comments if c['number'] == number]
+
+    def issue_comments(self, number):
+        return self.pr_comments(number)
+
     def dated_comments(self, since=None, number=None):
         self.calls.append(('dated_comments', since, number))
         return [{k: v for k, v in c.items() if k != 'updated_at'} for c in self.comments

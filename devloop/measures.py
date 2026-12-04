@@ -22,6 +22,10 @@ start of its state, not that of its record. A measure in force without a record 
 its why and its end "to complete", never invented; a record whose measure devloop sees removed
 is shown as no longer in force, until someone closes it.
 
+With #845 ``active`` also joins the holds, the capacity limits and the rounds granted that
+``github_measures.read`` finds on GitHub (``OBSERVED``): their why and their end come from their
+own record, the registry completes them, and their state is known only when GitHub was read.
+
 The end is a date (``YYYY-MM-DD``, the last day, in UTC, or ``YYYY-MM-DDTHH:MMZ``) or a condition
 written in words ("until the merge of #N"). Only the date is verified: once it is past, ``devloop
 measure check`` (the periodic check of the host, ``devloop-maintenance@<project>.timer``, also
@@ -64,6 +68,16 @@ BUILTIN = {
     ROLE_STOP + 'coordinator': 'devloop role start coordinator',
     ROLE_DISABLE: 'devloop role enable coordinator',
 }
+# The measures devloop reads on GitHub (#845, ``github_measures.read``), one key per measure: a
+# PR in ``agent:merge-hold`` (``merge-hold:<PR>``), a temporary capacity limit in force
+# (``capacity:<key>``), the n-th review round granted to an open PR (``grant-round:<PR>.<n>``).
+# Their what and how they are removed are known, as for ``BUILTIN``; their why and their end
+# come from the record each already writes, or from the registry.
+OBSERVED = {
+    'merge-hold': re.compile(r'merge-hold:([0-9]{1,9})'),
+    'capacity': re.compile(r'capacity:([a-z][a-z0-9_]{0,30})'),
+    'grant-round': re.compile(r'grant-round:([0-9]{1,9})\.([0-9]{1,4})'),
+}
 # The stop of a role by the operator (#753): ``<rest_dir>/<role>.stopped``, a file of root.
 STOPPED_LINE = re.compile(r'([0-9]{1,12}) fermato ?([^\n]*)\n?')
 # The copies of the overlay the host command saves (#753): ``config.local.toml.role-<UTC>-
@@ -77,6 +91,13 @@ TEXTS = Catalog(
         'what_role-stop:supervisor': 'the supervisor stopped by the operator (role stop)',
         'what_role-stop:coordinator': 'the coordinator stopped by the operator (role stop)',
         'what_role-disable:coordinator': 'the coordinator turned off (role disable)',
+        'what_merge-hold': 'the merge of PR #{number} held (`/devloop hold`)',
+        'undo_merge-hold': '`/devloop release` on PR #{number}, or removing its label',
+        'what_capacity': 'the temporary capacity limit `{setting}`{value} (`/devloop capacity`)',
+        'undo_capacity': ('it ends by itself at its end; a later `/devloop capacity` of the same '
+                          'key replaces it, turning its delegation off revokes it'),
+        'what_grant-round': 'one more review round granted to PR #{number} (grant-round {n})',
+        'undo_grant-round': 'it leaves the list when PR #{number} is closed',
         'heading': '### Temporary measures in force',
         'intro': ('Recorded with `devloop measure add`, or by the devloop command of the host; '
                   'they stay until the operator removes them: an end that is past only brings a '
@@ -95,6 +116,15 @@ TEXTS = Catalog(
         'what_role-stop:supervisor': "il supervisore fermato dall'operatore (role stop)",
         'what_role-stop:coordinator': "il coordinatore fermato dall'operatore (role stop)",
         'what_role-disable:coordinator': 'il coordinatore spento (role disable)',
+        'what_merge-hold': 'il merge della PR #{number} trattenuto (`/devloop hold`)',
+        'undo_merge-hold': '`/devloop release` sulla PR #{number}, o togliendo la sua label',
+        'what_capacity': ('il limite temporaneo di capacità `{setting}`{value} '
+                          '(`/devloop capacity`)'),
+        'undo_capacity': ('finisce da sé alla sua fine; un `/devloop capacity` successivo della '
+                          'stessa chiave lo sostituisce, spegnere la sua delega lo revoca'),
+        'what_grant-round': ('un round di review in più concesso alla PR #{number} '
+                             '(grant-round {n})'),
+        'undo_grant-round': "esce dall'elenco alla chiusura della PR #{number}",
         'heading': '### Misure temporanee attive',
         'intro': ("Registrate con `devloop measure add`, o dal comando devloop dell'host; "
                   "restano finché l'operatore non le toglie: una fine passata porta solo un "
@@ -146,6 +176,20 @@ def parse_until(text):
 
 def stamp(seconds):
     return time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime(seconds))
+
+
+def family(key):
+    """The family of ``OBSERVED`` of ``key`` (``merge-hold``, ``capacity``, ``grant-round``), or
+    None for another key. A key of a family that does not have its form is a
+    ``MeasureError``."""
+    name = key.split(':', 1)[0] if ':' in key else None
+    if name not in OBSERVED:
+        return None
+    if not OBSERVED[name].fullmatch(key):
+        raise MeasureError(f'{key}: a measure of {name} has the key '
+                           + {'merge-hold': 'merge-hold:<PR>', 'capacity': 'capacity:<key>',
+                              'grant-round': 'grant-round:<PR>.<n>'}[name])
+    return name
 
 
 class Registry:
@@ -212,10 +256,15 @@ class Registry:
             fields['reason'] = check_text(reason, 'reason')
         if until is not None:
             fields['until'], fields['until_at'] = parse_until(until)
+        known = key in BUILTIN or family(key) is not None
         if key in BUILTIN:
             if what is not None or undo is not None:
                 raise MeasureError(f'{key} is a measure of the devloop command of the host: '
                                    'its what and how it is removed are known')
+        elif known:
+            if what is not None or undo is not None:
+                raise MeasureError(f'{key} is a measure devloop reads on GitHub: its what and '
+                                   'how it is removed are known')
         else:
             if what is not None:
                 fields['what'] = check_text(what, 'what')
@@ -225,7 +274,7 @@ class Registry:
         try:
             entries = self.entries()
             created = key not in entries
-            if created and key not in BUILTIN and 'what' not in fields:
+            if created and not known and 'what' not in fields:
                 raise MeasureError(f'{key} is new: say what it is with --what')
             record = entries.get(key, {'since': int(self.clock())})
             record.update(fields)
@@ -263,20 +312,49 @@ class Measure:
     undo: str | None
     registered: bool
     in_force: bool | None
+    # A measure of ``OBSERVED`` read on GitHub: the value of a capacity limit (#845).
+    value: int | None = None
 
     def past(self, now):
         """Whether its end is a date already past."""
         return self.until_at is not None and now >= self.until_at
 
-    def what_text(self, language=ENGLISH):
+    def _observed(self, kind, language):
+        """The text ``kind`` (``what`` or ``undo``) of a measure of ``OBSERVED``, in Markdown;
+        None for another key."""
+        name = self.key.split(':', 1)[0]
+        match = OBSERVED[name].fullmatch(self.key) if name in OBSERVED else None
+        if match is None:
+            return None
+        fields = {'merge-hold': lambda: {'number': match.group(1)},
+                  'capacity': lambda: {'setting': match.group(1),
+                                       'value': '' if self.value is None else f' = {self.value}'},
+                  'grant-round': lambda: {'number': match.group(1), 'n': match.group(2)}}[name]()
+        return TEXTS.texts(language)(f'{kind}_{name}', **fields)
+
+    def what_text(self, language=ENGLISH, markdown=False):
         if self.key in BUILTIN:
             return TEXTS.texts(language)(f'what_{self.key}')
+        observed = self._observed('what', language)
+        if observed is not None:
+            return observed if markdown else observed.replace('`', '')
         return self.what or self.key
 
-    def undo_text(self):
+    def undo_text(self, language=ENGLISH):
         if self.key in BUILTIN:
             return BUILTIN[self.key]
+        observed = self._observed('undo', language)
+        if observed is not None:
+            return observed.replace('`', '')
         return self.undo or f'devloop measure close {self.key}'
+
+    def undo_markdown(self, language=ENGLISH):
+        """How it is removed, in Markdown: a command as code, the text of a measure of
+        ``OBSERVED`` as it is."""
+        observed = None if self.key in BUILTIN else self._observed('undo', language)
+        if observed is not None:
+            return observed
+        return '`' + self.undo_text().replace('`', "'") + '`'
 
 
 def effective(cfg, state_dir):
@@ -310,30 +388,59 @@ def effective(cfg, state_dir):
     return found, known
 
 
-def active(cfg, state_dir, entries=None):
+def active(cfg, state_dir, entries=None, observed=None):
     """The measures to show, oldest first: those of the registry (``entries``, default: read from
     ``state_dir``) and those devloop sees in force without a record. A measure devloop sees in
     force starts when its state says, not when its record was written: completing its why and its
-    end later does not move its start."""
+    end later does not move its start.
+
+    ``observed`` (#845): ``(seen, families)`` as ``github_measures.read`` gives them, the
+    measures of ``OBSERVED`` in force on GitHub (``{key: {since, by, reason, until, value}}``)
+    and the families it could read; None when GitHub was not read. The why and the end their
+    own record gives come first, those of the registry complete them. A record of a family read
+    whose measure is no longer on GitHub is no longer in force; of a family not read, its state
+    is not known."""
     if entries is None:
         entries = Registry(state_dir).entries()
     found, known = effective(cfg, state_dir)
+    seen, families = observed if observed is not None else ({}, set())
     measures = []
     for key, record in entries.items():
-        until_at = record.get('until_at')
-        since = found[key][0] if key in found else _int(record.get('since'))
+        until, until_at = _str(record.get('until')), _int(record.get('until_at'))
+        obs = seen.get(key) or {}
+        if obs.get('until'):
+            until, until_at = _until(obs['until'])
+        since = (found[key][0] if key in found else obs.get('since')
+                 or _int(record.get('since')))
+        in_force = ((key in found) if key in known
+                    else (key in seen) if key.split(':', 1)[0] in families else None)
         measures.append(Measure(
-            key=key, since=since, by=str(record.get('by') or ''),
-            reason=_str(record.get('reason')), until=_str(record.get('until')),
-            until_at=_int(until_at), what=_str(record.get('what')),
-            undo=_str(record.get('undo')), registered=True,
-            in_force=(key in found) if key in known else None))
+            key=key, since=since, by=str(obs.get('by') or record.get('by') or ''),
+            reason=obs.get('reason') or _str(record.get('reason')), until=until,
+            until_at=until_at, what=_str(record.get('what')),
+            undo=_str(record.get('undo')), registered=True, in_force=in_force,
+            value=obs.get('value')))
     for key, (since, by) in found.items():
         if key not in entries:
             measures.append(Measure(key=key, since=since, by=by, reason=None, until=None,
                                     until_at=None, what=None, undo=None, registered=False,
                                     in_force=True))
+    for key, obs in seen.items():
+        if key not in entries:
+            until, until_at = _until(obs['until']) if obs.get('until') else (None, None)
+            measures.append(Measure(key=key, since=obs.get('since'), by=obs.get('by') or '',
+                                    reason=obs.get('reason'), until=until, until_at=until_at,
+                                    what=None, undo=None, registered=False, in_force=True,
+                                    value=obs.get('value')))
     return sorted(measures, key=lambda m: (m.since or 0, m.key))
+
+
+def _until(text):
+    """``(until, until_at)`` of an end read on GitHub; a text that is not an end is not shown."""
+    try:
+        return parse_until(text)
+    except MeasureError:
+        return None, None
 
 
 def _int(value):
@@ -356,7 +463,7 @@ def status_lines(measures, now):
             until += ' (past: a notice to the operator, nothing is undone)'
         line = (f'measure {m.key}: {m.what_text()}, since {since}{by}; why: '
                 f'{m.reason or "to complete"}; until: {until}; removed with: {m.undo_text()}')
-        if not m.registered or not (m.reason and m.until):
+        if not (m.reason and m.until):
             line += (f'; complete it with devloop measure add {m.key} --reason <why> '
                      '--until <date or condition>')
         if m.in_force is False:
@@ -380,11 +487,11 @@ def markdown(measures, language, now):
         until = _cell(m.until) if m.until else t('missing')
         if m.past(now):
             until += ' ' + t('past')
-        undo = '`' + m.undo_text().replace('`', "'") + '`'
+        undo = _cell(m.undo_markdown(language))
         if m.in_force is False:
             undo = t('gone', name=m.key)
         since = stamp(m.since) if m.since else '—'
-        parts.append(f'| {_cell(m.what_text(language))} | {since} '
+        parts.append(f'| {_cell(m.what_text(language, markdown=True))} | {since} '
                      f'| {_cell(m.reason) if m.reason else t("missing")} | {until} | {undo} |')
     return '\n'.join(parts)
 
@@ -399,7 +506,8 @@ def check(measures, notifier, language, now):
         if not m.past(now) or m.in_force is False:
             continue
         text = t('expired', what=m.what_text(language),
-                 since=stamp(m.since) if m.since else '?', until=m.until, undo=m.undo_text(),
+                 since=stamp(m.since) if m.since else '?', until=m.until,
+                 undo=m.undo_text(language),
                  name=m.key, reason=m.reason or t('missing').strip('*'))
         key = f'measure-expired:{m.key}:{m.until_at}'
         notifier.notify(text, key=key)
