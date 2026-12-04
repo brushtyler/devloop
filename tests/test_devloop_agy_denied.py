@@ -13,8 +13,8 @@ from devloop.ledger import Ledger
 from devloop.planning import Action, Snapshot
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeWS, pr
-from test_devloop_agy_permissions import (DENIED, DENIED_ENVELOPE, JETSKI, NO_FALLBACK,
-                                          SequenceCLI, block_commands)
+from test_devloop_agy_permissions import (COMMAND_RULES, DENIED, DENIED_ENVELOPE, JETSKI,
+                                          NO_FALLBACK, SequenceCLI, block_commands)
 from test_devloop_fallback import NEON, HYDROGEN, QUOTA, FakeCLI, with_agent
 from test_devloop_fallback_memory import T0, Clock
 
@@ -300,12 +300,23 @@ class RetryPromptTests(Base):
                       f'{DENIED[1:-1]}))', note)
         self.assertIn('- `python3 -m unittest`\n', note)
 
+    def test_the_retry_says_to_run_one_command_at_a_time(self):
+        """#858: the note repeats the three rules after the prefixes, before the block."""
+        cli = SequenceCLI(gemini_4_neon_high=[(0, COMMAND_ENVELOPE, JETSKI)])
+        self.review(cli)
+        note = retry_note(cli.calls[1][1])
+        for rule in COMMAND_RULES:
+            self.assertIn(rule, note)
+        last = '- `' + CFG.agent('agy').review_commands[-1] + '`\n'
+        self.assertGreater(note.index(COMMAND_RULES[0]), note.index(last))
+
     def test_a_mode_without_commands_says_none_may_run(self):
         agent = config.parse_config(with_agent('agy', review_commands=[])).agent('agy')
         denial = agents.PermissionDenied('x', permission='command')
         note = agents.denied_retry_note(agent, 'review', denial)
         self.assertIn('Run no shell command in this turn.', note)
         self.assertNotIn('- `', note)
+        self.assertNotIn(COMMAND_RULES[0], note)
 
 
 class NextFallbackTests(Base):
