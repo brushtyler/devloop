@@ -451,10 +451,14 @@ def exceeded(run, runs, thresholds, timeout_seconds):
             break
     # In a turn unit only an OOM kill of the command's own unit is alerted, never one elsewhere
     # on the host (#847); without the units, the count of the host, which does not say whose.
+    # The alert of the unit keeps ``count`` too, the count of the host and at least the kill of
+    # the unit: a pending one, in the history, is then still published by a dispatcher before
+    # #847, whose text of ``oom`` needs it, and a revert does not leave it stuck.
     ooms = run.get('oom_kills')
     if run.get('unit_oom') is not None:
         if run['unit_oom']:
-            found['oom'] = {'source': 'unit'}
+            found['oom'] = {'count': max(ooms, 1) if isinstance(ooms, int) else 1,
+                            'source': 'unit'}
     elif isinstance(ooms, int) and ooms > 0:
         found['oom'] = {'count': ooms}
     if run.get('timeout'):

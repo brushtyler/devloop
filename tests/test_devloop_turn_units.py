@@ -315,7 +315,8 @@ class TestCommandTests(unittest.TestCase):
                 self.assertEqual(measures['oom_kills'], 2)  # the host's, as context
                 self.assertIs(measures['unit_oom'], unit_oom)
                 found = testcost.exceeded(measures, [], testcost.Thresholds(), 100)
-                self.assertEqual(found.get('oom'), {'source': 'unit'} if unit_oom else None)
+                self.assertEqual(found.get('oom'),
+                                 {'count': 2, 'source': 'unit'} if unit_oom else None)
 
     def test_a_test_command_not_proven_closed_raises(self):
         ws = self.workspace(FakeHost(closed=False), stderr=marker())

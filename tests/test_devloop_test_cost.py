@@ -439,7 +439,12 @@ class ThresholdTests(unittest.TestCase):
         self.assertNotIn('oom', exceeded(self.run_of(oom_kills=1, unit_oom=False), history,
                                          Thresholds(), 100))
         self.assertEqual(exceeded(self.run_of(oom_kills=1, unit_oom=True), history,
-                                  Thresholds(), 100)['oom'], {'source': 'unit'})
+                                  Thresholds(), 100)['oom'], {'count': 1, 'source': 'unit'})
+        # The count of the host when it has one, at least the kill of the unit.
+        self.assertEqual(exceeded(self.run_of(oom_kills=3, unit_oom=True), history,
+                                  Thresholds(), 100)['oom'], {'count': 3, 'source': 'unit'})
+        self.assertEqual(exceeded(self.run_of(oom_kills=None, unit_oom=True), history,
+                                  Thresholds(), 100)['oom'], {'count': 1, 'source': 'unit'})
         self.assertEqual(set(testcost.KINDS), set(cases))
         # Just below each threshold: nothing.
         self.assertEqual(exceeded(self.run_of(80_000), [], Thresholds(), 100), {})
@@ -641,6 +646,20 @@ class DispatcherAlertTests(unittest.TestCase):
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
         self.assertIn('ha terminato 2 processi', self.alerts()[0])
         self.assertIn('non dice di chi', self.alerts()[0])
+
+    def test_a_pending_oom_alert_of_the_unit_is_rendered_by_the_code_before_it(self):
+        """#847, a revert: an alert ``oom`` of the unit still pending in the history, as when
+        its publication failed, is rendered by the text of ``oom`` before #847 too, which reads
+        ``count``: it is not stuck there, holding back the next ones."""
+        from devloop.dispatcher import TEXTS
+        d = self.make([dict(QUIET, oom_kills=1, unit_oom=True)])
+        with mock.patch.object(d, '_publish_alert', side_effect=RuntimeError('down')):
+            d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
+        (entry,) = d.test_cost.pending()
+        self.assertEqual(list(entry['due']), ['oom'])
+        # The text of ``oom`` the dispatcher before #847 chose, with its fields.
+        text = TEXTS.texts(CFG.language)('test_cost_oom', **entry['due']['oom'])
+        self.assertIn('ha terminato 1 processi', text)
 
     def test_below_the_thresholds_no_alert(self):
         d = self.make([QUIET])
