@@ -2068,7 +2068,8 @@ fi
 # riposo vivo (check_role_rest) è un avviso: la CLI può essere ferma, per esempio sulla domanda di fiducia della
 # cartella. Senza la sessione, una riga; con ACCESO=1 (il coordinatore acceso, #751) un errore:
 # il ruolo è configurato per girare, ma non gira; con i ruoli spenti per ordine dell'operatore
-# (#748, ops_roles_off) è lo stato, non un errore. Come l'utente del ruolo, solo
+# (#748, ops_roles_off), o con il ruolo fermato dall'operatore con `devloop role stop` (#753,
+# role_stopped_since), è lo stato, non un errore. Come l'utente del ruolo, solo
 # `tmux has-session`, che non avvia né cambia nulla; con --dry-run stampa soltanto.
 SESSION_PROBE='tmux has-session -t "=$1" >/dev/null 2>&1 && echo aperta'
 # rest_lock_held RUOLO: il lock del riposo del ruolo è tenuto (da role-wait.sh, in esclusiva, a
@@ -2110,6 +2111,21 @@ check_role_rest() {
     fi
     warn "la sessione $session di $user è aperta e c'è il riposo del $role dalle $since, ma il lock ($lock) non è tenuto: è il riposo di una sessione finita, e il $role può essere fermo (per esempio sulla domanda di fiducia della cartella, #745); $enter"
 }
+# role_stopped_since RUOLO: l'ora (secondi dall'epoca) dello stop del ruolo da parte
+# dell'operatore con `devloop role stop` (#753, ops_role_stopped), come la legge il watchdog dei
+# ruoli (stopped di role-watchdog.sh): il file conta solo se è stato scritto non prima
+# dell'ultimo battito e dell'ultimo riposo del ruolo (un ruolo riavviato a mano dopo lo stop ha
+# battuto dopo, e il file è vecchio); nulla, e 1, altrimenti.
+role_stopped_since() {
+    local mark at last=0 beat_at='' rest_at beat=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1
+    mark=$(ops_role_stopped "$1") || return 1
+    read -r at _ <<<"$mark"
+    [ -f "$beat" ] && read -r beat_at _ <"$beat" 2>/dev/null \
+        && [[ $beat_at =~ ^[0-9]{1,12}$ ]] && last=$beat_at
+    rest_at=$(ops_rest_start "$1") && [ "$rest_at" -gt "$last" ] && last=$rest_at
+    [ "$at" -ge "$last" ] || return 1
+    printf '%s\n' "$at"
+}
 check_role_session() {
     local role=$1 user=$2 session=devloop-$1${PROJECT:+-$PROJECT} open at='' period='' age
     local beat=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1
@@ -2125,6 +2141,10 @@ check_role_session() {
         # devloop resume chiude riavviandola.
         if ops_roles_off >/dev/null; then
             ok "nessuna sessione $session di $user: il $role è spento per ordine dell'operatore (devloop resume lo riavvia)"
+        elif at=$(role_stopped_since "$role"); then
+            # Fermato dall'operatore con devloop role stop (#753): una scelta, non un guasto. Il
+            # ruolo resta acceso, e le sue altre verifiche restano.
+            ok "nessuna sessione $session di $user: il $role è fermo per ordine dell'operatore (devloop role stop) dal $(date -u -d "@$at" +%Y-%m-%dT%H:%M:%SZ), non caduto; si riavvia con devloop ${PROJECT:+--project $PROJECT }role start $role"
         elif [ "${3:-0}" = 1 ]; then
             fail "nessuna sessione $session di $user: il $role è acceso ([roles.$role]) ma non gira con start-role.sh su questo host (#751): avviarlo (start-role.sh $role), o spegnerlo togliendo [roles.$role] dall'overlay a servizio fermo"
         else

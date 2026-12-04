@@ -124,6 +124,11 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   di riposo rimasto da una sessione finita non nasconde un ruolo fermo. Il coordinatore acceso
   (`[roles.coordinator]`) senza la sua sessione è un errore (#751): dopo `setup-coordinator.sh`,
   `check-host.sh` lo dà finché la sessione non è avviata con `start-role.sh coordinator`.
+  Un ruolo fermato dall'operatore con `devloop role stop` (#753) non è un errore (#819):
+  `check-host.sh` legge lo stop `$COORDINATION_DIR/rest/<ruolo>.stopped` come il watchdog (di
+  root, non più vecchio dell'ultimo battito e dell'ultimo riposo del ruolo) e, senza la sessione,
+  dà una riga `ok` con l'ora dello stop e il comando che lo riavvia, `devloop --project <progetto>
+  role start <ruolo>`; le altre verifiche del ruolo restano, perché lo stop non lo spegne.
   Senza `[roles.coordinator]` il coordinatore è spento: `start-role.sh coordinator` non avvia
   nulla, e il primo messaggio del supervisore dice che il coordinatore è spento.
 - Per supervisore e coordinatore il primo messaggio nomina il repository e dice che il ruolo
@@ -347,6 +352,7 @@ Sono due cose diverse:
   l'altro ruolo come per ogni ruolo fermo (i runbook, *Stopped roles*). Fuori dalla pausa resta
   un'anomalia: il ruolo serve, e qualcuno deve riavviarlo con **`role start <ruolo>`**, che
   controlla i prerequisiti, toglie lo stop e avvia la sessione aspettando il primo battito.
+  `check-host.sh` dice lo stop con una riga `ok`, non con l'errore della sessione che manca (#819).
 - **`role disable coordinator`** toglie il coordinatore dal progetto (#751): salva la copia e toglie
   `[roles.coordinator]`, riavvia il servizio, chiude la sessione, archivia in `done/` i messaggi
   non letti di `to-coordinator/` e scrive al supervisore, nella sua casella, che il progetto gira
