@@ -905,7 +905,7 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
 | Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, even when the runner collects it at once and then ends with a plain failure. At each sample the dispatcher opens a pidfd of each process of the tree it finds (at most 256 at a time) and, once the process is gone, reads its exit status through it, which the kernel keeps for whoever holds the pidfd, of the [agent user](#agent-user) too (`PIDFD_INFO_EXIT`, from Linux 6.15). With an older kernel it reads the exit status the kernel shows while the process waits, a zombie, for its parent to collect it: only for a process of the same user as devloop, since the kernel shows another user's as 0. Either way, a process shorter than a sample may not be seen, and after a timeout only the processes seen terminated before it count: the ones still running are killed by the dispatcher itself, and give only the timeout. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |
-| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one |
+| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one, and, with the [turn units](#turn-units), the result of the unit of the command. With the units, whether the OOM killer stopped the unit of the command (its `Result=oom-kill`, #847): this is in the history, not in the `verification` record, where the count of the host stays as context |
 
 A value that could not be read is "not reported", never 0, and never stops the step. The
 measures are relative, percentages and ratios, never paths nor absolute sizes of the host
@@ -935,8 +935,11 @@ Every key is optional, a number above 0; any other value or key stops devloop at
 | `load_per_cpu` | `1.0` | The highest load per CPU during the run goes beyond this: contention with something else on the host, not necessarily a problem of the suite |
 | `window_hours` | `24` | How long an alert of a kind silences the next ones of the same kind |
 
-An established signal or a hint of one (`signal`), an OOM kill on the host (`oom`) and a timeout
-(`timeout`) are alerted with no threshold.
+An established signal or a hint of one (`signal`), an OOM kill (`oom`) and a timeout
+(`timeout`) are alerted with no threshold. With the [turn units](#turn-units) the `oom` alert is
+only for an OOM kill that stopped the unit of the command (#847): one elsewhere on the host,
+during the run, stays in the count of the host and alerts nothing. Without the units it is any
+OOM kill on the host during the run, as the count gives it, whose it does not say.
 
 **The alert.** Each kind (`duration`, `growth`, `memory`, `signal`, `oom`, `timeout`, `load`) is
 alerted once per project in `window_hours`. An alert due is first kept pending in

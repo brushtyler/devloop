@@ -449,6 +449,8 @@ TEXTS = Catalog(
         'test_cost_oom': ('\n- `oom`: the OOM killer of the kernel killed {count} processes on '
                           'the host during the run, of the tests or not: the count of the kernel '
                           'does not say whose'),
+        'test_cost_oom_unit': ('\n- `oom`: the OOM killer of the kernel stopped the unit of the '
+                               'command (`Result=oom-kill`), over the memory limit of the turn'),
         'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
         'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
                            'with something else, not necessarily a problem of the suite'),
@@ -685,6 +687,9 @@ TEXTS = Catalog(
         'test_cost_oom': ('\n- `oom`: l\'OOM killer del kernel ha terminato {count} processi '
                           'sull\'host durante l\'esecuzione, dei test o no: il conteggio del '
                           'kernel non dice di chi'),
+        'test_cost_oom_unit': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità del '
+                               'comando (`Result=oom-kill`), oltre il limite di memoria del '
+                               'turno'),
         'test_cost_timeout': ('\n- `timeout`: il comando ha raggiunto il suo limite di tempo ed '
                               'è stato terminato'),
         'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
@@ -4025,7 +4030,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         t = TEXTS.texts(self.cfg.language)
         lines = ''
         for kind, detail in due.items():
-            key = (f'test_cost_signal_{detail.get("source")}' if kind == 'signal'
+            key = (f'test_cost_{kind}_{detail["source"]}' if 'source' in detail
                    else f'test_cost_{kind}')
             lines += t(key, **detail)
 

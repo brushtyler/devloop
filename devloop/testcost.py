@@ -27,7 +27,11 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
   terminated by signal ``N``;
   ``oom_kills``, how many processes the kernel's OOM killer killed on the whole host during the
   run (``oom_kill`` of ``<proc>/vmstat``): of the tests or not, the count does not say. A
-  ``SIGKILL`` is never attributed to the OOM killer: only that count is.
+  ``SIGKILL`` is never attributed to the OOM killer: only that count is, and ``unit_oom``.
+  With the turn units (ADR 0011) ``unit_oom`` says whether the OOM killer stopped the unit of
+  the command (its ``Result=oom-kill``, ``workspace``): only that is alerted as ``oom`` (#847),
+  and the count of the host stays as context; without them it is None, and the count of the
+  host is alerted, as before.
 
 A value that could not be read is ``None``, never 0, and never stops the work.
 
@@ -229,8 +233,11 @@ class Meter:
     says whether to watch the processes of the tree through pidfds: by default only on the
     host's ``/proc``, the one whose pids they name."""
 
-    def __init__(self, proc=PROC, pidfds=None):
+    def __init__(self, proc=PROC, pidfds=None, unit=False):
         self.proc = proc
+        # In a turn unit (ADR 0011): ``unit_oom`` is False until ``workspace`` marks it True,
+        # from the ``Result=oom-kill`` of the unit; without a unit it is None.
+        self.unit_oom = False if unit else None
         # A pidfd of each process of the tree being watched, ``{pid: fd}``; None when not
         # watching: not asked, or the kernel does not give the exit status.
         watch = str(proc) == PROC if pidfds is None else pidfds
@@ -345,7 +352,7 @@ class Meter:
                 'mem_available_before_pct': self.before['mem_available_pct'],
                 'mem_available_after_pct': after['mem_available_pct'],
                 'timeout': bool(timeout), 'signal': established, 'child_signal': child,
-                'shell_signal': hint, 'oom_kills': ooms}
+                'shell_signal': hint, 'oom_kills': ooms, 'unit_oom': self.unit_oom}
 
 
 def signal_name(number):
@@ -383,12 +390,19 @@ def merge(parts):
             'child_signal': next((p['child_signal'] for p in parts if p.get('child_signal')),
                                  None),
             'shell_signal': next((p['shell_signal'] for p in parts if p['shell_signal']), None),
-            'oom_kills': _sum(p.get('oom_kills') for p in parts)}
+            'oom_kills': _sum(p.get('oom_kills') for p in parts),
+            'unit_oom': _any(p.get('unit_oom') for p in parts)}
 
 
 def _sum(values):
     values = [v for v in values if v is not None]
     return sum(values) if values else None
+
+
+def _any(values):
+    """True when one of ``values`` is, False when none is but one is False, None otherwise."""
+    values = [v for v in values if v is not None]
+    return any(values) if values else None
 
 
 def command_key(command):
@@ -435,8 +449,13 @@ def exceeded(run, runs, thresholds, timeout_seconds):
         if run.get(key):
             found['signal'] = {'signal': run[key], 'source': source}
             break
+    # In a turn unit only an OOM kill of the command's own unit is alerted, never one elsewhere
+    # on the host (#847); without the units, the count of the host, which does not say whose.
     ooms = run.get('oom_kills')
-    if isinstance(ooms, int) and ooms > 0:
+    if run.get('unit_oom') is not None:
+        if run['unit_oom']:
+            found['oom'] = {'source': 'unit'}
+    elif isinstance(ooms, int) and ooms > 0:
         found['oom'] = {'count': ooms}
     if run.get('timeout'):
         found['timeout'] = {}
