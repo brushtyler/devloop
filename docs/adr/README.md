@@ -16,6 +16,7 @@ Questa directory contiene gli ADR del repository: le decisioni di progetto, con 
 | [0010](0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md) | Quota per gruppi di modelli e scelta di modello ed effort secondo il lavoro |
 | [0011](0011-turni-in-unita-systemd-temporanee.md) | Ogni turno in un'unità systemd temporanea, con un limite di memoria per turno |
 | [0012](0012-scelta-degli-agent-per-ruolo.md) | Scelta degli agent per ruolo: un modello unico per implementer e reviewer |
+| [0013](0013-assistente-dell-operatore-al-posto-del-coordinatore.md) | Meno livelli di ruolo: un assistente dell'operatore al posto del coordinatore |
 
 ## Quando serve un ADR, e com'è fatto
 
