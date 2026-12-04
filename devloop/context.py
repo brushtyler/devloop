@@ -15,11 +15,11 @@ from pathlib import Path
 from .agents import AgentError, CliStateRefused, StartFailure, WorktreeConfigRefused
 from .config import LEGACY_NEEDS_OPERATOR
 from .i18n import ENGLISH, Catalog
-from .markdown import without_attribution
+from .markdown import read_marker, without_attribution
 from .planning import FIX_COMMAND
 from .ports import Tracker
 from .review import CI, FINDING_COMMAND, INTEGRITY, finding_key, findings_only, owner_of
-from .supervision import DECIDE
+from .supervision import ACCEPT_DEFAULTS, DECIDE
 from .turnunit import TurnNotClosed
 from .workspace import PrepareFailed
 
@@ -645,6 +645,49 @@ def _render_acceptance(record):
     return (f'### Defaults accepted by the supervisor ({record["by"]}), recorded by devloop\n\n'
             'The defaults the readiness check proposed for these gaps are accepted: follow '
             f'them.\n\n{listed}')
+
+
+def format_readiness_decisions(accepted):
+    """The section of the review prompt with the decisions on the gaps of the readiness check
+    (#848): the dispatcher's records ``accepted`` (``Dispatcher._accepted``: of
+    ``/devloop accept-defaults`` and ``/devloop decide``, #182, #258), each with its author, the
+    gaps it answers and its permalink, or a line that says there are none. Delegated decisions,
+    not of the operator (``issue_decisions``, #472): the section says so. The supervisor's own
+    comment is never among them."""
+    head = '## Decisions on the gaps of the readiness check (delegated, not of the operator)\n\n'
+    parts = []
+    for comment in accepted:
+        record = read_marker(comment.get('body', ''), 'supervision')
+        if record is None:
+            continue
+        if record['command'] == DECIDE:
+            listed = '\n'.join(f'- {g["description"].strip()}\n  Proposed default: '
+                               f'{g["proposed_default"].strip()}'
+                               for g in record.get('gaps') or [])
+            parts.append(f'### Decision of {record["by"]} with `/devloop {DECIDE}`, recorded by '
+                         f'devloop\n\n{_link_line(comment)}The gaps the readiness check found:\n\n'
+                         f'{listed}\n\nThe decision:\n\n{record["reason"].strip()}')
+        else:
+            listed = '\n'.join(f'- {d["description"].strip()}\n  Accepted default: '
+                               f'{d["proposed_default"].strip()}'
+                               for d in record.get('defaults') or [])
+            parts.append(f'### Defaults accepted by {record["by"]} with '
+                         f'`/devloop {ACCEPT_DEFAULTS}`, recorded by devloop\n\n'
+                         f'{_link_line(comment)}{listed}')
+    if not parts:
+        return head + (f'None: devloop recorded no `/devloop {DECIDE}` nor `/devloop '
+                       f'{ACCEPT_DEFAULTS}` on the issue.')
+    return (head + 'The records devloop wrote of the decisions taken on the gaps its readiness '
+            f'check found in the issue, with `/devloop {DECIDE}` or `/devloop {ACCEPT_DEFAULTS}`, each '
+            'with its author and the gaps it answers. The implementer was told to follow them. '
+            'They are decisions delegated on those gaps, not decisions of the operator: they are '
+            'not among the "Decisions of the operator on the issue", they count for nothing under '
+            '"Trust policy", and they are not a source `approve` of a `Citation:`. Do not ask, as '
+            'a blocking finding, for what one of them settled otherwise, such as a part of the '
+            'issue it left out of the scope: such a finding is non-blocking at most. It stays '
+            'blocking only when the decision contradicts an ADR, the trust policy or an '
+            'acceptance criterion of the issue: then name in the finding the decision and what '
+            'it contradicts.\n\n' + '\n\n'.join(parts))
 
 
 def _failure_text(exc):

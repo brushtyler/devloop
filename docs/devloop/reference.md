@@ -1849,6 +1849,11 @@ and the history of the issue is read in full, or no command counts. devloop list
 under "Decisions of the operator on the issue" in the prompts of the readiness check, of the
 reviewers and of the advisory review, and answers once the ones it refuses: in the comment of the
 next readiness check or, when none is due, in a dispatcher comment (`approve_refused`). Since
+#848 the review prompt also lists, apart under "Decisions on the gaps of the readiness check",
+the dispatcher's records of `/devloop decide` and `/devloop accept-defaults`: decisions delegated
+on those gaps, not of the operator, which a finding asks to undo only as non-blocking unless they
+contradict an ADR, the trust policy or an acceptance criterion
+([Escalations to the supervisor](guide.md#escalations-to-the-supervisor)). Since
 #506 every comment of a trusted user in a prompt (the decisions, the issue comments of the
 readiness check and of the implementer, the comments of the operator to the reviewers, the
 requests of `/devloop fix`) comes with a `Permalink:` line, the `html_url` GitHub gives it: the

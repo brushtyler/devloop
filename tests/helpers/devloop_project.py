@@ -949,6 +949,8 @@ SINCE_R4 = {
         *_AUTHOR_TITLES_REVIEW,
         # #825: after item 9, before the claims of #821 at the same anchor.
         ('   that devloop waits for before merging the PR.\n', _MERGE_RISK_REVIEW),
+        # #848: the decisions on the gaps of the readiness check, after the operator's.
+        ('$operator_decisions\n\n', '$readiness_decisions\n\n'),
     ),
     'advisory': (
         *_TRUST_POLICY_472,
