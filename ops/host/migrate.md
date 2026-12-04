@@ -13,7 +13,15 @@ devloop@devloop](#percorsi-devloop-e-istanza-devloopdevloop-563) valgono: `/home
 al posto di `/home/devloop/ssdlc`, `.devloop` al posto di `.ssdlc/devloop`,
 `/home/supervisor/devloop` al posto di `/home/supervisor/ssdlc`, il servizio `devloop@devloop` al
 posto di `devloop`, e i nomi con il suffisso `-devloop` per sudoers, casella e copia di root del
-coordinatore. Il checkout dell'operatore resta `/root/repos/ssdlc`.
+coordinatore. Il checkout dell'operatore non cambia.
+
+**Segnaposto dei comandi.** In tutte le sezioni, anche in quelle di prima, `<checkout>` è il
+checkout di devloop dell'operatore, di root, da cui gli script di `ops/host/` girano come root;
+`<lavoro>` è una directory di root, mode 700, che resta dopo un riavvio, fuori dalle home dei
+ruoli, dallo `state_dir` e dai clone, per le copie di sicurezza di un passo e del suo rollback;
+`<tmp>` è una directory temporanea di chi esegue i comandi, per i checkout che il passo stesso
+crea e toglie. Non sono parametri di `params.env`: al loro posto vanno i percorsi di questo
+host, senza spazi, che restano sull'host.
 
 **Regola:** mai due dispatcher attivi sullo stesso repository. Il dispatcher nuovo parte solo
 quando quello vecchio è fermo e non ripartirà.
@@ -217,14 +225,14 @@ ACL. Il 21/11/2026 la sostituzione dell'overlay della migrazione di #510 ha canc
 accorto. Da #543 `check-host.sh` lo segnala come errore (`ERRORE: manca l'ACL u:supervisor:r--
 su …`).
 
-Per rimetterle, come root, dal checkout dell'operatore aggiornato (`/root/repos/ssdlc`), dopo
+Per rimetterle, come root, dal checkout dell'operatore aggiornato (`<checkout>`), dopo
 **ogni** sostituzione di uno dei due file:
 
 ```bash
-sudo bash /root/repos/ssdlc/ops/host/setup-supervisor.sh --dry-run
-sudo bash /root/repos/ssdlc/ops/host/setup-supervisor.sh
-sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh    # se c'è il coordinatore
-sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps
+sudo bash <checkout>/ops/host/setup-supervisor.sh --dry-run
+sudo bash <checkout>/ops/host/setup-supervisor.sh
+sudo bash <checkout>/ops/host/setup-coordinator.sh    # se c'è il coordinatore
+sudo bash <checkout>/ops/host/check-host.sh --no-apps
 ```
 
 Il primo rimette `u:supervisor:r--` sull'overlay e sul file di progetto, il secondo
@@ -248,7 +256,7 @@ riporta ciò che serve ancora nel diario #76, in un'issue o, dopo il passo, come
 casella nuova; trasferisce lo stato di `HANDOFF.md` del supervisore nel diario #76 e nelle issue.
 Poi dice all'operatore che il passo si può fare.
 
-Come root, **dal checkout dell'operatore** (`/root/repos/ssdlc`), aggiornato come al passo 1 di
+Come root, **dal checkout dell'operatore** (`<checkout>`), aggiornato come al passo 1 di
 [Utente del coordinatore](#utente-del-coordinatore-530):
 
 1. mettere da parte i file della casella di prima, che `setup-supervisor.sh` non sostituisce (si
@@ -264,19 +272,19 @@ Come root, **dal checkout dell'operatore** (`/root/repos/ssdlc`), aggiornato com
    sull'overlay e sul file di progetto:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-supervisor.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-supervisor.sh
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh
    ```
 
 3. il coordinatore, se c'è: `coordinator` nel gruppo, la copia di root aggiornata con
    `coordinator-wait.sh`, e il sudoers con la riga di `devloop-pinned watch` della sveglia:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh
    ```
 
-4. verificare: `sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps`, nessun errore nei
+4. verificare: `sudo bash <checkout>/ops/host/check-host.sh --no-apps`, nessun errore nei
    passi `Lettura dell'overlay e del file di progetto per supervisor (#543)`, `Casella fra
    supervisore e coordinatore` e `Coordinatore coordinator`; poi, come `coordinator`, il suo
    sudoers ammette la sveglia:
@@ -287,9 +295,10 @@ Come root, **dal checkout dell'operatore** (`/root/repos/ssdlc`), aggiornato com
 
 5. chiudere le sessioni di supervisore e coordinatore e riavviarle con `ops/host/start-role.sh`
    (passo dell'operatore): l'appartenenza al gruppo vale dalla sessione nuova, che parte dalla
-   sezione *At startup* del suo runbook. La sveglia di prima, `/root/coordinator-wait.sh`, non
-   serve più: il coordinatore usa `/usr/local/lib/devloop-coordinator/host/coordinator-wait.sh`.
-   Rimuoverla: `rm /root/coordinator-wait.sh`. I file `*.prima-543` si rimuovono quando il
+   sezione *At startup* del suo runbook. La sveglia di prima, una copia di `coordinator-wait.sh`
+   fuori dal repository, nella home di root, non serve più: il coordinatore usa
+   `/usr/local/lib/devloop-coordinator/host/coordinator-wait.sh`. Rimuoverla:
+   `rm <sveglia di prima>`, con il suo percorso sull'host. I file `*.prima-543` si rimuovono quando il
    coordinatore dice che il loro contenuto è stato riportato.
 
 Il `HANDOFF.md` locale del supervisore non serve più: le istruzioni sono nei runbook, lo stato
@@ -2403,8 +2412,8 @@ Il passaggio di un host già in servizio alla copia di R3 (ADR 0006): il file di
 `state_dir`, le chiavi di [`ops/host/devloop/overlay.toml`](devloop/overlay.toml) nell'overlay, la
 verifica con [`ops/host/devloop/check-equivalence.py`](devloop/check-equivalence.py), poi il pin.
 I percorsi sono quelli dell'installazione attuale: `state_dir` di devloop
-`/home/devloop/ssdlc/.ssdlc/devloop`, checkout dell'operatore `/root/repos/ssdlc`, checkout
-aggiornato `/tmp/ssdlc-r3`.
+`/home/devloop/ssdlc/.ssdlc/devloop`, checkout dell'operatore `<checkout>`, checkout
+aggiornato `<tmp>/r3`.
 
 ### Ordine
 
@@ -2438,21 +2447,21 @@ PR aperte decadono e serve una nuova review. Meglio con la coda vuota.
 Tutti **come root**, con il checkout dell'operatore. `check-equivalence.py` legge e non scrive:
 come root legge lo `state_dir` di `devloop` e la copia fissata, e il checkout aggiornato è di root
 (`git` lo accetta). Come `devloop` dal checkout dell'operatore fallisce con `Permission denied`:
-`devloop` non entra in `/root`.
+`devloop` non entra nella home di root.
 
 1. **Il checkout aggiornato**, in una directory a sé (il checkout dell'operatore non cambia).
    Dopo il merge:
 
    ```bash
-   cd /root/repos/ssdlc && git fetch origin
-   git worktree add --detach /tmp/ssdlc-r3 origin/main
+   cd <checkout> && git fetch origin
+   git worktree add --detach <tmp>/r3 origin/main
    ```
 
    Prima del merge, la testa della PR (`<PR>` è il suo numero):
 
    ```bash
-   cd /root/repos/ssdlc && git fetch origin pull/<PR>/head
-   git worktree add --detach /tmp/ssdlc-r3 FETCH_HEAD
+   cd <checkout> && git fetch origin pull/<PR>/head
+   git worktree add --detach <tmp>/r3 FETCH_HEAD
    ```
 
 2. **Copia dell'overlay di prima**, per il confronto, una volta sola: se c'è già, è quella di
@@ -2468,12 +2477,12 @@ come root legge lo `state_dir` di `devloop` e la copia fissata, e il checkout ag
 3. **Il file di progetto**, dal checkout aggiornato, di `devloop` e con mode 600:
 
    ```bash
-   install -o devloop -m 600 /tmp/ssdlc-r3/ops/host/devloop/project.toml \
+   install -o devloop -m 600 <tmp>/r3/ops/host/devloop/project.toml \
        /home/devloop/ssdlc/.ssdlc/devloop/project.toml
    ```
 
    Deve essere un file regolare a sé: né un link né un hard link al file del repository.
-4. **L'overlay** riceve le chiavi di `/tmp/ssdlc-r3/ops/host/devloop/overlay.toml`
+4. **L'overlay** riceve le chiavi di `<tmp>/r3/ops/host/devloop/overlay.toml`
    (`write_commands` e `review_commands` di `[agents.agy]`), accanto a quelle che ha già. Se
    l'overlay ha già `[agents.agy]`, le due chiavi vanno in quella tabella. Si modifica come
    `devloop`, perché resti suo:
@@ -2486,10 +2495,10 @@ come root legge lo `state_dir` di `devloop` e la copia fissata, e il checkout ag
    checkout aggiornato con l'overlay e il file di progetto nuovi:
 
    ```bash
-   python3 /tmp/ssdlc-r3/ops/host/devloop/check-equivalence.py \
+   python3 <tmp>/r3/ops/host/devloop/check-equivalence.py \
        --before /home/devloop/ssdlc/.ssdlc/devloop/current \
        --before-local /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml.prima-r3 \
-       --after /tmp/ssdlc-r3 \
+       --after <tmp>/r3 \
        --after-local /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml \
        --after-project /home/devloop/ssdlc/.ssdlc/devloop/project.toml
    ```
@@ -2547,7 +2556,7 @@ come root legge lo `state_dir` di `devloop` e la copia fissata, e il checkout ag
 
    Lo smoke test del pin usa il file di progetto. Un loop in corso legge un file di progetto
    nuovo solo al riavvio.
-7. **Pulizia**: `git -C /root/repos/ssdlc worktree remove /tmp/ssdlc-r3`. La copia
+7. **Pulizia**: `git -C <checkout> worktree remove <tmp>/r3`. La copia
    `config.local.toml.prima-r3` si cancella quando la copia di R3 gira.
 
 **Rollback.** Il pin della copia di prima (`scripts/devloop-pinned pin <sha12>`) basta: con la
@@ -2659,7 +2668,7 @@ fa dopo il merge, prima del pin, a loop fermo; la copia di prima non controlla q
 parte anche dopo il passo:
 
 Gli script di `ops/host/` si eseguono **come root dal checkout dell'operatore**
-(`/root/repos/ssdlc`), mai dal clone di devloop: quel clone è scrivibile da `devloop`, e uno
+(`<checkout>`), mai dal clone di devloop: quel clone è scrivibile da `devloop`, e uno
 script eseguito da lì come root permetterebbe a chi controlla `devloop` di eseguire codice come
 root; e lì manca `ops/params.env`.
 
@@ -2669,26 +2678,26 @@ root; e lì manca `ops/params.env`.
    `pull` non funziona, si fa il checkout di `origin/main`:
 
    ```bash
-   git -C /root/repos/ssdlc fetch origin
-   git -C /root/repos/ssdlc checkout --detach origin/main
-   test -f /root/repos/ssdlc/ops/params.env
+   git -C <checkout> fetch origin
+   git -C <checkout> checkout --detach origin/main
+   test -f <checkout>/ops/params.env
    sudo -u devloop -H git -C /home/devloop/ssdlc fetch origin
    sudo -u devloop -H git -C /home/devloop/ssdlc checkout --detach origin/main
    ```
 
-   Un ramo del checkout dell'operatore resta com'è (`git -C /root/repos/ssdlc switch -` per
+   Un ramo del checkout dell'operatore resta com'è (`git -C <checkout> switch -` per
    tornarci dopo). Verificare che l'overlay non abbia `--settings` nei `write_args` o nei
    `review_args` di un agent claude: devloop passa a ogni turno di Claude Code il proprio
    `--settings`, con la memoria automatica spenta, e rifiuta di partire con un altro;
 3. rendere di root la home di `devloop-agent` e i file delle sue CLI, come root:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-agent-user.sh
    ```
 
 4. verificare, come root, con
-   `sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps`: nessun errore nel passo
+   `sudo bash <checkout>/ops/host/check-host.sh --no-apps`: nessun errore nel passo
    `File delle CLI di devloop-agent`. Un link segnalato dallo script perché porta fuori da ciò
    che è sigillato (per esempio un eseguibile fuori da `~/.local`) va reso di root a mano, o
    sostituito. I file sigillati restano leggibili da `devloop-agent` tramite il suo gruppo,
@@ -2715,7 +2724,7 @@ root; e lì manca `ops/params.env`.
    origin/main`) e `sudo systemctl start devloop`.
 
 **Rollback.** La copia di prima parte anche con i file di root. Per riaprirli,
-`sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh --unseal`: devloop di #438 però non
+`sudo bash <checkout>/ops/host/setup-agent-user.sh --unseal`: devloop di #438 però non
 parte finché non si richiudono.
 
 ### Una voce sconosciuta in una directory delle CLI
@@ -2738,7 +2747,7 @@ un'escalation `configuration` che nomina la voce; all'avvio devloop non parte, e
    `AGENT_CLI_ALLOWED` di `ops/lib.sh`, dicendo se la CLI la rilegge come contesto in una
    sessione successiva (allora va anche in `CLI_CLEARED`, o spenta, o sigillata). Fino al pin di
    quella PR la voce va rimossa;
-4. verificare: `sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps`, poi riprendere le
+4. verificare: `sudo bash <checkout>/ops/host/check-host.sh --no-apps`, poi riprendere le
    issue e le PR che hanno avuto l'escalation.
 
 Le voci che le CLI creano al primo uso e che devono essere di `devloop-agent` prima del primo uso
@@ -2785,7 +2794,7 @@ automatico dopo il merge o quello a mano), a loop fermo (`sudo systemctl stop de
    `sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned status` mostra, deve
    essere quello del merge o uno successivo;
 2. verificare le directory delle CLI, come root, con
-   `sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps`: nel passo
+   `sudo bash <checkout>/ops/host/check-host.sh --no-apps`: nel passo
    `File delle CLI di devloop-agent` deve esserci
    `ok: /home/devloop-agent/.gemini/antigravity-cli contiene solo voci della lista`. Il link
    `cli.log -> log/…`, se c'è, non è più un errore; uno che porta altrove sì, e va rimosso come
@@ -2817,16 +2826,16 @@ mancano a `devloop-agent` (`…/.local/bin/codex non trovato`).
 
 L'attivazione è dell'operatore, a loop fermo: i login delle CLI sono interattivi. Presuppone
 `devloop-agent` creato da `setup-agent-user.sh` (sezione precedente). Gli script di `ops/host/`
-girano come root dal checkout dell'operatore (`/root/repos/ssdlc`), il clone di devloop si
+girano come root dal checkout dell'operatore (`<checkout>`), il clone di devloop si
 aggiorna come `devloop`; ogni comando dice l'utente con cui gira.
 
 1. **Fermare il loop e aggiornare i checkout**, come nella sezione precedente:
 
    ```bash
    sudo systemctl stop devloop
-   git -C /root/repos/ssdlc fetch origin
-   git -C /root/repos/ssdlc checkout --detach origin/main
-   test -f /root/repos/ssdlc/ops/params.env
+   git -C <checkout> fetch origin
+   git -C <checkout> checkout --detach origin/main
+   test -f <checkout>/ops/params.env
    sudo -u devloop -H git -C /home/devloop/ssdlc fetch origin
    sudo -u devloop -H git -C /home/devloop/ssdlc checkout --detach origin/main
    ```
@@ -2844,7 +2853,7 @@ aggiorna come `devloop`; ogni comando dice l'utente con cui gira.
 3. **Aprire le directory delle CLI** a `devloop-agent`, come root:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh --unseal
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --unseal
    ```
 
 4. **Installare `claude`, `codex` e `agy`** in `/home/devloop-agent/.local/bin`, come
@@ -2881,8 +2890,8 @@ aggiorna come `devloop`; ogni comando dice l'utente con cui gira.
 6. **Richiudere** le directory delle CLI, come root:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-agent-user.sh
    ```
 
 7. **L'overlay**, come `devloop`, perché resti suo:
@@ -2901,7 +2910,7 @@ aggiorna come `devloop`; ogni comando dice l'utente con cui gira.
 8. **Verifica**, come root: esce con 0, senza errori (il passo `devloop apps` è saltato).
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps
+   sudo bash <checkout>/ops/host/check-host.sh --no-apps
    ```
 
    Nel passo `CLI degli agent` ogni CLI esegue come `devloop-agent` il comando git --version
@@ -2946,7 +2955,7 @@ dell'operatore aggiornato come al passo 1 della sezione precedente:
 ```bash
 sudo systemctl stop devloop
 sudo rm -f /home/devloop-agent/.gitconfig
-sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps
+sudo bash <checkout>/ops/host/check-host.sh --no-apps
 ```
 
 `check-host.sh` deve dare `ok: devloop-agent esegue git in … con il suo safe.directory` (con
@@ -3023,8 +3032,8 @@ agent](#file-delle-cli-di-root-sullutente-degli-agent-438):
 4. rieseguire lo script dell'utente degli agent, prima in prova:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-agent-user.sh
    ```
 
    Rende le cinque directory `1770`, di root e del gruppo di `devloop-agent` (in `~/.claude` e
@@ -3040,7 +3049,7 @@ agent](#file-delle-cli-di-root-sullutente-degli-agent-438):
    segnalata si rimuove come `devloop-agent` (per esempio
    `sudo -u devloop-agent rm -r /home/devloop-agent/.codex/<voce>`), o si aggiunge alla lista
    con una PR, come [qui sopra](#una-voce-sconosciuta-in-una-directory-delle-cli);
-5. verificare, come root: `sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps`,
+5. verificare, come root: `sudo bash <checkout>/ops/host/check-host.sh --no-apps`,
    nessun errore nel passo `File delle CLI di devloop-agent` (le directory `1770 root`, scrivibili
    e con lo sticky bit; le voci sigillate di root; le directory con le sole voci della lista;
    `ok: …/.codex/config.toml imposta [features] memories = false`) né nel passo `CLI degli
@@ -3079,8 +3088,8 @@ Se l'host non ha ancora fatto la migrazione di R3, basta quella della sezione pr
 l'esempio di R4: il passo 3 copia anche `[prompts]`, e il passo 5 confronta anche i prompt resi.
 Il passo 6, però, non usa `devloop-pinned`: il pin si fa come al passo 5 qui sotto, come utente
 `devloop` e con un checkout di R4 del suo clone (`git -C /home/devloop/ssdlc worktree add
---detach /tmp/ssdlc-r4 origin/main`, dopo `git -C /home/devloop/ssdlc fetch origin`; il
-checkout di root in `/tmp/ssdlc-r3` non è di `devloop`), poi `sudo systemctl start devloop`.
+--detach <tmp>/r4 origin/main`, dopo `git -C /home/devloop/ssdlc fetch origin`; il
+checkout di root in `<tmp>/r3` non è di `devloop`), poi `sudo systemctl start devloop`.
 Per il rollback, come qui sotto, prima si toglie `[prompts]` (con `[prompts.adr]`) dal file di
 progetto, poi si fa il pin della copia di prima.
 Altrimenti, come utente `devloop`, dal clone:
@@ -3102,27 +3111,27 @@ Altrimenti, come utente `devloop`, dal clone:
 4. **Verifica dell'equivalenza**, con la copia fissata di R3 e un checkout del commit di R4:
 
    ```bash
-   git worktree add --detach /tmp/ssdlc-r4 origin/main
-   python3 /tmp/ssdlc-r4/ops/host/devloop/check-equivalence.py \
+   git worktree add --detach <tmp>/r4 origin/main
+   python3 <tmp>/r4/ops/host/devloop/check-equivalence.py \
        --before .ssdlc/devloop/current --before-local .ssdlc/devloop/config.local.toml \
        --before-project .ssdlc/devloop/project.toml.prima-r4 \
-       --after /tmp/ssdlc-r4 --after-local .ssdlc/devloop/config.local.toml \
+       --after <tmp>/r4 --after-local .ssdlc/devloop/config.local.toml \
        --after-project .ssdlc/devloop/project.toml
    ```
 
    Lascia fuori, dichiarandoli, l'hash del file di progetto e i valori di `[prompts]`, che prima
    di R4 erano testo dei modelli: al loro posto confronta i prompt resi, che devono essere
    identici. Esce con 0 ed `equivalent: …`; altrimenti il pin non va fatto. Il checkout
-   `/tmp/ssdlc-r4` resta fino alla fine del passo 5.
+   `<tmp>/r4` resta fino alla fine del passo 5.
 5. **Pin con il codice di R4**, dal clone e con il checkout del passo 4 (non con
    `devloop-pinned`, che eseguirebbe la copia di R3):
 
    ```bash
    cd /home/devloop/ssdlc
-   PYTHONPATH=/tmp/ssdlc-r4 python3 -P -m devloop \
+   PYTHONPATH=<tmp>/r4 python3 -P -m devloop \
        --project-config /home/devloop/ssdlc/.ssdlc/devloop/project.toml \
        --local-config /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml pin origin/main
-   git worktree remove /tmp/ssdlc-r4
+   git worktree remove <tmp>/r4
    sudo systemctl start devloop
    ```
 
@@ -3181,14 +3190,14 @@ merge della PR di R5, **come root** con il checkout dell'operatore, come per R3:
    rollback:
 
    ```bash
-   cd /root/repos/ssdlc && git fetch origin
-   git worktree add --detach /tmp/ssdlc-r5 origin/main
+   cd <checkout> && git fetch origin
+   git worktree add --detach <tmp>/r5 origin/main
    install -o devloop -m 600 /home/devloop/ssdlc/.ssdlc/devloop/project.toml \
        /home/devloop/ssdlc/.ssdlc/devloop/project.toml.prima-r5
    ```
 
 3. **La tabella `[tests]`** (con `[tests.dir_modules]`) di
-   `/tmp/ssdlc-r5/ops/host/devloop/project.toml` va aggiunta al file di progetto sull'host, come
+   `<tmp>/r5/ops/host/devloop/project.toml` va aggiunta al file di progetto sull'host, come
    `devloop`: `sudo -u devloop -H "${EDITOR:-vi}" /home/devloop/ssdlc/.ssdlc/devloop/project.toml`.
    Se il file sull'host è ancora l'esempio di R3 senza modifiche, si può copiare l'esempio intero
    come al passo 3 della migrazione di R3.
@@ -3196,11 +3205,11 @@ merge della PR di R5, **come root** con il checkout dell'operatore, come per R3:
    dopo il checkout aggiornato con quello nuovo, lo stesso overlay sui due lati:
 
    ```bash
-   python3 /tmp/ssdlc-r5/ops/host/devloop/check-equivalence.py \
+   python3 <tmp>/r5/ops/host/devloop/check-equivalence.py \
        --before /home/devloop/ssdlc/.ssdlc/devloop/current \
        --before-local /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml \
        --before-project /home/devloop/ssdlc/.ssdlc/devloop/project.toml.prima-r5 \
-       --after /tmp/ssdlc-r5 \
+       --after <tmp>/r5 \
        --after-local /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml \
        --after-project /home/devloop/ssdlc/.ssdlc/devloop/project.toml
    ```
@@ -3212,25 +3221,25 @@ merge della PR di R5, **come root** con il checkout dell'operatore, come per R3:
    `config tests.…`.
 5. **Pin con il codice di R5**, non con `devloop-pinned`, che eseguirebbe la copia di prima. Il
    pin gira come `devloop`, dal suo clone e con un checkout di R5 suo: il checkout di root in
-   `/tmp/ssdlc-r5` non è di `devloop`. Come utente `devloop` (`sudo -u devloop -i`):
+   `<tmp>/r5` non è di `devloop`. Come utente `devloop` (`sudo -u devloop -i`):
 
    ```bash
    cd /home/devloop/ssdlc && git fetch origin
-   git worktree add --detach /tmp/ssdlc-r5-pin origin/main
-   git -C /tmp/ssdlc-r5-pin rev-parse HEAD
-   PYTHONPATH=/tmp/ssdlc-r5-pin python3 -P -m devloop \
+   git worktree add --detach <tmp>/r5-pin origin/main
+   git -C <tmp>/r5-pin rev-parse HEAD
+   PYTHONPATH=<tmp>/r5-pin python3 -P -m devloop \
        --project-config /home/devloop/ssdlc/.ssdlc/devloop/project.toml \
        --local-config /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml pin origin/main
-   git worktree remove /tmp/ssdlc-r5-pin
+   git worktree remove <tmp>/r5-pin
    ```
 
    L'hash stampato da `rev-parse` deve essere quello del checkout verificato al passo 4
-   (`git -C /tmp/ssdlc-r5 rev-parse HEAD`, come root): se `origin/main` è andato avanti, si
+   (`git -C <tmp>/r5 rev-parse HEAD`, come root): se `origin/main` è andato avanti, si
    rifà il passo 4 sul commit nuovo prima del pin. Solo se il pin riesce, di nuovo come root:
    `sudo systemctl start devloop`. Se il pin fallisce (`pin failed, the pinned copy is
    unchanged`), `current` è ancora la copia di prima: prima di avviare il loop si rimette il file
    di progetto di prima (rollback qui sotto, senza il pin).
-6. **Pulizia**: `git -C /root/repos/ssdlc worktree remove /tmp/ssdlc-r5`. La copia
+6. **Pulizia**: `git -C <checkout> worktree remove <tmp>/r5`. La copia
    `project.toml.prima-r5` si cancella quando la copia di R5 gira.
 
 L'hash del file di progetto cambia ed entra nella versione della policy: le approvazioni delle PR
@@ -3273,13 +3282,13 @@ utente `devloop`, dal clone:
 
    ```bash
    cd ~/ssdlc && git fetch origin
-   git worktree add --detach /tmp/ssdlc-r6 origin/main
-   python3 -B /tmp/ssdlc-r6/ops/host/devloop/check-equivalence.py \
+   git worktree add --detach <tmp>/r6 origin/main
+   python3 -B <tmp>/r6/ops/host/devloop/check-equivalence.py \
        --before .ssdlc/devloop/current --before-local .ssdlc/devloop/config.local.toml \
        --before-project .ssdlc/devloop/project.toml \
-       --after /tmp/ssdlc-r6 --after-local .ssdlc/devloop/config.local.toml \
+       --after <tmp>/r6 --after-local .ssdlc/devloop/config.local.toml \
        --after-project .ssdlc/devloop/project.toml
-   git worktree remove /tmp/ssdlc-r6
+   git worktree remove <tmp>/r6
    ```
 
    Esce con 0 ed `equivalent: …`; con 2 (`trusted_users` o `repo` nel messaggio) all'overlay
@@ -3492,7 +3501,7 @@ I passi sono dell'operatore, nell'ordine. I primi due si fanno **prima del merge
    è mergiata è `origin/main`, se nel frattempo non è avanzato con altri merge.
 
    ```bash
-   cd /root/repos/ssdlc && git fetch origin
+   cd <checkout> && git fetch origin
    base=$(git rev-parse origin/main)
    git cat-file -e "$base:orchestrator.py" && echo "contiene il motore: $base"
    git tag -a ssdlc-engine-final "$base" -m "SSDLC engine, frozen (ADR 0007)"
@@ -3554,21 +3563,21 @@ comandi di lettura e `check-host.sh --read-only` da una copia di root
 ([ops/README.md](../README.md#10-coordinatore-facoltativo)). Il passo non tocca devloop né la
 copia fissata: si fa a loop attivo, quando l'operatore assegna il ruolo, e nessun pin lo aspetta.
 
-Come root, **dal checkout dell'operatore** (`/root/repos/ssdlc`), mai dal clone di devloop:
+Come root, **dal checkout dell'operatore** (`<checkout>`), mai dal clone di devloop:
 
 1. aggiornare il checkout dell'operatore, che deve avere `ops/params.env`:
 
    ```bash
-   git -C /root/repos/ssdlc fetch origin
-   git -C /root/repos/ssdlc checkout --detach origin/main
-   test -f /root/repos/ssdlc/ops/params.env
+   git -C <checkout> fetch origin
+   git -C <checkout> checkout --detach origin/main
+   test -f <checkout>/ops/params.env
    ```
 
 2. installare utente, copia di root e sudoers:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh
    ```
 
    La copia va in `/usr/local/lib/devloop-coordinator` (con `PROJECT`,
@@ -3581,7 +3590,7 @@ Come root, **dal checkout dell'operatore** (`/root/repos/ssdlc`), mai dal clone 
    `coordinator`, e il coordinatore conia i token con `DEVLOOP_APP_KEY_DIR` impostata a quella
    `key_dir` ([ops/README.md](../README.md#10-coordinatore-facoltativo), "App del coordinatore",
    #549; `setup-coordinator.sh` stampa il comando con i valori dell'installazione);
-3. verificare, come root: `sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps`, nessun
+3. verificare, come root: `sudo bash <checkout>/ops/host/check-host.sh --no-apps`, nessun
    errore nel passo `Coordinatore coordinator`: la `key_dir` (700) con la sola chiave dell'app
    del coordinatore (600), l'ACL `user:coordinator:--x` sulla home di devloop e nessuna sulle sue
    directory private, l'ACL `user:coordinator:r--` sull'overlay e l'overlay leggibile dal
@@ -3647,7 +3656,7 @@ nessuna app conia token, e `devloop pin` fallisce al `tick --dry-run` del suo sm
 copia resta `rejected-<sha12>`). Per questo il loop si ferma e il pin si fa **prima** della
 rinomina, e l'overlay cambia subito dopo. **I percorsi sull'host non cambiano** (ADR 0007): il
 clone di devloop resta `/home/devloop/ssdlc`, lo `state_dir` `.ssdlc/devloop`, il clone del
-supervisore `/home/supervisor/ssdlc`, il checkout dell'operatore `/root/repos/ssdlc`. Cambiano:
+supervisore `/home/supervisor/ssdlc`, il checkout dell'operatore `<checkout>`. Cambiano:
 
 - nell'overlay, `repo = "brushtyler/devloop"` e la chiave nuova `repo_aliases =
   ["brushtyler/ssdlc"]`
@@ -3731,17 +3740,18 @@ Come root.
    ```bash
    sudo -u devloop -H git -C /home/devloop/ssdlc remote set-url origin https://github.com/brushtyler/devloop.git
    sudo -u supervisor -H git -C /home/supervisor/ssdlc remote set-url origin https://github.com/brushtyler/devloop.git
-   git -C /root/repos/ssdlc remote get-url origin
+   git -C <checkout> remote get-url origin
    ```
 
    Il checkout dell'operatore mantiene la forma che ha: con `https://…` lo stesso comando, con
    `git@github.com:brushtyler/ssdlc.git`
-   `git -C /root/repos/ssdlc remote set-url origin git@github.com:brushtyler/devloop.git`. I
+   `git -C <checkout> remote set-url origin git@github.com:brushtyler/devloop.git`. I
    worktree di devloop condividono il remote del clone. Un altro clone dell'host che nomina
-   ancora il vecchio nome compare qui, e si aggiorna allo stesso modo, come il suo utente:
+   ancora il vecchio nome, nelle home o accanto al checkout dell'operatore (`<checkout>/../*`),
+   compare qui, e si aggiorna allo stesso modo, come il suo utente:
 
    ```bash
-   grep -lE 'github\.com[:/]brushtyler/ssdlc(\.git)?$' /home/*/*/.git/config /root/repos/*/.git/config
+   grep -lE 'github\.com[:/]brushtyler/ssdlc(\.git)?$' /home/*/*/.git/config <checkout>/../*/.git/config
    ```
 
    Il comando non stampa più nulla quando ogni clone è aggiornato. Poi la lettura dal nome
@@ -3750,7 +3760,7 @@ Come root.
    ```bash
    sudo -u devloop -H git -C /home/devloop/ssdlc fetch origin
    sudo -u supervisor -H git -C /home/supervisor/ssdlc fetch origin
-   git -C /root/repos/ssdlc fetch origin
+   git -C <checkout> fetch origin
    ```
 
 5. **L'overlay**: una copia di prima, poi `repo` con il nome nuovo e `repo_aliases` subito
@@ -3775,8 +3785,8 @@ Come root.
 6. **`ops/params.env`** del checkout dell'operatore, portato su `origin/main`:
 
    ```bash
-   git -C /root/repos/ssdlc checkout --detach origin/main
-   cd /root/repos/ssdlc/ops
+   git -C <checkout> checkout --detach origin/main
+   cd <checkout>/ops
    cp -p params.env params.env.prima-rinomina
    sed -i 's|^REPO=brushtyler/ssdlc$|REPO=brushtyler/devloop|' params.env
    grep -q '^DEVLOOP_CLONE=' params.env || echo 'DEVLOOP_CLONE=/home/devloop/ssdlc' >> params.env
@@ -3792,8 +3802,8 @@ Come root.
 7. **Unità e copie di root**, con i parametri nuovi:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh
+   sudo bash <checkout>/ops/host/setup-devloop.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh
    ```
 
    Il dry run mostra l'unità con `Description=devloop continuous loop (brushtyler/devloop)`, e
@@ -3801,13 +3811,13 @@ Come root.
    `systemctl daemon-reload`, senza avviare il servizio. Se c'è il coordinatore (`id
    coordinator`), la sua copia di root ha i parametri di prima: si rifà il passo 2 di [Utente del
    coordinatore](#utente-del-coordinatore-530),
-   `sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh`.
+   `sudo bash <checkout>/ops/host/setup-coordinator.sh`.
 
 8. **Verifica**, a loop fermo:
 
    ```bash
    sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned apps
-   sudo bash /root/repos/ssdlc/ops/host/check-host.sh
+   sudo bash <checkout>/ops/host/check-host.sh
    sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned tick --dry-run
    ```
 
@@ -3840,8 +3850,8 @@ gh api repos/brushtyler/ssdlc --jq .full_name       # brushtyler/ssdlc
 cd /home/devloop/ssdlc/.ssdlc/devloop
 cat config.local.toml.prima-rinomina > config.local.toml
 grep -n '^repo' config.local.toml
-cp -p /root/repos/ssdlc/ops/params.env.prima-rinomina /root/repos/ssdlc/ops/params.env
-sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh
+cp -p <checkout>/ops/params.env.prima-rinomina <checkout>/ops/params.env
+sudo bash <checkout>/ops/host/setup-devloop.sh
 sudo -u devloop -H git -C /home/devloop/ssdlc remote set-url origin https://github.com/brushtyler/ssdlc.git
 sudo -u supervisor -H git -C /home/supervisor/ssdlc remote set-url origin https://github.com/brushtyler/ssdlc.git
 sudo systemctl start devloop
@@ -3852,7 +3862,7 @@ sudo systemctl start devloop
 dell'overlay (passo 5) l'overlay è ancora quello di prima, senza la copia di `params.env` (passo
 6) anche `params.env`. Con il coordinatore si rifà anche `setup-coordinator.sh`. Il checkout
 dell'operatore torna al remote di prima con
-`git -C /root/repos/ssdlc remote set-url origin <url di prima>`.
+`git -C <checkout> remote set-url origin <url di prima>`.
 
 Se invece il loop ha già girato con il nome nuovo (dopo il passo 9), l'overlay torna al vecchio
 nome **con il nome nuovo come alias**, non alla copia di prima: i record scritti nel frattempo
@@ -3898,7 +3908,7 @@ del vecchio motore SSDLC, e questo host passa all'istanza `devloop@devloop` dell
 `params.env` accanto a `PROJECT=devloop`, quindi nessun utente nuovo e nessun nuovo login delle
 CLI; le `key_dir` (`~/.ghapps` di `devloop`, `supervisor` e `coordinator`), scritte in
 `params.env`, quindi nessuna chiave si sposta e `apps.key_dir` dell'overlay resta com'è; il
-checkout dell'operatore `/root/repos/ssdlc`, che si sposta con la migrazione del coordinatore fuori
+checkout dell'operatore `<checkout>`, che si sposta con la migrazione del coordinatore fuori
 da root; il gruppo `devloop-roles`, la directory dei lock e il file di progetto. **Il vecchio
 motore non si tocca:** il tag `ssdlc-engine-final` resta com'è, e nessun passo legge o scrive le
 directory `.ssdlc/` del vecchio motore negli altri repository. Qui si sposta solo
@@ -3940,16 +3950,16 @@ l'operatore ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sull
 
 ### Comandi
 
-Come root, dal checkout dell'operatore aggiornato (`git -C /root/repos/ssdlc fetch origin` e
-`git -C /root/repos/ssdlc checkout --detach origin/main`), che deve avere `ops/params.env`
-(`test -f /root/repos/ssdlc/ops/params.env`). Gli script di `ops/host` girano sempre da lì, mai
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`), che deve avere `ops/params.env`
+(`test -f <checkout>/ops/params.env`). Gli script di `ops/host` girano sempre da lì, mai
 dal clone di devloop.
 
 1. **Fermare tutto**: il loop, la sessione del supervisore e quella del coordinatore, con la sua
    sveglia. Durante il fermo nessuno legge la casella né lo `state_dir`.
 
    ```bash
-   systemctl is-enabled devloop > /root/devloop-563-enabled || true
+   systemctl is-enabled devloop > <lavoro>/devloop-563-enabled || true
    systemctl stop devloop
    systemctl is-active devloop        # "inactive"
    sudo -u supervisor -H tmux kill-session -t =devloop-supervisor
@@ -3965,13 +3975,13 @@ dal clone di devloop.
 2. **Copie di sicurezza e fatti**, in una directory di root:
 
    ```bash
-   install -d -m 700 /root/devloop-563-prima
-   cd /root/devloop-563-prima
-   mv /root/devloop-563-enabled enabled
+   install -d -m 700 <lavoro>/devloop-563-prima
+   cd <lavoro>/devloop-563-prima
+   mv <lavoro>/devloop-563-enabled enabled
    cp -p /etc/systemd/system/devloop.service .
    for f in devloop-supervisor devloop-agent devloop-coordinator; do test -e /etc/sudoers.d/$f && cp -p /etc/sudoers.d/$f sudoers-$f; done
    test -d /usr/local/lib/devloop-coordinator && cp -a /usr/local/lib/devloop-coordinator coordinator-ops
-   cp -p /root/repos/ssdlc/ops/params.env params.env
+   cp -p <checkout>/ops/params.env params.env
    cp -p /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml config.local.toml
    cp -p /home/devloop-agent/.gemini/antigravity-cli/settings.json agy-settings.json
    readlink /home/devloop/ssdlc/.ssdlc/devloop/current > current
@@ -3998,8 +4008,8 @@ dal clone di devloop.
    ```bash
    cd /home/devloop/ssdlc/.ssdlc/devloop
    grep -c '^state_dir' config.local.toml                       # 0
-   printf 'state_dir = ".ssdlc/devloop"\n' | cat - config.local.toml > /root/devloop-563-prima/overlay-pin
-   cat /root/devloop-563-prima/overlay-pin > config.local.toml
+   printf 'state_dir = ".ssdlc/devloop"\n' | cat - config.local.toml > <lavoro>/devloop-563-prima/overlay-pin
+   cat <lavoro>/devloop-563-prima/overlay-pin > config.local.toml
    sudo -u devloop -H git -C /home/devloop/ssdlc fetch origin
    sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned pin origin/main
    readlink /home/devloop/ssdlc/.ssdlc/devloop/current
@@ -4010,7 +4020,7 @@ dal clone di devloop.
    nuovo e `grep` la riga del default nuovo: la copia nuova è di #563 o successiva. Se il primo
    `grep` non dà `0`, l'overlay ha già uno `state_dir`: ci si ferma e si chiede all'operatore. Se
    il pin fallisce non si sposta nulla: l'overlay torna quello di prima
-   (`cat /root/devloop-563-prima/config.local.toml > config.local.toml`), e il loop riparte con
+   (`cat <lavoro>/devloop-563-prima/config.local.toml > config.local.toml`), e il loop riparte con
    `systemctl start devloop` sulla copia di prima, che `current` nomina ancora.
 
 4. **Lo spostamento**, con `mv`. Lo `state_dir` diventa `.devloop` del clone nuovo; `.ssdlc/` del
@@ -4059,9 +4069,9 @@ dal clone di devloop.
    readlink current
    test -f current/devloop/__main__.py && echo ok
    grep -rlF /home/devloop/ssdlc . --exclude-dir=worktrees --exclude-dir='pinned-*' --exclude-dir='rejected-*' --exclude-dir=logs --exclude-dir=agent-shared --exclude='*.log' --exclude='turn-journal*' --exclude=config.local.toml
-   grep -vx 'state_dir = ".ssdlc/devloop"' config.local.toml > /root/devloop-563-prima/overlay-dopo
-   cat /root/devloop-563-prima/overlay-dopo > config.local.toml
-   cmp config.local.toml /root/devloop-563-prima/config.local.toml && echo uguale
+   grep -vx 'state_dir = ".ssdlc/devloop"' config.local.toml > <lavoro>/devloop-563-prima/overlay-dopo
+   cat <lavoro>/devloop-563-prima/overlay-dopo > config.local.toml
+   cmp config.local.toml <lavoro>/devloop-563-prima/config.local.toml && echo uguale
    grep -rlF /home/devloop/ssdlc config.local.toml project.toml
    ```
 
@@ -4090,9 +4100,9 @@ dal clone di devloop.
    ```bash
    f=/home/devloop-agent/.gemini/antigravity-cli/settings.json
    grep -c '/home/devloop/ssdlc' "$f"
-   sed -e 's|"/home/devloop/ssdlc/\.ssdlc/devloop\([/"]\)|"/home/devloop/devloop/.devloop\1|g' -e 's|"/home/devloop/ssdlc\([/"]\)|"/home/devloop/devloop\1|g' "$f" > /root/devloop-563-prima/agy-settings-dopo
-   python3 -I -m json.tool /root/devloop-563-prima/agy-settings-dopo > /dev/null && echo json
-   cat /root/devloop-563-prima/agy-settings-dopo > "$f"
+   sed -e 's|"/home/devloop/ssdlc/\.ssdlc/devloop\([/"]\)|"/home/devloop/devloop/.devloop\1|g' -e 's|"/home/devloop/ssdlc\([/"]\)|"/home/devloop/devloop\1|g' "$f" > <lavoro>/devloop-563-prima/agy-settings-dopo
+   python3 -I -m json.tool <lavoro>/devloop-563-prima/agy-settings-dopo > /dev/null && echo json
+   cat <lavoro>/devloop-563-prima/agy-settings-dopo > "$f"
    grep -c '/home/devloop/ssdlc' "$f"
    grep -n '/home/devloop/devloop' "$f"
    stat -c '%U %a' "$f"
@@ -4103,14 +4113,14 @@ dal clone di devloop.
    `grep -n` mostra la voce nuova di `trustedWorkspaces`; `stat` dà il proprietario e il modo di
    prima (`root`, sigillato). L'ultimo `grep` non stampa nomi di file (al più `No such file` per
    un file che non c'è): il 2026-11-23 nessuno di quei file nominava il clone. Un file che compare
-   si riscrive allo stesso modo, da root, dopo una copia in `/root/devloop-563-prima`.
+   si riscrive allo stesso modo, da root, dopo una copia in `<lavoro>/devloop-563-prima`.
 
 10. **`ops/params.env`** del checkout dell'operatore. Si tolgono i valori che con `PROJECT`
     devono prendere il default (clone di devloop, servizio, sudoers, copia di root, casella,
     `state_dir`) e si scrivono quelli che restano di prima:
 
     ```bash
-    cd /root/repos/ssdlc/ops
+    cd <checkout>/ops
     sed -i -E '/^(PROJECT|DEVLOOP_CLONE|SUPERVISOR_CLONE|SERVICE_NAME|SUDOERS_FILE|AGENT_SUDOERS_FILE|COORDINATOR_SUDOERS_FILE|COORDINATOR_OPS_DIR|COORDINATION_DIR|STATE_DIR)=/d' params.env
     cat >> params.env <<'EOF'
     # #563: l'istanza devloop@devloop, con gli utenti, le key_dir e i clone di questo host
@@ -4133,7 +4143,7 @@ dal clone di devloop.
 11. **Unità, sudoers e copie di prima** si tolgono **prima** degli script: finché ci sono, ogni
     script si ferma (`DEVLOOP_USER 'devloop' è già l'utente devloop di un'altra installazione di
     devloop dell'host`), perché con `PROJECT` non sono più dell'installazione. Le loro copie sono
-    in `/root/devloop-563-prima`. Poi gli script, ciascuno prima con `--dry-run`:
+    in `<lavoro>/devloop-563-prima`. Poi gli script, ciascuno prima con `--dry-run`:
 
     ```bash
     systemctl disable devloop
@@ -4141,14 +4151,14 @@ dal clone di devloop.
     rm -f /etc/sudoers.d/devloop-supervisor /etc/sudoers.d/devloop-agent /etc/sudoers.d/devloop-coordinator
     rm -rf /usr/local/lib/devloop-coordinator
     systemctl daemon-reload
-    sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh --dry-run
-    sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh
-    sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh --dry-run
-    sudo bash /root/repos/ssdlc/ops/host/setup-agent-user.sh
-    sudo bash /root/repos/ssdlc/ops/host/setup-supervisor.sh --dry-run
-    sudo bash /root/repos/ssdlc/ops/host/setup-supervisor.sh
-    sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh --dry-run
-    sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh
+    sudo bash <checkout>/ops/host/setup-devloop.sh --dry-run
+    sudo bash <checkout>/ops/host/setup-devloop.sh
+    sudo bash <checkout>/ops/host/setup-agent-user.sh --dry-run
+    sudo bash <checkout>/ops/host/setup-agent-user.sh
+    sudo bash <checkout>/ops/host/setup-supervisor.sh --dry-run
+    sudo bash <checkout>/ops/host/setup-supervisor.sh
+    sudo bash <checkout>/ops/host/setup-coordinator.sh --dry-run
+    sudo bash <checkout>/ops/host/setup-coordinator.sh
     ```
 
     Nessuno dei quattro stampa `useradd`: gli utenti esistono (`ok: l'utente devloop esiste`, e
@@ -4169,7 +4179,7 @@ dal clone di devloop.
 12. **Verifiche**, a loop fermo:
 
     ```bash
-    sudo bash /root/repos/ssdlc/ops/host/check-host.sh
+    sudo bash <checkout>/ops/host/check-host.sh
     sudo -u devloop -H python3 /home/devloop/devloop/scripts/devloop-pinned apps
     sudo -u devloop -H python3 /home/devloop/devloop/scripts/devloop-pinned status
     sudo -u devloop -H python3 /home/devloop/devloop/scripts/devloop-pinned tick --dry-run
@@ -4188,7 +4198,7 @@ dal clone di devloop.
 13. **Avvio**, e le sessioni dei ruoli:
 
     ```bash
-    grep -qx enabled /root/devloop-563-prima/enabled && systemctl enable devloop@devloop
+    grep -qx enabled <lavoro>/devloop-563-prima/enabled && systemctl enable devloop@devloop
     systemctl start devloop@devloop
     systemctl is-active devloop@devloop      # "active"
     tail -n 20 /home/devloop/devloop/.devloop/run.log
@@ -4202,20 +4212,20 @@ dal clone di devloop.
     ciascuna i valori nuovi (lo `state_dir`, la casella, la sveglia nella copia nuova):
 
     ```bash
-    sudo bash /root/repos/ssdlc/ops/host/start-role.sh supervisor
-    sudo bash /root/repos/ssdlc/ops/host/start-role.sh coordinator
+    sudo bash <checkout>/ops/host/start-role.sh supervisor
+    sudo bash <checkout>/ops/host/start-role.sh coordinator
     ```
 
     Alla prima sessione nella directory nuova una CLI può chiedere di fidarsi della directory:
-    l'operatore conferma. `/root/devloop-563-prima` si cancella quando il loop gira con i percorsi
+    l'operatore conferma. `<lavoro>/devloop-563-prima` si cancella quando il loop gira con i percorsi
     nuovi e l'operatore non prevede il rollback.
 
 **Rollback.** A loop fermo (`systemctl stop devloop@devloop`, sessioni chiuse come al passo 1),
-come root, l'inverso nell'ordine inverso, dalle copie di `/root/devloop-563-prima`; un passo non
+come root, l'inverso nell'ordine inverso, dalle copie di `<lavoro>/devloop-563-prima`; un passo non
 ancora fatto si salta. Non servono gli script di `ops/`: le copie sono i file di prima.
 
 ```bash
-cd /root/devloop-563-prima
+cd <lavoro>/devloop-563-prima
 systemctl disable devloop@devloop
 rm -r /etc/systemd/system/devloop@devloop.service.d
 ls -d /etc/systemd/system/devloop@*.service.d 2>/dev/null || rm /etc/systemd/system/devloop@.service
@@ -4226,7 +4236,7 @@ for f in devloop-supervisor devloop-agent devloop-coordinator; do test -e sudoer
 test -d coordinator-ops && cp -a coordinator-ops /usr/local/lib/devloop-coordinator
 systemctl daemon-reload
 grep -qx enabled enabled && systemctl enable devloop
-cp -p params.env /root/repos/ssdlc/ops/params.env
+cp -p params.env <checkout>/ops/params.env
 cat agy-settings.json > /home/devloop-agent/.gemini/antigravity-cli/settings.json
 mv /var/lib/devloop-coordination-devloop /var/lib/devloop-coordination
 mv /home/coordinator/devloop /home/coordinator/ssdlc
@@ -4244,14 +4254,14 @@ posto, e l'avvio:
 
 ```bash
 cd /home/devloop/ssdlc/.ssdlc/devloop
-cat /root/devloop-563-prima/overlay-pin > config.local.toml
-sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned pin "$(sed 's/^pinned-//' /root/devloop-563-prima/current)"
-cat /root/devloop-563-prima/config.local.toml > config.local.toml
+cat <lavoro>/devloop-563-prima/overlay-pin > config.local.toml
+sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned pin "$(sed 's/^pinned-//' <lavoro>/devloop-563-prima/current)"
+cat <lavoro>/devloop-563-prima/config.local.toml > config.local.toml
 readlink current
 systemctl start devloop
 ```
 
-`readlink` stampa il `pinned-<sha12>` di `/root/devloop-563-prima/current`. La memoria del
+`readlink` stampa il `pinned-<sha12>` di `<lavoro>/devloop-563-prima/current`. La memoria del
 supervisore torna al nome di prima con il `mv` inverso del passo 13, come `supervisor`. Dopo il
 rollback `check-host.sh` si esegue dalla copia di root ripristinata
 (`sudo bash /usr/local/lib/devloop-coordinator/host/check-host.sh --read-only`), che ha i
@@ -4278,7 +4288,7 @@ Ogni ruolo ha la sua `key_dir`, un parametro di `params.env`, e si sposta da sol
 | `coordinator` | `coordinator` | `COORDINATOR_KEY_DIR` | la copia di root di `params.env` (`setup-coordinator.sh`) | la sua sessione e la sveglia, poi `start-role.sh coordinator` |
 
 Il passo si fa con l'agent dell'host, come root, dal checkout dell'operatore aggiornato
-(`git -C /root/repos/ssdlc fetch origin` e `git -C /root/repos/ssdlc checkout --detach
+(`git -C <checkout> fetch origin` e `git -C <checkout> checkout --detach
 origin/main`), un ruolo alla volta. Il codice di devloop non cambia: nessun pin lo aspetta.
 
 **Il nome nuovo non si pubblica**: né in un'issue, né in un commento, né in una PR, né in un
@@ -4299,10 +4309,10 @@ per gli altri ruoli quelli dei commenti.
    ruolo=devloop                  # supervisor, coordinator
    utente=devloop                 # supervisor, coordinator
    parametro=DEVLOOP_KEY_DIR      # SUPERVISOR_KEY_DIR, COORDINATOR_KEY_DIR
-   ops=/root/repos/ssdlc/ops
-   params=/root/repos/ssdlc/ops/params.env
+   ops=<checkout>/ops
+   params=<checkout>/ops/params.env
    overlay=/home/devloop/devloop/.devloop/config.local.toml
-   copie=/root/keydir-582-$ruolo
+   copie=<lavoro>/keydir-582-$ruolo
    valore() { bash -c '. "$1/lib.sh" && PARAMS_FILE=$2 && ops_load_params && printf %s "${!3}"' _ "$ops" "$params" "$1"; }
    vecchia=$(valore "$parametro")
    nuova=$(dirname "$vecchia")/.$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
@@ -4394,9 +4404,9 @@ per gli altri ruoli quelli dei commenti.
    `params.env`, che `check-host.sh --read-only` legge.
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-$ruolo.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-$ruolo.sh
-   sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh     # con il coordinatore sull'host
+   sudo bash <checkout>/ops/host/setup-$ruolo.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-$ruolo.sh
+   sudo bash <checkout>/ops/host/setup-coordinator.sh     # con il coordinatore sull'host
    ```
 
    Il dry run trova la `key_dir` nuova (`ok: … esiste (700, <utente>)`) e ogni chiave (`ok:
@@ -4406,7 +4416,7 @@ per gli altri ruoli quelli dei commenti.
    ruolo:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps
+   sudo bash <checkout>/ops/host/check-host.sh --no-apps
    sudo -u devloop -H python3 /home/devloop/devloop/scripts/devloop-pinned apps     # devloop
    sudo -u supervisor -H sh -c 'cd ~/devloop && DEVLOOP_APP_KEY_DIR="$1" python3 scripts/supervisor-token.py --state-dir /home/devloop/devloop/.devloop --perm issues=read -- gh api repos/brushtyler/devloop --jq .full_name' _ "$nuova"     # supervisor
    sudo -u coordinator -H sh -c 'cd ~/devloop && DEVLOOP_APP_KEY_DIR="$1" python3 scripts/coordinator-token.py --state-dir /home/devloop/devloop/.devloop --perm issues=read -- gh api repos/brushtyler/devloop --jq .full_name' _ "$nuova"   # coordinator
@@ -4430,8 +4440,8 @@ per gli altri ruoli quelli dei commenti.
    l'operatore riavvia la sessione:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/start-role.sh supervisor
-   sudo bash /root/repos/ssdlc/ops/host/start-role.sh coordinator
+   sudo bash <checkout>/ops/host/start-role.sh supervisor
+   sudo bash <checkout>/ops/host/start-role.sh coordinator
    ```
 
    Il primo messaggio del coordinatore porta la `key_dir` nuova (#565). Il supervisore conia i
@@ -4484,9 +4494,9 @@ riscrive solo se è diversa.
 1. **Il checkout dell'operatore e il loop fermo:**
 
    ```bash
-   git -C /root/repos/ssdlc fetch origin
-   git -C /root/repos/ssdlc checkout --detach origin/main
-   test -f /root/repos/ssdlc/ops/params.env && echo params
+   git -C <checkout> fetch origin
+   git -C <checkout> checkout --detach origin/main
+   test -f <checkout>/ops/params.env && echo params
    systemctl stop devloop@devloop
    systemctl is-active devloop@devloop
    ```
@@ -4496,8 +4506,8 @@ riscrive solo se è diversa.
 2. **La mappa**, prima con `--dry-run`:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh --dry-run
-   sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh
+   sudo bash <checkout>/ops/host/setup-devloop.sh --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh
    stat -c '%a %U' /home/devloop/devloop/.devloop/redactions.json
    ```
 
@@ -4509,13 +4519,13 @@ riscrive solo se è diversa.
    ha `lib.sh` e `check-host.sh`, che cambiano.
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh
+   sudo bash <checkout>/ops/host/setup-coordinator.sh
    ```
 
 4. **Verifica**, ancora a loop fermo:
 
    ```bash
-   sudo bash /root/repos/ssdlc/ops/host/check-host.sh --no-apps
+   sudo bash <checkout>/ops/host/check-host.sh --no-apps
    ```
 
    Nessun `ERRORE`, e l'output nomina `$STATE_DIR`, `$DEVLOOP_KEY_DIR` e gli altri parametri, mai
@@ -4781,7 +4791,7 @@ Per ogni progetto che si separa, nella stessa shell di root, che resta aperta fi
    progetto=<progetto>
    ops=<checkout>/ops
    params=<parametri>
-   copie=/root/roles-629-$progetto
+   copie=<lavoro>/roles-629-$progetto
    leggi() { bash -c '. "$1/lib.sh" && ops_check_host_users() { :; } && PARAMS_FILE=$2 && ops_load_params && printf "%s\n" "${!3}"' _ "$ops" "$1" "$2"; }
    prima() { SUPERVISOR_USER=supervisor COORDINATOR_USER=coordinator COORDINATION_GROUP=devloop-roles leggi "$copie/params.env" "$1"; }
    test ! -e "$copie" && install -d -m 700 "$copie" && cp -p "$params" "$copie/params.env" && echo pronto
@@ -5063,7 +5073,7 @@ tutti i progetti dell'insieme (quelli con lo stesso `APP_PREFIX`), compreso quel
    ops=<checkout>/ops
    resta=<parametri del progetto che resta>
    insieme=(<parametri di ogni progetto dell'insieme>)
-   copie=/root/roles-643-$(basename "$resta" .env)
+   copie=<lavoro>/roles-643-$(basename "$resta" .env)
    leggi() { bash -c '. "$1/lib.sh" && ops_check_host_users() { :; } && PARAMS_FILE=$2 && ops_load_params && printf "%s\n" "${!3}"' _ "$ops" "$1" "$2"; }
    prima() { local p; p=$(bash -c '. "$1" >/dev/null 2>&1; printf %s "${PROJECT:-}"' _ "$1"); SUPERVISOR_USER=supervisor-$p COORDINATOR_USER=coordinator-$p SUPERVISOR_KEY_DIR=/home/supervisor-$p/.ghapps-$p COORDINATOR_KEY_DIR=/home/coordinator-$p/.ghapps-$p leggi "$1" "$2"; }
    copia() { printf '%s/%s\n' "$copie" "$(basename "$1")"; }

@@ -358,10 +358,10 @@ class MigrateTests(unittest.TestCase):
             'repo_aliases = ["brushtyler/ssdlc"]',
             'cp -p params.env params.env.prima-rinomina',
             "sed -i 's|^REPO=brushtyler/ssdlc$|REPO=brushtyler/devloop|' params.env",
-            'sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh --dry-run',
-            'sudo bash /root/repos/ssdlc/ops/host/setup-coordinator.sh',
+            'sudo bash <checkout>/ops/host/setup-devloop.sh --dry-run',
+            'sudo bash <checkout>/ops/host/setup-coordinator.sh',
             'sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned apps',
-            'sudo bash /root/repos/ssdlc/ops/host/check-host.sh',
+            'sudo bash <checkout>/ops/host/check-host.sh',
             'sudo -u devloop -H python3 /home/devloop/ssdlc/scripts/devloop-pinned tick '
             '--dry-run',
             'sudo systemctl start devloop',
@@ -410,9 +410,9 @@ class MigrateTests(unittest.TestCase):
     def test_the_rollback_names_its_commands(self):
         rollback = self.commands[self.commands.index('**Rollback.**'):]
         for needed in ('repo_aliases = ["brushtyler/devloop"]',
-                       'cp -p /root/repos/ssdlc/ops/params.env.prima-rinomina '
-                       '/root/repos/ssdlc/ops/params.env',
-                       'sudo bash /root/repos/ssdlc/ops/host/setup-devloop.sh',
+                       'cp -p <checkout>/ops/params.env.prima-rinomina '
+                       '<checkout>/ops/params.env',
+                       'sudo bash <checkout>/ops/host/setup-devloop.sh',
                        'sudo -u devloop -H git -C /home/devloop/ssdlc remote set-url origin '
                        'https://github.com/brushtyler/ssdlc.git',
                        'sudo -u supervisor -H git -C /home/supervisor/ssdlc remote set-url '
@@ -455,7 +455,7 @@ class MigrateTests(unittest.TestCase):
         (self.tmp / 'config.local.toml.prima-rinomina').write_text(OVERLAY, encoding='utf-8')
         out = self.run_block(runnable(
             block_with(rollback, 'cat config.local.toml.prima-rinomina > config.local.toml'),
-            skip=('cd ', 'sudo ', 'gh '), replace=(('/root/repos/ssdlc/ops/', ''),)))
+            skip=('cd ', 'sudo ', 'gh '), replace=(('<checkout>/ops/', ''),)))
         self.assertEqual(out.splitlines(), [f'2:repo = "{OLD}"',
                                             '4:repo_lock_dir = "/run/devloop/repos"'])
         self.assertEqual((self.tmp / 'config.local.toml').read_text(encoding='utf-8'), OVERLAY)
@@ -502,6 +502,31 @@ class MigrateTests(unittest.TestCase):
         renamed_text = (self.tmp / 'params.env').read_text(encoding='utf-8')
         self.run_block(step.replace('cp -p params.env params.env.prima-rinomina\n', ''))
         self.assertEqual((self.tmp / 'params.env').read_text(encoding='utf-8'), renamed_text)
+
+    def test_the_search_of_the_clones_of_the_old_name(self):
+        # Step 4 looks for the clones that still name the old repository in the homes and next
+        # to the operator's checkout, as before the placeholder of #835: a clone beside the
+        # checkout with the old remote shows, and the search is empty once all are updated.
+        step = block_with(self.commands, 'grep -lE ')
+        homes, beside = self.tmp / 'home', self.tmp / 'operatore'
+        checkout = beside / 'devloop'
+        new = 'https://github.com/brushtyler/devloop.git'
+        clones = {homes / 'devloop/ssdlc': new, homes / 'supervisor/ssdlc': new, checkout: new,
+                  beside / 'altro': 'git@github.com:brushtyler/ssdlc.git'}
+        for clone, url in clones.items():
+            (clone / '.git').mkdir(parents=True)
+            (clone / '.git/config').write_text(f'[remote "origin"]\n\turl = {url}\n')
+        script = runnable(step, replace=(('/home/', f'{homes}/'), ('<checkout>', str(checkout))))
+
+        def search():
+            done = subprocess.run([BASH, '-c', script], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(done.stderr, '')
+            return done.returncode, [Path(p).resolve() for p in done.stdout.splitlines()]
+
+        self.assertEqual(search(), (0, [(beside / 'altro/.git/config').resolve()]))
+        (beside / 'altro/.git/config').write_text(f'[remote "origin"]\n\turl = {new}\n')
+        self.assertEqual(search(), (1, []))
 
 
 if __name__ == '__main__':

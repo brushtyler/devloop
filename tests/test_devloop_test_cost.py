@@ -63,12 +63,30 @@ def fake_proc(root, total_kib=8 * 1024 * 1024, available_kib=4 * 1024 * 1024, pr
     return root
 
 
+def host_loaded():
+    """The host's load simulated far beyond every threshold, whatever its CPUs (#841)."""
+    return mock.patch.object(os, 'getloadavg', return_value=(1000.0, 1000.0, 1000.0))
+
+
+# The load per CPU a ``Meter`` on a fake ``/proc`` reads: injected, like the rest of its data,
+# never the host's (#841).
+FAKE_LOAD = 0.25
+
+
+def inject_load(test, load=FAKE_LOAD):
+    """For the rest of ``test``, the load a ``Meter`` reads is ``load``."""
+    patcher = mock.patch.object(testcost, 'load_per_cpu', return_value=load)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
 class MeterTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.page = os.sysconf('SC_PAGE_SIZE')
+        inject_load(self)
 
     def test_the_peak_is_the_sum_of_the_tree_of_the_command(self):
         # 100 (the shell) -> 101 -> 102; 200 is another process of the host, not counted.
@@ -277,6 +295,7 @@ class PidfdTests(unittest.TestCase):
         self.opened = {}  # fd -> pid
         self.exits = {}  # pid -> exit status once collected
         self.closed = set()
+        inject_load(self)
 
     def pidfd_open(self, pid):
         fd = os.open(os.devnull, os.O_RDONLY)
@@ -326,14 +345,16 @@ class PidfdTests(unittest.TestCase):
 
     def test_the_processes_killed_by_a_timeout_are_no_signal(self):
         # 101 is still running at the last sample; the timeout kills the group with SIGKILL.
+        # The host is loaded far beyond the threshold: the test does not read it (#841).
         proc = fake_proc(self.tmp / 'proc', processes=[(100, 1, 10), (101, 100, 10)])
-        with self.patched():
+        with self.patched(), host_loaded():
             meter = Meter(proc, pidfds=True)
             meter.sample(100)
             self.exits[101] = 9
             measures = meter.finish(None, timeout=True)
         self.assertEqual((measures['timeout'], measures['signal'], measures['child_signal']),
                          (True, None, None))
+        self.assertEqual(measures['load_max'], FAKE_LOAD)
         self.assertEqual(self.open_fds(), [])
         self.assertEqual(list(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)),
                          ['timeout'])
