@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import devloop.__main__ as cli
-from devloop import measures, notify, report, rest
+from devloop import measures, notify, pin, report, rest
 from devloop.config import NotifyPolicy, ReportPolicy, RunPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.measures import MeasureError, Registry
@@ -304,6 +304,170 @@ class CheckTest(Case):
         self.assertEqual(len(sent), 2)
 
 
+MERGE = 'a' * 40
+
+
+class ConditionTest(Case):
+    """The ends devloop verifies besides a date (#846): the merge of a PR, and the release of a
+    step on the host devloop saw pending."""
+
+    def pr_states(self, states):
+        return lambda number: states.get(number)
+
+    def checked(self, pr_state=None):
+        """The measures as ``devloop measure check`` sees them, and the notices it sends."""
+        pending = measures.pending_in(self.state)
+        measures.observe(self.registry, pending)
+        found = measures.verify(measures.active(self.cfg, self.state), pending, pr_state)
+        notifier = FakeNotifier()
+        sent = measures.check(found, notifier, 'it', self.clock())
+        return {m.key: m for m in found}, sent, notifier
+
+    def test_the_conditions_are_parsed_and_a_malformed_one_is_refused(self):
+        self.assertEqual(measures.parse_until('pr-merged:#813'), ('pr-merged:813', None))
+        self.assertEqual(measures.parse_until('host-step:12'), ('host-step:12', None))
+        self.assertEqual(measures.condition('pr-merged:813'), ('pr-merged', 813))
+        # A condition in words stays text, never verified.
+        self.assertEqual(measures.parse_until('fino al merge di #813'),
+                         ('fino al merge di #813', None))
+        self.assertIsNone(measures.condition('fino al merge di #813'))
+        for bad in ('pr-merged:', 'pr-merged:abc', 'host-step:#', 'pr-merged:0', 'host-step:1x'):
+            with self.subTest(bad=bad), self.assertRaises(MeasureError):
+                measures.parse_until(bad)
+        record, _ = self.registry.add('pin-auto', what='x', until='pr-merged:#813')
+        self.assertEqual(record['until'], 'pr-merged:813')
+
+    def test_a_measure_until_the_merge_of_a_pr(self):
+        # Acceptance: the notice when the PR is merged, not before; a PR closed without merge
+        # brings none.
+        self.registry.add('pin-auto', what='[pin] auto = false', reason='GHSA',
+                          until='pr-merged:813')
+        found, sent, _ = self.checked(self.pr_states({813: 'OPEN'}))
+        self.assertEqual((found['pin-auto'].condition, sent), (measures.WAITING, []))
+        found, sent, _ = self.checked(self.pr_states({813: 'CLOSED'}))
+        self.assertEqual((found['pin-auto'].condition, sent), (measures.CLOSED, []))
+        found, sent, notifier = self.checked(self.pr_states({813: 'MERGED'}))
+        self.assertEqual(found['pin-auto'].condition, measures.MET)
+        self.assertEqual(sent, ['measure-met:pin-auto:pr-merged:813'])
+        key, text = notifier.sent[0]
+        self.assertTrue(notify.KEY.fullmatch(key))
+        self.assertIn('La misura temporanea «[pin] auto = false»', text)
+        self.assertIn('aveva come fine il merge della PR #813, ora avvenuto', text)
+        self.assertIn("resta in vigore finché l'operatore non la toglie", text)
+        # Only a notice: the record stays, nothing is undone.
+        self.assertIn('pin-auto', self.registry.entries())
+        # A measure no longer in force brings no notice.
+        (self.rest / 'pause').write_text(f'{epoch("2026-12-01T10:00:00Z")} pausa\n')
+        self.registry.add('pause', until='pr-merged:813')
+        (self.rest / 'pause').unlink()
+        _, sent, _ = self.checked(self.pr_states({813: 'MERGED'}))
+        self.assertEqual(sent, ['measure-met:pin-auto:pr-merged:813'])
+
+    def test_a_pr_not_read_stays_not_verified(self):
+        self.registry.add('pin-auto', what='x', until='pr-merged:813')
+        found, sent, _ = self.checked(None)
+        self.assertEqual((found['pin-auto'].condition, found['pin-auto'].note, sent),
+                         (measures.UNVERIFIED, 'github', []))
+        found, sent, _ = self.checked(self.pr_states({}))
+        self.assertEqual((found['pin-auto'].condition, found['pin-auto'].note, sent),
+                         (measures.UNVERIFIED, 'pr', []))
+        (line,) = measures.status_lines(list(found.values()), self.clock())
+        self.assertIn('until: pr-merged:813 (the merge of PR #813: not verified: the PR cannot be '
+                      'read)', line)
+
+    def test_the_state_of_a_pr_is_read_once_and_an_error_is_not_verified(self):
+        from devloop import github_measures
+        from devloop.github import GitHubError
+        calls = []
+
+        def pr_state(number):
+            calls.append(number)
+            if number == 2:
+                raise GitHubError('not found')
+            return {'state': 'MERGED'}
+        lines = []
+        read = github_measures.pr_states(SimpleNamespace(pr_state=pr_state), log=lines.append)
+        self.assertEqual([read(1), read(1), read(2)], ['MERGED', 'MERGED', None])
+        self.assertEqual(calls, [1, 2])
+        self.assertIn('whether #2 was merged is not known', lines[0])
+
+    def test_a_step_on_the_host_seen_pending_then_released(self):
+        # Acceptance: the notice when the step seen pending is no longer pending.
+        self.registry.add('pin-auto', what='[pin] auto = false', reason='GHSA',
+                          until='host-step:12')
+        pin.hold_merged(self.state, 12, 'b' * 40, MERGE, 'il passo')
+        found, sent, _ = self.checked()
+        self.assertEqual((found['pin-auto'].condition, sent), (measures.WAITING, []))
+        self.assertEqual(self.registry.entries()['pin-auto'][measures.SEEN], int(self.clock()))
+        # The operator does the step and pins by hand: the hold goes.
+        pin.unhold(self.state, 12)
+        found, sent, notifier = self.checked()
+        self.assertEqual(found['pin-auto'].condition, measures.MET)
+        self.assertEqual(sent, ['measure-met:pin-auto:host-step:12'])
+        self.assertIn("aveva come fine il rilascio del passo sull'host della PR #12, ora "
+                      'avvenuto', notifier.sent[0][1])
+        # No detail of the host in the notice: the step itself is not there.
+        self.assertNotIn('il passo', notifier.sent[0][1].replace('il rilascio del passo', ''))
+
+    def test_a_step_never_seen_pending_stays_not_verified(self):
+        # Acceptance: a step never seen pending stays not verified, no notice.
+        self.registry.add('pin-auto', what='x', until='host-step:12')
+        found, sent, _ = self.checked()
+        self.assertEqual((found['pin-auto'].condition, found['pin-auto'].note, sent),
+                         (measures.UNVERIFIED, 'never_seen', []))
+        # A hold whose merge is not known yet is not seen pending: its PR may be closed without
+        # merge, and the hold go without any step.
+        pin.hold(self.state, 12, 'b' * 40, 'il passo')
+        found, sent, _ = self.checked()
+        self.assertEqual((found['pin-auto'].condition, sent), (measures.UNVERIFIED, []))
+        pin.unhold(self.state, 12)
+        found, sent, _ = self.checked()
+        self.assertEqual((found['pin-auto'].condition, sent), (measures.UNVERIFIED, []))
+        self.assertNotIn(measures.SEEN, self.registry.entries()['pin-auto'])
+
+    def test_holds_not_readable_stay_not_verified(self):
+        self.registry.add('pin-auto', what='x', until='host-step:12')
+        pin.hold_merged(self.state, 12, 'b' * 40, MERGE, 'il passo')
+        self.checked()
+        (self.state / pin.HELD).write_text('{')
+        found, sent, _ = self.checked()
+        self.assertEqual((found['pin-auto'].condition, found['pin-auto'].note, sent),
+                         (measures.UNVERIFIED, 'holds', []))
+
+    def test_another_end_forgets_the_step_seen(self):
+        self.registry.add('pin-auto', what='x', until='host-step:12')
+        pin.hold_merged(self.state, 12, 'b' * 40, MERGE, 'il passo')
+        self.checked()
+        self.registry.add('pin-auto', reason='y', until='host-step:12')  # the same end
+        self.assertIn(measures.SEEN, self.registry.entries()['pin-auto'])
+        self.registry.add('pin-auto', until='host-step:13')
+        self.assertNotIn(measures.SEEN, self.registry.entries()['pin-auto'])
+        pin.unhold(self.state, 12)
+        self.registry.add('pin-auto', until='host-step:12')
+        found, sent, _ = self.checked()
+        self.assertEqual((found['pin-auto'].condition, sent), (measures.UNVERIFIED, []))
+
+    def test_the_state_of_the_end_in_the_summary(self):
+        self.registry.add('pin-auto', what='[pin] auto = false', reason='GHSA',
+                          until='pr-merged:813')
+        self.registry.add('other', what='y', reason='z', until='host-step:12')
+        cfg = dataclasses.replace(self.cfg, report=ReportPolicy(issue=ISSUE))
+
+        class GH(ReportGH):
+            def pr_state(self, number):
+                return {'state': 'OPEN'}
+        gh = GH(self.clock)
+        simulated_day(gh)
+        publisher = report.build(cfg, gh, TRUST, self.state, log=lambda line: None)
+        publisher._clock = self.clock
+        publisher.publish()
+        self.assertIn('| [pin] auto = false | 2026-12-03T10:00Z | GHSA | il merge della PR #813 '
+                      '*non ancora* |', gh.body)
+        self.assertIn("| y | 2026-12-03T10:00Z | z | il rilascio del passo sull'host della PR #12 "
+                      '*non verificata*: devloop non ha mai visto il suo passo in sospeso |',
+                      gh.body)
+
+
 class CommandTest(Case):
     def run_cli(self, *argv, cfg=None):
         lines = []
@@ -365,6 +529,46 @@ class CommandTest(Case):
         self.assertEqual(json.loads((state / report.STATE_FILE).read_text()).keys(),
                          {'last_attempt'})
 
+    def test_check_verifies_the_merge_of_a_pr_and_the_step_on_the_host(self):
+        # #846: the periodic check reads the PR on GitHub, and sees the step pending, then
+        # released.
+        state = self.tmp / CFG.state_dir
+        state.mkdir()
+        prs = {813: 'OPEN'}
+        reads = []
+
+        def pr_state(number):
+            reads.append(number)
+            return {'state': prs[number]}
+        identities = SimpleNamespace(github=lambda actor: SimpleNamespace(pr_state=pr_state))
+        notifier = FakeNotifier()
+        with mock.patch.object(cli.Identities, 'from_config', return_value=identities) as made, \
+                mock.patch.object(cli.redact, 'runtime'), \
+                mock.patch.object(cli.notify, 'from_config', return_value=notifier):
+            # Without an end pr-merged:<PR> the check does not read GitHub.
+            self.assertEqual(self.run_cli('check')[0], 0)
+            made.assert_not_called()
+            pin.hold_merged(state, 12, 'b' * 40, MERGE, 'il passo')
+            code, lines = self.run_cli('add', 'pin-auto', '--what', '[pin] auto = false',
+                                       '--until', 'host-step:12')
+            self.assertEqual(code, 0)
+            self.assertIn('measure pin-auto: the step on the host of its end is pending now',
+                          lines)
+            self.run_cli('add', 'other', '--what', 'x', '--until', 'pr-merged:#813')
+            self.assertEqual(self.run_cli('check')[0], 0)
+            self.assertEqual((notifier.sent, reads), ([], [813]))
+            code, lines = self.run_cli('list')
+            self.assertIn('until: host-step:12 (the release of the step on the host of PR #12: '
+                          'not met yet)', ' '.join(lines))
+            self.assertIn('until: pr-merged:813 (the merge of PR #813: not verified: GitHub not '
+                          'read)', ' '.join(lines))
+            prs[813] = 'MERGED'
+            pin.unhold(state, 12)
+            self.assertEqual(self.run_cli('check')[0], 0)
+        self.assertEqual(sorted(key for key, _ in notifier.sent),
+                         ['measure-met:other:pr-merged:813',
+                          'measure-met:pin-auto:host-step:12'])
+
 
 class StatusTest(Case):
     def test_status_lists_the_measures(self):
@@ -379,6 +583,14 @@ class StatusTest(Case):
         self.assertTrue(line.startswith('measure pause: the pause of the operator, since '))
         self.assertIn('by alice; why: GHSA; until: 2026-12-10; removed with: devloop resume',
                       line)
+        # #846: status reads on GitHub the PR of an end pr-merged:<PR> (the fake: open).
+        Registry(self.state).add('pause', until='pr-merged:7')
+        lines = []
+        with mock.patch.object(cli, 'build', return_value=(self.cfg, self.state, dispatcher)), \
+                mock.patch.object(cli, 'log', lines.append):
+            cli.main(['status'])
+        (line,) = [line for line in lines if line.startswith('measure ')]
+        self.assertIn('until: pr-merged:7 (the merge of PR #7: not met yet)', line)
 
 
 if __name__ == '__main__':
