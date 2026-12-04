@@ -367,6 +367,13 @@ Sono due cose diverse:
   coordinatore: un progetto senza il supervisore non c'è. Togliere la tabella a mano resta
   possibile, ma il comando è la via raccomandata.
 
+`role stop` e `role disable`, come `pause`, accettano `--reason "<motivo>"` e `--until "<fine>"`
+(una data `AAAA-MM-GG` o una condizione scritta) e registrano la misura temporanea nello
+`state_dir`; `role start` e `role enable`, come `resume`, chiudono la registrazione. `devloop
+status` e il riepilogo la ricordano finché resta, e una data passata porta un avviso
+all'operatore, mai un ripristino ([docs/devloop/guide.md, «Temporary
+measures»](../docs/devloop/guide.md#temporary-measures), #838).
+
 Tutti i sottocomandi si rifiutano durante la manutenzione dell'host e con i ruoli spenti di
 `pause --roles-off`; `disable` ed `enable` anche durante la pausa, che lascia fermo il servizio.
 Il comando nuovo si installa con `setup-devloop.sh` ([host/migrate.md, «Il cambio di CLI dei ruoli

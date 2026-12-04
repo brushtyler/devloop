@@ -7,10 +7,17 @@
 # dell'overlay, al più una volta per intervallo. Senza [notify] resta solo una riga nel journal di
 # questa unità. Comune ai progetti dell'host: setup-devloop.sh la installa in
 # SYSTEMD_DIR/devloop-maintenance@.service. Non si abilita: la avvia il timer.
+#
+# Prima, lo stesso controllo periodico esegue `measure check` (#838), che il comando passa al
+# launcher come l'utente devloop: l'avviso all'operatore delle misure temporanee con la data di
+# fine passata (devloop notify, una volta per intervallo) e, durante la pausa, il riepilogo di
+# [report] issue, al più ogni [report] interval minuti. Il "-" ne ignora l'esito: un errore (una
+# copia fissata di prima di #838) non toglie l'avviso della manutenzione.
 [Unit]
 Description=devloop maintenance of the host, notice of its expiry (%i)
 
 [Service]
 Type=oneshot
+ExecStart=-@DEVLOOP_COMMAND@ --project %i measure check
 ExecStart=@DEVLOOP_COMMAND@ --project %i maintenance expired
 TimeoutStartSec=120

@@ -1,6 +1,6 @@
 """devloop command line: python3 -m devloop
 {setup,status,apps,tick,run,cleanup,gc,follow,watch,pin,report,direction,fallback,token,clone,
-fetch,notify}."""
+fetch,notify,measure}."""
 
 import argparse
 import fcntl
@@ -14,8 +14,8 @@ import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import (activity, agentdefault, agentlabels, direction, events, follow, notify, pin, redact, report,
-               rest, runloop, testcost, token, unavailability, watch)
+from . import (activity, agentdefault, agentlabels, direction, events, follow, measures, notify, pin,
+               redact, report, rest, runloop, testcost, token, unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
 from .agentuser import check as check_isolation
@@ -1008,6 +1008,79 @@ def run_report(parser, args):
         sys.exit(f'devloop: report: {exc}')
 
 
+def measure_lines(cfg, state, now=None):
+    """The lines of ``devloop status`` on the temporary measures in force (#838)."""
+    try:
+        found = measures.active(cfg, state)
+    except measures.MeasureError as exc:
+        return [f'measures: {exc}']
+    return measures.status_lines(found, time.time() if now is None else now)
+
+
+def run_measure(args):
+    """``devloop measure add|close|list|check`` (#838): the registry of the temporary measures of
+    the state_dir (``measures``). ``add`` records a measure or completes its record, ``close``
+    closes it, ``list`` prints the measures in force; ``check``, from the periodic check of the
+    host, sends the notice of the measures whose end date is past and, during the pause of the
+    operator, publishes the summary of ``[report] issue`` at most every ``[report] interval``
+    minutes. None of them puts on or removes a measure. The exit code, or the message of the
+    error."""
+    try:
+        root = main_checkout()
+        cfg = load(args, root)
+        state = state_path(cfg, root)
+    except ConfigError as exc:
+        return f'devloop: invalid config: {exc}'
+    registry = measures.Registry(state)
+    command = args.measure_command
+    try:
+        if command == 'add':
+            record, created = registry.add(args.key, by=args.by, reason=args.reason,
+                                           until=args.until, what=args.what, undo=args.undo)
+            log(f'measure {args.key}: {"recorded" if created else "record updated"}')
+            missing = [name for name in ('reason', 'until') if name not in record]
+            if missing:
+                log(f'measure {args.key}: {" and ".join(missing)} to complete: devloop measure '
+                    f'add {args.key} --reason <why> --until <date or condition>')
+            return 0
+        if command == 'close':
+            if registry.close(args.key) is None:
+                log(f'measure {args.key}: no record to close')
+            else:
+                log(f'measure {args.key}: record closed')
+            return 0
+        found = measures.active(cfg, state)
+    except measures.MeasureError as exc:
+        return f'devloop: measure: {exc}'
+    now = time.time()
+    if command == 'list':
+        for line in measures.status_lines(found, now) or ['no temporary measure in force']:
+            log(line)
+        return 0
+    measures.check(found, notify.from_config(cfg, state, log=log), cfg.language, now)
+    report_in_pause(cfg, state)
+    return 0
+
+
+def report_in_pause(cfg, state):
+    """During the pause of the operator, when no tick publishes it (#838): the summary of
+    ``[report] issue``, at most every ``[report] interval`` minutes, as ``devloop run`` does
+    (``report.AutoReport``, the same state of the last attempt). Whether it tried."""
+    if not cfg.report.issue or not cfg.run.rest_dir:
+        return False
+    if rest.operator_pause(cfg.run.rest_dir) is None:
+        return False
+    try:
+        identities = Identities.from_config(cfg)
+    except OSError as exc:
+        log(f'report: not published in the pause: GitHub App key: {exc}')
+        return False
+    identities.redactor = redact.runtime(cfg, state, log=log)  # #583
+    publisher = report.build(cfg, identities.github(DISPATCHER), watch.Trust.from_config(cfg),
+                             state, log=log)
+    return report.AutoReport(publisher, state, cfg.report.interval, log=log).after_tick()
+
+
 def run_direction(args):
     """``devloop direction`` (#604): print the operator's direction in force, from the comments
     of ``[direction] issue``, with its author, its date and its link, or say why there is none.
@@ -1324,6 +1397,29 @@ def main(argv=None):
     notify_cmd.add_argument('--sentinel-failed', metavar='PROJECT',
                             help='the notice of the sentinel of the roles at rest of PROJECT in '
                                  'the failed state (the OnFailure= unit of the sentinel)')
+    measure_cmd = sub.add_parser('measure', help='the temporary measures of the operator (#838): '
+                                                 'what, since when, why, until when, and how '
+                                                 'each is removed')
+    measure_sub = measure_cmd.add_subparsers(dest='measure_command', required=True)
+    add_cmd = measure_sub.add_parser('add', help='record a measure, or complete its record')
+    add_cmd.add_argument('key', help='pause, role-stop:<role> and role-disable:coordinator for '
+                                     'those of the devloop command of the host; another key '
+                                     '(pin-auto, say) for a key of the overlay changed by hand')
+    add_cmd.add_argument('--reason', help='why the measure is in force')
+    add_cmd.add_argument('--until', help='until when: a date (YYYY-MM-DD, the last day, or '
+                                         'YYYY-MM-DDTHH:MMZ), or a condition in words')
+    add_cmd.add_argument('--what', help='what the measure is (a key other than those of the '
+                                        'host command)')
+    add_cmd.add_argument('--undo', help='how the measure is removed (a key other than those of '
+                                        'the host command)')
+    add_cmd.add_argument('--by', default='operator', help='who put it on (default: operator)')
+    close_cmd = measure_sub.add_parser('close', help='close the record of a measure, once it is '
+                                                     'removed: it removes nothing itself')
+    close_cmd.add_argument('key')
+    measure_sub.add_parser('list', help='the measures in force, with their record')
+    measure_sub.add_parser('check', help='the notice of the measures whose end date is past, and '
+                                         'during the pause the summary of [report] issue (the '
+                                         'periodic check of the host)')
     argv = sys.argv[1:] if argv is None else list(argv)
     # The command of `token` (ADR 0006, R6) is everything after its --, options included.
     command = None
@@ -1433,6 +1529,8 @@ def _command(parser, args, argv, command, timeout):
         return run_fallback(args)
     if args.command == 'report':
         return run_report(parser, args)
+    if args.command == 'measure':
+        sys.exit(run_measure(args))
     if args.command == 'direction':
         return run_direction(args)
     if args.command == 'watch':
@@ -1533,6 +1631,8 @@ def _command(parser, args, argv, command, timeout):
             for line in pin.describe_held(steps):  # #473: each hold with its step
                 log(line)
         for line in unavailability.describe(state):
+            log(line)
+        for line in measure_lines(cfg, state):  # #838: the temporary measures in force
             log(line)
         log(direction_line(cfg, dispatcher.gh))  # #604: the operator's direction in force
         for line in attention_lines(cfg):  # #593: how the operator is warned

@@ -69,6 +69,12 @@
 # installato; con più progetti rifiuta e li elenca. Rimuovere il file di un progetto lo toglie dal
 # comando.
 #
+# Le misure temporanee (#838): pause, role stop e role disable accettano --reason e --until e
+# registrano la misura nello state_dir (devloop measure add, come l'utente devloop); resume, role
+# start e role enable chiudono la registrazione (devloop measure close). Il registro non ferma
+# mai il comando. Il timer devloop-maintenance@<progetto>.timer esegue anche measure check:
+# l'avviso delle misure con la data di fine passata e, durante la pausa, il riepilogo.
+#
 # Va eseguito come root: un altro utente lo riesegue con sudo. Non sostituisce i sudoers di
 # supervisore e coordinatore, che usano i comandi esatti del launcher.
 set -euo pipefail
@@ -90,8 +96,9 @@ state_dir), passandogli sottocomando e argomenti così come sono:
 
 Alcuni sottocomandi sono di questo comando (#685, #705, #748, #753), come root:
 
-  devloop [--project NOME] pause   la pausa: ferma il servizio e mette in pausa i ruoli
-  devloop [--project NOME] pause --roles-off
+  devloop [--project NOME] pause [--reason "<motivo>"] [--until "<fine>"]
+                                   la pausa: ferma il servizio e mette in pausa i ruoli
+  devloop [--project NOME] pause --roles-off [--reason "<motivo>"] [--until "<fine>"]
                                    la pausa con i ruoli spenti: dopo la conferma della pausa
                                    chiude le sessioni dei ruoli (#748)
   devloop [--project NOME] resume  la ripresa: toglie la pausa e riavvia il servizio; i ruoli
@@ -109,6 +116,7 @@ I ruoli esterni al servizio e la loro CLI (#753), come root:
                                    lo stato di supervisore e coordinatore: la CLI e il
                                    modello di [roles.<ruolo>], la sessione, lo stop
   devloop [--project NOME] role start|stop supervisor|coordinator [--dry-run]
+          [--reason "<motivo>"] [--until "<fine>"] (solo stop)
                                    avvia la sessione (e aspetta il primo battito) o la chiude,
                                    senza toccare la configurazione: il ruolo fermo resta
                                    un'anomalia, «fermato dall'operatore»
@@ -120,12 +128,19 @@ I ruoli esterni al servizio e la loro CLI (#753), come root:
                                    residui della CLI di prima, avvia la sessione nuova
   devloop [--project NOME] role switch host --cli claude|codex|agy --model MODELLO
           [--dry-run]                sostituisce la sola sessione dell'agent dell'host
-  devloop [--project NOME] role disable coordinator [--dry-run]
+  devloop [--project NOME] role disable coordinator [--dry-run] [--reason "<motivo>"]
+          [--until "<fine>"]
   devloop [--project NOME] role enable coordinator [--cli claude|codex --model MODELLO
           [--provider FORNITORE]] [--dry-run]
                                    il progetto senza il coordinatore, o di nuovo con lui
                                    (#751): l'overlay, il servizio, la sessione e un messaggio
                                    al supervisore
+
+Le misure temporanee (#838): pause, role stop e role disable registrano la misura nello
+state_dir, con --reason e --until (una data AAAA-MM-GG, l'ultimo giorno, o una condizione
+scritta); resume, role start e role enable chiudono la registrazione. Una misura messa a mano
+(una chiave dell'overlay) si registra e si chiude con devloop measure add e devloop measure
+close; devloop status e il riepilogo di [report] issue le elencano.
 
   --project NOME  il progetto (params-NOME.env dei progetti installati; _default è
                   l'installazione senza PROJECT). Senza, il solo progetto installato.
@@ -225,6 +240,49 @@ for key in MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT; do
 done
 
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+# Le misure temporanee (#838): pause, role stop e role disable accettano --reason "<motivo>" e
+# --until "<fine>" (una data AAAA-MM-GG, l'ultimo giorno, o una condizione scritta) e registrano la
+# misura nel registro dello state_dir con devloop measure add, come l'utente devloop, dopo averla
+# messa; resume, role start (e ogni comando che toglie lo stop) e role enable chiudono la sua
+# registrazione con devloop measure close. Il registro ricorda, non comanda: un registro non
+# scritto o non chiuso (una copia fissata di prima di #838, uno state_dir che non si scrive) non
+# ferma il comando, che lo dice con il comando per farlo a mano. Mai nell'overlay.
+measure_why='' measure_until=''
+author=${SUDO_USER:-root}
+[[ $author =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || author=root
+
+# measure_option OPZIONE VALORE: --reason o --until, una riga di testo di al più 300 caratteri.
+measure_option() {
+    [ "${#2}" -le 300 ] && ! [[ $2 =~ [[:cntrl:]] ]] && [[ $2 =~ [^[:space:]] ]] \
+        || die "$1 vuole una riga di testo, al più 300 caratteri, senza caratteri di controllo"
+    if [ "$1" = --reason ]; then measure_why=$2; else measure_until=$2; fi
+}
+
+# launch ARGOMENTI...: il launcher del progetto come l'exec in fondo (l'utente devloop, il clone,
+# il PATH), ma come processo figlio.
+launch() {
+    (cd "$DEVLOOP_CLONE" && sudo -u "$DEVLOOP_USER" -H -- /usr/bin/env PATH="$DEVLOOP_PATH" \
+        PYTHONUNBUFFERED=1 "${launcher[@]}" "$@")
+}
+
+# record_measure CHIAVE: registra la misura CHIAVE, appena messa, con l'autore e con --reason e
+# --until, se dati; senza, motivo e fine restano da completare (devloop measure add lo dice).
+record_measure() {
+    local args=(measure add "$1" --by "$author")
+    [ -z "$measure_why" ] || args+=(--reason "$measure_why")
+    [ -z "$measure_until" ] || args+=(--until "$measure_until")
+    launch "${args[@]}" \
+        || printf 'devloop: la misura %s è messa ma non registrata nello state_dir: registrarla con devloop --project %s measure add %s --reason "<motivo>" --until "<data o condizione>"\n' \
+            "$1" "$project" "$1" >&2
+}
+
+# close_measure CHIAVE: chiude la registrazione della misura CHIAVE, appena tolta (nulla senza).
+close_measure() {
+    launch measure close "$1" \
+        || printf 'devloop: la registrazione della misura %s non si chiude: chiuderla con devloop --project %s measure close %s\n' \
+            "$1" "$project" "$1" >&2
+}
 
 # Quanto maintenance start aspetta, al più, un pin già in corso (#705): il suo smoke test ha
 # limiti propri, molto più brevi.
@@ -883,14 +941,21 @@ roles_failed() {
 case $1 in
     pause | resume)
         roles_off=0
-        if [ "$1" = pause ] && [ $# -eq 2 ] && [ "$2" = --roles-off ]; then
-            roles_off=1
-        elif [ $# -ne 1 ]; then
-            if [ "$1" = pause ]; then
-                die 'pause non vuole argomenti, salvo --roles-off'
-            fi
-            die "$1 non vuole argomenti"
-        fi
+        sub=$1
+        shift
+        while [ $# -gt 0 ]; do
+            [ "$sub" = pause ] || die "$sub non vuole argomenti"
+            case $1 in
+                --roles-off) roles_off=1; shift ;;
+                --reason | --until)
+                    [ $# -ge 2 ] || die "$1 vuole un valore"
+                    measure_option "$1" "$2"
+                    shift 2
+                    ;;
+                *) die 'pause non vuole argomenti, salvo --roles-off, --reason e --until' ;;
+            esac
+        done
+        set -- "$sub"
         box_ready "$1" "La pausa dell'operatore (#685)"
         if [ "$1" = resume ]; then
             # I ruoli spenti (#748): prima le sessioni, con la pausa e lo stato ancora lì, così
@@ -921,6 +986,7 @@ case $1 in
             else
                 printf 'devloop: il progetto %s non era in pausa\n' "$project"
             fi
+            close_measure pause
             # La manutenzione dell'host (#705) la chiude il suo end, che riavvia il servizio.
             if maintenance_valid; then
                 printf 'devloop: il progetto %s è in manutenzione (%s): %s resta fermo fino a devloop --project %s maintenance end\n' \
@@ -971,6 +1037,7 @@ case $1 in
                 || die "la pausa $pause_file non è quella scritta: il servizio resta com'è"
             printf 'devloop: progetto %s in pausa dal %s\n' "$project" "$(utc "$start")"
         fi
+        record_measure pause
         printf 'devloop: fermo %s: devloop finisce il tick e le azioni in corso, poi si ferma\n' \
             "$SERVICE_NAME"
         systemctl stop "$SERVICE_NAME" \
@@ -1428,6 +1495,7 @@ unstop() {
         rm -f -- "$rest/$1.stopped" || return 1
         rnote "stop dell'operatore del $1 tolto"
     fi
+    close_measure "role-stop:$1"
 }
 
 # restart_service: il servizio rilegge l'overlay, come stop + start: systemctl stop aspetta che
@@ -1513,6 +1581,11 @@ if [ "$1" = role ]; then
                 shift 2
                 ;;
             --dry-run) dry=1; shift ;;
+            --reason | --until)
+                [ $# -ge 2 ] || die "$1 vuole un valore"
+                measure_option "$1" "$2"
+                shift 2
+                ;;
             supervisor | coordinator | host)
                 [ -z "$target" ] || die "un solo ruolo per volta: $target e $1"
                 target=$1
@@ -1550,6 +1623,9 @@ if [ "$1" = role ]; then
         '') die 'role vuole status, start, stop, switch, disable o enable (devloop --help)' ;;
         *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, disable o enable)" ;;
     esac
+    if [ -n "$measure_why$measure_until" ] && [ "$action" != stop ] && [ "$action" != disable ]; then
+        die "role $action non vuole --reason né --until: valgono per role stop e role disable, le misure temporanee (#838)"
+    fi
     if [ -n "$cli" ]; then
         case $cli in
             claude | codex) ;;
@@ -1563,8 +1639,6 @@ if [ "$1" = role ]; then
         [ -n "$provider" ] || provider=$(default_provider "$cli")
         [[ $provider =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || die "fornitore non valido: '$provider'"
     fi
-    author=${SUDO_USER:-root}
-    [[ $author =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || author=root
     steps='' backup=''
 
     # La sola sessione dell'agent dell'host (#753, punto 1 della decisione dell'operatore): con
@@ -1652,6 +1726,7 @@ if [ "$1" = role ]; then
             cleanup_check "$user" "$session" "$old_kind"
             if [ "$dry" = 1 ]; then
                 printf 'devloop: [dry-run] scriverei lo stop dell'"'"'operatore %s/%s.stopped (%s), senza toccare l'"'"'overlay\n' "$rest" "$target" "$author"
+                printf 'devloop: [dry-run] registrerei la misura role-stop:%s nello state_dir, con motivo e fine: %s; %s\n' "$target" "${measure_why:-da completare}" "${measure_until:-da completare}"
                 printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui della sua CLI (%s)\n' "$session" "$user" "${old_kind:-nessuna}"
                 exit 0
             fi
@@ -1663,6 +1738,7 @@ if [ "$1" = role ]; then
                 rdie "non scrivo lo stop $rest/$target.stopped: nessuna modifica"
             fi
             rnote "stop dell'operatore del $target scritto ($author, $(utc "$now"))"
+            record_measure "role-stop:$target"
             close_role "$user" "$session" "$old_kind" \
                 || rdie "role stop $target: $close_why. Lo stop è scritto; chiudere a mano (sudo -u $user -H tmux kill-session -t =$session, sudo kill <pid>)"
             rnote "il $target è fermo per ordine dell'operatore ($author); la configurazione resta: il watchdog lo segnala come fermo, «fermato dall'operatore», finché non riparte con devloop --project $project role start $target"
@@ -1743,11 +1819,13 @@ if [ "$1" = role ]; then
                 printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start)\n' "$SERVICE_NAME"
                 printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui di %s\n' "$session" "$user" "$old_kind"
                 printf 'devloop: [dry-run] archivierei i messaggi non letti di to-coordinator/ e scriverei al supervisore che il progetto gira senza coordinatore\n'
+                printf 'devloop: [dry-run] registrerei la misura role-disable:coordinator nello state_dir, con motivo e fine: %s; %s\n' "${measure_why:-da completare}" "${measure_until:-da completare}"
                 exit 0
             fi
             rnote "role disable coordinator ($author): tolgo [roles.coordinator] (CLI $old_kind, modello $old_model)"
             overlay_change remove
             steps=" copia dell'overlay; [roles.coordinator] tolta"
+            record_measure role-disable:coordinator
             restart_service || half_failed "$service_why"
             steps="$steps; servizio riavviato"
             unstop coordinator || true
@@ -1818,6 +1896,7 @@ if [ "$1" = role ]; then
                 overlay_change add "name=$cli-coordinator" "kind=$cli" "provider=$provider" "model=$model"
             fi
             steps=" copia dell'overlay; [roles.coordinator] rimessa"
+            close_measure role-disable:coordinator
             restart_service || half_failed "$service_why"
             steps="$steps; servizio riavviato"
             unstop coordinator || true

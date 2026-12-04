@@ -2306,6 +2306,87 @@ automatico finché l'operatore non lo fa.
 **Rollback**: `cp -p <state_dir>/project.toml.prima-797 <state_dir>/project.toml`, dentro la
 manutenzione; la copia fissata di prima e quella di #797 accettano entrambi i file.
 
+## Le misure temporanee (#838)
+
+Con #838 una misura temporanea dell'operatore porta con sé il motivo e la fine, e devloop la
+ricorda finché resta ([docs/devloop/guide.md](../../docs/devloop/guide.md#temporary-measures)):
+`devloop --project <progetto> pause`, `role stop` e `role disable` accettano `--reason` e
+`--until` e registrano la misura nel registro dello `state_dir` (`measures.json`, con `devloop
+measure add`, come l'utente `DEVLOOP_USER`); `resume`, `role start` e `role enable` chiudono la
+registrazione. Una chiave dell'overlay cambiata a mano in una procedura si registra con `devloop
+--project <progetto> measure add <chiave> --what … --reason … --until …` e si chiude con `measure
+close <chiave>`, come `[pin] auto = false` in [Worktree senza configurazione delle CLI
+(GHSA-3xpr-v9h8-27jh)](#worktree-senza-configurazione-delle-cli-ghsa-3xpr-v9h8-27jh). `devloop
+status` e il riepilogo di `[report] issue` elencano le misure; il timer
+`devloop-maintenance@<progetto>.timer` esegue ogni 5 minuti anche `measure check`: l'avviso
+all'operatore (`devloop notify`, una volta per intervallo di `[notify]`) delle misure con la data
+di fine passata e, durante la pausa, quando nessun tick lo pubblica, il riepilogo, al più ogni
+`[report] interval` minuti. Un avviso, mai un ripristino: togliere la misura resta un atto
+dell'operatore.
+
+Servono il comando `devloop` nuovo, con `--reason`, `--until` e la registrazione, e l'unità nuova
+`devloop-maintenance@.service`, con `measure check`; poi la copia fissata con #838, che conosce
+`devloop measure`. Prima del pin il comando nuovo funziona lo stesso: dice che la misura è messa ma
+non registrata, e l'unità ignora l'esito di `measure check`. Nessuna chiave nuova dell'overlay né
+del file del progetto, nessun sudoers e nessuna ACL. devloop mergia la PR di #838 come le altre, ma
+non fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano
+([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #838), **per ogni progetto
+dell'host**, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo,
+con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Le misure temporanee
+   (#838)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il comando `devloop` e l'unità**, prima con `--dry-run`: le azioni nuove sono la riscrittura
+   del comando `devloop` e di `devloop-maintenance@.service`, con `systemctl daemon-reload`.
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si
+   ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta, come root: `devloop --project <progetto> pin
+   origin/main`. Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica**: nessun `ERRORE` di `check-host.sh`, con le righe `ok` del comando `devloop` e
+   di `devloop-maintenance@.service`; poi una misura di prova con la data di fine passata, il
+   controllo periodico eseguito a mano, e la chiusura:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   devloop --project <progetto> measure add prova-838 --what "prova del registro (#838)" \
+       --reason "verifica del passo sull'host" --until 2000-01-01
+   systemctl start devloop-maintenance@<progetto>.service
+   devloop --project <progetto> measure list
+   devloop --project <progetto> measure close prova-838
+   ```
+
+   `measure list` mostra la misura di prova con `(past: a notice to the operator, nothing is
+   undone)`; con `[notify]` nell'overlay `journalctl -u devloop-maintenance@<progetto>.service`
+   ha la riga `notify: measure-expired:prova-838:946771200 sent on telegram` e l'operatore riceve
+   l'avviso. `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`;
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`.
+
+La prova con la pausa e lo stop di un ruolo la fa l'operatore, di persona, quando la decide:
+l'agent dell'host non mette in pausa il progetto e non ferma i ruoli. Per esempio `devloop
+--project <progetto> pause --reason "prova di #838" --until <ieri>`, poi `devloop --project
+<progetto> measure list` e `systemctl start devloop-maintenance@<progetto>.service`: l'avviso
+arriva, la pausa resta, e con `[report] issue` il riepilogo, aggiornato durante la pausa, ha la
+sezione *Misure temporanee attive*; `devloop --project <progetto> resume` toglie la pausa e chiude
+la registrazione. Lo stesso con `role stop <ruolo> --reason … --until …` e `role start <ruolo>`.
+
+**Rollback**: il passo 2 dal checkout della versione di prima rimette il comando e l'unità di
+prima, e il pin della versione di prima il codice di prima. Il registro `measures.json` dello
+`state_dir` resta, senza effetto, finché l'operatore non lo toglie.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
@@ -5438,6 +5519,21 @@ la procedura qui sotto aprendo per prima cosa la manutenzione.
 
   Se il comando non esce con codice 0, fermarsi. A manutenzione aperta e servizio fermo,
   l'operatore imposta `[pin] auto = false` nell'overlay. La modifica vale dal riavvio del servizio.
+  Poi registra la misura temporanea, con il motivo e la fine, perché `devloop status` e il
+  riepilogo di `[report] issue` la ricordino finché resta ([Le misure temporanee
+  (#838)](#le-misure-temporanee-838)). Il registro sta nello `state_dir`, non nell'overlay, e non
+  cambia il pin:
+
+  ```bash
+  devloop --project <progetto> measure add pin-auto \
+      --what "[pin] auto = false nell'overlay" \
+      --reason "GHSA-3xpr-v9h8-27jh: pin a mano finché i passi sull'host non sono verificati" \
+      --until "fino ai passi sull'host dei merge fino alla testa di main" \
+      --undo "il pin automatico rimesso nell'overlay in una manutenzione a parte"
+  ```
+
+  Una copia in uso di prima di #838 non ha il sottocomando `measure` e lo rifiuta: registrarla
+  al primo pin di una copia che lo ha.
 - Annotare `<sha12 di prima>` per il rollback. `readlink <STATE_DIR>/current` stampa
   `pinned-<sha12 in uso>`. Prima del merge, la copia di prima è `current`. Per scegliere la copia
   dopo il merge, aggiornare il clone con `devloop --project <progetto> fetch`.
@@ -5494,7 +5590,9 @@ la procedura qui sotto aprendo per prima cosa la manutenzione.
 
 L'operatore può riattivare il pin automatico più avanti, in una manutenzione a parte, dopo aver
 verificato i passi sull'host dei merge fino alla testa di `main` secondo la
-[regola generale](#ogni-cambio-con-un-passo-sullhost).
+[regola generale](#ogni-cambio-con-un-passo-sullhost). In quella manutenzione, tolta la misura
+dall'overlay, chiude anche la sua registrazione con `devloop --project <progetto> measure close
+pin-auto`: fino ad allora `devloop status` e il riepilogo la ricordano.
 
 Se un passo fallisce prima della chiusura, lasciare aperta la manutenzione. Se `maintenance end`
 fallisce con il messaggio «la manutenzione è tolta, il servizio no», prima di intervenire

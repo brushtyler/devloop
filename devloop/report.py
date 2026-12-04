@@ -45,7 +45,10 @@ activity. An archive is recognized only when the dispatcher wrote it: a second r
 repeated after a failure, edits it instead of writing another. An archive written while a turn of
 its day was still open says so (``open: true``): every publication generates that day again and
 edits the archive if the records changed, until no turn of the day is open. ``devloop run`` publishes at the
-end of a tick, at most every ``[report] interval`` minutes (``AutoReport``).
+end of a tick, at most every ``[report] interval`` minutes (``AutoReport``); during the pause of
+the operator, when no tick runs, ``devloop measure check`` of the periodic check of the host does
+it, with the same interval (#838). Today's section ends with the temporary measures in force
+(``measures.markdown``): what, since when, why, until when and how each is removed.
 
 The texts are in the project's ``language`` (#635, ``TEXTS``): Italian or English, English for a
 language without translation. The records and their markers are the same in every language, and
@@ -62,6 +65,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import measures
 from .apps import COORDINATOR, DISPATCHER
 from .i18n import ENGLISH, Catalog
 from .markdown import dispatcher_header, publishable, read_marker
@@ -696,8 +700,9 @@ class Publisher:
     ``language``: the project's, of the texts (#635)."""
 
     def __init__(self, gh, trust, repo, issue, *, agents=(), log=print, clock=time.time,
-                 lock=None, language=ENGLISH):
+                 lock=None, language=ENGLISH, measures=None):
         self.agents = tuple(agents)
+        self.measures = measures
         self.language = language
         self.gh = gh
         self.trust = trust
@@ -756,8 +761,23 @@ class Publisher:
     def _today_section(self, summary):
         t = TEXTS.texts(self.language)
         stamp = time.strftime('%H:%M', time.gmtime(self._clock()))
+        section = self._measures_section()
         return (dispatcher_header() + f'\n{t("today_heading")}: {summary.day} (UTC)\n\n'
-                + t('today_intro', stamp=stamp) + '\n\n' + render(summary))
+                + t('today_intro', stamp=stamp) + '\n\n' + render(summary)
+                + (f'\n\n{section}' if section else ''))
+
+    def _measures_section(self):
+        """The temporary measures in force (#838), from ``measures`` (a callable: the section in
+        Markdown), '' without it; a registry that cannot be read is a line of the log, and the
+        summary goes out without the section."""
+        if self.measures is None:
+            return ''
+        try:
+            return self.measures()
+        except Exception as exc:  # the summary of the day does not depend on the registry
+            self.log(f'report: the temporary measures are not shown ({type(exc).__name__}: '
+                     f'{exc})')
+            return ''
 
     def publish(self, day=None):
         """Publish the summary of ``day`` (default: today). Today's goes to the body, after the
@@ -881,6 +901,9 @@ def build(cfg, gh, trust, state_dir, *, log):
     """The ``Publisher`` of ``[report] issue``, or None when no issue is configured."""
     if not cfg.report.issue:
         return None
+
+    def section():  # the temporary measures of the state_dir (#838)
+        return measures.markdown(measures.active(cfg, state_dir), cfg.language, time.time())
     return Publisher(gh, trust, cfg.repo, cfg.report.issue, agents=cfg.review_keys(), log=log,
-                     lock=Path(state_dir) / LOCK_FILE, language=cfg.language)
+                     lock=Path(state_dir) / LOCK_FILE, language=cfg.language, measures=section)
 
