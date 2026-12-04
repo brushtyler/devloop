@@ -151,7 +151,7 @@ class DeniedRecordTests(Base):
         self.assertNotIn('denied_permission', turns[1][0])
         target = agents.denied_target('agy', COMMAND_ENVELOPE)
         self.assertIn(f'agy: model {NEON} denied the "command" permission (command '
-                      f'`{COMMAND}`; {target}); retrying once', log)
+                      f'`{COMMAND}`, outside the allowed prefixes; {target}); retrying once', log)
 
     def test_without_the_command_nothing_is_made_up(self):
         cli = SequenceCLI(gemini_4_neon_high=[(0, DENIED_ENVELOPE, JETSKI)])
@@ -161,8 +161,9 @@ class DeniedRecordTests(Base):
         self.assertNotIn('Comando negato', turns[0][1])
         # The denial is still recorded, for the daily summary to count it.
         self.assertEqual(turns[0][0]['denied_permission'], 'command')
-        self.assertIn(f'agy: model {NEON} denied the "command" permission '
-                      f'({DENIED[1:-1]}); retrying once', log)
+        # The log says so in words (#836): agy 1.5 names the action, not the command line.
+        self.assertIn(f'agy: model {NEON} denied the "command" permission (command not '
+                      f'reported by agy; {DENIED[1:-1]}); retrying once', log)
 
     def test_the_daily_summary_counts_the_denials_per_model(self):
         # Issue #479, point 3: Neon denied twice (the second time without the command), then
@@ -184,6 +185,58 @@ class DeniedRecordTests(Base):
         self.assertEqual(out.denied, {neon: 2, hydrogen: 1})
         self.assertIn(f'- Permessi negati per modello: 3 (`{hydrogen}`: 1, `{neon}`: 2)',
                       report.render(out))
+
+
+def envelope(command):
+    """An agy envelope whose denied action carries ``command``, as a later agy may report it."""
+    return json.dumps({'status': 'SUCCESS', 'response': '', 'denied_actions': [
+        {'action': 'command', 'display_name': 'Bash', 'args': {'command': command}}]})
+
+
+class DeniedClassTests(Base):
+    """#836: the log says how the denied command reads against the prefixes of ``--settings``:
+    outside them (the prompt is not followed), or starting with one (the list, or agy, is at
+    fault); with no command reported, it says that agy reported none."""
+
+    def test_the_class_of_a_command(self):
+        agy = CFG.agent('agy')
+        self.assertEqual(agents.denied_class(agy, 'review', 'ls -la'),
+                         'outside the allowed prefixes')
+        self.assertEqual(agents.denied_class(agy, 'review', 'python3 -m unittest -q tests'),
+                         'starts with an allowed prefix')
+        self.assertEqual(agents.denied_class(agy, 'review', 'git diff main | head'),
+                         'starts with an allowed prefix, chained with other commands')
+        self.assertEqual(agents.denied_class(agy, 'review', 'python3 -m unittestx'),
+                         'outside the allowed prefixes')  # word by word, as the settings
+        for command in (None, ''):
+            self.assertEqual(agents.denied_class(agy, 'review', command), '')
+        self.assertEqual(agents.denied_class(CFG.agent('codex'), 'review', 'ls'), '')
+
+    def test_the_log_classifies_the_command_of_a_fake_agy(self):
+        allowed = 'python3 -m unittest discover -s tests -p test_x.py'
+        cases = ((allowed, 'starts with an allowed prefix'),
+                 ('git diff main && cat x.log',
+                  'starts with an allowed prefix, chained with other commands'),
+                 ('cat x.log', 'outside the allowed prefixes'))
+        for command, kind in cases:
+            with self.subTest(command=command):
+                out = envelope(command)
+                cli = SequenceCLI(gemini_4_neon_high=[(0, out, JETSKI)])
+                turns, log = self.records(cli)
+                self.assertEqual(turns[0][0]['denied_command'], command)
+                self.assertIn(f'agy: model {NEON} denied the "command" permission (command '
+                              f'`{command}`, {kind}; {agents.denied_target("agy", out)}); '
+                              'retrying once', log)
+
+    def test_the_class_is_of_the_mode_of_the_turn(self):
+        # A prefix of the review turns only: outside the list of a turn that writes.
+        agy = config.parse_config(with_agent('agy', review_commands=['git diff'],
+                                             write_commands=['python3 -m unittest'])
+                                  ).agent('agy')
+        self.assertEqual(agents.denied_class(agy, 'review', 'git diff'),
+                         'starts with an allowed prefix')
+        self.assertEqual(agents.denied_class(agy, 'write', 'git diff'),
+                         'outside the allowed prefixes')
 
 
 class RetryPromptTests(Base):

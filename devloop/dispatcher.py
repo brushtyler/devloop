@@ -221,8 +221,8 @@ from . import agentlabels
 from .agentchoice import (in_effect, mismatch_lines, pr_changes, pr_implementer,
                           pr_implementers, replaced_profiles)
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
-                     PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
-                     turn_effort)
+                     PermissionDenied, TurnCancelled, background_unfinished, denied_class,
+                     denied_retry_note, turn_effort)
 from .apps import COORDINATOR, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
 from .authorization import (AUTHORIZE, AUTHORIZE_COMMAND, authorize_arguments, changed_since,
                             text_hash, valid_authorization)
@@ -4268,15 +4268,20 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self.log(f'  #{number}: {turn} reconciled as {outcome} by {login} (comment {ident})'
                  if applied else f'  #{number}: {turn} already reconciled as {outcome}')
 
-    def _permission_denied(self, candidate, exc, retry):
+    def _permission_denied(self, candidate, exc, retry, mode):
         """Log an agy turn stopped on a denied permission (``PermissionDenied``, #180) with the
-        permission and its target, preceded by the command when agy reports it (#479). Returns
-        None when ``retry``, the turn being run once more; otherwise the error to escalate,
-        which names the permission denied again, the model and what was denied: the command, or
+        permission and its target, preceded by the command when agy reports it (#479), with how
+        it reads against the prefixes of the turn's ``--settings`` (``denied_class``, #836), or
+        by ``command not reported by agy`` for a denied command agy does not name. Returns None
+        when ``retry``, the turn being run once more; otherwise the error to escalate, which
+        names the permission denied again, the model and what was denied: the command, or
         ``command not reported by agy`` (#319)."""
         target = exc.target or 'target not reported by agy'
         if exc.command:
-            target = f'command `{exc.command}`; {target}'
+            target = (f'command `{exc.command}`, '
+                      f'{denied_class(candidate, mode, exc.command)}; {target}')
+        elif exc.permission == 'command':
+            target = f'command not reported by agy; {target}'
         if retry:
             self.log(f'  {candidate.key}: model {candidate.model} denied the '
                      f'"{exc.permission}" permission ({target}); retrying once')
@@ -4475,7 +4480,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             except PermissionDenied as exc:
                 self._close_turn(entry, 'failure', exc)
                 error = self._permission_denied(candidate, exc,
-                                                retry=candidate.model not in retried)
+                                                retry=candidate.model not in retried, mode=mode)
                 if error is None:
                     retried[candidate.model] = exc
                     models.left.insert(0, candidate)

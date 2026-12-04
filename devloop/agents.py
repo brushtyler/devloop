@@ -634,6 +634,22 @@ def admits_command(agent, mode, command):
         and (every or any(_bash_match(rule, part) for rule in allow)) for part in parts)
 
 
+def denied_class(agent, mode, command):
+    """How the command headless agy denied (``command``, as ``denied_command`` gives it) reads
+    against the prefixes of the turn's ``--settings`` (#836), for the dispatcher's log: ``outside
+    the allowed prefixes``, a command the prompt forbids; ``starts with an allowed prefix``, a
+    command the list should admit, so a defect of that list or of agy; ``chained with other
+    commands`` added when the line holds more than one command (``_shell_commands``), which agy
+    may judge one by one. '' without a command, or for an agent with no list of prefixes."""
+    if not command or agent.kind != 'agy':
+        return ''
+    if not admits_command(agent, mode, command):
+        return 'outside the allowed prefixes'
+    if len(_shell_commands(command)) > 1:
+        return 'starts with an allowed prefix, chained with other commands'
+    return 'starts with an allowed prefix'
+
+
 def command_key(agent, mode):
     """The key of the configuration that says which commands a turn of ``agent`` in ``mode``
     may run (#697), '' for an agent without a list (``admits_command``)."""
