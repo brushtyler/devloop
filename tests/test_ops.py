@@ -8229,6 +8229,42 @@ class CheckHostTests(OpsTestCase):
         self.assertIn(f'  [dry-run] sudo -u {ME} -H -- tmux has-session -t =devloop-supervisor; '
                       f'se è aperta, il battito {self.box}/heartbeat/supervisor\n', section)
 
+    def test_a_role_stopped_by_the_operator_is_no_error(self):
+        # #819: the coordinator turned on without its session stays an error, but after
+        # `devloop role stop` (#753, rest/coordinator.stopped of root) the closed session is the
+        # choice of the operator, read as the watchdog of the roles reads it.
+        self.sessions.write_text('')
+        error = (f'  ERRORE: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
+                 'coordinator è acceso ([roles.coordinator]) ma non gira con start-role.sh')
+        section = self.sessions_section(coordinator=True)
+        self.assertIn(error, section)
+        at = int(time.time()) - 600
+        beat = self.box / 'heartbeat/coordinator'
+        beat.write_text(f'{at - 60} 600\n')
+        stop = operator_stop(self, self.box / 'rest', 'coordinator', at)
+        since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))
+        section = self.sessions_section()
+        self.assertIn(f'  ok: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
+                      "coordinator è fermo per ordine dell'operatore (devloop role stop) dal "
+                      f'{since}, non caduto; si riavvia con devloop role start coordinator\n',
+                      section)
+        self.assertNotIn('ERRORE', section)
+        # A stop older than the last heartbeat is of a role started again by hand after it, as
+        # for the watchdog: the error, as before.
+        beat.write_text(f'{at + 60} 600\n')
+        self.assertIn(error, self.sessions_section())
+        # A stop not of root is no stop.
+        beat.write_text(f'{at - 60} 600\n')
+        self.shim('stat', f'exec {shlex.quote(STAT)} "$@"')
+        self.assertIn(error, self.sessions_section())
+        stop.unlink()
+        # The supervisor stopped by the operator: the same line.
+        operator_stop(self, self.box / 'rest', 'supervisor', at)
+        section = self.sessions_section()
+        self.assertIn(f'  ok: nessuna sessione devloop-supervisor di {ME}: il supervisor è fermo '
+                      "per ordine dell'operatore (devloop role stop) dal ", section)
+        self.assertIn(error, section)
+
     def repository_section(self, *args):
         """check-host.sh with ``args``: its exit code and its step on the managed repository
         (#718)."""
