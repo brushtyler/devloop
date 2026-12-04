@@ -3666,10 +3666,11 @@ Come root.
    `git@github.com:brushtyler/ssdlc.git`
    `git -C <checkout> remote set-url origin git@github.com:brushtyler/devloop.git`. I
    worktree di devloop condividono il remote del clone. Un altro clone dell'host che nomina
-   ancora il vecchio nome compare qui, e si aggiorna allo stesso modo, come il suo utente:
+   ancora il vecchio nome, nelle home o accanto al checkout dell'operatore (`<checkout>/../*`),
+   compare qui, e si aggiorna allo stesso modo, come il suo utente:
 
    ```bash
-   grep -lE 'github\.com[:/]brushtyler/ssdlc(\.git)?$' /home/*/*/.git/config <checkout>/.git/config
+   grep -lE 'github\.com[:/]brushtyler/ssdlc(\.git)?$' /home/*/*/.git/config <checkout>/../*/.git/config
    ```
 
    Il comando non stampa più nulla quando ogni clone è aggiornato. Poi la lettura dal nome

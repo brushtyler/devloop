@@ -503,6 +503,31 @@ class MigrateTests(unittest.TestCase):
         self.run_block(step.replace('cp -p params.env params.env.prima-rinomina\n', ''))
         self.assertEqual((self.tmp / 'params.env').read_text(encoding='utf-8'), renamed_text)
 
+    def test_the_search_of_the_clones_of_the_old_name(self):
+        # Step 4 looks for the clones that still name the old repository in the homes and next
+        # to the operator's checkout, as before the placeholder of #835: a clone beside the
+        # checkout with the old remote shows, and the search is empty once all are updated.
+        step = block_with(self.commands, 'grep -lE ')
+        homes, beside = self.tmp / 'home', self.tmp / 'operatore'
+        checkout = beside / 'devloop'
+        new = 'https://github.com/brushtyler/devloop.git'
+        clones = {homes / 'devloop/ssdlc': new, homes / 'supervisor/ssdlc': new, checkout: new,
+                  beside / 'altro': 'git@github.com:brushtyler/ssdlc.git'}
+        for clone, url in clones.items():
+            (clone / '.git').mkdir(parents=True)
+            (clone / '.git/config').write_text(f'[remote "origin"]\n\turl = {url}\n')
+        script = runnable(step, replace=(('/home/', f'{homes}/'), ('<checkout>', str(checkout))))
+
+        def search():
+            done = subprocess.run([BASH, '-c', script], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(done.stderr, '')
+            return done.returncode, [Path(p).resolve() for p in done.stdout.splitlines()]
+
+        self.assertEqual(search(), (0, [(beside / 'altro/.git/config').resolve()]))
+        (beside / 'altro/.git/config').write_text(f'[remote "origin"]\n\turl = {new}\n')
+        self.assertEqual(search(), (1, []))
+
 
 if __name__ == '__main__':
     unittest.main()

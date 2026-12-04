@@ -411,6 +411,47 @@ class LayoutTests(unittest.TestCase):
         self.assertIn('(../../ops/README.md)', (ROOT / 'docs/devloop/guide.md').read_text())
 
 
+class InstallationPathsTests(unittest.TestCase):
+    """#835: ops/host/migrate.md and this file name no path of a real installation under root's
+    home, nor a temporary directory of a past step with the old name of the project; the
+    placeholders of migrate.md stand for them, and the documented defaults stay."""
+
+    FILES = ('ops/host/migrate.md', 'tests/test_ops.py')
+    # A path under root's home: /root followed by a name, not the bare prefix of a list.
+    ROOT_HOME = re.compile(r'(?<![\w./-])/root/[\w.-]')
+    # A temporary directory with the old name of the project.
+    OLD_TMP = re.compile(r'(?<![\w./-])(?:/var)?/tmp/[\w./-]*ssdlc')
+
+    def found(self, text):
+        return [m.group(0) for p in (self.ROOT_HOME, self.OLD_TMP) for m in p.finditer(text)]
+
+    def test_no_path_of_the_installation(self):
+        for name in self.FILES:
+            with self.subTest(file=name):
+                self.assertEqual(self.found((ROOT / name).read_text(encoding='utf-8')), [])
+
+    def test_the_check_finds_a_path_put_back(self):
+        # Synthetic paths of both kinds, built in pieces so this file does not contain them.
+        for path in ('/ro' + 'ot/esempio/devloop', '/tm' + 'p/ssdlc' + '-esempio',
+                     '/var/tm' + 'p/esempio/ssdlc'):
+            with self.subTest(path=path):
+                self.assertNotEqual(self.found(f'cd {path}\n`{path}/ops`'), [])
+        # Not the placeholders, the documented defaults, a bare prefix of a list or a file of
+        # the host named root.
+        for text in ('<checkout>/ops/host/setup-devloop.sh', '<tmp>/r3', '<lavoro>/copie',
+                     '/home/devloop/devloop', '$DEVLOOP_HOME', "('/home/', '/ro" + "ot/')",
+                     '/var/spool/cron/crontabs/root', '/tmp/x'):
+            with self.subTest(text=text):
+                self.assertEqual(self.found(text), [])
+
+    def test_the_defaults_and_the_placeholders_stay(self):
+        migrate = (ROOT / 'ops/host/migrate.md').read_text(encoding='utf-8')
+        for kept in ('/home/devloop/devloop', '/home/supervisor/devloop', 'ops/host/',
+                     '**Segnaposto dei comandi.**', '`<checkout>`', '`<lavoro>`', '`<tmp>`'):
+            with self.subTest(kept=kept):
+                self.assertIn(kept, migrate)
+
+
 class R3MigrationGuideTests(unittest.TestCase):
     """ops/host/migrate.md, "Migrazione di R3 su un host attivo" (#452): the order, the user, the
     complete commands of check-equivalence.py and its exit codes. Every path it cites exists: a
@@ -1047,7 +1088,7 @@ class RootStepsGuideTests(unittest.TestCase):
 
     CLONE = '/home/devloop/ssdlc'
     OPERATOR = '<checkout>'
-    SECTIONS =('## Migrazione di R3 su un host attivo',
+    SECTIONS = ('## Migrazione di R3 su un host attivo',
                 '## File delle CLI di root sull\'utente degli agent (#438)',
                 '## Attivazione dell\'utente degli agent (#415)')
     ACTIVATION = '## Attivazione dell\'utente degli agent (#415)'
