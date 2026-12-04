@@ -3542,7 +3542,8 @@ devloop --project <project> measure list
   recorded and closed by hand, with a key of its own, what it is (`--what`) and how it is removed
   (`--undo`); the procedure of `ops/host/migrate.md` that changes it says so. A record not written
   never stops the command: it says how to write it by hand. `measure add` on a measure already
-  recorded completes it: the fields given replace the others, and its start stays.
+  recorded completes it: the fields given replace the others, and its start stays. A measure
+  devloop sees in force shows the start of its state, not the day its record was written.
 - **The end** is a date (`YYYY-MM-DD`, the last day, in UTC, or `YYYY-MM-DDTHH:MMZ`) or a
   condition in words. Only the date is verified; a condition in words (the merge of a PR, the
   steps on the host of an advisory) is reminded until someone closes the record.

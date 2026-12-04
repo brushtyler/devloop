@@ -124,12 +124,31 @@ class ActiveTest(Case):
         self.registry.add('role-stop:coordinator', by='alice',
                           reason='fino alla decisione di #813', until='fino al merge di #813')
         lines = cli.measure_lines(self.cfg, self.state, now=epoch('2026-12-04T00:00:00Z'))
+        # The stop is recorded on 2026-12-03 but began on 2026-11-29: its start is that of its
+        # state, not that of its record.
         self.assertEqual(lines, [
-            'measure pause: the pause of the operator, since 2026-12-03T10:00Z by alice; why: '
-            'manutenzione lunga; until: 2026-12-10; removed with: devloop resume',
             'measure role-stop:coordinator: the coordinator stopped by the operator (role stop), '
-            'since 2026-12-03T10:00Z by alice; why: fino alla decisione di #813; until: fino al '
-            'merge di #813; removed with: devloop role start coordinator'])
+            'since 2026-11-29T08:00Z by alice; why: fino alla decisione di #813; until: fino al '
+            'merge di #813; removed with: devloop role start coordinator',
+            'measure pause: the pause of the operator, since 2026-12-03T10:00Z by alice; why: '
+            'manutenzione lunga; until: 2026-12-10; removed with: devloop resume'])
+
+    def test_completing_the_record_keeps_the_start_of_the_measure(self):
+        (self.rest / 'coordinator.stopped').write_text(
+            f'{epoch("2026-11-29T08:00:00Z")} fermato alice\n')
+        (before,) = measures.active(self.cfg, self.state)
+        self.assertEqual(before.since, epoch('2026-11-29T08:00:00Z'))
+        self.clock.set('2026-12-05T09:00:00Z')
+        self.registry.add('role-stop:coordinator', reason='x', until='2026-12-02')
+        (after,) = measures.active(self.cfg, self.state)
+        self.assertEqual((after.since, after.registered), (epoch('2026-11-29T08:00:00Z'), True))
+        notifier = FakeNotifier()
+        measures.check([after], notifier, 'en', self.clock())
+        self.assertIn('in force since 2026-11-29T08:00Z', notifier.sent[0][1])
+        # A record devloop cannot verify keeps the start of its record.
+        self.registry.add('pin-auto', what='[pin] auto = false')
+        pin = [m for m in measures.active(self.cfg, self.state) if m.key == 'pin-auto'][0]
+        self.assertEqual(pin.since, epoch('2026-12-05T09:00:00Z'))
 
     def test_a_measure_in_force_without_a_record_is_to_complete_never_invented(self):
         (self.rest / 'supervisor.stopped').write_text(
@@ -205,6 +224,21 @@ class SummaryTest(Case):
         self.assertIn("| il coordinatore fermato dall'operatore (role stop) | 2026-12-03T10:00Z "
                       '| *da completare* | *da completare* | `devloop role start coordinator` |',
                       gh.body)
+
+    def test_completing_the_record_keeps_the_start_in_the_summary(self):
+        (self.rest / 'coordinator.stopped').write_text(
+            f'{epoch("2026-11-29T08:00:00Z")} fermato alice\n')
+        self.registry.add('role-stop:coordinator', reason='fino alla decisione di #813',
+                          until='fino al merge di #813')
+        cfg = dataclasses.replace(self.cfg, report=ReportPolicy(issue=ISSUE))
+        gh = ReportGH(self.clock)
+        simulated_day(gh)
+        publisher = report.build(cfg, gh, TRUST, self.state, log=lambda line: None)
+        publisher._clock = self.clock
+        publisher.publish()
+        self.assertIn("| il coordinatore fermato dall'operatore (role stop) | 2026-11-29T08:00Z "
+                      '| fino alla decisione di #813 | fino al merge di #813 '
+                      '| `devloop role start coordinator` |', gh.body)
 
     def test_without_measures_no_section_and_a_broken_registry_does_not_stop_the_summary(self):
         cfg = dataclasses.replace(self.cfg, report=ReportPolicy(issue=ISSUE))

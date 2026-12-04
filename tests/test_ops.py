@@ -1623,6 +1623,30 @@ class CliConfigMigrationGuideTests(unittest.TestCase):
                             r"[^.!?]*\bdai (?:suoi )?file\b",
                             'The host agent must not infer the handover details from files')
 
+    def test_turning_off_the_auto_pin_is_recorded_as_a_temporary_measure(self):
+        # #838: the procedure that turns [pin] auto off says how to record it, with its why and
+        # its end, and how to close the record when the auto pin is turned on again.
+        add = f'{self.HOST} measure add pin-auto'
+        close = f'{self.HOST} measure close pin-auto'
+        main = self.prose.split(self.MAIN, 1)[-1]
+        self.assert_in_order(main, self.START, add, self.CURRENT, self.PIN)
+        main = main.split(self.START, 1)[1]
+        self.assert_in_order(main, self.AUTO_OFF, add)
+        command = main.split(add, 1)[1].split('```', 1)[0]
+        for option in ('--what', '--reason', '--until', '--undo'):
+            self.assertRegex(command, rf'{option} "[^"]+"',
+                             f'The record of [pin] auto must give {option}')
+        self.assertIn('GHSA-3xpr-v9h8-27jh', command)
+        self.assertRegex(main.split(add, 1)[0].rsplit(self.AUTO_OFF, 1)[1],
+                         r'(?i)\bregistra\w*\b[^.!?]*\bmisura temporanea\b[^.!?]*\bmotivo\b'
+                         r'[^.!?]*\bfine\b',
+                         'The procedure must say to record the measure with its why and end')
+        self.assertIn('riattivare il pin automatico', main.split(add, 1)[1])
+        reenable = main.split(add, 1)[1].split('riattivare il pin automatico', 1)[1]
+        reenable = re.split(r'(?<=[.!?]) ', reenable, maxsplit=2)
+        self.assertIn(f'`{close}`', ' '.join(reenable[:2]),
+                      'Turning the auto pin on again must close the record of the measure')
+
     def test_main_maintenance_order(self):
         self.assert_in_order(self.prose, self.START, self.CURRENT, self.PIN, self.CLEANUP)
         after_start = self.prose.split(self.START, 1)[1].split(self.CURRENT, 1)[0]

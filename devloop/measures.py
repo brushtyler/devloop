@@ -17,7 +17,8 @@ overlay, which stays the operator's. ``devloop measure add`` records or complete
 ``active`` joins the registry with the state of the measures devloop can read (``effective``):
 the pause and the roles stopped in ``[run] rest_dir``, the coordinator turned off by ``role
 disable`` (no ``[roles.coordinator]``, and the latest copy of the overlay the host command saved
-for the coordinator is that of a ``disable``). A measure in force without a record is shown with
+for the coordinator is that of a ``disable``). A measure devloop sees in force is shown with the
+start of its state, not that of its record. A measure in force without a record is shown with
 its why and its end "to complete", never invented; a record whose measure devloop sees removed
 is shown as no longer in force, until someone closes it.
 
@@ -311,15 +312,18 @@ def effective(cfg, state_dir):
 
 def active(cfg, state_dir, entries=None):
     """The measures to show, oldest first: those of the registry (``entries``, default: read from
-    ``state_dir``) and those devloop sees in force without a record."""
+    ``state_dir``) and those devloop sees in force without a record. A measure devloop sees in
+    force starts when its state says, not when its record was written: completing its why and its
+    end later does not move its start."""
     if entries is None:
         entries = Registry(state_dir).entries()
     found, known = effective(cfg, state_dir)
     measures = []
     for key, record in entries.items():
         until_at = record.get('until_at')
+        since = found[key][0] if key in found else _int(record.get('since'))
         measures.append(Measure(
-            key=key, since=_int(record.get('since')), by=str(record.get('by') or ''),
+            key=key, since=since, by=str(record.get('by') or ''),
             reason=_str(record.get('reason')), until=_str(record.get('until')),
             until_at=_int(until_at), what=_str(record.get('what')),
             undo=_str(record.get('undo')), registered=True,
