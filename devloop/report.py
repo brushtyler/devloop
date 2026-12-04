@@ -48,7 +48,9 @@ edits the archive if the records changed, until no turn of the day is open. ``de
 end of a tick, at most every ``[report] interval`` minutes (``AutoReport``); during the pause of
 the operator, when no tick runs, ``devloop measure check`` of the periodic check of the host does
 it, with the same interval (#838). Today's section ends with the temporary measures in force
-(``measures.markdown``): what, since when, why, until when and how each is removed.
+(``measures.markdown``): what, since when, why, until when and how each is removed; with those
+of the state_dir, the holds, the capacity limits and the rounds granted it reads on GitHub
+(#845, ``github_measures``).
 
 The texts are in the project's ``language`` (#635, ``TEXTS``): Italian or English, English for a
 language without translation. The records and their markers are the same in every language, and
@@ -65,7 +67,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import measures
+from . import github_measures, measures
 from .apps import COORDINATOR, DISPATCHER
 from .i18n import ENGLISH, Catalog
 from .markdown import dispatcher_header, publishable, read_marker
@@ -902,8 +904,15 @@ def build(cfg, gh, trust, state_dir, *, log):
     if not cfg.report.issue:
         return None
 
-    def section():  # the temporary measures of the state_dir (#838)
-        return measures.markdown(measures.active(cfg, state_dir), cfg.language, time.time())
+    def section():  # the temporary measures of the state_dir (#838) and of GitHub (#845)
+        now = time.time()
+        try:
+            observed = github_measures.read(cfg, gh, trust, now, log=log)
+        except Exception as exc:  # those of the state_dir are shown all the same
+            log(f'report: the measures on GitHub are not shown ({type(exc).__name__}: {exc})')
+            observed = None
+        return measures.markdown(measures.active(cfg, state_dir, observed=observed),
+                                 cfg.language, now)
     return Publisher(gh, trust, cfg.repo, cfg.report.issue, agents=cfg.review_keys(), log=log,
                      lock=Path(state_dir) / LOCK_FILE, language=cfg.language, measures=section)
 

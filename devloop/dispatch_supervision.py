@@ -854,6 +854,48 @@ def _epoch(stamp):
         return None
 
 
+def capacity_limits(cfg, records, now, log):
+    """The temporary capacity limits in force: ``{key: {value, until, by, reason, at}}``, from
+    ``records``, the dispatcher's ``supervision`` records of ``[report] issue``, oldest first,
+    each with the time of its comment (``(record, created_at)``). Each limit comes from the
+    record of a ``capacity`` command it ``granted``; for each key the latest grant replaces the
+    earlier ones, and is in force until its ``until``. A grant whose value is above the cap the
+    configuration sets now (lowered after the grant) is not applied; for a grant of the
+    coordinator's identity the cap is the code's (``MAX_CAPACITY``, #611), never the lower one
+    of ``[delegations]``. A grant of the coordinator's identity (``role: coordinator``, #595)
+    counts only with ``[roles.coordinator]`` on, any other only with ``[delegations] capacity``
+    on: turning either off revokes its grants. The latest grant of a key is chosen first, and
+    only then checked: one that does not apply leaves the configured value, never an earlier
+    grant it replaced. ``reason`` and ``at`` (the time of the grant) only describe the limit
+    among the temporary measures (#845): a tick plans with ``value`` alone."""
+    rules = cfg.delegations
+    latest, roles = {}, {}
+    for record, at in records:
+        if record.get('command') != CAPACITY or record.get('outcome') != 'granted':
+            continue
+        key, value, until = record.get('setting'), record.get('value'), record.get('until')
+        if (rules.capacity_cap(key) is not None and isinstance(value, int)
+                and not isinstance(value, bool) and _epoch(until) is not None):
+            latest[key] = {'value': value, 'until': until, 'by': record.get('by'),
+                           'reason': record.get('reason'), 'at': at}
+            roles[key] = record.get('role') == COORDINATOR
+    limits = {}
+    for key, limit in latest.items():
+        if _epoch(limit['until']) <= now:
+            continue
+        if not (cfg.coordinator is not None if roles[key] else rules.capacity):
+            log(f'capacity: {key} = {limit["value"]} by {limit["by"]} is not applied: its '
+                'delegation is off')
+            continue
+        cap = MAX_CAPACITY[key] if roles[key] else rules.capacity_cap(key)
+        if not 1 <= limit['value'] <= cap:
+            log(f'capacity: {key} = {limit["value"]} is above the cap of the '
+                f'{"code" if roles[key] else "configuration"} ({cap}): not applied')
+            continue
+        limits[key] = limit
+    return limits
+
+
 def merge_command(body):
     """The hold or release command of a comment (#172): ``(event, reason)`` when the first line
     after the attribution header is ``/devloop hold <reason>`` or ``/devloop release``,
@@ -2150,42 +2192,11 @@ class SupervisionMixin:
 
     def _capacity_limits(self, comments):
         """The temporary capacity limits in force, from the ``comments`` of ``[report] issue``:
-        ``{key: {value, until, by}}``. Each comes from the dispatcher's ``supervision`` record
-        of a ``capacity`` command it ``granted``; for each key the latest grant replaces the
-        earlier ones, and is in force until its ``until``. A grant whose value is above the cap
-        the configuration sets now (lowered after the grant) is not applied; for a grant of the
-        coordinator's identity the cap is the code's (``MAX_CAPACITY``, #611), never the lower
-        one of ``[delegations]``. A grant of the
-        coordinator's identity (``role: coordinator``, #595) counts only with
-        ``[roles.coordinator]`` on, any other only with ``[delegations] capacity`` on: turning
-        either off revokes its grants. The latest grant of a key is chosen first, and only then
-        checked: one that does not apply leaves the configured value, never an earlier grant it
-        replaced."""
-        rules, now = self.cfg.delegations, self.clock()
-        latest, roles = {}, {}
-        for _, record in self._dispatcher_records(comments, 'supervision'):
-            if record.get('command') != CAPACITY or record.get('outcome') != 'granted':
-                continue
-            key, value, until = record.get('setting'), record.get('value'), record.get('until')
-            if (rules.capacity_cap(key) is not None and isinstance(value, int)
-                    and not isinstance(value, bool) and _epoch(until) is not None):
-                latest[key] = {'value': value, 'until': until, 'by': record.get('by')}
-                roles[key] = record.get('role') == COORDINATOR
-        limits = {}
-        for key, limit in latest.items():
-            if _epoch(limit['until']) <= now:
-                continue
-            if not (self.cfg.coordinator is not None if roles[key] else rules.capacity):
-                self.log(f'capacity: {key} = {limit["value"]} by {limit["by"]} is not applied: '
-                         'its delegation is off')
-                continue
-            cap = MAX_CAPACITY[key] if roles[key] else rules.capacity_cap(key)
-            if not 1 <= limit['value'] <= cap:
-                self.log(f'capacity: {key} = {limit["value"]} is above the cap of the '
-                         f'{"code" if roles[key] else "configuration"} ({cap}): not applied')
-                continue
-            limits[key] = limit
-        return limits
+        with the dispatcher's own ``supervision`` records (``capacity_limits``, the rules)."""
+        return capacity_limits(self.cfg, [(record, comments[position].get('created_at'))
+                                          for position, record in
+                                          self._dispatcher_records(comments, 'supervision')],
+                               self.clock(), self.log)
 
     def _capacity_commands(self, issue, comments):
         """Answer the ``/devloop`` commands written on ``[report] issue`` after the latest one
