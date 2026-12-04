@@ -142,6 +142,18 @@ class InUseTests(unittest.TestCase):
         for copy in self.copies:
             copy.mkdir()
         self.proc = self.tmp / 'proc'
+        self.proc.mkdir()
+        self.mountinfo = self.tmp / 'mountinfo'
+        self.mount_proc('rw')
+
+    def mount_proc(self, options, fstype='proc', point=None):
+        """The ``mountinfo`` read: ``/`` and a ``proc`` at ``point`` (default ``self.proc``) with
+        the superblock ``options``."""
+        point = self.proc if point is None else point
+        self.mountinfo.write_text(
+            '22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n'
+            f'25 22 0:5 / {str(point).replace(" ", chr(92) + "040")} rw,nosuid,nodev,noexec '
+            f'shared:12 - {fstype} {fstype} {options}\n')
 
     def process(self, pid, environ=(), cmdline=(), cwd=None, uid=1000, readable=True):
         entry = self.proc / str(pid)
@@ -156,7 +168,52 @@ class InUseTests(unittest.TestCase):
             os.symlink(cwd, entry / 'cwd')
 
     def in_use(self):
-        return pin.copies_in_use(self.copies, self.proc, uid=1000)
+        return pin.copies_in_use(self.copies, self.proc, uid=1000, mountinfo=self.mountinfo)
+
+    def test_a_proc_with_hidepid_may_hide_a_process_of_the_user(self):
+        """#851: with ``hidepid`` (a unit of the turns, ``ProtectProc=invisible``) a process not
+        dumpable has no entry: what can be read does not tell that a copy is unused."""
+        self.process(1, environ=[f'PYTHONPATH={self.copies[0]}'])
+        for options in ('rw,hidepid=invisible', 'rw,nosuid,hidepid=2', 'rw,hidepid=1',
+                        'rw,hidepid=noaccess', 'rw,hidepid=ptraceable,subset=pid'):
+            with self.subTest(options=options):
+                self.mount_proc(options)
+                self.assertIsNone(self.in_use())
+
+    def test_a_proc_without_hidepid_is_read_as_before(self):
+        self.process(1, environ=[f'PYTHONPATH={self.copies[0]}'])
+        for options in ('rw', 'rw,hidepid=0', 'rw,hidepid=off'):
+            with self.subTest(options=options):
+                self.mount_proc(options)
+                self.assertEqual(self.in_use(), {'pinned-aaa'})
+        self.process(2, cmdline=['ssh-agent'], readable=False)  # not dumpable, still visible
+        self.assertIsNone(self.in_use())
+
+    def test_the_mount_of_proc_is_found_by_its_path(self):
+        """The ``proc`` read is the one mounted at ``proc`` (the last mount there), or the mount
+        that holds it; another ``proc`` with ``hidepid`` does not count."""
+        self.process(1, environ=[f'PYTHONPATH={self.copies[0]}'])
+        self.mount_proc('rw,hidepid=invisible', point=self.tmp / 'other')
+        self.assertEqual(self.in_use(), {'pinned-aaa'})
+        with self.mountinfo.open('a') as f:
+            f.write(f'30 25 0:6 / {self.proc} rw - proc proc rw,hidepid=invisible\n')
+        self.assertIsNone(self.in_use())
+        with self.mountinfo.open('a') as f:
+            f.write(f'31 30 0:7 / {self.proc} rw - proc proc rw\n')
+        self.assertEqual(self.in_use(), {'pinned-aaa'})
+
+    def test_a_path_with_spaces_is_read_from_its_escapes(self):
+        self.proc = self.tmp / 'my proc'
+        self.process(1, environ=[f'PYTHONPATH={self.copies[0]}'])
+        self.mount_proc('rw,hidepid=invisible')
+        self.assertIsNone(self.in_use())
+
+    def test_mount_options_that_cannot_be_read_cannot_tell(self):
+        self.process(1, environ=[f'PYTHONPATH={self.copies[0]}'])
+        self.mountinfo.unlink()
+        self.assertIsNone(self.in_use())
+        self.mountinfo.write_text('garbage\n')
+        self.assertIsNone(self.in_use())
 
     def test_a_process_uses_a_copy_through_its_path_its_command_or_its_directory(self):
         self.process(1, environ=['HOME=/x', f'PYTHONPATH={self.copies[0]}'])
