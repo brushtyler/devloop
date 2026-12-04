@@ -34,7 +34,8 @@ from .context import (_cli_state_refused, _failure_text, _format_conflicts, _for
                       _worktree_config_refused, _worktree_left,
                       docs_diff_section, docs_map_section, docs_review_section, format_ci_summary,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
-                      format_previous_rounds, owner_assessments, prompt_values)
+                      format_previous_rounds, format_readiness_decisions, owner_assessments,
+                      prompt_values)
 from .generated import generated_record, render_generated
 from .github import GitHubError, GitHubUncertain, LogUnreadable, job_id
 from .i18n import ENGLISH, ITALIAN, Catalog
@@ -1297,6 +1298,7 @@ class ActionsMixin:
                            issue_number=pr.issue, issue_title=issue['title'],
                            issue_body=without_attribution(issue.get('body')),
                            operator_decisions=format_operator_decisions(issue['decisions']),
+                           readiness_decisions=format_readiness_decisions(issue['accepted']),
                            pr_body=without_attribution(pr.body),
                            acceptance_criteria=format_criteria(criteria),
                            acceptance_map=format_map(acceptance_map),
