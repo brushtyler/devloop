@@ -21,7 +21,7 @@ from devloop.agentchoice import parse_command
 from devloop.choice import ReviewContext
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHub
-from devloop.planning import Snapshot
+from devloop.planning import Snapshot, plan
 from devloop.policy import agent_profile, describe
 from devloop.review import finding_state, normalize_review, own_open_findings
 from helpers.devloop_fakes import SHA1, FakeGH, at
@@ -613,6 +613,82 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(record['round'], 2)
         self.assertEqual(record['receipt']['reviewers'], [CLAUDE, CODEX])
         self.assertEqual(record['receipt']['choice']['keys'], [CLAUDE, CODEX])
+        self.assertNotIn(cfg.labels.needs_operator, gh.labels[100])
+
+    def left_without_enough(self, provider_quorum, choice):
+        """#815: the level 2 round of the head, reviewed by codex, waits for agy-reviewer, since
+        removed from the pool; no new choice, no rereview, no fix. ``choice``: the set chosen
+        for the PR, recorded by the round and still in effect, or None for the default. ``(d,
+        gh, runner, change, cfg)``, with the tick planning the review of the round."""
+        policy = dataclasses.replace(CFG.review_policy, provider_quorum=provider_quorum)
+        cfg = dataclasses.replace(CFG, reviewers=(CLAUDE, CODEX), review_policy=policy)
+        gh = PRGH()
+        runner = FakeRunner(raw_review('approve'))
+        d = Dispatcher(cfg, gh, FakeWS(), runner, log=lambda m: None,
+                       identities=RoleIdentities(gh))
+        d.ws.diff = [{'path': 'devloop/config.py', 'links': []}]
+        change = the_pr(gh)
+        done = dict(round_record(CODEX, change.head_sha, choice, level=2), summary='s')
+        done['receipt'] = dict(done['receipt'], reviewers=[CODEX, AGY])
+        change.reviews = [done]
+        change.reviewer_choice = choice
+        self.assertTrue(d._open_round(change, change.reviews))
+        self.assertFalse(change.rereview)
+        # The receipt of the round is no longer enough: one of its reviewers is not admitted.
+        self.assertNotIn(AGY, cfg.pool())
+        snap = Snapshot(prs=[change], working_issues=[], ready_issues=[])
+        self.assertEqual([(a.kind, a.number) for a in plan(snap, cfg)], [('review', 100)])
+        return d, gh, runner, change, cfg
+
+    def assert_escalated(self, gh, runner, change, cfg):
+        """No reviewer ran, the PR is the operator's (``review_level``), and the next tick plans
+        nothing for it: it waits with the label, not in silence."""
+        lb = cfg.labels
+        self.assertEqual(runner.calls, [])
+        self.assertIn(lb.needs_operator, gh.labels[100])
+        self.assertNotIn(lb.review, gh.labels[100])
+        policies = [r for _, body in gh.comments if (r := markdown.read_marker(body, 'policy'))]
+        self.assertEqual([(p['event'], p.get('class')) for p in policies],
+                         [('level', 'review_level')])
+        self.assertFalse([r for _, body in gh.comments if markdown.read_marker(body, 'review')])
+        change.labels = set(gh.labels[100])
+        snap = Snapshot(prs=[change], working_issues=[], ready_issues=[])
+        self.assertEqual([a for a in plan(snap, cfg) if a.number == 100], [])
+
+    def test_an_open_round_left_without_enough_and_no_new_choice_escalates(self):
+        # #815, next to the test above: the set chosen for the PR is still codex and agy, and
+        # codex alone is not enough for level 2. The new round would start with fewer reviewers
+        # than the level: the PR goes to the operator.
+        old = dict(self.AGY_SET, keys=[CODEX, AGY])
+        d, gh, runner, change, cfg = self.left_without_enough(True, old)
+        receipt, _ = d._receipt_and_paths(change)
+        self.assertEqual(receipt['reviewers'], [])
+        self.assertEqual(d._select(change, 2, fresh=True)[0], [])
+        d._do_review(change)
+        self.assertEqual(gh.labels[100], {cfg.labels.needs_operator})
+        self.assert_escalated(gh, runner, change, cfg)
+
+    def test_the_same_receipt_of_a_new_round_without_enough_escalates(self):
+        # #815: without provider_quorum and with the default set, the new round chooses as the
+        # open one (``_fresh_receipt`` gives the same receipt): claude-reviewer is the same
+        # agent as the implementer, and codex alone is not enough. The PR goes to the operator.
+        d, gh, runner, change, cfg = self.left_without_enough(False, None)
+        receipt, _ = d._receipt_and_paths(change)
+        self.assertEqual(receipt['reviewers'], [])
+        self.assertIs(d._fresh_receipt(change, receipt), receipt)
+        d._do_review(change)
+        self.assert_escalated(gh, runner, change, cfg)
+
+    def test_an_open_round_left_without_enough_starts_with_the_reviewers_admitted_now(self):
+        # #815: with the default set and provider_quorum, claude and codex, both admitted now,
+        # are enough for level 2: a new round starts with both, with no escalation.
+        d, gh, runner, change, cfg = self.left_without_enough(True, None)
+        d._do_review(change)
+        self.assertEqual([call[0] for call in runner.calls], [CLAUDE])
+        bodies = [body for _, body in gh.comments] + [r['body'] for _, r in gh.native]
+        (record,) = [r for body in bodies if (r := markdown.read_marker(body, 'review'))]
+        self.assertEqual(record['round'], 2)
+        self.assertEqual(record['receipt']['reviewers'], [CLAUDE, CODEX])
         self.assertNotIn(cfg.labels.needs_operator, gh.labels[100])
 
     def test_the_other_prs_do_not_change(self):
