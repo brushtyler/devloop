@@ -50,7 +50,8 @@ the operator, when no tick runs, ``devloop measure check`` of the periodic check
 it, with the same interval (#838). Today's section ends with the temporary measures in force
 (``measures.markdown``): what, since when, why, until when and how each is removed; with those
 of the state_dir, the holds, the capacity limits and the rounds granted it reads on GitHub
-(#845, ``github_measures``).
+(#845, ``github_measures``), and the state of the ends devloop verifies (#846: the merge of a PR,
+the step on the host released).
 
 The texts are in the project's ``language`` (#635, ``TEXTS``): Italian or English, English for a
 language without translation. The records and their markers are the same in every language, and
@@ -911,8 +912,11 @@ def build(cfg, gh, trust, state_dir, *, log):
         except Exception as exc:  # those of the state_dir are shown all the same
             log(f'report: the measures on GitHub are not shown ({type(exc).__name__}: {exc})')
             observed = None
-        return measures.markdown(measures.active(cfg, state_dir, observed=observed),
-                                 cfg.language, now)
+        found = measures.active(cfg, state_dir, observed=observed)
+        # #846: the ends devloop verifies, the merge of a PR and the step on the host released.
+        measures.verify(found, measures.pending_in(state_dir),
+                        github_measures.pr_states(gh, log=log))
+        return measures.markdown(found, cfg.language, now)
     return Publisher(gh, trust, cfg.repo, cfg.report.issue, agents=cfg.review_keys(), log=log,
                      lock=Path(state_dir) / LOCK_FILE, language=cfg.language, measures=section)
 

@@ -1011,7 +1011,8 @@ def run_report(parser, args):
 
 def measure_lines(cfg, state, now=None, gh=None):
     """The lines of ``devloop status`` on the temporary measures in force (#838): with ``gh``,
-    also the holds, the capacity limits and the rounds granted read on GitHub (#845)."""
+    also the holds, the capacity limits and the rounds granted read on GitHub (#845), and the
+    merge of the PRs the ends ``pr-merged:<PR>`` name (#846)."""
     now = time.time() if now is None else now
     observed = (None if gh is None else
                 github_measures.read(cfg, gh, watch.Trust.from_config(cfg), now, log=log))
@@ -1019,17 +1020,40 @@ def measure_lines(cfg, state, now=None, gh=None):
         found = measures.active(cfg, state, observed=observed)
     except measures.MeasureError as exc:
         return [f'measures: {exc}']
+    measures.verify(found, measures.pending_in(state),
+                    None if gh is None else github_measures.pr_states(gh, log=log))
     return measures.status_lines(found, now)
+
+
+def measure_pr_states(cfg):
+    """The reader of the state of the PRs of the ends ``pr-merged:<PR>`` for ``devloop measure
+    check`` (#846, ``github_measures.pr_states``), with the dispatcher's client, made at the
+    first PR to read: without such an end the check does not read GitHub. The client only
+    reads, so it needs no redactor. A key that cannot be read leaves the PRs not readable."""
+    reader = []
+
+    def read(number):
+        if not reader:
+            try:
+                identities = Identities.from_config(cfg)
+            except OSError as exc:
+                log(f'measures: the PRs of the ends cannot be read: GitHub App key: {exc}')
+                reader.append(lambda n: None)
+            else:
+                reader.append(github_measures.pr_states(identities.github(DISPATCHER), log=log))
+        return reader[0](number)
+    return read
 
 
 def run_measure(args):
     """``devloop measure add|close|list|check`` (#838): the registry of the temporary measures of
     the state_dir (``measures``). ``add`` records a measure or completes its record, ``close``
     closes it, ``list`` prints the measures in force; ``check``, from the periodic check of the
-    host, sends the notice of the measures whose end date is past and, during the pause of the
-    operator, publishes the summary of ``[report] issue`` at most every ``[report] interval``
-    minutes. None of them puts on or removes a measure. The exit code, or the message of the
-    error."""
+    host, sends the notice of the measures whose end date is past or whose end devloop verifies
+    is met (#846: ``pr-merged:<PR>``, read on GitHub, and ``host-step:<PR>``, whose step pending
+    it records in the registry) and, during the pause of the operator, publishes the summary of
+    ``[report] issue`` at most every ``[report] interval`` minutes. None of them puts on or
+    removes a measure. The exit code, or the message of the error."""
     try:
         root = main_checkout()
         cfg = load(args, root)
@@ -1043,6 +1067,9 @@ def run_measure(args):
             record, created = registry.add(args.key, by=args.by, reason=args.reason,
                                            until=args.until, what=args.what, undo=args.undo)
             log(f'measure {args.key}: {"recorded" if created else "record updated"}')
+            # #846: a step on the host its end names, pending now, is seen pending at once.
+            if args.key in measures.observe(registry, measures.pending_in(state)):
+                log(f'measure {args.key}: the step on the host of its end is pending now')
             missing = [name for name in ('reason', 'until') if name not in record]
             if missing:
                 log(f'measure {args.key}: {" and ".join(missing)} to complete: devloop measure '
@@ -1054,14 +1081,20 @@ def run_measure(args):
             else:
                 log(f'measure {args.key}: record closed')
             return 0
+        pending = measures.pending_in(state)
+        if command == 'check':
+            # #846: the steps on the host the ends name, seen pending by this periodic check.
+            measures.observe(registry, pending)
         found = measures.active(cfg, state)
     except measures.MeasureError as exc:
         return f'devloop: measure: {exc}'
     now = time.time()
     if command == 'list':
+        measures.verify(found, pending)  # without GitHub: the merges stay not verified
         for line in measures.status_lines(found, now) or ['no temporary measure in force']:
             log(line)
         return 0
+    measures.verify(found, pending, measure_pr_states(cfg))
     measures.check(found, notify.from_config(cfg, state, log=log), cfg.language, now)
     report_in_pause(cfg, state)
     return 0
@@ -1414,7 +1447,10 @@ def main(argv=None):
                                      'the overlay changed by hand')
     add_cmd.add_argument('--reason', help='why the measure is in force')
     add_cmd.add_argument('--until', help='until when: a date (YYYY-MM-DD, the last day, or '
-                                         'YYYY-MM-DDTHH:MMZ), or a condition in words')
+                                         'YYYY-MM-DDTHH:MMZ), pr-merged:<PR> (the merge of the '
+                                         'PR), host-step:<PR> (the step on the host of the '
+                                         'merged PR, seen pending, released), or a condition in '
+                                         'words')
     add_cmd.add_argument('--what', help='what the measure is (a key other than those of the '
                                         'host command and of GitHub)')
     add_cmd.add_argument('--undo', help='how the measure is removed (a key other than those of '
@@ -1424,7 +1460,8 @@ def main(argv=None):
                                                      'removed: it removes nothing itself')
     close_cmd.add_argument('key')
     measure_sub.add_parser('list', help='the measures in force, with their record')
-    measure_sub.add_parser('check', help='the notice of the measures whose end date is past, and '
+    measure_sub.add_parser('check', help='the notice of the measures whose end date is past or '
+                                         'whose verified end is met, and '
                                          'during the pause the summary of [report] issue (the '
                                          'periodic check of the host)')
     argv = sys.argv[1:] if argv is None else list(argv)

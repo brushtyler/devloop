@@ -26,13 +26,26 @@ With #845 ``active`` also joins the holds, the capacity limits and the rounds gr
 ``github_measures.read`` finds on GitHub (``OBSERVED``): their why and their end come from their
 own record, the registry completes them, and their state is known only when GitHub was read.
 
-The end is a date (``YYYY-MM-DD``, the last day, in UTC, or ``YYYY-MM-DDTHH:MMZ``) or a condition
-written in words ("until the merge of #N"). Only the date is verified: once it is past, ``devloop
-measure check`` (the periodic check of the host, ``devloop-maintenance@<project>.timer``, also
-during the pause) sends a notice to the operator with ``devloop notify``, once per interval of
-``[notify]`` while the measure stays: a notice, never a restore. A condition in words is reminded
-in ``devloop status`` and in the summary of ``[report] issue`` until someone closes it. Closing a
-record grants and revokes nothing: removing a measure stays an act of the operator.
+The end is a date (``YYYY-MM-DD``, the last day, in UTC, or ``YYYY-MM-DDTHH:MMZ``), a condition
+devloop verifies (#846, ``CONDITION``), or a condition written in words ("until the merge of #N").
+The conditions devloop verifies:
+
+- ``pr-merged:<PR>``: the merge of that PR, read on GitHub. Only a merged PR meets it: a PR
+  closed without merge does not, nor does an issue closed;
+- ``host-step:<PR>``: the release of the step on the host of that merged PR, which holds the
+  auto-pin (``pin.held``). It is met only when devloop saw that step pending (``observe``: the
+  hold of the merged PR, recorded in the registry as ``SEEN``) and no longer sees it: a step
+  never seen pending is not proof that it was done (with ``[pin] auto`` off no step holds).
+
+A reference devloop cannot read (GitHub not read, a PR it cannot read, the holds of the auto-pin
+not readable, a step never seen pending) stays *not verified* and is shown as such (``verify``).
+
+Once a date is past or a condition is met, ``devloop measure check`` (the periodic check of the
+host, ``devloop-maintenance@<project>.timer``, also during the pause) sends a notice to the
+operator with ``devloop notify``, once per interval of ``[notify]`` while the measure stays: a
+notice, never a restore. A condition in words is reminded in ``devloop status`` and in the
+summary of ``[report] issue`` until someone closes it. Closing a record grants and revokes
+nothing: removing a measure stays an act of the operator.
 """
 
 import calendar
@@ -46,6 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .i18n import ENGLISH, Catalog
+from .pin import held, merge_known
 from .rest import _root_file, operator_pause
 
 REGISTRY = 'measures.json'
@@ -58,6 +72,17 @@ AUTHOR = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 TEXT_MAX = 300
 DAY = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})')
 INSTANT = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?Z')
+# The ends devloop verifies besides a date (#846): the merge of a PR, and the release of the step
+# on the host of a merged PR that devloop saw holding the auto-pin. The ``#`` is optional, and
+# not recorded.
+PR_MERGED = 'pr-merged'
+HOST_STEP = 'host-step'
+CONDITION = re.compile(r'(pr-merged|host-step):#?([1-9][0-9]{0,8})')
+# The field of a record whose end is ``host-step:<PR>``: when devloop first saw that step pending.
+SEEN = 'host_step_seen'
+# The state of a condition (``verify``): met, not met yet, its PR closed without merge, or not
+# verified (with the reason, ``Measure.note``).
+MET, WAITING, CLOSED, UNVERIFIED = 'met', 'waiting', 'closed', 'unverified'
 # The measures of the devloop command of the host, with the command that removes them.
 PAUSE = 'pause'
 ROLE_STOP = 'role-stop:'
@@ -110,6 +135,21 @@ TEXTS = Catalog(
                     '{until}, now past: it stays in force until the operator removes it '
                     '({undo}), and the record closes with devloop measure close {name}. '
                     'Why: {reason}.'),
+        'met': ('The temporary measure "{what}", in force since {since}, had as its end {until}, '
+                'now come: it stays in force until the operator removes it ({undo}), and the '
+                'record closes with devloop measure close {name}. Why: {reason}.'),
+        'end_pr-merged': 'the merge of PR #{number}',
+        'end_host-step': 'the release of the step on the host of PR #{number}',
+        'state_met': '**met**',
+        'state_waiting': '*not met yet*',
+        'state_closed': '*PR closed without merge: not met*',
+        'state_unverified': '*not verified*: {note}',
+        'note_github': 'GitHub not read',
+        'note_pr': 'the PR cannot be read',
+        'note_holds': 'the holds of the auto-pin cannot be read',
+        'note_never_seen': 'devloop never saw its step pending',
+        'note_step_unsure': ('its step still holds the auto-pin, but the merge of its hold '
+                             'cannot be read or is not certain'),
     },
     it={
         'what_pause': "la pausa dell'operatore",
@@ -137,6 +177,21 @@ TEXTS = Catalog(
                     "{until}, ormai passata: resta in vigore finché l'operatore non la toglie "
                     '({undo}), e il registro si chiude con devloop measure close {name}. '
                     'Motivo: {reason}.'),
+        'met': ('La misura temporanea «{what}», in vigore dal {since}, aveva come fine {until}, '
+                "ora avvenuto: resta in vigore finché l'operatore non la toglie ({undo}), e il "
+                'registro si chiude con devloop measure close {name}. Motivo: {reason}.'),
+        'end_pr-merged': 'il merge della PR #{number}',
+        'end_host-step': "il rilascio del passo sull'host della PR #{number}",
+        'state_met': '**avvenuta**',
+        'state_waiting': '*non ancora*',
+        'state_closed': '*PR chiusa senza merge: non avvenuta*',
+        'state_unverified': '*non verificata*: {note}',
+        'note_github': 'GitHub non letto',
+        'note_pr': 'la PR non si legge',
+        'note_holds': "i trattenimenti dell'auto-pin non si leggono",
+        'note_never_seen': 'devloop non ha mai visto il suo passo in sospeso',
+        'note_step_unsure': ("il suo passo trattiene ancora l'auto-pin, ma il merge del "
+                             'trattenimento non si legge o non è certo'),
     })
 
 
@@ -157,10 +212,16 @@ def check_text(value, name):
 
 def parse_until(text):
     """The end ``text`` and the time it is past (seconds since the epoch), or None for a
-    condition in words: a day ``YYYY-MM-DD`` is the last day, past at the start of the next UTC
-    day; ``YYYY-MM-DDTHH:MM[:SS]Z`` an instant. A date that does not exist is a
-    ``MeasureError``."""
+    condition: a day ``YYYY-MM-DD`` is the last day, past at the start of the next UTC day;
+    ``YYYY-MM-DDTHH:MM[:SS]Z`` an instant. A condition devloop verifies (``CONDITION``) is
+    written without its ``#``. A date that does not exist, or a ``pr-merged:`` or ``host-step:``
+    without a PR number, is a ``MeasureError``."""
     text = check_text(text, 'until')
+    match = CONDITION.fullmatch(text)
+    if match:
+        return f'{match.group(1)}:{match.group(2)}', None
+    if ':' in text and text.split(':', 1)[0] in (PR_MERGED, HOST_STEP):
+        raise MeasureError(f'until: {text} is not {PR_MERGED}:<PR> nor {HOST_STEP}:<PR>')
     day, instant = DAY.fullmatch(text), INSTANT.fullmatch(text)
     try:
         if day:
@@ -172,6 +233,13 @@ def parse_until(text):
     except ValueError:
         raise MeasureError(f'until: {text} is not a date') from None
     return text, None
+
+
+def condition(until):
+    """``(kind, number)`` of an end devloop verifies (``CONDITION``: ``PR_MERGED`` or
+    ``HOST_STEP``, and the PR), or None for a date or a condition in words."""
+    match = CONDITION.fullmatch(until or '')
+    return (match.group(1), int(match.group(2))) if match else None
 
 
 def stamp(seconds):
@@ -277,6 +345,9 @@ class Registry:
             if created and not known and 'what' not in fields:
                 raise MeasureError(f'{key} is new: say what it is with --what')
             record = entries.get(key, {'since': int(self.clock())})
+            if 'until' in fields and fields['until'] != record.get('until'):
+                # Another end: what devloop saw of the step of the earlier one does not count.
+                record.pop(SEEN, None)
             record.update(fields)
             record['by'] = by
             entries[key] = record
@@ -284,6 +355,22 @@ class Registry:
         finally:
             os.close(fd)
         return record, created
+
+    def see(self, key, until):
+        """Record that devloop sees pending the step on the host of the end ``until``
+        (``host-step:<PR>``) of ``key`` (#846), once: only while its end is still ``until``.
+        Whether it recorded it now."""
+        fd = self._locked()
+        try:
+            entries = self.entries()
+            record = entries.get(key)
+            if record is None or record.get('until') != until or _int(record.get(SEEN)):
+                return False
+            record[SEEN] = int(self.clock())
+            self._save(entries)
+        finally:
+            os.close(fd)
+        return True
 
     def close(self, key):
         """Close the record of ``key``: the record removed, or None without one."""
@@ -314,10 +401,30 @@ class Measure:
     in_force: bool | None
     # A measure of ``OBSERVED`` read on GitHub: the value of a capacity limit (#845).
     value: int | None = None
+    # An end ``host-step:<PR>`` (#846): when devloop first saw its step pending, from its record.
+    seen: int | None = None
+    # The state of an end devloop verifies (``verify``: ``MET``, ``WAITING``, ``CLOSED`` or
+    # ``UNVERIFIED``), and why it is not verified (a key of ``TEXTS``: ``note_<note>``).
+    condition: str | None = None
+    note: str | None = None
 
     def past(self, now):
         """Whether its end is a date already past."""
         return self.until_at is not None and now >= self.until_at
+
+    def end_text(self, language=ENGLISH):
+        """Its end in words: that of a condition devloop verifies (#846), else as written."""
+        found = condition(self.until)
+        if found is None:
+            return self.until
+        return TEXTS.texts(language)(f'end_{found[0]}', number=found[1])
+
+    def state_text(self, language=ENGLISH):
+        """The state of its end devloop verifies, in Markdown; '' for another end."""
+        if self.condition is None:
+            return ''
+        t = TEXTS.texts(language)
+        return t(f'state_{self.condition}', note=t(f'note_{self.note}') if self.note else '')
 
     def _observed(self, kind, language):
         """The text ``kind`` (``what`` or ``undo``) of a measure of ``OBSERVED``, in Markdown;
@@ -419,7 +526,8 @@ def active(cfg, state_dir, entries=None, observed=None):
             reason=obs.get('reason') or _str(record.get('reason')), until=until,
             until_at=until_at, what=_str(record.get('what')),
             undo=_str(record.get('undo')), registered=True, in_force=in_force,
-            value=obs.get('value')))
+            value=obs.get('value'),
+            seen=_int(record.get(SEEN)) if until == record.get('until') else None))
     for key, (since, by) in found.items():
         if key not in entries:
             measures.append(Measure(key=key, since=since, by=by, reason=None, until=None,
@@ -433,6 +541,80 @@ def active(cfg, state_dir, entries=None, observed=None):
                                     what=None, undo=None, registered=False, in_force=True,
                                     value=obs.get('value')))
     return sorted(measures, key=lambda m: (m.since or 0, m.key))
+
+
+def pending_steps(steps):
+    """The PRs whose step on the host holds the auto-pin (#846), from its holds ``steps``
+    (``pin.held``: None when nothing holds it), each with whether devloop sees that step pending:
+    only for the hold of a merged PR whose merge commit is known and not uncertain. Only a pin by
+    hand releases those; a hold whose merge is not known yet, or uncertain, may go because its
+    PR was closed without merge, and one whose commit cannot be read is no proof of a step. A PR
+    held either way is not released. None when the holds cannot be read."""
+    if steps is None:
+        return {}
+    if any(_int(s.get('pr')) is None for s in steps):
+        return None
+    pending = {}
+    for s in steps:
+        pending[s['pr']] = (pending.get(s['pr'], False)
+                            or bool(merge_known(s) and not s.get('uncertain')))
+    return pending
+
+
+def pending_in(state_dir):
+    """``pending_steps`` of the holds of the auto-pin of ``state_dir``."""
+    return pending_steps(held(state_dir))
+
+
+def observe(registry, pending):
+    """Record in ``registry`` the steps on the host of the ends ``host-step:<PR>`` that devloop
+    sees pending now (``pending``, of ``pending_steps``), from the periodic check of the host and
+    from ``devloop measure add``: only a step seen pending, once no longer held, meets its end.
+    The keys recorded now."""
+    if not pending:
+        return []
+    recorded = []
+    for key, record in registry.entries().items():
+        until = _str(record.get('until'))
+        found = condition(until)
+        if (found and found[0] == HOST_STEP and pending.get(found[1])
+                and _int(record.get(SEEN)) is None and registry.see(key, until)):
+            recorded.append(key)
+    return recorded
+
+
+def verify(measures, pending, pr_state=None):
+    """Set the state of each end devloop verifies (#846, ``Measure.condition``): ``pr_state``
+    gives the state of a PR on GitHub (``MERGED``, ``OPEN``, ``CLOSED``, or None when it cannot
+    be read), None when GitHub is not read; ``pending`` the steps on the host held
+    (``pending_steps``). A step is released only when its PR is absent from holds that can be
+    read: a hold still there, even one whose merge commit cannot be read or is uncertain, is
+    not a release. A reference devloop cannot read stays ``UNVERIFIED``, with its reason. The
+    measures."""
+    for m in measures:
+        found = condition(m.until)
+        if found is None:
+            continue
+        kind, number = found
+        m.note = None
+        if kind == PR_MERGED:
+            state = None if pr_state is None else pr_state(number)
+            m.condition = {'MERGED': MET, 'OPEN': WAITING, 'CLOSED': CLOSED}.get(state,
+                                                                              UNVERIFIED)
+            if m.condition == UNVERIFIED:
+                m.note = 'github' if pr_state is None else 'pr'
+        elif pending is None:
+            m.condition, m.note = UNVERIFIED, 'holds'
+        elif pending.get(number):
+            m.condition = WAITING
+        elif number in pending:
+            # Still held, but its hold is no proof of a pending step: neither waiting nor met.
+            m.condition, m.note = UNVERIFIED, 'step_unsure' if m.seen else 'never_seen'
+        elif m.seen:
+            m.condition = MET
+        else:
+            m.condition, m.note = UNVERIFIED, 'never_seen'
+    return measures
 
 
 def _until(text):
@@ -461,6 +643,13 @@ def status_lines(measures, now):
         until = m.until or 'to complete'
         if m.past(now):
             until += ' (past: a notice to the operator, nothing is undone)'
+        if condition(m.until):
+            until += f' ({m.end_text()}'
+            if m.condition == MET:
+                until += ': met: a notice to the operator, nothing is undone'
+            elif m.condition is not None:
+                until += ': ' + m.state_text().replace('*', '')
+            until += ')'
         line = (f'measure {m.key}: {m.what_text()}, since {since}{by}; why: '
                 f'{m.reason or "to complete"}; until: {until}; removed with: {m.undo_text()}')
         if not (m.reason and m.until):
@@ -484,9 +673,11 @@ def markdown(measures, language, now):
     t = TEXTS.texts(language)
     parts = [t('heading'), '', t('intro'), '', t('columns'), '|---|---|---|---|---|']
     for m in measures:
-        until = _cell(m.until) if m.until else t('missing')
+        until = _cell(m.end_text(language)) if m.until else t('missing')
         if m.past(now):
             until += ' ' + t('past')
+        if m.condition is not None:
+            until += ' ' + _cell(m.state_text(language))
         undo = _cell(m.undo_markdown(language))
         if m.in_force is False:
             undo = t('gone', name=m.key)
@@ -497,19 +688,25 @@ def markdown(measures, language, now):
 
 
 def check(measures, notifier, language, now):
-    """The notice of each measure in force whose end is a date already past, with ``notifier``
-    (``notify.Notifier``): its key names the measure and its end, so that ``devloop notify``
-    sends it at most once per interval while the measure stays. The keys sent."""
+    """The notice of each measure in force whose end is a date already past, or a condition
+    ``verify`` found met (#846), with ``notifier`` (``notify.Notifier``): its key names the
+    measure and its end, so that ``devloop notify`` sends it at most once per interval while the
+    measure stays. The keys sent."""
     t = TEXTS.texts(language)
     sent = []
     for m in measures:
-        if not m.past(now) or m.in_force is False:
+        if m.in_force is False:
             continue
-        text = t('expired', what=m.what_text(language),
-                 since=stamp(m.since) if m.since else '?', until=m.until,
+        if m.past(now):
+            kind, key = 'expired', f'measure-expired:{m.key}:{m.until_at}'
+        elif m.condition == MET:
+            kind, key = 'met', f'measure-met:{m.key}:{m.until}'
+        else:
+            continue
+        text = t(kind, what=m.what_text(language),
+                 since=stamp(m.since) if m.since else '?', until=m.end_text(language),
                  undo=m.undo_text(language),
                  name=m.key, reason=m.reason or t('missing').strip('*'))
-        key = f'measure-expired:{m.key}:{m.until_at}'
         notifier.notify(text, key=key)
         sent.append(key)
     return sent

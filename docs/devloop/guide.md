@@ -3556,9 +3556,10 @@ devloop --project <project> measure list
   never stops the command: it says how to write it by hand. `measure add` on a measure already
   recorded completes it: the fields given replace the others, and its start stays. A measure
   devloop sees in force shows the start of its state, not the day its record was written.
-- **The end** is a date (`YYYY-MM-DD`, the last day, in UTC, or `YYYY-MM-DDTHH:MMZ`) or a
-  condition in words. Only the date is verified; a condition in words (the merge of a PR, the
-  steps on the host of an advisory) is reminded until someone closes the record.
+- **The end** is a date (`YYYY-MM-DD`, the last day, in UTC, or `YYYY-MM-DDTHH:MMZ`), a
+  condition devloop verifies (#846, below), or a condition in words. A condition in words (the
+  steps on the host of an advisory, say) is not verified: it is reminded until someone closes
+  the record.
 - **Shown.** `devloop status`, `devloop measure list` and today's summary on `[report] issue`
   list each measure: what, since when, why, until when, and how it is removed. A measure devloop
   sees in force without a record (the pause and the stops of the roles in `[run] rest_dir`, the
@@ -3566,11 +3567,38 @@ devloop --project <project> measure list
   invented; a record whose measure devloop sees removed shows *no longer in force*, until someone
   closes it.
 - **Told.** The timer `devloop-maintenance@<project>.timer` runs `devloop measure check` every 5
-  minutes, also during the pause: a measure whose end date is past brings a notice to the
-  operator with `devloop notify`, once per interval of `[notify]` while it stays. A notice, never
-  a restore: removing a measure stays an act of the operator, and closing a record grants or
-  revokes nothing. During the pause, when no tick publishes the summary, the same check publishes
+  minutes, also during the pause: a measure whose end date is past, or whose condition devloop
+  verifies is met, brings a notice to the operator with `devloop notify`, once per interval of
+  `[notify]` while it stays. A notice, never a restore: removing a measure stays an act of the
+  operator, and closing a record grants or revokes nothing. During the pause, when no tick publishes the summary, the same check publishes
   it, at most every `[report] interval` minutes.
+
+**The conditions devloop verifies (#846).** Two ends, written in `--until` instead of a date, are
+verified as well:
+
+```bash
+devloop --project <project> role stop coordinator --reason "<why>" --until pr-merged:813
+devloop --project <project> measure add pin-auto --what "[pin] auto = false in the overlay" \
+    --until host-step:813
+```
+
+| End | Met when | Read from |
+|---|---|---|
+| `pr-merged:<PR>` | the PR is merged: a PR closed without merge does not meet it, nor does an issue closed | the state of the PR on GitHub, with the dispatcher's client |
+| `host-step:<PR>` | the step on the host that the merged PR declared, which devloop saw holding the auto-pin, no longer holds it (the operator did it and pinned by hand) | the holds of the auto-pin of the state_dir (`pin-held.json`) |
+
+devloop sees a step pending only as the hold of a merged PR (its merge commit known): `devloop
+measure check` and `devloop measure add` record in the registry when they first see it, and a
+new end forgets it. A step never seen pending stays *not verified*: its absence from the holds
+does not prove it was done, for instance with `[pin] auto` off, where no step holds. A reference
+devloop cannot read stays *not verified* too, with the reason: GitHub not read (`devloop measure
+list`), a PR it cannot read, the holds not readable, a hold of its PR still there but with a
+merge commit that cannot be read or an uncertain merge (only a PR absent from holds that can be
+read is released). `devloop status`, `devloop measure list` and
+today's summary show the state of each such end (met, not met yet, PR closed without merge, not
+verified); `devloop measure check` reads GitHub only when an end `pr-merged:<PR>` is there. A
+condition met only brings the notice, as a past date: the measure stays, and a measure on the
+policy of trust (`[pin] auto`, say) stays a decision of the operator.
 
 All the measures of this registry are the operator's, and their notices go to the operator. The
 step on the host is in [ops/host/migrate.md, "Le misure temporanee
@@ -3592,8 +3620,9 @@ What their records do not give, the end of a hold or of a round for one, shows *
 one whose measure is no longer on GitHub shows *no longer in force* until `devloop measure close
 <key>`. They are informative only: the registry grants and revokes nothing, and a hold, a capacity
 limit and a round keep their own rules, expiries, caps and grants. `devloop measure list` and
-`devloop measure check` do not read GitHub: they show and tell only the records of the registry,
-with their state not known.
+`devloop measure check` do not read these three on GitHub: they show and tell only the records of
+the registry, with their state not known (`measure check` reads only the PRs of the ends
+`pr-merged:<PR>`).
 
 ### The maintenance of the host
 

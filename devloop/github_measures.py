@@ -16,6 +16,8 @@ measures in force, with what, since when, why, until when and how each is remove
 Only the records the dispatcher signed count. The registry may complete their why and their
 end; an end these records do not give stays "to complete". Reading them grants and revokes
 nothing: a hold, a capacity limit and a round keep their own rules.
+
+``pr_states`` reads the state of the PRs the ends ``pr-merged:<PR>`` of the registry name (#846).
 """
 
 from .apps import DISPATCHER
@@ -70,6 +72,24 @@ def read(cfg, gh, trust, now, log=lambda line: None):
     except GitHubError as exc:
         log(f'measures: the temporary capacity limits cannot be read: {exc}')
     return seen, families
+
+
+def pr_states(gh, log=lambda line: None):
+    """The reader of the state of a PR for the ends ``pr-merged:<PR>`` (#846,
+    ``measures.verify``): ``MERGED``, ``OPEN`` or ``CLOSED`` as GitHub gives it, None when the
+    PR cannot be read (logged). Each PR is read once."""
+    cache = {}
+
+    def read(number):
+        if number not in cache:
+            try:
+                state = (gh.pr_state(number) or {}).get('state')
+            except GitHubError as exc:
+                log(f'measures: whether #{number} was merged is not known: {exc}')
+                state = None
+            cache[number] = state if state in ('MERGED', 'OPEN', 'CLOSED') else None
+        return cache[number]
+    return read
 
 
 def _hold(comments, signed):
