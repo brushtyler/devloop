@@ -537,10 +537,30 @@ class HelperScriptTests(unittest.TestCase):
             self.assertIn(expected, props)
         tmp = self.state / 'turn-tmp' / 'devloop-turn-widget-0123456789ab.service'
         self.assertIn(f'BindPaths={tmp}/tmp:/tmp {tmp}/var-tmp:/var/tmp', props)
-        for kept in ('worktrees', 'agent-shared'):
+        for kept in ('worktrees', 'agent-shared', 'turn-tmp'):
             self.assertNotIn(f'InaccessiblePaths="-{self.state}/{kept}"', props)
         # plan starts nothing and creates nothing.
         self.assertFalse((self.state / 'turn-tmp').exists())
+
+    def test_the_tmp_of_the_turn_is_reachable_at_its_real_path_too(self):
+        # #818: bwrap, the sandbox of codex, rebuilds the socket of the codex daemon
+        # (/tmp/codex-daemon-<uid>) from the real path of the /tmp of the unit, under turn-tmp,
+        # root's and 0700 on the host. In the unit an empty tmpfs, root's, covers turn-tmp, and
+        # the /tmp and /var/tmp of the turn are bound again at their real paths: the agent user
+        # traverses them, and the directories of the other turns are not there.
+        done = self.plan('0123456789ab', str(self.worktree), '--', BASH, '-c', 'true')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        argv = done.stdout.split('\0')[:-1]
+        props = [argv[i + 1] for i, a in enumerate(argv) if a == '-p']
+        root = self.state / 'turn-tmp'
+        tmp = root / 'devloop-turn-widget-0123456789ab.service'
+        self.assertIn(f'TemporaryFileSystem={root}:mode=0755', props)
+        self.assertIn(f'BindPaths={tmp}/tmp:{tmp}/tmp {tmp}/var-tmp:{tmp}/var-tmp', props)
+        # On disk, not in memory (ADR 0011, D8): the tmpfs holds only the mount points.
+        self.assertEqual([p for p in props if p.startswith('TemporaryFileSystem=')],
+                         ['TemporaryFileSystem=/dev/shm:mode=1777',
+                          f'TemporaryFileSystem={root}:mode=0755'])
+        self.assertFalse([p for p in props if p.startswith('PrivateTmp=')])
 
     def test_the_arguments_it_refuses(self):
         outside = self.tmp / 'elsewhere'
@@ -616,6 +636,23 @@ class ProcProbeTests(unittest.TestCase):
         out = self.verdict(0, self.LINE, f'seen:42\nprobe-done:2\n\n{MARKER} {self.LINE}')
         self.assertIn('FAIL: ', out)
         self.assertIn('seen:42', out)
+
+    def test_the_tmp_of_the_other_unit_at_its_real_path_is_a_failure(self):
+        # #818: the real path of the /tmp of the turn is mounted in the unit too; the /tmp of
+        # another unit at its real path must stay out of reach.
+        for access in ('read-path', 'write-path'):
+            with self.subTest(access):
+                out = self.verdict(0, self.LINE, f'{access}:/s/turn-tmp/u/tmp\nprobe-done:2\n\n'
+                                   f'{MARKER} {self.LINE}')
+                self.assertIn('FAIL: ', out)
+                self.assertIn(f'{access}:/s/turn-tmp/u/tmp', out)
+                self.assertNotIn('OK: ', out)
+
+    def test_the_probe_tries_the_real_path_of_the_other_tmp(self):
+        text = (OPS / 'host' / 'check-host.sh').read_text(encoding='utf-8')
+        self.assertIn('echo "read-path:$tmp_b"', text)
+        self.assertIn('echo "write-path:$tmp_b"', text)
+        self.assertIn('probe "$(realpath -m -- "$TURN_TMP")/$unit_b/tmp" $pids', text)
 
     def test_a_probe_that_did_not_run_to_its_end_proves_nothing(self):
         cases = {

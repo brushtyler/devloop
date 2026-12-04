@@ -2863,7 +2863,12 @@ the key everything runs as before.
   `/tmp` and `/var/tmp` bound from a directory of the turn on disk, `<state_dir>/turn-tmp/<unit>`
   (`turn-tmp` is root's, `0700`; the two directories the agent user's, `0700`), created by the
   helper before the unit and removed after it, whatever its result (D8: what a turn leaves in
-  `/tmp` reaches neither the next turn nor the turns in parallel, and it is not memory);
+  `/tmp` reaches neither the next turn nor the turns in parallel, and it is not memory); the
+  same two directories bound again at their real paths, over an empty tmpfs of root (`0755`)
+  that covers `turn-tmp` in the unit (#818: bwrap, the sandbox of codex, rebuilds the socket of
+  the codex daemon, `/tmp/codex-daemon-<uid>`, from the real path of `/tmp`, and the agent user
+  does not traverse `turn-tmp`; the tmpfs holds only the mount points of the turn, no data, and
+  the directories of the other turns are not in it);
   `InaccessiblePaths=` for the entries of `workspace.CLI_CONFIG` in every directory above the
   worktree up to `/`, for the entries of `state_dir` but `worktrees`, `agent-shared` and
   `turn-tmp`, and for the dispatcher's `key_dir`, whatever their permissions (only what exists
@@ -2912,7 +2917,8 @@ the key everything runs as before.
   that must end in `Result=oom-kill` (`turn-unit.sh oom-probe`, so that the probe does not take
   the memory of the host), and the adversarial probe of `/proc` between two units, which
   proves the isolation only when the probing unit exits with 0, is closed and reports its
-  attempts on every process of the other one.
+  attempts on every process of the other one; the probing unit also tries the `/tmp` of the
+  other one at its real path under `turn-tmp` (#818).
 - **What the cgroup does not cover** (#792, decisions D6 and D7 of the ADR). What a turn leaves
   written, and what another service starts for the agent user, are closed on the host, by
   `ops/host/setup-agent-user.sh` and checked by `ops/host/check-host.sh`:
@@ -2951,8 +2957,8 @@ the key everything runs as before.
 - **Limits.** The worktrees of other turns stay reachable by their path on the host (ADR 0011, Q8);
   an entry created above the worktree after the unit started is not hidden, only refused by the
   permissions. The helper creates and removes the turn's `/tmp` relative to `turn-tmp`, checked
-  as root's `0700` once entered, never through a path the dispatcher's user can swap; the bind
-  itself names the path under `state_dir`, which the dispatcher's user owns, and systemd resolves
+  as root's `0700` once entered, never through a path the dispatcher's user can swap; the binds
+  and the tmpfs over `turn-tmp` name the path under `state_dir`, which the dispatcher's user owns, and systemd resolves
   it when the unit starts: a swap in that moment would give the turn another directory as `/tmp`,
   with the agent user's permissions only.
 

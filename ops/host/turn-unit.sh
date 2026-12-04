@@ -133,6 +133,12 @@ plan_start() {
     # ProcSubset=all, non pid (#810): bwrap, la sandbox di codex, legge /proc/sys per il suo
     # namespace utente. I processi degli altri turni restano fuori dal /proc dell'unità per
     # PrivatePIDs=yes (ADR 0011, sezione 1.6).
+    # Il /tmp e il /var/tmp del turno anche al loro percorso reale (#818): bwrap ricostruisce il
+    # socket del demone di codex (/tmp/codex-daemon-<uid>) da quel percorso, e l'utente degli
+    # agent non attraversa turn-tmp, di root e 0700. Nell'unità un tmpfs vuoto, di root e 0755,
+    # copre turn-tmp: contiene solo i punti di montaggio del turno, nessun dato (il /tmp resta su
+    # disco, D8), e le directory degli altri turni non ci sono. systemd risolve le sorgenti dei
+    # bind fuori dai mount dell'unità, quindi il tmpfs non le copre.
     CMD=(systemd-run --quiet --wait --pipe --expand-environment=no --service-type=exec
          --unit="$UNIT" --slice="$SLICE" --uid="$AGENT_USER" --gid="$group"
          --working-directory="$WORKDIR"
@@ -142,6 +148,8 @@ plan_start() {
          -p PrivatePIDs=yes -p ProtectProc=invisible -p ProcSubset=all
          -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777
          -p "BindPaths=$TMP_DIR/tmp:/tmp $TMP_DIR/var-tmp:/var/tmp"
+         -p "TemporaryFileSystem=$state/$TMP_NAME:mode=0755"
+         -p "BindPaths=$TMP_DIR/tmp:$TMP_DIR/tmp $TMP_DIR/var-tmp:$TMP_DIR/var-tmp"
          -p KillMode=control-group -p SendSIGKILL=yes -p "TimeoutStopSec=$STOP_TIMEOUT"
          -p MemoryAccounting=yes -p "MemoryHigh=$MEMORY_HIGH" -p "MemoryMax=$MEMORY_MAX"
          -p "MemorySwapMax=$SWAP_MAX" -p OOMPolicy=stop
