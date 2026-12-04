@@ -326,8 +326,10 @@ class PidfdTests(unittest.TestCase):
 
     def test_the_processes_killed_by_a_timeout_are_no_signal(self):
         # 101 is still running at the last sample; the timeout kills the group with SIGKILL.
+        # The load is the quiet one: the real load of the host, read by the meter, would add
+        # the kind 'load' on a busy CI runner.
         proc = fake_proc(self.tmp / 'proc', processes=[(100, 1, 10), (101, 100, 10)])
-        with self.patched():
+        with self.patched(load_per_cpu=lambda: QUIET['load_max']):
             meter = Meter(proc, pidfds=True)
             meter.sample(100)
             self.exits[101] = 9
