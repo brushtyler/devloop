@@ -24,6 +24,16 @@ a request like any other, replayed in its order.
 
 Every choice passes ``choice.check`` when it is made; the takeover checks the record in effect
 again, with the outcome of before (``planning.implementer_decision``).
+
+On an open PR (ADR 0012, P12-6, section 3.5, D9 (b)) the same command, only of the trusted users
+(D8 (a)), changes the implementer of that PR from its next fix or sync, never during a turn:
+``default`` goes back to the implementer of the PR's marker. Each command gets an
+``agent-choice`` record on the PR (``pr_replay``), with ``target`` ``pr``: the implementer after
+it (``key``), and, when it changes, the implementer it replaces (``replaced``) with its profile
+(``replaced_profile``, None when it cannot be known), so that the profile of every implementer of
+the PR stays: the initial one in the PR's marker, those of the fixes and of the syncs in their
+records, and those replaced in these records. No record removes one. The PR's ``impl:`` labels are
+not read: the record is the only source.
 """
 
 import re
@@ -32,6 +42,7 @@ from dataclasses import dataclass
 from .choice import COMMAND, CONFIGURED, IMPLEMENTER, ISSUE_SCOPE, LABEL, PREFLIGHT, check
 from .config import IMPLEMENTER_LABEL
 from .i18n import ENGLISH, Catalog
+from .policy import valid_profile
 
 KIND = 'agent-choice'           # the kind of the dispatcher's record
 COMMAND_NAME = 'agent'          # /devloop agent <role> <value> [reason]
@@ -97,6 +108,26 @@ TEXTS = Catalog(
                        'may not implement'),
         'superseded': 'a later choice, of {at}, already replaced it',
         'label_description': 'Implementer of the issue: {agent} (/devloop agent implementer)',
+        # On an open PR (P12-6).
+        'pr_title_chosen': 'Implementer of this PR: `{agent}`',
+        'pr_title_refused': 'Change of the implementer of this PR refused',
+        'pr_chosen': ('{how}. Scope: only #{number}. It replaces `{replaced}`{profile}. It holds '
+                      'from the next fix or sync of this PR: a turn already running keeps its '
+                      'agent.'),
+        'pr_default': ' (back to the implementer of the PR\'s marker)',
+        'pr_profile': ', whose profile ({profile}) this record keeps',
+        'pr_no_profile': (', whose profile is not known: until it is, the independence of the '
+                          'reviewers of this PR cannot be verified'),
+        'pr_authors': ('Every implementer of this PR stays among the authors of its code: no '
+                       'reviewer of this PR, at any level, is the same agent as any of them.'),
+        'pr_refused': ('The command `/devloop agent implementer` of `{by}` of {at} does not change '
+                       'the implementer: {why}. Scope: only #{number}. The implementer stays '
+                       '`{current}`.'),
+        'pr_same': '`{agent}` is already the implementer of this PR',
+        'pr_reviewers': ('with `{agent}` among the authors of the code, the next round of this PR '
+                         'would have no reviewer: {problem}'),
+        'pr_note': ('Note: {note}. Unless the reviewers change, the next round goes to the '
+                    'operator.'),
     },
     it={
         'title_chosen': 'Implementer di questa issue: `{agent}`',
@@ -144,6 +175,27 @@ TEXTS = Catalog(
                        'non può implementare'),
         'superseded': 'una scelta successiva, del {at}, l\'ha già sostituita',
         'label_description': 'Implementer dell\'issue: {agent} (/devloop agent implementer)',
+        # Su una PR aperta (P12-6).
+        'pr_title_chosen': 'Implementer di questa PR: `{agent}`',
+        'pr_title_refused': 'Cambio dell\'implementer di questa PR rifiutato',
+        'pr_chosen': ('{how}. Portata: solo per #{number}. Sostituisce `{replaced}`{profile}. '
+                      'Vale dal prossimo fix o dalla prossima sync di questa PR: un turno già in '
+                      'corso tiene il suo agent.'),
+        'pr_default': ' (si torna all\'implementer del marker della PR)',
+        'pr_profile': ', di cui questo record conserva il profilo ({profile})',
+        'pr_no_profile': (', di cui il profilo non è noto: finché non lo è, l\'indipendenza dei '
+                          'reviewer di questa PR non è verificabile'),
+        'pr_authors': ('Ogni implementer di questa PR resta fra gli autori del suo codice: nessun '
+                       'reviewer di questa PR, a qualunque livello, è lo stesso agent di uno di '
+                       'loro.'),
+        'pr_refused': ('Il comando `/devloop agent implementer` di `{by}` del {at} non cambia '
+                       'l\'implementer: {why}. Portata: solo per #{number}. L\'implementer resta '
+                       '`{current}`.'),
+        'pr_same': '`{agent}` è già l\'implementer di questa PR',
+        'pr_reviewers': ('con `{agent}` fra gli autori del codice, il prossimo round di questa PR '
+                         'non avrebbe reviewer: {problem}'),
+        'pr_note': ('Nota: {note}. Se i reviewer non cambiano, il prossimo round va '
+                    'all\'operatore.'),
     },
 )
 
@@ -450,3 +502,162 @@ def valid(record):
         return isinstance(comment, int) and not isinstance(comment, bool) and comment > 0
     return (text('label') and record['label'].startswith(IMPLEMENTER_LABEL)
             and record.get('event') in (LABELED, UNLABELED))
+
+
+# The implementer of an open PR (ADR 0012, P12-6, section 3.5, D9 (b)) ----------------------
+PR_TARGET = 'pr'
+
+
+def pr_records(records):
+    """The ``agent-choice`` records of the implementer of a PR among ``records``."""
+    return [r for r in records if r.get('target') == PR_TARGET]
+
+
+def pr_changes(records):
+    """The changes of the implementer of a PR: its ``chosen`` records, oldest first."""
+    return [r for r in pr_records(records) if r.get('outcome') == CHOSEN]
+
+
+def pr_implementer(meta, records):
+    """The implementer in effect of a PR whose marker is ``meta``: the key of its latest change
+    (``records``, its ``agent-choice`` records), or else the implementer of its marker."""
+    changes = pr_changes(records)
+    return changes[-1]['key'] if changes else (meta or {}).get('implementer')
+
+
+def pr_implementers(meta, records):
+    """Every implementer of a PR, without repetitions: that of its marker, then each one a change
+    chose, in order. Each may have written its fixes and syncs."""
+    keys = [(meta or {}).get('implementer'), *(r['key'] for r in pr_changes(records))]
+    return [key for key in dict.fromkeys(keys) if key]
+
+
+def replaced_profiles(records):
+    """The profiles of the implementers the changes of a PR replaced, one per change, None for a
+    change whose record does not know it."""
+    return [r.get('replaced_profile') if valid_profile(r.get('replaced_profile')) else None
+            for r in pr_changes(records)]
+
+
+def resolve_pr_command(cfg, command, initial, current, t):
+    """``(key, why)`` of a ``Command`` for the implementer of a PR whose marker names
+    ``initial`` and whose implementer in effect is ``current``: ``key`` the implementer after it
+    (``default`` gives ``initial``), or ``why`` it is refused, with the grammar and the refusals
+    of an issue and the constraints of the implementer (``choice.check``)."""
+    key, why = resolve_command(cfg, command, t)
+    if why:
+        return '', why
+    if not key:
+        key = initial
+        why = _verdict(cfg, key, t) if key != current else ''
+    if key == current:
+        return '', t('pr_same', agent=key)
+    return key, why
+
+
+def pr_pending(records, commands):
+    """The commands for the implementer of a PR no record answers yet, oldest first, in the
+    order of the PR's timeline (``seq``) within a second."""
+    answered = {r.get('comment') for r in pr_records(records)}
+    return sorted((c for c in commands if c['id'] not in answered),
+                  key=lambda c: (c['at'], c.get('seq', _LATE)))
+
+
+def pr_replay(cfg, number, meta, records, commands, may_choose, profile_of, judge):
+    """``(written, ignored)`` for the commands for the implementer of PR ``number`` not answered
+    yet (``pr_pending``), oldest first: the ``agent-choice`` records to write, and the commands
+    of whoever may not choose, ignored, for the log. ``meta``: the PR's marker; ``records``: its
+    records of the implementer; ``profile_of(key, records)``: the profile of the implementer
+    ``key`` that a change replaces, ``records`` those before the change, or None when it cannot
+    be known; ``judge(key, records)``: ``(why,
+    note)`` with ``key`` the implementer after ``records`` (the records before the change, the
+    change included): ``why`` the change is refused, because the set of reviewers chosen for
+    the PR would no longer be enough with ``key`` among the authors, or ``note``, why the next
+    round would have no reviewer all the same (no set chosen: the round goes to the operator
+    then, as for any PR), kept in the record (``note``). A command older than the latest record
+    is refused: a later choice replaced it."""
+    t = TEXTS.texts(getattr(cfg, 'language', ENGLISH))
+    done = pr_records(records)
+    initial = (meta or {}).get('implementer') or ''
+    mark = max((r.get('at') or '' for r in done), default='')
+    written, ignored = [], []
+    for data in pr_pending(done, commands):
+        if not may_choose(data['by']):
+            ignored.append(data)
+            continue
+        at = data['at']
+        current = pr_implementer(meta, done) or ''
+        record = {'role': ROLE, 'scope': ISSUE_SCOPE, 'target': PR_TARGET, 'number': number,
+                  'by': data['by'], 'at': at, 'source': COMMAND, 'comment': data['id'],
+                  'reason': data['command'].reason[:MAX_REASON],
+                  'default': data['command'].value.lower() == DEFAULT_VALUE}
+        if at < mark:
+            key, why = '', t('superseded', at=mark)
+        else:
+            key, why = resolve_pr_command(cfg, data['command'], initial, current, t)
+        if not why:
+            change = dict(record, key=key, replaced=current,
+                          replaced_profile=profile_of(current, list(done)),
+                          outcome=CHOSEN, refusal='', note='')
+            problem, note = judge(key, done + [change])
+            if problem:
+                why = t('pr_reviewers', agent=key, problem=problem)
+            else:
+                record = dict(change, note=t('pr_reviewers', agent=key, problem=note)
+                              if note else '')
+        if why:
+            record.update(key='', replaced='', replaced_profile=None, outcome=REFUSED,
+                          refusal=why, note='')
+        mark = max(mark, at)
+        done.append(record)
+        written.append(record)
+    return written, ignored
+
+
+def _profile_text(profile):
+    return ' '.join(str(profile[k]) for k in ('kind', 'model', 'effort') if profile.get(k))
+
+
+def pr_response(record, current, language=ENGLISH):
+    """The Markdown of the dispatcher's answer to the ``record`` of a change of the implementer
+    of a PR: ``current`` the implementer in effect after it."""
+    t = TEXTS.texts(language)
+    at, by, number = record['at'], record['by'], record['number']
+    if record['outcome'] == REFUSED:
+        text = (f'## {t("pr_title_refused")}\n\n'
+                + t('pr_refused', by=by, at=at, why=record['refusal'], number=number,
+                    current=current))
+    else:
+        profile = record.get('replaced_profile')
+        how = t('by_command', by=by, at=at) + (t('pr_default') if record.get('default') else '')
+        text = (f'## {t("pr_title_chosen", agent=record["key"])}\n\n'
+                + t('pr_chosen', how=how, number=number, replaced=record['replaced'],
+                    profile=(t('pr_profile', profile=_profile_text(profile))
+                             if valid_profile(profile) else t('pr_no_profile')))
+                + ' ' + t('pr_authors'))
+        if record.get('note'):
+            text += '\n\n' + t('pr_note', note=record['note'])
+    if record.get('reason'):
+        text += '\n\n' + t('reason', reason=record['reason'])
+    return text + '\n'
+
+
+def valid_pr(record):
+    """The structure of an ``agent-choice`` record of the implementer of a PR (``pr_replay``)."""
+    def text(name):
+        return isinstance(record.get(name), str)
+    number, comment = record.get('number'), record.get('comment')
+    profile, outcome = record.get('replaced_profile'), record.get('outcome')
+    if not (record.get('role') == ROLE and record.get('target') == PR_TARGET
+            and record.get('scope') == ISSUE_SCOPE and record.get('source') == COMMAND
+            and isinstance(number, int) and not isinstance(number, bool) and number > 0
+            and isinstance(comment, int) and not isinstance(comment, bool) and comment > 0
+            and text('key') and text('replaced') and text('by') and text('at')
+            and text('reason') and text('refusal') and text('note')
+            and isinstance(record.get('default'), bool)
+            and (profile is None or valid_profile(profile)) and outcome in OUTCOMES):
+        return False
+    if outcome == CHOSEN:
+        return bool(record['key']) and bool(record['replaced']) and not record['refusal']
+    return (bool(record['refusal']) and not record['key'] and not record['replaced']
+            and profile is None and not record['note'])

@@ -499,8 +499,11 @@ def contradictions(content, *, implementer, approved_head, language=ENGLISH):
       as its latest state, while the promotion relies on a CI passed or absent;
     - the request snapshot names another issue than the PR marker;
     - a fix or sync turn on the PR was run by another agent than the PR's implementer, or a
-      review turn by the implementer itself."""
+      review turn by the implementer itself. ``implementer``: a key, or every implementer of
+      the PR (ADR 0012, P12-6: its marker's and each one a change chose)."""
     t = TEXTS.texts(language)
+    implementers = (implementer,) if isinstance(implementer, str) else tuple(implementer)
+    implementer = ', '.join(implementers)
     found = []
     head = content['head']
     if approved_head != head or content['policy'].get('head') != head:
@@ -516,10 +519,10 @@ def contradictions(content, *, implementer, approved_head, language=ENGLISH):
     for turn in content['turns']:
         if turn['on'] != 'pr':
             continue
-        if turn['kind'] in ('fix', 'sync') and turn['agent'] != implementer:
+        if turn['kind'] in ('fix', 'sync') and turn['agent'] not in implementers:
             found.append(t('conflict_author', kind=turn['kind'], at=turn['started_at'],
                            agent=turn['agent'], implementer=implementer))
-        elif turn['kind'] == 'review' and turn['agent'] == implementer:
+        elif turn['kind'] == 'review' and turn['agent'] in implementers:
             found.append(t('conflict_review', at=turn['started_at'], implementer=implementer))
     return found
 

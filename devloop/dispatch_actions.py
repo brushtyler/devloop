@@ -24,10 +24,10 @@ from .acceptance import acceptance_criteria, format_criteria, format_map, latest
 from .agents import AgentError, TurnCancelled
 from .apps import DISPATCHER, IMPLEMENT, PR_COMMENT, RERUN, REVIEW
 from .budget import BudgetRefused
-from .choice import (CHOICE_FIELD, REVIEWERS, TURN, ReviewContext, banned_fallback,
-                     choice_record)
+from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
+                     banned_fallback, choice_record)
 from .choice import check as check_choice
-from .agentchoice import in_effect
+from .agentchoice import in_effect, pr_changes
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
 from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
                       _review_failure, _start_failure, _template, _trusted_comments,
@@ -98,6 +98,9 @@ TEXTS = Catalog(
                              'decision on who corrects is needed.'),
         'requested_unconfigured': ('The implementer of the PR (`{agent}`) is no longer configured: '
                                    'a decision on who runs `{command}` is needed.'),
+        'changed_refused': ('The implementer of the PR (`{agent}`), chosen with `/devloop agent '
+                            'implementer`, no longer meets the constraints of the implementer: '
+                            '{why}. A decision on who works on the PR is needed.'),
         'granted_more': ' plus {granted} granted',
         'sync_free': ('The review of the new head **will not count** as a round: it differs from '
                       'the approved one only by the merge without conflicts of the base (it '
@@ -177,6 +180,9 @@ TEXTS = Catalog(
                              'decisione su chi corregge.'),
         'requested_unconfigured': ('L\'implementer della PR (`{agent}`) non è più configurato: '
                                    'serve una decisione su chi esegue `{command}`.'),
+        'changed_refused': ('L\'implementer della PR (`{agent}`), scelto con `/devloop agent '
+                            'implementer`, non rispetta più i vincoli dell\'implementer: {why}. '
+                            'Serve una decisione su chi lavora sulla PR.'),
         'granted_more': ' più {granted} concessi',
         'sync_free': ('La review del nuovo head **non conterà** come round: differisce da quello '
                       'approvato solo per il merge senza conflitti della base (conta invece se la '
@@ -1646,11 +1652,15 @@ class ActionsMixin:
         if not findings:
             return self._escalate(pr.number, t('no_findings'), remove=[lb.changes],
                                   cls='inconsistent')
-        if pr.meta['implementer'] not in cfg.agents:
+        # The implementer in effect (ADR 0012, P12-6): a change holds from this fix on.
+        key = self._pr_implementer(pr)
+        if key not in cfg.agents:
             return self._escalate(
-                pr.number, t('fix_unconfigured', agent=pr.meta['implementer']),
+                pr.number, t('fix_unconfigured', agent=key),
                 remove=[lb.changes], cls='configuration')
-        agent = cfg.agent(pr.meta['implementer'])
+        if self._changed_implementer_refused(pr, key, [lb.changes]):
+            return
+        agent = cfg.agent(key)
         issue, _ = self._issue_context(pr.issue)
         name = f'pr-{pr.number}'
         path = self.ws.existing_branch(name, pr.head_ref)
@@ -1694,6 +1704,23 @@ class ActionsMixin:
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where)
+
+    def _changed_implementer_refused(self, pr, key, remove):
+        """Whether the implementer ``key`` of ``pr`` that a change chose (ADR 0012, P12-6) no
+        longer meets the constraints of the implementer (``choice.check``: they are checked when
+        the change is written, and again at its use): then the PR goes to the operator as
+        ``configuration``, removing ``remove``. Any change counts, ``default`` too, which goes
+        back to the implementer of the PR's marker by a choice; without one, that implementer
+        keeps the checks of before."""
+        if not pr_changes(pr.implementer_records):
+            return False
+        verdict = check_choice(self.cfg, IMPLEMENTER, key)
+        if verdict:
+            return False
+        self._escalate(pr.number, TEXTS.texts(self.cfg.language)('changed_refused', agent=key,
+                                                                 why=verdict.reason),
+                       remove=remove, cls='configuration')
+        return True
 
     def _align_fix(self, pr, agent, path, remove):
         """Bring the branch of a fix in ``path`` up to ``origin/<base>`` before its agent starts
@@ -1860,13 +1887,15 @@ class ActionsMixin:
         review it belongs to round 0."""
         cfg, lb = self.cfg, self.cfg.labels
         remove = [lb.review, lb.changes]
-        if pr.meta['implementer'] not in cfg.agents:
+        key = self._pr_implementer(pr)
+        if key not in cfg.agents:
             return self._escalate(
                 pr.number, TEXTS.texts(cfg.language)('requested_unconfigured',
-                                                     agent=pr.meta['implementer'],
-                                                     command=FIX_COMMAND),
+                                                     agent=key, command=FIX_COMMAND),
                 remove=remove, cls='configuration')
-        agent = cfg.agent(pr.meta['implementer'])
+        if self._changed_implementer_refused(pr, key, remove):
+            return
+        agent = cfg.agent(key)
         requests = pr.fix_requests
         findings = (open_findings(pr.reviews, pr.closures) if lb.changes in pr.labels else [])
         round_no = last_round(pr.reviews)
@@ -1960,12 +1989,14 @@ class ActionsMixin:
             # A retry of a push that failed for a transient error of the remote (#645): the
             # merge already concluded, pushed again without a new turn.
             return self._resume_push(pending, pr.head_sha)
-        if pr.meta['implementer'] not in cfg.agents:
+        key = self._pr_implementer(pr)
+        if key not in cfg.agents:
             return self._escalate(
-                pr.number, t('sync_unconfigured', branch=cfg.base_branch,
-                             agent=pr.meta['implementer']), remove=remove,
-                cls='configuration')
-        agent = cfg.agent(pr.meta['implementer'])
+                pr.number, t('sync_unconfigured', branch=cfg.base_branch, agent=key),
+                remove=remove, cls='configuration')
+        if self._changed_implementer_refused(pr, key, remove):
+            return
+        agent = cfg.agent(key)
         issue, _ = self._issue_context(pr.issue)
         name = f'pr-{pr.number}'
         path = self.ws.existing_branch(name, pr.head_ref)

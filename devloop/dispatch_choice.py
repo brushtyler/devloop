@@ -47,18 +47,22 @@ from pathlib import Path
 
 from . import reviewerchoice as rv
 from .agentchoice import (KIND, LABEL_COLOR, LABELED, TEXTS, UNLABELED, admitted_keys,
-                          current_key, in_effect, label_of, parse_command, projection, replay)
+                          current_key, in_effect, label_of, parse_command, pr_implementer,
+                          pr_pending, pr_records, pr_replay, projection, replay)
 from .choice import IMPLEMENTER, REVIEWERS, ReviewContext
 from .config import IMPLEMENTER_LABEL, REVIEWER_LABEL
 from .github import GitHubError
-from .markdown import carries_record, render_agent_choice, render_reviewer_choice
+from .markdown import (carries_record, render_agent_choice, render_pr_implementer_choice,
+                       render_reviewer_choice)
 from .planning import implementer_decision, label_names
-from .policy import MAX_LEVEL, MIN_LEVEL, evaluate, recorded_level
+from .policy import MAX_LEVEL, MIN_LEVEL, evaluate, profile_of, recorded_level, valid_profile
 from .workspace import WorkspaceError
 
 # How far back, in seconds, from the previous read the comments are read again: a comment
 # written while that read ran is not lost.
 CHOICE_MARGIN = 300
+# The place in the timeline of a command that has none: after the events of its second.
+_LATE = float('inf')
 # A time as GitHub writes it (ISO 8601, UTC, to the second).
 STAMP = '%Y-%m-%dT%H:%M:%SZ'
 _STAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ')
@@ -115,10 +119,23 @@ class ChoiceStart:
 
 class ChoiceMixin:
     def _choice_records(self, comments, role=IMPLEMENTER):
-        """The dispatcher's ``agent-choice`` records of ``role`` (the implementer, or the
-        reviewers) of an issue's or a PR's ``comments``, oldest first."""
+        """The dispatcher's ``agent-choice`` records of ``role`` (the implementer of an issue,
+        or the reviewers) of an issue's or a PR's ``comments``, oldest first. The records of
+        the implementer of a PR are ``_pr_implementer_records``."""
         return [record for _, record in self._dispatcher_records(comments, KIND)
-                if record.get('role') == role]
+                if record.get('role') == role
+                and not (role == IMPLEMENTER and pr_records([record]))]
+
+    def _pr_implementer_records(self, comments):
+        """The dispatcher's ``agent-choice`` records of the implementer of a PR (ADR 0012,
+        P12-6) of its ``comments``, oldest first."""
+        return pr_records(record for _, record in self._dispatcher_records(comments, KIND)
+                          if record.get('role') == IMPLEMENTER)
+
+    def _pr_implementer(self, pr):
+        """The implementer in effect of ``pr``: that of its latest change (ADR 0012, P12-6),
+        else that of its marker."""
+        return pr_implementer(pr.meta, pr.implementer_records)
 
     def _may_choose(self, author):
         """Whether a login may choose the implementer of an issue opened by ``author``
@@ -443,21 +460,119 @@ class ChoiceMixin:
                            select=lambda level: [])
         return min(MAX_LEVEL, max(MIN_LEVEL, receipt['level']))
 
-    def _pr_review_context(self, pr, comments):
-        """The ``choice.ReviewContext`` a set of reviewers of ``pr`` is checked with, from its
-        ``comments``: the data of ``_select`` (the implementer at level 1 without
-        ``provider_quorum``, every author otherwise)."""
+    def _pr_view(self, pr, comments, implementer_records=None):
+        """A copy of ``pr`` with what its ``comments`` record now: its reviews, fixes, syncs,
+        policy records, closures and changes of the implementer (``implementer_records``, when
+        given: those just written too)."""
         view = copy.copy(pr)
+        view.implementer_records = (self._pr_implementer_records(comments)
+                                    if implementer_records is None
+                                    else list(implementer_records))
         entries = self._marker_entries(view, comments, 'review')
         view.reviews = [record for _, record in sorted(entries,
                                                        key=lambda e: (e[1]['round'], e[0]))]
         view.fixes = self._fixes(view, comments, entries)
         view.syncs = self._markers(view, comments, 'sync')
         view.policy = self._markers(view, comments, 'policy')
+        view.closures = self._closures(view, comments)
+        view.reviewer_choice = self._pr_reviewer_set(view, comments)
+        return view
+
+    def _pr_review_context(self, pr, comments, implementer_records=None):
+        """The ``choice.ReviewContext`` a set of reviewers of ``pr`` is checked with, from its
+        ``comments`` (and ``implementer_records``, ``_pr_view``): the data of ``_select`` (every
+        author of the PR, at every level since ADR 0012, P12-6)."""
+        view = self._pr_view(pr, comments, implementer_records)
         level = self._choice_level(view)
         if self.cfg.review_policy.provider_quorum or level > 1:
             return self._review_context(view, level, authors=self._authors(view))
         return self._review_context(view, level, implementer=self._implementer_agents(view))
+
+    def _replaced_profile(self, view, comments, key, records):
+        """The profile of the implementer ``key`` of ``view`` that a change replaces (ADR 0012,
+        P12-6), ``records`` the records of the implementer of the PR before the change, those of
+        ``comments`` first: the one it writes with now, when configured; else the latest one a
+        record of the PR keeps of that same implementer: the PR's marker, when ``key`` is its
+        implementer; a fix or a sync written while ``key`` was the implementer in effect (by its
+        place among ``comments``: a change is answered only when no turn runs on the PR); a
+        change before that replaced ``key``. None when none does: a profile of another
+        implementer is never taken for it."""
+        if key in self.cfg.agents:
+            return self._profile(key, 'write')
+        stored = [position for position, record in self._dispatcher_records(comments, KIND)
+                  if record.get('role') == IMPLEMENTER and pr_records([record])]
+        # The records just written, not among ``comments`` yet, come after all of them.
+        places = stored + [len(comments) + i for i in range(len(records) - len(stored))]
+        changes = [(place, record) for place, record in zip(places, records)
+                   if record.get('outcome') == 'chosen']
+        initial = (view.meta or {}).get('implementer')
+
+        def effective(position):
+            return next((r['key'] for place, r in reversed(changes) if place < position),
+                        initial)
+
+        found = [(-1, profile_of(view.meta))] if initial == key else []
+        found += [(position, profile_of(record)) for kind in ('fix', 'sync')
+                  for position, record in self._marker_entries(view, comments, kind)
+                  if effective(position) == key]
+        found += [(place, record.get('replaced_profile')) for place, record in changes
+                  if record.get('replaced') == key]
+        known = sorted((place, p) for place, p in found if valid_profile(p))
+        return known[-1][1] if known else None
+
+    def _settle_pr_implementer(self, pr, comments, commands, reviewer_set=None):
+        """Answer the commands ``commands`` for the implementer of ``pr`` not answered yet (ADR
+        0012, P12-6, D9 (b)), oldest first: only the trusted users change it (D8 (a)). A change
+        holds from the next fix or sync: ``_reviewer_choices`` leaves to the next tick a PR an
+        action is running on. Each change is checked with the constraints of the implementer
+        (``choice.check``) and with those of the reviewers of the next round, the new
+        implementer among the authors (``_select``, as the round will): a set of reviewers
+        chosen for the PR (``reviewer_set``, the one in effect at the command:
+        ``_settle_pr_reviewers``) that would no longer be enough refuses it; without one the
+        change holds, and its answer says when the next round would have no reviewer. ``pr``
+        has the records before them (``implementer_records``) and gets those after them."""
+        cfg, number = self.cfg, pr.number
+        records = list(pr.implementer_records)
+        if not commands:
+            return
+        view = self._pr_view(pr, comments, records)
+        view.reviewer_choice = reviewer_set
+
+        def judge(key, after):
+            # The reviewers the next round would choose with ``key`` among the authors, as the
+            # round will (``_select``). A set chosen for the PR that would no longer be enough
+            # refuses the change (section 3.7); without one, the answer only says so.
+            hypothetical = copy.copy(view)
+            hypothetical.implementer_records = after
+            reviewers, problem = self._select(hypothetical, self._choice_level(hypothetical),
+                                              fresh=True)
+            if reviewers:
+                return '', ''
+            if rv.valid_set(view.reviewer_choice):
+                return problem, ''
+            return '', problem
+
+        written, ignored = pr_replay(cfg, number, pr.meta, records, commands,
+                                     lambda login: login in cfg.trusted_users,
+                                     lambda key, done: self._replaced_profile(view, comments, key,
+                                                                              done),
+                                     judge)
+        for command in ignored:
+            if command['id'] not in self._choice_ignored:
+                self._choice_ignored.add(command['id'])
+                self.log(f'  PR #{number}: ignored `/devloop agent implementer` by '
+                         f'{command["by"]}: only the trusted users change the implementer of a '
+                         'PR')
+        self._choice_done |= {r['comment'] for r in written}
+        for i, record in enumerate(written):
+            now = pr_implementer(pr.meta, records + written[:i + 1])
+            self.gh.comment(number, render_pr_implementer_choice(record, now, cfg.language))
+            self.log(f'  PR #{number}: command of {record["by"]} '
+                     + (f'refused: {record["refusal"]}' if record['outcome'] == 'refused'
+                        else f'changes the implementer from {record["replaced"]} to '
+                             f'{record["key"]}')
+                     + ', scope only this PR')
+        pr.implementer_records = records + written
 
     def _rev_events(self, timeline):
         """The events of the ``rev:`` labels of a PR's ``timeline`` (``Tracker.label_timeline``),
@@ -467,29 +582,57 @@ class ChoiceMixin:
     def _settle_pr_reviewers(self, pr, timeline=None):
         """Answer the choices of the reviewers of ``pr`` (of the snapshot) not answered yet,
         oldest first, then make its ``rev:`` labels the projection of the records; ``pr`` gets
-        its labels and its set in effect (``reviewer_choice``) of after them. Only the trusted
-        users choose on a PR (D8 (a)); a command for another role is refused. The commands and
-        the label events are those of the PR's timeline (``timeline``, read here without it),
-        in its order, which also orders those of the same second."""
+        its labels and its set in effect (``reviewer_choice``) of after them, and the records
+        of its implementer (``implementer_records``). The commands that change its implementer
+        (ADR 0012, P12-6, ``_settle_pr_implementer``) are answered among them, in the order of
+        the timeline: each choice, of either role, is checked with what the choices before it
+        left, the reviewers chosen before a change of the implementer, the implementers chosen
+        before a choice of the reviewers. Only the trusted users choose on a PR (D8 (a)); a
+        command for another role is refused. The commands and the label events are those of
+        the PR's timeline (``timeline``, read here without it), in its order, which also orders
+        those of the same second."""
         cfg, number = self.cfg, pr.number
         comments = self.gh.pr_comments(number)
         history = {'timeline': self.gh.label_timeline(number) if timeline is None else timeline}
         records = self._choice_records(comments, REVIEWERS)
         commands = self._choice_commands(comments, history, role=None)
+        pr.implementer_records = self._pr_implementer_records(comments)
+        # The commands for the implementer of the PR (ADR 0012, P12-6), each in its place: the
+        # choices of the reviewers before it are answered first, and those after it with the
+        # new implementer among the authors. Every other command, for any other role too, is
+        # answered as a choice of the reviewers.
+        steps = pr_pending(pr.implementer_records,
+                           [c for c in commands if c['command'].role == IMPLEMENTER])
+        commands = [c for c in commands if c['command'].role != IMPLEMENTER]
         base = rv.valid_set(pr.meta.get(rv.MARKER_FIELD))
         events = self._rev_events(history['timeline'])
-        written = []
-        if rv.pending(records, commands, events):
-            judge = rv.Judge(cfg, self._pr_review_context(pr, comments),
-                             rv.TEXTS.texts(cfg.language))
-            written, ignored = rv.replay(cfg, number, rv.PR, records, commands, events,
-                                         lambda login: login in cfg.trusted_users, judge, base)
-            self._log_ignored(number, ignored)
-        after, changes = self._publish_reviewer_choice(number, rv.PR, records, written,
-                                                       pr.labels, base)
-        pr.labels = ((set(pr.labels) - {c[1:] for c in changes if c[0] == '-'})
-                     | {c[1:] for c in changes if c[0] == '+'})
-        pr.reviewer_choice = rv.effect_set(after, base)
+        changes = []
+        for step in [*steps, None]:
+            if step is None:
+                now, seen = commands, events
+            else:
+                cut = (step['at'], step.get('seq', _LATE))
+                now = [c for c in commands if (c['at'], c.get('seq', _LATE)) < cut]
+                seen = [e for e in events if (e['at'], e.get('seq', _LATE)) < cut]
+            written = []
+            if rv.pending(records, now, seen):
+                judge = rv.Judge(cfg, self._pr_review_context(pr, comments,
+                                                              pr.implementer_records),
+                                 rv.TEXTS.texts(cfg.language))
+                written, ignored = rv.replay(cfg, number, rv.PR, records, now, seen,
+                                             lambda login: login in cfg.trusted_users, judge,
+                                             base)
+                self._log_ignored(number, ignored)
+            if written or step is None:
+                records, done = self._publish_reviewer_choice(number, rv.PR, records, written,
+                                                              pr.labels, base)
+                pr.labels = ((set(pr.labels) - {c[1:] for c in done if c[0] == '-'})
+                             | {c[1:] for c in done if c[0] == '+'})
+                changes += done
+            if step is not None:
+                self._settle_pr_implementer(pr, comments, [step],
+                                            rv.effect_set(records, base))
+        pr.reviewer_choice = rv.effect_set(records, base)
         self._rev_seen[number] = frozenset(n for n in pr.labels
                                            if n.startswith(REVIEWER_LABEL))
         # The ``rev:`` events answered, with those of the projection just made: a PR updated

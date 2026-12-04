@@ -22,7 +22,7 @@ from devloop.journal import TurnJournal
 from devloop.ledger import Ledger
 from devloop.planning import Snapshot, findings_decreasing, last_counted_ci, plan
 from helpers import devloop_project
-from test_devloop import CFG, SHA1, SHA2, finding, norm, pr, raw_review
+from test_devloop import CFG, FIX_PROFILE, SHA1, SHA2, finding, norm, pr, raw_review
 from test_devloop_supervision import (AUTO, HUMAN, REVIEW, SUPER, SUPERVISOR_LOGIN, Case, crash)
 
 ON = dataclasses.replace(AUTO, max_review_rounds=1, delegations=DelegationPolicy(rounds=True))
@@ -400,7 +400,7 @@ class GrantTests(GrantCase):
         d = self.make(cfg, second)
         self.record(first)
         self.gh.say(100, 'brushtyler', markdown.publishable('fix', 'fix', {
-            'round': 1, 'head_sha': SHA1, 'responses': []}))
+            'round': 1, 'head_sha': SHA1, 'responses': [], 'profile': FIX_PROFILE}))
         self.assertEqual(self.tick(d), [('review', 100)])
         self.assertEqual(self.gh.labels[100], {SUPER})
         self.assertEqual(self.escalations(100)[-1]['class'], 'round_grantable')

@@ -559,7 +559,11 @@ coordinator in the mailbox.
   others and adds back the label of the choice if someone who may not choose removed it. Read
   its answer: a refused choice (an agent not configured, the same agent as the readiness check)
   changes nothing. A choice after the takeover does not change the implementer of the open
-  pull request. On any other issue your command is ignored and your label removed.
+  pull request. On any other issue your command is ignored and your label removed. The change of
+  the implementer of an open pull request (ADR 0012, P12-6, D9 (b)) is not yours: only the
+  trusted users write `/devloop agent implementer` there, and yours is ignored and only logged.
+  When the implementer of a pull request is left without quota, tell the operator, with the
+  evidence.
 - **The reviewers of an issue** (ADR 0012, P12-3, #784). On the same issues you may choose the
   set of reviewers its pull request will use, with `/devloop agent reviewers <kind>[,<kind>…]
   <reason>` (the whole set, separated by commas without spaces: `codex,agy`; `default` removes

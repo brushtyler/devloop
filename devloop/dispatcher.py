@@ -218,7 +218,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import agentlabels
-from .agentchoice import in_effect, mismatch_lines
+from .agentchoice import (in_effect, mismatch_lines, pr_implementer, pr_implementers,
+                          replaced_profiles)
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
@@ -1350,7 +1351,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     # Snapshot ------------------------------------------------------------
     def _markers(self, pr, comments, kind):
         """Records of ``kind`` from the identities allowed to write them, at most one per
-        comment: fixes from the PR's implementer, CI verdicts and policy records from the
+        comment: fixes from an implementer of the PR (its marker's, or one a change of the
+        implementer chose, ADR 0012, P12-6), CI verdicts and policy records from the
         dispatcher, reviews from the configured agent named in the record, never the
         implementer nor the merger."""
         return [record for _, record in self._marker_entries(pr, comments, kind)]
@@ -1365,6 +1367,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         but whose findings have no reconstructible owner: a review without a reviewer, or with
         keys of another round or owner."""
         implementer = pr.meta.get('implementer')
+        # A fix or a sync is written by an implementer of the PR: that of its marker, or one a
+        # change of the implementer chose (ADR 0012, P12-6), as the dispatcher's records of
+        # ``comments`` say.
+        implementers = (pr_implementers(pr.meta, self._pr_implementer_records(comments))
+                        if kind in ('fix', 'sync') else ())
         found = []
         for position, comment in enumerate(comments):
             record = read_marker(comment.get('body', ''), kind)
@@ -1372,7 +1379,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 continue
             login = (comment.get('author') or {}).get('login')
             if kind in ('fix', 'sync'):
-                actor = implementer
+                actor = next((key for key in implementers if self._wrote(login, key)),
+                             implementer)
             elif kind in ('policy', 'finding', 'rerun'):
                 actor = DISPATCHER
             elif record['source'] in ('ci', INTEGRITY):
@@ -2013,6 +2021,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             base = valid_reviewer_set(pr.meta.get(REVIEWER_CHOICE_FIELD))
             if pr.meta:
                 pr.reviewer_choice = reviewer_effect_set(reviewers, base)
+                # The changes of its implementer (ADR 0012, P12-6).
+                pr.implementer_records = self._pr_implementer_records(comments)
                 unconfigured.extend(agentlabels.choice_lines(
                     self.cfg, f'PR #{pr.number}',
                     reviewers=(pr.reviewer_choice or {}).get('keys') or ()))
@@ -2063,6 +2073,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # Its fixes, with the reviews before each request, and finding closures, for the
         # rounds after a /devloop fix that do not count (#536).
         entries = self._marker_entries(pr, comments, 'review')
+        pr.implementer_records = self._pr_implementer_records(comments)
         pr.fixes = self._fixes(pr, comments, entries)
         pr.closures = self._closures(pr, comments)
         return [record for _, record in entries]
@@ -4763,14 +4774,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _authors(self, pr):
         """The profiles of who wrote code on the PR, or may write it next, or None when a
-        marker does not record who wrote the code: the implementer, every fixer and every
-        agent that resolved conflicts in a sync, as their markers record them, and the agent
-        configured now under the implementer's key, which runs fixes and syncs, with each of
-        its models (#121)."""
-        authors = [profile_of(pr.meta), *map(profile_of, pr.fixes + pr.syncs)]
+        record does not say who wrote the code: the implementer, every fixer and every
+        agent that resolved conflicts in a sync, as their markers record them, every
+        implementer a change of the implementer replaced (ADR 0012, P12-6), as the record of
+        the change keeps it, and the agent configured now under the key of the implementer in
+        effect, which runs fixes and syncs, with each of its models (#121)."""
+        authors = [profile_of(pr.meta), *map(profile_of, pr.fixes + pr.syncs),
+                   *replaced_profiles(pr.implementer_records)]
         if None in authors:
             return None
-        implementer = pr.meta['implementer']
+        implementer = pr_implementer(pr.meta, pr.implementer_records)
         if implementer in self.cfg.agents:
             authors += [self._profile(implementer, 'write', used)
                         for used in self.cfg.agent(implementer).chain()]

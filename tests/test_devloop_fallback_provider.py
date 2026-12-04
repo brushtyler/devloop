@@ -147,14 +147,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('not independent', ctx.exception.tried[-1][1])
         self.assertEqual(gh.comments, [])
 
-    def test_off_the_same_fallback_runs(self):
+    def test_off_a_fallback_of_a_fixers_agent_still_does_not_run(self):
         # Before P5-6, level 1 compared only the implementer: a fixer's provider did not count.
+        # Since ADR 0012, P12-6 (D9 (b)) level 1 compares every author, the fixers included,
+        # without the ban too: Haiku is the same agent as claude, which fixed.
         cfg = parse(runtime_data(ban=False))
         d, gh, runner, made = self.review(
             cfg, [unavailable_model('codex-reviewer'), raw_review()],
             change(cfg, 'agy-implementer', fixes=[self.claude_fix()]))
-        d._do_review(made)
-        self.assertEqual([call[0] for call in runner.calls], ['codex-reviewer'] * 2)
+        with self.assertRaises(agents.ModelsUnavailable) as ctx:
+            d._do_review(made)
+        self.assertEqual([call[0] for call in runner.calls], ['codex-reviewer'])
+        self.assertEqual(ctx.exception.tried[-1][0], 'claude-haiku-5-5')
 
     def test_a_fallback_of_another_provider_runs(self):
         cfg = parse(runtime_data(reviewer=GPT_FALLBACK))

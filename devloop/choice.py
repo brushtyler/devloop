@@ -6,14 +6,16 @@ of an implementer or for a set of reviewers, with the data the takeover and the 
 - the key serves the role (``<kind>-<role>``, or a key without a role);
 - the agent is configured;
 - the implementer is not the same agent as the readiness check (``preflight``);
-- a reviewer is not the same agent as the implementer (level 1 without ``provider_quorum``: the
-  profile of the PR's marker and the agent configured under the implementer's key) or as an
-  author of the PR (level 2, or with ``provider_quorum``);
+- a reviewer is not the same agent as an author of the PR, at every level (since P12-6, D9 (b):
+  at level 1 without ``provider_quorum`` the PR's selection passes every author as
+  ``implementer``; for an issue, the implementer its takeover would choose), and at level 2, or
+  with ``provider_quorum``, it is independent of every author;
 - at level 2, two distinct reviewers, independent of every author;
-- the independence can be verified: at level 1 without ``provider_quorum`` the implementer is
-  known (the profile of the PR's marker or the agent under its key), at level 2 and with
-  ``provider_quorum`` every marker records who wrote the code (when choosing; the review turn
-  runs only after a selection that verified it, and keeps the checks of before);
+- the independence can be verified: every record of a fix, of a sync and of a change of the
+  implementer says who wrote the code, and so does, at level 1 without ``provider_quorum``, the
+  PR's marker or the agent under its key, at level 2 and with ``provider_quorum`` the PR's
+  marker (an empty ``implementer``, or ``authors`` None; when choosing: the review turn runs
+  only after a selection that verified it, and keeps the checks of before);
 - with ``provider_quorum``, a reviewer of a provider other than every author's;
 - with ``fallback_provider_ban``, no fallback model of a reviewer on an author's provider;
 - no reviewer that signs with a role app.
@@ -109,8 +111,8 @@ class ReviewContext:
 
     - ``level``: the level of the round (1 or 2);
     - ``implementer``: what a level 1 reviewer is compared with without ``provider_quorum``
-      (``_implementer_agents``: the profile of the PR's marker and the models of the agent
-      configured under the implementer's key);
+      (``_implementer_agents``: since ADR 0012, P12-6, every author of the PR, empty when a
+      record does not say who wrote the code);
     - ``authors``: the profiles of every author of the PR (``_authors``), or None when a marker
       does not record who wrote the code: compared at level 2 and with ``provider_quorum``, and
       read as none at ``TURN`` but by ``fallback_provider_ban``, which then admits no
@@ -219,9 +221,10 @@ def _reviewers(cfg, members, ctx):
                                                     'reviewers cannot be verified')
         if not by_provider and ctx.level == 1 and not ctx.implementer:
             return Verdict(False, UNVERIFIABLE, '', 'neither the PR\'s marker nor the '
-                                                    'implementer\'s key gives the implementer: '
-                                                    'the independence of the reviewer cannot '
-                                                    'be verified')
+                                                    'implementer\'s key gives the implementer, '
+                                                    'or a record of the PR does not say who '
+                                                    'wrote the code: the independence of the '
+                                                    'reviewer cannot be verified')
     authors = list(ctx.authors or [])
     cache = {}
 
@@ -340,7 +343,9 @@ def issue_choice_line(cfg, number, key, problem, source, reviewers=None, runtime
 def pr_choice_line(cfg, pr, reviews, runtime=None):
     """The line of ``devloop status`` of the open PR ``pr``: the implementer of its marker, with
     the source and the scope the marker records (``CHOICE_FIELD``; a PR opened before P12-1
-    records none, and the source is not deduced from the labels or the configuration of now);
+    records none, and the source is not deduced from the labels or the configuration of now),
+    or, after a change of its implementer (ADR 0012, P12-6, ``implementer_records``), the one
+    in effect, with source ``command`` and scope only the PR;
     the reviewers of the receipt of its latest round (``reviews``), or, before its first
     round, the pool they will be chosen from; and the set of reviewers chosen for the PR in
     effect (``PullRequest.reviewer_choice``, ADR 0012, P12-3), or else the runtime default of
@@ -354,6 +359,14 @@ def pr_choice_line(cfg, pr, reviews, runtime=None):
     else:
         known = 'source not available'
     implementer = f'implementer {meta.get("implementer") or "?"}, {known}'
+    # A change of the implementer of the PR in effect (ADR 0012, P12-6).
+    changes = [r for r in getattr(pr, 'implementer_records', None) or ()
+               if r.get('outcome') == 'chosen']
+    if changes:
+        implementer = (f'implementer {changes[-1]["key"]}, source {COMMAND}, scope '
+                       f'{_scope(ISSUE_SCOPE, pr.number)}, in place of the marker\'s '
+                       f'{meta.get("implementer") or "?"} ({len(changes)} change'
+                       f'{"s" if len(changes) > 1 else ""})')
     records = [r for r in current_round(reviews) if r.get('source') == 'agent']
     receipt = receipt_of(records[0]) if records else None
     chosen = getattr(pr, 'reviewer_choice', None) or runtime

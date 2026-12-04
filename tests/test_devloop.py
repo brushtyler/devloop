@@ -54,6 +54,9 @@ def raw_review(verdict='approve', blocking=(), previous=(), human='', reason='no
 
 
 BASE = 'd' * 40  # the base branch commit FakeWS reports
+# The profile a fix of the default implementer records, without apps: since ADR 0012, P12-6 a fix
+# record without one leaves the independence of the reviewers unverifiable at level 1 too.
+FIX_PROFILE = policy.agent_profile(CFG.agent(CFG.implementer), None, 'write')
 
 
 def receipt(head=SHA1, base=BASE, files=('x.py',), labelers=(), previous=0, pr_number=100,
@@ -2621,7 +2624,10 @@ class DispatcherTests(unittest.TestCase):
         rounds = [dict(norm(raw_review('request_changes', [finding()]), round_no=i), round=i)
                   for i in (1, 2)]
         d = self.make(FakeRunner(raw_review('request_changes', [finding()])))
-        p = pr(reviews=rounds, fixes=[{'round': 2, 'head_sha': SHA1, 'responses': []}])
+        # The fix records who wrote it: at level 1 too, a fix without a profile leaves the
+        # independence of the reviewer unverifiable (ADR 0012, P12-6).
+        p = pr(reviews=rounds, fixes=[{'round': 2, 'head_sha': SHA1, 'responses': [],
+                                       'profile': FIX_PROFILE}])
         d._do_review(p)
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         self.assertIn('limite di 3 round', self.gh.comments[-1][1])

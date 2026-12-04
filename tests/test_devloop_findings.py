@@ -7,8 +7,8 @@ from devloop import markdown, review
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
 from helpers.devloop_fakes import SnapshotGH
-from test_devloop import (CFG, IMPL, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS, finding, pr,
-                          raw_review, receipt)
+from test_devloop import (CFG, FIX_PROFILE, IMPL, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS,
+                          finding, pr, raw_review, receipt)
 
 # A third agent, neither the PR's implementer nor its recorded reviewer.
 OTHER = next(k for k in sorted(CFG.agents) if k not in (IMPL, REV))
@@ -49,7 +49,8 @@ def review_comment(record):
 
 
 def fix_comment(round_no, head=SHA1):
-    return comment(markdown.render_fix({'summary': 's', 'responses': [], 'head_sha': head},
+    return comment(markdown.render_fix({'summary': 's', 'responses': [], 'head_sha': head,
+                                        'profile': FIX_PROFILE},
                                        markdown.header('X', '9.9', 'm', 'high'), round_no))
 
 

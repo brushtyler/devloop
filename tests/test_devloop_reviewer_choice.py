@@ -98,8 +98,8 @@ class CommandTests(unittest.TestCase):
                 ('/devloop agent reviewers claude-findings', 1, 'non è una chiave della forma'),
                 ('/devloop agent reviewers codex,,agy', 1, 'si scrive'),
                 ('/devloop agent reviewers', 1, 'si scrive'),
-                ('/devloop agent implementer codex', 1, 'su una PR con questo comando si '
-                                                        'scelgono solo i reviewer')):
+                ('/devloop agent preflight codex', 1, 'su una PR questo comando sceglie solo '
+                                                      'l\'implementer o i reviewer')):
             with self.subTest(text=text):
                 keys, why = self.resolve(text, level)
                 self.assertEqual(keys, [])

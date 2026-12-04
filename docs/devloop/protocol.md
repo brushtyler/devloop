@@ -377,6 +377,13 @@ the issue at the opening of the PR, the source of its record (`command` or `labe
 rounds choose their reviewers among the set until an [`agent-choice` record](#agent-choice-records)
 of the reviewers on the PR replaces it. A later choice on the issue does not change it.
 
+Since P12-6 (D9 (b)) the implementer of an open PR can change with a `/devloop agent implementer`
+command of a trusted user on the PR. The marker, which only the implementer that opened the PR
+writes, keeps that initial implementer and its `profile` unchanged: the change is recorded by
+the dispatcher's [`agent-choice` record of the implementer](#agent-choice-records) on the PR,
+which with the marker makes the record of the PR. The implementer in effect is that of the latest
+change, or else that of the marker; the marker's profile stays among the authors of the PR.
+
 ## Readiness check records
 
 The outcome is a comment on the issue, written with the checker's identity and header, whose
@@ -902,6 +909,38 @@ issue or the PR, comments and label events together, which also orders a command
 event of the same second. On an issue the trusted users and the supervisor where its
 labels count may choose; on a PR only the trusted users. There are no `rev:` labels of before:
 no migration.
+
+Since P12-6 (D9 (b)) the change of the implementer of an open PR is an `agent-choice` record with
+`role` `implementer` and `target` `pr`, on that PR, the record of the change
+([The implementer of an open PR](reference.md#the-implementer-of-an-open-pr)). Its comment is
+titled "Implementer of this PR: `<key>`" or "Change of the implementer of this PR refused" (in
+Italian "Implementer di questa PR: …", "Cambio dell'implementer di questa PR rifiutato"):
+
+| Field | Value |
+|---|---|
+| `role`, `target` | `implementer`, `pr` |
+| `number` | the number of the PR |
+| `key` | the implementer after the change (`codex-implementer`); with `default`, that of the PR marker; `''` in a refusal |
+| `replaced`, `replaced_profile` | the implementer the change replaces, and its profile, as the [PR marker](#pr-marker) and the fix records keep theirs: as it writes now, or, for a key no longer configured, the latest profile a record of the PR keeps of that same implementer (the marker, when it is the marker's; a fix or a sync written while it was in effect; a change that replaced it); `null` when none is known, never the profile of another implementer. `''` and `null` in a refusal |
+| `default` | `true` for `/devloop agent implementer default` |
+| `scope` | `issue`: the change holds for this PR only (clarification 2 of the operator) |
+| `by`, `at` | who wrote the command, and when |
+| `comment` | the id of the comment of the command |
+| `reason` | the reason of the command, at most 2000 characters |
+| `source` | `command`: there are no `impl:` labels on a PR |
+| `outcome` | `chosen`, or `refused` (the implementer in effect does not change) |
+| `refusal` | why the command is refused, in the project's language; `''` when chosen |
+| `note` | with `chosen`, why the next round of the PR would have no reviewer with the new implementer among the authors, in the project's language; `''` otherwise |
+
+The implementer in effect is the `key` of the latest `chosen` record, or else that of the PR
+marker. The profiles of every implementer of the PR stay: the initial one in the marker, those
+of each fix and of each sync in their records, and that of each implementer replaced in the
+record of its change; no record removes one. Each is an author of the PR, compared with every
+reviewer at every level; a `chosen` record with `replaced_profile` `null` leaves the independence
+of the reviewers unverifiable. A command is answered once, by the id of its comment, in the order
+of the PR's timeline, among the choices of the reviewers of the PR: each is checked with what the
+choices before it left; a command older than the latest record is refused. Only the commands of the
+trusted users are answered; any other is ignored and only logged.
 
 ## Agent default records
 
@@ -1547,7 +1586,9 @@ followed by a notice on Telegram with only the number of the issue
 Records are bound to identities. A PR counts as a devloop PR with its marker only if it was opened
 by the app of the implementer the marker names; a review counts only if its native review or its
 comment was written by the app of the reviewer named in it, and never by the PR's implementer; a CI round and a finding
-closure only from the dispatcher's app; a fix only from the implementer's app. A readiness check
+closure only from the dispatcher's app; a fix or a sync only from the app of an implementer of
+the PR, the one its marker names or one a change of the implementer chose
+([Agent choice records](#agent-choice-records), ADR 0012, P12-6). A readiness check
 (`preflight`) counts only if written by the app of the configured agent it names, the checker:
 the dispatcher sets the labels it implies, never the record. A `notice` counts only from the
 dispatcher's app: the escalations and the operator-merge notices are its own; the `notice` of an
@@ -2188,8 +2229,9 @@ record nor the receipt is written. These are contradictions:
 - the latest `ci_round` the ledger records for the approved head and round has a state other
   than `pass` or `none`, while the promotion relies on a CI passed or absent;
 - the request snapshot names another issue than the PR marker;
-- a `fix` or `sync` turn on the PR was run by another agent than the implementer the PR marker
-  names, or a `review` turn by that implementer.
+- a `fix` or `sync` turn on the PR was run by another agent than the implementers of the PR (the
+  one the PR marker names and each one a [change of the implementer](#agent-choice-records)
+  chose, ADR 0012, P12-6), or a `review` turn by one of them.
 
 **Missing data** does not block: a PR or issue started before #133 or #134 has no snapshot, no
 turns, no turn of the implementation, no `ci_round` for the approved head, or no map, and the
