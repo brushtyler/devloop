@@ -103,15 +103,17 @@ def unconfigured_keys(cfg, role, keys):
     return [key for key in keys if key and key not in admitted]
 
 
-def choice_lines(cfg, name, implementer=None, reviewers=()):
+def choice_lines(cfg, name, implementer=None, reviewers=(), pr=False):
     """The lines of ``devloop status`` of the issue or the PR ``name`` (``issue #7``) whose
     choice in effect names an agent no longer admitted: ``implementer``, the key of its
-    implementer's choice (None without one), ``reviewers``, the keys of its reviewers' set."""
+    implementer's choice (None without one; on a PR, ``pr``, that of its latest change, ADR
+    0012, P12-6), ``reviewers``, the keys of its reviewers' set."""
     lines = []
+    use = ('the next fix or sync does not run it and sends the PR' if pr
+           else 'the takeover does not apply it and sends the issue')
     for key in unconfigured_keys(cfg, impl.ROLE, [implementer] if implementer else []):
         lines.append(f'{name}: its choice names the implementer {key}, which is not configured: '
-                     'the takeover does not apply it and sends the issue to the operator as '
-                     'configuration')
+                     f'{use} to the operator as configuration')
     keys = unconfigured_keys(cfg, rev.ROLE, reviewers)
     if keys:
         lines.append(f'{name}: its choice names the reviewers {", ".join(keys)}, not configured '

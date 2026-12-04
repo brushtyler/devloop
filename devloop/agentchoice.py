@@ -532,6 +532,29 @@ def pr_implementers(meta, records):
     return [key for key in dict.fromkeys(keys) if key]
 
 
+def pr_periods(meta, records, answered):
+    """When each implementer of a PR could run its fixes and syncs (#834), as ``(key, since,
+    until)``, ISO times, None where unbounded: that of its marker up to the first change, then
+    the one each change chose, up to the next change. ``records``: the PR's records of the
+    implementer, oldest first; ``answered``: the time of the dispatcher's comment that carries
+    each of them, None when not known. A change holds from the next fix or sync, never during a
+    turn, and the dispatcher answers it only at a tick: the implementer it replaces may start a
+    turn until the answer, and the one it chooses from the command (its ``at``). Without the
+    answer the change holds from the command."""
+    periods, key, since = [], (meta or {}).get('implementer'), None
+    for record, answer in zip(records, answered):
+        if record.get('target') != PR_TARGET or record.get('outcome') != CHOSEN:
+            continue
+        command = record.get('at') if isinstance(record.get('at'), str) else None
+        until = answer if isinstance(answer, str) and answer else command
+        if command and until and until < command:
+            until = command  # an answer stamped before its command: the clocks differ
+        periods.append((key, since, until))
+        key, since = record.get('key'), command
+    periods.append((key, since, None))
+    return [period for period in periods if period[0]]
+
+
 def replaced_profiles(records):
     """The profiles of the implementers the changes of a PR replaced, one per change, None for a
     change whose record does not know it."""

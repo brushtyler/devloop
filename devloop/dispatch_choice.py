@@ -48,7 +48,7 @@ from pathlib import Path
 from . import reviewerchoice as rv
 from .agentchoice import (KIND, LABEL_COLOR, LABELED, TEXTS, UNLABELED, admitted_keys,
                           current_key, in_effect, label_of, parse_command, pr_implementer,
-                          pr_pending, pr_records, pr_replay, projection, replay)
+                          pr_pending, pr_periods, pr_records, pr_replay, projection, replay)
 from .choice import IMPLEMENTER, REVIEWERS, ReviewContext
 from .config import IMPLEMENTER_LABEL, REVIEWER_LABEL
 from .github import GitHubError
@@ -131,6 +131,16 @@ class ChoiceMixin:
         P12-6) of its ``comments``, oldest first."""
         return pr_records(record for _, record in self._dispatcher_records(comments, KIND)
                           if record.get('role') == IMPLEMENTER)
+
+    def _pr_implementer_periods(self, pr, comments):
+        """When each implementer of ``pr`` could run its fixes and syncs (``pr_periods``,
+        #834), from the dispatcher's records of its implementer among ``comments``, each
+        answered when the comment that carries it was written."""
+        found = [(comments[position].get('created_at'), record)
+                 for position, record in self._dispatcher_records(comments, KIND)
+                 if record.get('role') == IMPLEMENTER and pr_records([record])]
+        return pr_periods(pr.meta, [record for _, record in found],
+                          [answered for answered, _ in found])
 
     def _pr_implementer(self, pr):
         """The implementer in effect of ``pr``: that of its latest change (ADR 0012, P12-6),
@@ -517,7 +527,9 @@ class ChoiceMixin:
                   if effective(position) == key]
         found += [(place, record.get('replaced_profile')) for place, record in changes
                   if record.get('replaced') == key]
-        known = sorted((place, p) for place, p in found if valid_profile(p))
+        # By place only, never by the profiles: at the same place the order they are read in.
+        known = sorted(((place, p) for place, p in found if valid_profile(p)),
+                       key=lambda item: item[0])
         return known[-1][1] if known else None
 
     def _settle_pr_implementer(self, pr, comments, commands, reviewer_set=None):

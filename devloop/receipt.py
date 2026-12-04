@@ -90,6 +90,8 @@ TEXTS = Catalog(
                              'of the PR issue #{issue}'),
         'conflict_author': ('a `{kind}` turn of {at} is by `{agent}`, but the marker of the PR '
                             'names `{implementer}` as implementer'),
+        'conflict_period': ('a `{kind}` turn of {at} is by `{agent}`, but the implementer of '
+                            'the PR then was `{implementer}`'),
         'conflict_review': 'a review turn of {at} is by the implementer `{implementer}`',
         'title': '## Receipt of PR #{pr}',
         'intro': ('Promotion no. {promotion} to `agent:ready-to-merge`, bound to the approved '
@@ -204,6 +206,8 @@ TEXTS = Catalog(
                              'marker della PR l\'issue #{issue}'),
         'conflict_author': ('un turno `{kind}` del {at} è di `{agent}`, ma il marker della PR '
                             'indica come implementer `{implementer}`'),
+        'conflict_period': ('un turno `{kind}` del {at} è di `{agent}`, ma l\'implementer della '
+                            'PR in quel momento era `{implementer}`'),
         'conflict_review': 'un turno di review del {at} è dell\'implementer `{implementer}`',
         'title': '## Ricevuta della PR #{pr}',
         'intro': ('Promozione n. {promotion} in `agent:ready-to-merge`, legata al commit '
@@ -498,12 +502,25 @@ def contradictions(content, *, implementer, approved_head, language=ENGLISH):
     - the ledger records, for the approved head and round, a CI other than ``pass`` or ``none``
       as its latest state, while the promotion relies on a CI passed or absent;
     - the request snapshot names another issue than the PR marker;
-    - a fix or sync turn on the PR was run by another agent than the PR's implementer, or a
-      review turn by the implementer itself. ``implementer``: a key, or every implementer of
-      the PR (ADR 0012, P12-6: its marker's and each one a change chose)."""
+    - a fix or sync turn on the PR was run by another agent than the PR's implementer when it
+      started, or a review turn by any implementer of the PR. ``implementer``: a key, or the
+      periods of the implementers of the PR (``agentchoice.pr_periods``, ADR 0012, P12-6, #834:
+      its marker's, then each one a change chose). A turn without its start is checked
+      against every implementer of the PR."""
     t = TEXTS.texts(language)
-    implementers = (implementer,) if isinstance(implementer, str) else tuple(implementer)
+    periods = ([(implementer, None, None)] if isinstance(implementer, str)
+               else [tuple(period) for period in implementer])
+    implementers = tuple(dict.fromkeys(key for key, _, _ in periods))
     implementer = ', '.join(implementers)
+
+    def then(at):
+        # The implementers of the PR when a turn started at ``at``.
+        if not isinstance(at, str) or not at:
+            return implementers
+        return tuple(dict.fromkeys(key for key, since, until in periods
+                                   if (since is None or since <= at)
+                                   and (until is None or at <= until)))
+
     found = []
     head = content['head']
     if approved_head != head or content['policy'].get('head') != head:
@@ -519,9 +536,16 @@ def contradictions(content, *, implementer, approved_head, language=ENGLISH):
     for turn in content['turns']:
         if turn['on'] != 'pr':
             continue
-        if turn['kind'] in ('fix', 'sync') and turn['agent'] not in implementers:
-            found.append(t('conflict_author', kind=turn['kind'], at=turn['started_at'],
-                           agent=turn['agent'], implementer=implementer))
+        if turn['kind'] in ('fix', 'sync'):
+            current = then(turn['started_at'])
+            if turn['agent'] in current:
+                continue
+            if len(periods) > 1:
+                found.append(t('conflict_period', kind=turn['kind'], at=turn['started_at'],
+                               agent=turn['agent'], implementer=', '.join(current)))
+            else:
+                found.append(t('conflict_author', kind=turn['kind'], at=turn['started_at'],
+                               agent=turn['agent'], implementer=implementer))
         elif turn['kind'] == 'review' and turn['agent'] in implementers:
             found.append(t('conflict_review', at=turn['started_at'], implementer=implementer))
     return found
