@@ -3517,6 +3517,53 @@ starts the service; when a role does not start, it says so with the command to r
 `start-role.sh` from the operator's checkout, `ROLES_CHECKOUT` of the parameters. As the pause,
 only the operator turns the roles off and on.
 
+### Temporary measures
+
+A pause, a role stopped, the coordinator turned off, a key of the overlay changed in a procedure
+(`[pin] auto = false`, say): each is a temporary measure of the operator, and each has its own
+state, which does not say why, nor until when. With #838 the measure carries its reason and its
+end, and devloop reminds it while it is in force:
+
+```bash
+devloop --project <project> pause --reason "<why>" --until 2026-12-10
+devloop --project <project> role stop coordinator --reason "<why>" --until "until the merge of #813"
+devloop --project <project> role disable coordinator --reason "<why>" --until "<end>"
+devloop --project <project> measure add pin-auto --what "[pin] auto = false in the overlay" \
+    --reason "<why>" --until "<end>" --undo "<how it is removed>"
+devloop --project <project> measure close pin-auto
+devloop --project <project> measure list
+```
+
+- **The record.** `pause`, `role stop` and `role disable` of the devloop command of the host take
+  `--reason` and `--until` and record the measure, after putting it on, in the registry of the
+  state_dir (`measures.json`, with `devloop measure add` as devloop's user); never in the overlay,
+  which stays the operator's. The inverse command (`resume`, `role start` or any command that
+  removes the stop, `role enable`) closes the record. A key of the overlay changed by hand is
+  recorded and closed by hand, with a key of its own, what it is (`--what`) and how it is removed
+  (`--undo`); the procedure of `ops/host/migrate.md` that changes it says so. A record not written
+  never stops the command: it says how to write it by hand. `measure add` on a measure already
+  recorded completes it: the fields given replace the others, and its start stays.
+- **The end** is a date (`YYYY-MM-DD`, the last day, in UTC, or `YYYY-MM-DDTHH:MMZ`) or a
+  condition in words. Only the date is verified; a condition in words (the merge of a PR, the
+  steps on the host of an advisory) is reminded until someone closes the record.
+- **Shown.** `devloop status`, `devloop measure list` and today's summary on `[report] issue`
+  list each measure: what, since when, why, until when, and how it is removed. A measure devloop
+  sees in force without a record (the pause and the stops of the roles in `[run] rest_dir`, the
+  coordinator turned off by `role disable`) shows its reason and its end *to complete*, never
+  invented; a record whose measure devloop sees removed shows *no longer in force*, until someone
+  closes it.
+- **Told.** The timer `devloop-maintenance@<project>.timer` runs `devloop measure check` every 5
+  minutes, also during the pause: a measure whose end date is past brings a notice to the
+  operator with `devloop notify`, once per interval of `[notify]` while it stays. A notice, never
+  a restore: removing a measure stays an act of the operator, and closing a record grants or
+  revokes nothing. During the pause, when no tick publishes the summary, the same check publishes
+  it, at most every `[report] interval` minutes.
+
+All the measures of this registry are the operator's, and their notices go to the operator. The
+holds, the capacity keys and the rounds granted by the roles keep their own records and are not in
+this registry. The step on the host is in [ops/host/migrate.md, "Le misure temporanee
+(#838)"](../../ops/host/migrate.md#le-misure-temporanee-838).
+
 ### The maintenance of the host
 
 A step on the host (the sections of `ops/host/migrate.md`) opens the maintenance of the host
@@ -3728,7 +3775,10 @@ first time at once, then no sooner than the interval since the last attempt, res
 (the time is kept in `state_dir/report-state.json`). A publication that fails is logged and
 tried again at the next interval; it does not count as a failed tick. Without `[report] issue`
 the loop publishes nothing. A manual `--publish` always publishes, even while the loop runs:
-the two never publish at once (`state_dir/report.lock`).
+the two never publish at once (`state_dir/report.lock`). During the pause of the operator, when
+no tick runs, `devloop measure check` of the periodic check of the host publishes it with the same
+interval and the same state; today's summary ends with the temporary measures in force
+([Temporary measures](#temporary-measures), #838).
 
 ### Tracking issues in use
 

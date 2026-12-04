@@ -5913,7 +5913,22 @@ class DevloopCommandTests(OpsTestCase):
     esac
 fi
 exec {shlex.quote(STAT)} "$@"''')
-        self.shim('sudo', f'printf "%s\\0" "$PWD" "$@" > {shlex.quote(str(self.sudo))}')
+        self.measure_log = self.tmp / 'measure-calls'
+        self.shim('sudo', self.launcher_shim())
+
+    def launcher_shim(self):
+        """What ``sudo`` does for the launcher: records its directory and its arguments (the
+        last call); a call of ``devloop measure`` (#838) also goes, after the launcher, to
+        ``self.measure_log``, one per line, and fails when ``self.tmp/measure-fails`` exists."""
+        log, fails = shlex.quote(str(self.measure_log)), shlex.quote(str(self.tmp / 'measure-fails'))
+        return f'''printf "%s\\0" "$PWD" "$@" > {shlex.quote(str(self.sudo))}
+all="$*"
+case " $all " in
+    *" measure "*) printf '%s\\n' "measure ${{all#* measure }}" >> {log}; [ ! -e {fails} ] ;;
+esac'''
+
+    def measure_calls(self):
+        return self.measure_log.read_text().splitlines() if self.measure_log.exists() else []
 
     def project(self, name, user=None, launcher=None, extra='', service=None, box=None,
                 ack='300', roles=None):
@@ -6112,7 +6127,7 @@ echo "systemctl $* ($at)" >> "$OPS_TEST_CALLS"''')
     def test_pause_writes_the_pause_then_stops_the_service_and_resume_undoes_it(self):
         pause = self.paused_project()
         before = int(time.time())
-        done = self.devloop('--project', 'widget', 'pause')
+        done = self.devloop('--project', 'widget', 'pause', SUDO_USER='alice')
         self.assertEqual(done.returncode, 0, done.stderr)
         start, reason = pause.read_text().split()
         self.assertLessEqual(before, int(start))
@@ -6124,8 +6139,11 @@ echo "systemctl $* ($at)" >> "$OPS_TEST_CALLS"''')
         self.assertIn('devloop: progetto widget in pausa dal ', done.stdout)
         self.assertIn('devloop: devloop@widget fermo e i ruoli in pausa; per riprendere: '
                       'devloop --project widget resume\n', done.stdout)
-        # Nothing of the launcher runs, and no temporary file is left.
-        self.assertIsNone(self.sudo_call())
+        # Of the launcher only the record of the measure (#838), without why and end; no
+        # temporary file is left.
+        self.assertEqual(self.sudo_call(), self.launched(
+            self.tmp / 'clones/widget', 'devloop-widget', 'widget', 'measure', 'add', 'pause',
+            '--by', 'alice'))
         self.assertEqual(sorted(p.name for p in pause.parent.iterdir()), ['pause'])
         # The resume: the pause goes first, then the service starts.
         done = self.devloop('--project', 'widget', 'resume')
@@ -6136,11 +6154,53 @@ echo "systemctl $* ($at)" >> "$OPS_TEST_CALLS"''')
         self.assertIn('devloop: pausa del progetto widget tolta\n', done.stdout)
         self.assertIn('devloop: devloop@widget avviato; i ruoli in pausa si svegliano\n',
                       done.stdout)
+        self.assertEqual(self.measure_calls(), ['measure add pause --by alice',
+                                                'measure close pause'])
         # A resume without a pause starts the service all the same (a resume that stopped half
         # way, run again).
         done = self.devloop('--project', 'widget', 'resume')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('il progetto widget non era in pausa', done.stdout)
+
+    def test_pause_records_the_measure_with_its_reason_and_end(self):
+        # #838: pause with --reason and --until records the measure in the registry of the
+        # state_dir, with the launcher as the devloop user; resume closes the record.
+        pause = self.paused_project()
+        why = "i passi sull'host di GHSA-x"
+        done = self.devloop('pause', '--until', '2026-12-10', '--reason', why, SUDO_USER='alice')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(pause.exists())
+        self.assertEqual(self.sudo_call()[1][9:], ['measure', 'add', 'pause', '--by', 'alice',
+                                                   '--reason', why, '--until', '2026-12-10'])
+        self.assertEqual(self.measure_calls(),
+                         [f'measure add pause --by alice --reason {why} --until 2026-12-10'])
+        # A record not written does not stop the pause: the command says how to write it.
+        pause.unlink()
+        (self.tmp / 'measure-fails').touch()
+        done = self.devloop('pause', '--reason', 'x', SUDO_USER='alice')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(pause.exists())
+        self.assertIn('la misura pause è messa ma non registrata nello state_dir: registrarla '
+                      'con devloop --project widget measure add pause', done.stderr)
+        done = self.devloop('resume')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(pause.exists())
+        self.assertIn('la registrazione della misura pause non si chiude: chiuderla con devloop '
+                      '--project widget measure close pause', done.stderr)
+        # Options refused, before anything changes.
+        self.calls.unlink(missing_ok=True)
+        for args, why in ((('pause', '--reason'), '--reason vuole un valore'),
+                          (('pause', '--until', 'a\tb'), '--until vuole una riga di testo'),
+                          (('pause', '--reason', ' '), '--reason vuole una riga di testo'),
+                          (('pause', '--roles-off', '--why', 'x'),
+                           'pause non vuole argomenti, salvo --roles-off, --reason e --until'),
+                          (('resume', '--reason', 'x'), 'resume non vuole argomenti')):
+            with self.subTest(args=args):
+                done = self.devloop(*args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn(why, done.stderr)
+        self.assertFalse(pause.exists())
+        self.assertEqual(self.mutating_calls(), [])
 
     def test_a_pause_again_keeps_the_start_of_the_pause_of_root(self):
         pause = self.paused_project()
@@ -6668,8 +6728,13 @@ exec {shlex.quote(STAT)} "$@"''')
             parser.read_string(render(f'host/devloop-maintenance@.{name}',
                                       {'DEVLOOP_COMMAND': '/usr/local/sbin/devloop'}))
         service, timer = units['service'], units['timer']
-        self.assertEqual(service['Service']['ExecStart'],
-                         '/usr/local/sbin/devloop --project %i maintenance expired')
+        # The check of the temporary measures first (#838), its outcome ignored, then that of
+        # the maintenance.
+        text = render('host/devloop-maintenance@.service',
+                      {'DEVLOOP_COMMAND': '/usr/local/sbin/devloop'})
+        self.assertEqual([line for line in text.splitlines() if line.startswith('ExecStart=')], [
+            'ExecStart=-/usr/local/sbin/devloop --project %i measure check',
+            'ExecStart=/usr/local/sbin/devloop --project %i maintenance expired'])
         self.assertEqual(service['Service']['Type'], 'oneshot')
         self.assertNotIn('User', service['Service'])
         self.assertEqual((timer['Timer']['OnBootSec'], timer['Timer']['OnUnitActiveSec']),
@@ -6910,7 +6975,7 @@ exec {shlex.quote(STAT)} "$@"''')
         kill-session) echo "kill-session $2 $8" >> "$OPS_TEST_CALLS"; [ -e "$f.stuck" ] || rm -f "$f"; exit 0 ;;
     esac
 fi
-printf "%s\\0" "$PWD" "$@" > {shlex.quote(str(self.sudo))}''')
+{self.launcher_shim()}''')
         self.shim('systemctl', f'{state}echo "systemctl $* ($p, roles $s)" >> "$OPS_TEST_CALLS"')
         if wait is not None:
             text = self.command.read_text()
@@ -7403,7 +7468,7 @@ esac
     esac
     exit
 fi
-printf "%s\\0" "$PWD" "$@" > {q(str(self.sudo))}''')
+{self.launcher_shim()}''')
         self.shim('ps', f'''[ "$1" = -u ] && [ "$3" = -o ] || exit 2
 f={q(str(self.procs))}/"$2"
 [ -s "$f" ] || exit 1
@@ -7714,6 +7779,45 @@ esac''')
             f'start-role --params {self.copy}/params.env --check coordinator',
             f'start-role --params {self.copy}/params.env coordinator'])
         self.assertTrue((self.box / 'heartbeat/coordinator').exists())
+
+    def test_role_stop_and_disable_record_the_measure_and_their_inverse_closes_it(self):
+        # #838: role stop and role disable record the measure in the state_dir, with --reason
+        # and --until; role start and role enable close the record.
+        self.role_project()
+        self.open_session('coordinator')
+        done = self.role('stop', 'coordinator', '--reason', 'fino alla decisione di #813',
+                         '--until', 'fino al merge di #813')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.measure_calls(), [
+            'measure add role-stop:coordinator --by operatore --reason fino alla decisione di '
+            '#813 --until fino al merge di #813'])
+        self.assertTrue((self.rest / 'coordinator.stopped').exists())
+        done = self.role('start', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.measure_calls()[1:], ['measure close role-stop:coordinator'])
+        done = self.role('disable', 'coordinator', '--until', '2026-12-31')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('measure add role-disable:coordinator --by operatore --until 2026-12-31',
+                      self.measure_calls())
+        done = self.role('enable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('measure close role-disable:coordinator', self.measure_calls())
+        # Only stop and disable take them, and nothing changes.
+        calls = self.measure_calls()
+        for args in (('start', 'coordinator'), ('status',), ('enable', 'coordinator'),
+                     ('switch', 'coordinator', '--cli', 'claude', '--model', 'm')):
+            with self.subTest(args=args):
+                done = self.role(*args, '--reason', 'x')
+                self.assertEqual(done.returncode, 2)
+                self.assertIn('non vuole --reason né --until: valgono per role stop e role '
+                              'disable', done.stderr)
+        self.assertEqual(self.measure_calls(), calls)
+        # The dry run says what it would record.
+        done = self.role('stop', 'supervisor', '--dry-run', '--reason', 'prova')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('[dry-run] registrerei la misura role-stop:supervisor nello state_dir, con '
+                      'motivo e fine: prova; da completare', done.stdout)
+        self.assertEqual(self.measure_calls(), calls)
 
     def test_role_disable_and_enable_the_coordinator(self):
         self.role_project()

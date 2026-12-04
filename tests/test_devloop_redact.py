@@ -461,8 +461,10 @@ class ClientTests(unittest.TestCase):
         self.assertIs(ids.github(apps.DISPATCHER), ids._ambient)
 
     def test_devloop_sets_it_at_the_start(self):
+        # The dispatcher, `devloop report --publish` and the summary that `devloop measure check`
+        # publishes during the pause (#838): every path that publishes the summary or the turns.
         source = (ROOT / 'devloop/__main__.py').read_text(encoding='utf-8')
-        self.assertEqual(source.count('identities.redactor = redact.runtime(cfg, state'), 2)
+        self.assertEqual(source.count('identities.redactor = redact.runtime(cfg, state'), 3)
 
 
 def script(name):

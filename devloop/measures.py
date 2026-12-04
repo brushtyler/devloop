@@ -1,0 +1,403 @@
+"""The temporary measures of the operator (#838): what, since when, why, until when, and how it is
+removed, remembered while it is in force.
+
+A temporary measure is a state the operator puts on for a while: the pause (``pause``), a role
+stopped (``role stop``), the coordinator turned off (``role disable``), a key of the overlay
+changed by hand in a procedure of ``ops/host/migrate.md`` (``[pin] auto = false``, say). Each has
+its own state; the registry ``REGISTRY`` of the state_dir adds why and until when, never in the
+overlay, which stays the operator's. ``devloop measure add`` records or completes a measure, and
+``devloop measure close`` closes its record:
+
+- the devloop command of the host records the measures it puts on, with its ``--reason`` and
+  ``--until`` (``pause``, ``role stop``, ``role disable``), and closes their record with the
+  inverse command (``resume``, ``role start``, ``role enable``: ``BUILTIN``);
+- a key of the overlay changed by hand is recorded and closed by hand, with a key of its own
+  (``pin-auto``, say), what it is (``--what``) and how it is removed (``--undo``).
+
+``active`` joins the registry with the state of the measures devloop can read (``effective``):
+the pause and the roles stopped in ``[run] rest_dir``, the coordinator turned off by ``role
+disable`` (no ``[roles.coordinator]``, and the latest copy of the overlay the host command saved
+for the coordinator is that of a ``disable``). A measure in force without a record is shown with
+its why and its end "to complete", never invented; a record whose measure devloop sees removed
+is shown as no longer in force, until someone closes it.
+
+The end is a date (``YYYY-MM-DD``, the last day, in UTC, or ``YYYY-MM-DDTHH:MMZ``) or a condition
+written in words ("until the merge of #N"). Only the date is verified: once it is past, ``devloop
+measure check`` (the periodic check of the host, ``devloop-maintenance@<project>.timer``, also
+during the pause) sends a notice to the operator with ``devloop notify``, once per interval of
+``[notify]`` while the measure stays: a notice, never a restore. A condition in words is reminded
+in ``devloop status`` and in the summary of ``[report] issue`` until someone closes it. Closing a
+record grants and revokes nothing: removing a measure stays an act of the operator.
+"""
+
+import calendar
+import datetime
+import fcntl
+import json
+import os
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .i18n import ENGLISH, Catalog
+from .rest import _root_file, operator_pause
+
+REGISTRY = 'measures.json'
+LOCK_FILE = 'measures.lock'
+# A key: one or two words of letters, digits and . _ -, joined by ':'; short enough for the key
+# of the notice (``notify.KEY``, at most 100 characters).
+KEY = re.compile(r'[a-z0-9][a-z0-9._-]{0,31}(:[a-z0-9][a-z0-9._-]{0,31})?')
+# The author: a name of a user, as the host command passes it (SUDO_USER), or "operator".
+AUTHOR = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
+TEXT_MAX = 300
+DAY = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})')
+INSTANT = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?Z')
+# The measures of the devloop command of the host, with the command that removes them.
+PAUSE = 'pause'
+ROLE_STOP = 'role-stop:'
+ROLE_DISABLE = 'role-disable:coordinator'
+BUILTIN = {
+    PAUSE: 'devloop resume',
+    ROLE_STOP + 'supervisor': 'devloop role start supervisor',
+    ROLE_STOP + 'coordinator': 'devloop role start coordinator',
+    ROLE_DISABLE: 'devloop role enable coordinator',
+}
+# The stop of a role by the operator (#753): ``<rest_dir>/<role>.stopped``, a file of root.
+STOPPED_LINE = re.compile(r'([0-9]{1,12}) fermato ?([^\n]*)\n?')
+# The copies of the overlay the host command saves (#753): ``config.local.toml.role-<UTC>-
+# <action>-<role>.bak`` beside it, in the state_dir.
+BACKUP = re.compile(r'config\.local\.toml\.role-([0-9]{8}T[0-9]{6}Z)-(disable|enable)-coordinator'
+                    r'(-[0-9]+)?\.bak')
+
+TEXTS = Catalog(
+    en={
+        'what_pause': 'the pause of the operator',
+        'what_role-stop:supervisor': 'the supervisor stopped by the operator (role stop)',
+        'what_role-stop:coordinator': 'the coordinator stopped by the operator (role stop)',
+        'what_role-disable:coordinator': 'the coordinator turned off (role disable)',
+        'heading': '### Temporary measures in force',
+        'intro': ('Recorded with `devloop measure add`, or by the devloop command of the host; '
+                  'they stay until the operator removes them: an end that is past only brings a '
+                  'notice.'),
+        'columns': '| Measure | Since | Why | Until | Removed with |',
+        'missing': '*to complete*',
+        'past': '**past**',
+        'gone': 'no longer in force: close the record with `devloop measure close {name}`',
+        'expired': ('The temporary measure "{what}", in force since {since}, had as its end '
+                    '{until}, now past: it stays in force until the operator removes it '
+                    '({undo}), and the record closes with devloop measure close {name}. '
+                    'Why: {reason}.'),
+    },
+    it={
+        'what_pause': "la pausa dell'operatore",
+        'what_role-stop:supervisor': "il supervisore fermato dall'operatore (role stop)",
+        'what_role-stop:coordinator': "il coordinatore fermato dall'operatore (role stop)",
+        'what_role-disable:coordinator': 'il coordinatore spento (role disable)',
+        'heading': '### Misure temporanee attive',
+        'intro': ("Registrate con `devloop measure add`, o dal comando devloop dell'host; "
+                  "restano finché l'operatore non le toglie: una fine passata porta solo un "
+                  'avviso.'),
+        'columns': '| Misura | Da | Motivo | Fino a | Come si toglie |',
+        'missing': '*da completare*',
+        'past': '**passata**',
+        'gone': 'non più in vigore: chiudere il registro con `devloop measure close {name}`',
+        'expired': ('La misura temporanea «{what}», in vigore dal {since}, aveva come fine '
+                    "{until}, ormai passata: resta in vigore finché l'operatore non la toglie "
+                    '({undo}), e il registro si chiude con devloop measure close {name}. '
+                    'Motivo: {reason}.'),
+    })
+
+
+class MeasureError(Exception):
+    """A measure not recorded, or a registry that cannot be read."""
+
+
+def check_text(value, name):
+    """``value`` as a field of a measure: one line of at most ``TEXT_MAX`` characters, without
+    control characters, not empty; ``MeasureError`` otherwise."""
+    value = value.strip() if isinstance(value, str) else value
+    if (not isinstance(value, str) or not value or len(value) > TEXT_MAX
+            or any(not c.isprintable() for c in value)):
+        raise MeasureError(f'{name}: one line of text, at most {TEXT_MAX} characters, without '
+                           'control characters')
+    return value
+
+
+def parse_until(text):
+    """The end ``text`` and the time it is past (seconds since the epoch), or None for a
+    condition in words: a day ``YYYY-MM-DD`` is the last day, past at the start of the next UTC
+    day; ``YYYY-MM-DDTHH:MM[:SS]Z`` an instant. A date that does not exist is a
+    ``MeasureError``."""
+    text = check_text(text, 'until')
+    day, instant = DAY.fullmatch(text), INSTANT.fullmatch(text)
+    try:
+        if day:
+            date = datetime.date(*map(int, day.groups()))
+            return text, calendar.timegm((date + datetime.timedelta(days=1)).timetuple())
+        if instant:
+            parts = [int(p) if p else 0 for p in instant.groups()]
+            return text, calendar.timegm(datetime.datetime(*parts).timetuple())
+    except ValueError:
+        raise MeasureError(f'until: {text} is not a date') from None
+    return text, None
+
+
+def stamp(seconds):
+    return time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime(seconds))
+
+
+class Registry:
+    """The registry of the measures in ``state_dir`` (``REGISTRY``), written under ``LOCK_FILE``,
+    from a temporary file replaced at once. ``clock`` gives the current time."""
+
+    def __init__(self, state_dir, clock=time.time):
+        self.path = Path(state_dir) / REGISTRY
+        self.lock = Path(state_dir) / LOCK_FILE
+        self.clock = clock
+
+    def entries(self):
+        """``{key: record}``; ``{}`` without the file, ``MeasureError`` on one that is not the
+        registry."""
+        try:
+            data = json.loads(self.path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise MeasureError(f'{REGISTRY} is not readable ({type(exc).__name__})') from None
+        found = data.get('measures') if isinstance(data, dict) else None
+        if not isinstance(found, dict):
+            raise MeasureError(f'{REGISTRY} is not the registry of the measures')
+        return {key: value for key, value in found.items()
+                if KEY.fullmatch(str(key)) and isinstance(value, dict)}
+
+    def _write(self, entries):
+        tmp = self.path.with_name(f'.{REGISTRY}.{os.getpid()}.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump({'measures': entries}, fh, indent=1, sort_keys=True, ensure_ascii=False)
+            fh.write('\n')
+        os.replace(tmp, self.path)
+
+    def _save(self, entries):
+        try:
+            self._write(entries)
+        except OSError as exc:
+            raise MeasureError(f'{REGISTRY} not written '
+                               f'({exc.strerror or type(exc).__name__})') from None
+
+    def _locked(self):
+        try:
+            fd = os.open(self.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600)
+        except OSError as exc:
+            raise MeasureError(f'{LOCK_FILE} cannot be opened in the state_dir '
+                               f'({exc.strerror or type(exc).__name__})') from None
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    def add(self, key, *, by='operator', reason=None, until=None, what=None, undo=None):
+        """Record the measure ``key``, or complete its record: the fields given replace those
+        recorded, the others stay, and so does its start. A measure of the host command
+        (``BUILTIN``) has its own what and undo; another needs ``what`` when it is new.
+        ``(record, created)``."""
+        if not KEY.fullmatch(key or ''):
+            raise MeasureError('key: one or two words of a-z, 0-9, . _ -, joined by ":" '
+                               '(pin-auto, say)')
+        if not AUTHOR.fullmatch(by or ''):
+            raise MeasureError('by: the name of a user')
+        fields = {}
+        if reason is not None:
+            fields['reason'] = check_text(reason, 'reason')
+        if until is not None:
+            fields['until'], fields['until_at'] = parse_until(until)
+        if key in BUILTIN:
+            if what is not None or undo is not None:
+                raise MeasureError(f'{key} is a measure of the devloop command of the host: '
+                                   'its what and how it is removed are known')
+        else:
+            if what is not None:
+                fields['what'] = check_text(what, 'what')
+            if undo is not None:
+                fields['undo'] = check_text(undo, 'undo')
+        fd = self._locked()
+        try:
+            entries = self.entries()
+            created = key not in entries
+            if created and key not in BUILTIN and 'what' not in fields:
+                raise MeasureError(f'{key} is new: say what it is with --what')
+            record = entries.get(key, {'since': int(self.clock())})
+            record.update(fields)
+            record['by'] = by
+            entries[key] = record
+            self._save(entries)
+        finally:
+            os.close(fd)
+        return record, created
+
+    def close(self, key):
+        """Close the record of ``key``: the record removed, or None without one."""
+        fd = self._locked()
+        try:
+            entries = self.entries()
+            record = entries.pop(key, None)
+            if record is not None:
+                self._save(entries)
+        finally:
+            os.close(fd)
+        return record
+
+
+@dataclass
+class Measure:
+    """A measure to show: ``registered`` when it has a record; ``in_force`` True or False when
+    devloop reads its state, None when it cannot (a measure of the operator by hand)."""
+    key: str
+    since: int | None
+    by: str
+    reason: str | None
+    until: str | None
+    until_at: int | None
+    what: str | None
+    undo: str | None
+    registered: bool
+    in_force: bool | None
+
+    def past(self, now):
+        """Whether its end is a date already past."""
+        return self.until_at is not None and now >= self.until_at
+
+    def what_text(self, language=ENGLISH):
+        if self.key in BUILTIN:
+            return TEXTS.texts(language)(f'what_{self.key}')
+        return self.what or self.key
+
+    def undo_text(self):
+        if self.key in BUILTIN:
+            return BUILTIN[self.key]
+        return self.undo or f'devloop measure close {self.key}'
+
+
+def effective(cfg, state_dir):
+    """``(found, known)``: ``{key: (since, by)}`` of the measures of the host command devloop sees
+    in force, and the keys whose state it reads. The pause and the stops of the roles with ``[run]
+    rest_dir``; the coordinator turned off when the overlay has no ``[roles.coordinator]`` and the
+    latest copy the host command saved for it is that of a ``disable``."""
+    found, known = {}, set()
+    rest_dir = getattr(getattr(cfg, 'run', None), 'rest_dir', '')
+    if rest_dir and Path(rest_dir).is_dir():
+        known |= {PAUSE, ROLE_STOP + 'supervisor', ROLE_STOP + 'coordinator'}
+        start = operator_pause(rest_dir)
+        if start is not None:
+            found[PAUSE] = (start, '')
+        for role in ('supervisor', 'coordinator'):
+            match = STOPPED_LINE.fullmatch(_root_file(Path(rest_dir) / f'{role}.stopped', 200)
+                                           or '')
+            if match:
+                found[ROLE_STOP + role] = (int(match.group(1)), match.group(2).strip())
+    known.add(ROLE_DISABLE)
+    if getattr(cfg, 'coordinator', None) is None:
+        try:
+            copies = [m for m in map(BACKUP.fullmatch, os.listdir(state_dir)) if m]
+        except OSError:
+            copies = []
+        if copies:
+            latest = max(copies, key=lambda m: (m.group(1), m.group(3) or ''))
+            if latest.group(2) == 'disable':
+                at = calendar.timegm(time.strptime(latest.group(1), '%Y%m%dT%H%M%SZ'))
+                found[ROLE_DISABLE] = (at, '')
+    return found, known
+
+
+def active(cfg, state_dir, entries=None):
+    """The measures to show, oldest first: those of the registry (``entries``, default: read from
+    ``state_dir``) and those devloop sees in force without a record."""
+    if entries is None:
+        entries = Registry(state_dir).entries()
+    found, known = effective(cfg, state_dir)
+    measures = []
+    for key, record in entries.items():
+        until_at = record.get('until_at')
+        measures.append(Measure(
+            key=key, since=_int(record.get('since')), by=str(record.get('by') or ''),
+            reason=_str(record.get('reason')), until=_str(record.get('until')),
+            until_at=_int(until_at), what=_str(record.get('what')),
+            undo=_str(record.get('undo')), registered=True,
+            in_force=(key in found) if key in known else None))
+    for key, (since, by) in found.items():
+        if key not in entries:
+            measures.append(Measure(key=key, since=since, by=by, reason=None, until=None,
+                                    until_at=None, what=None, undo=None, registered=False,
+                                    in_force=True))
+    return sorted(measures, key=lambda m: (m.since or 0, m.key))
+
+
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _str(value):
+    return value if isinstance(value, str) and value else None
+
+
+def status_lines(measures, now):
+    """The lines of ``devloop status``: one per measure, with what, since when, by whom, why,
+    until when and how it is removed."""
+    lines = []
+    for m in measures:
+        since = stamp(m.since) if m.since else 'unknown'
+        by = f' by {m.by}' if m.by else ''
+        until = m.until or 'to complete'
+        if m.past(now):
+            until += ' (past: a notice to the operator, nothing is undone)'
+        line = (f'measure {m.key}: {m.what_text()}, since {since}{by}; why: '
+                f'{m.reason or "to complete"}; until: {until}; removed with: {m.undo_text()}')
+        if not m.registered or not (m.reason and m.until):
+            line += (f'; complete it with devloop measure add {m.key} --reason <why> '
+                     '--until <date or condition>')
+        if m.in_force is False:
+            line += (f'; no longer in force: close the record with devloop measure close '
+                     f'{m.key}')
+        lines.append(line)
+    return lines
+
+
+def _cell(value):
+    return str(value).replace('|', '\\|').replace('\n', ' ')
+
+
+def markdown(measures, language, now):
+    """The section of the summary of ``[report] issue`` with the measures, '' without any."""
+    if not measures:
+        return ''
+    t = TEXTS.texts(language)
+    parts = [t('heading'), '', t('intro'), '', t('columns'), '|---|---|---|---|---|']
+    for m in measures:
+        until = _cell(m.until) if m.until else t('missing')
+        if m.past(now):
+            until += ' ' + t('past')
+        undo = '`' + m.undo_text().replace('`', "'") + '`'
+        if m.in_force is False:
+            undo = t('gone', name=m.key)
+        since = stamp(m.since) if m.since else '—'
+        parts.append(f'| {_cell(m.what_text(language))} | {since} '
+                     f'| {_cell(m.reason) if m.reason else t("missing")} | {until} | {undo} |')
+    return '\n'.join(parts)
+
+
+def check(measures, notifier, language, now):
+    """The notice of each measure in force whose end is a date already past, with ``notifier``
+    (``notify.Notifier``): its key names the measure and its end, so that ``devloop notify``
+    sends it at most once per interval while the measure stays. The keys sent."""
+    t = TEXTS.texts(language)
+    sent = []
+    for m in measures:
+        if not m.past(now) or m.in_force is False:
+            continue
+        text = t('expired', what=m.what_text(language),
+                 since=stamp(m.since) if m.since else '?', until=m.until, undo=m.undo_text(),
+                 name=m.key, reason=m.reason or t('missing').strip('*'))
+        key = f'measure-expired:{m.key}:{m.until_at}'
+        notifier.notify(text, key=key)
+        sent.append(key)
+    return sent
