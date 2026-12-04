@@ -212,6 +212,21 @@ class DeniedClassTests(Base):
             self.assertEqual(agents.denied_class(agy, 'review', command), '')
         self.assertEqual(agents.denied_class(CFG.agent('codex'), 'review', 'ls'), '')
 
+    def test_the_prefix_is_read_on_the_first_command_of_the_line(self):
+        # The line is split into its commands first: an operator with no space before it does
+        # not hide an allowed prefix, and a newline does not join two words into one.
+        agy = CFG.agent('agy')
+        chained = 'starts with an allowed prefix, chained with other commands'
+        for command, kind in (('git diff; ls', chained),
+                              ('git diff|head', chained),
+                              ('git diff&&cat x.log', chained),
+                              ('python3 -m unittest -q tests;echo ok', chained),
+                              ('git\ndiff', 'outside the allowed prefixes'),
+                              ('ls; git diff', 'outside the allowed prefixes'),
+                              (';', 'outside the allowed prefixes')):
+            with self.subTest(command=command):
+                self.assertEqual(agents.denied_class(agy, 'review', command), kind)
+
     def test_the_log_classifies_the_command_of_a_fake_agy(self):
         allowed = 'python3 -m unittest discover -s tests -p test_x.py'
         cases = ((allowed, 'starts with an allowed prefix'),

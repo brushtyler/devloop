@@ -645,12 +645,16 @@ def denied_class(agent, mode, command):
     the prompt forbids; ``starts with an allowed prefix``, a
     command the list should admit, so a defect of that list or of agy; ``chained with other
     commands`` added when the line holds more than one command (``_shell_commands``), which agy
-    may judge one by one. '' without a command, or for an agent with no list of prefixes."""
+    may judge one by one. The prefix is read on the first command of the line, once split: an
+    operator with no space before it (``git diff;``) does not hide it, and a newline does not
+    join two commands into one prefix. '' without a command, or for an agent with no list of
+    prefixes."""
     if not command or agent.kind != 'agy':
         return ''
-    if not admits_command(agent, mode, command):
+    parts = _shell_commands(command)
+    if not parts or not admits_command(agent, mode, parts[0]):
         return 'outside the allowed prefixes'
-    if len(_shell_commands(command)) > 1:
+    if len(parts) > 1:
         return 'starts with an allowed prefix, chained with other commands'
     return 'starts with an allowed prefix'
 
