@@ -179,7 +179,7 @@ of every PR:
   without the command too, is context for the implementer and authorizes nothing. devloop lists
   the commands that count, with author, time and permalink of the comment (#506), under
   "Decisions of the operator on the issue" in the prompts of the readiness check, of the
-  reviewers and of the advisory review; each covers
+  reviewers, of the fix (#786) and of the advisory review; each covers
   only what its text approves, on the conditions it sets, and that is the agents' to judge. A
   change of the text after the command drops it; so does a change of the comment itself after
   the takeover (its `updated_at`), since the agents read it as it is now. The reviewers of a PR
@@ -362,6 +362,27 @@ Add the fakes that came with the merge to the conformance test.
 - A fix that stops at `agent:needs-operator` (the agent is blocked, tests still fail) records
   nothing, so the command is still to apply when the PR is resumed in `agent:review` or
   `agent:changes`. To drop it, delete the comment or remove its first line.
+
+#### Where to write the indications for the implementer
+
+Write what the implementer must change in `/devloop fix <request>`: the request is a requirement
+of the fix, which answers it in its `summary`. Do not rely on the reason of a
+`/devloop grant-round` or on a plain comment for that: since #786 the fix sees them, but as
+indications to weigh with the findings, not as requests it must answer one by one. What each
+role reads of the comments of a trusted user (written in person, without the attribution
+header):
+
+| Role | Reads |
+|---|---|
+| Implementer, first turn | The issue and its comments, the decisions of the operator (`/devloop approve`) among them |
+| Implementer, fix | The open findings, the requests of `/devloop fix`, the decisions of the operator on the issue, and the comments on the PR written after the latest verdict, the reason of a `grant-round` included; before the first review, of the comments on the PR only the requests |
+| Reviewer | The issue, the decisions of the operator on it, the description of the PR, the previous rounds (requests of `/devloop fix` included), and the comments on the PR written after the previous verdict |
+
+The comments reach the fix with the same selection as the review, each with its permalink. A
+decision of the operator on the scope (what the PR does or leaves out) prevails over a finding
+that contradicts it: the fix disputes that finding citing the decision and says so in its
+`summary`, instead of choosing in silence. A comment written before the latest verdict reaches
+neither the fix nor the next review: repeat it, or write it as `/devloop fix <request>`.
 
 ### Resuming after a `needs_operator` verdict without code changes
 
