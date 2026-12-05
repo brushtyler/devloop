@@ -152,6 +152,11 @@ adds no message in the mailboxes: the roles read it from its state (choice M1).
   [Notices to the operator](../guide.md#notices-to-the-operator)). A vulnerability of devloop
   you find goes to the operator in your local report only, never in a text meant for GitHub:
   the advisory is theirs ([SECURITY.md](../../../SECURITY.md)).
+- When a step shows that a pull request needs a correction, tell the operator in your local
+  report; you write nothing on GitHub. The indications for the implementer go in
+  `/devloop fix <request>` on the pull request, written by the operator or the supervisor,
+  not only in the reason of a `grant-round` or in another comment (#786, [Where to write the
+  indications for the implementer](../guide.md#where-to-write-the-indications-for-the-implementer)).
 - The channel of the notices is the operator's to set up, with you only through the section
   "Avvisi all'operatore (#593)" of `ops/host/migrate.md`: the token of the bot never passes
   through your session, your report or a command line.
