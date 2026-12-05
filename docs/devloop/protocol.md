@@ -1185,7 +1185,14 @@ to verify the evidence of each finding first, running its scenario again or read
 code and the rule it cites, and to dispute (`disputed`) one whose evidence does not hold,
 reporting in its `note` how it verified it, instead of changing the code; the review prompt asks
 the reviewer who opened it to withdraw it (`withdrawn`) or to keep it `unresolved` with new
-evidence in its `note` (#481). Who closes a finding does not change. The review is published in readable
+evidence in its `note` (#481). Since #786 the fix prompt also carries the decisions of the
+operator on the issue and the comments of trusted users since the latest verdict, with the
+selection of the review prompt (`operator_comments`, the reason of a `/devloop grant-round`
+included; the comments of the `/devloop fix` it answers only among its requests): a decision of
+the operator on the scope prevails over a finding that contradicts it, which the fix disputes
+citing the decision instead of choosing in silence
+([Where to write the indications for the implementer](guide.md#where-to-write-the-indications-for-the-implementer)).
+Who closes a finding does not change. The review is published in readable
 form, with the full record in a hidden base64 marker for the next tick: as the body of a native
 GitHub review for an agent with an app of its own, as a comment for any other agent (see
 [Where a review is published](#where-a-review-is-published)).
