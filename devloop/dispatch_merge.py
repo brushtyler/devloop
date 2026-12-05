@@ -683,7 +683,7 @@ class MergeMixin:
         if state not in ('pass', 'none'):
             self.log(f'  not promoted: CI is {state}')
             return False
-        evidence = self._ci_expected(pr.number, head) if state == 'none' else ()
+        evidence = self._ci_expected(pr.number, head, fresh=True) if state == 'none' else ()
         if evidence:
             # #788: a CI expected and not reported counts as pending; local tests do not
             # replace it.
@@ -699,7 +699,7 @@ class MergeMixin:
     # Earlier commits of a PR read for their CI, newest first (#788).
     EARLIER_HEADS = 20
 
-    def _ci_expected(self, number, head):
+    def _ci_expected(self, number, head, fresh=False):
         """Whether the CI of ``head``, the head of PR ``number`` without any check or status, is
         expected (#788): ``(kind, items)``, the first evidence found, or ``()`` when none is,
         and ``none`` then counts as a CI absent, for the promotion as for the merge. In order:
@@ -715,7 +715,9 @@ class MergeMixin:
           expected, as the operator decided.
 
         An evidence read in full is kept for the head, and the CI of each earlier commit once
-        read: a later call reads only what may change."""
+        read: a later call reads only what may change. An earlier commit read without CI may
+        get it later, when GitHub registers it late: with ``fresh``, the call of a decision
+        (promotion, merge, delegated merge) reads it again, and keeps only what it finds."""
         known = self._ci_evidence.get(head)
         if known:
             return known
@@ -743,7 +745,7 @@ class MergeMixin:
         try:
             commits = [sha for sha in self.gh.pr_commits(number) if sha != head]
             for sha in reversed(commits[-self.EARLIER_HEADS:]):
-                if sha not in self._earlier_ci:
+                if sha not in self._earlier_ci or (fresh and not self._earlier_ci[sha]):
                     self._earlier_ci[sha] = self.gh.checks(sha)[0] != 'none'
                 if self._earlier_ci[sha]:
                     evidence = ('earlier_head', [sha])
@@ -1220,7 +1222,7 @@ class MergeMixin:
         if overall in ('pending', 'fail'):
             self.log(f'  not promoted: CI is {overall}')
             return
-        evidence = self._ci_expected(pr.number, head) if overall == 'none' else ()
+        evidence = self._ci_expected(pr.number, head, fresh=True) if overall == 'none' else ()
         if evidence:
             # #788: a CI expected and not reported counts as pending.
             self.log(f'  not promoted: no CI on {head[:12]} yet, but one is expected: '
@@ -1519,7 +1521,7 @@ class MergeMixin:
         ci, _ = self._read_ci(head)
         if ci not in ('pass', 'none'):
             return skip(f'CI is {ci}')
-        evidence = self._ci_expected(pr.number, head) if ci == 'none' else ()
+        evidence = self._ci_expected(pr.number, head, fresh=True) if ci == 'none' else ()
         if evidence:
             # #788: none counts as a CI absent only when no CI is expected.
             return skip(f'CI is none on {head[:12]}, but one is expected: '
@@ -2160,7 +2162,7 @@ class MergeMixin:
         ci, _ = self._read_ci(head)
         if ci not in ('pass', 'none'):
             return refuse(t('ci_not_green', ci=ci))
-        evidence = self._ci_expected(number, head) if ci == 'none' else ()
+        evidence = self._ci_expected(number, head, fresh=True) if ci == 'none' else ()
         if evidence:
             # #788: the same rule as devloop's own merge.
             return refuse(t('ci_awaited', why=self._ci_why(evidence)))

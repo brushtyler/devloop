@@ -65,6 +65,42 @@ class TriggerTests(unittest.TestCase):
                 with self.assertRaises(WorkflowUnreadable):
                     pull_request_trigger(text)
 
+    def test_yaml_constructs_that_are_not_read(self):
+        # GitHub reads them, and each could hide a pull_request trigger (#788): in doubt the
+        # CI is expected.
+        for text in ('on: &events [push, pull_request]\n',
+                     'on: *events\n',
+                     'on: !!seq [push]\n',
+                     'on: >-\n  pull_request\n',
+                     'on: [push, [pull_request]]\n',
+                     'on: [push, "pull\\u005frequest"]\n',
+                     "on: [push, 'pull''_request']\n",
+                     'on: [push, "pull_request]\n',
+                     'on:\n  - push\n  - &x pull_request\n',
+                     'on:\n  - push\n  - *x\n',
+                     'on:\n  - push\n    pull_request\n',
+                     'on:\n  <<: *base\n',
+                     'on:\n  *k : x\n',
+                     'on:\n  &p pull_request:\n',
+                     'on:\n  pull_request: &pr\n    branches: [main]\n',
+                     'on:\n  pull_request: *pr\n',
+                     'on:\n  pull_request:\n    branches: *b\n',
+                     'on:\n  pull_request:\n    branches: &b [main]\n',
+                     'on:\n  pull_request:\n    branches:\n      - *b\n',
+                     'on:\n  pull_request:\n    <<: *filters\n'):
+            with self.subTest(text=text):
+                with self.assertRaises(WorkflowUnreadable):
+                    pull_request_trigger(text)
+        self.assertEqual(pull_request_workflows({'t.yml': 'on: &events [push, pull_request]\n'},
+                                                'main'),
+                         ([], ['t.yml (YAML construct not read: &events [push, pull_request])']))
+
+    def test_quoted_scalars_in_a_flow_list(self):
+        # A comma inside quotes does not separate the items.
+        self.assertFalse(runs("on: ['push, pull_request']\n"))
+        self.assertTrue(runs("on: ['a,b', \"pull_request\"]\n"))
+        self.assertTrue(runs('on:\n  pull_request:\n    branches: ["!x", \'**\']\n'))
+
     def test_the_workflows_of_a_repository(self):
         files = {'.github/workflows/b.yml': 'on: [pull_request]\n',
                  '.github/workflows/a.yml': 'on: push\n',

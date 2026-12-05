@@ -738,6 +738,37 @@ class ExpectedCITests(unittest.TestCase):
         self.assertIn(f'an earlier head of this PR, `{SHA2[:12]}`, had checks or statuses',
                       '\n'.join(self.lines))
 
+    def test_the_ci_of_an_earlier_head_that_appears_late_holds_the_merge(self):
+        # The earlier head had no CI when the promotion read it, as in a delay of GitHub; its
+        # checks appear before the merge, which reads it again (#788).
+        d = self.auto()
+        self.gh.commits = [SHA2, SHA1]
+        earlier = {SHA2: 'none'}
+        self.gh.checks = lambda sha: (earlier.get(sha, self.gh.ci), [], [])
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        earlier[SHA2] = 'pass'
+        self.step(d)
+        self.assertEqual(self.merged(), [])
+        self.assertIn(f'  not merged: CI is none on {SHA1[:12]}, but one is expected: an '
+                      f'earlier head of this PR, `{SHA2[:12]}`, had checks or statuses',
+                      self.lines)
+        self.assertEqual(self.step(d), ['revoke'])
+        self.assertEqual(self.gh.labels[100], {'agent:review'})
+        self.assertEqual(self.merged(), [])
+
+    def test_a_workflow_with_a_yaml_anchor_holds_promotion_and_merge(self):
+        # ``on: &events [...]`` is valid for GitHub: not read, the CI counts as expected.
+        d = self.auto()
+        self.ws.workflows = {'.github/workflows/test.yml':
+                             'name: Test\non: &events [push, pull_request]\njobs: {}\n'}
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual((self.ws.commands, self.gh.labels[100]), ([], {'agent:review'}))
+        self.assertTrue(any('could not be read' in line and '&events' in line
+                            for line in self.lines))
+        self.assertEqual(self.step(d), [])
+        self.assertEqual(self.merged(), [])
+
     def test_evidence_that_cannot_be_read_makes_it_expected(self):
         for what in ('workflows', 'commits'):
             with self.subTest(what=what):

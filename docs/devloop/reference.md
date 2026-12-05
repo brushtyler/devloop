@@ -1038,7 +1038,9 @@ joins the same fix (see [Approval and CI](protocol.md#approval-and-ci)).
     `+` or `[` counts as matching in `branches` and as not matching in `branches-ignore`;
   - an earlier commit of the same PR, among its latest 20, had checks or statuses;
   - the workflows, one of them (its `on` key, read as text in the forms GitHub documents), or
-    the commits of the PR cannot be read: in doubt the CI is expected.
+    the commits of the PR cannot be read: in doubt the CI is expected. An `on` key with any
+    other YAML construct (an anchor, an alias, a merge key, a tag, a block scalar, an escape in
+    a quoted scalar, a nested collection) counts as one that cannot be read.
 
   With a CI expected, `none` counts as `pending`, with any `local_tests`, `full` included: no
   full suite runs locally in its place, the review still starts, and there is neither promotion
@@ -1051,7 +1053,8 @@ joins the same fix (see [Approval and CI](protocol.md#approval-and-ci)).
   operator, while the supervisor sees it in the tick log. The timeout prevails over a longer
   grace window: with `grace_minutes = 60` and `required_timeout_minutes = 30` the PR is
   escalated 30 minutes after the push. The evidence found for a head is kept for it, and the
-  CI of each earlier commit once read.
+  CI of each earlier commit once read; an earlier commit read without CI is read again at each
+  promotion and merge, since GitHub may register its CI late.
 - **Head in conflict.** GitHub runs no `pull_request` workflow on a PR that conflicts with
   `base_branch`, so the CI of such a head never comes (#392). It is neither waited for nor
   escalated as `ci_missing`: in `agent:review` the PR is synced as usual, and in `agent:changes`

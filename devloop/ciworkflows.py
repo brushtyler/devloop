@@ -16,13 +16,18 @@ not match ``/``, ``**`` does; a ``!`` pattern excludes; the last match wins), it
 evaluated: such a workflow counts as applicable. A pattern with ``?``, ``+`` or ``[`` (other
 glob forms) counts as matching in ``branches`` and as not matching in ``branches-ignore``. In
 doubt the workflow applies, and the CI is expected: what cannot be read raises
-``WorkflowUnreadable``."""
+``WorkflowUnreadable``. So does, in the ``on`` key, any YAML construct other than those above
+and plain or quoted scalars without escapes: anchors, aliases, merge keys, tags, block scalars,
+escapes, nested collections (``_scalar``). GitHub reads them, so read as plain text they could
+hide a ``pull_request`` trigger."""
 
 import re
 
 PUSH_TYPES = frozenset(('opened', 'synchronize', 'reopened'))
 ON_KEYS = ('on', '"on"', "'on'", 'true')
 _UNSUPPORTED = re.compile(r'[?+\[\]]')
+# The first characters of a YAML construct other than a plain scalar (#788).
+YAML_INDICATORS = frozenset('&*!|>%@`[]{},?:#-')
 
 
 class WorkflowUnreadable(ValueError):
@@ -44,11 +49,48 @@ def _strip(line):
     return line.rstrip()
 
 
-def _unquote(text):
+def _scalar(text):
+    """The value of the scalar ``text``: plain, or quoted without escapes. Any other YAML
+    construct raises ``WorkflowUnreadable``: an anchor (``&a``), an alias (``*a``), a tag
+    (``!t``), a block scalar (``|``, ``>``), a nested collection, an escape (``\\`` in double
+    quotes, ``''`` in single quotes), a quote not closed or a ``: `` in a plain scalar. Read as
+    a string, such a construct could hide a ``pull_request`` trigger (#788)."""
     text = text.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in '"\'':
-        return text[1:-1]
+    if not text:
+        return text
+    quote = text[0]
+    if quote in '"\'':
+        inner = text[1:-1]
+        if len(text) < 2 or text[-1] != quote or quote in inner or (
+                quote == '"' and '\\' in inner):
+            raise WorkflowUnreadable(f'quoted scalar not read: {text}')
+        return inner
+    if quote in YAML_INDICATORS or ': ' in text or text.endswith(':'):
+        raise WorkflowUnreadable(f'YAML construct not read: {text}')
     return text
+
+
+def _flow_items(inner):
+    """The items of the flow list whose text between the brackets is ``inner``: the commas
+    inside quotes do not separate, a nested collection raises ``WorkflowUnreadable``."""
+    items, current, quote = [], '', None
+    for char in inner:
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in '"\'':
+            quote = char
+        elif char in '[]{}':
+            raise WorkflowUnreadable(f'nested collection not read: [{inner}]')
+        elif char == ',':
+            items.append(current)
+            current = ''
+            continue
+        current += char
+    if quote:
+        raise WorkflowUnreadable(f'quote not closed: [{inner}]')
+    items.append(current)
+    return [_scalar(item) for item in items if item.strip()]
 
 
 def _flow_list(text):
@@ -57,10 +99,10 @@ def _flow_list(text):
     if text.startswith('['):
         if not text.endswith(']'):
             raise WorkflowUnreadable(f'unterminated list: {text}')
-        return [_unquote(item) for item in text[1:-1].split(',') if item.strip()]
+        return _flow_items(text[1:-1])
     if text.startswith('{'):
         raise WorkflowUnreadable(f'flow mapping not read: {text}')
-    return [_unquote(text)] if text else []
+    return [_scalar(text)] if text else []
 
 
 def _indent(line):
@@ -100,20 +142,22 @@ def _entries(block):
     while i < len(block):
         line = block[i]
         text = line.strip()
-        if _indent(line) < level:
+        # A line indented more than an item continues it, as a scalar on more lines or a
+        # collection inside the item: not read (#788).
+        if _indent(line) != level:
             raise WorkflowUnreadable(f'unexpected indentation: {text}')
-        if _indent(line) > level:
-            i += 1
-            continue
         if _is_item(line):
-            entries.append((_unquote(text[1:]), None, []))
+            entries.append((_scalar(text[1:]), None, []))
             i += 1
             continue
         key, colon, value = text.partition(':')
         if not colon:
             raise WorkflowUnreadable(f'not a mapping nor a list: {text}')
+        key = _scalar(key)
+        if key == '<<':
+            raise WorkflowUnreadable(f'merge key not read: {text}')
         sub = _block(block, i + 1, level)
-        entries.append((_unquote(key), value.strip(), sub))
+        entries.append((key, value.strip(), sub))
         i += 1 + len(sub)
     return entries
 
