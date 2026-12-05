@@ -34,6 +34,12 @@ branch.
   instead. Only when the issue or a decision of the operator asks for that very change, dispute
   it and quote in the `note` the text that asks for it: devloop closes it when the head no longer
   has the change, or when a reviewer withdraws it citing that text.
+- The decisions of the operator on the issue and the comments of trusted users since the latest
+  verdict, below, are the operator's indications for this fix: weigh them with the findings.
+  A decision of the operator on the scope of the change (what the pull request does or leaves
+  out) prevails over a finding that contradicts it: do not fix that finding against the decision.
+  Answer it with `disputed`, quote the decision in its `note` with the link of its `Permalink:`
+  line when it has one, and say so in the `summary`. Never choose between them in silence.
 - When a finding, a request or the test failures below come from failing tests or CI, build the
   loop first: a command that reproduces the failure seen, deterministic, fast and runnable in
   this turn (for example the failing test module alone). No hypothesis before it fails as seen.
@@ -111,6 +117,8 @@ $findings
 
 $requests
 
+$operator_comments
+
 $ci_summary
 
 When a finding or a request asks for a measure of the suite (its duration, the number of tests),
@@ -142,5 +150,7 @@ $docs
 ## Issue #$issue_number: $issue_title
 
 $issue_body
+
+$operator_decisions
 
 $conclave

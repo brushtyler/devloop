@@ -1701,7 +1701,7 @@ class ActionsMixin:
                                  latest_operator_step(pr.meta, pr.fixes)),
                              docs=docs_diff_section(self._mapped_docs(path)),
                              requests='', base_branch=cfg.base_branch, language=cfg.language,
-                             conclave=resolution)
+                             conclave=resolution, **self._fix_operator_values(issue, pr))
         # One register for the fix's turns, local tests and sync (#355).
         where = self._fix_where(pr.number, latest['round'])
         # The instruction files of the base, not those of the PR (#759).
@@ -1711,6 +1711,19 @@ class ActionsMixin:
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where)
+
+    @staticmethod
+    def _fix_operator_values(issue, pr, requests=()):
+        """The decisions of the operator on the issue and the comments of trusted users since
+        the latest verdict for a fix prompt (#786), with the selection of the review
+        (``issue['decisions']``, ``pr.operator_comments``): the reason of a
+        ``/devloop grant-round`` included. The comments of the ``FIX_COMMAND`` this fix answers
+        are left out, since ``requests`` already carries them."""
+        asked = {r.get('comment') for r in requests} - {None}
+        comments = [c for c in pr.operator_comments if c.get('id') not in asked]
+        return {'operator_decisions': format_operator_decisions(issue.get('decisions') or [],
+                                                                fix=True),
+                'operator_comments': format_operator_comments(comments, fix=True)}
 
     def _changed_implementer_refused(self, pr, key, remove):
         """Whether the implementer ``key`` of ``pr`` that a change chose (ADR 0012, P12-6) no
@@ -1934,7 +1947,8 @@ class ActionsMixin:
                                  latest_operator_step(pr.meta, pr.fixes)),
                              docs=docs_diff_section(self._mapped_docs(path)),
                              base_branch=cfg.base_branch, language=cfg.language,
-                             conclave=resolution)
+                             conclave=resolution,
+                             **self._fix_operator_values(issue, pr, requests))
         where = self._fix_where(pr.number, round_no)
         turn = self._write_turn(agent, prompt, 'fix', path, f'pr-{pr.number}-fix-request',
                                 where=where, base_check=True, instructions=True)
