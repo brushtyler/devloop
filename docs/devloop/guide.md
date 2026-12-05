@@ -20,7 +20,7 @@ plans the next steps and runs them. A crashed tick is resumed by the next one.
 | Start | A trusted user adds `agent:ready` to an issue (or the [supervisor](#labels-from-the-supervisor), on an issue of a trusted user or of a devloop app; with `[roles.coordinator]` only on an issue the coordinator authorized with `/devloop authorize` for its current text, [#607](#authorization-by-the-coordinator)) | `agent:working`; the implementer works in a fresh worktree |
 | Implement | Changes made and [local tests](reference.md#local-tests) pass | Dispatcher commits, pushes `agent/issue-<n>`, opens a PR labelled `agent:review`; the PR points out the [generated files](reference.md#generated-files-in-the-commits) of the commit, such as `__pycache__/`, without leaving them out; the local tests and the turns run with `PYTHONDONTWRITEBYTECODE=1`, so a tracked bytecode is not rewritten (#660) |
 | CI | Checks pending | The review does not wait for them (#271); failing checks become a review round sent back as `agent:changes`, unless no failed test module is pertinent to the PR: then the failed jobs are re-run once, without a round (see [CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr)) |
-| Review | CI pending, passed or absent, not failed (absent CI with `local_tests` other than `full`: the full suite first runs locally, except within the [window of a new head](reference.md#ci-of-a-new-head), see [Local tests](reference.md#local-tests)) | The dispatcher computes the PR's [review level](reference.md#review-level-and-policy-receipt); at level 1 a **different** agent posts a structured verdict (see [Structured review](protocol.md#structured-review)), at level 2 two [independent reviewers](reference.md#level-2-two-independent-reviewers) do, one per action, and their verdicts are applied together |
+| Review | CI pending, passed or absent, not failed (absent CI with `local_tests` other than `full`: the full suite first runs locally, except within the [window of a new head](reference.md#ci-of-a-new-head) or with a [CI expected](reference.md#ci-of-a-new-head), see [Local tests](reference.md#local-tests)) | The dispatcher computes the PR's [review level](reference.md#review-level-and-policy-receipt); at level 1 a **different** agent posts a structured verdict (see [Structured review](protocol.md#structured-review)), at level 2 two [independent reviewers](reference.md#level-2-two-independent-reviewers) do, one per action, and their verdicts are applied together |
 | Fix | `agent:changes`, or a [`/devloop fix`](#fix-requested-by-the-operator-or-the-supervisor) command on a PR in `agent:review` or `agent:changes` | The implementer fixes or disputes every open finding of the round, and applies the requests of the command, then back to `agent:review` |
 | Sync | A PR in `agent:review` or `agent:ready-to-merge` conflicts with `main` | The implementer resolves the conflicts of a merge of `origin/main`; the dispatcher pushes the merge commit, back to `agent:review` (see [Conflicts with `main`](protocol.md#conflicts-with-main)) |
 | Approve | Verdict `approve` from every reviewer the level requires | `agent:ready-to-merge`, only if no [finding](protocol.md#findings-and-who-closes-them) is still open, the PR head is still the reviewed commit, CI passed and the policy receipt recomputed just before promotion matches the one of every approval (an earlier base is admitted only if `main` left the PR's files alone since, see [When `main` advances](reference.md#when-main-advances-during-a-round)), and the [receipt of the PR](protocol.md#pr-receipt) does not contradict the markers; the dispatcher then writes that receipt in the comment of the promotion, where a merge by devloop adds its record too |
@@ -270,8 +270,10 @@ of every PR:
   ([Holding a merge](#holding-a-merge)).
 
 A head just pushed, without CI yet, is reviewed as if its CI were pending: with `local_tests`
-other than `full` no full suite runs locally in place of the CI for `[ci] grace_minutes`, and as
-long as `main` requires checks up to `[ci] required_timeout_minutes` (see
+other than `full` no full suite runs locally in place of the CI for `[ci] grace_minutes`, and,
+with any `local_tests`, as long as a CI is expected (`main` requires checks, a workflow runs on
+`pull_request`, an earlier head of the PR had CI, #788) up to `[ci] required_timeout_minutes`:
+then neither promotion nor merge, and after that time the PR goes to the operator (see
 [CI of a new head](reference.md#ci-of-a-new-head)). A head in conflict with `main` gets no CI
 from GitHub, so it is never waited for (#392): the fix of a PR in `agent:changes` starts at once
 and aligns the branch with `main`. The ruleset of `main` still requires its checks for any merge
@@ -283,7 +285,10 @@ Readiness belongs to the approved commit. Every tick re-checks ready PRs:
   `agent:review` for a new review;
 - if CI is running again on the approved commit, readiness is suspended (`agent:review`) and the
   recorded approval is applied again, without a new review, once CI passes and if its policy
-  receipt still matches;
+  receipt still matches; the same when the approved commit has no CI but one is expected
+  (#788, [CI of a new head](reference.md#ci-of-a-new-head)), and past `[ci]
+  required_timeout_minutes` from the push the PR goes to the operator (`ci_missing`); without a
+  CI expected, an absent CI is enough for the merge, as for the promotion;
 - if CI fails on the approved commit, the failure joins the round that approved it as a `ci`
   finding, without a round of its own (one head, one round, #359): the approval decays and the
   PR goes to `agent:changes` for the fix. An approval already void, without a policy receipt or
@@ -2293,7 +2298,8 @@ read), the command is refused, the answer says why, and the PR stays with the op
 
 - `<sha>` is the PR's head and the head the latest round approved; the approvals of the quorum
   match the policy receipt recomputed now, no finding is open, the acceptance map holds, GitHub
-  reports `MERGEABLE` and `CLEAN`, and the CI is `pass`;
+  reports `MERGEABLE` and `CLEAN`, and the CI is `pass`, or `none` without a CI expected
+  (#788, [CI of a new head](reference.md#ci-of-a-new-head));
 - each reviewer of the quorum, on its latest review of `<sha>`, has `operator_reason` `none` or
   `decision`; one `trust_policy` (a change no decision of the operator covers), or a
   `trust_policy` of an earlier round that still holds the merge, refuses it;
@@ -2644,7 +2650,8 @@ The dispatcher plans it in the [merge lane](#the-merge-lane), as the supervisor'
   `supervision` record `merged` then names the decision (`conclave`).
 
 What stays as for the delegated merge: `<sha>` the PR's head and the approved one, the quorum, no
-open finding, the acceptance map, `MERGEABLE` and `CLEAN`, the CI `pass`, the advisory review of
+open finding, the acceptance map, `MERGEABLE` and `CLEAN`, the CI `pass` (or `none` without a
+CI expected), the advisory review of
 `<sha>` with the opinion `ok` or `dubbi` (without `review_policy.advisory_reviewer` every
 coordinator's merge is refused), no `/devloop hold` written
 after the command, and the labels read again just before the merge call. When a condition does

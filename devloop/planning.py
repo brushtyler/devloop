@@ -223,6 +223,11 @@ class PullRequest:
     # missing after ``required_timeout_minutes`` (empty unless the PR is to escalate).
     ci_wait: str = ''
     ci_missing: list = field(default_factory=list)
+    # Whether the CI of a head without CI is expected (#788), read by the snapshot for a PR in
+    # agent:review or agent:ready-to-merge whose checks are ``none``: ``(kind, items)``, the
+    # evidence that it is (``Dispatcher._ci_expected``), ``()`` when it is not, and then
+    # ``none`` counts as a CI absent; None when not read.
+    ci_expected: tuple | None = None
     # Operator merge (#248): the heads whose ``operator_merge`` notice belongs to the current
     # promotion, the comment id of the notice of the current head (one per head, edited when
     # the head is promoted again), how many promotions the policy records count, and whether
@@ -575,15 +580,27 @@ def zero_labels_hold(pr, rp):
             and rp.zero_label in pr.labels and rp.label not in pr.labels)
 
 
+def ci_absent(pr):
+    """Whether the head of ``pr`` has no CI and none is expected (#788): ``none`` then counts as
+    a CI absent, for the promotion as for the merge. Not when the snapshot did not read it."""
+    return pr.checks == 'none' and pr.ci_expected == ()
+
+
+def ci_awaited(pr):
+    """Whether the head of ``pr`` has no CI yet but one is expected (#788): ``none`` then counts
+    as ``pending``."""
+    return pr.checks == 'none' and bool(pr.ci_expected)
+
+
 def merge_ready(pr, cfg):
     """Whether a ready PR meets, as the snapshot shows it, the merge directives that do not
-    depend on its receipt (#172): CI ``pass``, ``MERGEABLE`` and ``CLEAN``, neither
-    ``agent:needs-operator`` (under either name) nor ``agent:merge-hold``, no open finding, an
-    acceptance map that holds."""
+    depend on its receipt (#172): CI ``pass``, or absent (#788, ``ci_absent``), ``MERGEABLE``
+    and ``CLEAN``, neither ``agent:needs-operator`` (under either name) nor
+    ``agent:merge-hold``, no open finding, an acceptance map that holds."""
     lb = cfg.labels
     return (lb.ready_to_merge in pr.labels
             and not pr.labels & (lb.operator() | {lb.merge_hold, lb.needs_supervisor})
-            and pr.checks == 'pass' and pr.mergeable == 'MERGEABLE'
+            and (pr.checks == 'pass' or ci_absent(pr)) and pr.mergeable == 'MERGEABLE'
             and pr.merge_status == 'CLEAN' and not pr.acceptance
             and not open_findings(pr.reviews, pr.closures))
 
@@ -766,6 +783,12 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
                 # CI re-running on the approved commit: not ready until it passes again. The
                 # recorded approval is replayed from agent:review, without a new review.
                 actions.append(Action('revoke', pr.number, 'CI pending on the approved commit'))
+            elif ci_awaited(pr):
+                # No CI on the approved commit, but one is expected (#788): as if pending, back
+                # to review, where the approval waits for it up to [ci]
+                # required_timeout_minutes from the push, then ci_missing.
+                actions.append(Action('revoke', pr.number,
+                                      'no CI on the approved commit, but one is expected'))
             elif operator_merge_released(pr, cfg):
                 # The configuration now lets devloop merge it (#673): its own label goes, and
                 # the merge follows on a later tick, its directives checked again.
@@ -864,8 +887,8 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             elif pr.merge_state == 'unknown':
                 continue  # GitHub is still computing mergeability: next tick
             elif pr.ci_missing:
-                # The checks the base branch requires never appeared on the head (#263).
-                actions.append(Action('ci_missing', pr.number, 'required checks missing: '
+                # The CI expected on the head never appeared (#263, #788).
+                actions.append(Action('ci_missing', pr.number, 'expected CI missing: '
                                       + ', '.join(pr.ci_missing)))
             elif pr.checks == 'fail' and pr.rerun_waiting:
                 continue  # the failed jobs were re-run (#200) and have not started yet

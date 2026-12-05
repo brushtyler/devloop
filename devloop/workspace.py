@@ -421,7 +421,7 @@ _SHARED_GIT = ('fetch', 'worktree', 'sparse-checkout')
 # git commands that only read the repository: the only ones a read-only workspace runs (#260),
 # ``merge-tree`` included because the objects it writes go out of the repository.
 _READ_GIT = ('rev-parse', 'rev-list', 'diff', 'diff-tree', 'cat-file', 'merge-base', 'log',
-             'ls-files', 'status', 'merge-tree')
+             'ls-files', 'ls-tree', 'status', 'merge-tree')
 
 
 class Workspace:
@@ -1618,6 +1618,19 @@ class Workspace:
         file: the ADRs a citation of the integrity check names (#820)."""
         out = self._git_run('cat-file', 'blob', f'origin/{self.base_branch}:{path}', check=False)
         return out.stdout if out.returncode == 0 else None
+
+    def base_workflows(self):
+        """``{path: text}`` of the GitHub Actions workflows (``.github/workflows/*.yml`` and
+        ``*.yaml``) of the base branch as last fetched (#788): empty without any. Raises
+        WorkspaceError when they cannot be listed or read."""
+        ref = f'origin/{self.base_branch}'
+        listed = self._git('ls-tree', '-z', ref, '--', '.github/workflows/')
+        files = {}
+        for entry in listed.split('\0'):
+            info, _, path = entry.partition('\t')
+            if info.split()[1:2] == ['blob'] and path.endswith(('.yml', '.yaml')):
+                files[path] = self._git('cat-file', 'blob', f'{ref}:{path}')
+        return files
 
     def base_paths(self, old, new):
         """Every path that a commit of the base branch after ``old``, up to ``new``, changed

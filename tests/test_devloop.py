@@ -2378,6 +2378,15 @@ class FakeWS:
     def base_text(self, path):
         return self.base_texts.get(path)
 
+    # The workflows of the base branch (#788), path -> text: none by default, so that no
+    # workflow makes the CI of a head expected; an exception, one that cannot be read.
+    workflows = {}
+
+    def base_workflows(self):
+        if isinstance(self.workflows, Exception):
+            raise self.workflows
+        return dict(self.workflows)
+
     def remove(self, name):
         self.removed.append(name)
 

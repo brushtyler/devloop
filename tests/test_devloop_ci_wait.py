@@ -14,6 +14,7 @@ from devloop.github import GitHub, GitHubError
 from devloop.planning import Action, ci_joins_round, counted_rounds, plan, round_reasons
 from devloop.review import open_findings
 from devloop.unavailability import iso
+from devloop.workspace import WorkspaceError
 
 from helpers import devloop_project
 from helpers.devloop_fakes import SHA1, SnapshotGH
@@ -493,7 +494,7 @@ class PlanTests(unittest.TestCase):
         missing = dataclasses.replace(pr(checks='none'), ci_missing=['unittest'])
         self.assertEqual(plan(SimpleNamespace(prs=[missing], ready_issues=[], working_issues=[],
                                               supervised=[], conclaves=[], advisories=[], authorizations=[]), CFG),
-                         [Action('ci_missing', 100, 'required checks missing: unittest')])
+                         [Action('ci_missing', 100, 'expected CI missing: unittest')])
 
     def plan_of(self, p, cfg=CFG):
         return plan(SimpleNamespace(prs=[p], ready_issues=[], working_issues=[], supervised=[],
@@ -636,6 +637,156 @@ class ConfigTests(unittest.TestCase):
             config.apply_overlay(self.data(), {'ci': {'other': 1}})
 
 
+WORKFLOW = {'.github/workflows/test.yml': 'name: Test\non:\n  pull_request:\n    branches: [ main ]\n'
+                                          'jobs:\n  t:\n    runs-on: ubuntu-latest\n'}
+
+
+class ExpectedCITests(unittest.TestCase):
+    """One rule for promotion and merge (#788): a head without CI is pending when its CI is
+    expected, else its CI is absent, and devloop merges it."""
+
+    make, step = CIWaitTests.make, CIWaitTests.step
+
+    def auto(self, committed=NOW - 6 * 60, local_tests='changed'):
+        return self.make(committed=committed, cfg=dataclasses.replace(
+            CFG, local_tests=local_tests, merge=config.MergePolicy(mode='auto')))
+
+    def merged(self):
+        return getattr(self.gh, 'merged', [])
+
+    def test_a_ready_pr_without_ci_and_without_ci_expected_is_merged(self):
+        # Promoted with CI none, as before: the merge applies the same rule and merges it.
+        d = self.auto()
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(self.ws.commands, [SUITE])  # no CI expected: the local suite, as before
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        self.assertEqual(self.step(d), ['merge'])
+        self.assertEqual(self.merged(), [(100, SHA1)])
+
+    def test_a_pr_whose_expected_ci_never_started_waits_then_goes_to_the_operator(self):
+        # The incident of #788: a workflow runs on pull_request, but the CI of the head never
+        # started. No local suite in its place, no promotion, then ci_missing.
+        d = self.auto()
+        self.ws.workflows = dict(WORKFLOW)
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(self.ws.commands, [])
+        self.assertEqual(self.gh.labels[100], {'agent:review'})
+        self.assertIn(f'  PR #100: {WAITING}: the workflows `.github/workflows/test.yml` run on '
+                      '`pull_request` towards `main`, not reported 360 s after the push ([ci] '
+                      'required_timeout_minutes = 30)', self.lines)
+        self.now += 24 * 60 - 1
+        self.assertEqual(self.step(d), [])
+        self.now += 1
+        self.assertEqual(self.step(d), ['ci_missing'])
+        self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
+        body = self.gh.comments[-1][1]
+        self.assertIn('i workflow `.github/workflows/test.yml` girano su `pull_request` verso '
+                      '`main`', body)
+        self.assertIn('i test locali non la sostituiscono', body)
+        self.assertEqual(CIWaitTests.notices(self)[-1], {
+            'event': 'escalation', 'class': 'ci_missing', 'critical': True, 'to': 'operator'})
+        self.assertEqual(self.merged(), [])
+
+    def test_the_ci_that_appears_is_waited_for_and_then_merged(self):
+        d = self.auto()
+        self.ws.workflows = dict(WORKFLOW)
+        self.assertEqual(self.step(d), ['review'])
+        self.gh.ci = 'pass'
+        self.assertEqual(self.step(d), ['apply_review'])
+        self.assertEqual(self.step(d), ['merge'])
+        self.assertEqual(self.merged(), [(100, SHA1)])
+        self.assertEqual((len(self.runner.calls), self.ws.commands), (1, []))
+
+    def test_a_ready_pr_whose_ci_is_expected_goes_back_to_review(self):
+        # PR 108 of the incident: promoted with CI none before the rule; its CI is expected.
+        d = self.auto()
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        self.ws.workflows = dict(WORKFLOW)
+        snap = d.snapshot()
+        self.assertEqual(plan(snap, self.cfg), [Action(
+            'revoke', 100, 'no CI on the approved commit, but one is expected')])
+        self.assertIn(f'  PR #100: no CI on {SHA1[:12]}, but one is expected: the workflows '
+                      '`.github/workflows/test.yml` run on `pull_request` towards `main`',
+                      self.lines)
+        d._do_revoke(snap.prs[0])
+        self.assertEqual(self.gh.labels[100], {'agent:review'})
+        self.assertIn('Sul commit approvato', self.gh.comments[-1][1])
+        # In review the approval waits for the CI, then the PR goes to the operator.
+        self.assertEqual(self.step(d), [])
+        self.now += 24 * 60
+        self.assertEqual(self.step(d), ['ci_missing'])
+        self.assertEqual(self.merged(), [])
+
+    def test_the_merge_reads_the_rule_again(self):
+        d = self.auto()
+        self.assertEqual(self.step(d), ['review'])
+        [p] = d.snapshot().prs
+        self.ws.workflows = dict(WORKFLOW)
+        d._do_merge(p)
+        self.assertEqual(self.merged(), [])
+        self.assertIn(f'  not merged: CI is none on {SHA1[:12]}, but one is expected: the '
+                      'workflows `.github/workflows/test.yml` run on `pull_request` towards '
+                      '`main`', self.lines)
+
+    def test_an_earlier_head_with_ci_makes_it_expected(self):
+        d = self.auto()
+        self.gh.commits = [SHA2, SHA1]
+        self.gh.checks = lambda sha: ('pass' if sha == SHA2 else self.gh.ci, [], [])
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual((self.ws.commands, self.gh.labels[100]), ([], {'agent:review'}))
+        self.assertIn(f'an earlier head of this PR, `{SHA2[:12]}`, had checks or statuses',
+                      '\n'.join(self.lines))
+
+    def test_evidence_that_cannot_be_read_makes_it_expected(self):
+        for what in ('workflows', 'commits'):
+            with self.subTest(what=what):
+                d = self.auto()
+                if what == 'workflows':
+                    self.ws.workflows = WorkspaceError('git ls-tree: bad object')
+                else:
+                    def fail(number):
+                        raise GitHubError('HTTP 502')
+                    self.gh.pr_commits = fail
+                self.assertEqual(self.step(d), ['review'])
+                self.assertEqual((self.ws.commands, self.gh.labels[100]),
+                                 ([], {'agent:review'}))
+                self.assertTrue(any('could not be read' in line for line in self.lines))
+
+    def test_local_tests_full_do_not_replace_an_expected_ci(self):
+        d = self.auto(committed=NOW - 30, local_tests='full')
+        self.ws.workflows = dict(WORKFLOW)
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(self.gh.labels[100], {'agent:review'})
+        self.now += 30 * 60
+        self.assertEqual(self.step(d), ['ci_missing'])
+        self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
+
+    def test_level_zero_is_not_promoted_while_the_ci_is_expected(self):
+        d = self.auto()
+        self.ws.workflows = dict(WORKFLOW)
+        receipt = d._receipt(d.snapshot().prs[0])
+        d._promote_zero(d.snapshot().prs[0], receipt)
+        self.assertIn(f'  not promoted: no CI on {SHA1[:12]} yet, but one is expected: the '
+                      'workflows `.github/workflows/test.yml` run on `pull_request` towards '
+                      '`main`', self.lines)
+        self.assertEqual(self.gh.labels[100], {'agent:review'})
+
+    def test_plan_merges_a_ready_pr_only_with_its_ci_absent(self):
+        approval = norm(raw_review())
+        cfg = dataclasses.replace(CFG, merge=config.MergePolicy(mode='auto'))
+        for expected, kinds in (((), ['merge']), (('workflows', ['t.yml']), ['revoke']),
+                                (None, [])):
+            with self.subTest(expected=expected):
+                ready = dataclasses.replace(
+                    pr(checks='none', reviews=[approval], labels={'agent:ready-to-merge'}),
+                    ci_expected=expected, merge_mode='auto', mergeable='MERGEABLE',
+                    merge_status='CLEAN')
+                self.assertEqual([a.kind for a in plan(SimpleNamespace(
+                    prs=[ready], ready_issues=[], working_issues=[], supervised=[],
+                    conclaves=[], advisories=[], authorizations=[]), cfg)], kinds)
+
+
 class AdapterTests(unittest.TestCase):
     def make(self, outputs):
         self.calls = []
@@ -660,6 +811,13 @@ class AdapterTests(unittest.TestCase):
                           ['gh', 'api', 'repos/o/r/branches/main', '--jq']])
         gh = self.make(['', json.dumps({'contexts': None})])
         self.assertEqual(gh.required_checks('main'), [])
+
+    def test_the_commits_of_a_pr(self):
+        gh = self.make([f'{{"sha": "{SHA2}"}}\n{{"sha": "{SHA1}"}}\n'])
+        self.assertEqual(gh.pr_commits(100), [SHA2, SHA1])
+        self.assertEqual(self.calls, [['gh', 'api', '--paginate',
+                                       'repos/o/r/pulls/100/commits?per_page=100', '--jq',
+                                       '.[] | {sha}']])
 
 
 if __name__ == '__main__':

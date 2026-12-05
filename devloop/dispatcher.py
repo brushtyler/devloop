@@ -187,8 +187,12 @@ head: a later command on the same head counts only after a new commit (``_fix_re
 CI of a new head (#263, ``[ci]``): with ``local_tests`` other than ``full``, a PR in agent:review
 whose head has no CI is treated for ``grace_minutes`` after its push as if its CI were pending
 (``_ci_wait``): the push the dispatcher recorded, else the commit date. Then the full suite runs
-locally, as before, unless the base branch requires checks: the PR waits for them, and after
-``required_timeout_minutes`` it is escalated (``ci_missing``). A head that conflicts with the
+locally, as before, unless a CI is expected (#788, ``_ci_expected``): the base branch requires
+checks, a workflow runs on ``pull_request`` towards it, an earlier head of the PR had CI, or
+that evidence cannot be read. Then, with any ``local_tests``, ``none`` counts as ``pending``:
+neither promotion nor merge, and after ``required_timeout_minutes`` the PR is escalated
+(``ci_missing``). Otherwise ``none`` counts as a CI absent, for the promotion as for the merge.
+A head that conflicts with the
 base is never waited for nor escalated (#392): GitHub runs no ``pull_request`` workflow on it, so
 the sync, or the fix that aligns the branch with the base, starts at once.
 
@@ -551,9 +555,9 @@ TEXTS = Catalog(
             'that `/devloop retry` can run again. Reopening the prerequisite makes the issue wait '
             'for it again.'),
         'ci_missing': ('On head `{head}` there is no CI {minutes} minutes after the push, but '
-                       '`{branch}` requires the checks {names}: the review does not start '
-                       'without the CI. Check that the CI started on the head, or run it '
-                       'again.'),
+                       'one is expected: {why}. Without it there is neither promotion nor '
+                       'merge, and local tests do not replace it. Check that the CI started on '
+                       'the head, or run it again.'),
         'round_limit_both': 'of the supervisor or of the operator',
         'round_limit_operator': 'of the operator',
         'round_limit': ('Reached the limit of {limit} review rounds: a new round (review or '
@@ -794,8 +798,9 @@ TEXTS = Catalog(
             'consumato, e questa escalation non registra un passo che `/devloop retry` possa '
             'ripetere. Riaprire il prerequisito fa di nuovo attendere l\'issue.'),
         'ci_missing': ('Sul head `{head}` non risulta alcuna CI {minutes} minuti dopo il push, ma '
-                       '`{branch}` richiede i check {names}: la review non parte senza la CI. '
-                       'Verificare che la CI sia partita sul head, o rilanciarla.'),
+                       'ne è attesa una: {why}. Senza di essa non ci sono né promozione né '
+                       'merge, e i test locali non la sostituiscono. Verificare che la CI sia '
+                       'partita sul head, o rilanciarla.'),
         'round_limit_both': 'del supervisore o dell\'operatore',
         'round_limit_operator': 'dell\'operatore',
         'round_limit': ('Raggiunto il limite di {limit} round di review: un nuovo round (review o '
@@ -1225,6 +1230,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # the dispatcher's own push, else its commit date, read once.
         self.clock = clock
         self._ci_since = {}
+        # Why the CI of a head is expected, by head, once read in full, and whether each
+        # earlier commit of a PR had CI (#788, ``_ci_expected``).
+        self._ci_evidence = {}
+        self._earlier_ci = {}
         # When the previous snapshot read the coordinator's comments (#656), None before the
         # first: the next one reads from there (``_coordinator_authorizations``). And the issues
         # with a command of the coordinator not recorded yet, read again at each snapshot until
@@ -2131,8 +2140,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                else self.gh.check_details(pr.head_sha))
                     pr.rerun_waiting = rerun_waiting(record, details)
                 if (pr.merge_state == 'conflict' and pr.checks == 'none'
-                        and self.cfg.local_tests != 'full' and (pr.meta and lb.review in pr.labels
-                                                                 or blind)):
+                        and (pr.meta and lb.review in pr.labels
+                             or blind and self.cfg.local_tests != 'full')):
                     # GitHub runs no pull_request workflow on a head that conflicts with the
                     # base (#392): its CI never comes. Not waited for, nor escalated as
                     # ci_missing: the sync, or the fix that aligns the branch with the base,
@@ -2140,9 +2149,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     self.log(f'  PR #{pr.number}: no CI expected on {pr.head_sha[:12]}: it '
                              f'conflicts with {self.cfg.base_branch}, and GitHub runs no '
                              'pull_request workflow on it')
-                elif (pr.meta and lb.review in pr.labels and pr.checks == 'none'
-                        and self.cfg.local_tests != 'full'):
+                elif pr.meta and lb.review in pr.labels and pr.checks == 'none':
+                    # With any local_tests: local tests do not replace a CI expected (#788).
                     pr.ci_wait, pr.ci_missing = self._ci_wait(pr)
+                elif pr.meta and lb.ready_to_merge in pr.labels and pr.checks == 'none':
+                    # A ready head without CI (#788): merged as a CI absent when none is
+                    # expected, else back to review, as with a CI pending.
+                    pr.ci_expected = self._ci_expected(pr.number, pr.head_sha)
+                    if pr.ci_expected:
+                        self.log(f'  PR #{pr.number}: no CI on {pr.head_sha[:12]}, but one is '
+                                 'expected: ' + self._ci_why(pr.ci_expected, ENGLISH))
                 elif blind and pr.checks == 'none' and self.cfg.local_tests != 'full':
                     # While #263 waits for the CI of a just pushed head, so does the fix. Past
                     # that wait the fix starts: checks still missing are not escalated, and the
@@ -2301,13 +2317,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._ci_since[commit] = self.clock()
 
     def _ci_wait(self, pr):
-        """``(why, missing)`` for a PR in agent:review whose head has no CI, with ``local_tests``
-        other than ``full`` (#263). Within ``[ci] grace_minutes`` of the head's push the review
-        waits, as if its CI were pending (``why`` says it, and the log too). After that, when
-        the base branch requires checks, it waits for them up to ``required_timeout_minutes``,
-        and then ``missing`` lists them: the PR is escalated, even within a grace window longer
-        than that timeout. Otherwise ``('', [])``: the full suite runs locally before the
-        review, as before.
+        """``(why, missing)`` for a PR in agent:review whose head has no CI (#263). With
+        ``local_tests`` other than ``full``, within ``[ci] grace_minutes`` of the head's push
+        the review waits, as if its CI were pending (``why`` says it, and the log too). After
+        that, or at once with ``full``, when a CI is expected (#788, ``_ci_expected``, which
+        sets ``pr.ci_expected``: the checks the base branch requires, a workflow on
+        ``pull_request``, an earlier head with CI, or evidence that cannot be read) it waits
+        for it up to ``required_timeout_minutes``, as if pending, and then ``missing`` lists
+        the evidence: the PR is escalated, even within a grace window longer than that
+        timeout. Otherwise ``('', [])``: ``none`` counts as a CI absent, and with
+        ``local_tests`` other than ``full`` the full suite runs locally before the review, as
+        before.
 
         The push counts from when this dispatcher pushed the head, else from the head's commit
         date, read once; a date in the future, or one that cannot be read, counts from now, so
@@ -2324,7 +2344,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             since = now if committed is None else min(committed, now)
             self._ci_since[sha] = since
         age = now - since
-        grace = age < ci.grace_minutes * 60
+        # The window defers the full suite run locally in place of the CI: with ``full`` there
+        # is none to defer.
+        grace = self.cfg.local_tests != 'full' and age < ci.grace_minutes * 60
         timed_out = age >= ci.required_timeout_minutes * 60
 
         def in_grace():
@@ -2333,28 +2355,24 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.log(f'  PR #{pr.number}: {why}')
             return why, []
 
-        # A grace longer than the timeout of the required checks does not delay their
-        # escalation: past the timeout the required checks are read even within the grace.
+        # A grace longer than the timeout of an expected CI does not delay its escalation: past
+        # the timeout the evidence is read even within the grace.
         if grace and not timed_out:
             return in_grace()
-        base = self.cfg.base_branch
-        try:
-            required = self.gh.required_checks(base)
-        except GitHubError as exc:
-            self.log(f'  PR #{pr.number}: the checks {base} requires not read, counted as none: '
-                     f'{exc}')
-            required = []
-        if not required:
+        evidence = pr.ci_expected = self._ci_expected(pr.number, sha)
+        if not evidence:
             return in_grace() if grace else ('', [])
+        kind, items = evidence
+        expected = (f'{self.cfg.base_branch} requires {", ".join(items)}' if kind == 'required'
+                    else self._ci_why(evidence, ENGLISH))
         if not timed_out:
-            why = (f'waiting for CI on {sha[:12]}: {base} requires {", ".join(required)}, not '
-                   f'reported {int(age)} s after the push ([ci] required_timeout_minutes = '
-                   f'{ci.required_timeout_minutes})')
+            why = (f'waiting for CI on {sha[:12]}: {expected}, not reported {int(age)} s after '
+                   f'the push ([ci] required_timeout_minutes = {ci.required_timeout_minutes})')
             self.log(f'  PR #{pr.number}: {why}')
             return why, []
-        self.log(f'  PR #{pr.number}: no CI on {sha[:12]} {int(age)} s after the push, but {base} '
-                 f'requires {", ".join(required)}')
-        return '', list(required)
+        self.log(f'  PR #{pr.number}: no CI on {sha[:12]} {int(age)} s after the push, but '
+                 f'{expected}')
+        return '', list(items)
 
     def _supervised_items(self, prs):
         """The issues and PRs in ``agent:needs-supervisor``, not in ``agent:needs-operator``,
@@ -5086,8 +5104,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                        remove=[lb.review, lb.changes, lb.ready_to_merge], cls='lost_meta')
 
     def _do_ci_missing(self, pr):
-        """A head without CI, past ``[ci] required_timeout_minutes``, on a base branch that
-        requires checks (#263): to the operator, unless the head moved or some CI appeared."""
+        """A head without CI, past ``[ci] required_timeout_minutes``, whose CI is expected
+        (#263, #788): to the operator, unless the head moved or some CI appeared. The class is
+        critical: the supervisor only sees it in the log."""
         lb = self.cfg.labels
         if self.gh.pr_head(pr.number) != pr.head_sha:
             self.log('  head moved since the snapshot; retrying next tick')
@@ -5095,11 +5114,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if self.gh.checks(pr.head_sha)[0] != 'none':
             self.log(f'  CI appeared on {pr.head_sha[:12]}; retrying next tick')
             return
-        names = ', '.join(f'`{name}`' for name in pr.ci_missing)
+        evidence = pr.ci_expected or ('required', pr.ci_missing)
         self._escalate(pr.number, TEXTS.texts(self.cfg.language)(
                            'ci_missing', head=pr.head_sha[:12],
                            minutes=self.cfg.ci.required_timeout_minutes,
-                           branch=self.cfg.base_branch, names=names),
+                           why=self._ci_why(evidence)),
                        remove=[lb.review], cls='ci_missing')
 
     def _do_round_limit(self, pr):

@@ -663,6 +663,13 @@ class GitHub:
         """The PR's current head commit, read fresh."""
         return self._json('api', f'repos/{self.repo}/pulls/{number}')['head']['sha']
 
+    def pr_commits(self, number):
+        """The SHAs of the commits of PR ``number``, oldest first (#788): GitHub lists up to
+        250."""
+        return [c['sha'] for c in self._json_lines(
+            'api', '--paginate', f'repos/{self.repo}/pulls/{int(number)}/commits?per_page=100',
+            '--jq', '.[] | {sha}')]
+
     def pr_state(self, number):
         """The PR as a merge needs it, read fresh: ``{state, headRefOid, mergeable,
         mergeStateStatus, labels, mergeCommit}`` (``mergeCommit``: ``{oid}`` once merged)."""

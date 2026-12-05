@@ -40,6 +40,8 @@ Where a method went, when it was not obvious:
 - ``pr_state`` and ``merge_pr`` (#172) are in ``CodeReview``: the merge of a ready PR re-reads
   it and merges it. ``pr_state`` keeps ``mergeable`` and ``mergeStateStatus`` as GitHub reports
   them, because the ``strict`` merge mode requires exactly ``MERGEABLE`` and ``CLEAN``.
+  ``pr_commits`` (#788) is there too: a head without CI is waited for when an earlier commit of
+  the same PR had checks or statuses.
   ``merge_pr`` runs on the dispatcher's ``merger``: the ``merger`` app when configured (#201),
   otherwise the local login.
 - ``close_issue`` (#228) is in ``Tracker`` and ``merged_prs`` in ``CodeReview``: after a merge
@@ -219,6 +221,9 @@ class CodeReview(Protocol):
 
     def pr_head(self, number):
         """The current head commit of PR ``number``, read fresh."""
+
+    def pr_commits(self, number):
+        """The SHAs of the commits of PR ``number``, oldest first (#788)."""
 
     def pr_state(self, number):
         """PR ``number`` as a merge needs it, read fresh: ``{state, headRefOid, mergeable,

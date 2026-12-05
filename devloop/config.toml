@@ -281,9 +281,11 @@ interval = 15
 # The CI of a new head (issue #263). With local_tests other than "full", a PR in agent:review
 # whose head has no CI yet is not reviewed for grace_minutes after its push (the dispatcher's own
 # push, else the commit date): GitHub may not have registered the CI yet. After that the full
-# suite runs locally before the review, as before, unless the rulesets or the branch protection
-# of base_branch require checks: then the review waits for them, and after
-# required_timeout_minutes from the push the PR goes to agent:needs-operator (class ci_missing).
+# suite runs locally before the review, as before, unless a CI is expected (issue #788): the
+# rulesets or the branch protection of base_branch require checks, a workflow runs on
+# pull_request towards it, or an earlier head of the PR had CI. Then, with any local_tests, the
+# approval waits for it, neither promoted nor merged, and after required_timeout_minutes from
+# the push the PR goes to agent:needs-operator (class ci_missing).
 [ci]
 grace_minutes = 5
 required_timeout_minutes = 30
