@@ -93,6 +93,17 @@ class DeclarationTests(unittest.TestCase):
         self.assertFalse(confirmed('', [('confirm', None), ('step', STEP)]))
         self.assertFalse(confirmed('', []))
 
+    def test_a_rewritten_marker_without_its_fix_record_is_never_confirmed(self):
+        # #875: the marker a fix rewrote, whose fix record is not read (deleted, or of an
+        # author not recognised): no confirmation holds, fail-closed.
+        confirmed, rewritten = operatorstep.confirmed, operatorstep.REWRITTEN
+        self.assertFalse(confirmed(rewritten, []))
+        self.assertFalse(confirmed(rewritten, [('confirm', None)]))
+        self.assertFalse(confirmed(rewritten, [('confirm', None), ('confirm', None)]))
+        # Once its record is read, a confirmation after it holds.
+        self.assertFalse(confirmed(rewritten, [('confirm', None), ('step', STEP)]))
+        self.assertTrue(confirmed(rewritten, [('step', STEP), ('confirm', None)]))
+
     def test_the_command_is_the_first_line(self):
         self.assertTrue(operatorstep.confirms(DONE))
         self.assertTrue(operatorstep.confirms(f'  {DONE}\nFatto il workflow.'))
@@ -322,6 +333,36 @@ class FixDeclarationTests(unittest.TestCase):
             100, CFG.implementer, {'operator_step': OTHER, 'round': 1, 'head': SHA1})
         self.assertEqual(getattr(gh, 'pr_edits', []), [])
         self.assertIn('  PR #100: no devloop marker to rewrite the declarations in', logs)
+
+    def test_a_rewrite_that_fails_is_said_on_the_pr(self):
+        # #875: besides the line of the log, a comment of the dispatcher says that the
+        # description was not updated and that the record of the fix holds.
+        from devloop.github import GitHubError
+
+        class Failing(FakeGH):
+            def edit_pr_body(self, number, body):
+                raise GitHubError('HTTP 502')
+
+        gh = Failing()
+        gh.any_prs = {100: raw_pr(description(dict(META, acceptance_map=[], operator_step=STEP)))}
+        logs = []
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(), log=logs.append)._rewrite_declarations(
+            100, CFG.implementer, {'operator_step': OTHER, 'round': 2, 'head': SHA2})
+        self.assertTrue(any('the declarations of the description not rewritten, the fix record '
+                            'holds: HTTP 502' in line for line in logs), logs)
+        ((number, notice),) = gh.comments
+        self.assertEqual(number, 100)
+        self.assertIn('## Descrizione non aggiornata', notice)
+        self.assertIn(f'del fix del round 2, commit `{SHA2[:12]}`', flat(notice))
+        self.assertIn('Vale il registro del fix.', flat(notice))
+        self.assertIsNone(markdown.read_marker(notice, 'fix'))
+        # Not when the rewrite succeeds.
+        gh = FakeGH()
+        gh.any_prs = {100: raw_pr(description(dict(META, acceptance_map=[], operator_step=STEP)))}
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(), log=lambda _: None)._rewrite_declarations(
+            100, CFG.implementer, {'operator_step': OTHER, 'round': 2, 'head': SHA2})
+        self.assertEqual(gh.comments, [])
+        self.assertEqual(len(gh.pr_edits), 1)
 
 
 class RewriteTests(unittest.TestCase):
@@ -557,6 +598,22 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(d.snapshot().prs[0].operator_step_pending, OTHER)
         self.gh.say('brushtyler', DONE)
         self.assertEqual(d.snapshot().prs[0].operator_step_pending, '')
+
+    def test_a_rewritten_marker_without_an_accepted_fix_record_is_not_confirmed(self):
+        # #875, fail-closed: the record of the fix that rewrote the marker is not among those
+        # accepted (deleted, or of an author not recognised): no confirmation holds, the one
+        # before it as well as one after, until that record is read.
+        d = self.make(step=OTHER)
+        self.gh.meta = {'operator_step_from': {'round': 1, 'head': SHA1}}
+        self.gh.say('brushtyler', DONE)
+        self.assertEqual(d.snapshot().prs[0].operator_step_pending, OTHER)
+        self.gh.say('stranger', markdown.render_fix(
+            {'summary': 's', 'responses': [], 'head_sha': SHA1, 'operator_step': OTHER},
+            'header', 1))
+        self.gh.say('brushtyler', DONE)
+        self.assertEqual(d.snapshot().prs[0].operator_step_pending, OTHER)
+        self.assertEqual(d.tick(), [Action('operator_merge', 100, 'merge mode off')])
+        self.assertEqual(self.gh.merged, [])
 
     def test_the_merge_checks_it_again_just_before(self):
         d = self.make(step='')

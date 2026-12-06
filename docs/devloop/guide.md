@@ -1750,8 +1750,9 @@ devloop shows it:
   it, and adds one when the PR had none (decision of the operator on
   [#875](https://github.com/brushtyler/devloop/issues/875#issuecomment-7456176403)). The rest
   of the description stays as the implementer wrote it, as for the merge risk
-  ([reference](reference.md#evidence-of-a-blocking-finding), #825). A rewrite that fails is only
-  logged: the comment of the fix
+  ([reference](reference.md#evidence-of-a-blocking-finding), #825). A rewrite that fails is
+  logged, and the dispatcher says on the PR, in a comment "Description not updated", that the
+  description was not updated and that the record of the fix holds: the comment of the fix
   already says what holds;
 - in the comment "The merge is the operator's" while no confirmation covers it: the text in
   force, quoted, and where it comes from, the description of the PR or the fix of round N with

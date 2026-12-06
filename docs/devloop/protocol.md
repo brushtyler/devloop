@@ -1348,8 +1348,10 @@ carries the declaration of the fix, or no longer carries it when the fix withdre
 `host_step_from` or `operator_step_from`, `{round, head}` of that fix. With `operator_step_from`
 the declaration of the opening is no longer known: the confirmations written before the first
 fix record that carries `operator_step` do not count, as that fix's change of the text already
-voided them. The fix records still rule what holds; the rewrite only keeps the description in
-step.
+voided them; while no such record is read (deleted, or of an author not recognised), no
+confirmation counts at all (fail-closed). The fix records still rule what holds; the rewrite only
+keeps the description in step. A rewrite that fails is logged, and the dispatcher comments on the
+PR that the description was not updated and that the record of the fix holds.
 
 The fixer also returns `merge_risk` (#825): empty, or the three items of the section "Merge
 risk" of the PR description updated, when the fix changes the risk or answers a finding on the

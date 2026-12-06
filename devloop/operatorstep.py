@@ -16,8 +16,9 @@ A fix that changes or withdraws the declaration says so in its comment (``render
 ``changed``, ``render_cleared``), and devloop rewrites the section of the PR description and the
 marker it wrote (#875, ``markdown.rewrite_declarations``): a marker so rewritten carries the
 declaration of that fix, with ``operator_step_from``, and the declaration of the opening is no
-longer known (``REWRITTEN``). The notice that holds the merge quotes the declaration in force and
-says where it comes from (``origin``).
+longer known (``REWRITTEN``): no confirmation holds until the record of that fix is read. The
+notice that holds the merge quotes the declaration in force and says where it comes from
+(``origin``).
 """
 
 from .i18n import ENGLISH, Catalog
@@ -102,7 +103,9 @@ def confirmed(initial, events):
     confirmation. A declaration whose text changes voids every earlier confirmation; one that
     repeats the same text keeps it. An empty declaration needs none (False). ``initial`` is
     ``REWRITTEN`` for a marker a fix rewrote (#875): the first declaration of ``events`` voids
-    the confirmations before it, as the fix that changed the text did."""
+    the confirmations before it, as the fix that changed the text did. While none is read (the
+    record of that fix deleted, or of an author not recognised), the declaration in force is
+    still ``REWRITTEN`` and no confirmation holds: fail-closed."""
     current, ok = initial, False
     for kind, text in events:
         if kind == 'step':
@@ -110,7 +113,7 @@ def confirmed(initial, events):
                 current, ok = text, False
         elif kind == 'confirm' and current:
             ok = True
-    return bool(current) and ok
+    return current is not REWRITTEN and bool(current) and ok
 
 
 def format_step(step):

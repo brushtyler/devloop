@@ -155,6 +155,12 @@ TEXTS = Catalog(
                       '{then}; the synchronisation spends no review round. {note}'),
         'sync_resolved': 'Files in conflict resolved:',
         'sync_clean': 'The local merge had no conflicts.',
+        'declarations_title': 'Description not updated',
+        'declarations_failed': ('devloop could not update the description of the PR with the '
+                                'declarations of the fix of round {round}, commit `{head}` '
+                                '(`host_step`, `operator_step`): the sections "Step on the host" '
+                                'and "Operator steps" of the description and its marker may still '
+                                'show the earlier ones. The record of the fix holds.'),
     },
     it={
         'same_agent': PLANNING_TEXTS.tables[ITALIAN]['same_agent'],
@@ -239,6 +245,13 @@ TEXTS = Catalog(
                       'la sincronizzazione non consuma un round di review. {note}'),
         'sync_resolved': 'File in conflitto risolti:',
         'sync_clean': 'Il merge locale non aveva conflitti.',
+        'declarations_title': 'Descrizione non aggiornata',
+        'declarations_failed': ('devloop non ha potuto aggiornare la descrizione della PR con le '
+                                'dichiarazioni del fix del round {round}, commit `{head}` '
+                                '(`host_step`, `operator_step`): le sezioni «Passo sull\'host» e '
+                                '«Azioni dell\'operatore» della descrizione e il suo marker '
+                                'possono mostrare ancora quelle precedenti. Vale il registro del '
+                                'fix.'),
     })
 
 # The native review of an agent with an app is its review record (#325): a failed submission
@@ -1924,8 +1937,9 @@ class ActionsMixin:
         the fix changed or withdrew one (#875, decision of the operator,
         ``markdown.rewrite_declarations``); the rest of the description stays the implementer's
         (#825). Written by the implementer's ``agent_key``, as the description. The PR is read
-        again first, and its marker must hold (``_devloop_pr``). A failure is logged: the
-        comment of the fix already says what holds, and the fix records rule the merge."""
+        again first, and its marker must hold (``_devloop_pr``). A failure is logged and said on
+        the PR by the dispatcher (``_declarations_not_rewritten``): the comment of the fix
+        already says what holds, and the fix records rule the merge."""
         if not declared:
             return  # a record prepared before #875
         try:
@@ -1944,6 +1958,22 @@ class ActionsMixin:
         except GitHubError as exc:
             self.log(f'  PR #{number}: the declarations of the description not rewritten, the '
                      f'fix record holds: {exc}')
+            self._declarations_not_rewritten(number, declared)
+
+    def _declarations_not_rewritten(self, number, declared):
+        """Say on PR ``number``, as the dispatcher, that the description was not updated with
+        the declarations of the fix ``declared`` (``_rewrite_declarations``) and that the record
+        of the fix holds (#875). A failure of this comment too is only logged."""
+        t = TEXTS.texts(self.cfg.language)
+        head = declared.get('head')
+        text = t('declarations_failed', round=declared.get('round'),
+                 head=head[:12] if isinstance(head, str) else head)
+        try:
+            self.gh.comment(number, publishable(
+                dispatcher_header() + f'\n## {t("declarations_title")}\n\n' + text))
+        except GitHubError as exc:
+            self.log(f'  PR #{number}: the notice of the description not rewritten not '
+                     f'published: {exc}')
 
     def _do_requested_fix(self, pr):
         """A fix of the current head asked with ``FIX_COMMAND`` by a trusted user or the
