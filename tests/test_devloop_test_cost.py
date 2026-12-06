@@ -147,7 +147,9 @@ class MeterTests(unittest.TestCase):
         self.assertEqual((measures['signal'], measures['child_signal'],
                           measures['shell_signal']), (None, 'SIGKILL', None))
         self.assertEqual(measures['coverage'], 'complete')
-        self.assertEqual(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)['signal'],
+        # Alerted with a sign of memory pressure, here an OOM kill (#869).
+        pressed = dict(QUIET, **dict(measures, oom_kills=1))
+        self.assertEqual(exceeded(pressed, [], Thresholds(), 100)['signal'],
                          {'signal': 'SIGKILL', 'source': 'process'})
         # A zombie that ended without a signal, or one outside the tree, is no signal.
         quiet = Meter(fake_proc(self.tmp / 'other', processes=[
@@ -272,8 +274,23 @@ class WorkspaceMeasureTests(unittest.TestCase):
             self.assertEqual((measures['signal'], measures['child_signal'],
                               measures['shell_signal'], measures['timeout']),
                              (None, 'SIGKILL', None, False))
-            self.assertEqual(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)['signal'],
+            pressed = dict(measures, mem_available_after_pct=10.0)  # #869
+            self.assertEqual(exceeded(pressed, [], Thresholds(), 100)['signal'],
                              {'signal': 'SIGKILL', 'source': 'process'})
+
+    def test_a_sigkill_the_tests_send_without_pressure_is_no_signal(self):
+        """#869: a test that kills a process of its own tree with SIGKILL, as the suite of
+        devloop does to try time limits and stops, on a host without memory pressure: the
+        measure records it, the ``signal`` alert does not fire."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(tmp, '.state', 'main')
+            self.assertFalse(ws.run_tests(tmp, self.runner(1), 60)[0])
+            measures = ws.measures(tmp)
+        self.assertEqual(measures['child_signal'], 'SIGKILL')  # still in the record
+        # The host's memory as on #76: far from every threshold, whatever the real host has.
+        quiet = dict(measures, peak_memory_pct=1.7, mem_available_before_pct=69.5,
+                     mem_available_after_pct=67.9, oom_kills=0, load_max=0.4)
+        self.assertNotIn('signal', exceeded(quiet, [], Thresholds(), 100))
 
     def test_workers_that_end_normally_are_no_signal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -451,6 +468,39 @@ class ThresholdTests(unittest.TestCase):
         for run in (self.run_of(1500), self.run_of(peak_memory_pct=75.0),
                     self.run_of(load_max=1.0)):
             self.assertEqual(exceeded(run, history, Thresholds(), 100), {})
+
+    def test_a_sigkill_of_a_process_of_the_tests_needs_a_sign_of_pressure(self):
+        """#869: a SIGKILL of a process of the tests alone is what the suite sends to its own
+        processes; one from outside the tree, the OOM killer or the memory limit of the unit,
+        comes with a sign of pressure, and is alerted."""
+        killed = {'child_signal': 'SIGKILL'}
+        self.assertNotIn('signal', exceeded(self.run_of(**killed), [], Thresholds(), 100))
+        # Not measured is no sign either.
+        unknown = self.run_of(**killed, peak_memory_pct=None, mem_available_before_pct=None,
+                              mem_available_after_pct=None, oom_kills=None)
+        self.assertNotIn('signal', exceeded(unknown, [], Thresholds(), 100))
+        alerted = {'signal': 'SIGKILL', 'source': 'process'}
+        for sign in ({'oom_kills': 1}, {'unit_oom': True, 'oom_kills': 0},
+                     {'unit_oom': False, 'oom_kills': 2}, {'peak_memory_pct': 76.0},
+                     {'mem_available_before_pct': 24.9}, {'mem_available_after_pct': 3.0}):
+            with self.subTest(sign=sign):
+                found = exceeded(self.run_of(**killed, **sign), [], Thresholds(), 100)
+                self.assertEqual(found['signal'], alerted)
+        # Just at the edge of the thresholds: no sign.
+        edge = self.run_of(**killed, peak_memory_pct=75.0, mem_available_after_pct=25.0)
+        self.assertNotIn('signal', exceeded(edge, [], Thresholds(), 100))
+        # The edge follows ``memory_percent``.
+        strict = Thresholds(memory_percent=50)
+        self.assertEqual(exceeded(self.run_of(**killed, mem_available_after_pct=49.0), [],
+                                  strict, 100)['signal'], alerted)
+        # Any other signal of a process, the shell's and the hint are alerted as before.
+        for run, detail in ((self.run_of(child_signal='SIGTERM'), ('SIGTERM', 'process')),
+                            (self.run_of(signal='SIGKILL', **killed), ('SIGKILL', 'shell')),
+                            (self.run_of(shell_signal='SIGKILL', **killed),
+                             ('SIGKILL', 'hint'))):
+            with self.subTest(run=detail):
+                self.assertEqual(exceeded(run, [], Thresholds(), 100)['signal'],
+                                 dict(zip(('signal', 'source'), detail)))
 
     def test_configured_thresholds_replace_the_defaults(self):
         strict = Thresholds(duration_percent=10, growth_percent=5, memory_percent=5,
@@ -660,6 +710,18 @@ class DispatcherAlertTests(unittest.TestCase):
         # The text of ``oom`` the dispatcher before #847 chose, with its fields.
         text = TEXTS.texts(CFG.language)('test_cost_oom', **entry['due']['oom'])
         self.assertIn('ha terminato 1 processi', text)
+
+    def test_a_sigkill_the_tests_send_alerts_only_with_a_sign_of_pressure(self):
+        """#869: a selection whose tests kill their own processes, on a host without memory
+        pressure, alerts nothing; with an OOM kill during the run, ``signal`` too."""
+        d = self.make([dict(QUIET, child_signal='SIGKILL'),
+                       dict(QUIET, child_signal='SIGKILL', oom_kills=1)])
+        d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, 'python3 -m unittest x')
+        self.assertEqual(self.alerts(), [])
+        d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, 'python3 -m unittest x')
+        (body,) = self.alerts()
+        self.assertIn('`signal`: `SIGKILL` ha terminato un processo dei test', body)
+        self.assertIn('`oom`', body)
 
     def test_below_the_thresholds_no_alert(self):
         d = self.make([QUIET])

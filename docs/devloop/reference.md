@@ -985,7 +985,14 @@ Every key is optional, a number above 0; any other value or key stops devloop at
 | `window_hours` | `24` | How long an alert of a kind silences the next ones of the same kind |
 
 An established signal or a hint of one (`signal`), an OOM kill (`oom`) and a timeout
-(`timeout`) are alerted with no threshold. With the [turn units](#turn-units) the `oom` alert is
+(`timeout`) are alerted with no threshold. A `SIGKILL` that terminated another process of the
+tests, not the shell, is the exception (#869): the tests send it to their own processes to try
+time limits and stops, and the kernel does not say who sent it, so it is alerted as `signal`
+only with a sign of memory pressure during the run: an OOM kill (of the unit of the command or
+on the host), a sampled peak beyond `memory_percent`, or the memory available, before or after,
+below the share of the RAM `memory_percent` leaves (25% by default). Without one it stays in
+the measures of the run, and alerts nothing; a `SIGKILL` of the OOM killer or of the memory limit
+of the unit comes with one, and is alerted. Every other signal is alerted as before. With the [turn units](#turn-units) the `oom` alert is
 only for an OOM kill that stopped the unit of the command (#847): one elsewhere on the host,
 during the run, stays in the count of the host and alerts nothing. Without the units it is any
 OOM kill on the host during the run, as the count gives it, whose it does not say.

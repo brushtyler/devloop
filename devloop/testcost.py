@@ -33,6 +33,10 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
   and the count of the host stays as context; without them it is None, and the count of the
   host is alerted, as before.
 
+A ``child_signal`` ``SIGKILL`` is alerted as ``signal`` only with a sign of memory pressure
+(``under_pressure``, #869): alone, it is what the tests send to their own processes to try time
+limits and stops, and the kernel does not say who sent it. Every other signal is alerted as is.
+
 A value that could not be read is ``None``, never 0, and never stops the work.
 
 The measures are relative (percentages and ratios), so they may go in the public ``verification``
@@ -428,6 +432,23 @@ def median_of(run, runs):
     return statistics.median(same) if len(same) >= MEDIAN_MIN else None
 
 
+def under_pressure(run, thresholds):
+    """Whether ``run`` shows a sign of memory pressure, which may explain a ``SIGKILL`` of a
+    process of its tree (#869): an OOM kill of its unit or on the host during the run, a
+    sampled peak beyond ``memory_percent`` of the RAM, or the memory available, before or
+    after, below the share of the RAM ``memory_percent`` leaves. A value not measured is no
+    sign."""
+    ooms = run.get('oom_kills')
+    if run.get('unit_oom') or isinstance(ooms, int) and ooms > 0:
+        return True
+    peak = run.get('peak_memory_pct')
+    if isinstance(peak, (int, float)) and peak > thresholds.memory_percent:
+        return True
+    floor = 100 - thresholds.memory_percent
+    return any(isinstance(run.get(key), (int, float)) and run[key] < floor
+               for key in ('mem_available_before_pct', 'mem_available_after_pct'))
+
+
 def exceeded(run, runs, thresholds, timeout_seconds):
     """``{kind: detail}`` of the thresholds ``run`` exceeds, against the earlier ``runs``."""
     found = {}
@@ -444,9 +465,12 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     if peak is not None and peak > thresholds.memory_percent:
         found['memory'] = {'percent': peak}
     # The shell's signal, then another process's, both established; the hint of the shell last.
+    # A SIGKILL of another process alone is what the tests send to their own processes, to try
+    # time limits and stops (#869): it is alerted only with a sign of memory pressure.
     for source, key in (('shell', 'signal'), ('process', 'child_signal'),
                         ('hint', 'shell_signal')):
-        if run.get(key):
+        if (run.get(key) and not (key == 'child_signal' and run[key] == 'SIGKILL'
+                                  and not under_pressure(run, thresholds))):
             found['signal'] = {'signal': run[key], 'source': source}
             break
     # In a turn unit only an OOM kill of the command's own unit is alerted, never one elsewhere
