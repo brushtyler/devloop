@@ -38,7 +38,7 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
                       format_previous_rounds, format_readiness_decisions, format_round_grants,
                       owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
-from .github import GitHubError, GitHubUncertain, LogUnreadable, job_id
+from .github import GitHubError, GitHubUncertain, LogUnreadable, infrastructure_reason, job_id
 from .i18n import ENGLISH, ITALIAN, Catalog
 from .hoststep import format_step, render_step
 from .hoststep import latest as latest_host_step
@@ -48,9 +48,9 @@ from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, select_modules,
                          suite_summary)
-from .markdown import (dispatcher_header, marker_room, publishable, render_fix,
+from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
-                       without_attribution)
+                       split_markers, with_record, without_attribution)
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
@@ -67,7 +67,8 @@ from .review import (CI_DETAIL_BUDGET, FINDINGS_ONLY, ci_failure_detail, ci_fail
                      normalize_review, open_findings, owner_of, round_verdict)
 from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
 from .review import TEXTS as REVIEW_TEXTS
-from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
+from .supervision import (CI_INFRASTRUCTURE, ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED,
+                          TOOL_FAILURE)
 from .turnunit import TurnNotClosed
 from .workspace import PrepareFailed, TransientPushError, WorkspaceError, instruction_file
 
@@ -91,6 +92,22 @@ TEXTS = Catalog(
                        'of the PR ({modules}): the dispatcher ran the failed jobs again once '
                        '(run {runs}), without opening a round. If the new run fails too, the '
                        'failure counts as a round.'),
+        'infra_text': ('The CI of `{head}` failed for the infrastructure, not for the code: every '
+                       'failed job never started or ran no step. No `ci` finding is opened and '
+                       'no review round is counted. When the CI of this same head runs again '
+                       '(re-run from GitHub), the PR resumes by itself, without '
+                       '`/devloop grant-round`.\n\nFailed jobs:\n\n{jobs}'),
+        'infra_job': '- `{name}` ({conclusion}): {why}',
+        'infra_startup_failure': 'the workflow did not start (`startup_failure`)',
+        'infra_no_steps': 'no step was run',
+        'infra_no_runner': 'no runner was assigned',
+        'infra_annotations': 'The annotations of the jobs:',
+        'infra_no_annotations': ('The jobs have no annotations: the cause is not in the data '
+                                 'GitHub gives devloop.'),
+        'infra_unreadable': ('The annotations of `{name}` cannot be read: {reason}.'),
+        'infra_resumed_title': 'CI running again',
+        'infra_resumed': ('The CI of `{head}` is no longer a failure of the infrastructure (now '
+                          '`{state}`): the PR goes back to `{label}`, without a round granted.'),
         'suite_promotion': ('promotion, fails: the approval, given before the CI was known, does '
                             'not bring the PR to the merge.'),
         'suite_review': 'review, fails: the review does not start.',
@@ -179,6 +196,23 @@ TEXTS = Catalog(
                        'della PR ({modules}): il dispatcher ha rilanciato una volta i job falliti '
                        '(run {runs}), senza aprire un round. Se anche il rilancio fallisce, il '
                        'fallimento conta come round.'),
+        'infra_text': ('La CI di `{head}` è fallita per l\'infrastruttura, non per il codice: '
+                       'ogni job fallito non è mai partito o non ha eseguito nessun passo. Non '
+                       'si apre un finding `ci` e non si conta un round di review. Quando la CI '
+                       'di questo stesso head torna a girare (rilancio da GitHub), la PR '
+                       'riprende da sola, senza `/devloop grant-round`.\n\nJob falliti:\n\n'
+                       '{jobs}'),
+        'infra_job': '- `{name}` ({conclusion}): {why}',
+        'infra_startup_failure': 'il workflow non è partito (`startup_failure`)',
+        'infra_no_steps': 'nessun passo eseguito',
+        'infra_no_runner': 'nessun runner assegnato',
+        'infra_annotations': 'Le annotazioni dei job:',
+        'infra_no_annotations': ('I job non hanno annotazioni: la causa non è nei dati che '
+                                 'GitHub dà a devloop.'),
+        'infra_unreadable': ('Le annotazioni di `{name}` non si leggono: {reason}.'),
+        'infra_resumed_title': 'CI di nuovo in esecuzione',
+        'infra_resumed': ('La CI di `{head}` non è più un fallimento dell\'infrastruttura (ora '
+                          '`{state}`): la PR torna in `{label}`, senza un round concesso.'),
         'suite_promotion': ('promozione, fallisce: l\'approvazione, data prima che la CI fosse '
                             'nota, non porta la PR al merge.'),
         'suite_review': 'review, fallisce: la review non parte.',
@@ -961,9 +995,13 @@ class ActionsMixin:
             return
         if receipt['level'] > 1 and len(receipt['reviewers']) < receipt['level']:
             return self._escalate_level(pr, receipt)
+        details = self.gh.check_details(pr.head_sha)
+        # A CI that never ran is no finding of the code, nor a round (#879).
+        infrastructure = self._ci_infrastructure(details)
+        if infrastructure is not None:
+            return self._escalate_ci_infrastructure(pr, infrastructure)
         if self._rerun_unrelated(pr, paths):
             return
-        details = self.gh.check_details(pr.head_sha)
         jobs = self._ci_jobs(details)
         # One head, one round (#352, #359): a failure on the head of a round that asked for
         # changes, or approved, is a ci finding of that round, not a round of its own.
@@ -1010,6 +1048,182 @@ class ActionsMixin:
             self.log(f'  CI failure joins round {round_no}'
                      + (', voiding its approval' if voided else ''))
         self._apply_round(pr, records, announce=True, reviews=earlier + records)
+
+    def _infrastructure_checks(self, details):
+        """The failed checks of ``details`` (``check_details``) as ``{name, conclusion, why,
+        job}`` when the CI failed for the infrastructure and not for the code (#879, the
+        operator's decision on the issue); None otherwise. Every failed check must be a GitHub
+        Actions job with conclusion ``startup_failure``, or one whose data, read with the API,
+        establish that it had no runner or ran no step (``infrastructure_reason``): a
+        ``cancelled`` job too, only so. A failed check that is not such a job, such as a commit
+        status, makes the failure one of the code, as before. Raises ``GitHubError`` when the
+        data of a job cannot be read."""
+        failed = [c for c in details if c.get('bucket') == 'fail']
+        if not failed:
+            return None
+        found = []
+        for check in failed:
+            number = job_id(check.get('link')) if check.get('run_id') is not None else None
+            job = None
+            if number is not None and check.get('conclusion') != 'startup_failure':
+                job = self.gh.job_details(number)
+            why = infrastructure_reason(check.get('conclusion'), job)
+            if why is None:
+                return None
+            found.append({'name': check.get('name'), 'conclusion': check.get('conclusion'),
+                          'why': why, 'job': number})
+        return found
+
+    def _ci_infrastructure(self, details):
+        """The failed checks of ``details`` when the CI failed for the infrastructure
+        (``_infrastructure_checks``, #879), as ``{name, conclusion, why, annotations}``; None
+        otherwise, and when the data of a job cannot be read: the failure is then one of the
+        code, as before. ``annotations``: the annotations of the job, ``{unreadable}`` with the
+        reason `gh` gives when they cannot be read, None for a check without a job."""
+        try:
+            found = self._infrastructure_checks(details)
+        except GitHubError as exc:
+            self.log(f'  the jobs of the failed CI cannot be read: {exc}; the failure is not '
+                     'one of the infrastructure')
+            return None
+        for entry in found or ():
+            number = entry.pop('job')
+            if number is None:
+                entry['annotations'] = None
+                continue
+            try:
+                entry['annotations'] = self.gh.check_annotations(number)
+            except GitHubError as exc:
+                self.log(f'  the annotations of the job {entry["name"]} cannot be read: {exc}')
+                entry['annotations'] = {'unreadable': self._public_reason(exc)}
+        return found
+
+    def _escalate_ci_infrastructure(self, pr, jobs):
+        """Escalate ``pr``, whose head's CI failed for the infrastructure (``jobs``,
+        ``_ci_infrastructure``, #879): no ci finding, no round. Class ``ci_infrastructure``,
+        non-critical: to the supervisor when the delegation applies (``_supervised``), who may
+        only check it again with ``/devloop retry`` or hand it to the operator; otherwise to the
+        operator, who may retry it too. The escalation names the failed jobs and why, with the
+        text of their annotations when they can be read; it records the head, and the label the
+        PR resumes from (``_round_resume``) when its CI runs again (``_ci_resume``) or at a
+        retry."""
+        lb = self.cfg.labels
+        t = TEXTS.texts(self.cfg.language)
+        listed = '\n'.join(t('infra_job', name=job['name'], conclusion=job['conclusion'],
+                             why=t(f'infra_{job["why"]}')) for job in jobs)
+        redactor = getattr(self.identities, 'redactor', None)
+        notes = []
+        for job in jobs:
+            annotations = job['annotations']
+            if isinstance(annotations, dict):
+                notes.append(t('infra_unreadable', name=job['name'],
+                               reason=annotations['unreadable']))
+                continue
+            for note in annotations or ():
+                text = ' '.join(str(note.get(k) or '') for k in ('title', 'message')).strip()
+                if text:
+                    notes.append(f'[{job["name"]}] {note.get("level") or "failure"}: '
+                                 f'{without_host_details(text, redactor)[:1000]}')
+        # The annotations are GitHub's text, not devloop's: in a block of code, as the log of a
+        # failed step, so that nothing in them renders as Markdown.
+        block = '\n'.join(notes)[-6000:].replace('```', "'''")
+        reason = t('infra_text', head=pr.head_sha[:12], jobs=listed) + '\n\n' + (
+            t('infra_annotations') + f'\n\n```text\n{block}\n```' if notes
+            else t('infra_no_annotations'))
+        resume = self._round_resume(pr)
+        route, why = self._supervised(pr.number, CI_INFRASTRUCTURE, 'review', pr)
+        retry = None
+        if route is not None:
+            route = dict(route, resume=resume)
+        else:
+            retry = dict(self._retry_payload('review', pr), resume=resume)
+        self.log(f'  CI of {pr.head_sha[:12]} failed for the infrastructure ('
+                 + ', '.join(f'{job["name"]}: {job["why"]}' for job in jobs)
+                 + '): no ci finding, no round')
+        self._escalate(pr.number, reason, remove=[lb.review, lb.changes, lb.ready_to_merge],
+                       cls=CI_INFRASTRUCTURE, supervised=route, why=why, retry=retry)
+
+    def _ci_resumable(self, head, comments, operator):
+        """``(escalation, state, comment)`` when the PR of ``comments``, in
+        ``agent:needs-supervisor`` or, with ``operator``, in ``agent:needs-operator``, waits
+        there only for a ``ci_infrastructure`` escalation (#879) of its head ``head`` that the
+        dispatcher routed there, not yet concluded, and the CI of that head runs again:
+        ``state`` is ``pending`` or ``pass``, or ``fail`` no longer for the infrastructure;
+        ``comment`` is the comment of the escalation. None otherwise: another escalation, one
+        the supervisor handed to the operator, one that already resumed the PR (its record has
+        ``resumed``: the label is no longer its own, but one put back since, by hand or by
+        another escalation), one the PR moved on from (``_moved_since``: a ``/devloop retry``
+        applied, for one, which already gave the PR back its label), a head moved since, a CI
+        that is still the failure of the escalation, or checks that cannot be read."""
+        if operator:
+            position, anchor = self._operator_anchor(comments)
+            record = anchor['record'] if anchor['kind'] == 'notice' else {}
+        else:
+            escalations = self._dispatcher_records(comments, 'notice', 'escalation')
+            position, record = escalations[-1] if escalations else (-1, {})
+        key = record.get('key')
+        if (record.get('event') != 'escalation' or record.get('class') != CI_INFRASTRUCTURE
+                or record.get('to') != ('operator' if operator else 'supervisor')
+                or 'resumed' in record
+                or not isinstance(key, dict) or key.get('head') != head
+                or self._moved_since(comments, position)):
+            return None
+        comment = comments[position]
+        try:
+            details = self.gh.check_details(head)
+            state = summarize_checks(details)[0]
+            if state == 'fail' and self._infrastructure_checks(details) is None:
+                return record, state, comment
+        except GitHubError as exc:
+            self.log(f'  the CI of {head[:12]} cannot be read: {exc}')
+            return None
+        return (record, state, comment) if state in ('pending', 'pass') else None
+
+    def _moved_since(self, comments, position):
+        """Whether the item of ``comments`` moved on after the comment at ``position``, as
+        ``_operator_anchor`` reads it: a command the dispatcher applied (a ``supervision``
+        record applied, accepted, decided or granted, not ``trace_only``), or a review, fix or
+        sync record. An escalation it moved on from is concluded: a label put back since is not
+        its own (#879)."""
+        if any(p > position and r.get('outcome') in ('applied', 'accepted', 'decided', 'granted')
+               and r.get('trace_only') is not True
+               for p, r in self._dispatcher_records(comments, 'supervision')):
+            return True
+        return any(
+            any(read_marker(comment.get('body', ''), kind) is not None
+                for kind in ('review', 'fix', 'sync'))
+            and self._writes_records((comment.get('author') or {}).get('login'))
+            for comment in comments[position + 1:])
+
+    def _ci_resume(self, number, fresh, comments, operator):
+        """Give PR ``number`` back the label of its ``ci_infrastructure`` escalation (#879) when
+        the CI of the same head runs again (``_ci_resumable``), read now (``fresh``, its
+        ``comments``): no round granted, no command needed. Whether it did. The comment of the
+        escalation is edited first: its text says that the PR resumed, and its record carries
+        ``resumed``, the state of the CI, which concludes it, so that a label put back later on
+        the same head is never taken for its own and removed. A label that cannot be removed
+        after it fails the step, which escalates the PR."""
+        lb = self.cfg.labels
+        head = fresh.get('headRefOid') or ''
+        found = self._ci_resumable(head, comments, operator)
+        if found is None:
+            return False
+        record, state, escalation = found
+        resume = record.get('resume')
+        resume = resume if resume in (lb.review, lb.changes) else lb.review
+        t = TEXTS.texts(self.cfg.language)
+        section = (f'## {t("infra_resumed_title")}\n\n'
+                   + t('infra_resumed', head=head[:12], state=state, label=resume))
+        body = escalation.get('body') or ''
+        self.gh.edit_comment(escalation['id'], with_record(
+            body, 'notice', dict(record, resumed=state),
+            text=split_markers(body)[0].rstrip() + '\n\n' + section + '\n'))
+        self.gh.comment(number, publishable(dispatcher_header() + '\n' + section))
+        self.gh.edit_labels(number, add=[resume],
+                            remove=[lb.needs_supervisor] + ([lb.needs_operator] if operator
+                                                            else []))
+        self.log(f'  CI of {head[:12]} running again ({state}): back to {resume}')
+        return True
 
     def _ci_detail(self, pr, review, jobs):
         """The detail of the ci finding of ``review``, the record of the CI failure of ``pr``,

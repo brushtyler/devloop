@@ -37,6 +37,9 @@ Where a method went, when it was not obvious:
   and reads the runs of that workflow on the head.
 - ``job_log`` (#300) is in ``CI``: the review and fix prompts summarize the CI of the head, with
   the final lines of ``scripts/run-tests.py`` read from the log of each job.
+- ``job_details`` and ``check_annotations`` (#879) are in ``CI``: a CI failure whose every
+  failed job never started or ran no step is a ``ci_infrastructure`` escalation instead of a
+  round, with the annotations of those jobs.
 - ``commit_date`` and ``required_checks`` (#263) are in ``CI``: a head without CI waits for it
   from its push, or its commit date, and as long as the base branch requires checks.
 - ``merge_state`` is a ``CodeReview`` method: the adapter turns the mergeability of a PR, as
@@ -277,6 +280,14 @@ class CI(Protocol):
 
     def job_log(self, job_id):
         """The whole log of GitHub Actions job ``job_id`` (#300), or None when unreadable."""
+
+    def job_details(self, job_id):
+        """GitHub Actions job ``job_id`` as ``{id, status, conclusion, runner_id, runner_name,
+        steps}`` (#879); raises ``GitHubError`` when it cannot be read."""
+
+    def check_annotations(self, check_id):
+        """The annotations of check run ``check_id`` as ``{level, title, message}`` (#879);
+        raises ``GitHubError`` when they cannot be read."""
 
     def rerun_failed_jobs(self, run_id):
         """Re-run the failed jobs of run ``run_id`` (#200); raises ``GitHubError`` if refused."""

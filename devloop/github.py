@@ -742,6 +742,23 @@ class GitHub:
                         check=False)
         return done.stdout if done.returncode == 0 else None
 
+    def job_details(self, job_id):
+        """GitHub Actions job ``job_id`` as the API reports it (#879): ``{id, status,
+        conclusion, runner_id, runner_name, steps}``, each step with its ``status`` and
+        ``conclusion``. Raises ``GitHubError`` when it cannot be read."""
+        return self._json('api', f'repos/{self.repo}/actions/jobs/{int(job_id)}',
+                          '--jq', '{id, status, conclusion, runner_id, runner_name, steps}')
+
+    def check_annotations(self, check_id):
+        """The annotations of check run ``check_id`` (#879), as ``{level, title, message}``:
+        for a GitHub Actions job the check run is the job, and its annotations say why a job
+        that never started failed, such as a block of the account. Needs ``checks: read``;
+        raises ``GitHubError`` when they cannot be read."""
+        return self._json_lines('api', '--paginate',
+                                f'repos/{self.repo}/check-runs/{int(check_id)}/annotations'
+                                '?per_page=100',
+                                '--jq', '.[] | {level: .annotation_level, title, message}')
+
     def rerun_failed_jobs(self, run_id):
         """Re-run the failed jobs of GitHub Actions run ``run_id`` (#200). It needs ``actions:
         write``: without it GitHub answers 403 and this raises ``GitHubError``."""
@@ -973,6 +990,36 @@ def job_id(link):
     (``…/actions/runs/<run>/job/<job>``), or None (#200)."""
     found = _JOB_ID.search(link or '')
     return int(found.group(1)) if found else None
+
+
+def _step_ran(step):
+    """Whether a step of a GitHub Actions job ran: started, and not skipped. A step in a form
+    not known counts as run."""
+    if not isinstance(step, dict):
+        return True
+    return (step.get('status') not in ('queued', 'pending', 'waiting')
+            and step.get('conclusion') != 'skipped')
+
+
+def infrastructure_reason(conclusion, job):
+    """Why a failed check of conclusion ``conclusion`` failed for the infrastructure and not for
+    the code (#879, the operator's decision on the issue): ``startup_failure``, its conclusion;
+    ``no_steps``, a completed job that ran no step; ``no_runner``, a completed job that had no
+    runner. ``job``: the GitHub Actions job of the check as ``GitHub.job_details`` reads it, or
+    None when it was not read. None when nothing establishes it: a job not read, not completed,
+    or that ran a step on a runner. A ``cancelled`` job counts only with one of these
+    conditions, as any other."""
+    if conclusion == 'startup_failure':
+        return 'startup_failure'
+    if not isinstance(job, dict) or job.get('status') != 'completed':
+        return None
+    steps = job.get('steps')
+    if isinstance(steps, list) and not any(_step_ran(step) for step in steps):
+        return 'no_steps'
+    if ('runner_id' in job and 'runner_name' in job and not job.get('runner_id')
+            and not job.get('runner_name')):
+        return 'no_runner'
+    return None
 
 
 def normalize_checks(check_runs, combined_status):

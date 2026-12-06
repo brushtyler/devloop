@@ -175,11 +175,14 @@ TEXTS = Catalog(
         'released': ', and `{label}`, which the dispatcher had added for the merge, is removed',
         # The hold and release commands (``_do_hold``).
         'hold_title': 'Merge held',
-        'hold_text': ('`{by}` held the merge: {reason}\n\ndevloop does not merge the PR while '
-                      'it stays `{label}`; `{release}` allows it again.'),
+        'hold_text': ('`{by}` held the merge: {reason}\n\nWhile the PR stays `{label}` devloop '
+                      'does not merge it and starts no new review nor fix of it, a `/devloop '
+                      'fix` included (#877); a review or a fix already running ends, and its '
+                      'outcome is recorded. `{release}` allows them again.'),
         'release_title': 'Merge released',
-        'release_text': ('`{by}` released the merge{reason}\n\ndevloop can merge the PR again '
-                         'when it is `{ready}` and the merge directives hold.'),
+        'release_text': ('`{by}` released the merge{reason}\n\ndevloop resumes the reviews and '
+                         'the fixes of the PR from where it stood, and can merge it again when '
+                         'it is `{ready}` and the merge directives hold.'),
         # The merge (``_do_merge``, ``_execute_merge``, ``_record_merge``).
         'held_title': 'Merge not executed',
         'held_text': (
@@ -471,11 +474,14 @@ TEXTS = Catalog(
         'revoked_none': 'Non risulta una review devloop approvata. La PR torna in review',
         'released': ', e `{label}`, che il dispatcher aveva messo per il merge, è tolta',
         'hold_title': 'Merge trattenuto',
-        'hold_text': ('`{by}` ha trattenuto il merge: {reason}\n\ndevloop non mergia la PR '
-                      'finché resta `{label}`; `{release}` lo permette di nuovo.'),
+        'hold_text': ('`{by}` ha trattenuto il merge: {reason}\n\nFinché la PR resta `{label}` '
+                      'devloop non la mergia e non ne avvia nuove review né correzioni, '
+                      '`/devloop fix` compreso (#877); una review o una correzione già partita '
+                      'finisce, e il suo esito si registra. `{release}` li permette di nuovo.'),
         'release_title': 'Merge rilasciato',
-        'release_text': ('`{by}` ha rilasciato il merge{reason}\n\ndevloop può di nuovo '
-                         'mergiare la PR quando è `{ready}` e valgono le direttive di merge.'),
+        'release_text': ('`{by}` ha rilasciato il merge{reason}\n\ndevloop riprende le review '
+                         'e le correzioni della PR da dove era rimasta, e può di nuovo mergiarla '
+                         'quando è `{ready}` e valgono le direttive di merge.'),
         'held_title': 'Merge non eseguito',
         'held_text': (
             'Subito prima della chiamata di merge devloop ha riletto le label della PR, alle '

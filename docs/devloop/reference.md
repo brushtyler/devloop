@@ -1244,6 +1244,14 @@ Only a `ci_failed` is re-run this way: a CI failure on a PR that has no round le
 `agent:needs-operator` (`round_limit`), as before, unless it joins the review round of its head,
 which takes no round of the limit.
 
+Before the re-run, a failure whose every failed job never started, had no runner or ran no step
+(#879) is no round at all, at the round limit too: it is a `ci_infrastructure` escalation, which
+re-runs nothing and resumes by itself when the CI of the same head runs again ([CI failures of
+the infrastructure](guide.md#ci-failures-of-the-infrastructure)). To tell it the dispatcher reads
+each failed job (`GET /repos/<repo>/actions/jobs/<id>`) and its annotations
+(`GET /repos/<repo>/check-runs/<id>/annotations`), with the `actions: read` and `checks: read`
+its app already has; a job it cannot read leaves the failure to the rules above.
+
 ### The CI finding
 
 A CI failure that becomes a round, or joins one, is a `ci` finding of the dispatcher, whose

@@ -123,6 +123,9 @@ GLOBAL_ACTIONS = frozenset({'pin'})
 # as they must for a merge made by a person. In a tick's ``schedule`` each is still a phase of
 # its own, as a global action. A ``/devloop merge`` of the supervisor (#486) merges too.
 MERGE_LANE = frozenset({'merge', 'delegated_merge'})
+# The turns ``agent:merge-hold`` stops besides the merge (#877): no new review nor fix of a held
+# PR starts, a ``/devloop fix`` included, until the hold is released.
+HELD_TURNS = frozenset({'review', 'fix'})
 # Priority labels of ready issues (#146) and their rank: the lower, the earlier an issue starts.
 PRIORITY_LABELS = {'priority:high': 'high', 'priority:normal': 'normal', 'priority:low': 'low'}
 PRIORITY_RANK = {'high': 0, 'normal': 1, 'low': 2}
@@ -736,6 +739,7 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
                 actions.append(action)
         else:
             actions.append(Action('stale', number, 'agent:working without an open devloop PR'))
+    first_pr_action = len(actions)
     for pr in snapshot.prs:
         # The dispatcher's own label of an operator merge (#248) does not stop devloop.
         if lb.needs_supervisor in pr.labels or operator_held(pr, lb):
@@ -975,6 +979,13 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
                           if pr.checks == 'pending' or pr.ci_wait
                           else '')
                 actions.append(Action('review', pr.number, reason))
+    # A held PR (#877): ``agent:merge-hold`` stops, besides the merge, the new review and fix
+    # turns of the PR. A turn already running ends and its outcome is recorded; the rest of the
+    # plan of the PR (hold and release, closures, syncs, CI rounds, verdicts already recorded)
+    # goes on, and once the hold is released the review or the fix starts from where it stood.
+    merge_held = {pr.number for pr in snapshot.prs if lb.merge_hold in pr.labels}
+    actions[first_pr_action:] = [a for a in actions[first_pr_action:]
+                                 if not (a.kind in HELD_TURNS and a.number in merge_held)]
     # The conclave on a block (#141): one action per call still due, each taking a slot of
     # max_actions_per_tick; those beyond it run on a later tick, from the recorded point. The
     # restart of an implementation after a unanimous decision (#142) also takes a free PR slot,
