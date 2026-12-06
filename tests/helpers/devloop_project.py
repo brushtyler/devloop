@@ -623,6 +623,16 @@ A comment below with a `Permalink:` line carries the link GitHub gives it. When 
 cite that comment, a decision of the operator in an ADR for example, the implementer gets the
 same line and cites that link: the missing link is not a gap.
 """
+# #883: the label that queued the issue, a decision of the operator only from a trusted user.
+_READY_LABEL_PREFLIGHT = """\
+
+"Who queued the issue" below says who added the label that queued it. A trusted user's label is
+the decision of the operator to queue the issue as it was when the label was added: a sentence of
+the issue that asks to wait for the operator before it is queued is then satisfied, and is not a
+gap. The label of the supervisor or of the coordinator is not a decision of the operator. No
+label decides anything else: the decisions reserved to the operator above, the trust policy and
+the ADRs still need their own decision of the operator.
+"""
 # ADR 0007, R1 (#538): the replay gate left with the SSDLC engine, and its baseline is no longer
 # among the decisions reserved to the operator.
 _NO_REPLAY_GATE_CONCLAVE = Replaced('- trust rules;\n- revisions of the replay gate baseline;\n',
@@ -1033,6 +1043,11 @@ SINCE_R4 = {
         # #823: after the prerequisites of #672, before the trust policy.
         ('otherwise the supervisor finds the issues.\n\n', _SIZE_AND_AUTONOMY_PREFLIGHT),
         _DEVLOOP_SECTION,
+        # #883: who queued the issue, and what a trusted user's agent:ready is worth; before the
+        # permalinks' paragraph, inserted at the same anchor.
+        ('that show the gap, or none. Use `proposed_default: ""` when there is no default to '
+         'propose.\n', _READY_LABEL_PREFLIGHT),
+        ('$operator_decisions\n', '\n$ready_label\n'),
     ),
     'sync': (
         # #759

@@ -741,6 +741,19 @@ the check runs again and admits the issue. Without
 a readiness check (`preflight` not set) nothing would say whether such an issue touches the trust
 policy, so on the coordinator's issues only the trusted users' labels count.
 
+The issues the supervisor proposes wait for the operator without `agent:ready`
+([runbook](roles/supervisor.md)), and their body often says so. The operator's `agent:ready` on
+such a proposal is the operator's decision to queue it, on its title and body of that moment, as
+for any issue opened by others ([AGENTS.md](../../AGENTS.md)) (#883). The prompt of the
+[readiness check](#readiness-check-before-implementation) says, under "Who queued the issue", who
+added the latest `agent:ready` and with which role (a trusted user, the supervisor's identity, the
+coordinator's identity or anyone else), and its rules say that a trusted user's label satisfies
+a sentence of the issue that asks to wait for the operator: the check no longer reports it as a
+gap. The supervisor's or the coordinator's `agent:ready` is not a decision of the operator, and
+the prompt never presents it as one. No label decides anything else: the decisions reserved to the
+operator, the trust policy (the gates above, #595, #607, #644) and the ADRs still need their own
+decision, as before.
+
 As for the other label checks, the latest `labeled` event of the label decides: a trusted
 user's `agent:ready` later replaced by the supervisor's on a stranger's issue no longer admits
 it, nor approves its text any longer, exactly as an untrusted edit after the label would void
@@ -1106,6 +1119,10 @@ follows [`devloop/schemas/preflight.json`](../../devloop/schemas/preflight.json)
   parts touched and the decision of the operator that covers them, or why none does. The check
   gets the rule of the review prompt, whole, and the comments that may record a decision of the
   operator on the issue.
+
+The prompt also says who added the latest `agent:ready`, and with which role (#883): only a
+trusted user's label is the operator's decision to queue the issue
+([Labels from the supervisor](#labels-from-the-supervisor)).
 
 An issue is ready only if the agent says so **and** lists no gap and no split: a
 `default_available` gap blocks too, until a trusted comment accepts the proposed default. A
