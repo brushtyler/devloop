@@ -218,6 +218,46 @@ class CIFindingTests(unittest.TestCase):
                          detail)
         self.assertIn('agent:changes', self.gh.labels[100])
 
+    def test_many_jobs_with_short_lines_are_all_shown(self):
+        # Two hundred jobs with a short line each: no job books more room than its lines need,
+        # so all of them fit and none is only named (R3-1).
+        count = 200
+        names = [f'J{i}' for i in range(count)]
+        d = self.make([check(i, names[i]) for i in range(count)],
+                      logs={(RUN, i): gh_lines(names[i], 's', [f'ERROR_UNIQUE_{i}'])
+                            for i in range(count)})
+        failing = pr(checks='fail')
+        failing.failed_checks = list(names)
+        d._do_ci_failed(failing)
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        self.assertNotIn(markdown.TEXTS.texts(CFG.language)('truncated'), body)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(count):
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ERROR_UNIQUE_{i}\n', detail)
+        self.assertNotIn(TEXTS.texts(CFG.language)('ci_jobs_more', jobs='X').split('X')[0],
+                         detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
+    def test_the_jobs_keep_their_lines_before_any_is_left_out(self):
+        def size(text):
+            return len(json.dumps(text)) - 2
+
+        # The names of all the jobs fit with little room for their lines: every job keeps the
+        # end of its last line, shorter than before, rather than the last ones being named.
+        jobs = [{'name': f'job {i}', 'bucket': 'fail',
+                 'failed_step': {'lines': ['x' * 200 + f'E{i:03d}']}} for i in range(100)]
+        # The names and the separators, then five characters of lines for each job.
+        alone = [size(ci_failure_detail([j], budget=10 ** 6)) for j in jobs]
+        budget = sum(a - 204 for a in alone) + size('\n\n') * 99 + 100 * 5
+        detail = ci_failure_detail(jobs, budget=budget)
+        self.assertLessEqual(size(detail), budget)
+        for i in range(100):
+            self.assertIn(f'`job {i}`', detail)
+            self.assertIn(f'E{i:03d}\n', detail)
+        self.assertNotIn(TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0], detail)
+
     def test_the_detail_stays_within_its_budget(self):
         def size(text):
             return len(json.dumps(text)) - 2

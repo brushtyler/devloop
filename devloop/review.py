@@ -668,9 +668,6 @@ def trust_policy_parts(reviews):
 CI_DETAIL_BUDGET = 20000
 # Of the budget, the most the names of the jobs left out may take.
 CI_NAMES_BUDGET = 1000
-# The least each job with lines gets of them, the end of its last line: a job that cannot have it
-# is only named.
-CI_MIN_LINE = 40
 # The most of the name of a job that the detail shows.
 CI_NAME_CHARS = 100
 _REASON_CHARS = 500
@@ -743,37 +740,40 @@ def ci_failure_detail(jobs, language=ENGLISH, budget=CI_DETAIL_BUDGET):
     could not be read. Empty when no failed job has one, such as a commit status, which has no
     log.
 
-    The detail stays within ``budget``, measured as the marker serializes it (``_size``). Each
-    job first gets its name and, when it has lines, ``CI_MIN_LINE`` of them; then the rest of the
-    budget goes in equal shares to the lines of all of them, a job that needs less than its share
-    leaving the rest to the others: with many jobs each one shows fewer lines, at least the end
-    of its last one. Only when not even that fits for every job are the last ones only named,
+    The detail stays within ``budget``, measured as the marker serializes it (``_size``). The
+    names of all the jobs come first; then the rest of the budget goes in equal shares to the
+    lines of all of them, a job that needs less than its share leaving the rest to the others:
+    with many jobs each one shows fewer lines, at least the end of its last one. Only when not
+    even the name and one character of lines fit for every job are the last ones only named,
     within ``CI_NAMES_BUDGET`` (a quarter of ``budget`` at most)."""
     t = TEXTS.texts(language)
     failed = [j for j in jobs or () if isinstance(j.get('failed_step'), dict)]
     texts = [_job_text(t, job) for job in failed]
     sep = _size(_SEPARATOR)
-    costs = [_size(head) + _size(tail) + (CI_MIN_LINE if lines else 0)
-             for head, lines, tail in texts]
+    wants = [sum(_size(line) for line in lines) + _size('\n') * (len(lines) - 1) if lines else 0
+             for _, lines, _ in texts]
+    # The least a job takes to be shown: its name and, when it has lines, one character of them
+    # (no more than they need); the lines get their shares only after every job is counted.
+    costs = [_size(head) + _size(tail) + min(want, 1)
+             for (head, _, tail), want in zip(texts, wants)]
     # Every job, or the first ones, with room left for the names of the others.
     room = budget
     if sum(costs) + sep * (len(costs) - 1) > budget:
         room -= min(CI_NAMES_BUDGET, budget // 4)
     shown, spent = 0, 0
-    for cost in costs:
+    for cost, want in zip(costs, wants):
         cost += sep if shown else 0
         if spent + cost > room:
             break
-        shown, spent = shown + 1, spent + cost
+        shown, spent = shown + 1, spent + cost - min(want, 1)
     named = ''
     if shown < len(texts):
         named = _left_out(t, failed[shown:],
                           min(CI_NAMES_BUDGET, budget - spent - (sep if shown else 0)))
         spent += _size(named) + (sep if shown and named else 0)
-    # The rest of the budget to the lines, in equal shares (max-min), CI_MIN_LINE included.
-    wants = {i: sum(_size(line) for line in texts[i][1]) + _size('\n') * (len(texts[i][1]) - 1)
-             for i in range(shown) if texts[i][1]}
-    left = budget - spent + CI_MIN_LINE * len(wants)
+    # The rest of the budget to the lines, in equal shares (max-min).
+    wants = {i: wants[i] for i in range(shown) if texts[i][1]}
+    left = budget - spent
     rooms = {}
     for n, i in enumerate(sorted(wants, key=wants.get)):
         rooms[i] = min(wants[i], left // (len(wants) - n))
