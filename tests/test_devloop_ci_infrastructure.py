@@ -56,6 +56,14 @@ class InfraGH(SupGH):
     def checks(self, sha):
         return summarize_checks(self.check_details(sha))
 
+    def edit_comment(self, comment_id, body):
+        """As GitHub does: the comment keeps its id, its author and its place."""
+        super().edit_comment(comment_id, body)
+        for thread in self.threads.values():
+            for c in thread:
+                if c['id'] == comment_id:
+                    c['body'] = body
+
 
 class ReasonTests(unittest.TestCase):
     def test_the_conditions_of_the_rule(self):
@@ -260,6 +268,28 @@ class InfrastructureTests(Case):
         self.gh.details = [check(2, conclusion='in_progress', bucket='pending')]
         self.assertEqual(self.tick(d), [('supervise', 100)])
         self.assertEqual(self.gh.labels[100], {REVIEW})
+
+    def test_a_resumed_escalation_does_not_remove_a_later_manual_label(self):
+        # The resumption concludes that escalation: its notice records it (``resumed``), and a
+        # needs-operator or needs-supervisor put back by hand on the same head stays.
+        for cfg, label in ((dataclasses.replace(AUTO, supervisor=None), HUMAN), (AUTO, SUPER)):
+            with self.subTest(label=label):
+                d = self.make(cfg)
+                self.assertEqual(self.tick(d), [('ci_failed', 100)])
+                self.gh.details = [check(2, conclusion='success', bucket='pass')]
+                self.assertEqual(self.tick(d), [('supervise', 100)])
+                self.assertEqual(self.gh.labels[100], {REVIEW})
+                self.assertEqual(self.escalation()['resumed'], 'pass')
+                notice = next(c['body'] for c in self.gh.threads[100]
+                              if 'nessun passo eseguito' in c['body'])
+                self.assertTrue(notice.startswith(self.gh.threads[100][-1]['body'][:40]))
+                self.assertIn('CI di nuovo in esecuzione', notice)
+                self.gh.labels[100] = {REVIEW, label}
+                for _ in range(2):
+                    self.assertEqual(self.tick(d), [])
+                    self.assertEqual(self.gh.labels[100], {REVIEW, label})
+                self.assertEqual(sum('CI di nuovo in esecuzione' in c['body']
+                                     for c in self.gh.threads[100]), 2)  # notice and comment
 
     def test_a_head_moved_since_the_escalation_does_not_resume(self):
         d = self.make()

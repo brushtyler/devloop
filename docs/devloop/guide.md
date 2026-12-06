@@ -2151,10 +2151,12 @@ be read it says so. The escalation records the head and the label the PR resumes
 
 - **When the CI of the same head runs again** (a re-run from GitHub, once the cause is solved)
   the PR resumes by itself, without `/devloop grant-round` and without a command: as soon as
-  that CI is pending, passed, or failed no longer for the infrastructure, the dispatcher writes
-  a comment, removes `agent:needs-supervisor` (or the `agent:needs-operator` of its own
+  that CI is pending, passed, or failed no longer for the infrastructure, the dispatcher edits
+  the comment of the escalation, whose record gets `resumed` and concludes it, writes a
+  comment, removes `agent:needs-supervisor` (or the `agent:needs-operator` of its own
   escalation) and gives the PR back its label. A new failure of the code then becomes its `ci`
-  finding, as any other. A head moved since the escalation does not resume it.
+  finding, as any other. A head moved since the escalation does not resume it, and a concluded
+  escalation resumes nothing more: a label put back by hand later, on the same head too, stays.
 - **The supervisor** may only check it again, with `/devloop retry`, which gives the PR back its
   label at once (a CI still failing for the infrastructure escalates again, still without a
   round, within the `MAX_RETRIES` of the head), or hand it to the operator with `/devloop

@@ -50,7 +50,7 @@ from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, selec
                          suite_summary)
 from .markdown import (dispatcher_header, marker_room, publishable, render_fix,
                        render_native_review, render_review, rewrite_declarations,
-                       without_attribution)
+                       split_markers, with_record, without_attribution)
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
@@ -1144,50 +1144,63 @@ class ActionsMixin:
                        cls=CI_INFRASTRUCTURE, supervised=route, why=why, retry=retry)
 
     def _ci_resumable(self, head, comments, operator):
-        """``(escalation, state)`` when the PR of ``comments``, in ``agent:needs-supervisor``
-        or, with ``operator``, in ``agent:needs-operator``, waits there only for a
-        ``ci_infrastructure`` escalation (#879) of its head ``head`` that the dispatcher routed
-        there, and the CI of that head runs again: ``state`` is ``pending`` or ``pass``, or
-        ``fail`` no longer for the infrastructure. None otherwise: another escalation, one the
-        supervisor handed to the operator, a head moved since, a CI that is still the failure
-        of the escalation, or checks that cannot be read."""
+        """``(escalation, state, comment)`` when the PR of ``comments``, in
+        ``agent:needs-supervisor`` or, with ``operator``, in ``agent:needs-operator``, waits
+        there only for a ``ci_infrastructure`` escalation (#879) of its head ``head`` that the
+        dispatcher routed there, not yet concluded, and the CI of that head runs again:
+        ``state`` is ``pending`` or ``pass``, or ``fail`` no longer for the infrastructure;
+        ``comment`` is the comment of the escalation. None otherwise: another escalation, one
+        the supervisor handed to the operator, one that already resumed the PR (its record has
+        ``resumed``: the label is no longer its own, but one put back since, by hand or by
+        another escalation), a head moved since, a CI that is still the failure of the
+        escalation, or checks that cannot be read."""
         if operator:
-            anchor = self._operator_anchor(comments)[1]
+            position, anchor = self._operator_anchor(comments)
             record = anchor['record'] if anchor['kind'] == 'notice' else {}
         else:
             escalations = self._dispatcher_records(comments, 'notice', 'escalation')
-            record = escalations[-1][1] if escalations else {}
+            position, record = escalations[-1] if escalations else (-1, {})
         key = record.get('key')
         if (record.get('event') != 'escalation' or record.get('class') != CI_INFRASTRUCTURE
                 or record.get('to') != ('operator' if operator else 'supervisor')
+                or 'resumed' in record
                 or not isinstance(key, dict) or key.get('head') != head):
             return None
+        comment = comments[position]
         try:
             details = self.gh.check_details(head)
             state = summarize_checks(details)[0]
             if state == 'fail' and self._infrastructure_checks(details) is None:
-                return record, state
+                return record, state, comment
         except GitHubError as exc:
             self.log(f'  the CI of {head[:12]} cannot be read: {exc}')
             return None
-        return (record, state) if state in ('pending', 'pass') else None
+        return (record, state, comment) if state in ('pending', 'pass') else None
 
     def _ci_resume(self, number, fresh, comments, operator):
         """Give PR ``number`` back the label of its ``ci_infrastructure`` escalation (#879) when
         the CI of the same head runs again (``_ci_resumable``), read now (``fresh``, its
-        ``comments``): no round granted, no command needed. Whether it did."""
+        ``comments``): no round granted, no command needed. Whether it did. The comment of the
+        escalation is edited first: its text says that the PR resumed, and its record carries
+        ``resumed``, the state of the CI, which concludes it, so that a label put back later on
+        the same head is never taken for its own and removed. A label that cannot be removed
+        after it fails the step, which escalates the PR."""
         lb = self.cfg.labels
         head = fresh.get('headRefOid') or ''
         found = self._ci_resumable(head, comments, operator)
         if found is None:
             return False
-        record, state = found
+        record, state, escalation = found
         resume = record.get('resume')
         resume = resume if resume in (lb.review, lb.changes) else lb.review
         t = TEXTS.texts(self.cfg.language)
-        self.gh.comment(number, publishable(
-            dispatcher_header() + f'\n## {t("infra_resumed_title")}\n\n'
-            + t('infra_resumed', head=head[:12], state=state, label=resume)))
+        section = (f'## {t("infra_resumed_title")}\n\n'
+                   + t('infra_resumed', head=head[:12], state=state, label=resume))
+        body = escalation.get('body') or ''
+        self.gh.edit_comment(escalation['id'], with_record(
+            body, 'notice', dict(record, resumed=state),
+            text=split_markers(body)[0].rstrip() + '\n\n' + section + '\n'))
+        self.gh.comment(number, publishable(dispatcher_header() + '\n' + section))
         self.gh.edit_labels(number, add=[resume],
                             remove=[lb.needs_supervisor] + ([lb.needs_operator] if operator
                                                             else []))

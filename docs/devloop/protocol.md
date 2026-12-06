@@ -743,6 +743,10 @@ resumes from, when the step is one a retry runs again (#321). A supervisor's esc
 the operator (`supervisor_escalated`, `supervisor_refused`) keeps them only for `tool_failure`,
 `sync_failed`, `push_failed` (#645), `prerequisite` (#672), `ci_infrastructure` (#879) and `budget_grantable` (#411), whose step the operator may retry as on a `budget`
 escalation: the key of a `preflight_default` or `merged_issue` escalation only routes it.
+A `ci_infrastructure` escalation (#879) that resumed the PR by itself, because the CI of the
+same head ran again, has its comment edited: its record gets `resumed`, the state of that CI
+(`pending`, `pass` or `fail`), which concludes it. A concluded escalation no longer resumes the
+PR, so a label put back later on the same head is never taken for its own.
 
 ## Dependency cycles
 
