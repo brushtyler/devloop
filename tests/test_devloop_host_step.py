@@ -24,9 +24,10 @@ from devloop.planning import Snapshot
 from devloop.schema import load_schema, validate, with_defaults
 from helpers import devloop_project
 from helpers.devloop_fakes import META, FakeGH
-from test_devloop import (CFG, REV_NAME, SHA1, FakeRunner, FakeWS, implemented, norm, pr,
-                          raw_review, receipt)
+from test_devloop import (CFG, FIX_PROFILE, REV_NAME, SHA1, FakeRunner, FakeWS, finding, fixed,
+                          implemented, norm, pr, raw_review, receipt)
 from test_devloop_merge import Identities, MergeGH, header, records
+from test_devloop_operator_step import description, raw_pr
 from test_devloop_pin import AutoPinTests, FakePinner, GitCase, git
 from test_devloop_zero import changes
 
@@ -77,7 +78,8 @@ class StatePinner(pin.AutoPin):
 class HostStepMergeTests(unittest.TestCase):
     """The merge in ``auto`` of a PR that declares a step on the host."""
 
-    def merge(self, gh, auto=True, alert_issue=ALERT_ISSUE, pinner=None):
+    def merge(self, gh, auto=True, alert_issue=ALERT_ISSUE, pinner=None, fixes=()):
+        """Merge PR #100 of ``gh``, with the fix records ``fixes`` before its approval."""
         # Not a sensitive path here, so that one level-1 approval suffices for the merge.
         rp = dataclasses.replace(CFG.review_policy, sensitive_paths=())
         cfg = dataclasses.replace(CFG, merge=MergePolicy(mode='auto'), review_policy=rp,
@@ -86,6 +88,10 @@ class HostStepMergeTests(unittest.TestCase):
         record = norm(raw_review(), bound=False)
         record['receipt'] = receipt(files=('devloop/config.py',), cfg=cfg)
         gh.thread = []
+        for fix in fixes:
+            gh.say('brushtyler', markdown.render_fix(
+                dict({'summary': 's', 'responses': [], 'head_sha': SHA1,
+                      'profile': FIX_PROFILE}, **fix), 'header', 1))
         gh.say('brushtyler', markdown.render_review(record, header(REV_NAME)))
         ws = FakeWS()
         ws.diff = changes('devloop/config.py')
@@ -132,6 +138,23 @@ class HostStepMergeTests(unittest.TestCase):
         self.assertEqual(self.pinner.holds, [])
         self.assertFalse([b for n, b in gh.comments if n == ALERT_ISSUE])
         self.assertNotIn(CFG.labels.needs_operator, gh.labels.get(META['issue'], set()))
+
+    def test_the_alert_cites_the_step_of_the_latest_fix_not_the_marker(self):
+        # #875: the marker declares STEP, the latest fix another step.
+        other = 'Eseguire check-equivalence.py (ops/host/migrate.md, "Altro passo")'
+        gh = HostStepGH()
+        self.merge(gh, fixes=[{'host_step': 'Un passo superato.'}, {'host_step': other}])
+        self.assertEqual(gh.merged, [(100, SHA1)])
+        self.assertEqual(self.pinner.holds, [(100, SHA1, other)])
+        (alert,) = [body for number, body in gh.comments if number == ALERT_ISSUE]
+        self.assertIn('> ' + other, alert)
+        self.assertNotIn(STEP, alert)
+        self.assertNotIn('Un passo superato.', alert)
+        # A latest fix that withdraws it: no hold and no alert.
+        gh = HostStepGH()
+        self.merge(gh, fixes=[{'host_step': ''}])
+        self.assertEqual(self.pinner.holds, [])
+        self.assertFalse([b for n, b in gh.comments if n == ALERT_ISSUE])
 
     def test_the_step_of_the_latest_fix_holds(self):
         # A fix that declares no step replaces the PR's declaration, and one that declares it
@@ -744,6 +767,51 @@ class ImplementTests(unittest.TestCase):
         body, _ = self.implement('')
         self.assertNotIn('host_step', markdown.read_marker(body, 'pr'))
         self.assertNotIn('Passo sull\'host', body)
+
+
+class FixDeclarationTests(unittest.TestCase):
+    """A fix that changes or withdraws the step says so in its comment, and devloop rewrites
+    the section of the description and the marker it wrote (#875)."""
+
+    def fix(self, before, after):
+        self.gh = FakeGH()
+        meta = dict(META, acceptance_map=[], **({'host_step': before} if before else {}))
+        self.gh.any_prs = {100: raw_pr(description(meta))}
+        p = pr(labels=['agent:changes'], reviews=[norm(raw_review('request_changes',
+                                                                  [finding()]))])
+        p.meta = meta
+        Dispatcher(CFG, self.gh, FakeWS(), FakeRunner(dict(fixed(), host_step=after)),
+                   log=lambda m: None)._do_fix(p)
+        (body,) = [b for _, b in self.gh.comments if markdown.read_marker(b, 'fix')]
+        return body
+
+    def test_a_fix_that_withdraws_the_step_says_so(self):
+        body = self.fix(STEP, '')
+        self.assertEqual(markdown.read_marker(body, 'fix')['host_step'], '')
+        self.assertIn('### Passo sull\'host', body)
+        self.assertIn('Questo fix toglie la dichiarazione: la PR non dichiara più un passo '
+                      'sull\'host, e la sezione «Passo sull\'host» della descrizione non vale '
+                      'più.', ' '.join(body.split()))
+        self.assertNotIn('> ' + STEP, body)
+        ((number, edited),) = self.gh.pr_edits
+        self.assertEqual(number, 100)
+        self.assertNotIn('Passo sull\'host', edited)
+        self.assertNotIn('host_step', markdown.read_marker(edited, 'pr'))
+        self.assertIn('host_step_from', markdown.read_marker(edited, 'pr'))
+
+    def test_a_fix_that_changes_the_step_says_so(self):
+        other = 'Eseguire check-equivalence.py (ops/host/migrate.md, "Altro passo")'
+        body = self.fix(STEP, other)
+        self.assertIn('Questo fix cambia il passo dichiarato dalla PR', body)
+        self.assertIn('> ' + other, body)
+        ((_, edited),) = self.gh.pr_edits
+        self.assertIn('> ' + other, edited)
+        self.assertNotIn(STEP, edited)
+        self.assertEqual(markdown.read_marker(edited, 'pr')['host_step'], other)
+        # Without a change, nothing to say and nothing to rewrite.
+        body = self.fix(STEP, STEP)
+        self.assertNotIn('Questo fix', body)
+        self.assertEqual(getattr(self.gh, 'pr_edits', []), [])
 
 
 class SchemaTests(unittest.TestCase):

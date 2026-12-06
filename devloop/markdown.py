@@ -32,9 +32,10 @@ from .authorization import OUTCOMES as AUTHORIZE_OUTCOMES
 from .config import INSTALL_ROOT
 from .generated import generated_record, render_generated
 from .github import GitHubError
-from .hoststep import render_step
-from .i18n import ENGLISH, Catalog
+from .hoststep import render_cleared, render_step
+from .i18n import ENGLISH, LANGUAGES, Catalog
 from .journal import ATTEMPT_ID, PHASES, STORY_ID
+from .operatorstep import render_cleared as render_operator_cleared
 from .operatorstep import render_step as render_operator_step
 from .policy import EVENTS, valid_receipt
 from .reviewerchoice import response as reviewer_choice_response
@@ -568,6 +569,71 @@ def with_record(body, kind, payload, text=None):
         kept.append(line)
     return (neutralize(readable if text is None else text).rstrip('\n') + '\n\n'
             + ''.join(f'{k}\n' for k in kept))
+
+
+# The declarations of a PR that a fix may change (#875), in the order of their sections in the
+# description, with their renderers.
+DECLARATIONS = (('host_step', render_step), ('operator_step', render_operator_step))
+
+
+def rewrite_declarations(body, meta, declared, language=ENGLISH):
+    """``body``, the description of a devloop PR whose ``pr`` marker is ``meta``, with the
+    declarations of a fix (#875) in the sections and in the marker that devloop wrote; None when
+    none changes. ``declared``: ``host_step`` and ``operator_step`` as the fix carries them,
+    stripped, each only when it carries it, with ``round`` and ``head`` of the fix.
+
+    A section is found by its text as devloop rendered it from the marker, in ``language`` or in
+    any other supported language (``i18n.LANGUAGES``: the PR may have been opened before a change
+    of ``language``): it is replaced, in ``language``, or removed when the fix withdraws the
+    declaration. A new section goes
+    before the next one (the actions of the operator after the step on the host), else before the
+    acceptance map, else before the line that closes the issue, else at the end. The rest of the
+    description stays as the implementer wrote it (#825). The marker gets the new declaration,
+    or loses it, and ``<key>_from``, ``{round, head}`` of the fix it comes from."""
+    text = split_markers((body or '').replace('\r\n', '\n'))[0]
+    record, changed = dict(meta), False
+    languages = (language, *LANGUAGES)  # the project's first (R1-3)
+
+    def sections(key, value):
+        render = dict(DECLARATIONS)[key]
+        if not isinstance(value, str) or not value.strip():
+            return []
+        return [neutralize(render(value.strip(), lang)) for lang in languages]
+
+    for index, (key, render) in enumerate(DECLARATIONS):
+        if key not in declared:
+            continue
+        new, old = declared[key], meta.get(key, '')
+        if isinstance(old, str) and old.strip() == new:
+            continue
+        changed = True
+        found = next((s for s in sections(key, old) if s in text), None)
+        replacement = neutralize(render(new, language)) if new else ''
+        if found is not None:
+            if replacement:
+                text = text.replace(found, replacement, 1)
+            elif '\n\n' + found in text:
+                text = text.replace('\n\n' + found, '', 1)
+            else:
+                text = text.replace(found, '', 1)
+        elif replacement:
+            acceptance = meta.get('acceptance_map')
+            anchors = [s for later, _ in DECLARATIONS[index + 1:]
+                       for s in sections(later, record.get(later))]
+            if isinstance(acceptance, list):
+                anchors += [neutralize(render_map(acceptance, lang)) for lang in languages]
+            anchors.append(f'Closes #{meta.get("issue")}')
+            at = next((text.rfind(a) for a in anchors if a in text), -1)
+            text = (text[:at] + replacement + '\n\n' + text[at:] if at >= 0
+                    else text.rstrip() + '\n\n' + replacement)
+        if new:
+            record[key] = new
+        else:
+            record.pop(key, None)
+        record[f'{key}_from'] = {'round': declared.get('round'), 'head': declared.get('head')}
+    if not changed:
+        return None
+    return with_record((body or '').replace('\r\n', '\n'), 'pr', record, text=text)
 
 
 def _is_int(value, minimum=0):
@@ -1203,8 +1269,11 @@ def render_native_review(review, head, language=ENGLISH):
             'body': render_review(review, head, native=event, language=language)}
 
 
-def render_fix(fix, head, round_no, language=ENGLISH):
-    """The comment of a fix, its readable text in ``language`` (#632) and its ``fix`` record."""
+def render_fix(fix, head, round_no, language=ENGLISH, previous=None):
+    """The comment of a fix, its readable text in ``language`` (#632) and its ``fix`` record.
+    ``previous``: the declarations that held for the PR before the fix, ``{host_step,
+    operator_step}`` (#875): the comment says when the fix changes one, or withdraws it."""
+    previous = previous or {}
     t = TEXTS.texts(language)
     requests = fix.get('requests') or []
     if requests:
@@ -1243,15 +1312,23 @@ def render_fix(fix, head, round_no, language=ENGLISH):
     if 'host_step' in fix:
         # The step on the host of the PR from now on (#462), '' when there is none.
         step = (fix['host_step'] or '').strip() if isinstance(fix['host_step'], str) else ''
+        before = previous.get('host_step')
         if step:
-            parts += ['', render_step(step, language)]
+            parts += ['', render_step(step, language,
+                                      changed=before is not None and before != step)]
+        elif before:
+            parts += ['', render_cleared(language)]  # withdrawn (#875)
         payload['host_step'] = step
     if 'operator_step' in fix:
         # The actions of the operator of the PR from now on (#762), '' when there are none.
         step = (fix['operator_step'] or '').strip() if isinstance(fix['operator_step'],
                                                                  str) else ''
+        before = previous.get('operator_step')
         if step:
-            parts += ['', render_operator_step(step, language)]
+            parts += ['', render_operator_step(step, language,
+                                               changed=before is not None and before != step)]
+        elif before:
+            parts += ['', render_operator_cleared(language)]  # withdrawn (#875)
         payload['operator_step'] = step
     risk = fix.get('merge_risk')
     risk = risk.strip() if isinstance(risk, str) else ''

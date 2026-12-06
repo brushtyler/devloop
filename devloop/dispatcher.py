@@ -275,6 +275,8 @@ from .markdown import (UNKNOWN_VERSION, carries_record, devloop_version, dispatc
                        render_operator_release, resume_text)
 from .activity import iso, restart_line
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
+from .operatorstep import origin as operator_step_origin
+from .operatorstep import quoted as quoted_operator_step
 from .operatorstep import render_protected
 from .outbox import SENT as PUBLISHED, describe as outbox_describe
 from .pin import (HAND_PIN, PREFIX, CheckFailed, PinError, PinHeld, Repinned, ScanFailed,
@@ -528,10 +530,12 @@ TEXTS = Catalog(
                                'and still holds and a complete review round after the restart '
                                'approved the head.'),
         'operator_step_pending': ('- the PR declares actions of the operator (`operator_step`, '
-                                  'in its description or in its latest fix) not confirmed yet: '
-                                  'devloop does not merge it until a trusted user confirms that '
-                                  'they are done, or no longer needed, with a comment whose '
-                                  'first line is `{command}`.'),
+                                  '{source}) not confirmed yet: devloop does not merge it until '
+                                  'a trusted user confirms that they are done, or no longer '
+                                  'needed, with a comment whose first line is `{command}`. The '
+                                  'declaration in force:\n\n{step}'),
+        'operator_step_from_pr': 'in the description of the PR',
+        'operator_step_from_fix': 'in the fix of round {round}, commit `{head}`',
         'interrupted': ('Implementation interrupted: the issue was being worked on but there is '
                         'no open devloop PR.'),
         'ci_green': 'CI green on commit {head}',
@@ -770,10 +774,12 @@ TEXTS = Catalog(
                                'unanime e resta valida e un round di review completo dopo la '
                                'ripartenza ha approvato l\'head.'),
         'operator_step_pending': ('- la PR dichiara azioni dell\'operatore (`operator_step`, '
-                                  'nella descrizione o nell\'ultimo fix) non ancora confermate: '
-                                  'devloop non la mergia finché un utente fidato non conferma '
-                                  'che sono fatte, o superate, con un commento la cui prima '
-                                  'riga è `{command}`.'),
+                                  '{source}) non ancora confermate: devloop non la mergia '
+                                  'finché un utente fidato non conferma che sono fatte, o '
+                                  'superate, con un commento la cui prima riga è `{command}`. '
+                                  'La dichiarazione in vigore:\n\n{step}'),
+        'operator_step_from_pr': 'nella descrizione della PR',
+        'operator_step_from_fix': 'nel fix del round {round}, commit `{head}`',
         'interrupted': ('Implementazione interrotta:la issue era in lavorazione ma non esiste '
                         'una PR devloop aperta.'),
         'ci_green': 'CI verde sul commit {head}',
@@ -5107,7 +5113,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         merge, t = self.cfg.merge, TEXTS.texts(self.cfg.language)
         trust = _trust_policy_lines(t, trust_policy_parts(pr.reviews))
         if pr.operator_step_pending:
-            trust.append(t('operator_step_pending', command=OPERATOR_STEP_DONE))
+            # The declaration in force, and where it comes from (#875): that of the latest fix
+            # that carries one, not the description's.
+            fix = operator_step_origin(pr.meta, pr.fixes)
+            source = (t('operator_step_from_pr') if fix is None else
+                      t('operator_step_from_fix', round=fix.get('round'),
+                        head=str(fix.get('head_sha') or '')[:12]))
+            step = '\n'.join('  ' + line for line in
+                             quoted_operator_step(pr.operator_step_pending).splitlines())
+            trust.append(t('operator_step_pending', command=OPERATOR_STEP_DONE, source=source,
+                           step=step))
         if not merge.enabled():
             return '\n'.join([*trust, t('merge_off')])
         receipt, paths = self._current_receipt(pr)

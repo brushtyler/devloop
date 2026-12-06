@@ -48,7 +48,8 @@ from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, select_modules,
                          suite_summary)
 from .markdown import (dispatcher_header, marker_room, publishable, render_fix,
-                       render_native_review, render_review, without_attribution)
+                       render_native_review, render_review, rewrite_declarations,
+                       without_attribution)
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
@@ -157,6 +158,12 @@ TEXTS = Catalog(
                       '{then}; the synchronisation spends no review round. {note}'),
         'sync_resolved': 'Files in conflict resolved:',
         'sync_clean': 'The local merge had no conflicts.',
+        'declarations_title': 'Description not updated',
+        'declarations_failed': ('devloop could not update the description of the PR with the '
+                                'declarations of the fix of round {round}, commit `{head}` '
+                                '(`host_step`, `operator_step`): the sections "Step on the host" '
+                                'and "Operator steps" of the description and its marker may still '
+                                'show the earlier ones. The record of the fix holds.'),
     },
     it={
         'same_agent': PLANNING_TEXTS.tables[ITALIAN]['same_agent'],
@@ -241,6 +248,13 @@ TEXTS = Catalog(
                       'la sincronizzazione non consuma un round di review. {note}'),
         'sync_resolved': 'File in conflitto risolti:',
         'sync_clean': 'Il merge locale non aveva conflitti.',
+        'declarations_title': 'Descrizione non aggiornata',
+        'declarations_failed': ('devloop non ha potuto aggiornare la descrizione della PR con le '
+                                'dichiarazioni del fix del round {round}, commit `{head}` '
+                                '(`host_step`, `operator_step`): le sezioni «Passo sull\'host» e '
+                                '«Azioni dell\'operatore» della descrizione e il suo marker '
+                                'possono mostrare ancora quelle precedenti. Vale il registro del '
+                                'fix.'),
     })
 
 # The native review of an agent with an app is its review record (#325): a failed submission
@@ -1878,10 +1892,14 @@ class ActionsMixin:
             return None
         changes = self.ws.has_changes(path)
         generated = []
+        # The declarations that held before the fix: its comment says when it changes one, or
+        # withdraws it (#875).
+        previous = {'host_step': latest_host_step(pr.meta, pr.fixes, self.cfg.language),
+                    'operator_step': latest_operator_step(pr.meta, pr.fixes, self.cfg.language)}
 
         def record(commit):
             return self._fix_record(agent, commit, result, used, local, round_no, extra, merged,
-                                    conclave, where, generated)
+                                    conclave, where, generated, previous)
 
         if not (changes or merged):
             return self._publish_fix_record(pr.number, name, agent.key, record(self.ws.head(path)))
@@ -1905,11 +1923,14 @@ class ActionsMixin:
         return self._push_step(candidate, auth=auth)
 
     def _fix_record(self, agent, commit, result, used, local, round_no, extra, merged, conclave,
-                    where, generated):
+                    where, generated, previous=None):
         """The record of the fix of round ``round_no`` at ``commit``: what
         ``_publish_fix_record`` publishes, all JSON (#645): ``body``, the comment of the record;
-        ``merged``, the merge of the base made before the turn, and ``register``, the fix
-        register of ``where`` (#355) its ``sync`` event goes to."""
+        ``merged``, the merge of the base made before the turn, ``register``, the fix
+        register of ``where`` (#355) its ``sync`` event goes to, and ``declared``, the
+        declarations of the fix for the description of the PR (#875,
+        ``_rewrite_declarations``). ``previous``: the declarations that held before the fix
+        (``render_fix``)."""
         fix = dict(result, head_sha=commit,
                    profile=self._profile(agent.key, 'write', used), local_tests=local,
                    **skipped_models(used), **(extra or {}))
@@ -1920,10 +1941,20 @@ class ActionsMixin:
         if conclave is not None:
             fix['conclave'] = conclave
         register = fix_register(where)
+        # The declarations as they are published (#583, #620: the record and the marker carry
+        # them redacted): the comparisons with the declarations before the fix, in the comment
+        # and in the rewrite of the description, are between published texts (#875, R1-2).
+        redactor = getattr(self.identities, 'redactor', None)
+        for key in ('host_step', 'operator_step'):
+            if redactor is not None and isinstance(fix.get(key), str):
+                fix[key] = redactor.redact_text(fix[key])
+        declared = {key: fix[key].strip() for key in ('host_step', 'operator_step')
+                    if isinstance(fix.get(key), str)}
         return {'body': render_fix(fix, self.runner.header(used), round_no,
-                                   language=self.cfg.language),
+                                   language=self.cfg.language, previous=previous),
                 'merged': merged,
-                'register': asdict(register) if register is not None else None}
+                'register': asdict(register) if register is not None else None,
+                'declared': dict(declared, round=round_no, head=commit)}
 
     def _publish_fix_record(self, number, name, agent_key, record):
         """Publish the ``record`` (``_fix_record``) of the fix of PR ``number`` in worktree
@@ -1940,8 +1971,53 @@ class ActionsMixin:
                                base=merged['base'], head=merged['head'],
                                previous_head=merged['from'])
         self._as(agent_key, PR_COMMENT).comment(number, record['body'])
+        self._rewrite_declarations(number, agent_key, record.get('declared'))
         self.gh.edit_labels(number, add=[lb.review], remove=[lb.changes])
         self.ws.remove(name)
+
+    def _rewrite_declarations(self, number, agent_key, declared):
+        """The description of PR ``number`` with the declarations of the fix just recorded,
+        ``declared`` (``_fix_record``), in the sections and in the marker devloop wrote, when
+        the fix changed or withdrew one (#875, decision of the operator,
+        ``markdown.rewrite_declarations``); the rest of the description stays the implementer's
+        (#825). Written by the implementer's ``agent_key``, as the description. The PR is read
+        again first, and its marker must hold (``_devloop_pr``). A failure is logged and said on
+        the PR by the dispatcher (``_declarations_not_rewritten``): the comment of the fix
+        already says what holds, and the fix records rule the merge."""
+        if not declared:
+            return  # a record prepared before #875
+        try:
+            raw = self.gh.find_pr(number)
+            pr = (self._devloop_pr(dict(raw, headRefOid=raw.get('headRefOid') or ''))
+                  if raw is not None else None)
+            if pr is None or not pr.meta:
+                self.log(f'  PR #{number}: no devloop marker to rewrite the declarations in')
+                return
+            body = rewrite_declarations(raw.get('body') or '', pr.meta, declared,
+                                        self.cfg.language)
+            if body is None:
+                return
+            self._as(agent_key, PR_COMMENT).edit_pr_body(number, body)
+            self.log(f'  PR #{number}: the declarations of the description rewritten')
+        except GitHubError as exc:
+            self.log(f'  PR #{number}: the declarations of the description not rewritten, the '
+                     f'fix record holds: {exc}')
+            self._declarations_not_rewritten(number, declared)
+
+    def _declarations_not_rewritten(self, number, declared):
+        """Say on PR ``number``, as the dispatcher, that the description was not updated with
+        the declarations of the fix ``declared`` (``_rewrite_declarations``) and that the record
+        of the fix holds (#875). A failure of this comment too is only logged."""
+        t = TEXTS.texts(self.cfg.language)
+        head = declared.get('head')
+        text = t('declarations_failed', round=declared.get('round'),
+                 head=head[:12] if isinstance(head, str) else head)
+        try:
+            self.gh.comment(number, publishable(
+                dispatcher_header() + f'\n## {t("declarations_title")}\n\n' + text))
+        except GitHubError as exc:
+            self.log(f'  PR #{number}: the notice of the description not rewritten not '
+                     f'published: {exc}')
 
     def _do_requested_fix(self, pr):
         """A fix of the current head asked with ``FIX_COMMAND`` by a trusted user or the
