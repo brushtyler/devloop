@@ -899,6 +899,12 @@ SINCE_R4 = {
          _OPERATOR_INDICATIONS_FIX),
         ('$requests\n\n', '$operator_comments\n\n'),
         ('$issue_body\n\n', '$operator_decisions\n\n'),
+        # #881: the reasons of the rounds granted by delegation, apart from the comments.
+        ("  verdict, below, are the operator's indications for this fix: weigh them with the "
+         'findings.\n',
+         '  The reasons of the review rounds granted by delegation, below, are delegated '
+         'indications:\n  weigh them in the same way, but they are no decision of the operator.\n'),
+        ('$operator_comments\n\n', '$round_grants\n\n'),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),

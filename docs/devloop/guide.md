@@ -375,7 +375,7 @@ header):
 | Role | Reads |
 |---|---|
 | Implementer, first turn | The issue and its comments, the decisions of the operator (`/devloop approve`) among them |
-| Implementer, fix | The open findings, the requests of `/devloop fix`, the decisions of the operator on the issue, and the comments on the PR written after the latest verdict, the reason of a `grant-round` included; before the first review, of the comments on the PR only the requests |
+| Implementer, fix | The open findings, the requests of `/devloop fix`, the decisions of the operator on the issue, and the comments on the PR written after the latest verdict, the reason of a trusted user's `grant-round` included; apart, the reasons of the `grant-round` of the supervisor and of the coordinator the dispatcher granted after the latest verdict, as delegated indications (#881); before the first review, of the comments on the PR only the requests |
 | Reviewer | The issue, the decisions of the operator on it, the description of the PR, the previous rounds (requests of `/devloop fix` included), and the comments on the PR written after the previous verdict |
 
 The comments reach the fix with the same selection as the review, each with its permalink. A
@@ -383,6 +383,17 @@ decision of the operator on the scope (what the PR does or leaves out) prevails 
 that contradicts it: the fix disputes that finding citing the decision and says so in its
 `summary`, instead of choosing in silence. A comment written before the latest verdict reaches
 neither the fix nor the next review: repeat it, or write it as `/devloop fix <request>`.
+
+The supervisor and the coordinator are no trusted users, so their comments never reach the fix.
+Since #881 the reason of their `/devloop grant-round` does, when the dispatcher granted it after
+the latest verdict: the fix reads it from the dispatcher's `supervision` record of the grant,
+with its author and the permalink of the record, never from the comment of the command, under
+"Reasons of the review rounds granted by delegation since the latest verdict", a section apart
+from the comments of trusted users. These are delegated indications: the fix weighs them as the
+reason of the operator's `grant-round`, but they do not withdraw a finding and are no decision of
+the operator, on the scope or on the trust policy. Any other comment of the supervisor or of the
+coordinator, a command refused or not applied included, does not reach the fix this way. The
+reason of a trusted user's `grant-round` written in person stays among their comments, once.
 
 ### Resuming after a `needs_operator` verdict without code changes
 
