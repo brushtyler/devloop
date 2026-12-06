@@ -1675,8 +1675,9 @@ class SupervisionMixin:
         pr = replace(pr, labels=labels, head_sha=fresh.get('headRefOid') or pr.head_sha,
                      reviews=[], fixes=[], syncs=[], closures=[], commands=[],
                      finding_problems=[], policy=[], zero_head=None, zero_problem='',
-                     stale_receipt=False, revoked=None, operator_comments=[], rereview=False,
-                     round_comments=[], acceptance=[], hold=None, granted_rounds=0,
+                     stale_receipt=False, revoked=None, operator_comments=[], round_grants=[],
+                     rereview=False, round_comments=[], acceptance=[], hold=None,
+                     granted_rounds=0,
                      operator_rounds=0)
         if pr.meta:
             self._read_thread(pr, comments)
@@ -3071,6 +3072,16 @@ class SupervisionMixin:
             # Only what trusted users wrote after the latest verdict can void it.
             since = comments[last + 1:]
             pr.operator_comments = operator_comments(since, self.cfg.trusted_users)
+            # The reasons of the rounds granted since then (#881), from the dispatcher's
+            # records, never from the comments of the commands: the supervisor's and the
+            # coordinator's, which ``operator_comments`` leaves out; a trusted user's command
+            # already among those is not repeated.
+            shown = {c.get('id') for c in pr.operator_comments}
+            pr.round_grants = [
+                dict(record, url=comments[position].get('url'))
+                for position, record in self._dispatcher_records(comments, 'supervision')
+                if position > last and record.get('command') == GRANT_ROUND
+                and record.get('outcome') == 'granted' and record.get('comment') not in shown]
             # So does the supervisor's rereview the dispatcher applied (#491): its record. And
             # the coordinator's (#528), as a trusted user's: only its request, its text never
             # reaches a prompt.

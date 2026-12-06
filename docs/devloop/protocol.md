@@ -1197,7 +1197,10 @@ the reviewer who opened it to withdraw it (`withdrawn`) or to keep it `unresolve
 evidence in its `note` (#481). Since #786 the fix prompt also carries the decisions of the
 operator on the issue and the comments of trusted users since the latest verdict, with the
 selection of the review prompt (`operator_comments`, the reason of a `/devloop grant-round`
-included; the comments of the `/devloop fix` it answers only among its requests). A fix asked
+included; the comments of the `/devloop fix` it answers only among its requests) and, apart,
+the reasons of the `/devloop grant-round` of the supervisor and of the coordinator granted after
+the latest verdict, read from the dispatcher's `supervision` records (#881, delegated
+indications, never a decision of the operator; `PullRequest.round_grants`). A fix asked
 with `/devloop fix` also gets the requests of the fixes asked with it that already ran since the
 latest verdict (since the first fix, before any review), each with the answer of the implementer,
 the `summary` its `fix` marker records with the requests since #874, marked as already handled:

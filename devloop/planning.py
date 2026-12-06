@@ -145,6 +145,11 @@ class PullRequest:
     # Comments trusted users wrote in person after the latest review record, and whether one of
     # them asks for a new review of the same head (``REREVIEW_COMMAND``).
     operator_comments: list = field(default_factory=list)
+    # The ``/devloop grant-round`` the dispatcher granted after the latest review record (#881),
+    # as its ``supervision`` records say (the record with the ``url`` of its comment), but those
+    # whose command is among ``operator_comments``: the reasons of the supervisor's and the
+    # coordinator's grants, which reach the fix prompt as delegated indications.
+    round_grants: list = field(default_factory=list)
     rereview: bool = False
     # The same, written after the latest review of an earlier round: what a reviewer joining the
     # latest round sees, as the round's first reviewer did.
