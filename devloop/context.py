@@ -18,6 +18,7 @@ from .i18n import ENGLISH, Catalog
 from .markdown import neutralize, read_marker, without_attribution
 from .planning import FIX_COMMAND
 from .ports import Tracker
+from .schema import blank
 from .review import CI, FINDING_COMMAND, INTEGRITY, finding_key, findings_only, owner_of
 from .supervision import ACCEPT_DEFAULTS, DECIDE
 from .turnunit import TurnNotClosed
@@ -637,7 +638,7 @@ def _format_merge_risk(fix):
     gives none. devloop does not rewrite the description of the PR: the reviewers check the
     latest one given against the diff."""
     risk = fix.get('merge_risk')
-    if not isinstance(risk, str) or not risk.strip():
+    if not isinstance(risk, str) or blank(risk):  # ``""`` gives none (#893)
         return ''
     return ('Merge risk updated by this fix (it replaces the section of the PR description and '
             'those of earlier fixes):\n'

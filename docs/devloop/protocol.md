@@ -1360,6 +1360,12 @@ the fix and recorded in its `fix` marker (`merge_risk`, absent when empty), and 
 the next rounds receive it among the previous rounds, where the latest replaces the section of
 the description.
 
+In all three fields, `host_step`, `operator_step` and `merge_risk`, a text that without spaces
+and line ends is empty or made only of quotes, such as `""`, is empty (#893): devloop makes it
+the empty string when the turn returns, and reads it so in the records written before; no
+other word, such as `-` or `none`, counts as empty
+([reference](reference.md#evidence-of-a-blocking-finding)).
+
 The fixer also returns `title` (#880): empty, or the new title of the PR. devloop applies it
 before publishing the comment of the fix, notes it there and records it in the `fix` marker
 (`title`, absent when empty, equal to the current title, refused by GitHub, or with an outcome
