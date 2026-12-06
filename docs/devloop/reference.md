@@ -1301,8 +1301,12 @@ unless the fix changes the title of the PR: devloop applies it on one line, with
 characters of GitHub, with the client and the permissions of the comment of the fix
 (`pull_requests: write`), before that comment, which notes it ("Title of the pull request
 changed by this fix"); one equal to the current title changes nothing, and one GitHub refuses
-is logged and noted as not applied, without stopping the fix. An output without the field
-(written before it existed) keeps the title.
+is logged and noted as not applied, without stopping the fix. When the outcome of the PATCH is
+unknown (a timeout, a connection lost after sending, a 5xx answer: GitHub may have applied it and
+lost the answer), the adapter reads the title back: the new one counts as applied, another one
+gets the PATCH once more; when the outcome stays unknown, the comment says that GitHub did not
+confirm it, not that the title stayed, and the marker does not record it. An output without the
+field (written before it existed) keeps the title.
 
 ### Integrity check of the diff
 

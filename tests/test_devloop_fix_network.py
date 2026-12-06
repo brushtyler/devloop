@@ -9,14 +9,17 @@ title for the pull request (``title``): the dispatcher applies it, with the iden
 comment of the fix, and notes it in that comment; the description stays as #825 has it.
 """
 
+import json
+import subprocess
 import unittest
+from types import SimpleNamespace
 
 from devloop import markdown
 from devloop.apps import PR_COMMENT
 from devloop.context import (MAX_CITED_LOGS, PROMPT_DIR, cited_runs, format_cited_logs,
                              format_fix_requests)
 from devloop.dispatch_actions import MAX_PR_TITLE, new_pr_title
-from devloop.github import GitHubError
+from devloop.github import GitHub, GitHubError, GitHubUncertain
 from devloop.redact import TEXT_FIELDS, WRITES
 from devloop.schema import DEFAULTS, load_schema, validate, with_defaults
 from helpers.devloop_fakes import ActingAs
@@ -210,6 +213,18 @@ class TitleTests(Case):
         self.assertTrue(any('HTTP 403' in line for line in self.logs), self.logs)
         self.assertEqual(self.gh.labels[100], {'agent:review'})  # the fix is published anyway
 
+    def test_a_title_whose_outcome_is_unknown_is_not_said_unchanged(self):
+        # GitHub may have applied it and lost the answer: the comment says that the outcome is
+        # unknown, not that the title stayed, and the marker does not record it as applied.
+        (fix,) = self.fix(NEW_TITLE, error=GitHubUncertain('timed out after 30s'))
+        self.assertNotIn('title', fix)
+        body = self.gh.comments[-1][1]
+        self.assertIn(f'**{NEW_TITLE}**, ma GitHub non ha confermato di averlo applicato', body)
+        self.assertNotIn('il titolo resta quello di prima', body)
+        self.assertTrue(any('timed out after 30s' in line and 'unknown' in line
+                            for line in self.logs), self.logs)
+        self.assertEqual(self.gh.labels[100], {'agent:review'})
+
     def test_the_title_is_one_line_within_the_limit_of_github(self):
         self.assertEqual(new_pr_title('fix: a\n  b ', 'old'), 'fix: a b')
         self.assertEqual(len(new_pr_title('x' * 400, 'old')), MAX_PR_TITLE)
@@ -221,6 +236,66 @@ class TitleTests(Case):
         body = markdown.render_fix(fix, 'H', 1)
         self.assertIn(f'Title of the pull request changed by this fix: **{NEW_TITLE}**', body)
         self.assertEqual(markdown.read_marker(body, 'fix')['title'], NEW_TITLE)
+
+
+class TitleTransport:
+    """The ``run`` of a ``GitHub`` adapter for ``edit_pr_title``: ``patches`` says, for each
+    PATCH in turn, whether it applies the title and how it ends (``ok``, ``timeout``, or the
+    stderr of a failed `gh`); ``read`` is the stderr of a failed read of the PR, or None."""
+
+    def __init__(self, *patches, read=None):
+        self.patches, self.read, self.title, self.calls = list(patches), read, 'old', []
+
+    def __call__(self, cmd, input=None, timeout=None, **_):
+        self.calls.append('PATCH' if 'PATCH' in cmd else 'GET')
+        if 'PATCH' not in cmd:
+            if self.read is not None:
+                return SimpleNamespace(returncode=1, stdout='', stderr=self.read)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({'title': self.title}),
+                                   stderr='')
+        applies, end = self.patches.pop(0)
+        if applies:
+            self.title = next(a.split('=', 1)[1] for a in cmd if a.startswith('title='))
+        if end == 'timeout':
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if end != 'ok':
+            return SimpleNamespace(returncode=1, stdout='', stderr=end)
+        return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+
+
+class AdapterTitleTests(unittest.TestCase):
+    """``GitHub.edit_pr_title`` tells a refusal from an outcome it does not know (#880)."""
+
+    def edit(self, run):
+        GitHub(REPO, run=run).edit_pr_title(100, title=NEW_TITLE)
+
+    def test_a_title_applied_and_then_the_answer_lost_is_applied(self):
+        for end in ('timeout', 'gh: Server Error (HTTP 502)'):
+            with self.subTest(end=end):
+                run = TitleTransport((True, end))
+                self.edit(run)  # no error: the title read back is the new one
+                self.assertEqual(run.title, NEW_TITLE)
+                self.assertEqual(run.calls, ['PATCH', 'GET'])
+
+    def test_a_title_not_applied_with_an_unknown_outcome_is_sent_again(self):
+        run = TitleTransport((False, 'timeout'), (True, 'ok'))
+        self.edit(run)
+        self.assertEqual(run.title, NEW_TITLE)
+        self.assertEqual(run.calls, ['PATCH', 'GET', 'PATCH'])
+
+    def test_an_outcome_that_stays_unknown_raises_uncertain(self):
+        for run in (TitleTransport((False, 'timeout'), read='gh: Server Error (HTTP 502)'),
+                    TitleTransport((False, 'timeout'), (False, 'timeout')),
+                    TitleTransport((False, 'timeout'), (False, 'gh: Forbidden (HTTP 403)'))):
+            with self.subTest(calls=run.patches), self.assertRaises(GitHubUncertain):
+                self.edit(run)
+
+    def test_a_refusal_is_a_certain_error(self):
+        run = TitleTransport((False, 'gh: Forbidden (HTTP 403)'))
+        with self.assertRaises(GitHubError) as raised:
+            self.edit(run)
+        self.assertNotIsInstance(raised.exception, GitHubUncertain)
+        self.assertEqual(run.calls, ['PATCH'])
 
 
 class SchemaTests(unittest.TestCase):

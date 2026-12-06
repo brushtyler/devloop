@@ -231,6 +231,9 @@ TEXTS = Catalog(
         'fix_pr_title': 'Title of the pull request changed by this fix: **{title}**',
         'fix_pr_title_refused': ('This fix gave a new title for the pull request, **{title}**, '
                                  'but GitHub did not apply it: the title stays as it was.'),
+        'fix_pr_title_unknown': ('This fix gave a new title for the pull request, **{title}**, '
+                                 'but GitHub did not confirm that it applied it: the title of '
+                                 'the pull request may still be the previous one.'),
         'fix_conclave': ('The fix followed the resolution of the conclave recorded in comment '
                          '{comment}.'),
         # A `/devloop fix` on a head where a requested fix already ran (#874).
@@ -398,6 +401,10 @@ TEXTS = Catalog(
         'fix_pr_title_refused': ('Questa correzione ha dato un titolo nuovo per la pull request, '
                                  '**{title}**, ma GitHub non l\'ha applicato: il titolo resta '
                                  'quello di prima.'),
+        'fix_pr_title_unknown': ('Questa correzione ha dato un titolo nuovo per la pull request, '
+                                 '**{title}**, ma GitHub non ha confermato di averlo applicato: '
+                                 'il titolo della pull request può essere ancora quello di '
+                                 'prima.'),
         'fix_conclave': ('La correzione ha seguito la risoluzione del conclave registrata nel '
                          'commento {comment}.'),
         'fix_ignored_title': '## `/devloop fix` non applicato su `{sha}`',
@@ -1257,9 +1264,12 @@ def render_fix(fix, head, round_no, language=ENGLISH):
     title = ' '.join(fix['title'].split()) if isinstance(fix.get('title'), str) else ''
     if title:
         # The new title of the PR (#880), which the dispatcher applies before publishing the
-        # comment; ``title_refused`` when GitHub did not apply it.
+        # comment; ``title_refused`` when GitHub did not apply it, ``title_unknown`` when the
+        # outcome stays unknown (a timeout, a 5xx answer): neither is recorded as applied.
         if fix.get('title_refused'):
             parts += ['', t('fix_pr_title_refused', title=title)]
+        elif fix.get('title_unknown'):
+            parts += ['', t('fix_pr_title_unknown', title=title)]
         else:
             parts += ['', t('fix_pr_title', title=title)]
             payload['title'] = title

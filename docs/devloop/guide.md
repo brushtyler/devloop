@@ -381,7 +381,9 @@ Add the fakes that came with the merge to the conformance test.
   example expired) is said so. For a log of another repository, paste its lines in the request.
 - **Title of the PR** (#880). The fix may give a new title for the PR (`title`): the dispatcher
   applies it before publishing the comment of the fix, with the identity that writes it, and
-  notes it in that comment; when GitHub refuses it, the comment says so and the title stays.
+  notes it in that comment; when GitHub refuses it, the comment says so and the title stays;
+  when GitHub does not confirm it (a timeout, a 5xx answer) and reading the title back does not
+  settle it, the comment says that the outcome is unknown.
   The description stays as it is: a fix changes only its section "Merge risk" (#825).
 
 #### Completing a request already written

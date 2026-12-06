@@ -214,8 +214,8 @@ class GitHub:
 
     def _gh(self, *args, stdin=None, check=True, write=False):
         """Run `gh` with ``args``. ``write``: the call is a ``comment``, ``edit_comment``,
-        ``submit_review`` or ``create_pr``, whose timeout or uncertain failure raises
-        ``GitHubUncertain`` (#364, #385), and whose `gh`, with ``lock_fd`` set, holds the
+        ``submit_review``, ``create_pr`` or ``edit_pr_title`` (#880), whose timeout or uncertain
+        failure raises ``GitHubUncertain`` (#364, #385), and whose `gh`, with ``lock_fd`` set, holds the
         dispatcher lock open and runs under ``timeout`` (#397)."""
         kwargs = {}
         self._time_left(args)  # no token is minted once the time is spent
@@ -821,9 +821,31 @@ class GitHub:
 
     def edit_pr_title(self, number, *, title):
         """Replace the title of PR ``number`` with ``title`` (#880): it needs ``pull_requests:
-        write``. Setting the same title again changes nothing, so a retry is harmless."""
-        self._gh('api', '-X', 'PATCH', f'repos/{self.repo}/pulls/{int(number)}',
-                 '-f', f'title={title}')
+        write``. Setting the same title again changes nothing, so a retry is harmless.
+
+        Returns when the title is applied. When the outcome of the PATCH is unknown (a timeout,
+        a connection lost after sending, a 5xx answer: GitHub may have applied it and lost the
+        answer), it reads the title back: the same title is applied; another one gets the
+        PATCH once more. It raises ``GitHubUncertain`` when the outcome stays unknown, any
+        other ``GitHubError`` when the title was certainly not applied."""
+        path = f'repos/{self.repo}/pulls/{int(number)}'
+        try:
+            self._gh('api', '-X', 'PATCH', path, '-f', f'title={title}', write=True)
+            return
+        except GitHubUncertain as exc:
+            uncertain = exc
+        try:
+            current = (self._json('api', path) or {}).get('title')
+        except GitHubError as exc:
+            raise GitHubUncertain(f'{uncertain}; the title could not be read back: '
+                                  f'{exc}') from exc
+        if current == title:
+            return
+        try:
+            self._gh('api', '-X', 'PATCH', path, '-f', f'title={title}', write=True)
+        except GitHubError as exc:
+            # The first PATCH may still take effect: the outcome stays unknown.
+            raise GitHubUncertain(f'{uncertain}; retried: {exc}') from exc
 
     def submit_review(self, number, *, commit, event, body):
         """A native PR review (APPROVE, REQUEST_CHANGES or COMMENT) on ``commit``. With

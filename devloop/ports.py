@@ -240,7 +240,9 @@ class CodeReview(Protocol):
         """``(number, url)`` of the new pull request."""
 
     def edit_pr_title(self, number, *, title):
-        """Replace the title of PR ``number`` with ``title`` (#880), the one a fix gives."""
+        """Replace the title of PR ``number`` with ``title`` (#880), the one a fix gives.
+        Raises ``GitHubUncertain`` when the outcome stays unknown, any other ``GitHubError``
+        when the title was certainly not applied."""
 
     def submit_review(self, number, *, commit, event, body):
         """A native review (APPROVE, REQUEST_CHANGES or COMMENT) on ``commit``."""

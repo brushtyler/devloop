@@ -1923,24 +1923,31 @@ class ActionsMixin:
                   'register': asdict(register) if register is not None else None}
         if fix.get('title'):
             # The new title of the PR (#880), applied before the comment, and the comment to
-            # publish instead when GitHub refuses it.
+            # publish instead when GitHub refuses it or its outcome stays unknown.
             record['title'] = fix['title']
-            record['title_refused'] = render_fix(dict(fix, title_refused=True),
-                                                 self.runner.header(used), round_no,
-                                                 language=self.cfg.language)
+            for outcome in ('title_refused', 'title_unknown'):
+                record[outcome] = render_fix(dict(fix, **{outcome: True}),
+                                             self.runner.header(used), round_no,
+                                             language=self.cfg.language)
         return record
 
     def _publish_fix_record(self, number, name, agent_key, record):
         """Publish the ``record`` (``_fix_record``) of the fix of PR ``number`` in worktree
         ``name``, pushed when it changed anything, and send the PR back to review
         (``_publish_fix``). The new title it gives (#880) is applied first, with the identity
-        that writes the comment: when GitHub refuses it, the comment says so."""
+        that writes the comment: when GitHub refuses it, the comment says so, and when its
+        outcome stays unknown (``GitHubUncertain``: GitHub may have applied it and lost the
+        answer) the comment says that, not that the title stayed."""
         lb = self.cfg.labels
         body = record['body']
         if record.get('title'):
             try:
                 self._as(agent_key, PR_COMMENT).edit_pr_title(number, title=record['title'])
                 self.log(f'  title of PR #{number} changed by the fix: {record["title"]}')
+            except GitHubUncertain as exc:
+                self.log(f'  the outcome of the title the fix gave to PR #{number} is unknown: '
+                         f'{exc}')
+                body = record['title_unknown']
             except GitHubError as exc:
                 self.log(f'  the title the fix gave was not applied to PR #{number}: {exc}')
                 body = record['title_refused']
