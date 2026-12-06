@@ -318,8 +318,12 @@ same head decides what the approval is worth:
   same holds when the CI of an approved head fails later, with the PR already in
   `agent:ready-to-merge`: the promotion's receipt is superseded, as for any round that does not
   approve.
-- **No CI after the window.** With `local_tests` other than `full` the full suite runs locally
-  before the promotion; if it fails, the PR goes to `agent:needs-operator`.
+- **No CI after the window.** When no CI is expected, with `local_tests` other than `full` the
+  full suite runs locally before the promotion; if it fails, the PR goes to
+  `agent:needs-operator`. When a CI is expected (#788,
+  [CI of a new head](reference.md#ci-of-a-new-head)), `none` counts as pending, with any
+  `local_tests`: the approval waits for it up to `[ci] required_timeout_minutes` from the push,
+  then the PR is escalated as `ci_missing`.
 
 A request for changes waits for the CI of its head in `agent:changes`, unless the head conflicts
 with the base (#392): GitHub runs no CI on it, so the fix starts at once, with the review's
@@ -570,7 +574,12 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   - the head is the approved commit (at level 0, the promoted one), unchanged since the
     snapshot;
   - GitHub reports `mergeable` `MERGEABLE` and `mergeStateStatus` `CLEAN`;
-  - CI is `pass`: a head without CI is not merged;
+  - CI is `pass`, or `none` when no CI is expected (#788): one rule for promotion and merge. A
+    head without CI whose CI is expected (the base branch requires checks, a workflow runs on
+    `pull_request` towards it, an earlier head of the PR had CI, or that evidence cannot be
+    read; [CI of a new head](reference.md#ci-of-a-new-head)) is not merged: a ready PR goes
+    back to `agent:review`, as with a CI running again, and past `[ci]
+    required_timeout_minutes` from the push it is escalated as `ci_missing`;
   - no blocking finding is open, and the [acceptance map](#acceptance-criteria-coverage) holds;
   - the PR declares no actions of the operator (`operator_step`) that a trusted user has not
     confirmed with `/devloop operator-step done` ([Operator steps](guide.md#operator-steps),

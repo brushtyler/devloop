@@ -254,6 +254,13 @@ class FakeGH:
     def pr_head(self, number):
         return self.head
 
+    # The commits of every PR, oldest first (#788): none by default, so that no earlier head
+    # makes the CI of the head expected.
+    commits = ()
+
+    def pr_commits(self, number):
+        return list(self.commits)
+
     def pr_state(self, number):
         return {'state': 'OPEN', 'headRefOid': self.head, 'mergeable': 'MERGEABLE',
                 'mergeStateStatus': 'CLEAN',

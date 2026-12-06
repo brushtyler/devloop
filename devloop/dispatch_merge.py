@@ -29,7 +29,8 @@ from .github import GitHubError
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
-from .i18n import Catalog
+from .ciworkflows import pull_request_workflows
+from .i18n import ENGLISH, Catalog
 from .journal import COORDINATOR_MERGE, DELEGATED_MERGE, JournalError
 from .ledger import collect as ledger_collect
 from .ledger import timestamp as ledger_timestamp
@@ -262,6 +263,19 @@ TEXTS = Catalog(
         'not_clean': ('GitHub does not report the PR as `MERGEABLE` and `CLEAN` '
                       '(`{mergeable}`, `{status}`)'),
         'ci_not_green': 'the CI of the head is not green (`{ci}`)',
+        'ci_awaited': 'the head has no CI yet, but one is expected: {why}',
+        # Why the CI of a head without CI is expected (#788, ``_ci_expected``).
+        'ci_expected_required': '`{branch}` requires the checks {names}',
+        'ci_expected_workflows': 'the workflows {names} run on `pull_request` towards `{branch}`',
+        'ci_expected_earlier_head': 'an earlier head of this PR, `{sha}`, had checks or statuses',
+        'ci_expected_unread': ('whether a CI is expected could not be read, so it counts as '
+                               'expected: {names}'),
+        'readiness_awaits_ci': (
+            'No CI has been reported yet on the approved commit `{head}`, but one is expected: '
+            '{why}. The PR goes back to review: the approval stays recorded and will be applied '
+            'again without a new review if the CI passes and the policy receipt still matches; '
+            'without a CI `[ci] required_timeout_minutes` after the push, the PR goes to the '
+            'operator'),
         'acceptance': 'the coverage map of the acceptance criteria does not hold for the approval',
         'receipt_unavailable': 'the policy receipt cannot be recomputed ({error})',
         'pushed_head': 'the pushed head is `{head}`',
@@ -533,6 +547,18 @@ TEXTS = Catalog(
         'not_clean': ('GitHub non riporta la PR come `MERGEABLE` e `CLEAN` (`{mergeable}`, '
                       '`{status}`)'),
         'ci_not_green': 'la CI dell\'head non è verde (`{ci}`)',
+        'ci_awaited': 'l\'head non ha ancora una CI, ma ne è attesa una: {why}',
+        'ci_expected_required': '`{branch}` richiede i check {names}',
+        'ci_expected_workflows': 'i workflow {names} girano su `pull_request` verso `{branch}`',
+        'ci_expected_earlier_head': ('un head precedente di questa PR, `{sha}`, aveva check o '
+                                     'status'),
+        'ci_expected_unread': ('non si è potuto leggere se una CI è attesa, e quindi vale come '
+                               'attesa: {names}'),
+        'readiness_awaits_ci': (
+            'Sul commit approvato `{head}` non risulta ancora alcuna CI, ma ne è attesa una: '
+            '{why}. La PR torna in review: l\'approvazione resta registrata e verrà riapplicata '
+            'senza una nuova review se la CI passa e la ricevuta di policy coincide ancora; '
+            'senza CI `[ci] required_timeout_minutes` dopo il push, la PR va all\'operatore'),
         'acceptance': ('la mappa di copertura dei criteri di accettazione non vale per '
                        'l\'approvazione'),
         'receipt_unavailable': 'la ricevuta di policy non è ricalcolabile ({error})',
@@ -610,6 +636,12 @@ def _quoted(text):
     return '\n'.join(f'> {line}'.rstrip() for line in text.splitlines())
 
 
+def _short(error, limit=200):
+    """``error`` on one line, at most ``limit`` characters, for the evidence of a CI (#788)."""
+    text = ' '.join(str(error).split()).replace('`', "'")
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
 class MergeHeld(Exception):
     """The labels of the PR, read again just before the merge call (#519), hold the merge:
     ``labels`` as that read gave them, ``at`` its time (``ledger.timestamp``)."""
@@ -637,7 +669,8 @@ class MergeMixin:
 
     def _approval_current(self, pr, review, blind=False):
         """Re-read head and CI just before promoting: approval holds only for the reviewed commit
-        with CI passed or absent. Otherwise the PR stays in review for the next tick.
+        with CI passed or absent: ``none`` with no CI expected (#788, ``_ci_expected``). Otherwise
+        the PR stays in review for the next tick.
 
         ``blind``: the round approved the head before its CI was known (#271), and no full suite
         ran locally since. Then an absent CI is not enough, unless ``local_tests = "full"``:
@@ -650,11 +683,86 @@ class MergeMixin:
         if state not in ('pass', 'none'):
             self.log(f'  not promoted: CI is {state}')
             return False
+        evidence = self._ci_expected(pr.number, head, fresh=True) if state == 'none' else ()
+        if evidence:
+            # #788: a CI expected and not reported counts as pending; local tests do not
+            # replace it.
+            self.log(f'  not promoted: no CI on {head[:12]} yet, but one is expected: '
+                     + self._ci_why(evidence, ENGLISH))
+            return False
         if state == 'none' and blind and self.cfg.local_tests != 'full':
             self.log(f'  not promoted: no CI on {head[:12]} yet, and the approval did not see it')
             return False
         self._record_ci(pr, head, state, details, review['round'])
         return True
+
+    # Earlier commits of a PR read for their CI, newest first (#788).
+    EARLIER_HEADS = 20
+
+    def _ci_expected(self, number, head, fresh=False):
+        """Whether the CI of ``head``, the head of PR ``number`` without any check or status, is
+        expected (#788): ``(kind, items)``, the first evidence found, or ``()`` when none is,
+        and ``none`` then counts as a CI absent, for the promotion as for the merge. In order:
+
+        - ``required``: the checks the rulesets or the branch protection of the base branch
+          require (#263), read with GitHub; when they cannot be read they count as none, as
+          before;
+        - ``workflows``: the workflows of the base branch that run on ``pull_request`` towards
+          it (``ciworkflows``);
+        - ``earlier_head``: an earlier commit of the same PR with checks or statuses, among its
+          latest ``EARLIER_HEADS``;
+        - ``unread``: the workflows or the earlier commits could not be read: then the CI is
+          expected, as the operator decided.
+
+        An evidence read in full is kept for the head, and the CI of each earlier commit once
+        read: a later call reads only what may change. An earlier commit read without CI may
+        get it later, when GitHub registers it late: with ``fresh``, the call of a decision
+        (promotion, merge, delegated merge) reads it again, and keeps only what it finds."""
+        known = self._ci_evidence.get(head)
+        if known:
+            return known
+        base = self.cfg.base_branch
+        try:
+            required = self.gh.required_checks(base)
+        except GitHubError as exc:
+            self.log(f'  PR #{number}: the checks {base} requires not read, counted as none: '
+                     f'{exc}')
+            required = []
+        if required:
+            evidence = ('required', list(required))
+            self._ci_evidence[head] = evidence
+            return evidence
+        unread = []
+        try:
+            workflows, broken = pull_request_workflows(self.ws.base_workflows(), base)
+        except WorkspaceError as exc:
+            workflows, broken = [], [f'workflows of {base} ({_short(exc)})']
+        if workflows:
+            evidence = ('workflows', workflows)
+            self._ci_evidence[head] = evidence
+            return evidence
+        unread += broken
+        try:
+            commits = [sha for sha in self.gh.pr_commits(number) if sha != head]
+            for sha in reversed(commits[-self.EARLIER_HEADS:]):
+                if sha not in self._earlier_ci or (fresh and not self._earlier_ci[sha]):
+                    self._earlier_ci[sha] = self.gh.checks(sha)[0] != 'none'
+                if self._earlier_ci[sha]:
+                    evidence = ('earlier_head', [sha])
+                    self._ci_evidence[head] = evidence
+                    return evidence
+        except GitHubError as exc:
+            unread.append(f'commits of PR #{number} ({_short(exc)})')
+        return ('unread', unread) if unread else ()
+
+    def _ci_why(self, evidence, language=None):
+        """Why the CI is expected, as ``_ci_expected`` returns its ``evidence``, in ``language``
+        (the project's by default)."""
+        kind, items = evidence
+        t = TEXTS.texts(language or self.cfg.language)
+        return t(f'ci_expected_{kind}', branch=self.cfg.base_branch,
+                 names=', '.join(f'`{item}`' for item in items),
+                 sha=items[0][:12] if items else '')
 
     # Review policy -----------------------------------------------------------
     def _receipt(self, pr):
@@ -1114,6 +1222,12 @@ class MergeMixin:
         if overall in ('pending', 'fail'):
             self.log(f'  not promoted: CI is {overall}')
             return
+        evidence = self._ci_expected(pr.number, head, fresh=True) if overall == 'none' else ()
+        if evidence:
+            # #788: a CI expected and not reported counts as pending.
+            self.log(f'  not promoted: no CI on {head[:12]} yet, but one is expected: '
+                     + self._ci_why(evidence, ENGLISH))
+            return
         self._record_ci(pr, head, overall, details, None)
         states = check_states(self.cfg.review_policy.zero_checks, self.gh.check_runs(head))
         outcome = check_outcome(states)
@@ -1305,6 +1419,11 @@ class MergeMixin:
             title = t('approval_suspended')
             reason = t('approval_suspended_text', head=approved[:12],
                        problems='\n'.join(f'- {problem}' for problem in pr.acceptance))
+        elif approved == pr.head_sha and pr.checks == 'none' and pr.ci_expected:
+            # No CI on the approved commit, but one is expected (#788).
+            title = t('readiness_suspended')
+            reason = t('readiness_awaits_ci', head=approved[:12],
+                       why=self._ci_why(pr.ci_expected))
         elif approved == pr.head_sha:
             title = t('readiness_suspended')
             reason = t('readiness_suspended_text', head=approved[:12])
@@ -1350,7 +1469,8 @@ class MergeMixin:
         policy records and commands rebuilt from the comments read now: the PR still open,
         ``agent:ready-to-merge`` without ``agent:needs-operator`` nor ``agent:merge-hold``, no hold
         or release command waiting, the head unchanged, ``MERGEABLE`` and ``CLEAN``, CI
-        ``pass``, no open finding, the merge mode of the recomputed receipt, no reviewer whose
+        ``pass``, or ``none`` with no CI expected (#788, ``_ci_expected``), no open finding,
+        the merge mode of the recomputed receipt, no reviewer whose
         ``trust_policy`` still holds the merge (#434, #461, ``trust_policy_parts``), no work of
         the PR restarted after a conclave (#142, ``_human_merge``), no ``operator_step`` that a
         trusted user did not confirm (#762, ``_operator_step_pending``), and the conditions
@@ -1399,8 +1519,13 @@ class MergeMixin:
             return skip('it declares actions of the operator (`operator_step`) not confirmed '
                         f'with {OPERATOR_STEP_DONE}')
         ci, _ = self._read_ci(head)
-        if ci != 'pass':
+        if ci not in ('pass', 'none'):
             return skip(f'CI is {ci}')
+        evidence = self._ci_expected(pr.number, head, fresh=True) if ci == 'none' else ()
+        if evidence:
+            # #788: none counts as a CI absent only when no CI is expected.
+            return skip(f'CI is none on {head[:12]}, but one is expected: '
+                        + self._ci_why(evidence, ENGLISH))
         left = open_findings(pr.reviews, pr.closures)
         if left:
             return self._escalate(pr.number, _open_findings_reason(left, self.cfg.language),
@@ -2035,8 +2160,12 @@ class MergeMixin:
             return refuse(t('not_clean', mergeable=fresh.get('mergeable'),
                             status=fresh.get('mergeStateStatus')))
         ci, _ = self._read_ci(head)
-        if ci != 'pass':
+        if ci not in ('pass', 'none'):
             return refuse(t('ci_not_green', ci=ci))
+        evidence = self._ci_expected(number, head, fresh=True) if ci == 'none' else ()
+        if evidence:
+            # #788: the same rule as devloop's own merge.
+            return refuse(t('ci_awaited', why=self._ci_why(evidence)))
         if self._acceptance_problems(pr):
             return refuse(t('acceptance'))
         try:

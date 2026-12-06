@@ -826,12 +826,14 @@ the retry names them.
 **The CI stays the gate.** A defect the local modules miss becomes a CI round. The review may
 start while the CI runs, but an approval leads to `agent:ready-to-merge` only once the CI of the
 same head passes (#271). When the full suite did not run locally (`"changed"` or `"none"`) and
-the head has no CI at all past the [window of a new head](#ci-of-a-new-head), the first
+the head has no CI at all past the [window of a new head](#ci-of-a-new-head), and none is
+expected, the first
 reviewer's action of the round runs `test_cmd` locally, in a disposable copy of the PR worktree,
 before the review, and a failure sends the PR to `agent:needs-operator` without a review. An
 approval given within that window, while no CI was known, gets the same full suite before its
 promotion if the window ends without CI: a failure sends the PR to `agent:needs-operator`
-without promoting it. With `"full"` an absent CI is enough, as before; a pending CI is not.
+without promoting it. With `"full"` an absent CI is enough, as before; a pending CI is not, and
+neither is a CI expected and not reported (#788): local tests never replace it.
 
 The mode and the modules run (`local_tests`: `{mode, modules}`, only `{mode}` with `"full"`) go to the tick log and, as
 information only, to the markers of implement and fix: they are not part of the policy receipt
@@ -1077,17 +1079,42 @@ joins the same fix (see [Approval and CI](protocol.md#approval-and-ci)).
   the push the running dispatcher made (implement, fix, sync), else the commit date of the head
   as GitHub reports it, read once. A date in the future, or one that cannot be read, counts from
   the first time the dispatcher looks at the head, so the wait stays bounded.
-- **No CI after the window.** The [full suite runs locally](#local-tests) before the review, as
-  before; for an approval already given within the window, before its promotion.
-- **Required checks.** When the rulesets or the classic branch protection of `base_branch`
-  require checks, the merge waits for them instead, up to `[ci] required_timeout_minutes`
-  (default 30) from the push, and no full suite runs locally: the review still starts within
-  that time. After that the PR goes to `agent:needs-operator` with an escalation
-  of class `ci_missing`: it is not among the [classes](guide.md#escalations-to-the-supervisor),
-  so it is critical and always goes to the operator. The timeout prevails over a longer grace
-  window: with `grace_minutes = 60` and `required_timeout_minutes = 30` the PR is escalated 30
-  minutes after the push. If the required checks cannot be read, the
-  dispatcher writes a line to the tick log and counts them as none.
+- **No CI after the window, none expected.** `none` counts as a CI absent, for the promotion as
+  for the merge (#788): the [full suite runs locally](#local-tests) before the review, as
+  before (for an approval already given within the window, before its promotion), and a PR
+  promoted so is merged by devloop, with `[merge]` on, as one with its CI passed.
+- **CI expected.** One rule for promotion and merge (#788, the operator's decision in
+  [#788](https://github.com/brushtyler/devloop/issues/788#issuecomment-7447079236)): the CI of
+  a head without any check or status is expected when, in this order,
+  - the rulesets or the classic branch protection of `base_branch` require checks (#263); if
+    they cannot be read, the dispatcher writes a line to the tick log and counts them as none;
+  - a workflow of `base_branch` (`.github/workflows/*.yml` and `*.yaml`, as last fetched) runs
+    on `pull_request` towards it: its `branches` match `base_branch` (`*` does not match `/`,
+    `**` does, a `!` pattern excludes, the last match wins), its `branches-ignore` do not (a
+    `!` pattern takes the branch back, the last match wins), and its `types`, when given,
+    include `opened`, `synchronize` or `reopened`. `paths` and `paths-ignore` are not
+    evaluated: such a workflow counts as applicable. A pattern with `?`, `+` or `[` counts as
+    matching in `branches` and as not matching in `branches-ignore`, where a `!` one counts as
+    matching;
+  - an earlier commit of the same PR, among its latest 20, had checks or statuses;
+  - the workflows, one of them (its `on` key, read as text in the forms GitHub documents), or
+    the commits of the PR cannot be read: in doubt the CI is expected. An `on` key with any
+    other YAML construct (an anchor, an alias, a merge key, a tag, a block scalar, an escape in
+    a quoted scalar, a nested collection) counts as one that cannot be read.
+
+  With a CI expected, `none` counts as `pending`, with any `local_tests`, `full` included: no
+  full suite runs locally in its place, the review still starts, and there is neither promotion
+  nor merge. A PR already in `agent:ready-to-merge` goes back to `agent:review`, its approval
+  kept, as with a CI running again, and is promoted again, without a new review, once the CI
+  passes. Up to `[ci] required_timeout_minutes` (default 30) from the push the PR waits; after
+  that it goes to `agent:needs-operator` with an escalation of class `ci_missing`, which says
+  why the CI is expected: it is not among the
+  [classes](guide.md#escalations-to-the-supervisor), so it is critical and always goes to the
+  operator, while the supervisor sees it in the tick log. The timeout prevails over a longer
+  grace window: with `grace_minutes = 60` and `required_timeout_minutes = 30` the PR is
+  escalated 30 minutes after the push. The evidence found for a head is kept for it, and the
+  CI of each earlier commit once read; an earlier commit read without CI is read again at each
+  promotion and merge, since GitHub may register its CI late.
 - **Head in conflict.** GitHub runs no `pull_request` workflow on a PR that conflicts with
   `base_branch`, so the CI of such a head never comes (#392). It is neither waited for nor
   escalated as `ci_missing`: in `agent:review` the PR is synced as usual, and in `agent:changes`
@@ -1099,7 +1126,13 @@ joins the same fix (see [Approval and CI](protocol.md#approval-and-ci)).
 The tick log says why the head waits for its CI, for example `PR #257: waiting for CI on
 9ef3336dfbe6: pushed 12 s ago, within [ci] grace_minutes = 5`, and an approval not promoted yet
 says `not promoted: no CI on 9ef3336dfbe6 yet, and the approval did not see it` (or `not
-promoted: CI is pending`). With `local_tests = "full"` there is no window: a head without CI is
+promoted: CI is pending`). With a CI expected it says, for example, ``PR #108: waiting for CI
+on 9ef3336dfbe6: the workflows `.github/workflows/test.yml` run on `pull_request` towards
+`main`, not reported 360 s after the push ([ci] required_timeout_minutes = 30)``; a ready PR
+sent back to review, `PR #108: no CI on 9ef3336dfbe6, but one is expected: …`; a merge that
+finds it so just before its call, `not merged: CI is none on 9ef3336dfbe6, but one is
+expected: …`. With
+`local_tests = "full"` there is no window: a head without CI and without a CI expected is
 reviewed and promoted as before, the gate of [Local tests](#local-tests). `grace_minutes` is a whole number of at least
 0 (0 turns the window off) and `required_timeout_minutes` one of at least 1; another value, or an
 unknown key of `[ci]`, stops devloop at startup.

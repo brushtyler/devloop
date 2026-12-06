@@ -105,7 +105,9 @@ not to open a second PR of the same attempt
 
 `CI` also has `commit_date` and `required_checks` (#263): the commit date of a head and the
 checks the base branch requires, for the wait for the
-[CI of a new head](devloop/reference.md#ci-of-a-new-head).
+[CI of a new head](devloop/reference.md#ci-of-a-new-head). `CodeReview.pr_commits` (#788) lists
+the commits of a PR: an earlier commit with checks or statuses makes the CI of a head without
+any expected.
 
 `Tracker.comment` and `Tracker.edit_comment` tell three outcomes apart (#364), and so do
 `CodeReview.submit_review` and `CodeReview.create_pr` with the publication outbox on (#385;

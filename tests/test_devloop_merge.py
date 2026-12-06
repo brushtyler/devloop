@@ -100,6 +100,9 @@ class Identities:
         return self.gh
 
 
+WORKFLOWS = {'.github/workflows/test.yml': 'on: [push, pull_request]\n'}
+
+
 def records(gh, kind):
     return [r for r in (markdown.read_marker(b, kind) for _, b in gh.comments) if r]
 
@@ -455,7 +458,9 @@ class DirectiveTests(Case):
             'head': lambda gh, ws: setattr(gh, 'head', SHA2),
             'ci pending': lambda gh, ws: setattr(gh, 'ci', 'pending'),
             'ci fail': lambda gh, ws: setattr(gh, 'ci', 'fail'),
-            'ci none': lambda gh, ws: setattr(gh, 'ci', 'none'),
+            # None counts as pending when a CI is expected (#788), here by a workflow.
+            'ci none, expected': lambda gh, ws: (setattr(gh, 'ci', 'none'),
+                                                 setattr(ws, 'workflows', WORKFLOWS)),
             'blocked': lambda gh, ws: setattr(gh, 'status', 'BLOCKED'),
             'unstable': lambda gh, ws: setattr(gh, 'status', 'UNSTABLE'),
             'behind': lambda gh, ws: setattr(gh, 'status', 'BEHIND'),
@@ -534,7 +539,8 @@ class DirectiveTests(Case):
         changes_ = {
             'ci pending': lambda gh: setattr(gh, 'ci', 'pending'),
             'ci fail': lambda gh: setattr(gh, 'ci', 'fail'),
-            'ci none': lambda gh: setattr(gh, 'ci', 'none'),
+            'ci none, expected': lambda gh: (setattr(gh, 'ci', 'none'),
+                                             setattr(self.ws, 'workflows', WORKFLOWS)),
             'blocked': lambda gh: setattr(gh, 'status', 'BLOCKED'),
             'behind': lambda gh: setattr(gh, 'status', 'BEHIND'),
             'unknown': lambda gh: setattr(gh, 'mergeable', 'UNKNOWN'),
@@ -548,6 +554,15 @@ class DirectiveTests(Case):
                     change(self.gh)
                     self.assertNotIn('merge', [a.kind for a in d.tick()])
                     self.assert_not_merged()
+
+    def test_a_head_without_ci_and_without_ci_expected_is_merged(self):
+        # One rule for promotion and merge (#788): none counts as a CI absent.
+        for cfg in self.MODES:
+            with self.subTest(mode=cfg.merge.mode):
+                d = self.make(cfg)
+                self.gh.ci = 'none'
+                self.assertEqual([a.kind for a in d.tick()], ['merge'])
+                self.assertEqual(self.gh.merged, [(100, SHA1)])
 
     def test_a_head_that_is_not_the_approved_commit_is_revoked_not_merged(self):
         for cfg in self.MODES:

@@ -312,6 +312,17 @@ class RefusalTests(Case):
         self.gh.details = [{'name': 'Unit Tests', 'bucket': 'fail', 'link': ''}]
         self.assert_refused(d, 'la CI dell\'head non è verde (`fail`)')
 
+    def test_a_ci_expected_and_not_started(self):
+        # The same rule as devloop's own merge (#788): none counts as pending when the CI is
+        # expected.
+        d = self.make()
+        self.merge()
+        self.gh.details = []
+        self.ws.workflows = {'.github/workflows/test.yml': 'on: [pull_request]\n'}
+        self.assert_refused(d, 'l\'head non ha ancora una CI, ma ne è attesa una: i workflow '
+                               '`.github/workflows/test.yml` girano su `pull_request` verso '
+                               '`main`')
+
     def test_a_host_step(self):
         d = self.make()
         self.merge()
