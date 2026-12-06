@@ -27,9 +27,11 @@ from .operatorstep import confirms as confirms_operator_step
 from .operatorstep import declared as declared_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import REWRITTEN as OPERATOR_STEP_REWRITTEN
-from .markdown import (FIX_IGNORED, carries_record, operator_retry_text, preflight_resume,
-                       read_marker, render_escalation, render_fix_ignored, render_supervision,
-                       resume_text)
+from .commandform import forms as command_forms
+from .commandform import near_miss, reconcile_parts
+from .markdown import (COMMAND_MALFORMED, FIX_IGNORED, carries_record, operator_retry_text,
+                       preflight_resume, read_marker, render_command_malformed,
+                       render_escalation, render_fix_ignored, render_supervision, resume_text)
 from .planning import (FIX_COMMAND, Action, PullRequest, closed_by_first, findings_decreasing,
                        label_names, last_counted_ci, missing_verdicts, operator_blocked,
                        waiver)
@@ -3135,6 +3137,7 @@ class SupervisionMixin:
                 pr.answered_requests = self._answered_requests(
                     pr, comments, max((position for position, _ in entries), default=-1))
         pr.operator_step_pending = self._operator_step_pending(pr, comments)
+        pr.malformed_commands = self._malformed_commands(comments)
         # Last: whether a command is accepted depends on the merge mode of the PR, which its
         # review and policy records determine (#172).
         pr.hold = self._hold_command(pr, comments)
@@ -3178,6 +3181,69 @@ class SupervisionMixin:
         return (bool(login) and login in self.cfg.trusted_users
                 and not login.endswith('[bot]')
                 and login not in self._devloop_logins())
+
+    def _malformed_commands(self, comments):
+        """The comments of ``comments`` whose first line almost writes a command of a PR in
+        the form devloop accepts (#899, ``commandform.near_miss``), such as ``/devloop
+        operator-step done: …``, ``/devloop fix: …``, ``/devloop veto: …`` or ``/devloop hold``
+        without a reason, and
+        that no ``command-malformed`` record of the dispatcher answered yet: ``{comment, by,
+        form}``, oldest first, ``form`` the form accepted. Only the comments of a trusted user
+        in person (``_confirms_operator_step``), with its commands, and of the supervisor's
+        identity, with its own (``commandform.forms``: its ``/devloop rereview <reason>``,
+        #491), never devloop's records nor native reviews. Nothing here is applied: the
+        commands keep the forms they accept, and who may write them."""
+        answered = {i for _, record in self._dispatcher_records(comments, COMMAND_MALFORMED)
+                    for i in record['comments']}
+        supervisor = self._supervisor_login()
+        auto = self.cfg.merge.mode == 'auto'
+        found = []
+        for comment in comments:
+            ident, body = comment.get('id'), comment.get('body') or ''
+            login = (comment.get('author') or {}).get('login')
+            if (comment.get('native') or not isinstance(ident, int) or isinstance(ident, bool)
+                    or ident in answered or carries_record(body)):
+                continue
+            if supervisor and login == supervisor:
+                commands = command_forms(supervisor=True, merge_auto=auto)
+            elif self._confirms_operator_step(login):
+                commands = command_forms(merge_auto=auto)
+            else:
+                continue
+            form = near_miss(body, commands)
+            if form is not None and reconcile_parts(body) and self._reconcile_refused(ident):
+                # A reconciliation with malformed parts its own reader refused and answered
+                # while a turn waited (``_reconcile_turns``): not answered twice.
+                continue
+            if form is not None:
+                found.append({'comment': ident, 'by': login, 'form': form})
+        return found
+
+    def _reconcile_refused(self, ident):
+        """Whether the ``/devloop reconcile`` of comment ``ident`` was refused, and answered,
+        by its reader (#362), or the journal cannot say: it is then not answered here, until
+        a later tick reads the journal."""
+        if self.ledger is None:
+            return False
+        try:
+            return self.ledger.journal.handled(ident)
+        except JournalError as exc:
+            self.log(f'  the reconciliation of comment {ident} not checked: {exc}')
+            return True
+
+    def _do_command_malformed(self, pr):
+        """Answer on ``pr``, once, the commands a trusted user wrote almost in the form devloop
+        accepts (#899, ``_malformed_commands``): a dispatcher comment with a
+        ``command-malformed`` record that names their comments, with the form accepted and
+        why nothing was applied. The thread is read again first: commands answered meanwhile
+        are not answered again."""
+        found = self._malformed_commands(self._pr_thread(pr.number))
+        if not found:
+            self.log('  the commands not in their form were answered since the snapshot')
+            return
+        self.gh.comment(pr.number, render_command_malformed(found, language=self.cfg.language))
+        self.log(f'  answered {len(found)} commands not in their form: '
+                 + ', '.join(f'comment {f["comment"]} of {f["by"]}' for f in found))
 
     def _fix_requests(self, pr, comments):
         """The fixes asked with ``FIX_COMMAND`` and not run yet (#195), ``{comment, by,

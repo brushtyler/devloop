@@ -248,6 +248,16 @@ TEXTS = Catalog(
             'request, and its prompt also carries the requests already handled since the latest '
             'verdict, with the answers of the implementer. To drop one, delete its comment or '
             'remove its first line.'),
+        # A command written almost in the form devloop accepts (#899).
+        'malformed_title': '## `/devloop` command not applied',
+        'malformed_line': '- comment {comment} of `{by}`: the form is `{form}`',
+        'malformed_text': (
+            'devloop applies these commands only when the first line of the comment is exactly '
+            'the form shown: the name of the command with nothing attached to it, such as a '
+            'colon, what the form shows in `<…>` written in its place, and no other line before '
+            'it. Where the form shows nothing after the command, no text after the command: the '
+            'reason, or any note, goes in the lines below. Nothing was applied: to apply the '
+            'command, write it again in a new comment, in that form.'),
         # Readiness check.
         'gap_operator_decision': 'Operator decision',
         'gap_default_available': 'Default available, to be accepted',
@@ -418,6 +428,16 @@ TEXTS = Catalog(
             'request, e il suo prompt porta anche le richieste già trattate dopo l\'ultimo '
             'verdetto, con le risposte dell\'implementer. Per lasciarne cadere uno, cancellarne '
             'il commento o toglierne la prima riga.'),
+        'malformed_title': '## Comando `/devloop` non applicato',
+        'malformed_line': '- il commento {comment} di `{by}`: la forma è `{form}`',
+        'malformed_text': (
+            'devloop applica questi comandi solo quando la prima riga del commento è '
+            'esattamente la forma indicata: il nome del comando senza niente attaccato, come '
+            'due punti, al posto di ciò che la forma mostra fra `<…>` il testo che chiede, e '
+            'nessun\'altra riga prima. Dove la forma non mostra niente dopo il comando, nessun '
+            'testo dopo il comando: il motivo, o qualunque nota, va nelle righe successive. Non '
+            'è stato applicato niente: per applicare il comando, riscriverlo in un nuovo '
+            'commento, in quella forma.'),
         'gap_operator_decision': 'Decisione dell\'operatore',
         'gap_default_available': 'Default disponibile, da accettare',
         'gap_tool_unavailable': 'Strumento non disponibile',
@@ -953,6 +973,16 @@ def _valid_fix_ignored(r):
     return _comment_ids(r.get('comments')) and isinstance(r.get('head'), str)
 
 
+COMMAND_MALFORMED = 'command-malformed'
+
+
+def _valid_command_malformed(r):
+    """The dispatcher's answer to the commands a trusted user wrote almost in the form devloop
+    accepts, and that it did not apply (#899, ``commandform.near_miss``): the ids of the
+    comments it answers, each once."""
+    return _comment_ids(r.get('comments'))
+
+
 def _valid_authorize(a):
     """The dispatcher's record of a ``/devloop authorize`` (#607): the comment of the command,
     its author and time, the outcome, the priority ('' without one) and, for an authorization,
@@ -1067,7 +1097,7 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'advisory': _valid_advisory, 'story': _valid_story, 'pin': _valid_pin,
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
           'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
-          FIX_IGNORED: _valid_fix_ignored,
+          FIX_IGNORED: _valid_fix_ignored, COMMAND_MALFORMED: _valid_command_malformed,
           # The implementer of an issue (P12-2) and of a PR (P12-6) and the reviewers (P12-3)
           # of ADR 0012.
           AGENT_CHOICE: lambda r: (valid_agent_choice(r) or valid_reviewer_choice(r)
@@ -1419,6 +1449,20 @@ def render_fix_ignored(record, by, language=ENGLISH):
     return publishable(
         dispatcher_header() + '\n' + t('fix_ignored_title', sha=record['head'][:12]) + '\n\n'
         + t('fix_ignored_text', lines=lines) + '\n', FIX_IGNORED, record)
+
+
+def render_command_malformed(found, language=ENGLISH):
+    """The dispatcher's answer to the commands a trusted user wrote almost in the form devloop
+    accepts (#899), ``found``: ``{comment, by, form}`` oldest first, ``form`` the form
+    accepted. A ``command-malformed`` marker names their comments: each is answered once.
+    ``language``: the project's, of the readable text."""
+    t = TEXTS.texts(language)
+    lines = '\n'.join(t('malformed_line', comment=f['comment'], by=f['by'], form=f['form'])
+                      for f in found)
+    return publishable(
+        dispatcher_header() + '\n' + t('malformed_title') + '\n\n' + lines + '\n\n'
+        + t('malformed_text') + '\n', COMMAND_MALFORMED,
+        {'comments': [f['comment'] for f in found]})
 
 
 def render_preflight(record, head, note='', refused=(), language=ENGLISH):

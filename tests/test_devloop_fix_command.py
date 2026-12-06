@@ -164,8 +164,10 @@ class TrustedUserTests(Case):
     def test_a_command_without_a_request_is_ignored(self):
         d = self.make()
         self.gh.say('brushtyler', '/devloop fix')
-        self.assertEqual([a.kind for a in self.planned(d)], ['review'])
+        # Not applied, and answered once with its form (#899): the review goes on.
+        self.assertEqual([a.kind for a in self.planned(d)], ['command_malformed', 'review'])
         self.assertTrue(self.ignored('malformed'))
+        self.assertEqual(d.snapshot().prs[0].fix_requests, [])
 
     def test_not_applied_to_a_ready_or_parked_pr(self):
         for label in ('agent:ready-to-merge', 'agent:needs-operator', 'agent:needs-supervisor'):

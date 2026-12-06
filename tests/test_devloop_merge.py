@@ -390,8 +390,11 @@ class AutoTests(Case):
     def test_a_hold_without_a_reason_is_ignored(self):
         d = self.make(AUTO)
         self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold')
-        self.assertEqual([a.kind for a in d.tick()], ['merge'])
+        # Not applied, and answered once with its form (#899): the merge goes on.
+        self.assertEqual([a.kind for a in d.tick()], ['command_malformed', 'merge'])
         self.assertTrue(any('malformed' in line for line in self.logs))
+        (answer,) = [body for _, body in self.gh.comments if 'command-malformed' in body]
+        self.assertIn('`/devloop hold <reason>`', answer)
 
     def test_a_hold_written_after_the_snapshot_stops_the_merge(self):
         d = self.make(AUTO)
