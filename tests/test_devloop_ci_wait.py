@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from devloop import config, markdown, review
 from devloop.dispatcher import Dispatcher
-from devloop.github import GitHub, GitHubError
+from devloop.github import GitHub, GitHubError, GitHubPlanUnavailable
 from devloop.planning import Action, ci_joins_round, counted_rounds, plan, round_reasons
 from devloop.review import open_findings
 from devloop.unavailability import iso
@@ -23,6 +23,9 @@ from test_devloop import CFG, SHA2, FakeRunner, FakeWS, finding, fixed, norm, pr
 NOW = 1_795_000_000.0  # the controlled clock: 2026-11-18, any fixed moment will do
 SUITE = (Path('/wt/pr-100-review'), CFG.test_cmd)  # the full suite before a review
 WAITING = f'waiting for CI on {SHA1[:12]}'
+# What `gh api` writes for a feature the plan of the repository does not have (#884).
+PLAN = ('Upgrade to GitHub Pro or make this repository public to enable this feature. '
+        '(HTTP 403)')
 
 
 class CIWaitTests(unittest.TestCase):
@@ -223,14 +226,17 @@ class CIWaitTests(unittest.TestCase):
         self.assertEqual((self.gh.comments, self.gh.labels[100]), ([], {'agent:review'}))
 
     def test_unreadable_required_checks_count_as_none(self):
+        # Since #884 only the 403 of the plan counts as none: any other failure is `unread`
+        # (ExpectedCITests).
         d = self.make(committed=NOW - 6 * 60)
 
         def fail(branch):
-            raise GitHubError('gh api repos/o/r/rules: HTTP 403')
+            raise GitHubPlanUnavailable(f'gh api repos/o/r/rules/branches/main: {PLAN}')
         self.gh.required_checks = fail
         self.assertEqual(self.step(d), ['review'])
         self.assertEqual(self.ws.commands, [SUITE])
-        self.assertTrue(any('the checks main requires not read' in line for line in self.lines))
+        self.assertTrue(any('neither rulesets nor branch protection on main: no required check'
+                            in line for line in self.lines))
 
 
 class ReviewDuringCITests(unittest.TestCase):
@@ -797,6 +803,76 @@ class ExpectedCITests(unittest.TestCase):
                                  ([], {'agent:review'}))
                 self.assertTrue(any('could not be read' in line for line in self.lines))
 
+    def required_fail(self, error):
+        """``required_checks`` raises ``error``; returns the list of its calls."""
+        calls = []
+
+        def fail(branch):
+            calls.append(branch)
+            raise error
+        self.gh.required_checks = fail
+        return calls
+
+    def test_the_403_of_the_plan_counts_as_no_required_check(self):
+        # A private repository on the free plan (#884): the answer is the same at every call,
+        # and the PR goes on with the other evidence.
+        d = self.auto()
+        calls = self.required_fail(
+            GitHubPlanUnavailable(f'gh api repos/o/r/rules/branches/main: {PLAN}'))
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(self.ws.commands, [SUITE])  # no CI expected: the local suite
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        self.assertEqual(self.step(d), ['merge'])
+        self.assertEqual(self.merged(), [(100, SHA1)])
+        # Read once, without retry: not at the later ticks, nor for another head.
+        self.assertEqual(calls, ['main'])
+        self.assertEqual(d._ci_expected(100, 'f' * 40), ())
+        self.assertEqual(calls, ['main'])
+        # Written to the log once, not at each read.
+        self.assertEqual(len([line for line in self.lines if 'plan' in line]), 1)
+        self.assertIn('  the plan of the repository has neither rulesets nor branch protection '
+                      'on main: no required check, not read again', self.lines)
+        # The other evidence is still read.
+        d = self.auto()
+        self.required_fail(GitHubPlanUnavailable(PLAN))
+        self.ws.workflows = dict(WORKFLOW)
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual((self.ws.commands, self.gh.labels[100]), ([], {'agent:review'}))
+        self.assertTrue(any('the workflows `.github/workflows/test.yml` run on' in line
+                            for line in self.lines))
+
+    def test_a_5xx_or_a_timeout_of_the_required_checks_hold_the_promotion(self):
+        for error in ('gh api repos/o/r/rules/branches/main: HTTP 502 Bad Gateway (HTTP 502)',
+                      'gh api repos/o/r/rules/branches/main: timed out after 30s'):
+            with self.subTest(error=error):
+                d = self.auto()
+                calls = self.required_fail(GitHubError(error))
+                self.assertEqual(self.step(d), ['review'])
+                self.assertEqual((self.ws.commands, self.gh.labels[100]),
+                                 ([], {'agent:review'}))
+                [p] = d.snapshot().prs
+                self.assertEqual(p.ci_expected[0], 'unread')
+                self.assertIn('checks required by main', p.ci_expected[1][0])
+                self.assertTrue(any('could not be read' in line and error[-20:] in line
+                                    for line in self.lines))
+                # Read again at the next tick; no promotion, no merge.
+                before = len(calls)
+                self.assertEqual(self.step(d), [])
+                self.assertGreater(len(calls), before)
+                self.assertEqual(self.merged(), [])
+
+    def test_a_403_of_the_permissions_counts_as_unread(self):
+        d = self.auto()
+        reason = ('gh api repos/o/r/rules/branches/main: Resource not accessible by '
+                  'integration (HTTP 403)')
+        self.required_fail(GitHubError(reason))
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual((self.ws.commands, self.gh.labels[100]), ([], {'agent:review'}))
+        self.assertTrue(any('Resource not accessible by integration' in line
+                            for line in self.lines))
+        self.assertEqual(self.step(d), [])
+        self.assertEqual(self.merged(), [])
+
     def test_local_tests_full_do_not_replace_an_expected_ci(self):
         d = self.auto(committed=NOW - 30, local_tests='full')
         self.ws.workflows = dict(WORKFLOW)
@@ -855,6 +931,38 @@ class AdapterTests(unittest.TestCase):
                           ['gh', 'api', 'repos/o/r/branches/main', '--jq']])
         gh = self.make(['', json.dumps({'contexts': None})])
         self.assertEqual(gh.required_checks('main'), [])
+
+    def answers(self, outputs):
+        """A ``GitHub`` whose `gh` answers each ``(returncode, stdout, stderr)`` in turn."""
+        def run(argv, **kw):
+            code, stdout, stderr = outputs.pop(0)
+            return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
+        return GitHub('o/r', run=run)
+
+    def test_the_403_of_the_plan_is_told_from_the_other_errors(self):
+        # #884: the plan refuses both sources of a private repository on the free plan.
+        gh = self.answers([(1, '', f'gh: {PLAN}\n'), (1, '', f'gh: {PLAN}\n')])
+        with self.assertRaises(GitHubPlanUnavailable):
+            gh.required_checks('main')
+        # One source refused by the plan, the other requires checks: they count.
+        gh = self.answers([(1, '', f'gh: {PLAN}\n'), (0, json.dumps({'contexts': ['lint']}), '')])
+        self.assertEqual(gh.required_checks('main'), ['lint'])
+        gh = self.answers([(1, '', f'gh: {PLAN}\n'), (0, json.dumps({'contexts': None}), '')])
+        with self.assertRaises(GitHubPlanUnavailable):
+            gh.required_checks('main')
+        # A 403 of the permissions, a 5xx: errors, not the plan, and never swallowed.
+        for stderr in ('gh: Resource not accessible by integration (HTTP 403)\n',
+                       'gh: Server Error (HTTP 502)\n',
+                       f'gh: {PLAN[:-len(" (HTTP 403)")]} (HTTP 404)\n'):
+            with self.subTest(stderr=stderr):
+                gh = self.answers([(1, '', stderr)])
+                with self.assertRaises(GitHubError) as caught:
+                    gh.required_checks('main')
+                self.assertNotIsInstance(caught.exception, GitHubPlanUnavailable)
+        gh = self.answers([(0, '', ''), (1, '', 'gh: Server Error (HTTP 500)\n')])
+        with self.assertRaises(GitHubError) as caught:
+            gh.required_checks('main')
+        self.assertNotIsInstance(caught.exception, GitHubPlanUnavailable)
 
     def test_the_commits_of_a_pr(self):
         gh = self.make([f'{{"sha": "{SHA2}"}}\n{{"sha": "{SHA1}"}}\n'])

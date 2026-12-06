@@ -77,6 +77,12 @@ _HTTP_STATUS = re.compile(r'\bHTTP (\d{3})\b')
 _UNPROCESSABLE = re.compile(r'\(HTTP 422\)')
 _ALREADY = re.compile(r'\balready(?:\b|_exists\b)', re.IGNORECASE)
 _NOT_SENT = re.compile(r'\bdial tcp\b|\berror connecting to\b|\bTLS handshake\b')
+# GitHub's refusal of a feature the plan of the repository does not have (#884): a 403 whose
+# message asks to upgrade, as for the rulesets and the branch protection of a private repository
+# on the free plan. A 403 for any other cause (the permissions of the token) is not one.
+_FORBIDDEN = re.compile(r'\(HTTP 403\)')
+_PLAN = re.compile(r'Upgrade to GitHub Pro or make this repository public to enable this '
+                   r'feature')
 # The exit codes of coreutils ``timeout`` once it stopped its command (#397): 124 after SIGTERM,
 # 137 (128 + 9) after SIGKILL.
 _TIMED_OUT = (124, 137)
@@ -98,6 +104,12 @@ class GitHubDuplicate(GitHubError):
     (Unprocessable Entity) that says so, and nothing was written. ``add_blocked_by`` raises it
     only then: any other failure (a 422 for another cause, 403, 5xx, a timeout) proves no
     duplicate."""
+
+
+class GitHubPlanUnavailable(GitHubError):
+    """GitHub answered 403 because the plan of the repository does not have the feature asked
+    for (#884): "Upgrade to GitHub Pro or make this repository public to enable this feature".
+    An explicit answer, unlike a failed call or a 403 for the permissions of the token."""
 
 
 class GitHubUncertain(GitHubError):
@@ -261,6 +273,8 @@ class GitHub:
             error = GitHubNotFound
         elif write and _uncertain(stderr):
             error = GitHubUncertain
+        elif _FORBIDDEN.search(stderr) and _PLAN.search(stderr):
+            error = GitHubPlanUnavailable
         else:
             error = GitHubError
         raise error(f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}')
@@ -790,16 +804,29 @@ class GitHub:
     def required_checks(self, branch):
         """The names of the checks required on ``branch`` (#263): those of the
         ``required_status_checks`` rules of the rulesets that apply to it, and the contexts of
-        its classic branch protection, sorted and without repetitions."""
+        its classic branch protection, sorted and without repetitions.
+
+        A source that the plan of the repository does not have (#884) requires nothing: when
+        neither requires a check and one of them is refused so, it raises
+        ``GitHubPlanUnavailable``. Any other failure raises ``GitHubError``."""
         name = quote(branch)
-        rules = self._json_lines('api', '--paginate',
-                                 f'repos/{self.repo}/rules/branches/{name}?per_page=100',
-                                 '--jq', '.[] | select(.type == "required_status_checks") '
-                                         '| .parameters.required_status_checks[] | {context}')
-        found = {rule['context'] for rule in rules if rule.get('context')}
-        protection = self._json('api', f'repos/{self.repo}/branches/{name}',
-                                '--jq', '{contexts: .protection.required_status_checks.contexts}')
-        found.update(c for c in (protection or {}).get('contexts') or () if c)
+        found, plan = set(), None
+        try:
+            rules = self._json_lines('api', '--paginate',
+                                     f'repos/{self.repo}/rules/branches/{name}?per_page=100',
+                                     '--jq', '.[] | select(.type == "required_status_checks") '
+                                             '| .parameters.required_status_checks[] | {context}')
+            found.update(rule['context'] for rule in rules if rule.get('context'))
+        except GitHubPlanUnavailable as exc:
+            plan = exc
+        try:
+            protection = self._json('api', f'repos/{self.repo}/branches/{name}', '--jq',
+                                    '{contexts: .protection.required_status_checks.contexts}')
+            found.update(c for c in (protection or {}).get('contexts') or () if c)
+        except GitHubPlanUnavailable as exc:
+            plan = plan or exc
+        if plan is not None and not found:
+            raise plan
         return sorted(found)
 
     # Writes --------------------------------------------------------------

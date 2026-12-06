@@ -305,7 +305,9 @@ class CI(Protocol):
 
     def required_checks(self, branch):
         """The names of the checks that the rulesets and the branch protection of ``branch``
-        require, sorted (#263); empty when none does."""
+        require, sorted (#263); empty when none does. Raises ``GitHubPlanUnavailable`` when
+        none does because the plan of the repository has neither (#884), any other
+        ``GitHubError`` when they cannot be read."""
 
 
 @runtime_checkable
