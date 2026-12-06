@@ -2418,7 +2418,9 @@ di un turno già riuscito è fallito con `ENOSPC` copiando l'indice del worktree
   dell'utente degli agent direttamente sotto `/tmp` non modificata da più di 7 giorni, senza
   seguire link. Sono avvisi (`ATTENZIONE`): il codice di uscita non cambia;
 - **`clean-agent-tmp.sh` toglie le cache** dell'utente degli agent: solo le directory `jest_*` e
-  `*-compile-cache*` direttamente sotto `/tmp`, di `AGENT_USER`, senza seguire link. Si ferma,
+  `*-compile-cache*` direttamente sotto `/tmp`, di `AGENT_USER`, senza seguire link; i nomi
+  restano delimitati da NUL fino alla cancellazione, e ognuno si verifica di nuovo prima di
+  toglierlo (un nome con un a capo resta una voce sola). Si ferma,
   senza togliere nulla, se il progetto non è nella manutenzione dell'host, se il servizio non è
   fermo o se un processo di `AGENT_USER` è in corso (un turno, un comando dei test), e quando non
   riesce ad accertarlo. `AGENT_USER` è di un solo progetto (gli script si fermano se un'altra

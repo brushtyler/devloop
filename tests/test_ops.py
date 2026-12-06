@@ -11053,13 +11053,14 @@ class SharedTmpTests(OpsTestCase):
         # The old ones (more than 7 days): directories only, of the user, not a link, whatever
         # the name; the caches: only the directories jest_* and *-compile-cache*, of any age.
         shared_tmp(self.host_root)
+        # Each one terminated by NUL (R2-1 of PR #868).
         done = self.lib('shared_tmp_dirs "$1" 7', ME)
-        self.assertEqual((done.returncode, done.stdout.splitlines()),
-                         (0, ['/tmp/jest_0a1b', '/tmp/pr12-pg.x']))
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, '/tmp/jest_0a1b\0/tmp/pr12-pg.x\0'))
         done = self.lib('shared_tmp_dirs "$1"', ME)
-        self.assertEqual((done.returncode, done.stdout.splitlines()),
-                         (0, ['/tmp/jest_0a1b', '/tmp/node-compile-cache',
-                              '/tmp/v8-compile-cache-1000']))
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, '/tmp/jest_0a1b\0/tmp/node-compile-cache\0'
+                             '/tmp/v8-compile-cache-1000\0'))
         # Another user's are not the agent user's.
         other = 'root' if ME != 'root' else 'daemon'
         self.assertEqual(self.lib('shared_tmp_dirs "$1"', other).stdout, '')
@@ -11074,8 +11075,10 @@ class SharedTmpTests(OpsTestCase):
         # The message of each old directory, as check-host.sh composes it: the lines of
         # shared_tmp_dirs with the days and the cleanup.
         text = (OPS / 'host/check-host.sh').read_text(encoding='utf-8')
-        self.assertIn('tmp_old=$(shared_tmp_dirs "$AGENT_USER" "$SHARED_TMP_MAX_DAYS")', text)
-        self.assertIn('warn "$entry è una directory di $AGENT_USER non modificata da più di '
+        self.assertIn("mapfile -d '' tmp_old < <(shared_tmp_dirs \"$AGENT_USER\" "
+                      '"$SHARED_TMP_MAX_DAYS")', text)
+        self.assertIn('warn "$(shared_tmp_shown "$entry") è una directory di $AGENT_USER non '
+                      'modificata da più di '
                       '$SHARED_TMP_MAX_DAYS giorni: un residuo dei turni o dei loro test; le cache '
                       '(${AGENT_TMP_CACHES[*]}) le toglie clean-agent-tmp.sh a loop fermo, il resto '
                       "l'operatore ($CLEAN_AGENT_TMP)\"", text)
@@ -11135,6 +11138,59 @@ class SharedTmpTests(OpsTestCase):
         done = self.clean()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn(f'  ok: nessuna cache di {ME} in /tmp\n', done.stdout)
+
+    def test_clean_does_not_split_a_name_with_a_newline(self):
+        # Finding R2-1 of PR #868: a directory of the agent user named "jest_cache\nvictim" must
+        # stay one entry. Read line by line it gave also "victim", relative to the / of the
+        # script, and a directory there, of anyone, went away. Now the names stay delimited by
+        # NUL up to the removal, and each one is checked again before it.
+        tmp = self.host_root / 'tmp'
+        tmp.mkdir(parents=True)
+        cache = tmp / 'jest_cache\nvictim'
+        cache.mkdir()
+        (cache / 'entry').write_text('cache\n')
+        victim = Path(self.lib('host_path victim').stdout)
+        victim.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, victim, ignore_errors=True)
+        (victim / 'sentinel').write_text('stays\n')
+        done = self.lib('shared_tmp_dirs "$1" | od -An -c', ME)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), ['/', 't', 'm', 'p', '/', 'j', 'e', 's', 't', '_',
+                                               'c', 'a', 'c', 'h', 'e', '\\n', 'v', 'i', 'c',
+                                               't', 'i', 'm', '\\0'])
+        done = self.clean('--dry-run')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.count('[dry-run] rm '), 1)
+        self.assertIn(f"  [dry-run] rm -rf --one-file-system -- $'{tmp}/jest_cache\\nvictim'\n",
+                      done.stdout)
+        done = self.clean()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((victim / 'sentinel').read_text(), 'stays\n')
+        self.assertEqual(self.remaining(), [])
+
+    def test_each_entry_is_checked_again_before_the_removal(self):
+        # What shared_tmp_dirs gives, clean-agent-tmp.sh checks again (shared_tmp_is_cache): a
+        # directory directly under /tmp, not a link, of the agent user, with the name of a cache.
+        shared_tmp(self.host_root)
+        (self.host_root / 'tmp' / 'jest_cache\nvictim').mkdir()
+        (self.host_root / 'tmp' / 'jest_..').mkdir()
+        check = 'shared_tmp_is_cache "$1" "$2"'
+        for entry in ('/tmp/jest_0a1b', '/tmp/node-compile-cache', '/tmp/v8-compile-cache-1000',
+                      '/tmp/jest_cache\nvictim', '/tmp/jest_..'):
+            with self.subTest(entry=entry):
+                self.assertEqual(self.lib(check, ME, entry).returncode, 0)
+        other = 'root' if ME != 'root' else 'daemon'
+        self.assertEqual(self.lib(check, other, '/tmp/jest_0a1b').returncode, 1)
+        for entry in ('/tmp/pr12-pg.x', '/tmp/jest_link', '/tmp/jest_file', '/tmp/jest_missing',
+                      '/tmp/jest_0a1b/outside', '/tmp/jest_0a1b/', '/tmp/', '/tmp', 'jest_0a1b',
+                      'victim', '/keep', '/tmp/../keep', '/tmp/jest_0a1b/..', ''):
+            with self.subTest(entry=entry):
+                self.assertEqual(self.lib(check, ME, entry).returncode, 1)
+        # In the messages, a name with a newline stays on one line.
+        self.assertEqual(self.lib('shared_tmp_shown "$1"', '/tmp/jest_cache\nvictim').stdout,
+                         "$'/tmp/jest_cache\\nvictim'")
+        self.assertEqual(self.lib('shared_tmp_shown "$1"', '/tmp/jest_0a1b').stdout,
+                         '/tmp/jest_0a1b')
 
     def test_clean_stops_without_the_conditions(self):
         shared_tmp(self.host_root)

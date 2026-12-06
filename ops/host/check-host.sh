@@ -1265,14 +1265,15 @@ fi
 if [ -d "$(host_path "$SHARED_TMP")" ]; then
     if ! user_exists "$AGENT_USER"; then
         say "  $AGENT_USER non esiste: nessuna sua directory in $SHARED_TMP da verificare"
-    elif ! tmp_old=$(shared_tmp_dirs "$AGENT_USER" "$SHARED_TMP_MAX_DAYS"); then
+    elif ! mapfile -d '' tmp_old < <(shared_tmp_dirs "$AGENT_USER" "$SHARED_TMP_MAX_DAYS") \
+        || ! wait "$!"; then
         warn "le directory di $AGENT_USER in $SHARED_TMP non si leggono (find)"
-    elif [ -z "$tmp_old" ]; then
+    elif [ "${#tmp_old[@]}" = 0 ]; then
         ok "nessuna directory di $AGENT_USER in $SHARED_TMP non modificata da più di $SHARED_TMP_MAX_DAYS giorni"
     else
-        while IFS= read -r entry; do
-            warn "$entry è una directory di $AGENT_USER non modificata da più di $SHARED_TMP_MAX_DAYS giorni: un residuo dei turni o dei loro test; le cache (${AGENT_TMP_CACHES[*]}) le toglie clean-agent-tmp.sh a loop fermo, il resto l'operatore ($CLEAN_AGENT_TMP)"
-        done <<<"$tmp_old"
+        for entry in "${tmp_old[@]}"; do
+            warn "$(shared_tmp_shown "$entry") è una directory di $AGENT_USER non modificata da più di $SHARED_TMP_MAX_DAYS giorni: un residuo dei turni o dei loro test; le cache (${AGENT_TMP_CACHES[*]}) le toglie clean-agent-tmp.sh a loop fermo, il resto l'operatore ($CLEAN_AGENT_TMP)"
+        done
     fi
 fi
 

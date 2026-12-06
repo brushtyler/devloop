@@ -70,19 +70,25 @@ fi
 step "Cache di $AGENT_USER in $SHARED_TMP: ${AGENT_TMP_CACHES[*]}"
 if ! user_exists "$AGENT_USER"; then
     say "  nessuna: $AGENT_USER non esiste"
-elif ! caches=$(shared_tmp_dirs "$AGENT_USER"); then
+elif ! mapfile -d '' caches < <(shared_tmp_dirs "$AGENT_USER") || ! wait "$!"; then
     die "le directory di $AGENT_USER in $SHARED_TMP non si leggono (find): nulla è stato tolto"
-elif [ -z "$caches" ]; then
+elif [ "${#caches[@]}" = 0 ]; then
     ok "nessuna cache di $AGENT_USER in $SHARED_TMP"
 else
-    while IFS= read -r entry; do
-        # Solo una directory, non un link: rm -rf toglie i link che trova dentro, non ciò a cui
-        # portano, e --one-file-system non scende in un altro filesystem montato lì sotto.
-        path=$(host_path "$entry")
-        if [ -d "$path" ] && ! [ -L "$path" ]; then
-            run rm -rf --one-file-system -- "$path" || fail "$entry non si toglie del tutto"
+    # Le voci restano delimitate da NUL fino a rm: un nome con un a capo è una voce sola, non
+    # anche un percorso relativo a / (R2-1 della PR #868). Ognuna si verifica di nuovo prima di
+    # toglierla: una cache direttamente sotto SHARED_TMP, una directory e non un link, di
+    # AGENT_USER. rm -rf toglie i link che trova dentro, non ciò a cui portano, e
+    # --one-file-system non scende in un altro filesystem montato lì sotto.
+    for entry in "${caches[@]}"; do
+        shown=$(shared_tmp_shown "$entry")
+        if ! shared_tmp_is_cache "$AGENT_USER" "$entry"; then
+            fail "$shown non è più una cache di $AGENT_USER direttamente sotto $SHARED_TMP (una directory, non un link): non si toglie"
+            continue
         fi
-    done <<<"$caches"
+        shared_tmp_path "$entry"
+        run rm -rf --one-file-system -- "$SHARED_TMP_PATH" || fail "$shown non si toglie del tutto"
+    done
 fi
 usage_after=$(shared_tmp_usage) && say "  $SHARED_TMP: ${usage_after% *}, occupazione ${usage_after##* }%"
 

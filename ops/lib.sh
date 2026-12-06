@@ -398,32 +398,66 @@ shared_tmp_usage() {
     printf '%s\n' "$out"
 }
 
+# AGENT_TMP_CACHE_NAMES: AGENT_TMP_CACHES come test di find, ( -name P1 -o -name P2 ... ).
+AGENT_TMP_CACHE_NAMES=('(')
+for _pattern in "${AGENT_TMP_CACHES[@]}"; do
+    [ "${#AGENT_TMP_CACHE_NAMES[@]}" = 1 ] || AGENT_TMP_CACHE_NAMES+=(-o)
+    AGENT_TMP_CACHE_NAMES+=(-name "$_pattern")
+done
+AGENT_TMP_CACHE_NAMES+=(')')
+unset _pattern
+
 # shared_tmp_dirs USER [DAYS]: le directory di USER direttamente sotto SHARED_TMP, mai un link né
-# ciò a cui porta, come le nominano i messaggi, una per riga e in ordine; con DAYS solo quelle non
-# modificate da più di DAYS giorni, altrimenti solo le cache AGENT_TMP_CACHES. Nulla se
-# SHARED_TMP non c'è; 1 se find non riesce a leggerla.
+# ciò a cui porta, come le nominano i messaggi, ciascuna terminata da NUL e in ordine: un nome può
+# contenere un a capo, e una riga per voce ne farebbe più percorsi (R2-1 della PR #868). Con DAYS
+# solo quelle non modificate da più di DAYS giorni, altrimenti solo le cache AGENT_TMP_CACHES.
+# Nulla se SHARED_TMP non c'è; 1 se find non riesce a leggerla. Si legge con mapfile -d ''.
 shared_tmp_dirs() {
-    local user=$1 days=${2:-} dir entry pattern
+    local user=$1 days=${2:-} dir entry
     local -a test=() found=()
     dir=$(host_path "$SHARED_TMP")
     [ -d "$dir" ] && ! [ -L "$dir" ] || return 0
     if [ -n "$days" ]; then
         test=(-mmin "+$((days * 1440))")
     else
-        test=('(')
-        for pattern in "${AGENT_TMP_CACHES[@]}"; do
-            [ "${#test[@]}" = 1 ] || test+=(-o)
-            test+=(-name "$pattern")
-        done
-        test+=(')')
+        test=("${AGENT_TMP_CACHE_NAMES[@]}")
     fi
     mapfile -d '' found < <(find -P "$dir" -mindepth 1 -maxdepth 1 -type d -user "$user" \
         "${test[@]}" -print0 2>/dev/null)
     wait "$!" || return 1
     [ "${#found[@]}" -gt 0 ] || return 0
     while IFS= read -r -d '' entry; do
-        printf '%s\n' "$SHARED_TMP/${entry##*/}"
+        printf '%s\0' "$SHARED_TMP/${entry##*/}"
     done < <(printf '%s\0' "${found[@]}" | LC_ALL=C sort -z)
+}
+
+# shared_tmp_path ENTRY: il percorso sul disco di ENTRY, una voce di shared_tmp_dirs, in
+# SHARED_TMP_PATH. Non con $(host_path …): la sostituzione toglierebbe gli a capo finali del nome.
+shared_tmp_path() { SHARED_TMP_PATH=${OPS_HOST_ROOT:-}$1; }
+
+# shared_tmp_is_cache USER ENTRY: ENTRY, una voce di shared_tmp_dirs, è ancora una cache di USER
+# da togliere: un nome AGENT_TMP_CACHES direttamente sotto SHARED_TMP (senza / né . o ..), una
+# directory e non un link, di USER. clean-agent-tmp.sh lo verifica prima di ogni rm.
+shared_tmp_is_cache() {
+    local user=$1 entry=$2 name found
+    [[ $entry == "$SHARED_TMP"/?* ]] || return 1
+    name=${entry#"$SHARED_TMP"/}
+    [[ $name != */* && $name != . && $name != .. ]] || return 1
+    shared_tmp_path "$entry"
+    [ -d "$SHARED_TMP_PATH" ] && ! [ -L "$SHARED_TMP_PATH" ] || return 1
+    found=$(find -P "$SHARED_TMP_PATH" -maxdepth 0 -type d -user "$user" \
+        "${AGENT_TMP_CACHE_NAMES[@]}" -printf x 2>/dev/null) || return 1
+    [ "$found" = x ]
+}
+
+# shared_tmp_shown ENTRY: ENTRY per i messaggi, citata come la cita bash ($'…') se contiene un
+# carattere di controllo, come un a capo, che altrimenti spezzerebbe la riga.
+shared_tmp_shown() {
+    if [[ $1 == *[[:cntrl:]]* ]]; then
+        printf '%q' "$1"
+    else
+        printf '%s' "$1"
+    fi
 }
 
 # Le skill di sistema di codex (#743): codex le installa in ~/.codex/skills/.system alla prima
