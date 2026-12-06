@@ -1123,10 +1123,29 @@ ops_path_problem() {
 # OPS_PATH_HELP: come correggere un PATH rifiutato da ops_path_problem.
 OPS_PATH_HELP="ogni componente deve essere una directory assoluta, perché git e le CLI lanciati nel worktree risolverebbero lì un componente relativo o vuoto (#738)"
 
+# ops_refuse_command_project FILE: si ferma se FILE è il file di progetto del comando devloop
+# (DEVLOOP_PROJECTS_DIR/params-<progetto>.env, da ops/host/devloop-command-project, #588), che
+# ha lo stesso schema di nome dei parametri dell'installazione ma non è uno script di shell: il
+# comando lo legge riga per riga, e caricarlo con '.' eseguirebbe i suoi valori con spazi (#785).
+# Lo riconosce dalla prima riga del template, senza eseguirlo, e nomina il file giusto: con
+# WATCHDOG_OPS_DIR nel file, anche la copia di root dei parametri del progetto.
+ops_refuse_command_project() {
+    local first='' line copy=''
+    { IFS= read -r first <"$1"; } 2>/dev/null || true
+    [[ $first == "# Un progetto del comando devloop dell'host (ops/host/devloop-command-project"* ]] \
+        || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in WATCHDOG_OPS_DIR=/*) copy=${line#*=} ;; esac
+    done <"$1"
+    [[ $copy =~ ^/[A-Za-z0-9._/-]*$ ]] && copy=", o la sua copia di root $copy/params.env" || copy=
+    die "$1 è il file di progetto del comando devloop (ops/host/devloop-command-project, #588), che si legge e non si esegue: non sono i parametri dell'installazione. Passare a --params i parametri del progetto: ops/params.env del checkout o la sua copia per progetto (ops/params-<progetto>.env)$copy; mai DEVLOOP_PROJECTS_DIR/params-<progetto>.env (#785)"
+}
+
 # Legge params.env, completa i valori derivati e li controlla: finiscono in sudoers e in
 # un'unità systemd, quindi si accettano solo forme note.
 ops_load_params() {
     [ -f "$PARAMS_FILE" ] || die "manca $PARAMS_FILE: copiare ops/params.env.example in ops/params.env e adattarlo"
+    ops_refuse_command_project "$PARAMS_FILE"
     set -a
     # shellcheck disable=SC1090
     . "$PARAMS_FILE"

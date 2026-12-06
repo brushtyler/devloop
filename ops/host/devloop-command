@@ -1531,8 +1531,17 @@ half_failed() {
     rdie "role $action $target interrotto: $1. Passi fatti:${steps:- nessuno}. Copia dell'overlay di prima: $backup. Nessun ripristino automatico: per il recupero a mano, o per tornare alla CLI di prima, ops/README.md, \"$ROLE_SECTION\""
 }
 
+# overlay_acl_copy DA A: copia su A l'ACL di DA, con le voci che danno agli utenti dei ruoli la
+# lettura dell'overlay (#885). Senza getfacl sull'host non c'è ACL da copiare: 0.
+overlay_acl_copy() {
+    local acl
+    command -v getfacl >/dev/null || return 0
+    acl=$(getfacl -p -- "$1") && printf '%s\n' "$acl" | setfacl --set-file=- -- "$2"
+}
+
 # overlay_change OPERAZIONE [ARGOMENTI...]: salva la copia dell'overlay (in backup), poi lo
-# cambia con overlay_tool, da un temporaneo accanto con il suo proprietario e il suo modo.
+# cambia con overlay_tool, da un temporaneo accanto con il suo proprietario, il suo modo e la
+# sua ACL (#885).
 overlay_change() {
     local tmp out
     backup="$overlay.role-$(date -u +%Y%m%dT%H%M%SZ)-$action-$target.bak"
@@ -1543,6 +1552,7 @@ overlay_change() {
         || rdie "non scrivo in $STATE_PATH: l'overlay resta com'era (copia: $backup)"
     if out=$(overlay_tool "$1" "$overlay" "$target" "$tmp" "${@:2}") \
         && chown --reference="$overlay" -- "$tmp" && chmod --reference="$overlay" -- "$tmp" \
+        && overlay_acl_copy "$overlay" "$tmp" \
         && mv -f -T -- "$tmp" "$overlay"; then
         return 0
     fi

@@ -7468,8 +7468,9 @@ fi
         - ``systemctl stop`` waits for the simulated action (``self.action``, "running") to end
           and says how it found it; ``is-active`` fails with ``self.tmp/inactive``."""
         self.roles_project(name)
-        # The real chown (the overlay keeps its owner, the user of the tests) and mkdir.
-        for real in ('chown', 'mkdir'):
+        # The real chown (the overlay keeps its owner, the user of the tests), setfacl (and its
+        # ACL, #885) and mkdir.
+        for real in ('chown', 'setfacl', 'mkdir'):
             (self.bin / real).unlink()
         self.box = self.rest.parent
         for sub in ('heartbeat', 'to-supervisor/done', 'to-coordinator/done', 'to-operator/done'):
@@ -7947,6 +7948,51 @@ esac''')
         done = self.role('disable', 'coordinator')
         self.assertEqual(done.returncode, 2)
         self.assertIn('dopo devloop --project widget resume, ripetere', done.stderr)
+
+    def test_role_disable_enable_and_switch_keep_the_acl_of_the_overlay(self):
+        # #885: the rewrite of the overlay copied only its owner and mode, and lost the ACL
+        # entry that lets the users of the roles read it: supervisor-token.py then failed.
+        getfacl, setfacl = shutil.which('getfacl'), shutil.which('setfacl')
+        if getfacl is None or setfacl is None:
+            self.skipTest('getfacl or setfacl is not installed (package acl)')
+        self.role_project()
+        (self.bin / 'getfacl').unlink(missing_ok=True)  # the real one, as setfacl
+        if subprocess.run([setfacl, '-m', f'u:{ME}:r--', str(self.overlay)],
+                          capture_output=True).returncode != 0:
+            self.skipTest('the file system of the temporary directory has no ACLs')
+
+        def acl():
+            return subprocess.run([getfacl, '-p', '--omit-header', str(self.overlay)],
+                                  capture_output=True, text=True, check=True).stdout
+
+        before = acl()
+        self.assertIn(f'user:{ME}:r--', before)
+        done = self.role('disable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
+        self.assertEqual(acl(), before)
+        done = self.role('enable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
+        self.assertEqual(acl(), before)
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.table('supervisor')['kind'], 'codex')
+        self.assertEqual(acl(), before)
+
+    def test_role_disable_without_the_acl_of_the_overlay_changes_nothing(self):
+        # #885: a copy of the ACL that fails stops the command as chown and chmod do.
+        self.role_project()
+        self.shim('getfacl', f'echo "user::rw-"\necho "user:{ME}:r--"\necho "group::---"\n'
+                             'echo "mask::r--"\necho "other::---"')
+        self.shim('setfacl', 'echo "setfacl: operazione non permessa" >&2\nexit 1')
+        done = self.role('disable', 'coordinator')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("l'overlay non si cambia", done.stderr)
+        self.assertIn('resta com', done.stderr)
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(list(self.state_dir.glob('.config.local.toml.role-*')), [])
+        self.assertEqual(self.mutating_calls(), [])
 
     def test_role_enable_with_cli_and_model_keeps_the_rest_of_the_saved_table(self):
         # Finding R1-3 of PR #772: enable restores the table disable saved, and --cli and
@@ -13061,6 +13107,38 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
             with self.subTest(args=args):
                 self.assertEqual(self.mailbox('supervisor', *args).returncode, 2)
 
+    def test_the_project_file_of_the_devloop_command_is_refused_before_it_runs(self):
+        # #785: the file of the devloop command, DEVLOOP_PROJECTS_DIR/params-<project>.env, is
+        # read line by line by the command, never run. Passed to --params, ops_load_params
+        # stops before sourcing it, and names the parameters of the installation instead. A
+        # fake '-C' in the PATH records whether the line of LAUNCHER_CMD ran as a command.
+        ran = self.tmp / 'ran'
+        self.shim('-C', f': > {shlex.quote(str(ran))}')
+        watchdog = self.tmp / 'lib' / 'devloop-role-watchdog-widget'
+        project = self.tmp / 'params-widget.env'
+        project.write_text(render('host/devloop-command-project', {
+            'DEVLOOP_USER': 'devloop-widget', 'DEVLOOP_CLONE': str(self.tmp / 'clone'),
+            'DEVLOOP_PATH': '/usr/bin:/bin',
+            'LAUNCHER_CMD': f'/usr/bin/env -C {self.tmp / "clone"} /usr/bin/python3 launcher',
+            'SERVICE_NAME': 'devloop@widget', 'COORDINATION_DIR': str(self.box),
+            'STATE_PATH': str(self.tmp / 'state'), 'MAINTENANCE_TIMEOUT': '7200',
+            'MAINTENANCE_ACK_TIMEOUT': '300', 'SUPERVISOR_USER': FAKE_SUPERVISOR,
+            'COORDINATOR_USER': FAKE_COORDINATOR, 'WATCHDOG_OPS_DIR': str(watchdog),
+            'ROLES_CHECKOUT': ''}))
+        done = self.mailbox('root', 'send', '--to', 'supervisor', text='una nota\n',
+                            params=project)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertFalse(ran.exists(), done.stderr)
+        self.assertNotIn('command not found', done.stderr)
+        self.assertIn(f'{project} è il file di progetto del comando devloop', done.stderr)
+        self.assertIn('ops/params.env del checkout o la sua copia per progetto '
+                      '(ops/params-<progetto>.env)', done.stderr)
+        self.assertIn(f'{watchdog}/params.env', done.stderr)
+        self.assertEqual(self.messages('to-supervisor'), [])
+        # The parameters of the installation still load, with or without a header comment.
+        self.assertEqual(self.mailbox('root', 'send', '--to', 'supervisor',
+                                      text='una nota\n').returncode, 0)
+
     def test_send_shows_the_public_name_only_with_the_whole_message(self):
         # The atomic publication, watched while it writes: the code of the script runs here with
         # every write split in two, and between the halves (and after) no file of the box with
@@ -16002,7 +16080,14 @@ class RoleRunbookTests(unittest.TestCase):
         channel = host.split('## Channel, watching and startup')[1].split(' ## ')[0]
         for phrase in ('When the operator explicitly asks you, in this session',
                        'sudo bash <checkout>/ops/host/mailbox.sh --params <parametri> send --to',
-                       'You never use `list`, `show`, `done` or `read`', 'never read its messages'):
+                       'You never use `list`, `show`, `done` or `read`', 'never read its messages',
+                       # #785: which file --params wants, with the example of a host with more
+                       # projects, and the file of the devloop command it must never be.
+                       '`ops/params.env` of your checkout, or its copy for the project '
+                       '(`ops/params-<project>.env`)',
+                       'Never `DEVLOOP_PROJECTS_DIR/params-<project>.env`',
+                       'sudo bash <checkout>/ops/host/mailbox.sh --params '
+                       '<checkout>/ops/params-widget.env send --to supervisor'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, channel)
 

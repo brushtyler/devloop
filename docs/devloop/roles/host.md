@@ -50,6 +50,18 @@ parameters of that project, from a file:
 sudo bash <checkout>/ops/host/mailbox.sh --params <parametri> send --to <supervisor|coordinator|operator> --file <file>
 ```
 
+`<parametri>` is the file of the parameters of the installation of that project, the one the
+scripts of `ops/` load: `ops/params.env` of your checkout, or its copy for the project
+(`ops/params-<project>.env`) on a host with more projects. Never
+`DEVLOOP_PROJECTS_DIR/params-<project>.env`: it has the same pattern of name, but it is the file
+of the project of the `devloop` command, which the command reads and never runs; `mailbox.sh`,
+like every script that loads the parameters, refuses it before running it (#785). On a host with
+the projects `devloop` and `widget`, a note to the supervisor of `widget`:
+
+```bash
+sudo bash <checkout>/ops/host/mailbox.sh --params <checkout>/ops/params-widget.env send --to supervisor --file <file>
+```
+
 It publishes the message as the roles do, with the group of the roles and a first line with
 `root` and the project, and refuses a text that holds a token or a key. You never use `list`,
 `show`, `done` or `read`: they read messages.
