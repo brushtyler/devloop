@@ -46,7 +46,7 @@ EXPECTED = {
                        'pr_reviews', 'create_pr', 'edit_pr_title', 'edit_pr_body', 'submit_review'],
     ports.CI: ['checks', 'check_details', 'check_runs', 'failed_log', 'job_log', 'job_details',
                'check_annotations', 'rerun_failed_jobs',
-               'commit_date', 'required_checks'],
+               'dispatch_workflow', 'workflow_dispatch_runs', 'commit_date', 'required_checks'],
 }
 # Fakes defined as classes: their methods are compared as the adapter's, unbound.
 FAKE_CLASSES = (FakeGH, SnapshotGH, AcceptanceIssueGH, SnapshotIssueGH, LedgerGH, SnapLedgerGH,

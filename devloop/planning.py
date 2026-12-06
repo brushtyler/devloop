@@ -97,6 +97,9 @@ RECHECK_COMMAND = '/devloop recheck'
 FIX_COMMAND = '/devloop fix'
 # The modes in which devloop merges (#172).
 MERGING = ('strict', 'auto')
+# The states of the final part of the CI (#882, ``PullRequest.final_ci``) in which it has no run
+# on the head: not dispatched, or dispatched and no run past ``[ci] required_timeout_minutes``.
+FINAL_NOT_RUN = ('absent', 'missing')
 # Why a review round does not count (#235): the round before approved a head that the new one
 # differs from only by clean merges of the base branch.
 RESYNC_AFTER_APPROVAL = 'resync_after_approval'
@@ -242,6 +245,13 @@ class PullRequest:
     # evidence that it is (``Dispatcher._ci_expected``), ``()`` when it is not, and then
     # ``none`` counts as a CI absent; None when not read.
     ci_expected: tuple | None = None
+    # The final part of the CI on the head (#882, ``[ci] final_workflow``,
+    # ``Dispatcher._final_ci``), as the snapshot read it wherever it read the checks of the
+    # head: '' when not read or not configured, else ``absent`` (no run, and not dispatched),
+    # ``pending``, ``pass``, ``fail`` or
+    # ``missing`` (dispatched, and no run after ``[ci] required_timeout_minutes``). A pending
+    # or failed one is also in ``checks``.
+    final_ci: str = ''
     # Operator merge (#248): the heads whose ``operator_merge`` notice belongs to the current
     # promotion, the comment id of the notice of the current head (one per head, edited when
     # the head is promoted again), how many promotions the policy records count, and whether
@@ -804,6 +814,11 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
                 # CI re-running on the approved commit: not ready until it passes again. The
                 # recorded approval is replayed from agent:review, without a new review.
                 actions.append(Action('revoke', pr.number, 'CI pending on the approved commit'))
+            elif pr.final_ci in FINAL_NOT_RUN:
+                # The final part of the CI has no run on the approved commit (#882): back to
+                # review, where the promotion dispatches it, or escalates ci_missing.
+                actions.append(Action('revoke', pr.number,
+                                      'the final CI has not run on the approved commit'))
             elif ci_awaited(pr):
                 # No CI on the approved commit, but one is expected (#788): as if pending, back
                 # to review, where the approval waits for it up to [ci]

@@ -765,6 +765,22 @@ class GitHub:
         self._gh('api', '-X', 'POST',
                  f'repos/{self.repo}/actions/runs/{int(run_id)}/rerun-failed-jobs')
 
+    def dispatch_workflow(self, workflow, ref):
+        """Run the workflow of file ``workflow`` with ``workflow_dispatch`` on branch ``ref``
+        (#882): GitHub runs it on the head of the branch. It needs ``actions: write``; a refusal
+        raises ``GitHubError``, and so does an answer that never came, whose outcome is
+        unknown."""
+        self._gh('api', '-X', 'POST',
+                 f'repos/{self.repo}/actions/workflows/{workflow}/dispatches', '-f', f'ref={ref}')
+
+    def workflow_dispatch_runs(self, workflow, sha):
+        """The runs of the workflow of file ``workflow`` started by ``workflow_dispatch`` on
+        commit ``sha`` (#882), as ``{id, status, conclusion, html_url}``."""
+        return self._json_lines('api', '--paginate',
+                                f'repos/{self.repo}/actions/workflows/{workflow}/runs'
+                                f'?head_sha={sha}&event=workflow_dispatch&per_page=100',
+                                '--jq', '.workflow_runs[] | {id, status, conclusion, html_url}')
+
     def commit_date(self, sha):
         """The committer date of commit ``sha``, as GitHub reports it (#263), or None."""
         found = self._json('api', f'repos/{self.repo}/commits/{sha}',
@@ -954,6 +970,19 @@ def run_seconds(run):
     if start is None or end is None:
         return None
     return max(0, int((end - start).total_seconds()))
+
+
+def workflow_run_state(runs):
+    """``(state, run)`` of the most recent of ``runs``, as ``workflow_dispatch_runs`` returns
+    them (#882): ``none`` (and None) without any, ``pending`` while it is not completed,
+    ``fail`` when it completed with a conclusion that fails a check (``cancelled`` included),
+    else ``pass``. A run re-run keeps its id and shows its latest attempt."""
+    if not runs:
+        return 'none', None
+    run = max(runs, key=lambda r: r.get('id') or 0)
+    if run.get('status') != 'completed':
+        return 'pending', run
+    return ('fail' if run.get('conclusion') in _FAILED_CONCLUSIONS else 'pass'), run
 
 
 def job_id(link):

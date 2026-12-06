@@ -31,6 +31,10 @@ Where a method went, when it was not obvious:
 - ``rerun_failed_jobs`` (#200) is in ``CI``: the dispatcher re-runs the failed jobs of a run
   whose failed test modules are not pertinent to the PR, with a token limited to
   ``actions: write``.
+- ``dispatch_workflow`` and ``workflow_dispatch_runs`` (#882) are in ``CI``: with ``[ci]
+  final_workflow`` the dispatcher runs the final part of the CI with ``workflow_dispatch``, with
+  a token limited to ``actions: write``, on the head that meets the conditions of its promotion,
+  and reads the runs of that workflow on the head.
 - ``job_log`` (#300) is in ``CI``: the review and fix prompts summarize the CI of the head, with
   the final lines of ``scripts/run-tests.py`` read from the log of each job.
 - ``job_details`` and ``check_annotations`` (#879) are in ``CI``: a CI failure whose every
@@ -287,6 +291,14 @@ class CI(Protocol):
 
     def rerun_failed_jobs(self, run_id):
         """Re-run the failed jobs of run ``run_id`` (#200); raises ``GitHubError`` if refused."""
+
+    def dispatch_workflow(self, workflow, ref):
+        """Run the workflow of file ``workflow`` with ``workflow_dispatch`` on branch ``ref``
+        (#882); raises ``GitHubError`` if refused or when its outcome is unknown."""
+
+    def workflow_dispatch_runs(self, workflow, sha):
+        """The runs of the workflow of file ``workflow`` started by ``workflow_dispatch`` on
+        commit ``sha`` (#882), as ``{id, status, conclusion, html_url}``."""
 
     def commit_date(self, sha):
         """The committer date of commit ``sha`` as ``YYYY-MM-DDTHH:MM:SSZ``, or None (#263)."""

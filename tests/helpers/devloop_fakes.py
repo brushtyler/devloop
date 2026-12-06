@@ -379,6 +379,19 @@ class FakeGH:
             raise self.rerun_error
         self.reruns = getattr(self, 'reruns', []) + [run_id]
 
+    # The runs of ``workflow_dispatch`` by ``(workflow, sha)`` (#882), and what a dispatch
+    # raises (None: it is accepted, recorded in ``dispatches`` and starts no run by itself).
+    dispatch_runs = {}
+    dispatch_error = None
+
+    def dispatch_workflow(self, workflow, ref):
+        self.dispatches = getattr(self, 'dispatches', []) + [(workflow, ref)]
+        if self.dispatch_error is not None:
+            raise self.dispatch_error
+
+    def workflow_dispatch_runs(self, workflow, sha):
+        return [dict(r) for r in self.dispatch_runs.get((workflow, sha), ())]
+
     # The committer date of every commit, and the checks the base branch requires (#263): an
     # old commit and none by default, so that a head without CI is not waited for.
     committed = '2026-01-01T00:00:00Z'
