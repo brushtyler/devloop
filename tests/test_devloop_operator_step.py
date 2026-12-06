@@ -11,13 +11,14 @@ it; and devloop does not merge a PR that declares it until a trusted user confir
 import dataclasses
 import unittest
 
-from devloop import markdown, operatorstep
+from devloop import hoststep, markdown, operatorstep
+from devloop.acceptance import render_map
 from devloop.context import PROMPT_DIR
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action
 from devloop.schema import load_schema, validate, with_defaults
 from helpers.devloop_fakes import META, FakeGH
-from test_devloop import (CFG, SHA1, FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
+from test_devloop import (CFG, SHA1, SHA2, FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
                           raw_review)
 from test_devloop_merge import AUTO, SUPERVISOR_LOGIN, records
 from test_devloop_operator import GitIdentities, NoticeGH
@@ -91,6 +92,17 @@ class DeclarationTests(unittest.TestCase):
         # A confirmation written before any declaration confirms nothing.
         self.assertFalse(confirmed('', [('confirm', None), ('step', STEP)]))
         self.assertFalse(confirmed('', []))
+
+    def test_a_rewritten_marker_without_its_fix_record_is_never_confirmed(self):
+        # #875: the marker a fix rewrote, whose fix record is not read (deleted, or of an
+        # author not recognised): no confirmation holds, fail-closed.
+        confirmed, rewritten = operatorstep.confirmed, operatorstep.REWRITTEN
+        self.assertFalse(confirmed(rewritten, []))
+        self.assertFalse(confirmed(rewritten, [('confirm', None)]))
+        self.assertFalse(confirmed(rewritten, [('confirm', None), ('confirm', None)]))
+        # Once its record is read, a confirmation after it holds.
+        self.assertFalse(confirmed(rewritten, [('confirm', None), ('step', STEP)]))
+        self.assertTrue(confirmed(rewritten, [('step', STEP), ('confirm', None)]))
 
     def test_the_command_is_the_first_line(self):
         self.assertTrue(operatorstep.confirms(DONE))
@@ -178,6 +190,252 @@ class ImplementTests(unittest.TestCase):
                 self.assertEqual('> ' + STEP in notice, shown)
 
 
+PR_TEXT = 'Perché e come.'
+
+
+def description(meta, language=CFG.language):
+    """The description of PR #100 as devloop opens it (``_pr_request``), with the sections of the
+    declarations of ``meta``."""
+    parts = [PR_TEXT]
+    if meta.get('host_step'):
+        parts.append(hoststep.render_step(meta['host_step'], language))
+    if meta.get('operator_step'):
+        parts.append(operatorstep.render_step(meta['operator_step'], language))
+    parts += [render_map([], language), 'Closes #7']
+    return markdown.publishable('\n\n'.join(parts), 'pr', meta)
+
+
+def raw_pr(body):
+    return {'number': 100, 'title': 't', 'body': body, 'labels': [],
+            'headRefName': 'agent/issue-7', 'headRefOid': SHA1, 'state': 'OPEN',
+            'author': {'login': 'brushtyler'}, 'isCrossRepository': False}
+
+
+class FixDeclarationTests(unittest.TestCase):
+    """A fix that changes or withdraws the declaration says so in its comment, and devloop
+    rewrites the section of the description and the marker it wrote (#875)."""
+
+    def fix(self, before, after, key='operator_step'):
+        """The comment of a fix of PR #100, whose marker declares ``before`` in ``key``, that
+        declares ``after``."""
+        self.gh = FakeGH()
+        # As ``_pr_request`` writes it, with the acceptance map.
+        meta = dict(META, acceptance_map=[], **({key: before} if before else {}))
+        self.gh.any_prs = {100: raw_pr(description(meta))}
+        p = pr(labels=['agent:changes'], reviews=[norm(raw_review('request_changes',
+                                                                  [finding()]))])
+        p.meta = meta
+        self.logs = []
+        Dispatcher(CFG, self.gh, FakeWS(), FakeRunner(dict(fixed(), **{key: after})),
+                   log=self.logs.append)._do_fix(p)
+        (body,) = [b for _, b in self.gh.comments if markdown.read_marker(b, 'fix')]
+        return body
+
+    def edited(self):
+        """The description of the only edit of PR #100."""
+        (edit,) = getattr(self.gh, 'pr_edits', [])
+        self.assertEqual(edit[0], 100)
+        return edit[1]
+
+    def test_a_fix_that_withdraws_the_declaration_says_so(self):
+        body = self.fix(STEP, '')
+        self.assertEqual(markdown.read_marker(body, 'fix')['operator_step'], '')
+        self.assertIn('### Azioni dell\'operatore', body)
+        self.assertIn('Questo fix toglie la dichiarazione: la PR non dichiara più azioni '
+                      'dell\'operatore, e la sezione «Azioni dell\'operatore» della descrizione '
+                      'non vale più.', flat(body))
+        self.assertNotIn('> ' + STEP, body)
+        # The description loses the section and the marker its declaration.
+        edited = self.edited()
+        self.assertNotIn('Azioni dell\'operatore', edited)
+        self.assertTrue(edited.startswith(PR_TEXT), edited)
+        self.assertIn('Closes #7', edited)
+        meta = markdown.read_marker(edited, 'pr')
+        self.assertNotIn('operator_step', meta)
+        # The fix it comes from: its round and its commit.
+        self.assertEqual(meta['operator_step_from'], {'round': 1, 'head': SHA2})
+        self.assertEqual(meta['implementer'], META['implementer'])
+
+    def test_a_fix_that_changes_the_declaration_says_so(self):
+        body = self.fix(STEP, OTHER)
+        self.assertIn('Questo fix cambia le azioni dichiarate dalla PR: valgono queste, non '
+                      'quelle dichiarate prima.', flat(body))
+        self.assertIn('> ' + OTHER, body)
+        edited = self.edited()
+        self.assertIn('> ' + OTHER, edited)
+        self.assertNotIn('> ' + STEP, edited)
+        self.assertNotIn('Questo fix', edited)
+        self.assertEqual(edited.count('### Azioni dell\'operatore'), 1)
+        self.assertEqual(markdown.read_marker(edited, 'pr')['operator_step'], OTHER)
+        # A declaration where there was none: a new section, before the acceptance map.
+        body = self.fix('', STEP)
+        self.assertIn('Questo fix cambia', body)
+        edited = self.edited()
+        self.assertLess(edited.index('> ' + STEP), edited.index(render_map([], CFG.language)))
+        self.assertEqual(markdown.read_marker(edited, 'pr')['operator_step'], STEP)
+
+    def test_a_fix_that_keeps_the_declaration_changes_nothing(self):
+        for step in (STEP, ''):
+            with self.subTest(step=step):
+                body = self.fix(step, step)
+                self.assertNotIn('Questo fix', body)
+                self.assertEqual(getattr(self.gh, 'pr_edits', []), [])
+
+    def test_a_declaration_the_redaction_leaves_as_published_is_not_a_change(self):
+        # R1-2: the marker carries the declaration redacted (#583, #620); a fix that returns it
+        # with the host's path that the redaction replaces publishes the same text: its comment
+        # does not announce a change, the description is not rewritten, and the marker gets no
+        # ``operator_step_from``, which would void a valid confirmation.
+        from devloop.redact import RedactingClient
+        from helpers.devloop_fakes import FakeIdentities
+        from test_devloop_redact import redactor
+
+        class Redacting(FakeIdentities):
+            def github(self, actor, permissions=None):
+                return RedactingClient(super().github(actor, permissions), self.redactor)
+
+            def login(self, actor):
+                return None  # the ambient login, a trusted user, as in ``raw_pr``
+
+        published, raw = 'Copiare `$AGENT_HOME/x.env`.', 'Copiare `/srv/u-ag/x.env`.'
+        gh = FakeGH()
+        meta = dict(META, acceptance_map=[], operator_step=published)
+        gh.any_prs = {100: raw_pr(description(meta))}
+        p = pr(labels=['agent:changes'], reviews=[norm(raw_review('request_changes',
+                                                                  [finding()]))])
+        p.meta = meta
+        identities = Redacting(gh)
+        identities.redactor = redactor()
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(dict(fixed(), operator_step=raw)),
+                   log=lambda _: None, identities=identities)._do_fix(p)
+        (body,) = [b for _, b in gh.comments if markdown.read_marker(b, 'fix')]
+        self.assertEqual(markdown.read_marker(body, 'fix')['operator_step'], published)
+        self.assertIn('> ' + published, body)
+        self.assertNotIn('Questo fix', body)
+        self.assertEqual(getattr(gh, 'pr_edits', []), [])
+        # A real change is still one, compared as published.
+        gh.comments = []
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(dict(fixed(), operator_step=raw + ' Poi.')),
+                   log=lambda _: None, identities=identities)._do_fix(p)
+        (body,) = [b for _, b in gh.comments if markdown.read_marker(b, 'fix')]
+        self.assertIn('Questo fix cambia', flat(body))
+        ((_, edited),) = gh.pr_edits
+        self.assertEqual(markdown.read_marker(edited, 'pr')['operator_step'],
+                         published + ' Poi.')
+        self.assertNotIn('/srv/u-ag', edited)
+
+    def test_a_description_without_a_valid_marker_is_not_rewritten(self):
+        gh = FakeGH()
+        gh.any_prs = {100: dict(raw_pr(description(dict(META, operator_step=STEP))),
+                                author={'login': 'stranger'})}
+        logs = []
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(), log=logs.append)._rewrite_declarations(
+            100, CFG.implementer, {'operator_step': OTHER, 'round': 1, 'head': SHA1})
+        self.assertEqual(getattr(gh, 'pr_edits', []), [])
+        self.assertIn('  PR #100: no devloop marker to rewrite the declarations in', logs)
+
+    def test_a_rewrite_that_fails_is_said_on_the_pr(self):
+        # #875: besides the line of the log, a comment of the dispatcher says that the
+        # description was not updated and that the record of the fix holds.
+        from devloop.github import GitHubError
+
+        class Failing(FakeGH):
+            def edit_pr_body(self, number, body):
+                raise GitHubError('HTTP 502')
+
+        gh = Failing()
+        gh.any_prs = {100: raw_pr(description(dict(META, acceptance_map=[], operator_step=STEP)))}
+        logs = []
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(), log=logs.append)._rewrite_declarations(
+            100, CFG.implementer, {'operator_step': OTHER, 'round': 2, 'head': SHA2})
+        self.assertTrue(any('the declarations of the description not rewritten, the fix record '
+                            'holds: HTTP 502' in line for line in logs), logs)
+        ((number, notice),) = gh.comments
+        self.assertEqual(number, 100)
+        self.assertIn('## Descrizione non aggiornata', notice)
+        self.assertIn(f'del fix del round 2, commit `{SHA2[:12]}`', flat(notice))
+        self.assertIn('Vale il registro del fix.', flat(notice))
+        self.assertIsNone(markdown.read_marker(notice, 'fix'))
+        # Not when the rewrite succeeds.
+        gh = FakeGH()
+        gh.any_prs = {100: raw_pr(description(dict(META, acceptance_map=[], operator_step=STEP)))}
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(), log=lambda _: None)._rewrite_declarations(
+            100, CFG.implementer, {'operator_step': OTHER, 'round': 2, 'head': SHA2})
+        self.assertEqual(gh.comments, [])
+        self.assertEqual(len(gh.pr_edits), 1)
+
+
+class RewriteTests(unittest.TestCase):
+    """``markdown.rewrite_declarations`` (#875): only the sections and the marker devloop
+    wrote."""
+
+    def test_the_rest_of_the_description_stays(self):
+        meta = dict(META, operator_step=STEP)
+        body = description(meta).replace(PR_TEXT, PR_TEXT + '\n\nAggiunto a mano.')
+        edited = markdown.rewrite_declarations(body, meta, {'operator_step': OTHER, 'round': 2,
+                                                            'head': SHA1}, CFG.language)
+        self.assertEqual(edited.replace('> ' + OTHER, '> ' + STEP).split('<!--')[0],
+                         body.split('<!--')[0])
+        self.assertIsNone(markdown.rewrite_declarations(
+            body, meta, {'operator_step': STEP, 'round': 2, 'head': SHA1}, CFG.language))
+
+    def test_a_host_step_goes_before_the_actions_of_the_operator(self):
+        meta = dict(META, operator_step=STEP)
+        edited = markdown.rewrite_declarations(
+            description(meta), meta, {'host_step': 'Passo.', 'operator_step': STEP,
+                                      'round': 1, 'head': SHA1}, CFG.language)
+        self.assertLess(edited.index('### Passo sull\'host'),
+                        edited.index('### Azioni dell\'operatore'))
+        record = markdown.read_marker(edited, 'pr')
+        self.assertEqual((record['host_step'], record['operator_step']), ('Passo.', STEP))
+        self.assertIn('host_step_from', record)
+        self.assertNotIn('operator_step_from', record)
+
+    def test_a_section_in_english_or_with_windows_line_ends_is_found(self):
+        meta = dict(META, operator_step=STEP)
+        for body in (description(meta, 'English'), description(meta).replace('\n', '\r\n')):
+            edited = markdown.rewrite_declarations(body, meta, {'operator_step': '', 'round': 1,
+                                                                'head': SHA1}, CFG.language)
+            self.assertNotIn(STEP, edited)
+            self.assertIn('Closes #7', edited)
+
+    def test_a_section_in_any_supported_language_is_found(self):
+        # R1-3: a PR opened in Italian, a project now in English: the Italian sections are
+        # replaced or removed, never left beside new ones.
+        meta = dict(META, acceptance_map=[], host_step='Passo.', operator_step=STEP)
+        body = description(meta, 'Italian')
+        withdrawn = markdown.rewrite_declarations(
+            body, meta, {'host_step': '', 'operator_step': '', 'round': 1, 'head': SHA1},
+            'English')
+        self.assertNotIn('Passo.', withdrawn)
+        self.assertNotIn(STEP, withdrawn)
+        self.assertNotIn('### Passo sull\'host', withdrawn)
+        self.assertNotIn('### Azioni dell\'operatore', withdrawn)
+        self.assertTrue(withdrawn.startswith(PR_TEXT), withdrawn)
+        self.assertIn('Closes #7', withdrawn)
+        record = markdown.read_marker(withdrawn, 'pr')
+        self.assertNotIn('host_step', record)
+        self.assertNotIn('operator_step', record)
+        changed = markdown.rewrite_declarations(
+            body, meta, {'host_step': 'Altro passo.', 'operator_step': OTHER, 'round': 1,
+                         'head': SHA1}, 'English')
+        self.assertNotIn('> Passo.', changed)
+        self.assertNotIn('> ' + STEP, changed)
+        self.assertIn('> Altro passo.', changed)
+        self.assertIn('> ' + OTHER, changed)
+        self.assertEqual(changed.count('### Operator steps'), 1)
+        self.assertNotIn('### Azioni dell\'operatore', changed)
+        self.assertEqual(changed.count('### Step on the host'), 1)
+        self.assertNotIn('### Passo sull\'host', changed)
+        self.assertLess(changed.index('> Altro passo.'), changed.index('> ' + OTHER))
+        # A new section goes before the Italian acceptance map.
+        meta = dict(META, acceptance_map=[])
+        added = markdown.rewrite_declarations(
+            description(meta, 'Italian'), meta, {'operator_step': OTHER, 'round': 1,
+                                                 'head': SHA1}, 'English')
+        self.assertLess(added.index('> ' + OTHER), added.index(render_map([], 'Italian')))
+
+
 class PromptTests(unittest.TestCase):
     def test_the_prompts_describe_operator_step(self):
         for name in ('implement', 'fix', 'review'):
@@ -233,9 +491,11 @@ class StepGH(NoticeGH):
     def __init__(self, step=STEP):
         super().__init__()
         self.step = step
+        self.meta = {}  # more fields of the marker
 
     def open_prs(self):
         meta = dict(META, operator_step=self.step) if self.step else META
+        meta = dict(meta, **self.meta)
         return [dict(raw, body=markdown.publishable('b', 'pr', meta))
                 for raw in super().open_prs()]
 
@@ -305,6 +565,55 @@ class MergeTests(unittest.TestCase):
         # A fix that clears the declaration needs none.
         fix('')
         self.assertEqual(d.snapshot().prs[0].operator_step_pending, '')
+
+    def test_the_notice_quotes_the_declaration_in_force(self):
+        # That of the description, while no fix changes it.
+        d = self.make()
+        self.assertEqual(d.tick(), [Action('operator_merge', 100, 'merge mode off')])
+        body = self.gh.comments[-1][1]
+        self.assertIn('(`operator_step`, nella descrizione della PR)', body)
+        self.assertIn('La dichiarazione in vigore:\n\n  > ' + STEP, body)
+
+    def test_the_notice_quotes_the_latest_fix_not_the_marker(self):
+        d = self.make()
+        self.gh.say('brushtyler', markdown.render_fix(
+            {'summary': 's', 'responses': [], 'head_sha': SHA1, 'operator_step': OTHER},
+            'header', 1))
+        self.assertEqual(d.tick(), [Action('operator_merge', 100, 'merge mode off')])
+        body = self.gh.comments[-1][1]
+        self.assertIn('## Il merge spetta all\'operatore', body)
+        self.assertIn(f'(`operator_step`, nel fix del round 1, commit `{SHA1[:12]}`)', body)
+        self.assertIn('  > ' + OTHER, body)
+        self.assertNotIn('> ' + STEP, body)
+
+    def test_a_rewritten_marker_keeps_the_rule_of_the_confirmation(self):
+        # The marker carries the declaration of the fix that changed it (#875): a confirmation
+        # written before that fix does not hold, as with the marker of the opening.
+        d = self.make(step=OTHER)
+        self.gh.meta = {'operator_step_from': {'round': 1, 'head': SHA1}}
+        self.gh.say('brushtyler', DONE)
+        self.gh.say('brushtyler', markdown.render_fix(
+            {'summary': 's', 'responses': [], 'head_sha': SHA1, 'operator_step': OTHER},
+            'header', 1))
+        self.assertEqual(d.snapshot().prs[0].operator_step_pending, OTHER)
+        self.gh.say('brushtyler', DONE)
+        self.assertEqual(d.snapshot().prs[0].operator_step_pending, '')
+
+    def test_a_rewritten_marker_without_an_accepted_fix_record_is_not_confirmed(self):
+        # #875, fail-closed: the record of the fix that rewrote the marker is not among those
+        # accepted (deleted, or of an author not recognised): no confirmation holds, the one
+        # before it as well as one after, until that record is read.
+        d = self.make(step=OTHER)
+        self.gh.meta = {'operator_step_from': {'round': 1, 'head': SHA1}}
+        self.gh.say('brushtyler', DONE)
+        self.assertEqual(d.snapshot().prs[0].operator_step_pending, OTHER)
+        self.gh.say('stranger', markdown.render_fix(
+            {'summary': 's', 'responses': [], 'head_sha': SHA1, 'operator_step': OTHER},
+            'header', 1))
+        self.gh.say('brushtyler', DONE)
+        self.assertEqual(d.snapshot().prs[0].operator_step_pending, OTHER)
+        self.assertEqual(d.tick(), [Action('operator_merge', 100, 'merge mode off')])
+        self.assertEqual(self.gh.merged, [])
 
     def test_the_merge_checks_it_again_just_before(self):
         d = self.make(step='')

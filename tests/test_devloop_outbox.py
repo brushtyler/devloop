@@ -1105,6 +1105,23 @@ class WiringTests(unittest.TestCase):
                      300 + GitHub.WRAPPED_GRACE),
                     ([], ['api', '--paginate', 'repos/o/r/issues/7/comments'], None, 300)])
 
+    def test_the_gh_that_rewrites_a_pr_description_holds_both_locks(self):
+        # #875, R1-1: the PATCH of the description (the declarations a fix changed) is a write
+        # like the others: its gh keeps the dispatcher and the repository locks open and runs
+        # under its own timeout, so that no next dispatcher starts while it may still write.
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append((cmd[:cmd.index('gh')], gh_command(cmd)[1:5], kwargs.get('pass_fds'),
+                          kwargs.get('timeout')))
+            return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        identities = Identities('o/r', {}, run=run)
+        identities.hold(9, 10)
+        identities.direct('dispatcher').edit_pr_body(7, 'body')
+        self.assertEqual(calls, [
+            (['timeout', '-k', '5', '300'], ['api', '-X', 'PATCH', 'repos/o/r/pulls/7'], (9, 10),
+             300 + GitHub.WRAPPED_GRACE)])
+
     def test_off_by_default(self):
         self.assertFalse(load_data()['publication_outbox'])
         self.assertFalse(parse_config(load_data()).publication_outbox)

@@ -11,11 +11,22 @@ devloop does not merge a PR whose declaration is not empty until the operator co
 supervisor, of the coordinator or of an app, whose first line is ``CONFIRM_COMMAND``. A
 confirmation holds while the text of the declaration does not change: a later fix that changes
 it needs a new one (``confirmed``).
+
+A fix that changes or withdraws the declaration says so in its comment (``render_step`` with
+``changed``, ``render_cleared``), and devloop rewrites the section of the PR description and the
+marker it wrote (#875, ``markdown.rewrite_declarations``): a marker so rewritten carries the
+declaration of that fix, with ``operator_step_from``, and the declaration of the opening is no
+longer known (``REWRITTEN``): no confirmation holds until the record of that fix is read. The
+notice that holds the merge quotes the declaration in force and says where it comes from
+(``origin``).
 """
 
 from .i18n import ENGLISH, Catalog
 
 CONFIRM_COMMAND = '/devloop operator-step done'
+# The declaration of the opening of a PR whose marker a fix rewrote (#875, ``confirmed``): not
+# known, and different from every text.
+REWRITTEN = object()
 
 # The texts of the declaration on GitHub, in the project's ``language`` (#635); English for a
 # language without translation. ``unreadable``: a declaration whose record is not a string,
@@ -29,6 +40,11 @@ TEXTS = Catalog(
                  'done, or no longer needed, with a comment whose first line is `{command}`. A '
                  'later change of the declaration needs a new confirmation.'),
         'protected_intro': 'The implementer declares these actions of the operator:',
+        'changed': ('This fix changes the actions the PR declares: these hold, not those '
+                    'declared before.'),
+        'cleared': ('This fix withdraws the declaration: the PR no longer declares actions of the '
+                    'operator, and the section "Operator steps" of the description no longer '
+                    'holds.'),
     },
     it={
         'unreadable': '(dichiarazione non leggibile: vedere la PR)',
@@ -38,6 +54,11 @@ TEXTS = Catalog(
                  'fatte, o superate, con un commento la cui prima riga è `{command}`. Una '
                  'modifica successiva della dichiarazione richiede una nuova conferma.'),
         'protected_intro': 'L\'implementer dichiara queste azioni dell\'operatore:',
+        'changed': ('Questo fix cambia le azioni dichiarate dalla PR: valgono queste, non quelle '
+                    'dichiarate prima.'),
+        'cleared': ('Questo fix toglie la dichiarazione: la PR non dichiara più azioni '
+                    'dell\'operatore, e la sezione «Azioni dell\'operatore» della descrizione non '
+                    'vale più.'),
     })
 UNREADABLE = TEXTS.texts(ENGLISH)('unreadable')
 
@@ -60,6 +81,15 @@ def latest(meta, fixes, language=ENGLISH):
     return ''
 
 
+def origin(meta, fixes):
+    """The fix record whose declaration holds for a PR (``latest``), or None when it is that of
+    the PR marker ``meta``, or none declares any (#875)."""
+    for record in (fixes or ())[::-1]:
+        if 'operator_step' in record:
+            return record
+    return None
+
+
 def confirms(body):
     """Whether a comment is a confirmation: its first line is ``CONFIRM_COMMAND``."""
     lines = (body or '').strip().splitlines()
@@ -71,7 +101,11 @@ def confirmed(initial, events):
     the declaration of the PR marker; ``events``: in the order of the conversation, ``('step',
     text)`` for a fix record that carries a declaration, ``('confirm', None)`` for a valid
     confirmation. A declaration whose text changes voids every earlier confirmation; one that
-    repeats the same text keeps it. An empty declaration needs none (False)."""
+    repeats the same text keeps it. An empty declaration needs none (False). ``initial`` is
+    ``REWRITTEN`` for a marker a fix rewrote (#875): the first declaration of ``events`` voids
+    the confirmations before it, as the fix that changed the text did. While none is read (the
+    record of that fix deleted, or of an author not recognised), the declaration in force is
+    still ``REWRITTEN`` and no confirmation holds: fail-closed."""
     current, ok = initial, False
     for kind, text in events:
         if kind == 'step':
@@ -79,7 +113,7 @@ def confirmed(initial, events):
                 current, ok = text, False
         elif kind == 'confirm' and current:
             ok = True
-    return bool(current) and ok
+    return current is not REWRITTEN and bool(current) and ok
 
 
 def format_step(step):
@@ -95,14 +129,22 @@ def quoted(step):
     return '\n'.join('> ' + line for line in step.splitlines())
 
 
-def render_step(step, language=ENGLISH):
+def render_step(step, language=ENGLISH, changed=False):
     """The declaration as Markdown for the PR, under its own heading, in ``language``; '' without
-    one."""
+    one. ``changed``: in the comment of a fix that changes it, which says so (#875)."""
     if not step:
         return ''
     t = TEXTS.texts(language)
-    return (t('title') + '\n\n' + t('intro') + '\n\n' + quoted(step) + '\n\n'
-            + t('hold', command=CONFIRM_COMMAND))
+    return (t('title') + '\n\n' + (t('changed') + '\n\n' if changed else '') + t('intro')
+            + '\n\n' + quoted(step) + '\n\n' + t('hold', command=CONFIRM_COMMAND))
+
+
+def render_cleared(language=ENGLISH):
+    """In the comment of a fix that withdraws the declaration, under its heading, in
+    ``language`` (#875): the PR no longer declares actions, and the section of the description
+    no longer holds."""
+    t = TEXTS.texts(language)
+    return t('title') + '\n\n' + t('cleared')
 
 
 def render_protected(step, language=ENGLISH):

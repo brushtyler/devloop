@@ -244,6 +244,10 @@ class CodeReview(Protocol):
         Raises ``GitHubUncertain`` when the outcome stays unknown, any other ``GitHubError``
         when the title was certainly not applied."""
 
+    def edit_pr_body(self, number, body):
+        """Replace the description of pull request ``number`` (#875: the declarations a fix
+        changed, ``Dispatcher._rewrite_declarations``)."""
+
     def submit_review(self, number, *, commit, event, body):
         """A native review (APPROVE, REQUEST_CHANGES or COMMENT) on ``commit``."""
 

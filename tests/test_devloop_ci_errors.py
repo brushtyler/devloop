@@ -1,0 +1,362 @@
+"""devloop: the error lines of the failed CI jobs in the `ci` finding and in the review prompt
+(#873).
+
+For each failed GitHub Actions job of the head the dispatcher reads the log of its failed step
+(`gh run view --job <id> --log-failed`) and shows its last lines, under the name of the job and
+within a limit per job, in the `ci` finding and in the CI section of the review and fix prompts.
+A log `gh` cannot read gives its reason, without the details of the host.
+"""
+
+import json
+import unittest
+
+from devloop import markdown
+from devloop.context import format_ci_summary
+from devloop.dispatcher import Dispatcher
+from devloop.ledger import Ledger
+from devloop.localtests import FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines
+from devloop.redact import HOST_KEY_FILE, HOST_PATH, Redactor, without_host_details
+from devloop.review import (CI_DETAIL_BUDGET, CI_NAME_CHARS, CI_NAMES_BUDGET, TEXTS,
+                            ci_failure_detail)
+from helpers.devloop_fakes import SHA1, FakeGH
+from test_devloop import CFG, FakeRunner, FakeWS, pr, raw_review
+from test_devloop_ledger import SnapLedgerGH
+
+RUN = 42
+
+
+def check(job, name):
+    return {'name': name, 'bucket': 'fail', 'conclusion': 'failure', 'run_id': RUN,
+            'link': f'https://github.com/o/r/actions/runs/{RUN}/job/{job}', 'duration_s': 30}
+
+
+def gh_lines(job, step, texts):
+    """``texts`` as `gh run view --log-failed` prints them: job, step, timestamp, text."""
+    return '\n'.join(f'{job}\t{step}\t2026-12-04T10:00:{i % 60:02d}.1234567Z {text}'
+                     for i, text in enumerate(texts))
+
+
+LINT = gh_lines('Lint', 'Run ruff', ['ruff check .', 'x.py:3:1: F401 `os` imported but unused',
+                                     'Found 1 error.', '##[error]Process completed with exit '
+                                     'code 1.'])
+# A long suite: more lines than a job may show.
+SUITE = gh_lines('Unit Tests', 'Run tests', [f'line {i}' for i in range(200)]
+                 + ['FAILED MODULE test_x', '##[error]Process completed with exit code 1.'])
+UNREADABLE = ('gh run view --job 1: failed to get run log: open /home/devloop/state/gh-tmp/'
+              'gh-cli-cache/run-log-42-1.zip: permission denied')
+
+
+def ci_record(gh):
+    (body,) = [b for _, b in gh.comments if markdown.read_marker(b, 'review')]
+    return body, markdown.read_marker(body, 'review')
+
+
+class FailedStepLinesTests(unittest.TestCase):
+    def test_the_lines_lose_the_prefix_of_gh_and_the_colour_codes(self):
+        log = gh_lines('Lint', 'Run ruff', ['\x1b[31mred\x1b[0m', 'plain', '', ''])
+        self.assertEqual(failed_step_lines(log), ['red', 'plain'])
+        # A line without the prefix stays as it is.
+        self.assertEqual(failed_step_lines('just a line'), ['just a line'])
+        self.assertEqual(failed_step_lines(''), [])
+        self.assertEqual(failed_step_lines(None), [])
+
+    def test_the_last_lines_within_the_limits(self):
+        lines = failed_step_lines(SUITE)
+        self.assertEqual(len(lines), FAILED_STEP_LINES)
+        self.assertEqual(lines[-1], '##[error]Process completed with exit code 1.')
+        long = failed_step_lines('\n'.join('x' * 500 for _ in range(20)))
+        self.assertLessEqual(len('\n'.join(long)), FAILED_STEP_CHARS)
+        # A single line longer than the limit keeps its end.
+        (only,) = failed_step_lines('a' * 10 + 'b' * FAILED_STEP_CHARS)
+        self.assertEqual(only, 'b' * FAILED_STEP_CHARS)
+
+
+class HostDetailsTests(unittest.TestCase):
+    def test_paths_and_key_files_leave_the_text(self):
+        text = without_host_details(UNREADABLE + ' (key /etc/devloop/x.2026-01-01.private-key.pem;'
+                                    ' see https://api.github.com/repos/o/r)')
+        self.assertNotIn('/home/', text)
+        self.assertNotIn('/etc/', text)
+        self.assertNotIn('private-key', text)
+        self.assertIn(f'open {HOST_PATH}: permission denied', text)
+        self.assertIn(f'key {HOST_PATH};', text)
+        self.assertIn('https://api.github.com/repos/o/r', text)
+        self.assertEqual(without_host_details('read x.2026-01-01.private-key.pem'),
+                         f'read {HOST_KEY_FILE}')
+
+    def test_the_redactor_names_the_parameters_first(self):
+        redactor = Redactor(paths=[('STATE_DIR', '/home/devloop/state')])
+        self.assertIn('open $STATE_DIR/gh-tmp/gh-cli-cache/run-log-42-1.zip: permission denied',
+                      without_host_details(UNREADABLE, redactor))
+
+
+class CIFindingTests(unittest.TestCase):
+    def make(self, details, logs=None, errors=None):
+        self.gh = FakeGH()
+        self.gh.details = details
+        self.gh.logs = dict(logs or {})
+        self.gh.log_errors = dict(errors or {})
+        self.lines = []
+        return Dispatcher(CFG, self.gh, FakeWS(), FakeRunner(), log=self.lines.append)
+
+    def test_an_unreadable_log_gives_its_reason_without_host_details(self):
+        d = self.make([check(1, 'Lint')], errors={(RUN, 1): UNREADABLE})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        self.assertIn('`Lint`', detail)
+        self.assertIn(f'failed to get run log: open {HOST_PATH}: permission denied', detail)
+        self.assertNotIn('/home/', body)
+        self.assertNotIn('Log not available.', detail)
+        # The whole reason stays in the run.log.
+        self.assertTrue(any(UNREADABLE in line for line in self.lines))
+
+    def test_an_unreadable_log_of_a_run_without_jobs_gives_its_reason_too(self):
+        # No failed check with a job in its link: the tail of the run, as before #873.
+        d = self.make([], errors={'42': UNREADABLE.replace('--job 1', '42')})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        self.assertIn('42', detail)
+        self.assertIn(f'open {HOST_PATH}: permission denied', detail)
+        self.assertNotIn('/home/', body)
+
+    def test_each_failed_job_with_its_error_lines_within_the_limit(self):
+        d = self.make([check(1, 'Lint'), check(2, 'Unit Tests')],
+                      logs={(RUN, 1): LINT, (RUN, 2): SUITE})
+        d._do_ci_failed(pr(checks='fail'))
+        _, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        lint, suite = detail.split('`Unit Tests`')
+        self.assertIn('`Lint`', lint)
+        self.assertIn('x.py:3:1: F401 `os` imported but unused', lint)
+        self.assertIn('Found 1 error.', lint)
+        self.assertNotIn('line 199', lint)
+        self.assertIn('FAILED MODULE test_x', suite)
+        self.assertIn('line 199', suite)
+        # The oldest lines of the long job are left out: only the last ones fit.
+        self.assertNotIn('line 100\n', suite)
+        block = suite.split('```text\n', 1)[1].split('\n```', 1)[0]
+        self.assertEqual(len(block.splitlines()), FAILED_STEP_LINES)
+        self.assertLessEqual(len(block), FAILED_STEP_CHARS)
+        # No prefix of gh in the lines.
+        self.assertNotIn('\tRun tests\t', detail)
+
+    def test_a_failed_step_without_lines_says_so(self):
+        d = self.make([check(1, 'Lint')], logs={(RUN, 1): ''})
+        d._do_ci_failed(pr(checks='fail'))
+        _, record = ci_record(self.gh)
+        self.assertEqual(record['blocking_findings'][0]['detail'],
+                         TEXTS.texts(CFG.language)('ci_job_no_lines', job='Lint'))
+
+    def test_every_failed_job_has_its_lines(self):
+        # Five jobs, one line each: each one is shown, none only named.
+        count = 5
+        d = self.make([check(i, f'J{i}') for i in range(1, count + 1)],
+                      logs={(RUN, i): gh_lines(f'J{i}', 's', [f'ERROR_UNIQUE_{i}'])
+                            for i in range(1, count + 1)})
+        d._do_ci_failed(pr(checks='fail'))
+        _, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(1, count + 1):
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ERROR_UNIQUE_{i}', detail)
+        self.assertEqual(ci_failure_detail([{'name': 'ok', 'bucket': 'pass'}]), '')
+
+    def test_unicode_lines_of_many_jobs_fit_the_comment(self):
+        # The marker escapes each character that is not ASCII (``\\u00e9``) before Base64: the
+        # lines of many jobs are cut on their serialized size, and the round is applied.
+        count = 6
+        d = self.make([check(i, f'J{i}') for i in range(1, count + 1)],
+                      logs={(RUN, i): gh_lines(f'J{i}', 's',
+                                               ['é' * 70] * 39 + [f'ÉRREUR_{i}'])
+                            for i in range(1, count + 1)})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        self.assertNotIn(markdown.TEXTS.texts(CFG.language)('truncated'), body)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(1, count + 1):
+            # The last line of each job, the most recent, stays.
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ÉRREUR_{i}', detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
+    def test_many_jobs_with_long_names_fit_the_comment(self):
+        # The names of the failed checks are in the title and in the summary too: the detail
+        # gets the room the whole record leaves, and the round is applied (R2-1).
+        count = 80
+        names = [f'J{i:02d}-' + 'n' * 196 for i in range(count)]
+        d = self.make([check(i, names[i]) for i in range(count)],
+                      logs={(RUN, i): gh_lines(names[i], 's', [f'ERROR_UNIQUE_{i}'])
+                            for i in range(count)})
+        failing = pr(checks='fail')
+        failing.failed_checks = list(names)
+        d._do_ci_failed(failing)
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        detail = record['blocking_findings'][0]['detail']
+        self.assertIn('ERROR_UNIQUE_0\n', detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
+    def test_many_jobs_share_the_budget_instead_of_leaving_some_out(self):
+        # Eighty jobs with a long line each: every one keeps the end of its last line, with
+        # its error, rather than the last jobs being only named (R2-2).
+        count = 80
+        d = self.make([check(i, f'J{i}') for i in range(count)],
+                      logs={(RUN, i): gh_lines(f'J{i}', 's',
+                                               ['x' * 280 + f' ERROR_UNIQUE_{i}'])
+                            for i in range(count)})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(count):
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ERROR_UNIQUE_{i}\n', detail)
+        self.assertNotIn(TEXTS.texts(CFG.language)('ci_jobs_more', jobs='X').split('X')[0],
+                         detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
+    def test_many_jobs_with_short_lines_are_all_shown(self):
+        # Two hundred jobs with a short line each: no job books more room than its lines need,
+        # so all of them fit and none is only named (R3-1).
+        count = 200
+        names = [f'J{i}' for i in range(count)]
+        d = self.make([check(i, names[i]) for i in range(count)],
+                      logs={(RUN, i): gh_lines(names[i], 's', [f'ERROR_UNIQUE_{i}'])
+                            for i in range(count)})
+        failing = pr(checks='fail')
+        failing.failed_checks = list(names)
+        d._do_ci_failed(failing)
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        self.assertNotIn(markdown.TEXTS.texts(CFG.language)('truncated'), body)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(count):
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ERROR_UNIQUE_{i}\n', detail)
+        self.assertNotIn(TEXTS.texts(CFG.language)('ci_jobs_more', jobs='X').split('X')[0],
+                         detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
+    def test_the_jobs_keep_their_lines_before_any_is_left_out(self):
+        def size(text):
+            return len(json.dumps(text)) - 2
+
+        # The names of all the jobs fit with little room for their lines: every job keeps the
+        # end of its last line, shorter than before, rather than the last ones being named.
+        jobs = [{'name': f'job {i}', 'bucket': 'fail',
+                 'failed_step': {'lines': ['x' * 200 + f'E{i:03d}']}} for i in range(100)]
+        # The names and the separators, then five characters of lines for each job.
+        alone = [size(ci_failure_detail([j], budget=10 ** 6)) for j in jobs]
+        budget = sum(a - 204 for a in alone) + size('\n\n') * 99 + 100 * 5
+        detail = ci_failure_detail(jobs, budget=budget)
+        self.assertLessEqual(size(detail), budget)
+        for i in range(100):
+            self.assertIn(f'`job {i}`', detail)
+            self.assertIn(f'E{i:03d}\n', detail)
+        self.assertNotIn(TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0], detail)
+
+    def test_the_detail_stays_within_its_budget(self):
+        def size(text):
+            return len(json.dumps(text)) - 2
+
+        jobs = [{'name': f'job {i}', 'bucket': 'fail',
+                 'failed_step': {'lines': ['😀' * 70] * FAILED_STEP_LINES}} for i in range(8)]
+        detail = ci_failure_detail(jobs)
+        self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
+        for i in range(8):
+            self.assertIn(f'`job {i}`', detail)
+        # A smaller budget, the one the rest of the record leaves: fewer lines, every job.
+        detail = ci_failure_detail(jobs, budget=3000)
+        self.assertLessEqual(size(detail), 3000)
+        for i in range(8):
+            self.assertIn(f'`job {i}`', detail)
+        self.assertEqual(ci_failure_detail(jobs, budget=0), '')
+        # So many jobs that the budget has no room for their lines: the last ones are named.
+        many = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': ['x']}}
+                for i in range(2000)]
+        detail = ci_failure_detail(many)
+        self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
+        self.assertLessEqual(size(detail.rsplit('\n\n', 1)[1]), CI_NAMES_BUDGET)
+        self.assertIn('`job 0`', detail)
+        self.assertIn(TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0], detail)
+        self.assertIn('`job 1999`', detail)
+        # Every job shown keeps its line, none an empty block (R4-1).
+        self.assertEqual(detail.count('```text\n\n```'), 0)
+        shown = detail.count('```text\n')
+        self.assertGreater(shown, 200)
+        self.assertEqual(detail.count('```text\nx\n```'), shown)
+        # A name too long is cut.
+        (long,) = [{'name': 'n' * 500, 'bucket': 'fail', 'failed_step': {'lines': ['x']}}]
+        self.assertIn('`' + 'n' * CI_NAME_CHARS + '…`', ci_failure_detail([long]))
+
+    def test_a_job_shown_has_at_least_the_end_of_its_lines(self):
+        def size(text):
+            return len(json.dumps(text)) - 2
+
+        def blocks(detail):
+            return [part.split('\n```', 1)[0] for part in detail.split('```text\n')[1:]]
+
+        more = TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0]
+        # A small budget: the names of the jobs left out take a quarter of it at most, and the
+        # jobs shown keep their lines (R4-1).
+        jobs = [{'name': f'J{i}', 'bucket': 'fail', 'failed_step': {'lines': [f'ERROR_{i}']}}
+                for i in range(30)]
+        detail = ci_failure_detail(jobs, budget=500)
+        self.assertLessEqual(size(detail), 500)
+        self.assertIn(more, detail)
+        self.assertLessEqual(size(detail.rsplit('\n\n', 1)[1]), 500 // 4)
+        self.assertTrue(blocks(detail))
+        for i, block in enumerate(blocks(detail)):
+            self.assertTrue(block.endswith(f'_{i}'), block)
+        # A last character that is not ASCII takes six characters or twelve in the marker: a job
+        # shown keeps at least that one.
+        for last in ('é', '😀'):
+            jobs = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': ['a' + last]}}
+                    for i in range(1000)]
+            detail = ci_failure_detail(jobs)
+            self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
+            self.assertIn(more, detail)
+            self.assertGreater(len(blocks(detail)), 100)
+            for block in blocks(detail):
+                self.assertTrue(block.endswith(last), repr(block))
+        # Empty lines after the last one with text do not leave the block without it.
+        jobs = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': ['abc', '']}}
+                for i in range(1000)]
+        detail = ci_failure_detail(jobs)
+        self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
+        for block in blocks(detail):
+            self.assertTrue(block.strip(), repr(block))
+
+
+class ReviewPromptTests(unittest.TestCase):
+    def test_the_review_prompt_shows_the_error_lines_of_a_failed_job(self):
+        gh = SnapLedgerGH()
+        gh.details = [dict(c) for c in gh.details] + [check(5, 'Lint')]
+        gh.logs = {(RUN, 5): LINT}
+        gh.labels[100] = {'agent:review'}
+        runner = FakeRunner(raw_review())
+        d = Dispatcher(CFG, gh, FakeWS(), runner, log=lambda m: None, ledger=Ledger(gh))
+        d._do_review(d.snapshot().prs[0])
+        prompt = runner.calls[0][3]
+        section = prompt.split('## CI of the head', 1)[1]
+        lint = section.split('- `Lint`: failure', 1)[1]
+        self.assertIn('the last lines of its failed step', lint)
+        self.assertIn("x.py:3:1: F401 `os` imported but unused", lint)
+        self.assertIn('##[error]Process completed with exit code 1.', lint)
+        self.assertNotIn('\tRun ruff\t', prompt)
+        # The jobs that passed have none.
+        self.assertIn('- `Unit Tests`: success, 372s (6m 12s)\n- `ext`: success', section)
+
+    def test_an_unreadable_failed_step_in_the_prompt(self):
+        jobs = [{'name': 'Lint', 'outcome': 'failure', 'bucket': 'fail', 'duration_s': 3,
+                 'failed_step': {'unreadable': f'open {HOST_PATH}: permission denied'}}]
+        text = format_ci_summary(SHA1, 'fail', jobs)
+        self.assertIn('- `Lint`: failure, 3s\n  - the log of its failed step could not be read: '
+                      f'open {HOST_PATH}: permission denied', text)
+
+
+if __name__ == '__main__':
+    unittest.main()

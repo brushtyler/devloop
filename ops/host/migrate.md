@@ -2141,6 +2141,47 @@ dal checkout dell'operatore aggiornato con il merge di #818, con le stesse azion
 (la scrittura di `TURN_HELPER`; con il coordinatore, le copie di `host/check-host.sh` e
 `host/turn-unit.sh`) e le stesse righe `ok:` richieste al passo 4.
 
+### Un host con l'helper di prima (#895)
+
+Con #895 l'unità del turno non ha più `PartOf=` il servizio di devloop (ADR 0011, sezione 1.1 e
+Q4). Con `PartOf=` uno stop voluto del servizio (`devloop --project <progetto> role disable`,
+`enable` o `switch`, la manutenzione, la pausa) arrivava subito anche ai turni in corso: la CLI
+finiva con 143, il turno era un `tool_failure` e serviva un `/devloop retry`. Senza, lo stop manda
+`SIGTERM` al solo dispatcher (`KillMode=mixed` dell'unità del servizio, che non cambia), che
+aspetta la fine delle azioni in corso, i loro turni compresi. Le unità rimaste da un dispatcher
+ucciso le ferma lo sweep alla partenza di `tick` e `run`, come prima. Su un host dove l'helper è
+già installato, `check-host.sh` segnala l'helper diverso dal modello finché non si riscrive, e
+fino ad allora uno stop del servizio interrompe ancora i turni. Nessuna chiave nuova dell'overlay
+né del file del progetto, nessuna unità del servizio e nessun sudoers nuovi.
+
+I passi da 1 a 6 sono quelli di [Un host con l'helper di prima
+(#810)](#un-host-con-lhelper-di-prima-810), dal checkout dell'operatore aggiornato con il merge di
+#895, con le stesse azioni nuove attese (la scrittura di `TURN_HELPER`; con il coordinatore, le
+copie di `host/check-host.sh` e `host/turn-unit.sh`) e, al passo 4, nessun `ERRORE` nel passo
+*Turni in unità systemd temporanee*. Poi:
+
+7. **la verifica con un turno in corso**, dopo la fine della manutenzione. Quando `devloop
+   --project <progetto> status` mostra un'azione in corso e `systemctl list-units --plain
+   --no-legend 'devloop-turn-<progetto>-*'` un'unità di turno attiva, `devloop --project
+   <progetto> maintenance start "Verifica dello stop con un turno in corso (#895)"`. Il comando
+   aspetta che il servizio si fermi: in `run.log` dello `state_dir`, dopo `stop requested
+   (SIGTERM): no further tick` e `waiting for … to end`, il turno arriva alla sua fine (nessuna
+   uscita 143, nessun `tool_failure` né escalation del turno), e dopo lo stop la lista delle unità
+   di turno del progetto è vuota. Poi `devloop --project <progetto> maintenance end`. Un turno
+   finito con 143 vuol dire che l'helper installato è ancora quello di prima: lo si dice
+   all'operatore. L'agent dell'host non usa `role switch`, `disable` né `enable` per la prova
+   ([Le ACL dell'overlay nei cambi dei ruoli (#885)](#le-acl-delloverlay-nei-cambi-dei-ruoli-885));
+8. **i due episodi del 2026-12-06** (#895), da riportare all'operatore senza dettagli dell'host:
+   in `run.log` e nel giornale delle unità di turno (`journalctl -u 'devloop-turn-<progetto>-*'`
+   per quel giorno), alle 11:04 lo stop del `role disable coordinator` e l'uscita 143 del turno di
+   #874, alle 09:32 lo stop della manutenzione e il preflight arrivato alla fine: se il preflight
+   girava in quel momento in un'unità di turno, o solo nel dispatcher, e se la chiave
+   `[agent_user] turn_helper` era già nell'overlay.
+
+**Rollback**: i passi 2 e 3 di [#810](#un-host-con-lhelper-di-prima-810) dal checkout della
+versione di prima rimettono l'helper con `PartOf=`, e con esso l'interruzione dei turni a uno stop
+del servizio.
+
 ## La home sigillata e cron e at dell'utente degli agent (#792)
 
 Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)
@@ -2506,6 +2547,74 @@ il pin).
 della versione di prima il codice di prima, che scrive i suoi temporanei in `/tmp`; `$STATE_DIR/dispatcher-tmp` resta, vuota e senza effetto, finché
 l'operatore non la toglie. L'avviso di `check-host.sh` e lo script di pulizia non cambiano nulla
 da soli. Le cache tolte non si rimettono: Jest e Node le ricreano al primo uso.
+
+## Le ACL dell'overlay nei cambi dei ruoli (#885)
+
+`devloop --project <progetto> role switch`, `role disable coordinator` e `role enable coordinator`
+riscrivono l'overlay dello `state_dir` da un temporaneo accanto. Prima di #885 il temporaneo
+prendeva solo il proprietario e il modo dell'overlay: le voci ACL che danno la lettura agli utenti
+dei ruoli ([ACL dell'overlay e del file di progetto (#543)](#acl-delloverlay-e-del-file-di-progetto-543))
+si perdevano, e `scripts/supervisor-token.py` e `scripts/coordinator-token.py` fallivano con
+`Permission denied`. Con #885 il comando copia anche l'ACL, con `getfacl` e `setfacl`; se la copia
+non riesce si ferma senza modifiche ([ops/README.md, «Il cambio»](../README.md#il-cambio)).
+
+Il comando `devloop` dell'host è una copia di root, che il pin non cambia: serve il comando nuovo,
+installato da `setup-devloop.sh`, e la copia di root del coordinatore, che lo contiene. Nessuna
+chiave nuova dell'overlay né del file del progetto, nessuna unità, nessun sudoers e nessuna ACL
+nuovi. Il codice di devloop non cambia: devloop mergia la PR di #885 come le altre, ma non fa il pin
+automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio
+con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #885), **per ogni progetto
+dell'host**, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo,
+con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Le ACL dell'overlay nei
+   cambi dei ruoli (#885)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando.
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si
+   ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **le copie di root di `ops/`**, solo se il progetto ha il coordinatore, prima con `--dry-run`:
+   le azioni nuove sono solo la copia `COORDINATOR_OPS_DIR`, con `host/devloop-command` nuovo, e
+   l'ACL di lettura dell'overlay per il coordinatore, se un cambio di prima l'ha tolta:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+5. **la verifica**: nessun `ERRORE` di `check-host.sh`, nel passo *Comando devloop* la riga `ok: …
+   coincide con ops/host/devloop-command`, e le righe `ok: ACL user:<utente>:r-- su …` dell'overlay
+   per il supervisore e, se c'è, per il coordinatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Se manca l'ACL del supervisore (un `role` eseguito prima di questo passo l'ha tolta),
+   `setup-supervisor.sh --params <parametri>`, prima con `--dry-run`, la rimette, poi di nuovo
+   `check-host.sh`. `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`;
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`.
+
+I ruoli li sposta e li spegne solo l'operatore, di persona: l'agent dell'host non esegue `role
+switch`, `disable` né `enable` per provare il passo, salvo `--dry-run`, che non cambia nulla.
+
+**Rollback**: i passi 2 e 3 dal checkout della versione di prima rimettono il comando e la copia di
+prima, che al prossimo `role` torna a perdere le ACL dell'overlay; le ACL rimesse restano.
 
 ## Configurazione di ssdlc nel suo file di progetto
 

@@ -5,7 +5,7 @@ test command (D2) through the root helper of the host (``ops/host/turn-unit.sh``
 ``ops/host/setup-agent-user.sh`` in ``TURN_HELPER``), with ``sudo -n`` and no ``SETENV``: the
 helper runs the command as the agent user in a transient service of the system manager,
 ``devloop-turn-<project>-<id>.service`` in ``devloop-turns.slice``. The helper alone fixes the
-user, the memory limits, the slice, ``PartOf=``, ``InaccessiblePaths=``, the private ``/tmp``,
+user, the memory limits, the slice, ``InaccessiblePaths=``, the private ``/tmp``,
 ``/var/tmp``, ``/dev/shm``, PID and IPC namespaces, and ``NoNewPrivileges=``; from devloop it
 takes only the id of the turn, the working directory (under ``<state_dir>/worktrees``), the
 variables of the isolated environment whose names are in ``ENV_NAMES`` (or match
@@ -20,7 +20,9 @@ the command, one of the CLIs of the agent user or ``/usr/bin/bash``.
   (``MARKER``) with the result: ``split_outcome`` takes it away from the output.
 - **Stop.** A timeout, a stall ``abort`` or a cancellation stops the unit through the helper
   (``TurnUnits.stop``, ``systemctl stop``): every process of its cgroup is killed, also one that
-  left the process group or the session of the turn.
+  left the process group or the session of the turn. A stop of the service of devloop does not
+  reach the unit (#895): no ``PartOf=``, so the dispatcher, the only one ``SIGTERM`` reaches
+  (``KillMode=mixed``), waits for its turns to end.
 - **The proof** (ADR 0001, constraint 5). After every run, before the check of the files of the
   worktree, ``TurnUnits.prove_closed`` asks the helper whether the unit is stopped and its cgroup
   empty; without that proof the turn raises ``TurnNotClosed``: the dispatcher escalates it as

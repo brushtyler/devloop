@@ -847,6 +847,16 @@ class GitHub:
             # The first PATCH may still take effect: the outcome stays unknown.
             raise GitHubUncertain(f'{uncertain}; retried: {exc}') from exc
 
+    def edit_pr_body(self, number, body):
+        """Replace the description of PR ``number`` (#875). An edit repeated gives the same
+        description: it is not in the outbox of the publications. Its `gh`, as that of the
+        other writes, holds the locks and runs under its own timeout (#397): no next dispatcher
+        starts while it may still overwrite the description. Raises ``GitHubUncertain`` when
+        the outcome is unknown, any other ``GitHubError`` when the description was certainly
+        not replaced."""
+        self._gh('api', '-X', 'PATCH', f'repos/{self.repo}/pulls/{int(number)}',
+                 '-F', 'body=@-', stdin=body, write=True)
+
     def submit_review(self, number, *, commit, event, body):
         """A native PR review (APPROVE, REQUEST_CHANGES or COMMENT) on ``commit``. With
         ``uncertain_publications`` (#385, #397) it raises ``GitHubUncertain`` when the outcome

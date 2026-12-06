@@ -343,6 +343,8 @@ TEXTS = Catalog(
         # The changes under docs/adr/ of a delegated merge (``_adr_problem``).
         'adr_unreadable': 'the changes under `{adr}` are not readable ({error})',
         'adr_not_text': 'the changes under `{adr}` are not all readable as text',
+        'adr_new': ('the PR adds an ADR ({paths}): approving it stays the operator\'s '
+                    '(ADR 0013, point 1b)'),
         'adr_problems': ('under `{adr}` only added lines with the link to a decision of the '
                          'operator are allowed: {problems}'),
         'adr_untrusted': ('a block added in `{path}` quotes only comments that are not of a '
@@ -624,6 +626,8 @@ TEXTS = Catalog(
             'devloop la prendesse in carico'),
         'adr_unreadable': 'le modifiche sotto `{adr}` non sono leggibili ({error})',
         'adr_not_text': 'le modifiche sotto `{adr}` non sono tutte leggibili come testo',
+        'adr_new': ('la PR aggiunge un ADR ({paths}): approvarlo resta all\'operatore '
+                    '(ADR 0013, punto 1b)'),
         'adr_problems': ('sotto `{adr}` sono ammesse solo righe aggiunte con il link a una '
                          'decisione dell\'operatore: {problems}'),
         'adr_untrusted': ('un blocco aggiunto in `{path}` cita solo commenti che non sono di un '
@@ -2059,8 +2063,9 @@ class MergeMixin:
           restarted after a conclave, and the merge mode of the PR without its paths under
           ``docs/adr/`` ``auto``: every other operator-only path, or a level ``off``, stays the
           operator's;
-        - under ``docs/adr/`` only added lines, each block of them with the link to a comment
-          of this repository by a trusted user, read with the API (``_adr_problem``);
+        - under ``docs/adr/`` no new file, since approving an ADR stays the operator's (#886,
+          ADR 0013, point 1b), and only added lines, each block of them with the link to a
+          comment of this repository by a trusted user, read with the API (``_adr_problem``);
         - the daily cap of the delegated merges not reached: ``max_merges_per_day`` plus the
           extensions of the day (``_merge_budget_extensions``), checked and recorded in the
           turn journal in one step (``TurnJournal.delegated_merge``).
@@ -2317,7 +2322,8 @@ class MergeMixin:
 
     def _adr_problem(self, current, adr):
         """Why the changes of ``adr``, the paths of the PR under ``docs/adr/``, do not only
-        record decisions of the operator already written on GitHub (#486), or ''. Only added
+        record decisions of the operator already written on GitHub (#486), or ''. No new file,
+        a new ADR whose approval stays the operator's (#886, ADR 0013, point 1b); only added
         lines, as plain text, each block of them with the link to a comment of this repository
         whose author is in ``trusted_users``, read now with the API. What cannot be read
         refuses it."""
@@ -2329,6 +2335,11 @@ class MergeMixin:
         seen = {entry['path'] for entry in files}
         if any(p not in seen for p in adr):
             return t('adr_not_text', adr=ADR_DIR)
+        # A new file under docs/adr/ is a new ADR: approving it stays the operator's, with
+        # the rest of the PR, the README of the ADRs too (#886, ADR 0013, point 1b).
+        new = sorted(entry['path'] for entry in files if entry.get('added'))
+        if new:
+            return t('adr_new', paths=', '.join(f'`{p}`' for p in new[:MAX_LISTED_PATHS]))
         # A link under a former name of the repository (``repo_aliases``, #540) is checked as
         # any other: its comment read by id among those of its issue in ``repo``.
         problems, blocks = adr_problems(files, self.cfg.repo, self.cfg.repo_aliases,

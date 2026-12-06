@@ -48,6 +48,9 @@ job with its outcome and duration and, for a job that runs `scripts/run-tests.py
 CI logs (`[tests] ci_log_format = "run-tests"`, ADR 0006, R5). The agents, without network, can use those
 measures instead of asking the supervisor for them; a job log that cannot be read only leaves
 its summary out (see [Summary of the CI in the prompts](reference.md#summary-of-the-ci-in-the-prompts)).
+For each failed job the summary, and the `ci` finding of a CI failure, quote the last lines of
+its failed step under the name of the job, or why its log cannot be read, without the details of
+the host (#873, [The CI finding](reference.md#the-ci-finding)).
 
 A project with dependencies to install, such as the `node_modules/` of an npm project, names in
 its project file the command that installs them (`[prepare] cmd`, #696): the dispatcher runs it
@@ -1758,7 +1761,21 @@ empty when there are none. The latest declaration holds: the PR's, or that of it
 devloop shows it:
 
 - in the PR description, under "Operator steps" ("Azioni dell'operatore" in Italian), and in
-  the comment of each fix that declares it;
+  the comment of each fix that declares it. A fix that changes the declaration says so in its
+  comment, above the new text; a fix that withdraws it writes that the PR no longer declares
+  actions of the operator and that the section of the description no longer holds (#875);
+- in the description again, after such a fix: devloop rewrites the section "Operator steps" and
+  its own marker with the declaration of the fix, removes the section when the fix withdraws
+  it, and adds one when the PR had none (decision of the operator on
+  [#875](https://github.com/brushtyler/devloop/issues/875#issuecomment-7456176403)). The rest
+  of the description stays as the implementer wrote it, as for the merge risk
+  ([reference](reference.md#evidence-of-a-blocking-finding), #825). A rewrite that fails is
+  logged, and the dispatcher says on the PR, in a comment "Description not updated", that the
+  description was not updated and that the record of the fix holds: the comment of the fix
+  already says what holds;
+- in the comment "The merge is the operator's" while no confirmation covers it: the text in
+  force, quoted, and where it comes from, the description of the PR or the fix of round N with
+  its commit;
 - in the notice of `agent:needs-operator` of a change it does not publish: for
   `protected_paths`, after the list of the paths; when the implementer or the fixer stops as
   `blocked`, after its reason.
@@ -2427,6 +2444,11 @@ read), the command is refused, the answer says why, and the PR stays with the op
   (`repo_aliases`, [rename of the repository](reference.md#rename-of-the-repository)) counts
   the same way, only when that comment is found by id among the comments of issue `<N>` in
   `repo`: a comment that is not there (a 404) is refused;
+- the diff creates no file under `docs/adr/` (#886): a new file there is a new ADR, and approving
+  an ADR stays the operator's ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+  point 1b). The whole PR is refused, the lines it adds to `docs/adr/README.md` included, even
+  when every block carries a valid link; without a new file, the added lines of an existing ADR
+  or of that README follow the rule above;
 - no `/devloop hold` of the supervisor or of a trusted user was written after the command: a
   trusted user cancels a command still waiting this way;
 - the daily cap of the delegated merges is not reached.
@@ -4983,7 +5005,12 @@ a needed declaration whose reference does not counts as missing. After the merge
 launches the agent of the host (`ops/host/start-role.sh host`,
 [runbook](roles/host.md)), which runs only that section or script, as `main` has it. A missing
 declaration is a blocking finding, a superfluous one only a non-blocking finding. The latest
-declaration holds: the PR's, or that of its latest fix.
+declaration holds: the PR's, or that of its latest fix. As for the
+[operator steps](#operator-steps) (#875), a fix that changes the step says so in its comment, one
+that withdraws it writes that the PR no longer declares a step and that the section of the
+description no longer holds, and devloop rewrites the section "Step on the host" of the
+description and its own marker with the declaration of the fix; the alert after the merge quotes
+the step in force, that of the latest fix.
 
 devloop merges such a PR as any other: the queue does not stop. With `[pin] auto = true`,
 though, the merge does not request the pin. Before merging, devloop records a hold of the

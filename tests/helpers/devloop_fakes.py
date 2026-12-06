@@ -290,6 +290,12 @@ class FakeGH:
             raise self.title_error
         self.title_edits = [*self.title_edits, (number, title)]
 
+    def edit_pr_body(self, number, body):
+        """Every edit in ``pr_edits``; the PR of ``any_prs``, if any, gets the body (#875)."""
+        self.pr_edits = getattr(self, 'pr_edits', []) + [(number, body)]
+        if number in self.any_prs:
+            self.any_prs = {**self.any_prs, number: dict(self.any_prs[number], body=body)}
+
     _STATES = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED',
                'COMMENT': 'COMMENTED'}
 

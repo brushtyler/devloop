@@ -46,9 +46,11 @@ from .operatorstep import format_step as format_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
-from .localtests import RUN_TESTS_LOG, failed_modules, select_modules, suite_summary
-from .markdown import (dispatcher_header, publishable, render_fix, render_native_review,
-                       render_review, without_attribution)
+from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, select_modules,
+                         suite_summary)
+from .markdown import (dispatcher_header, marker_room, publishable, render_fix,
+                       render_native_review, render_review, rewrite_declarations,
+                       without_attribution)
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
@@ -59,9 +61,10 @@ from .planning import TEXTS as PLANNING_TEXTS
 from .policy import (PARALLEL_CANCEL, SEQUENTIAL, ZERO_LEVEL, another_model, independent,
                      profile_of)
 from .ports import summarize_checks
-from .review import (FINDINGS_ONLY, ci_failure_review, current_round, excluded_owners,
-                     findings_only, flow_verdict, last_round, normalize_review, open_findings,
-                     owner_of, round_verdict)
+from .redact import without_host_details
+from .review import (CI_DETAIL_BUDGET, FINDINGS_ONLY, ci_failure_detail, ci_failure_review,
+                     current_round, excluded_owners, findings_only, flow_verdict, last_round,
+                     normalize_review, open_findings, owner_of, round_verdict)
 from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
@@ -156,6 +159,12 @@ TEXTS = Catalog(
                       '{then}; the synchronisation spends no review round. {note}'),
         'sync_resolved': 'Files in conflict resolved:',
         'sync_clean': 'The local merge had no conflicts.',
+        'declarations_title': 'Description not updated',
+        'declarations_failed': ('devloop could not update the description of the PR with the '
+                                'declarations of the fix of round {round}, commit `{head}` '
+                                '(`host_step`, `operator_step`): the sections "Step on the host" '
+                                'and "Operator steps" of the description and its marker may still '
+                                'show the earlier ones. The record of the fix holds.'),
     },
     it={
         'same_agent': PLANNING_TEXTS.tables[ITALIAN]['same_agent'],
@@ -240,6 +249,13 @@ TEXTS = Catalog(
                       'la sincronizzazione non consuma un round di review. {note}'),
         'sync_resolved': 'File in conflitto risolti:',
         'sync_clean': 'Il merge locale non aveva conflitti.',
+        'declarations_title': 'Descrizione non aggiornata',
+        'declarations_failed': ('devloop non ha potuto aggiornare la descrizione della PR con le '
+                                'dichiarazioni del fix del round {round}, commit `{head}` '
+                                '(`host_step`, `operator_step`): le sezioni «Passo sull\'host» e '
+                                '«Azioni dell\'operatore» della descrizione e il suo marker '
+                                'possono mostrare ancora quelle precedenti. Vale il registro del '
+                                'fix.'),
     })
 
 # The native review of an agent with an app is its review record (#325): a failed submission
@@ -947,14 +963,15 @@ class ActionsMixin:
             return self._escalate_level(pr, receipt)
         if self._rerun_unrelated(pr, paths):
             return
-        log_tail = '\n'.join(self._failed_log(run) for run in pr.failed_runs[:2])
+        details = self.gh.check_details(pr.head_sha)
+        jobs = self._ci_jobs(details)
         # One head, one round (#352, #359): a failure on the head of a round that asked for
         # changes, or approved, is a ci finding of that round, not a round of its own.
         joined = ci_joins_round(pr)
         voided = bool(joined) and voided_approval(joined)
         round_no = joined[0]['round'] if joined else last_round(pr.reviews) + 1
         earlier = [r for r in pr.reviews if r['round'] < round_no]
-        review = ci_failure_review(failed_checks=pr.failed_checks, log_tail=log_tail,
+        review = ci_failure_review(failed_checks=pr.failed_checks, log_tail='',
                                    previous_open=open_findings(earlier, pr.closures),
                                    round_no=round_no,
                                    max_rounds=self._last_round_allowed(pr.reviews,
@@ -975,13 +992,12 @@ class ActionsMixin:
                            outcome=t('ci_rerun_joined' if joined else 'ci_rerun_round')))
         review['note'] = ' '.join(notes)
         review['receipt'] = receipt
+        self._ci_detail(pr, review, jobs)
         if self.ledger is not None:
             # The event of a joined round is a section of that round's register (#325).
-            details = self.gh.check_details(pr.head_sha)
             # Its approval voided by the failure leaves a trace in the event (#359).
             self._record_ci(pr, pr.head_sha, summarize_checks(details)[0], details,
-                            review['round'], jobs=self._ci_jobs(details),
-                            voided_approval=voided)
+                            review['round'], jobs=jobs, voided_approval=voided)
         self.gh.comment(pr.number, render_review(review, dispatcher_header(),
                                                  language=self.cfg.language))
         records = joined + [review]
@@ -995,14 +1011,51 @@ class ActionsMixin:
                      + (', voiding its approval' if voided else ''))
         self._apply_round(pr, records, announce=True, reviews=earlier + records)
 
+    def _ci_detail(self, pr, review, jobs):
+        """The detail of the ci finding of ``review``, the record of the CI failure of ``pr``,
+        complete but for it: the lines of the failed step of each failed job of ``jobs`` (#873),
+        within the room the rest of the record leaves in the comment (``marker_room``: its
+        receipt, title, summary and earlier findings), at most ``CI_DETAIL_BUDGET``. Without a
+        job to read, such as a commit status, the tail of the failed runs, as before."""
+        finding = review['blocking_findings'][0]
+        finding['detail'] = ''
+        if any(isinstance(job.get('failed_step'), dict) for job in jobs):
+            room = marker_room(dispatcher_header(), 'review', review,
+                               language=self.cfg.language)
+            detail = ci_failure_detail(jobs, self.cfg.language,
+                                       budget=max(0, min(CI_DETAIL_BUDGET, room)))
+        else:
+            detail = '\n'.join(self._failed_log(run) for run in pr.failed_runs[:2])
+        finding['detail'] = (detail.strip()
+                             or REVIEW_TEXTS.texts(self.cfg.language)('ci_no_log'))
+
     def _failed_log(self, run):
-        """The tail of the failed log of run ``run`` for the CI finding, empty, with the reason
-        in the run.log, when `gh` cannot read it (#545)."""
+        """The tail of the failed log of run ``run`` for the CI finding. When `gh` cannot read
+        it the run.log has the reason (#545), and the finding too, without the details of the
+        host (#873)."""
         try:
             return self.gh.failed_log(run)
         except LogUnreadable as exc:
             self.log(f'  the failed log of run {run} cannot be read: {exc}')
-            return ''
+            return REVIEW_TEXTS.texts(self.cfg.language)(
+                'ci_run_unreadable', run=run, reason=self._public_reason(exc))
+
+    def _public_reason(self, exc):
+        """The message of ``exc``, an error of `gh`, fit for GitHub (#873): without the details
+        of the host, the names of the parameters in place of those the redactor knows (#583)."""
+        return without_host_details(str(exc), getattr(self.identities, 'redactor', None))
+
+    def _failed_step(self, check, job):
+        """The failed step of the failed job ``job`` of ``check`` (#873), as ``{lines}``, its
+        last lines (``failed_step_lines``), or ``{unreadable}``, the reason `gh` gives without
+        the details of the host; the run.log has the whole reason."""
+        try:
+            log = self.gh.failed_log(check['run_id'], max_lines=None, job_id=job)
+        except GitHubError as exc:
+            self.log(f'  the failed log of run {check["run_id"]} cannot be read (job '
+                     f'{check.get("name")}): {exc}')
+            return {'unreadable': self._public_reason(exc)}
+        return {'lines': failed_step_lines(log)}
 
     def _cited_logs(self, requests):
         """The section of a requested fix's prompt with the logs of the GitHub Actions runs and
@@ -1103,8 +1156,10 @@ class ActionsMixin:
         ``tests``, the final lines of ``scripts/run-tests.py`` its log holds
         (``suite_summary``, None when it holds none), or ``log: unavailable`` when the log
         could not be read: that only leaves the summary out, it never stops the action. Without
-        the format of the CI logs (``[tests] ci_log_format``, ADR 0006, R5) no log is read: each
-        job has its outcome and duration only."""
+        the format of the CI logs (``[tests] ci_log_format``, ADR 0006, R5) no whole log is
+        read: each job has its outcome and duration only. A failed GitHub Actions job has
+        ``failed_step`` too, whatever the format (#873, ``_failed_step``): the last lines of its
+        failed step, or why they could not be read."""
         jobs = []
         readable = self.cfg.tests.ci_log_format == RUN_TESTS_LOG
         for check in details:
@@ -1112,6 +1167,8 @@ class ActionsMixin:
                    or check.get('bucket'), 'bucket': check.get('bucket'),
                    'duration_s': check.get('duration_s')}
             number = job_id(check.get('link')) if check.get('run_id') is not None else None
+            if number is not None and check.get('bucket') == 'fail':
+                job['failed_step'] = self._failed_step(check, number)
             if readable and number is not None and check.get('bucket') != 'pending':
                 try:
                     log = self.gh.job_log(number)
@@ -1875,10 +1932,14 @@ class ActionsMixin:
             return None
         changes = self.ws.has_changes(path)
         generated = []
+        # The declarations that held before the fix: its comment says when it changes one, or
+        # withdraws it (#875).
+        previous = {'host_step': latest_host_step(pr.meta, pr.fixes, self.cfg.language),
+                    'operator_step': latest_operator_step(pr.meta, pr.fixes, self.cfg.language)}
 
         def record(commit):
             return self._fix_record(agent, commit, result, used, local, round_no, extra, merged,
-                                    conclave, where, generated)
+                                    conclave, where, generated, previous)
 
         if not (changes or merged):
             return self._publish_fix_record(pr.number, name, agent.key, record(self.ws.head(path)))
@@ -1902,11 +1963,14 @@ class ActionsMixin:
         return self._push_step(candidate, auth=auth)
 
     def _fix_record(self, agent, commit, result, used, local, round_no, extra, merged, conclave,
-                    where, generated):
+                    where, generated, previous=None):
         """The record of the fix of round ``round_no`` at ``commit``: what
         ``_publish_fix_record`` publishes, all JSON (#645): ``body``, the comment of the record;
-        ``merged``, the merge of the base made before the turn, and ``register``, the fix
-        register of ``where`` (#355) its ``sync`` event goes to."""
+        ``merged``, the merge of the base made before the turn, ``register``, the fix
+        register of ``where`` (#355) its ``sync`` event goes to, and ``declared``, the
+        declarations of the fix for the description of the PR (#875,
+        ``_rewrite_declarations``). ``previous``: the declarations that held before the fix
+        (``render_fix``)."""
         fix = dict(result, head_sha=commit,
                    profile=self._profile(agent.key, 'write', used), local_tests=local,
                    **skipped_models(used), **(extra or {}))
@@ -1917,10 +1981,20 @@ class ActionsMixin:
         if conclave is not None:
             fix['conclave'] = conclave
         register = fix_register(where)
+        # The declarations as they are published (#583, #620: the record and the marker carry
+        # them redacted): the comparisons with the declarations before the fix, in the comment
+        # and in the rewrite of the description, are between published texts (#875, R1-2).
+        redactor = getattr(self.identities, 'redactor', None)
+        for key in ('host_step', 'operator_step'):
+            if redactor is not None and isinstance(fix.get(key), str):
+                fix[key] = redactor.redact_text(fix[key])
+        declared = {key: fix[key].strip() for key in ('host_step', 'operator_step')
+                    if isinstance(fix.get(key), str)}
         record = {'body': render_fix(fix, self.runner.header(used), round_no,
-                                     language=self.cfg.language),
+                                     language=self.cfg.language, previous=previous),
                   'merged': merged,
-                  'register': asdict(register) if register is not None else None}
+                  'register': asdict(register) if register is not None else None,
+                  'declared': dict(declared, round=round_no, head=commit)}
         if fix.get('title'):
             # The new title of the PR (#880), applied before the comment, and the comment to
             # publish instead when GitHub refuses it or its outcome stays unknown.
@@ -1928,7 +2002,7 @@ class ActionsMixin:
             for outcome in ('title_refused', 'title_unknown'):
                 record[outcome] = render_fix(dict(fix, **{outcome: True}),
                                              self.runner.header(used), round_no,
-                                             language=self.cfg.language)
+                                             language=self.cfg.language, previous=previous)
         return record
 
     def _publish_fix_record(self, number, name, agent_key, record):
@@ -1961,8 +2035,53 @@ class ActionsMixin:
                                base=merged['base'], head=merged['head'],
                                previous_head=merged['from'])
         self._as(agent_key, PR_COMMENT).comment(number, body)
+        self._rewrite_declarations(number, agent_key, record.get('declared'))
         self.gh.edit_labels(number, add=[lb.review], remove=[lb.changes])
         self.ws.remove(name)
+
+    def _rewrite_declarations(self, number, agent_key, declared):
+        """The description of PR ``number`` with the declarations of the fix just recorded,
+        ``declared`` (``_fix_record``), in the sections and in the marker devloop wrote, when
+        the fix changed or withdrew one (#875, decision of the operator,
+        ``markdown.rewrite_declarations``); the rest of the description stays the implementer's
+        (#825). Written by the implementer's ``agent_key``, as the description. The PR is read
+        again first, and its marker must hold (``_devloop_pr``). A failure is logged and said on
+        the PR by the dispatcher (``_declarations_not_rewritten``): the comment of the fix
+        already says what holds, and the fix records rule the merge."""
+        if not declared:
+            return  # a record prepared before #875
+        try:
+            raw = self.gh.find_pr(number)
+            pr = (self._devloop_pr(dict(raw, headRefOid=raw.get('headRefOid') or ''))
+                  if raw is not None else None)
+            if pr is None or not pr.meta:
+                self.log(f'  PR #{number}: no devloop marker to rewrite the declarations in')
+                return
+            body = rewrite_declarations(raw.get('body') or '', pr.meta, declared,
+                                        self.cfg.language)
+            if body is None:
+                return
+            self._as(agent_key, PR_COMMENT).edit_pr_body(number, body)
+            self.log(f'  PR #{number}: the declarations of the description rewritten')
+        except GitHubError as exc:
+            self.log(f'  PR #{number}: the declarations of the description not rewritten, the '
+                     f'fix record holds: {exc}')
+            self._declarations_not_rewritten(number, declared)
+
+    def _declarations_not_rewritten(self, number, declared):
+        """Say on PR ``number``, as the dispatcher, that the description was not updated with
+        the declarations of the fix ``declared`` (``_rewrite_declarations``) and that the record
+        of the fix holds (#875). A failure of this comment too is only logged."""
+        t = TEXTS.texts(self.cfg.language)
+        head = declared.get('head')
+        text = t('declarations_failed', round=declared.get('round'),
+                 head=head[:12] if isinstance(head, str) else head)
+        try:
+            self.gh.comment(number, publishable(
+                dispatcher_header() + f'\n## {t("declarations_title")}\n\n' + text))
+        except GitHubError as exc:
+            self.log(f'  PR #{number}: the notice of the description not rewritten not '
+                     f'published: {exc}')
 
     def _do_requested_fix(self, pr):
         """A fix of the current head asked with ``FIX_COMMAND`` by a trusted user or the
