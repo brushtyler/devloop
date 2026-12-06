@@ -17,7 +17,9 @@ on the PR (review, fix, sync, CI):
 - ``verification``: a test command the dispatcher ran, bound to the commit created right after
   only when the tree before the test, after it and in the commit is the same. The retry alone
   of failed tests that would escalate ``host_tests`` or wait as ``base_broken`` (#598) names
-  them in ``retried``;
+  them in ``retried``. A run not repeated because an earlier clean ``pass`` of the same issue or
+  PR holds for the same tree, command, environment and version of devloop is recorded all the
+  same, with ``reused`` naming that run (#863);
 - ``event``: what happens without a CLI, such as a CI round or a sync without conflicts.
 
 The turns of a review round and its ``ci_round`` event share one comment, the round's register
@@ -486,19 +488,35 @@ class Ledger:
 
     def verification(self, number, *, kind, attempt, command, passed, duration_ms, tree_before,
                      tree_after, register=None, retried=None, changed_by_tests=None,
-                     measures=None):
+                     measures=None, environment=None, devloop=None, cost_warnings=None,
+                     reused=None):
         """A test the dispatcher ran; with ``register``, a section of that fix register.
         ``retried``: the failed tests of the attempt that the command ran again alone (#598),
         unstable when it passed. ``changed_by_tests``: the files whose content the command
         changed, from ``tree_before`` to ``tree_after`` (#627), recorded when there are any:
         those ``generated.capped`` keeps, and how many it left out in
         ``changed_by_tests_omitted``. ``measures``: what the command cost (#761,
-        ``testcost.Meter``), relative values only, recorded when there are any."""
+        ``testcost.Meter``), relative values only, recorded when there are any.
+
+        #863: ``environment``, the fingerprint of what decides the outcome besides the tree
+        (``localtests.environment_print``), and ``devloop``, the version that ran it, recorded
+        when given; ``cost_warnings``, the kinds of ``[test_cost]`` the run exceeded, when there
+        are any; ``reused``, for a verification not run again because an earlier ``pass`` on the
+        same tree holds, the reference to that run (its comment, its section, its step, attempt
+        and time)."""
         record = {
             'type': 'verification', 'kind': kind, 'attempt': attempt, 'command': command,
             'outcome': 'pass' if passed else 'fail', 'duration_ms': duration_ms,
             'tree_before': tree_before, 'tree_after': tree_after, 'commit': None,
             'at': self._now()}
+        if environment is not None:
+            record['environment'] = environment
+        if devloop is not None:
+            record['devloop'] = devloop
+        if reused is not None:
+            record['reused'] = dict(reused)
+        if cost_warnings:
+            record['cost_warnings'] = list(cost_warnings)
         if measures:
             record['measures'] = {k: measures.get(k) for k in MEASURES}
         if retried is not None:
@@ -633,6 +651,17 @@ TEXTS = Catalog(
         'changed_by_tests': ('**Files changed by the test**: their content after the test is '
                              'not the one before, and ends up in the commit that follows:'),
         'changed_by_tests_omitted': '… and {count} more',
+        'reused': ('**Reused verification** (#863): the command was not run again. An earlier '
+                   'run on this same issue or PR, with the same tree before and after, the same '
+                   'command, the same fingerprint of the environment and the same version of '
+                   'devloop, passed without warnings of cost: {where}.'),
+        'reused_where': 'comment `{comment}`, run at `{at}` ({kind}, attempt `{attempt}`)',
+        'reused_section': 'section `{section}` of comment `{comment}`, run at `{at}` ({kind}, '
+                          'attempt `{attempt}`)',
+        'cost_warnings': ('**Warnings of cost** (#761): the run exceeded these thresholds of '
+                          '`[test_cost]`, and is never reused:'),
+        'environment': 'Fingerprint of the environment',
+        'devloop': 'devloop version',
         'measures': ('**Cost of the run** (#761): the peak is sampled every 250 ms over the '
                      'processes of the command, and may miss short processes or count shared '
                      'memory twice; the load is the one-minute load average per CPU. A signal '
@@ -726,6 +755,18 @@ TEXTS = Catalog(
         'changed_by_tests': ('**File modificati dal test**: il loro contenuto dopo il test non è '
                              'quello di prima, e finisce nel commit che segue:'),
         'changed_by_tests_omitted': '… e altri {count}',
+        'reused': ('**Verifica riusata** (#863): il comando non è stato rieseguito. '
+                   'Un\'esecuzione precedente su questa stessa issue o PR, con lo stesso albero '
+                   'prima e dopo, lo stesso comando, la stessa impronta dell\'ambiente e la '
+                   'stessa versione di devloop, è passata senza avvisi di costo: {where}.'),
+        'reused_where': ('commento `{comment}`, eseguita il `{at}` ({kind}, tentativo '
+                         '`{attempt}`)'),
+        'reused_section': 'sezione `{section}` del commento `{comment}`, eseguita il `{at}` '
+                          '({kind}, tentativo `{attempt}`)',
+        'cost_warnings': ('**Avvisi di costo** (#761): l\'esecuzione ha superato queste soglie di '
+                          '`[test_cost]`, e non si riusa mai:'),
+        'environment': 'Impronta dell\'ambiente',
+        'devloop': 'Versione di devloop',
         'measures': ('**Costo dell\'esecuzione** (#761): il picco è campionato ogni 250 ms sui '
                      'processi del comando, e può perdere processi brevi o contare due volte la '
                      'memoria condivisa; il load è il load average a un minuto per CPU. Il '
@@ -834,10 +875,27 @@ def _render_request(t, r):
     return [_title(t, 'request'), '', t('request_note'), '', _rows(t, _labelled(t, r, keys))]
 
 
+def reused_where(t, ref):
+    """The readable reference of a reused verification (#863) to the run it reuses: its comment
+    and, in a register, its section."""
+    fields = {k: str(ref.get(k)).replace('`', '') for k in ('comment', 'section', 'at', 'kind',
+                                                             'attempt')}
+    return t('reused_section' if ref.get('section') else 'reused_where', **fields)
+
+
 def _render_verification(t, r, title=None):
     parts = [title or _title(t, 'verification'), '', t('verification_note'), '',
              _rows(t, _labelled(t, r, ('kind', 'attempt', 'command', 'outcome', 'duration_ms',
                                        'tree_before', 'tree_after', 'commit', 'at')))]
+    # #863: what decides the outcome besides the tree, recorded since then.
+    extra = [key for key in ('environment', 'devloop') if r.get(key)]
+    if extra:
+        parts.append(_rows(t, _labelled(t, r, extra)))
+    if isinstance(r.get('reused'), dict):
+        parts += ['', t('reused', where=reused_where(t, r['reused']))]
+    if isinstance(r.get('cost_warnings'), list):
+        parts += ['', t('cost_warnings') + ''.join(
+            f'\n- `{str(k).replace("`", "")}`' for k in r['cost_warnings'])]
     if isinstance(r.get('retried'), list):
         # #598: the failed tests of the attempt, which failed on the base commit too, run
         # again alone before the escalation host_tests or the wait base_broken.

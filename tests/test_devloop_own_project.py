@@ -31,7 +31,7 @@ the model of ``agy-reviewer``, Gemini 4 Neon since agy retired Argon, recorded a
 reviewers of the policy by its name and its level apart, and the patterns of a model agy does
 not know in ``unavailable_patterns``, #763, which change the policy version too; the
 ``agent_user.turn_helper`` of #742, none by default; the ``integrity`` of #820, nothing added
-to the built-in rules by default). A change of the project's own
+to the built-in rules by default; the ``reuse_local_tests`` of #863, on by default). A change of the project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
 which change the policy version too; the entries ``ops/`` and ``docs/devloop/roles/`` of

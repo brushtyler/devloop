@@ -759,6 +759,10 @@ class Config:
     # (#200, ``Dispatcher._rerun_unrelated``). Off without a CI log format and a selection in
     # ``tests`` (ADR 0006, R5): nothing would tell the failed modules or their pertinence.
     ci_rerun_unrelated: bool = True
+    # Do not run again a local verification already green on the same issue or PR (#863): same
+    # tree before and after, same command, same fingerprint of the environment, same version of
+    # devloop, a ``pass`` without warnings of cost. Recorded as a reused ``verification``.
+    reuse_local_tests: bool = True
     # The selection of the test modules and the format of the CI logs (``[tests]``, ADR 0006,
     # R5), facts of the project: none by default.
     tests: Tests = Tests()
@@ -2294,6 +2298,8 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         raise ConfigError(f'local_tests: must be one of {LOCAL_TESTS_MODES}')
     ci_rerun = (_require(data, 'ci_rerun_unrelated', bool, 'config')
                 if 'ci_rerun_unrelated' in data else Config.ci_rerun_unrelated)
+    reuse_tests = (_require(data, 'reuse_local_tests', bool, 'config')
+                   if 'reuse_local_tests' in data else Config.reuse_local_tests)
     tests = parse_tests(data.get('tests', {}))
     # ADR 0006, R5: without a selection ``changed`` is ``full``, a project without a strategy
     # loses no test; without a format of the CI logs and a selection nothing tells the failed
@@ -2366,7 +2372,8 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         priority_labels=_str_list(data, 'priority_labels', 'config', ('prerequisito',)),
         protected_paths=_str_list(data, 'protected_paths', 'config', DEFAULT_PROTECTED),
         apps=apps, app_key_dir=key_dir, agent_stall_action=stall_action,
-        local_tests=local_tests, ci_rerun_unrelated=ci_rerun, tests=tests, prepare=prepare,
+        local_tests=local_tests, ci_rerun_unrelated=ci_rerun, reuse_local_tests=reuse_tests,
+        tests=tests, prepare=prepare,
         test_cost=test_cost, integrity=parse_integrity(data.get('integrity', {})),
         block_uncertain_turns=block_uncertain, story_identity=story_identity,
         publication_outbox=outbox, attempt_identity=attempt_identity, budget=budget,
@@ -2470,7 +2477,8 @@ _PROMPTS_KEYS = {**dict.fromkeys(('instructions', 'fix_instructions', 'module_te
 OVERLAY_KEYS = {
     **dict.fromkeys(('repo', 'repo_aliases', 'base_branch', 'branch_prefix', 'state_dir',
                      'source', 'repo_lock_dir',
-                     'test_cmd', 'local_tests', 'ci_rerun_unrelated', 'block_uncertain_turns', 'story_identity',
+                     'test_cmd', 'local_tests', 'ci_rerun_unrelated', 'reuse_local_tests',
+                     'block_uncertain_turns', 'story_identity',
                      'publication_outbox', 'attempt_identity', 'journal_max_mib',
                      'language', 'trusted_users', 'preflight',
                      'conclave', 'conclave_substitute_timeout_seconds', 'max_open_prs',

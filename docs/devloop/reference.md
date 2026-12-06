@@ -63,7 +63,10 @@ open PRs in progress and those waiting for a person ([Open PR limits](guide.md#o
 `ci_rerun_unrelated` (a boolean, default `true`) re-runs once a CI failure in test modules not
 pertinent to the PR ([CI failures not pertinent to the PR](#ci-failures-not-pertinent-to-the-pr));
 another value stops devloop at startup. It needs the selection and the format of the CI logs of
-the project's [`[tests]`](#local-tests): without either it is off, whatever its value. `block_uncertain_turns` (a boolean, default `false`)
+the project's [`[tests]`](#local-tests): without either it is off, whatever its value.
+`reuse_local_tests` (a boolean, default `true`) reuses a local verification already green on the
+same tree instead of running it again ([Reused verifications](#reused-verifications), #863);
+`false` runs the local tests every time, another value stops devloop at startup. `block_uncertain_turns` (a boolean, default `false`)
 turns on the block on uncertain turns of the [turn journal](protocol.md#turn-journal) (#362): a
 turn left without outcome refuses every new turn of its work, with an escalation, until a trusted
 user reconciles it with `/devloop reconcile`. Off, the journal records the turns all the same;
@@ -827,6 +830,42 @@ without promoting it. With `"full"` an absent CI is enough, as before; a pending
 The mode and the modules run (`local_tests`: `{mode, modules}`, only `{mode}` with `"full"`) go to the tick log and, as
 information only, to the markers of implement and fix: they are not part of the policy receipt
 and no approval depends on them.
+
+#### Reused verifications
+
+A verification already green is not run again (#863). Before running the local tests of a step
+(after a writing turn, and the full suite before a review or before the promotion of a head
+without CI), the dispatcher computes the tree it would test and reads the `verification` records
+of the same issue or PR, and only those. When the latest run there with that tree before the
+test, the same command, the same fingerprint of the environment and the same version of devloop
+is a `pass`, it runs nothing: it records a `verification` of the step all the same, with outcome
+`pass`, duration 0, the tree before and after, and `reused`, the reference to that run (its
+comment, its section in a register, its step, attempt and time), and the log says so. That
+record binds the commit that follows as a run does, and the [receipt](protocol.md#pr-receipt)
+lists it among the reused verifications, with the run it reuses.
+
+- **The fingerprint of the environment** (`environment`) is the SHA-256 of what decides the
+  outcome besides the tree: the mode of `local_tests`, `test_cmd`, `[tests]`, `[prepare]`,
+  `test_timeout_seconds`, the whole environment the test command gets, the
+  [agent user](#agent-user) that runs it, whether in [turn units](#turn-units), and the private
+  temporary directories of the [parallel actions](#parallel-actions). Only the digest is
+  recorded. A change of any of them, a restart that changes a variable of the environment
+  included, runs the tests again.
+- **The version of devloop** (`devloop`) is the commit of the pinned copy, or of the checkout:
+  a new pin runs them again. With a version that cannot be read nothing is reused.
+- **Never reused:** a `fail`; a run whose tree after is not the one before, or that changed files
+  (`changed_by_tests`); the retry alone of failed tests; a run with a warning of cost, any kind of
+  [`[test_cost]`](#cost-of-the-local-tests) exceeded (`cost_warnings`, recorded on the run whether
+  alerted or not), a time limit, a signal or an OOM kill; a run recorded before #863, which has no
+  fingerprint nor version. A later `fail` on the same tree, with the same command, runs them
+  again: only the latest comparable run counts. A reuse is never reused itself: the next one
+  points to the original run.
+- **Not across work:** never from another issue or PR, nor another project; the issue of an
+  implementation and its PR are different numbers. The results of the CI of GitHub are never
+  reused.
+
+A read of the records that fails runs the tests. `reuse_local_tests = false` (local overlay)
+turns the reuse off: the local tests run every time, as before #863.
 
 ### Preparing the worktree
 
