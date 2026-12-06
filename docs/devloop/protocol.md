@@ -1360,6 +1360,12 @@ the fix and recorded in its `fix` marker (`merge_risk`, absent when empty), and 
 the next rounds receive it among the previous rounds, where the latest replaces the section of
 the description.
 
+In all three fields, `host_step`, `operator_step` and `merge_risk`, a text that without spaces
+and line ends is empty or made only of quotes, such as `""`, is empty (#893): devloop makes it
+the empty string when the turn returns, and reads it so in the records written before; no
+other word, such as `-` or `none`, counts as empty
+([reference](reference.md#evidence-of-a-blocking-finding)).
+
 The reviewer receives the criteria and the latest map, and must verify them: a criterion without
 real coverage, or with tests that do not actually verify it, is a blocking finding. A
 `not_covered` criterion with a reason is left to the reviewer's judgement. Independently of the

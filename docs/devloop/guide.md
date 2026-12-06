@@ -1741,8 +1741,10 @@ project reserves to the operator, a setting of the repository on GitHub. Impleme
 declare it in `operator_step`, in their structured output, as they declare a
 [step on the host](#step-on-the-host): a short text of the actions of the operator on the
 repository, for example "add `npm --prefix backend run test:perf` to the workflow `Test`",
-empty when there are none. The latest declaration holds: the PR's, or that of its latest fix.
-devloop shows it:
+empty when there are none. A text made only of quotes, such as `""`, is empty too, for both
+declarations and for the merge risk of a fix (#893,
+[reference](reference.md#evidence-of-a-blocking-finding)). The latest declaration holds: the
+PR's, or that of its latest fix. devloop shows it:
 
 - in the PR description, under "Operator steps" ("Azioni dell'operatore" in Italian), and in
   the comment of each fix that declares it. A fix that changes the declaration says so in its
