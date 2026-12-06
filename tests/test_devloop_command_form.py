@@ -1,8 +1,10 @@
 """devloop: commands almost in their form, and the resumption after ``needs_operator`` (#899).
 
-A trusted user's comment whose first line almost writes a command that devloop accepts only in
-one exact form (``/devloop operator-step done``, ``/devloop rereview``) applies nothing, as
-before, and is answered once on the PR with the form accepted. The escalation of a reviewer's
+A comment of a trusted user or of the supervisor whose first line almost writes a command of a
+PR in the form devloop accepts (``/devloop operator-step done``, ``/devloop rereview``,
+``/devloop fix``, ``/devloop hold``, the commands of an escalation) applies nothing, as before,
+and is answered once on the PR with the form accepted, also while the PR waits for the
+operator. The escalation of a reviewer's
 ``needs_operator`` says how to resume, and the same verdict applied again on the same head,
 without a request for a new review, says that ``/devloop rereview`` is missing.
 """
@@ -14,7 +16,7 @@ from devloop.context import REREVIEW_COMMAND, requests_rereview
 from devloop.planning import Action, plan
 from test_devloop import CFG, norm, raw_review
 from test_devloop_fix_command import REV_NAME, Case, header
-from test_devloop_merge import SUPERVISOR_LOGIN, records
+from test_devloop_merge import AUTO, SUPERVISOR_LOGIN, records
 import test_devloop_operator_step as operator_step_tests
 from test_devloop_operator_step import DONE, OPERATOR, READY, STEP
 from test_devloop_quorum import Quorum
@@ -62,6 +64,50 @@ class NearMissTests(unittest.TestCase):
                      '/devloop retry', '/devloop approve ok'):
             with self.subTest(body=body):
                 self.assertIsNone(commandform.near_miss(body))
+
+    def test_the_other_commands_of_a_trusted_user(self):
+        # #899, R1-1: the fix, the hold and the release, and the commands of an escalation.
+        user = commandform.forms(merge_auto=True)
+        cases = {
+            '/devloop fix: correggi x': '/devloop fix <request>',
+            '/devloop fix': '/devloop fix <request>',
+            '/devloop hold': '/devloop hold <reason>',
+            '/devloop hold: aspetta il rilascio': '/devloop hold <reason>',
+            '/devloop release: ok': '/devloop release',
+            '/devloop retry: di nuovo': '/devloop retry',
+            '/devloop decide: si va avanti': '/devloop decide <text>',
+            '/devloop grant-round, serve un round': '/devloop grant-round <reason>',
+        }
+        for body, form in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(commandform.near_miss(body, user), form)
+        # The forms accepted, a text missing that the escalation reader answers on its own
+        # (``missing_text``), and the hold and the release outside the merge mode "auto".
+        for body in ('/devloop fix correggi x', '/devloop fix\ncorreggi x',
+                     '/devloop hold aspetta', '/devloop release', '/devloop release ok',
+                     '/devloop retry', '/devloop decide', '/devloop grant-round serve'):
+            with self.subTest(body=body):
+                self.assertIsNone(commandform.near_miss(body, user))
+        for body in ('/devloop hold', '/devloop release: ok'):
+            with self.subTest(body=body, merge_auto=False):
+                self.assertIsNone(commandform.near_miss(body, commandform.forms()))
+
+    def test_the_commands_of_the_supervisor(self):
+        # #899, R1-1: the supervisor's rereview has a reason (#491); it confirms nothing (#762).
+        supervisor = commandform.forms(supervisor=True, merge_auto=True)
+        cases = {
+            '/devloop rereview: quote ripristinate': '/devloop rereview <reason>',
+            '/devloop fix: correggi x': '/devloop fix <request>',
+            '/devloop hold': '/devloop hold <reason>',
+            "/devloop escalate: serve l'operatore": '/devloop escalate <reason>',
+        }
+        for body, form in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(commandform.near_miss(body, supervisor), form)
+        for body in ('/devloop rereview quote ripristinate', '/devloop rereview',
+                     f'{DONE}: fatto', DONE, '/devloop fix correggi x'):
+            with self.subTest(body=body):
+                self.assertIsNone(commandform.near_miss(body, supervisor))
 
     def test_the_answer_names_each_comment_and_its_form(self):
         found = [{'comment': 7, 'by': 'brushtyler', 'form': DONE},
@@ -132,13 +178,26 @@ class OperatorStepTests(unittest.TestCase):
         d = self.make()
         d.tick()
         self.gh.say('stranger', f'{DONE}: fatto')
-        # The supervisor's rereview with its reason is a command of its own (#491).
+        self.gh.say('stranger', '/devloop rereview: fatto')
+        # The supervisor confirms nothing (#762), and its rereview with its reason is a
+        # command of its own (#491).
         self.gh.say(SUPERVISOR_LOGIN, f'{DONE}: fatto')
         self.gh.say(SUPERVISOR_LOGIN, '/devloop rereview la review è fallita')
         self.gh.say('brushtyler', f'Fatto.\n{DONE}: fatto')
         self.assertEqual(d.snapshot().prs[0].malformed_commands, [])
         self.assertNotIn(ANSWER, [a.kind for a in d.tick()])
         self.assertEqual(self.answers(), [])
+
+    def test_the_supervisor_is_answered_with_its_own_forms(self):
+        # #899, R1-1: before, its ``/devloop rereview: …`` was ignored in silence.
+        d = self.make()
+        d.tick()
+        wrong = self.gh.say(SUPERVISOR_LOGIN, '/devloop rereview: quote ripristinate')
+        self.assertEqual(d.snapshot().prs[0].malformed_commands, [
+            {'comment': wrong, 'by': SUPERVISOR_LOGIN, 'form': '/devloop rereview <reason>'}])
+        d.tick()
+        self.assertEqual(self.answers(), [{'comments': [wrong]}])
+        self.assertIn('la forma è `/devloop rereview <reason>`', self.gh.comments[-1][1])
 
     def test_an_answer_not_signed_by_the_dispatcher_does_not_count(self):
         d = self.make()
@@ -158,6 +217,28 @@ class OperatorStepTests(unittest.TestCase):
         self.assertEqual(len(self.answers()), 1)
         self.assertIn('  the commands not in their form were answered since the snapshot',
                       self.logs)
+
+
+class OtherCommandTests(Case):
+    """PR #100 in ``agent:review``, merge mode "auto" with the supervisor (#899, R1-1)."""
+
+    def test_a_hold_without_a_reason_and_a_fix_with_a_colon_are_answered(self):
+        d = self.make(cfg=AUTO)
+        self.approve()
+        hold = self.gh.say('brushtyler', '/devloop hold')
+        fix = self.gh.say('brushtyler', '/devloop fix: correggi x')
+        snap = d.snapshot()
+        # Nothing applied, as before.
+        self.assertIsNone(snap.prs[0].hold)
+        self.assertEqual(snap.prs[0].fix_requests, [])
+        self.assertEqual(snap.prs[0].malformed_commands, [
+            {'comment': hold, 'by': 'brushtyler', 'form': '/devloop hold <reason>'},
+            {'comment': fix, 'by': 'brushtyler', 'form': '/devloop fix <request>'}])
+        self.assertIn(Action(ANSWER, 100, '/devloop command not in its form by brushtyler'),
+                      plan(snap, AUTO))
+        d._do_command_malformed(snap.prs[0])
+        self.assertEqual(records(self.gh, 'command-malformed'), [{'comments': [hold, fix]}])
+        self.assertEqual(d.snapshot().prs[0].malformed_commands, [])
 
 
 class ReviewerDecisionTests(Quorum):
@@ -215,6 +296,27 @@ class ReplayTests(Case):
         self.gh.labels[100] = {'agent:review'}
         self.gh.say('brushtyler', f'{REREVIEW_COMMAND}\nDeciso, va bene così.')
         self.assertEqual([a.kind for a in plan(d.snapshot(), CFG)], ['review'])
+
+    def test_a_command_written_while_the_pr_waits_for_the_operator_is_answered(self):
+        # #899, R1-2: the snapshot does not read the thread of a PR in agent:needs-operator,
+        # and the plan leaves it to the operator; the answer comes all the same, once.
+        d = self.make_decision()
+        d.tick()
+        self.assertEqual(self.gh.labels[100], {OPERATOR})
+        wrong = self.gh.say('brushtyler', '/devloop rereview: deciso')
+        snap = d.snapshot()
+        self.assertEqual(snap.prs[0].malformed_commands,
+                         [{'comment': wrong, 'by': 'brushtyler', 'form': REREVIEW_COMMAND}])
+        self.assertEqual(plan(snap, CFG),
+                         [Action(ANSWER, 100, '/devloop command not in its form by brushtyler')])
+        d.tick()
+        self.assertEqual(records(self.gh, 'command-malformed'), [{'comments': [wrong]}])
+        for _ in range(2):
+            self.assertEqual(d.tick(), [])
+        self.assertEqual(records(self.gh, 'command-malformed'), [{'comments': [wrong]}])
+        # Nothing else of the PR moved: it stays with the operator.
+        self.assertEqual(self.gh.labels[100], {OPERATOR})
+        self.assertEqual(len(escalations(self.gh)), 1)
 
 
 if __name__ == '__main__':

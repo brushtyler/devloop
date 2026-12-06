@@ -2512,8 +2512,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     items.append((raw['number'], False, self.gh.issue_comments,
                                   operator_blocked(label_names(raw['labels']), lb)))
         found = []
+        held = {pr.number: pr for pr in prs}
         for number, is_pr, read, operator in items:
             comments = read(number)
+            if is_pr and number in held:
+                # The snapshot does not read the thread of a PR waiting for the operator or the
+                # supervisor: a command written there almost in its form is answered all the
+                # same (#899), from the comments read here, and nothing else of it is applied.
+                held[number].malformed_commands = self._malformed_commands(comments)
             # An extension of the budget envelope whose records a stopped or failed run did not
             # write (#411) is the command to complete, whatever command is the latest now and
             # wherever the item is; ``trace_only`` when its step does not resume from it.

@@ -1699,8 +1699,9 @@ app, and only when the [turn journal](#story-identity) confirms it. An `agent-ch
 the answer to the `/devloop fix` that do not run because a fix asked with it already ran on the
 head: `comments`, the ids of the comments it answers, each once, and `head`; it spends no
 command. So does a `command-malformed` record (#899), the answer to the comments of a trusted
-user in person whose first line almost writes `/devloop operator-step done` or `/devloop
-rereview` without the form they accept ([Commands almost in their form](guide.md#commands-almost-in-their-form)):
+user in person or of the supervisor's identity whose first line almost writes one of their
+commands of a PR, such as `/devloop operator-step done`, `/devloop rereview` or `/devloop fix`,
+without the form it accepts ([Commands almost in their form](guide.md#commands-almost-in-their-form)):
 `comments`, the ids of the comments it answers, each once; it applies nothing. `trusted_users`
 stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose

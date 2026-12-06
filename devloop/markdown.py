@@ -253,10 +253,11 @@ TEXTS = Catalog(
         'malformed_line': '- comment {comment} of `{by}`: the form is `{form}`',
         'malformed_text': (
             'devloop applies these commands only when the first line of the comment is exactly '
-            'the form shown, with nothing else on that line: no text after the command, and no '
-            'other line before it. The reason, or any note, goes in the lines below. Nothing '
-            'was applied: to apply the command, write it again in a new comment, in that '
-            'form.'),
+            'the form shown: the name of the command with nothing attached to it, such as a '
+            'colon, what the form shows in `<…>` written in its place, and no other line before '
+            'it. Where the form shows nothing after the command, no text after the command: the '
+            'reason, or any note, goes in the lines below. Nothing was applied: to apply the '
+            'command, write it again in a new comment, in that form.'),
         # Readiness check.
         'gap_operator_decision': 'Operator decision',
         'gap_default_available': 'Default available, to be accepted',
@@ -431,10 +432,12 @@ TEXTS = Catalog(
         'malformed_line': '- il commento {comment} di `{by}`: la forma è `{form}`',
         'malformed_text': (
             'devloop applica questi comandi solo quando la prima riga del commento è '
-            'esattamente la forma indicata, senza altro su quella riga: nessun testo dopo il '
-            'comando, e nessun\'altra riga prima. Il motivo, o qualunque nota, va nelle righe '
-            'successive. Non è stato applicato niente: per applicare il comando, riscriverlo in '
-            'un nuovo commento, in quella forma.'),
+            'esattamente la forma indicata: il nome del comando senza niente attaccato, come '
+            'due punti, al posto di ciò che la forma mostra fra `<…>` il testo che chiede, e '
+            'nessun\'altra riga prima. Dove la forma non mostra niente dopo il comando, nessun '
+            'testo dopo il comando: il motivo, o qualunque nota, va nelle righe successive. Non '
+            'è stato applicato niente: per applicare il comando, riscriverlo in un nuovo '
+            'commento, in quella forma.'),
         'gap_operator_decision': 'Decisione dell\'operatore',
         'gap_default_available': 'Default disponibile, da accettare',
         'gap_tool_unavailable': 'Strumento non disponibile',

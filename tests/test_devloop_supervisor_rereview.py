@@ -194,10 +194,14 @@ class UntrustedTests(Case):
 
     def test_a_trusted_users_rereview_is_not_a_command_of_the_escalation(self):
         self.gh.command(100, '/devloop rereview', login='brushtyler')
-        self.assertEqual(self.tick(self.d), [])
+        command = self.gh.threads[100][-1]['id']
+        # After the attribution header it is no request of a new review either: devloop
+        # answers it with its form (#899), and applies nothing.
+        self.assertEqual(self.tick(self.d), [('command_malformed', 100)])
         self.assertEqual(self.gh.labels[100], {SUPER})
         self.assertEqual(self.decisions(100), [])
-        self.assertEqual(self.gh.threads[100][-1]['author']['login'], 'brushtyler')
+        self.assertEqual(self.gh.records(100, 'command-malformed'), [{'comments': [command]}])
+        self.assertEqual(self.tick(self.d), [])
 
     def test_on_another_escalation_to_the_operator_the_supervisor_is_refused(self):
         self.d._do_round_limit(pr())  # critical: the operator's

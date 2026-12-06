@@ -228,10 +228,11 @@ class PullRequest:
     # The commands ignored because a requested fix already ran on the head and not answered on
     # the PR yet (#874), ``{comment, by}``: the dispatcher answers each once (``fix_ignored``).
     fix_ignored: list = field(default_factory=list)
-    # The comments of trusted users whose first line almost writes a command that devloop
-    # accepts only in one exact form, not answered on the PR yet (#899,
+    # The comments of trusted users and of the supervisor whose first line almost writes a
+    # command of the PR in the form devloop accepts, not answered on the PR yet (#899,
     # ``commandform.near_miss``), ``{comment, by, form}``: the dispatcher answers each once
-    # (``command_malformed``) with the form accepted, and applies nothing.
+    # (``command_malformed``) with the form accepted, and applies nothing. Read also on a PR
+    # waiting for the operator or the supervisor (``Dispatcher._supervised_items``).
     malformed_commands: list = field(default_factory=list)
     # In agent:review, when the latest round approved an earlier head and the head differs from
     # it only by clean merges of the base branch (#235), or also by merges whose conflicts the
@@ -751,6 +752,14 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             actions.append(Action('stale', number, 'agent:working without an open devloop PR'))
     first_pr_action = len(actions)
     for pr in snapshot.prs:
+        if pr.malformed_commands:
+            # A command a trusted user or the supervisor wrote almost in the form devloop
+            # accepts (#899): not applied, and answered once on the PR with the form, without a
+            # slot, also while the PR waits for the operator or the supervisor; the PR goes on
+            # as planned below.
+            by = ', '.join(dict.fromkeys(r['by'] for r in pr.malformed_commands))
+            actions.append(Action('command_malformed', pr.number,
+                                  f'/devloop command not in its form by {by}'))
         # The dispatcher's own label of an operator merge (#248) does not stop devloop.
         if lb.needs_supervisor in pr.labels or operator_held(pr, lb):
             continue
@@ -774,13 +783,6 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             actions.append(Action('unattributable', pr.number,
                                   'findings whose owner cannot be reconstructed'))
             continue
-        if pr.malformed_commands:
-            # A command a trusted user wrote almost in the form devloop accepts (#899): not
-            # applied, and answered once on the PR with the form, without a slot; the PR goes
-            # on as planned below.
-            by = ', '.join(dict.fromkeys(r['by'] for r in pr.malformed_commands))
-            actions.append(Action('command_malformed', pr.number,
-                                  f'/devloop command not in its form by {by}'))
         if pr.hold:
             # A hold or release of the merge (#172) is applied first, so that no merge of this
             # tick overtakes it; the next tick plans with it.

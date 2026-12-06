@@ -487,7 +487,7 @@ supervisor](#fix-requested-by-the-operator-or-the-supervisor)), then
 written after the verdict, devloop escalates `reviewer_decision` again, with a comment that says
 the verdict was applied again and that the `/devloop rereview` is missing. A first line that
 almost writes the command, such as `/devloop rereview: decided`, is no request: devloop answers
-it once with the form ([Commands almost in their form](#commands-almost-in-their-form)).
+it once with the form, also while the PR waits in `agent:needs-operator` ([Commands almost in their form](#commands-almost-in-their-form)).
 
 **The supervisor's rereview** (#491). The supervisor's identity may also write `/devloop
 rereview <reason>`, but only as a command of a `tool_failure` escalation of a PR's review, and
@@ -1849,18 +1849,32 @@ also merge the PR by hand, after the actions.
 
 #### Commands almost in their form
 
-Two commands of a PR count only in one exact form, as the first line of the comment:
-`/devloop operator-step done` and a trusted user's `/devloop rereview`
-([Resuming after a `needs_operator` verdict](#resuming-after-a-needs_operator-verdict-without-code-changes)).
-A comment of a user of `trusted_users` in person whose first line, after the attribution header
-if any, starts with one of them but is not that form (for example `/devloop operator-step done:
-the workflow is not needed`, or `/devloop rereview decided`, with text on the same line, or the
-command after another line) applies nothing, as before (#899). devloop answers it once on the PR
-(`command-malformed` record): the comment, the form accepted, and why nothing was applied. To
-apply the command, write it again in a new comment, in that form, with the reason in the lines
-below. The forms accepted do not change, and the comments of the supervisor, of the coordinator
-and of the apps are not answered: the supervisor's `/devloop rereview <reason>` is a command of
-its own.
+The commands of a PR count only in their form, as the first line of the comment. A comment of
+a user of `trusted_users` in person, or of the supervisor's identity, whose first line, after
+the attribution header if any, starts with `/devloop` and the name of one of its commands, also
+with punctuation attached to the name, but that the command does not accept, applies nothing,
+as before (#899). The commands, with the form devloop shows:
+
+- of a trusted user: `/devloop operator-step done` and `/devloop rereview`, with nothing else
+  on the line ([Resuming after a `needs_operator`
+  verdict](#resuming-after-a-needs_operator-verdict-without-code-changes)), `/devloop fix
+  <request>`, and the commands of an escalation, such as `/devloop retry` or `/devloop decide
+  <text>`;
+- of the supervisor: `/devloop fix <request>`, its `/devloop rereview <reason>` and the other
+  commands of an escalation; it confirms no actions of the operator;
+- of both, only with `[merge] mode = "auto"`: `/devloop hold <reason>` and `/devloop release`.
+
+For example `/devloop operator-step done: the workflow is not needed` or `/devloop rereview
+decided`, with text on the same line, `/devloop fix: rename x`, `/devloop hold` without a
+reason, or the supervisor's `/devloop rereview: quotas restored`. devloop answers it once on the
+PR (`command-malformed` record): the comment, the form accepted, and why nothing was applied.
+It does so also while the PR waits in `agent:needs-operator` or `agent:needs-supervisor`, where
+it applies nothing else. To apply the command, write it again in a new comment, in that form.
+The forms accepted, and who may write each command, do not change. A command of an escalation
+that its reader already answers, such as one without its text (`missing_text`), is not answered
+twice. The comments of the coordinator and of the apps are not answered, nor the commands
+outside these lists, such as `/devloop finding`, `/devloop veto` and `/devloop reconcile`, which
+their own readers handle.
 
 ### Holding a merge
 

@@ -27,6 +27,7 @@ from .operatorstep import confirms as confirms_operator_step
 from .operatorstep import declared as declared_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import REWRITTEN as OPERATOR_STEP_REWRITTEN
+from .commandform import forms as command_forms
 from .commandform import near_miss
 from .markdown import (COMMAND_MALFORMED, FIX_IGNORED, carries_record, operator_retry_text,
                        preflight_resume, read_marker, render_command_malformed,
@@ -3182,16 +3183,19 @@ class SupervisionMixin:
                 and login not in self._devloop_logins())
 
     def _malformed_commands(self, comments):
-        """The comments of ``comments`` whose first line almost writes a command that devloop
-        accepts only in one exact form (#899, ``commandform.near_miss``), such as ``/devloop
-        operator-step done: …``, and that no ``command-malformed`` record of the dispatcher
-        answered yet: ``{comment, by, form}``, oldest first, ``form`` the form accepted. Only
-        the comments of a trusted user in person (``_confirms_operator_step``), never devloop's
-        records nor native reviews: the supervisor's ``/devloop rereview <reason>`` is a
-        command of its own (#491). Nothing here is applied: the commands keep the forms they
-        accept."""
+        """The comments of ``comments`` whose first line almost writes a command of a PR in
+        the form devloop accepts (#899, ``commandform.near_miss``), such as ``/devloop
+        operator-step done: …``, ``/devloop fix: …`` or ``/devloop hold`` without a reason, and
+        that no ``command-malformed`` record of the dispatcher answered yet: ``{comment, by,
+        form}``, oldest first, ``form`` the form accepted. Only the comments of a trusted user
+        in person (``_confirms_operator_step``), with its commands, and of the supervisor's
+        identity, with its own (``commandform.forms``: its ``/devloop rereview <reason>``,
+        #491), never devloop's records nor native reviews. Nothing here is applied: the
+        commands keep the forms they accept, and who may write them."""
         answered = {i for _, record in self._dispatcher_records(comments, COMMAND_MALFORMED)
                     for i in record['comments']}
+        supervisor = self._supervisor_login()
+        auto = self.cfg.merge.mode == 'auto'
         found = []
         for comment in comments:
             ident, body = comment.get('id'), comment.get('body') or ''
@@ -3199,8 +3203,14 @@ class SupervisionMixin:
             if (comment.get('native') or not isinstance(ident, int) or isinstance(ident, bool)
                     or ident in answered or carries_record(body)):
                 continue
-            form = near_miss(body)
-            if form is not None and self._confirms_operator_step(login):
+            if supervisor and login == supervisor:
+                commands = command_forms(supervisor=True, merge_auto=auto)
+            elif self._confirms_operator_step(login):
+                commands = command_forms(merge_auto=auto)
+            else:
+                continue
+            form = near_miss(body, commands)
+            if form is not None:
                 found.append({'comment': ident, 'by': login, 'form': form})
         return found
 
