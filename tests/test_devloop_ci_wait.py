@@ -817,16 +817,21 @@ class ExpectedCITests(unittest.TestCase):
         # A private repository on the free plan (#884): the answer is the same at every call,
         # and the PR goes on with the other evidence.
         d = self.auto()
-        self.required_fail(GitHubPlanUnavailable(f'gh api repos/o/r/rules/branches/main: {PLAN}'))
+        calls = self.required_fail(
+            GitHubPlanUnavailable(f'gh api repos/o/r/rules/branches/main: {PLAN}'))
         self.assertEqual(self.step(d), ['review'])
         self.assertEqual(self.ws.commands, [SUITE])  # no CI expected: the local suite
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
         self.assertEqual(self.step(d), ['merge'])
         self.assertEqual(self.merged(), [(100, SHA1)])
+        # Read once, without retry: not at the later ticks, nor for another head.
+        self.assertEqual(calls, ['main'])
+        self.assertEqual(d._ci_expected(100, 'f' * 40), ())
+        self.assertEqual(calls, ['main'])
         # Written to the log once, not at each read.
         self.assertEqual(len([line for line in self.lines if 'plan' in line]), 1)
         self.assertIn('  the plan of the repository has neither rulesets nor branch protection '
-                      'on main: no required check', self.lines)
+                      'on main: no required check, not read again', self.lines)
         # The other evidence is still read.
         d = self.auto()
         self.required_fail(GitHubPlanUnavailable(PLAN))

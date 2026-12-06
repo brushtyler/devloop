@@ -1096,7 +1096,8 @@ joins the same fix (see [Approval and CI](protocol.md#approval-and-ci)).
     - refused with the 403 of the plan ("Upgrade to GitHub Pro or make this repository public
       to enable this feature", a private repository on the free plan, where they cannot
       exist): no required check, an answer and not an error to retry, and the PR goes on with
-      the evidence below. The tick log says it once, not at each tick, until another answer;
+      the evidence below. The answer is kept without retry: the dispatcher does not read them
+      again until it restarts, and the tick log says it once, not at each tick;
     - any other failure (the network, a timeout, a 5xx, a 401, a rate limit, a 403 of the
       permissions of the token): an evidence that cannot be read, as in the last case below,
       with the reason in the tick log; the next tick reads them again;

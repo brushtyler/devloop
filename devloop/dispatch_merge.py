@@ -822,7 +822,8 @@ class MergeMixin:
 
         - ``required``: the checks the rulesets or the branch protection of the base branch
           require (#263), read with GitHub; none when the plan of the repository has neither
-          (#884), its 403 written to the log once;
+          (#884): its 403 is written to the log once and kept, without retry, until the
+          dispatcher restarts;
         - ``workflows``: the workflows of the base branch that run on ``pull_request`` towards
           it (``ciworkflows``);
         - ``earlier_head``: an earlier commit of the same PR with checks or statuses, among its
@@ -840,21 +841,18 @@ class MergeMixin:
             return known
         base = self.cfg.base_branch
         unread = []
-        try:
-            required = self.gh.required_checks(base)
-            self._required_plan = False
-        except GitHubPlanUnavailable:
-            # The plan of the repository has no required checks (#884): an answer, not an
-            # error, written to the log once while it lasts.
-            if not self._required_plan:
+        required = []
+        if not self._required_plan:
+            try:
+                required = self.gh.required_checks(base)
+            except GitHubPlanUnavailable:
+                # The plan of the repository has no required checks (#884): an answer, not an
+                # error, kept without retry and written to the log once.
                 self.log('  the plan of the repository has neither rulesets nor branch '
-                         f'protection on {base}: no required check')
-            self._required_plan = True
-            required = []
-        except GitHubError as exc:
-            self._required_plan = False
-            required = []
-            unread.append(f'checks required by {base} ({_short(exc)})')
+                         f'protection on {base}: no required check, not read again')
+                self._required_plan = True
+            except GitHubError as exc:
+                unread.append(f'checks required by {base} ({_short(exc)})')
         if required:
             evidence = ('required', list(required))
             self._ci_evidence[head] = evidence
