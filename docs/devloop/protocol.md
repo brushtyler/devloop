@@ -1200,7 +1200,11 @@ selection of the review prompt (`operator_comments`, the reason of a `/devloop g
 included; the comments of the `/devloop fix` it answers only among its requests) and, apart,
 the reasons of the `/devloop grant-round` of the supervisor and of the coordinator granted after
 the latest verdict, read from the dispatcher's `supervision` records (#881, delegated
-indications, never a decision of the operator; `PullRequest.round_grants`): a decision of
+indications, never a decision of the operator; `PullRequest.round_grants`). A fix asked
+with `/devloop fix` also gets the requests of the fixes asked with it that already ran since the
+latest verdict (since the first fix, before any review), each with the answer of the implementer,
+the `summary` its `fix` marker records with the requests since #874, marked as already handled:
+their comments are not repeated among the comments of trusted users (#874). A decision of
 the operator on the scope prevails over a finding that contradicts it, which the fix disputes
 citing the decision instead of choosing in silence
 ([Where to write the indications for the implementer](guide.md#where-to-write-the-indications-for-the-implementer)).
@@ -1622,7 +1626,10 @@ names. A `conclave` record counts only from the dispatcher's app. An `advisory` 
 counts in a native review only from the identity of the agent of `advisory_reviewer`, and in a
 comment only from the dispatcher's app. A `story` record (#363) counts only from the dispatcher's
 app, and only when the [turn journal](#story-identity) confirms it. An `agent-choice` record
-(ADR 0012, P12-2) counts only from the dispatcher's app. `trusted_users`
+(ADR 0012, P12-2) counts only from the dispatcher's app. So does a `fix-ignored` record (#874),
+the answer to the `/devloop fix` that do not run because a fix asked with it already ran on the
+head: `comments`, the ids of the comments it answers, each once, and `head`; it spends no
+command. `trusted_users`
 stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose
 labels count are the supervisor's, on the issues described in

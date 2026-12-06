@@ -230,6 +230,16 @@ TEXTS = Catalog(
                              'the description)'),
         'fix_conclave': ('The fix followed the resolution of the conclave recorded in comment '
                          '{comment}.'),
+        # A `/devloop fix` on a head where a requested fix already ran (#874).
+        'fix_ignored_title': '## `/devloop fix` not applied on `{sha}`',
+        'fix_ignored_line': '- comment {comment} of `{by}`',
+        'fix_ignored_text': (
+            'A fix asked with `/devloop fix` already ran on this head, and only one requested fix '
+            'runs per head: these commands do not run now.\n\n{lines}\n\nThey stay pending: the '
+            'next fix asked with `/devloop fix` runs them once a new commit reaches the pull '
+            'request, and its prompt also carries the requests already handled since the latest '
+            'verdict, with the answers of the implementer. To drop one, delete its comment or '
+            'remove its first line.'),
         # Readiness check.
         'gap_operator_decision': 'Operator decision',
         'gap_default_available': 'Default available, to be accepted',
@@ -383,6 +393,15 @@ TEXTS = Catalog(
                              'la sezione della descrizione)'),
         'fix_conclave': ('La correzione ha seguito la risoluzione del conclave registrata nel '
                          'commento {comment}.'),
+        'fix_ignored_title': '## `/devloop fix` non applicato su `{sha}`',
+        'fix_ignored_line': '- il commento {comment} di `{by}`',
+        'fix_ignored_text': (
+            'Su questo head è già girato un fix chiesto con `/devloop fix`, e ne gira uno solo '
+            'per head: questi comandi non partono ora.\n\n{lines}\n\nRestano in attesa: li esegue '
+            'il prossimo fix chiesto con `/devloop fix` quando un nuovo commit arriva sulla pull '
+            'request, e il suo prompt porta anche le richieste già trattate dopo l\'ultimo '
+            'verdetto, con le risposte dell\'implementer. Per lasciarne cadere uno, cancellarne '
+            'il commento o toglierne la prima riga.'),
         'gap_operator_decision': 'Decisione dell\'operatore',
         'gap_default_available': 'Default disponibile, da accettare',
         'gap_tool_unavailable': 'Strumento non disponibile',
@@ -843,6 +862,16 @@ def _valid_approve(a):
     return _comment_ids(a.get('comments'))
 
 
+FIX_IGNORED = 'fix-ignored'
+
+
+def _valid_fix_ignored(r):
+    """The dispatcher's answer to the ``/devloop fix`` it does not run because a requested fix
+    already ran on the head (#874): the ids of the comments it answers, each once, and that
+    head."""
+    return _comment_ids(r.get('comments')) and isinstance(r.get('head'), str)
+
+
 def _valid_authorize(a):
     """The dispatcher's record of a ``/devloop authorize`` (#607): the comment of the command,
     its author and time, the outcome, the priority ('' without one) and, for an authorization,
@@ -957,6 +986,7 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'advisory': _valid_advisory, 'story': _valid_story, 'pin': _valid_pin,
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
           'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
+          FIX_IGNORED: _valid_fix_ignored,
           # The implementer of an issue (P12-2) and of a PR (P12-6) and the reviewers (P12-3)
           # of ADR 0012.
           AGENT_CHOICE: lambda r: (valid_agent_choice(r) or valid_reviewer_choice(r)
@@ -1190,6 +1220,9 @@ def render_fix(fix, head, round_no, language=ENGLISH):
         payload['requests'] = [{'comment': r.get('comment'), 'by': r['by'],
                                 'request': r['request']} for r in requests]
         payload['from'] = fix['from']
+        # The answer of the implementer, which the next requested fix gets with the requests
+        # (#874).
+        payload['summary'] = fix['summary'].strip()
     if 'acceptance_map' in fix:
         # The latest map of the PR from now on (#134).
         parts += ['', render_map(fix['acceptance_map'], language)]
@@ -1254,6 +1287,19 @@ def render_approve_refused(ids, refused, language=ENGLISH):
         dispatcher_header() + f'\n## {t("refused_title")}\n\n'
         + '\n'.join(_refused_lines(t, refused)) + '\n\n' + t('approve_rule') + '\n',
         'approve', {'comments': list(ids)})
+
+
+def render_fix_ignored(record, by, language=ENGLISH):
+    """The dispatcher's answer to the ``/devloop fix`` it does not run on ``record['head']``,
+    where a requested fix already ran (#874), with a ``fix-ignored`` marker that names the
+    comments ``record['comments']``: each is answered once. ``by``: the author of each, in the
+    same order. ``language``: the project's, of the readable text."""
+    t = TEXTS.texts(language)
+    lines = '\n'.join(t('fix_ignored_line', comment=comment, by=login)
+                      for comment, login in zip(record['comments'], by))
+    return publishable(
+        dispatcher_header() + '\n' + t('fix_ignored_title', sha=record['head'][:12]) + '\n\n'
+        + t('fix_ignored_text', lines=lines) + '\n', FIX_IGNORED, record)
 
 
 def render_preflight(record, head, note='', refused=(), language=ENGLISH):

@@ -26,8 +26,9 @@ from .operatorstep import confirmed as operator_step_confirmed
 from .operatorstep import confirms as confirms_operator_step
 from .operatorstep import declared as declared_operator_step
 from .operatorstep import latest as latest_operator_step
-from .markdown import (carries_record, operator_retry_text, preflight_resume, read_marker,
-                       render_escalation, render_supervision, resume_text)
+from .markdown import (FIX_IGNORED, carries_record, operator_retry_text, preflight_resume,
+                       read_marker, render_escalation, render_fix_ignored, render_supervision,
+                       resume_text)
 from .planning import (FIX_COMMAND, Action, PullRequest, closed_by_first, findings_decreasing,
                        label_names, last_counted_ci, missing_verdicts, operator_blocked,
                        waiver)
@@ -3119,7 +3120,10 @@ class SupervisionMixin:
             pr, current[-1] if current else None, notices, policy,
             promotions[-1] if promotions else -1)
         if pr.labels & {self.cfg.labels.review, self.cfg.labels.changes}:
-            pr.fix_requests = self._fix_requests(pr, comments)
+            pr.fix_requests, pr.fix_ignored = self._fix_requests(pr, comments)
+            if pr.fix_requests:
+                pr.answered_requests = self._answered_requests(
+                    pr, comments, max((position for position, _ in entries), default=-1))
         pr.operator_step_pending = self._operator_step_pending(pr, comments)
         # Last: whether a command is accepted depends on the merge mode of the PR, which its
         # review and policy records determine (#172).
@@ -3168,7 +3172,14 @@ class SupervisionMixin:
         command counts from a trusted user or the supervisor's identity (``_may_hold``), with a
         request; a command on a head where a requested fix already ran is ignored until a new
         commit, so that commands cannot loop on the same head. Every ignored command is logged.
-        devloop's own records are never commands."""
+        devloop's own records are never commands.
+
+        Returns ``(found, unanswered)``: ``unanswered``, ``{comment, by}`` oldest first, are the
+        commands ignored only because a requested fix already ran on the head, that no
+        ``fix-ignored`` record of the dispatcher answered yet (#874): each is answered once on
+        the PR (``_do_fix_ignored``), and stays pending until a new commit."""
+        answered = {i for _, record in self._dispatcher_records(comments, FIX_IGNORED)
+                    for i in record['comments']}
         spent, last, ran = None, -1, set()
         for position, record in self._marker_entries(pr, comments, 'fix'):
             if not record.get('requests'):
@@ -3179,7 +3190,7 @@ class SupervisionMixin:
                 spent = max([*ids, *([spent] if spent is not None else [])])
             else:
                 last = position
-        found = []
+        found, unanswered = [], []
         for comment in comments[last + 1:]:
             body = comment.get('body') or ''
             request = None if carries_record(body) else fix_command(body)
@@ -3198,8 +3209,50 @@ class SupervisionMixin:
                    if pr.head_sha in ran else None)
             if why:
                 self.log(f'  PR #{pr.number}: ignored `{FIX_COMMAND}` by {login}: {why}')
+                if (request and pr.head_sha in ran and isinstance(ident, int)
+                        and not isinstance(ident, bool) and ident not in answered
+                        and (self._may_hold(login) or self._coordinator_may(login, 'fix'))):
+                    unanswered.append({'comment': ident, 'by': login})
                 continue
             # ``url``: the permalink of the command for the fix prompt (#506), not recorded.
             found.append({'comment': ident, 'by': login, 'request': request,
                           'url': comment.get('url')})
+        return found, unanswered
+
+    def _do_fix_ignored(self, pr):
+        """Answer on ``pr``, once, the ``FIX_COMMAND`` that do not run because a requested fix
+        already ran on its head (#874): a dispatcher comment with a ``fix-ignored`` record that
+        names their comments, with the reason and what to do. The PR is read again first: with
+        a head or labels changed since the snapshot, or commands answered meanwhile, nothing
+        is written."""
+        lb = self.cfg.labels
+        fresh = self.gh.pr_state(pr.number)
+        if (fresh.get('headRefOid') != pr.head_sha
+                or not label_names(fresh.get('labels') or []) & {lb.review, lb.changes}):
+            self.log('  the head or the labels of the PR changed since the snapshot: nothing to '
+                     'answer')
+            return
+        _, unanswered = self._fix_requests(pr, self._pr_thread(pr.number))
+        if not unanswered:
+            self.log(f'  the ignored `{FIX_COMMAND}` were answered since the snapshot')
+            return
+        self.gh.comment(pr.number, render_fix_ignored(
+            {'comments': [r['comment'] for r in unanswered], 'head': pr.head_sha},
+            [r['by'] for r in unanswered], language=self.cfg.language))
+        self.log(f'  answered {len(unanswered)} `{FIX_COMMAND}` not run on {pr.head_sha[:12]}')
+
+    def _answered_requests(self, pr, comments, after):
+        """The fixes asked with ``FIX_COMMAND`` that already ran after position ``after`` of
+        ``comments``, the latest verdict (#874): ``{from, requests, summary, url}`` oldest
+        first, ``summary`` the answer of the implementer ('' in a record written before #874)
+        and ``url`` the permalink of the comment of the fix. The next requested fix gets them,
+        marked as already handled."""
+        found = []
+        for position, record in self._marker_entries(pr, comments, 'fix'):
+            if position <= after or not record.get('requests'):
+                continue
+            summary = record.get('summary')
+            found.append({'from': record['from'], 'requests': record['requests'],
+                          'summary': summary.strip() if isinstance(summary, str) else '',
+                          'url': comments[position].get('url')})
         return found

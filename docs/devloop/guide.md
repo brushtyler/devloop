@@ -352,16 +352,41 @@ Add the fakes that came with the merge to the conformance test.
   `trusted_users` on a head the quorum had approved with no finding open, at most
   `max_requested_fix_rounds` times per PR (2, which the overlay may only lower); otherwise,
   and beyond that, it counts (see [Rounds](protocol.md#rounds), #536).
-- **One fix per head.** Every command written before the fix runs is answered by that one fix.
+- **One fix per head.** Every command read before the fix starts is answered by that one fix.
   A command on a head where a requested fix already ran (for example one that changed nothing)
-  is ignored and logged until a new commit reaches the PR, so that commands cannot loop.
+  does not run until a new commit reaches the PR, so that commands cannot loop. It is logged
+  and, since #874, answered once on the PR by the dispatcher, with the reason and what to do
+  (`fix-ignored` record); it stays pending, and runs once a new commit reaches the PR.
 - The fix record (`fix` marker) cites the comments that asked for it (their ids, authors and
-  requests) and the head it ran on, and belongs to the latest round (round 0 before any
-  review). The next review sees the request among the comments of the trusted users, as for
-  any comment, and in the previous rounds of its prompt.
+  requests), the head it ran on and, since #874, the answer of the implementer (its `summary`),
+  and belongs to the latest round (round 0 before any review). The next review sees the request
+  among the comments of the trusted users, as for any comment, and in the previous rounds of
+  its prompt.
+- **Requests already handled.** The prompt of a fix asked with `/devloop fix` also carries the
+  requests of the fixes asked with it that already ran since the latest verdict (before any
+  review, since the first), each with the answer of the implementer, marked as already handled
+  (#874): a later request is read together with the earlier ones.
 - A fix that stops at `agent:needs-operator` (the agent is blocked, tests still fail) records
   nothing, so the command is still to apply when the PR is resumed in `agent:review` or
   `agent:changes`. To drop it, delete the comment or remove its first line.
+
+#### Completing a request already written
+
+To add to a `/devloop fix` already written, write a new `/devloop fix` with what it adds or
+changes, and say in it that it completes the earlier one (#874). What happens depends on when the
+fix reads it:
+
+- **Before the fix starts**: the same fix answers both, as requirements of one fix.
+- **While the fix runs**: the fix in progress does not see it. Once that fix pushes a new head
+  (even with the merge of the base alone), the new command runs as a fix of its own, whose
+  prompt carries the earlier request and the answer of the implementer, marked as already
+  handled.
+- **On a head where a requested fix already ran** (the fix changed nothing): the command does
+  not run, and the dispatcher answers it on the PR. It runs once a new commit reaches the PR,
+  with the earlier requests handled since the latest verdict.
+
+Editing the comment of a command does not help once a fix answered it: the fix record keeps the
+text it answered, and the command is spent.
 
 #### Where to write the indications for the implementer
 

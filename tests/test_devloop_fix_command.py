@@ -222,11 +222,64 @@ class SameHeadTests(Case):
         snap = d.snapshot()
         self.assertEqual(snap.prs[0].fix_requests, [])
         self.assertTrue(self.ignored(f'already ran on head {SHA1[:12]}'))
-        # The fix answered round 1: the head goes back to review, not to another fix.
-        self.assertEqual([a.kind for a in plan(snap, CFG)], ['review'])
+        # The fix answered round 1: the head goes back to review, not to another fix; the
+        # command is answered on the PR (#874).
+        self.assertEqual([a.kind for a in plan(snap, CFG)], ['fix_ignored', 'review'])
         # After a new commit the command counts again.
         self.gh.head = SHA2
         self.assertEqual([a.kind for a in self.planned(d)], ['fix'])
+
+    def test_an_ignored_command_is_answered_once_on_the_pr(self):
+        # #874: the reason is no longer in the run log alone. One answer per command, whatever
+        # how many ticks see it; a later command on the same head gets one of its own.
+        d = self.make(runner=FakeRunner(dict(fixed(), responses=[])), ws=FakeWS(changes=False))
+        self.approve()
+        self.gh.say('brushtyler', '/devloop fix primo')
+        d.tick()
+        again = self.gh.say('brushtyler', '/devloop fix ancora')
+        self.assertEqual(self.planned(d)[0], Action(
+            'fix_ignored', 100, '/devloop fix by brushtyler on a head where a requested fix ran'))
+        self.assertEqual([a.kind for a in self.planned(d)], ['fix_ignored', 'review'])
+        # The answer takes no slot: with none, the review waits and the answer is written.
+        quiet = dataclasses.replace(CFG, max_actions_per_tick=0)
+        d = Dispatcher(quiet, self.gh, self.ws, self.runner, log=self.logs.append,
+                       identities=AgentIdentities(self.gh))
+        for _ in range(3):
+            d.tick()
+        self.assertEqual(records(self.gh, 'fix-ignored'), [{'comments': [again], 'head': SHA1}])
+        (body,) = [b for _, b in self.gh.comments if markdown.read_marker(b, 'fix-ignored')]
+        self.assertIn(f'il commento {again} di `brushtyler`', body)
+        self.assertIn('nuovo commit', body)
+        self.assertEqual(len(self.runner.calls), 1)  # no turn for the answer
+        self.assertEqual([a.kind for a in self.planned(d)], ['review'])
+        # A later command on the same head gets an answer of its own.
+        later = self.gh.say('brushtyler', '/devloop fix e poi')
+        d.tick()
+        d.tick()
+        self.assertEqual([r['comments'] for r in records(self.gh, 'fix-ignored')],
+                         [[again], [later]])
+        # After a new commit the commands run, and are no longer answered as ignored.
+        self.gh.head = SHA2
+        self.assertEqual([a.kind for a in self.planned(d)], ['fix'])
+
+    def test_an_answer_not_signed_by_the_dispatcher_does_not_count(self):
+        d = self.make(runner=FakeRunner(dict(fixed(), responses=[])), ws=FakeWS(changes=False))
+        self.approve()
+        self.gh.say('brushtyler', '/devloop fix primo')
+        d.tick()
+        again = self.gh.say('brushtyler', '/devloop fix ancora')
+        self.gh.say('stranger', markdown.render_fix_ignored(
+            {'comments': [again], 'head': SHA1}, ['brushtyler']))
+        self.assertEqual(d.snapshot().prs[0].fix_ignored,
+                         [{'comment': again, 'by': 'brushtyler'}])
+
+    def test_only_commands_ignored_for_the_head_are_answered(self):
+        d = self.make()
+        self.gh.say('stranger', f'/devloop fix {REQUEST}')
+        self.gh.say('brushtyler', '/devloop fix')
+        snap = d.snapshot()
+        self.assertEqual(snap.prs[0].fix_ignored, [])
+        self.assertNotIn('fix_ignored', [a.kind for a in plan(snap, CFG)])
 
     def test_a_forged_fix_record_does_not_spend_a_command(self):
         d = self.make()
@@ -236,6 +289,106 @@ class SameHeadTests(Case):
              'requests': [{'comment': 99999, 'by': 'brushtyler', 'request': 'x'}]}, 'h', 0)
         self.gh.say('stranger', forged)
         self.assertEqual([a.kind for a in self.planned(d)], ['fix'])
+
+
+FIRST = 'Nessuna correzione in questa PR, solo l\'analisi.'
+SECOND = 'Nell\'analisi includi anche il caso del merge della base.'
+ANSWER = 'Analisi scritta nel summary; nessuna correzione, come chiesto.'
+HANDLED = '## Requests already handled since the latest verdict'
+
+
+class WritingRunner(FakeRunner):
+    """``FakeRunner`` that, during its first turn, lets ``during`` write on the PR: a command
+    written while the fix runs."""
+
+    def __init__(self, during, *outputs):
+        super().__init__(*outputs)
+        self.during = during
+
+    def run(self, agent, mode, prompt, schema_name, workdir, label):
+        if self.during is not None:
+            self.during, during = None, self.during
+            during()
+        return super().run(agent, mode, prompt, schema_name, workdir, label)
+
+
+class AnsweredRequestsTests(Case):
+    """A requested fix gets the requests of the fixes asked with ``/devloop fix`` that already
+    ran since the latest verdict, with the answers of the implementer (#874)."""
+
+    def first_fix(self, approve=True):
+        """The first command runs while a second one is written; the fix pushes only the merge
+        of the base (#250): the new head SHA2. Returns the id of the second command."""
+        ws = FakeWS(changes=False, conflicts=())
+        ws.behind = True
+        later = []
+        runner = WritingRunner(
+            lambda: later.append(self.gh.say('brushtyler', f'/devloop fix\n{SECOND}')),
+            dict(fixed(), responses=[], summary=ANSWER), dict(fixed(), responses=[]))
+        d = self.make(runner=runner, ws=ws)
+        if approve:
+            self.approve()
+        first = self.gh.say('brushtyler', f'/devloop fix\n{FIRST}')
+        d.tick()
+        (fix,) = records(self.gh, 'fix')
+        self.assertEqual([r['comment'] for r in fix['requests']], [first])
+        self.assertEqual((fix['from'], fix['head_sha'], fix['summary']), (SHA1, SHA2, ANSWER))
+        # The only commit pushed is the merge of the base.
+        self.assertEqual([m.splitlines()[0] for m in ws.commits],
+                         ['Merge origin/main into agent/issue-7'])
+        self.assertEqual(ws.pushes, [('agent/issue-7', False)])
+        self.gh.head, ws.behind = SHA2, False
+        return d, later[0]
+
+    def test_the_second_fix_on_the_merge_head_gets_the_first_request_and_its_answer(self):
+        d, second = self.first_fix()
+        snap = d.snapshot()
+        self.assertEqual([r['comment'] for r in snap.prs[0].fix_requests], [second])
+        self.assertEqual(plan(snap, CFG), [Action('fix', 100, '/devloop fix by brushtyler')])
+        d.tick()
+        self.assertEqual(len(self.runner.calls), 2)
+        prompt = self.runner.calls[1][3]
+        requests = prompt[prompt.index('## Requests from the operator'):prompt.index(HANDLED)]
+        self.assertIn(SECOND, requests)
+        self.assertNotIn(FIRST, requests)
+        handled = prompt[prompt.index(HANDLED):]
+        self.assertIn(f'Already handled by the fix on {SHA1[:12]}', handled)
+        self.assertIn(f'> {FIRST}', handled)
+        self.assertIn(f'Answer of the implementer:\n\n{ANSWER}', handled)
+        self.assertIn('Do not handle them again', handled)
+        # Once: the first command is not repeated among the comments since the verdict.
+        self.assertEqual(prompt.count(FIRST), 1)
+        self.assertEqual(prompt.count(ANSWER), 1)
+        second_fix = records(self.gh, 'fix')[-1]
+        self.assertEqual([r['comment'] for r in second_fix['requests']], [second])
+
+    def test_also_before_any_review(self):
+        d, _ = self.first_fix(approve=False)
+        d.tick()
+        prompt = self.runner.calls[1][3]
+        self.assertIn(HANDLED, prompt)
+        self.assertIn(FIRST, prompt[prompt.index(HANDLED):])
+
+    def test_a_fix_before_the_latest_verdict_is_left_out(self):
+        d, _ = self.first_fix()
+        # A review of the merge head comes before the second fix runs.
+        self.gh.say('brushtyler', markdown.render_review(
+            norm(raw_review(), round_no=2, head=SHA2), header(REV_NAME)))
+        self.assertEqual([a.kind for a in self.planned(d)], ['fix'])
+        d.tick()
+        prompt = self.runner.calls[1][3]
+        self.assertIn(SECOND, prompt)
+        self.assertNotIn(HANDLED, prompt)
+        self.assertNotIn(ANSWER, prompt)
+
+    def test_a_record_without_the_answer_says_so(self):
+        from devloop.context import format_fix_requests
+        text = format_fix_requests(
+            [{'comment': 2, 'by': 'brushtyler', 'request': SECOND}],
+            [{'from': SHA1, 'requests': [{'comment': 1, 'by': 'brushtyler', 'request': FIRST}],
+              'summary': '', 'url': None}])
+        self.assertIn('Answer of the implementer:\n\nNot recorded in the record of that fix.',
+                      text)
 
 
 COMMENTS = '## Comments from trusted users since the latest verdict'

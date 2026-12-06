@@ -1713,15 +1713,17 @@ class ActionsMixin:
                           merged=merged, conclave=decision, where=where)
 
     @staticmethod
-    def _fix_operator_values(issue, pr, requests=()):
+    def _fix_operator_values(issue, pr, requests=(), answered=()):
         """The decisions of the operator on the issue and the comments of trusted users since
         the latest verdict for a fix prompt (#786), with the selection of the review
         (``issue['decisions']``, ``pr.operator_comments``): the reason of a
         ``/devloop grant-round`` included. The comments of the ``FIX_COMMAND`` this fix answers
-        are left out, since ``requests`` already carries them. Apart, the reasons of the rounds
-        granted since that verdict by the supervisor or the coordinator, from the dispatcher's
-        records (``pr.round_grants``, #881)."""
-        asked = {r.get('comment') for r in requests} - {None}
+        are left out, since ``requests`` already carries them, and so are those of the fixes
+        asked with it that already ran (``answered``, #874), which the prompt gives apart. Apart
+        too, the reasons of the rounds granted since that verdict by the supervisor or the
+        coordinator, from the dispatcher's records (``pr.round_grants``, #881)."""
+        asked = {r.get('comment') for r in (*requests, *(q for fix in answered
+                                                         for q in fix['requests']))} - {None}
         comments = [c for c in pr.operator_comments if c.get('id') not in asked]
         return {'operator_decisions': format_operator_decisions(issue.get('decisions') or [],
                                                                 fix=True),
@@ -1941,7 +1943,7 @@ class ActionsMixin:
                              findings=_format_findings(findings,
                                                        owner_assessments(pr.reviews)),
                              test_cmd=cfg.test_cmd, ci_summary=ci_summary,
-                             requests=format_fix_requests(requests),
+                             requests=format_fix_requests(requests, pr.answered_requests),
                              acceptance_criteria=format_criteria(
                                  acceptance_criteria(issue.get('body'))),
                              acceptance_map=format_map(latest_map(pr.meta, pr.fixes)),
@@ -1951,7 +1953,8 @@ class ActionsMixin:
                              docs=docs_diff_section(self._mapped_docs(path)),
                              base_branch=cfg.base_branch, language=cfg.language,
                              conclave=resolution,
-                             **self._fix_operator_values(issue, pr, requests))
+                             **self._fix_operator_values(issue, pr, requests,
+                                                         pr.answered_requests))
         where = self._fix_where(pr.number, round_no)
         turn = self._write_turn(agent, prompt, 'fix', path, f'pr-{pr.number}-fix-request',
                                 where=where, base_check=True, instructions=True)
