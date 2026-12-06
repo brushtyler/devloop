@@ -1958,6 +1958,10 @@ and the history of the issue is read in full, or no command counts. devloop list
 under "Decisions of the operator on the issue" in the prompts of the readiness check, of the
 reviewers, of the fix (#786) and of the advisory review, and answers once the ones it refuses: in the comment of the
 next readiness check or, when none is due, in a dispatcher comment (`approve_refused`). Since
+#883 the prompt of the readiness check also says, under "Who queued the issue", who added the
+latest `agent:ready` and with which role: a trusted user's label is the operator's decision to
+queue the issue, and nothing more; the supervisor's and the coordinator's are not
+([Labels from the supervisor](guide.md#labels-from-the-supervisor)). Since
 #848 the review prompt also lists, apart under "Decisions on the gaps of the readiness check",
 the dispatcher's records of `/devloop decide` and `/devloop accept-defaults`: decisions delegated
 on those gaps, not of the operator, which a finding asks to undo only as non-blocking unless they

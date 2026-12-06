@@ -79,6 +79,36 @@ def devloop_text(body):
     return (body or '').lstrip().startswith('> [!NOTE]')
 
 
+# The roles of the author of the latest ``agent:ready`` of an issue (``ready_labeler``, #883).
+TRUSTED_ROLE, SUPERVISOR_ROLE, COORDINATOR_ROLE, OTHER_ROLE = (
+    'trusted user', 'supervisor', 'coordinator', 'other')
+
+
+def format_ready_label(label, labeler):
+    """The section "Who queued the issue" of the readiness check's prompt (#883):
+    ``labeler`` is ``(login, at, role)`` of the latest ``labeled`` event of ``label``
+    (``ready_labeler``), or None without one. Only a trusted user's label is the operator's
+    decision to queue the issue; the supervisor's and the coordinator's are not, and no label
+    stands for the decisions reserved to the operator."""
+    head = '## Who queued the issue\n\n'
+    if labeler is None:
+        return head + (f'devloop found no `{label}` on the issue: no label records a decision '
+                       'of the operator to queue it.')
+    login, at, role = labeler
+    if role == TRUSTED_ROLE:
+        return head + (f'The latest `{label}` was added by {login}, a trusted user, at {at}. It '
+                       'is the decision of the operator to queue the issue: its title and body '
+                       'as of then are the operator\'s request. A sentence of the issue that '
+                       'says it waits for the operator, or for the operator\'s '
+                       f'`{label}`, before it is queued is satisfied, and is not a gap.')
+    who = {SUPERVISOR_ROLE: "the supervisor's identity",
+           COORDINATOR_ROLE: "the coordinator's identity"}.get(
+               role, 'neither a trusted user, nor the supervisor, nor the coordinator')
+    return head + (f'The latest `{label}` was added by {login}, {who}, at {at}. It is not a '
+                   'decision of the operator: a sentence of the issue that says it waits for '
+                   'the operator is not satisfied by this label.')
+
+
 def normalize_preflight(raw, language=ENGLISH):
     """The outcome of a readiness check: ready only without gaps and without a split, whatever
     the agent says (a ``default_available`` gap blocks too). A gap depends on the base branch
@@ -565,6 +595,9 @@ class PreflightMixin:
                            trust_policy=trust_policy_rule(),
                            operator_decisions=format_operator_decisions(
                                self._issue_decisions(comments, history)),
+                           # #883: who queued the issue, and whether that is the operator.
+                           ready_label=format_ready_label(cfg.labels.ready,
+                                                          self._ready_labeler(history)),
                            language=cfg.language)
         name = f'issue-{number}-preflight'
         path = self.ws.base_copy(name)
@@ -597,6 +630,27 @@ class PreflightMixin:
                                          comments)
         self._publish_preflight(number, outcome, digest, agent.key, base=base,
                                 used=used, request=request, refused=refused)
+
+    def _ready_labeler(self, history):
+        """``(login, at, role)`` of the latest ``labeled`` event of ``agent:ready`` of the
+        issue's ``history``, or None without one (#883): ``role`` is ``TRUSTED_ROLE`` for a
+        user of ``trusted_users``, ``SUPERVISOR_ROLE`` or ``COORDINATOR_ROLE`` for the identity
+        of that role, ``OTHER_ROLE`` for anyone else."""
+        latest = [(who, at) for name, who, at in history['labeled']
+                  if name == self.cfg.labels.ready][-1:]
+        if not latest:
+            return None
+        login, at = latest[0]
+        supervisor = self._supervisor_login()
+        if login in self.cfg.trusted_users:
+            role = TRUSTED_ROLE
+        elif supervisor and login == supervisor:
+            role = SUPERVISOR_ROLE
+        elif self._is_coordinator(login):
+            role = COORDINATOR_ROLE
+        else:
+            role = OTHER_ROLE
+        return login, at, role
 
     def _coordinator_gate(self, history, outcome, comments=()):
         """``outcome`` of a readiness check, not ready with a first gap of kind
