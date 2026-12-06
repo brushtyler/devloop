@@ -237,7 +237,9 @@ only, while the coordinator's limits stay within the caps of the code (#611,
 [who decides](guide.md#limits-and-resources-who-decides)). `merge` (true or false, default false, #486) lets the supervisor
 [merge a PR whose merge is the operator's](guide.md#delegated-merge) with `/devloop merge <sha>
 <reason>`, when every condition of the delegation holds; it needs
-`review_policy.advisory_reviewer`. `max_merges_per_day` (default 5) may only lower the cap of the
+`review_policy.advisory_reviewer`. A PR that creates a file under `docs/adr/`, a new ADR, is
+never a delegated merge, whatever links its blocks carry: approving an ADR stays the operator's
+(#886, ADR 0013, point 1b). `max_merges_per_day` (default 5) may only lower the cap of the
 code, `MAX_DELEGATED_MERGES` in `devloop/supervision.py`: a cap of its own, outside
 `max_grants_per_day`, that `/devloop merge-budget` of a trusted user on `[report] issue` raises
 for one UTC day. `merge_trust_paths` (a list of paths, files or directories ending in `/`,
