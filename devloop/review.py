@@ -662,20 +662,24 @@ def trust_policy_parts(reviews):
 
 # The size of the detail of a CI finding (#873), measured as the marker serializes it
 # (``markdown.marker``: JSON with its default escapes, where a character that is not ASCII takes
-# six characters or twelve, then Base64). The comment holds the detail twice, readable and in the
-# marker: CI_DETAIL_BUDGET for the failed jobs, and CI_NAMES_BUDGET for the names of those that
-# do not fit even with a single line, keep both, with the rest of the record, within GitHub's
-# limit (``markdown.MAX_BODY``).
+# six characters or twelve, then Base64). CI_DETAIL_BUDGET is its most, so that the comment holds
+# it twice, readable and in the marker; the dispatcher gives less when the rest of the record
+# leaves less room within GitHub's limit (``markdown.marker_room``).
 CI_DETAIL_BUDGET = 20000
+# Of the budget, the most the names of the jobs left out may take.
 CI_NAMES_BUDGET = 1000
-# Of the last line of each job, the part sure to be shown before the budget gives more lines.
-CI_FIRST_LINE = 200
+# The least each job with lines gets of them, the end of its last line: a job that cannot have it
+# is only named.
+CI_MIN_LINE = 40
+# The most of the name of a job that the detail shows.
+CI_NAME_CHARS = 100
 _REASON_CHARS = 500
 _SEPARATOR = '\n\n'
 
 
-def _inline(text):
-    return ' '.join(str(text).replace('`', "'").split())
+def _inline(text, most=None):
+    text = ' '.join(str(text).replace('`', "'").split())
+    return text[:most] + '…' if most is not None and len(text) > most else text
 
 
 def _size(text):
@@ -695,11 +699,9 @@ def _ending(text, room):
 def _job_text(t, job):
     """``(head, lines, tail)`` of a failed job in a CI finding: its text is ``head``, the lines
     kept of ``lines`` (the last ones) joined by line breaks, and ``tail``."""
-    name, step = _inline(job.get('name')), job['failed_step']
+    name, step = _inline(job.get('name'), CI_NAME_CHARS), job['failed_step']
     if 'unreadable' in step:
-        reason = _inline(step['unreadable'])
-        if len(reason) > _REASON_CHARS:
-            reason = reason[:_REASON_CHARS] + '…'
+        reason = _inline(step['unreadable'], _REASON_CHARS)
         return t('ci_job_unreadable', job=name, reason=reason), [], ''
     if not step.get('lines'):
         return t('ci_job_no_lines', job=name), [], ''
@@ -722,55 +724,66 @@ def _kept(lines, room):
     return kept[::-1]
 
 
-def ci_failure_detail(jobs, language=ENGLISH):
+def _left_out(t, jobs, room):
+    """The line that names ``jobs``, left out of a CI finding, within ``room`` (``_size``): only
+    the last names when not all fit, empty when not even one does."""
+    names = ', '.join(f'`{_inline(j.get("name"), CI_NAME_CHARS)}`' for j in jobs)
+    room -= _size(t('ci_jobs_more', jobs=''))
+    if _size(names) > room:
+        names = _ending(names, room - _size('…, ')).partition(', ')[2]
+        if not names:
+            return ''
+        names = '…, ' + names
+    return t('ci_jobs_more', jobs=names)
+
+
+def ci_failure_detail(jobs, language=ENGLISH, budget=CI_DETAIL_BUDGET):
     """The detail of a CI finding (#873): for each failed job of ``jobs`` (``_ci_jobs``) whose
     failed step was read, its name and the last lines of that step in a code block, or why they
     could not be read. Empty when no failed job has one, such as a commit status, which has no
     log.
 
-    The detail stays within ``CI_DETAIL_BUDGET``, measured as the marker serializes it
-    (``_size``). Each job first gets its name and the end of its last line, up to
-    ``CI_FIRST_LINE``, in the order of ``jobs``; then the rest of the budget goes in equal shares
-    to their older lines, a job that needs less than its share leaving the rest to the others.
-    Only a job that does not fit even so, with very many jobs, is named, within
-    ``CI_NAMES_BUDGET``."""
+    The detail stays within ``budget``, measured as the marker serializes it (``_size``). Each
+    job first gets its name and, when it has lines, ``CI_MIN_LINE`` of them; then the rest of the
+    budget goes in equal shares to the lines of all of them, a job that needs less than its share
+    leaving the rest to the others: with many jobs each one shows fewer lines, at least the end
+    of its last one. Only when not even that fits for every job are the last ones only named,
+    within ``CI_NAMES_BUDGET`` (a quarter of ``budget`` at most)."""
     t = TEXTS.texts(language)
     failed = [j for j in jobs or () if isinstance(j.get('failed_step'), dict)]
     texts = [_job_text(t, job) for job in failed]
-    shown, left_out, spent = [], [], 0
-    for i, (head, lines, tail) in enumerate(texts):
-        fixed = _size(head) + _size(tail) + (_size(_SEPARATOR) if shown else 0)
-        first = min(_size(lines[-1]), CI_FIRST_LINE) if lines else 0
-        if spent + fixed + first <= CI_DETAIL_BUDGET:
-            shown.append([i, first, fixed])
-            spent += fixed + first
-        else:
-            left_out.append(failed[i])
-    # The rest of the budget to the older lines, in equal shares (max-min).
-    wants = {}
-    for i, first, _ in shown:
-        lines = texts[i][1]
-        wants[i] = (sum(_size(line) for line in lines)
-                    + _size('\n') * (len(lines) - 1) - first) if lines else 0
-    left = CI_DETAIL_BUDGET - spent
+    sep = _size(_SEPARATOR)
+    costs = [_size(head) + _size(tail) + (CI_MIN_LINE if lines else 0)
+             for head, lines, tail in texts]
+    # Every job, or the first ones, with room left for the names of the others.
+    room = budget
+    if sum(costs) + sep * (len(costs) - 1) > budget:
+        room -= min(CI_NAMES_BUDGET, budget // 4)
+    shown, spent = 0, 0
+    for cost in costs:
+        cost += sep if shown else 0
+        if spent + cost > room:
+            break
+        shown, spent = shown + 1, spent + cost
+    named = ''
+    if shown < len(texts):
+        named = _left_out(t, failed[shown:],
+                          min(CI_NAMES_BUDGET, budget - spent - (sep if shown else 0)))
+        spent += _size(named) + (sep if shown and named else 0)
+    # The rest of the budget to the lines, in equal shares (max-min), CI_MIN_LINE included.
+    wants = {i: sum(_size(line) for line in texts[i][1]) + _size('\n') * (len(texts[i][1]) - 1)
+             for i in range(shown) if texts[i][1]}
+    left = budget - spent + CI_MIN_LINE * len(wants)
     rooms = {}
-    order = sorted(shown, key=lambda s: wants[s[0]])
-    for n, (i, first, _) in enumerate(order):
-        extra = min(wants[i], left // (len(order) - n))
-        left -= extra
-        rooms[i] = first + extra
+    for n, i in enumerate(sorted(wants, key=wants.get)):
+        rooms[i] = min(wants[i], left // (len(wants) - n))
+        left -= rooms[i]
     parts = []
-    for i, _, _ in shown:
+    for i in range(shown):
         head, lines, tail = texts[i]
         parts.append(head + '\n'.join(_kept(lines, rooms[i])) + tail if lines else head)
-    if left_out:
-        names = [f'`{_inline(j.get("name"))}`' for j in left_out]
-        room = CI_NAMES_BUDGET - _size(_SEPARATOR) - _size(t('ci_jobs_more', jobs=''))
-        listed = ', '.join(names)
-        if _size(listed) > room:
-            listed = _ending(listed, room - _size('…, ')).partition(', ')[2]
-            listed = '…, ' + listed
-        parts.append(t('ci_jobs_more', jobs=listed))
+    if named:
+        parts.append(named)
     return _SEPARATOR.join(parts)
 
 

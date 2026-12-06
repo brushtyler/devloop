@@ -16,7 +16,8 @@ from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
 from devloop.localtests import FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines
 from devloop.redact import HOST_KEY_FILE, HOST_PATH, Redactor, without_host_details
-from devloop.review import CI_DETAIL_BUDGET, CI_NAMES_BUDGET, TEXTS, ci_failure_detail
+from devloop.review import (CI_DETAIL_BUDGET, CI_NAME_CHARS, CI_NAMES_BUDGET, TEXTS,
+                            ci_failure_detail)
 from helpers.devloop_fakes import SHA1, FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, pr, raw_review
 from test_devloop_ledger import SnapLedgerGH
@@ -181,21 +182,70 @@ class CIFindingTests(unittest.TestCase):
             self.assertIn(f'ÉRREUR_{i}', detail)
         self.assertIn('agent:changes', self.gh.labels[100])
 
+    def test_many_jobs_with_long_names_fit_the_comment(self):
+        # The names of the failed checks are in the title and in the summary too: the detail
+        # gets the room the whole record leaves, and the round is applied (R2-1).
+        count = 80
+        names = [f'J{i:02d}-' + 'n' * 196 for i in range(count)]
+        d = self.make([check(i, names[i]) for i in range(count)],
+                      logs={(RUN, i): gh_lines(names[i], 's', [f'ERROR_UNIQUE_{i}'])
+                            for i in range(count)})
+        failing = pr(checks='fail')
+        failing.failed_checks = list(names)
+        d._do_ci_failed(failing)
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        detail = record['blocking_findings'][0]['detail']
+        self.assertIn('ERROR_UNIQUE_0\n', detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
+    def test_many_jobs_share_the_budget_instead_of_leaving_some_out(self):
+        # Eighty jobs with a long line each: every one keeps the end of its last line, with
+        # its error, rather than the last jobs being only named (R2-2).
+        count = 80
+        d = self.make([check(i, f'J{i}') for i in range(count)],
+                      logs={(RUN, i): gh_lines(f'J{i}', 's',
+                                               ['x' * 280 + f' ERROR_UNIQUE_{i}'])
+                            for i in range(count)})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(count):
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ERROR_UNIQUE_{i}\n', detail)
+        self.assertNotIn(TEXTS.texts(CFG.language)('ci_jobs_more', jobs='X').split('X')[0],
+                         detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
     def test_the_detail_stays_within_its_budget(self):
+        def size(text):
+            return len(json.dumps(text)) - 2
+
         jobs = [{'name': f'job {i}', 'bucket': 'fail',
                  'failed_step': {'lines': ['😀' * 70] * FAILED_STEP_LINES}} for i in range(8)]
         detail = ci_failure_detail(jobs)
-        self.assertLessEqual(len(json.dumps(detail)), CI_DETAIL_BUDGET + CI_NAMES_BUDGET)
+        self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
         for i in range(8):
             self.assertIn(f'`job {i}`', detail)
+        # A smaller budget, the one the rest of the record leaves: fewer lines, every job.
+        detail = ci_failure_detail(jobs, budget=3000)
+        self.assertLessEqual(size(detail), 3000)
+        for i in range(8):
+            self.assertIn(f'`job {i}`', detail)
+        self.assertEqual(ci_failure_detail(jobs, budget=0), '')
         # So many jobs that the budget has no room for their lines: the last ones are named.
         many = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': ['x']}}
                 for i in range(2000)]
         detail = ci_failure_detail(many)
-        self.assertLessEqual(len(json.dumps(detail)), CI_DETAIL_BUDGET + CI_NAMES_BUDGET)
+        self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
+        self.assertLessEqual(size(detail.rsplit('\n\n', 1)[1]), CI_NAMES_BUDGET)
         self.assertIn('`job 0`', detail)
         self.assertIn(TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0], detail)
         self.assertIn('`job 1999`', detail)
+        # A name too long is cut.
+        (long,) = [{'name': 'n' * 500, 'bucket': 'fail', 'failed_step': {'lines': ['x']}}]
+        self.assertIn('`' + 'n' * CI_NAME_CHARS + '…`', ci_failure_detail([long]))
 
 
 class ReviewPromptTests(unittest.TestCase):
