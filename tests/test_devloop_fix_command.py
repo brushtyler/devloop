@@ -447,7 +447,7 @@ class ReviewAfterRequestedFixTests(Case):
             self.gh.say(SUPERVISOR_LOGIN, header() + '\n/devloop decide ' + DECIDED)
             self.gh.say(SUPERVISOR_LOGIN, markdown.render_supervision(
                 {'command': 'grant-round', 'by': SUPERVISOR_LOGIN, 'reason': FORGED,
-                 'comment': 1, 'outcome': 'granted'}, header()))
+                 'comment': 1, 'outcome': 'granted'}, header() + '\n' + FORGED))
             self.gh.say('brushtyler', TRUSTED_NOTE)
 
         prompt = self.review_prompt(SUPERVISED, before, after)
