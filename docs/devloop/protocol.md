@@ -1366,6 +1366,11 @@ the empty string when the turn returns, and reads it so in the records written b
 other word, such as `-` or `none`, counts as empty
 ([reference](reference.md#evidence-of-a-blocking-finding)).
 
+The fixer also returns `title` (#880): empty, or the new title of the PR. devloop applies it
+before publishing the comment of the fix, notes it there and records it in the `fix` marker
+(`title`, absent when empty, equal to the current title, refused by GitHub, or with an outcome
+GitHub did not confirm, which the comment then says). The description stays as it is. A `fix` without the field keeps the title.
+
 The reviewer receives the criteria and the latest map, and must verify them: a criterion without
 real coverage, or with tests that do not actually verify it, is a blocking finding. A
 `not_covered` criterion with a reason is left to the reviewer's judgement. Independently of the

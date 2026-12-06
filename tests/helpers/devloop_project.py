@@ -848,6 +848,32 @@ _OPERATOR_INDICATIONS_FIX = """\
   Answer it with `disputed`, quote the decision in its `note` with the link of its `Permalink:`
   line when it has one, and say so in the `summary`. Never choose between them in silence.
 """
+# #880: the turns of implement and fix have no network; the data of GitHub is in the prompt, and
+# a fix changes the title of the pull request with its field `title`.
+_NO_NETWORK_IMPLEMENT = """\
+- Your turn has no network: `gh`, `curl` and any other access to GitHub or to the internet are
+  refused. The data of GitHub you need is in this prompt, read by the dispatcher: the issue,
+  the comments of trusted users and the decisions of the operator. When the work needs another
+  datum of GitHub, such as a CI log, do not try to read it: return `status: "blocked"` and say
+  in the reason which one.
+"""
+_NO_NETWORK_FIX = """\
+- Your turn has no network: `gh`, `curl` and any other access to GitHub or to the internet are
+  refused. The data of GitHub you need is in this prompt, read by the dispatcher: the findings
+  (the `ci` finding carries the error lines of the failed CI of the head), the CI summary, the
+  requests with the logs of the runs or jobs of this repository they cite, the comments and the
+  decisions of the operator, the issue. When you need a log that is not here, do not try to read
+  it: return `status: "blocked"` and ask in the reason for a new `/devloop fix` request that
+  cites its run or job. You change the title of the pull request with `title` and the section
+  `Merge risk` of its description with `merge_risk`, below; the rest of the description stays
+  as it is.
+"""
+_TITLE_FIX = """\
+- `title`: the new title of the pull request, on one line, in the conventional-commit style of
+  the current one: empty, unless your changes make the current title wrong or a finding or a
+  request asks to change it. devloop applies it before publishing your changes and notes it in
+  the comment of the fix. The current title is: $pr_title
+"""
 
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
@@ -872,6 +898,9 @@ SINCE_R4 = {
         # #825
         ('  Do not include the attribution header or a "Closes" line; the dispatcher adds both.\n',
          _MERGE_RISK_IMPLEMENT),
+        # #880
+        ('  working-tree changes and publishes them, with the attribution header, after you '
+         'finish.\n', _NO_NETWORK_IMPLEMENT),
     ),
     'fix': (
         # #481
@@ -909,6 +938,11 @@ SINCE_R4 = {
          _OPERATOR_INDICATIONS_FIX),
         ('$requests\n\n', '$operator_comments\n\n'),
         ('$issue_body\n\n', '$operator_decisions\n\n'),
+        # #880: before the permalinks of #506, at the same anchor; the title after the merge
+        # risk of #825.
+        ('- Do not commit, push or comment on GitHub. The dispatcher publishes your changes after '
+         'you finish.\n', _NO_NETWORK_FIX),
+        ('  Empty keeps the section in force.\n', _TITLE_FIX),
         # #881: the reasons of the rounds granted by delegation, apart from the comments.
         ("  verdict, below, are the operator's indications for this fix: weigh them with the "
          'findings.\n',

@@ -239,6 +239,11 @@ class CodeReview(Protocol):
     def create_pr(self, *, base, head, title, body):
         """``(number, url)`` of the new pull request."""
 
+    def edit_pr_title(self, number, *, title):
+        """Replace the title of PR ``number`` with ``title`` (#880), the one a fix gives.
+        Raises ``GitHubUncertain`` when the outcome stays unknown, any other ``GitHubError``
+        when the title was certainly not applied."""
+
     def edit_pr_body(self, number, body):
         """Replace the description of pull request ``number`` (#875: the declarations a fix
         changed, ``Dispatcher._rewrite_declarations``)."""
