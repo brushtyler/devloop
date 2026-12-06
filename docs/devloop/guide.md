@@ -1518,6 +1518,13 @@ the operator, and the queue goes on. The supervisor judges it
 ([runbook](roles/supervisor.md#tasks)). The measures, the history, the thresholds and their
 defaults are in the [reference](reference.md#cost-of-the-local-tests).
 
+A verification already green is not run again (#863): when the latest run of the same issue or
+PR on the same tree, with the same command, environment and pinned copy of devloop, passed
+without warnings of cost, the dispatcher records a reused `verification` that names it instead
+of running the tests, for example for a fix that changed no file, or for the full suite before
+the promotion of a head it already ran on before the review. `reuse_local_tests = false` turns it
+off ([reference](reference.md#reused-verifications)).
+
 ## Merge modes
 
 This is the only description of the merge modes in this guide; the other sections link here.

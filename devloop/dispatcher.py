@@ -207,13 +207,14 @@ fix answers both.
 import functools
 import hashlib
 import json
+import os
 import re
 import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -260,9 +261,11 @@ from .i18n import ENGLISH, Catalog
 from .journal import TEXTS as JOURNAL_TEXTS
 from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlocked, blocked_text,
                       reconcile_command)
-from .ledger import attempt_branch, comment_ref, fix_register, open_turns, parse_branch
-from .localtests import module_command, select_modules
-from .markdown import (carries_record, dispatcher_header, publishable, read_marker,
+from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
+                     parse_branch)
+from .localtests import environment_print, module_command, reusable, select_modules
+from .markdown import (UNKNOWN_VERSION, carries_record, devloop_version, dispatcher_header,
+                       publishable, read_marker,
                        render_authorize, render_cycle, render_escalation, render_operator_merge,
                        render_prerequisite,
                        render_operator_release, resume_text)
@@ -294,6 +297,7 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, COORDINATOR_DELEGAT
                           operator_rounds_text, supervisor_command)
 from .testcost import FULL, PREPARE, RETRY, SELECTION
 from .testcost import merge as merge_measures
+from .testcost import exceeded as cost_exceeded
 from .testcost import run_record as cost_run
 from .turnunit import TurnNotClosed
 from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
@@ -3853,14 +3857,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ledger records them joined by ``&&``. ``retried``: the failed tests that ``command`` runs
         again alone (#598), recorded."""
         commands = command if isinstance(command, list) else [command]
+        if self.ledger is not None and where is not None and retried is None:
+            reused = self._reuse_tests(where, path, attempt, ' && '.join(commands))
+            if reused is not None:
+                return True, '', reused
         self._prepare(path, where, attempt)
         category = (RETRY if retried is not None
                     else FULL if commands == [self.cfg.test_cmd] else SELECTION)
         if self.ledger is None or where is None:
-            passed, tail, _, _ = self._run_each(path, commands, category, where)
+            passed, tail, _, _, _ = self._run_each(path, commands, category, where)
             return passed, tail, None
         before = self.ws.tree(path)
-        passed, tail, measures, duration = self._run_each(path, commands, category, where)
+        passed, tail, measures, duration, warned = self._run_each(path, commands, category,
+                                                                  where)
         after = self.ws.tree(path)
         # The files the test changed (#627): a tracked bytecode rewritten, a cache created.
         # The commit that follows holds them, and is not the tree tested.
@@ -3873,8 +3882,66 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                          duration_ms=duration, tree_before=before,
                                          tree_after=after, register=fix_register(where),
                                          retried=retried, changed_by_tests=changed,
-                                         measures=measures)
+                                         measures=measures, environment=self._test_print(),
+                                         devloop=devloop_version(), cost_warnings=warned)
         return passed, tail, entry
+
+    def _test_print(self):
+        """The fingerprint of what decides the outcome of a local run besides the tree (#863,
+        ``localtests.environment_print``): the mode of ``local_tests``, ``test_cmd``,
+        ``[tests]``, ``[prepare]``, ``test_timeout_seconds``, the whole environment the
+        commands get (``Workspace.test_env``, the dispatcher's own without one), the agent user
+        that runs them, whether in turn units, and the private temporary directories."""
+        cfg, ws = self.cfg, self.ws
+        user = getattr(ws, 'agent_user', None)
+        env = getattr(ws, 'test_env', None)
+        return environment_print({
+            'local_tests': cfg.local_tests, 'test_cmd': cfg.test_cmd,
+            'tests': asdict(cfg.tests), 'prepare': asdict(cfg.prepare),
+            'test_timeout_seconds': cfg.test_timeout_seconds,
+            'env': dict(os.environ if env is None else env),
+            'agent_user': getattr(user, 'name', None) if user is not None else None,
+            'units': getattr(user, 'units', None) is not None,
+            'private_tmp': bool(getattr(ws, 'private_tmp', False))})
+
+    def _reuse_tests(self, where, path, attempt, command):
+        """The ``verification`` that reuses an earlier run instead of running ``command`` in
+        ``path`` (#863), or None when the tests must run. With ``reuse_local_tests`` on, the
+        records of the issue or PR ``where`` names, and only those, are read: the latest run
+        there with the tree ``path`` has now before, that command, the fingerprint of the
+        environment (``_test_print``) and the version of devloop running now, when it is a clean
+        ``pass`` (``localtests.reusable``), is reused. The reuse is recorded all the same, in
+        the register of a fix when ``where`` names one, with ``reused`` pointing to that run and
+        the same tree before and after, so that the commit after it is bound as after a run.
+        A read that fails runs the tests."""
+        if not self.cfg.reuse_local_tests:
+            return None
+        version = devloop_version()
+        if version == UNKNOWN_VERSION:
+            return None
+        environment = self._test_print()
+        try:
+            tree = self.ws.tree(path)
+            found = entries(self.gh.issue_comments(where[0]), self._signed)
+        except (GitHubError, WorkspaceError) as exc:
+            self.log(f'  earlier verifications on #{where[0]} not read, the tests run: {exc}')
+            return None
+        match = reusable(found, tree, command, environment, version)
+        if match is None:
+            return None
+        comment_id, original = match
+        reference = {'comment': comment_id, 'section': original.get('section'),
+                     'kind': original.get('kind'), 'attempt': original.get('attempt'),
+                     'at': original.get('at')}
+        where_text = (f'section {reference["section"]} of comment {comment_id}'
+                      if reference['section'] else f'comment {comment_id}')
+        self.log(f'  local tests not run again: the same tree {tree[:12]} passed with the same '
+                 f'command, environment and devloop {version} ({where_text}), reused')
+        return self.ledger.verification(where[0], kind=where[1], attempt=attempt,
+                                        command=command, passed=True, duration_ms=0,
+                                        tree_before=tree, tree_after=tree,
+                                        register=fix_register(where), environment=environment,
+                                        devloop=version, reused=reference)
 
     def _prepare(self, path, where=None, attempt=1):
         """Run the step that prepares the worktree ``path`` (``[prepare] cmd``, #696) when it is
@@ -3923,13 +3990,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self.ws.mark_prepared(path, stamp)
 
     def _run_each(self, path, commands, category, where=None):
-        """``(passed, tail, measures, duration_ms)`` of ``commands`` run one after the other in
-        ``path``, each with its own ``test_timeout_seconds``, stopping at the first that fails.
-        The cost of each command, as one run of ``category`` (``testcost.CATEGORIES``), goes to
-        the history and is compared with the thresholds on its own (#761, ``_test_cost``);
-        ``measures`` and ``duration_ms`` are those of all of them, for the ``verification``
-        record."""
-        parts, duration = [], 0
+        """``(passed, tail, measures, duration_ms, warnings)`` of ``commands`` run one after the
+        other in ``path``, each with its own ``test_timeout_seconds``, stopping at the first that
+        fails. The cost of each command, as one run of ``category`` (``testcost.CATEGORIES``),
+        goes to the history and is compared with the thresholds on its own (#761,
+        ``_test_cost``); ``measures`` and ``duration_ms`` are those of all of them, for the
+        ``verification`` record, and ``warnings`` the sorted kinds of the thresholds any of them
+        exceeded, alerted or not (#863: such a run is never reused)."""
+        parts, duration, warnings = [], 0, set()
         for command in commands:
             started = time.monotonic()
             passed, tail = self.ws.run_tests(path, command, self.cfg.test_timeout_seconds)
@@ -3937,10 +4005,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             measured = self._measures(path)
             parts.append(measured)
             duration += took
-            self._test_cost(where, category, command, passed, took, measured)
+            warnings.update(self._test_cost(where, category, command, passed, took, measured))
             if not passed:
                 break
-        return passed, tail, merge_measures(parts), duration
+        return passed, tail, merge_measures(parts), duration, sorted(warnings)
 
     def _measures(self, path):
         """The measures of the latest command in ``path`` (#761, ``Workspace.measures``), None
@@ -3953,10 +4021,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ``testcost.History``); each threshold of ``[test_cost]`` it exceeds whose kind was
         neither alerted in the window nor pending becomes a pending alert to the supervisor,
         published at once (``_flush_test_cost``). Never raises, never stops the step: a history
-        that cannot be written is only logged. Nothing without a history."""
-        if self.test_cost is None:
-            return
+        that cannot be written is only logged. Nothing is recorded without a history.
+
+        Returns the kinds of the thresholds the run exceeds against the history (none of its
+        earlier runs without one), whether or not their alert is due (#863): a run with any
+        is never reused."""
         run = cost_run(category, command, passed, duration_ms, measures)
+        found = cost_exceeded(run, self.test_cost.runs() if self.test_cost is not None else [],
+                              self.cfg.test_cost, self.cfg.test_timeout_seconds)
+        if self.test_cost is None:
+            return list(found)
         issue = self.cfg.run.alert_issue
         try:
             due = self.test_cost.add(run, self.cfg.test_cost, self.cfg.test_timeout_seconds,
@@ -3964,7 +4038,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         except OSError as exc:
             self.log(f'  the cost of the local tests is not recorded in the state_dir: '
                      f'{type(exc).__name__}')
-            return
+            return list(found)
         if due:
             self.log(f'  WARNING: the cost of the local tests ({category}) is beyond '
                      f'[test_cost]: {", ".join(due)}'
@@ -3972,6 +4046,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                          'kept only in the state_dir (test-cost.json) and in '
                                          'this log'))
         self._flush_test_cost()
+        return list(found)
 
     def _flush_test_cost(self):
         """Publish the pending alerts of the cost of the local tests (#761,
