@@ -1246,6 +1246,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # earlier commit of a PR had CI (#788, ``_ci_expected``).
         self._ci_evidence = {}
         self._earlier_ci = {}
+        # Whether the latest read of the required checks met the 403 of the plan (#884): the
+        # log says it once, until another answer.
+        self._required_plan = False
         # When the previous snapshot read the coordinator's comments (#656), None before the
         # first: the next one reads from there (``_coordinator_authorizations``). And the issues
         # with a command of the coordinator not recorded yet, read again at each snapshot until

@@ -108,7 +108,11 @@ not to open a second PR of the same attempt
 
 `CI` also has `commit_date` and `required_checks` (#263): the commit date of a head and the
 checks the base branch requires, for the wait for the
-[CI of a new head](devloop/reference.md#ci-of-a-new-head). `CodeReview.pr_commits` (#788) lists
+[CI of a new head](devloop/reference.md#ci-of-a-new-head). When GitHub refuses them with the 403
+of the plan ("Upgrade to GitHub Pro or make this repository public…", a private repository on
+the free plan), `required_checks` raises `GitHubPlanUnavailable`, an answer that no check is
+required; any other failure, a 403 of the permissions included, is a `GitHubError` (#884).
+`CodeReview.pr_commits` (#788) lists
 the commits of a PR: an earlier commit with checks or statuses makes the CI of a head without
 any expected.
 

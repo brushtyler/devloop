@@ -1088,8 +1088,17 @@ joins the same fix (see [Approval and CI](protocol.md#approval-and-ci)).
 - **CI expected.** One rule for promotion and merge (#788, the operator's decision in
   [#788](https://github.com/brushtyler/devloop/issues/788#issuecomment-7447079236)): the CI of
   a head without any check or status is expected when, in this order,
-  - the rulesets or the classic branch protection of `base_branch` require checks (#263); if
-    they cannot be read, the dispatcher writes a line to the tick log and counts them as none;
+  - the rulesets or the classic branch protection of `base_branch` require checks (#263). Their
+    read has three outcomes (#884, the operator's decision in
+    [#884](https://github.com/brushtyler/devloop/issues/884#issuecomment-7461117165)):
+    - read: the checks they require, or none;
+    - refused with the 403 of the plan ("Upgrade to GitHub Pro or make this repository public
+      to enable this feature", a private repository on the free plan, where they cannot
+      exist): no required check, an answer and not an error to retry, and the PR goes on with
+      the evidence below. The tick log says it once, not at each tick, until another answer;
+    - any other failure (the network, a timeout, a 5xx, a 401, a rate limit, a 403 of the
+      permissions of the token): an evidence that cannot be read, as in the last case below,
+      with the reason in the tick log; the next tick reads them again;
   - a workflow of `base_branch` (`.github/workflows/*.yml` and `*.yaml`, as last fetched) runs
     on `pull_request` towards it: its `branches` match `base_branch` (`*` does not match `/`,
     `**` does, a `!` pattern excludes, the last match wins), its `branches-ignore` do not (a

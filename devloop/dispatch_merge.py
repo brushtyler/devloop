@@ -25,7 +25,7 @@ from .apps import COORDINATOR, MERGER
 from .context import _describe_bases, _open_findings_reason, comment_link
 from .dispatch_supervision import RELEASE_COMMAND, merge_command
 from . import receipt as pr_receipt
-from .github import GitHubError
+from .github import GitHubError, GitHubPlanUnavailable
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
@@ -715,14 +715,15 @@ class MergeMixin:
         and ``none`` then counts as a CI absent, for the promotion as for the merge. In order:
 
         - ``required``: the checks the rulesets or the branch protection of the base branch
-          require (#263), read with GitHub; when they cannot be read they count as none, as
-          before;
+          require (#263), read with GitHub; none when the plan of the repository has neither
+          (#884), its 403 written to the log once;
         - ``workflows``: the workflows of the base branch that run on ``pull_request`` towards
           it (``ciworkflows``);
         - ``earlier_head``: an earlier commit of the same PR with checks or statuses, among its
           latest ``EARLIER_HEADS``;
-        - ``unread``: the workflows or the earlier commits could not be read: then the CI is
-          expected, as the operator decided.
+        - ``unread``: the required checks (any other failure, a 403 of the permissions
+          included, #884), the workflows or the earlier commits could not be read: then the CI
+          is expected, as the operator decided, and the next call reads them again.
 
         An evidence read in full is kept for the head, and the CI of each earlier commit once
         read: a later call reads only what may change. An earlier commit read without CI may
@@ -732,17 +733,26 @@ class MergeMixin:
         if known:
             return known
         base = self.cfg.base_branch
+        unread = []
         try:
             required = self.gh.required_checks(base)
-        except GitHubError as exc:
-            self.log(f'  PR #{number}: the checks {base} requires not read, counted as none: '
-                     f'{exc}')
+            self._required_plan = False
+        except GitHubPlanUnavailable:
+            # The plan of the repository has no required checks (#884): an answer, not an
+            # error, written to the log once while it lasts.
+            if not self._required_plan:
+                self.log('  the plan of the repository has neither rulesets nor branch '
+                         f'protection on {base}: no required check')
+            self._required_plan = True
             required = []
+        except GitHubError as exc:
+            self._required_plan = False
+            required = []
+            unread.append(f'checks required by {base} ({_short(exc)})')
         if required:
             evidence = ('required', list(required))
             self._ci_evidence[head] = evidence
             return evidence
-        unread = []
         try:
             workflows, broken = pull_request_workflows(self.ws.base_workflows(), base)
         except WorkspaceError as exc:
