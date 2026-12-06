@@ -1820,7 +1820,21 @@ Only in `"auto"`. A PR comment whose first line, after the attribution header if
 
 holds or releases the merge. `hold` adds `agent:merge-hold`: the PR stays ready and is not
 merged. `release` removes the label, and the PR is merged once the directives hold; removing the
-label by hand does the same. A hold needs a reason. An `agent:merge-hold` added by hand counts up to
+label by hand does the same. A hold needs a reason.
+
+A hold stops the rounds of the PR too (#877): while `agent:merge-hold` is set, in any
+[merge mode](#merge-modes) and also added by hand, devloop starts no new review and no new fix
+of the PR, a [`/devloop fix`](#fix-requested-by-the-operator-or-the-supervisor) included, so a PR held until another one
+reaches `main` spends neither quota nor rounds meanwhile. A review or a fix already running when
+the hold arrives ends, and its outcome is recorded: its verdict, its fix, its labels. The rest
+goes on as usual: a hold or release command, the closures of findings, a sync with `main`, a
+failed CI, a recorded verdict applied, the escalations. After `release`, or once the label is
+removed, the review or the fix starts again from where the PR stood: a `/devloop fix` written
+meanwhile runs then. The notice of the hold says what it stops, and the temporary measures
+(`devloop status`, the summary of `[report] issue`, [Temporary measures](#temporary-measures))
+show the held PR with its reason.
+
+An `agent:merge-hold` added by hand counts up to
 the last moment: devloop reads the labels of the PR again just before the merge call, and a label
 added after the other checks stops the merge (#519,
 [Merge directives and record](protocol.md#merge-directives-and-record)).
@@ -3784,7 +3798,7 @@ those of the registry; only the records the dispatcher signed count:
 
 | Measure | Key | In the list while | Why, since when, until when |
 |---|---|---|---|
-| A PR held with `/devloop hold` | `merge-hold:<PR>` | the open PR has `agent:merge-hold`: `/devloop release` or removing the label takes it out | the latest `hold` record of the PR, when it is a hold; a label added by hand has none |
+| A PR held with `/devloop hold`: its merge, its new reviews and its fixes (#877) | `merge-hold:<PR>` | the open PR has `agent:merge-hold`: `/devloop release` or removing the label takes it out | the latest `hold` record of the PR, when it is a hold; a label added by hand has none |
 | A temporary capacity limit | `capacity:<key>` | a tick plans with it: the latest grant of the key, until its end, with its delegation on and within the caps, the rules of the tick | the `supervision` record of the grant on `[report] issue`, its end included |
 | A review round granted with `/devloop grant-round` | `grant-round:<PR>.<n>` | the PR is open, also once the round is used: closing the PR takes it out | the `supervision` record of the grant |
 

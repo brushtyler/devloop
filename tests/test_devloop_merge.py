@@ -16,8 +16,9 @@ from devloop.dispatcher import Dispatcher, ensure_labels
 from devloop.github import GitHub
 from devloop.planning import Action, Snapshot, plan
 from helpers import devloop_project
+from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, IMPL_NAME, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS,
-                          SnapshotGH, finding, norm, pr, raw_review, receipt)
+                          SnapshotGH, finding, fixed, norm, pr, raw_review, receipt)
 from test_devloop_zero import GRANT, SUCCESS, ZCFG, ZERO_LABELS, changes
 
 DATA = devloop_project.data()
@@ -887,6 +888,108 @@ class LevelZeroTests(unittest.TestCase):
         self.assertEqual(gh.merged, [])
         self.assertIn('agent:needs-operator', gh.labels[100])
         self.assertIn('livello di review 0', gh.comments[-1][1])
+
+
+class HoldingRunner(FakeRunner):
+    """A runner whose turn sees ``agent:merge-hold`` arrive on PR #100 while it runs."""
+
+    def __init__(self, gh, *outputs):
+        super().__init__(*outputs)
+        self.gh = gh
+
+    def run(self, agent, mode, prompt, schema_name, workdir, label):
+        self.gh.labels.setdefault(100, set()).add(HOLD)
+        return super().run(agent, mode, prompt, schema_name, workdir, label)
+
+
+class HoldStopsTurnsTests(Case):
+    """#877: ``agent:merge-hold`` stops, besides the merge, the new review and fix turns of the
+    PR; a turn already running ends and its outcome is recorded; a release resumes them."""
+
+    def kinds(self, prs, cfg=AUTO):
+        return [(a.kind, a.number) for a in plan(Snapshot(prs, [], []), cfg)]
+
+    def test_a_held_pr_starts_no_review_nor_fix(self):
+        asked = norm(raw_review('request_changes', [finding()]))
+        for p, kind in ((pr(), 'review'), (pr(labels=['agent:changes'], reviews=[asked]), 'fix')):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.kinds([p]), [(kind, 100)])
+                p.labels.add(HOLD)
+                self.assertEqual(self.kinds([p]), [])
+                self.assertEqual(self.kinds([p], STRICT), [])  # the label counts in any mode
+        # Nor a fix asked with /devloop fix: the request waits for the release.
+        requested = pr()
+        requested.fix_requests = [{'comment': 1, 'by': 'brushtyler', 'request': 'x'}]
+        self.assertEqual(self.kinds([requested]), [('fix', 100)])
+        requested.labels.add(HOLD)
+        self.assertEqual(self.kinds([requested]), [])
+        # A PR that is not held goes on.
+        self.assertEqual(self.kinds([requested, pr(number=101, issue=8)]), [('review', 101)])
+
+    def test_hold_and_release_through_the_ticks(self):
+        changes_review = markdown.render_review(
+            norm(raw_review('request_changes', [finding()])), header(REV_NAME))
+        for state, kind in (('agent:review', 'review'), ('agent:changes', 'fix')):
+            with self.subTest(state=state):
+                gh = MergeGH()
+                if state == 'agent:changes':
+                    gh.thread[0]['body'] = changes_review
+                else:
+                    gh.thread.clear()
+                gh.labels[100] = {state}
+                d = self.make(AUTO, gh)
+                self.assertEqual(self.kinds(d.snapshot().prs), [(kind, 100)])
+                self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold aspetto la #182')
+                self.assertEqual(d.tick(), [Action('hold', 100, f'hold by {SUPERVISOR_LOGIN}')])
+                self.assertEqual(self.gh.labels[100], {state, HOLD})
+                # The notice says what the hold stops.
+                self.assertIn('non ne avvia nuove review né correzioni', self.gh.comments[-1][1])
+                # Held: no review, no fix, tick after tick.
+                self.assertEqual(d.tick(), [])
+                self.assertEqual(d.tick(), [])
+                self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop release')
+                self.assertEqual(d.tick(),
+                                 [Action('hold', 100, f'release by {SUPERVISOR_LOGIN}')])
+                self.assertEqual(self.gh.labels[100], {state})
+                self.assertIn('riprende le review e le correzioni', self.gh.comments[-1][1])
+                # Released: the PR starts again from where it stood.
+                self.assertEqual(self.kinds(d.snapshot().prs), [(kind, 100)])
+
+    def test_a_review_already_running_ends_and_records_its_outcome(self):
+        gh = FakeGH()
+        runner = HoldingRunner(gh, raw_review('request_changes', [finding()]))
+        d = Dispatcher(AUTO, gh, FakeWS(), runner, log=lambda line: None)
+        p = pr()
+        gh.labels[100] = set(p.labels)
+        d._do_review(p)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(gh.labels[100], {'agent:changes', HOLD})
+        (review_record,) = [r for r in (markdown.read_marker(b, 'review') for _, b in gh.comments)
+                            if r]
+        self.assertEqual(review_record['verdict'], 'request_changes')
+        # The fix it asks for waits for the release.
+        state = pr(labels=sorted(gh.labels[100]), reviews=[norm(raw_review(
+            'request_changes', [finding()]))])
+        self.assertEqual(self.kinds([state]), [])
+
+    def test_a_fix_already_running_ends_and_records_its_outcome(self):
+        gh = FakeGH()
+        runner = HoldingRunner(gh, fixed())
+        d = Dispatcher(AUTO, gh, FakeWS(), runner, log=lambda line: None)
+        first = norm(raw_review('request_changes', [finding()]))
+        p = pr(labels=['agent:changes'], reviews=[first])
+        gh.labels[100] = set(p.labels)
+        d._do_fix(p)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(gh.labels[100], {'agent:review', HOLD})
+        (fix_record,) = [r for r in (markdown.read_marker(b, 'fix') for _, b in gh.comments) if r]
+        self.assertEqual((fix_record['round'], fix_record['head_sha']), (1, SHA2))
+        # The review of the correction waits for the release.
+        state = pr(labels=sorted(gh.labels[100]), reviews=[first], fixes=[fix_record],
+                   head=SHA2)
+        self.assertEqual(self.kinds([state]), [])
+        state.labels.discard(HOLD)
+        self.assertEqual(self.kinds([state]), [('review', 100)])
 
 
 if __name__ == '__main__':

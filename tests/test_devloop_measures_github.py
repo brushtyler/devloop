@@ -74,11 +74,13 @@ class HoldTests(merge.Case, StateCase):
                          ('merge-hold:100', merge.SUPERVISOR_LOGIN,
                           'aspetto la decisione su #182', None, True))
         self.assertTrue(line.startswith(
-            'measure merge-hold:100: the merge of PR #100 held (/devloop hold), since '
+            'measure merge-hold:100: the merge, the new reviews and the fixes of PR #100 held '
+            '(/devloop hold), since '
             f'2026-12-03T10:00Z by {merge.SUPERVISOR_LOGIN}; why: aspetto la decisione su #182; '
             'until: to complete; removed with: /devloop release on PR #100, or removing its '
             'label; complete it with devloop measure add merge-hold:100'), line)
-        self.assertIn('| il merge della PR #100 trattenuto (`/devloop hold`) | 2026-12-03T10:00Z '
+        self.assertIn('| il merge, le nuove review e le correzioni della PR #100 trattenuti '
+                      '(`/devloop hold`) | 2026-12-03T10:00Z '
                       '| aspetto la decisione su #182 | *da completare* '
                       '| `/devloop release` sulla PR #100, o togliendo la sua label |', table)
         # The registry completes its end; the why of the command stays.
@@ -253,7 +255,8 @@ class SummaryTests(StateCase):
         publisher = report.build(cfg, gh, TRUST, self.state, log=lambda line: None)
         publisher._clock = clock
         publisher.publish()
-        self.assertIn('| il merge della PR #12 trattenuto (`/devloop hold`) | 2026-12-03T09:00Z '
+        self.assertIn('| il merge, le nuove review e le correzioni della PR #12 trattenuti '
+                      '(`/devloop hold`) | 2026-12-03T09:00Z '
                       '| GHSA | *da completare* |', gh.body)
 
     def test_github_that_fails_leaves_the_measures_of_the_state_dir(self):
@@ -280,7 +283,8 @@ class StatusTests(merge.Case, StateCase):
                 mock.patch.object(cli, 'log', lines.append):
             cli.main(['status'])
         (line,) = [line for line in lines if line.startswith('measure ')]
-        self.assertTrue(line.startswith('measure merge-hold:100: the merge of PR #100 held'))
+        self.assertTrue(line.startswith(
+            'measure merge-hold:100: the merge, the new reviews and the fixes of PR #100 held'))
         # Without the client, only those of the state_dir.
         self.assertEqual(cli.measure_lines(merge.AUTO, self.state, now=0), [])
 
