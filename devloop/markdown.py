@@ -1223,6 +1223,19 @@ def fitted(head, text, kind, payload, limit=MAX_BODY, language=ENGLISH):
     return top + neutralize(text)[:room].rstrip('\n') + tail
 
 
+def marker_room(head, kind, payload, limit=MAX_BODY, language=ENGLISH):
+    """How many characters ``payload`` can still take in one of its strings, measured as
+    ``marker`` serializes them (JSON with its escapes, before Base64), before ``fitted`` with
+    ``head`` raises ``BodyTooLong`` (#873): its header, the notice and the marker of the whole
+    record within ``limit``. Negative when ``payload`` already does not fit."""
+    top = neutralize(head).rstrip('\n') + '\n'
+    tail = '\n\n' + TEXTS.texts(language)('truncated') + '\n\n' + marker(kind, '') + '\n'
+    # ``marker(kind, '')`` holds the Base64 of ``""``, four characters.
+    other = len(top) + len(tail) - 4
+    size = len(json.dumps(payload, sort_keys=True, separators=(',', ':')))
+    return (limit - other) // 4 * 3 - size
+
+
 # ``unproven`` (#481) neither approves nor asks for changes: ``COMMENT``.
 _REVIEW_EVENT = {'approve': 'APPROVE', 'request_changes': 'REQUEST_CHANGES',
                  'unproven': 'COMMENT'}

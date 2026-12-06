@@ -779,7 +779,7 @@ keys, and the installation sets none. Every key is optional:
 | `selection` | The installation's strategy, by name. The only one is `"python-unittest-modules"` | `local_tests = "changed"` is `"full"`: the project loses no test, only time. `ci_rerun_unrelated` is off |
 | `source_prefixes` | Parameter of the selection: name prefixes, letters, digits and `_` (this repository: none since ADR 0007, R1) | No such rule |
 | `[tests.dir_modules]` | Parameter of the selection: `"<directory>/" = "test_<prefix>"`, a relative directory and the prefix of test module names. A directory has one prefix; several directories may share one (this repository: `"devloop/" = "test_devloop"`, and `"ops/"` and `"docs/devloop/roles/"` = `"test_ops"`, #615) | No such rule |
-| `ci_log_format` | The format of the CI logs, by name. The only one is `"run-tests"`, what `scripts/run-tests.py` prints | `ci_rerun_unrelated` is off, and the [summary of the CI](#summary-of-the-ci-in-the-prompts) has no suite lines: no job log is read |
+| `ci_log_format` | The format of the CI logs, by name. The only one is `"run-tests"`, what `scripts/run-tests.py` prints | `ci_rerun_unrelated` is off, and the [summary of the CI](#summary-of-the-ci-in-the-prompts) has no suite lines: no whole job log is read (the failed step of a failed job still is, #873) |
 
 An unknown key or name, a parameter without `selection`, a prefix or a directory of another
 form stop devloop at startup. `[tests]` never becomes a permission of the agents: the commands
@@ -1162,8 +1162,9 @@ the suite fails only in modules not pertinent to the PR and another job fails wi
   failure is a round at once, as before, and nothing is re-run. A log that `gh` cannot read is
   not determinable either: the tick log then says why, with the error of `gh` (cut), as `CI rerun:
   the log of the failed job <name> (run <id>) cannot be read: <error>; CI round` (#545); the same
-  goes for the tail of the log the CI round quotes (`the failed log of run <id> cannot be read:
-  <error>`), which is then left empty.
+  goes for the lines of the failed step the CI round quotes (`the failed log of run <id> cannot
+  be read (job <name>): <error>`), whose finding then gives the reason too, without the details
+  of the host ([the CI finding](#the-ci-finding)).
 - **While the re-run starts.** As long as GitHub still shows the very failed checks the re-run
   replaces (same links: a re-run job is a new check run), the dispatcher waits: no round, no
   review, no merge. A ready PR stays in `agent:ready-to-merge` meanwhile, and goes back to
@@ -1193,6 +1194,40 @@ Only a `ci_failed` is re-run this way: a CI failure on a PR that has no round le
 `agent:needs-operator` (`round_limit`), as before, unless it joins the review round of its head,
 which takes no round of the limit.
 
+### The CI finding
+
+A CI failure that becomes a round, or joins one, is a `ci` finding of the dispatcher, whose
+detail says why the CI failed (#873). For each failed GitHub Actions job of the head (the job is
+the one in the check's link) the dispatcher reads the log of its failed step (`gh run view --job
+<id> --log-failed`), whatever the project's `ci_log_format`, and quotes under the name of the
+job its last lines, without the job, step and timestamp `gh` puts before each one and without
+the colour codes:
+
+- **Limit per job:** the last 40 lines, and 3000 characters in all; the oldest go first.
+- **Limit of the finding:** the comment holds the finding twice, in its text and in its marker,
+  where a character that is not ASCII takes up to twelve characters before Base64. So the lines
+  of all the failed jobs share a budget measured as the marker serializes them: 20000
+  characters, or less when the rest of the record (the receipt, the names of the failed checks
+  in the title and in the summary, the earlier findings) leaves less room in the marker within
+  the size GitHub accepts. The names of all the jobs (cut at 100 characters) come first, then
+  the rest goes in equal shares to the lines of all the jobs, a job that needs less leaving the
+  rest to the others. Every failed job is shown, with fewer lines when there are many, down to
+  the last character of its last line, never an empty block; only when not even the name and
+  that character (as the marker serializes it) of every job fit, with hundreds of jobs or a
+  budget cut by the rest of the record, are the last ones just named, in at most 1000
+  characters and a quarter of the budget. The comment stays within the size GitHub accepts.
+- **Log not readable.** The finding gives the error of `gh` (cut), with the names of the
+  parameters in place of the paths the [redaction](#host-details-in-the-published-texts) knows,
+  then `<host path>` in place of any other absolute path and `<key file>` in place of the name
+  of a key file; the tick log keeps the whole error. A failed step whose log has no line says
+  so.
+- **No job to read.** When no failed check is a GitHub Actions job (a commit status), the
+  finding quotes, as before #873, the last 80 lines of the failed log of at most two runs, or
+  why each cannot be read.
+
+The same lines go to the [summary of the CI](#summary-of-the-ci-in-the-prompts) in the review and
+fix prompts.
+
 ### Summary of the CI in the prompts
 
 The agents have no network and cannot run the whole suite in their turn: they cannot measure the
@@ -1209,6 +1244,9 @@ a **CI of the head** section that the dispatcher reads with its own identity (#3
   `Ran N tests in S` has no parentheses) shows only its outcome and duration. The dispatcher
   reads the logs only when the project declares `[tests] ci_log_format = "run-tests"`
   ([Local tests](#local-tests)); without it every job shows only its outcome and duration.
+- **The failed step.** For each failed GitHub Actions job, whatever the format, the last lines of
+  its failed step, as the [CI finding](#the-ci-finding) quotes them, or why its log could not be
+  read (#873): the reviewer judges from them whether the failure concerns the PR.
 - **Log not readable.** A log `gh` cannot read (expired, deleted, an error from GitHub) shows
   `the job log could not be read: its test summary is not available`, and the action goes on;
   checks that cannot be read at all leave the section saying the summary is not available. The

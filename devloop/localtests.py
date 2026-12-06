@@ -14,7 +14,8 @@ The same correspondence tells whether a CI failure concerns the PR (#200): ``fai
 reads the modules ``scripts/run-tests.py`` reports as failed in a CI log, and a failure none of
 whose modules ``select_modules`` picks for the PR's diff is re-run once instead of becoming a
 round. ``suite_summary`` reads the final lines of ``scripts/run-tests.py`` in a CI job log, for
-the summary of the CI in the review and fix prompts (#300).
+the summary of the CI in the review and fix prompts (#300); ``failed_step_lines`` the last lines of
+the failed step of a job, for the ``ci`` finding and the same summary (#873).
 
 ``failed_cases`` reads the identities of the failed tests from the whole output of a local run
 (#459), and ``case_modules`` the test modules they belong to: a failure that the same modules
@@ -162,6 +163,37 @@ def suite_summary(log):
         return None
     return {'ran': ran[:SUITE_LINE_LIMIT],
             'slowest': slowest[:SUITE_LINE_LIMIT] if slowest is not None else None}
+
+
+# The lines of its failed step shown for each failed CI job (#873): the last ones, at most
+# FAILED_STEP_LINES and FAILED_STEP_CHARS characters in all, line breaks included.
+FAILED_STEP_LINES = 40
+FAILED_STEP_CHARS = 3000
+# What `gh run view --log-failed` puts before each line (job, step, timestamp), and the colour
+# codes of a terminal.
+_GH_LOG_PREFIX = re.compile(r'^[^\t\n]*\t[^\t\n]*\t﻿?(?:\d{4}-\d\d-\d\dT[\d:.]+Z ?)?')
+_ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
+
+
+def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CHARS):
+    """The last lines of ``log``, the failed log of one CI job as `gh run view --job <id>
+    --log-failed` prints it (#873), without the job, step and timestamp `gh` puts before each
+    line, the colour codes and the blank lines at the end: at most ``max_lines``, and
+    ``max_chars`` characters in all, the oldest left out first; a single line longer than that
+    keeps its end. Empty when the log has no line."""
+    lines = [_ANSI.sub('', _GH_LOG_PREFIX.sub('', line, count=1)).rstrip()
+             for line in (log or '').splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    kept, size = [], 0
+    for line in reversed(lines[-max_lines:]):
+        if size + len(line) + (1 if kept else 0) > max_chars:
+            if not kept:
+                kept.append(line[-max_chars:])
+            break
+        size += len(line) + (1 if kept else 0)
+        kept.append(line)
+    return kept[::-1]
 
 
 def failed_cases(output):

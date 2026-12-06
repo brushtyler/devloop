@@ -380,7 +380,9 @@ def format_ci_summary(head, state, jobs, conflict_base=None):
     lines = [title + f'The checks of `{head[:12]}` as GitHub reports them (CI state: **{state}**), '
              'with the duration of each one and, for a job that runs `scripts/run-tests.py`, '
              'the final lines of the suite read from the job log. The dispatcher read them for '
-             'you: use them when the issue asks for a measure of the suite.', '']
+             'you: use them when the issue asks for a measure of the suite. For a failed job, '
+             'the last lines of its failed step: use them to judge whether the failure concerns '
+             'the change.', '']
     for job in jobs:
         lines.append(f'- `{_plain(job.get("name"))}`: {_plain(job.get("outcome"))}, '
                      f'{_duration(job)}')
@@ -391,7 +393,21 @@ def format_ci_summary(head, state, jobs, conflict_base=None):
                 lines.append(f'  - `{_plain(tests["slowest"])}`')
         elif job.get('log') == 'unavailable':
             lines.append('  - the job log could not be read: its test summary is not available')
+        lines += _failed_step(job.get('failed_step'))
     return '\n'.join(lines)
+
+
+def _failed_step(step):
+    """The lines of the summary of the CI for the failed step of a job (#873,
+    ``ActionsMixin._failed_step``): its last lines in a code block, or why there are none."""
+    if not isinstance(step, dict):
+        return []
+    if 'unreadable' in step:
+        return [f'  - the log of its failed step could not be read: {_plain(step["unreadable"])}']
+    if not step.get('lines'):
+        return ['  - the log of its failed step has no lines']
+    return (['  - the last lines of its failed step:', '', '    ```text']
+            + ['    ' + line.replace('```', "'''") for line in step['lines']] + ['    ```'])
 
 
 # The changed files shown for each mapped document in a prompt (#203); the rest are counted.

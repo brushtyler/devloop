@@ -135,6 +135,25 @@ _HOST_PATH = re.compile(r'(?<![\w.~/-])(?:' + '|'.join(re.escape(p) for p in HOS
                         + r')[\w.-]+')
 _ANY_KEY_FILE = re.compile(r'[\w.-]*\.private-key\.pem\b')
 ALLOW_OPTION = '--allow-host-details'
+# Any absolute path (#873), for a text whose paths the redactor does not all know, such as the
+# stderr of `gh`: a URL holds none, since its slashes follow a colon or another slash, and
+# neither does a path already named by its parameter (``$STATE_DIR/...``).
+_ANY_PATH = re.compile(r'(?<![\w.~/:$-])/[\w.@+-]+(?:/[\w.@+-]*)*')
+HOST_PATH = '<host path>'
+HOST_KEY_FILE = '<key file>'
+
+
+def without_host_details(text, redactor=None):
+    """``text`` without the details of the host (#873): the names of the parameters in place of
+    the values ``redactor`` knows (``Redactor.redact_text``), when there is one, then
+    ``HOST_PATH`` in place of any other absolute path, whatever its prefix, and
+    ``HOST_KEY_FILE`` in place of the name of any other key file. For a text that devloop did
+    not write, such as an error of `gh`, before it goes in a record or a comment."""
+    if not isinstance(text, str) or not text:
+        return text
+    if redactor is not None:
+        text = redactor.redact_text(text)
+    return _ANY_KEY_FILE.sub(HOST_KEY_FILE, _ANY_PATH.sub(HOST_PATH, text))
 
 
 def _absolute(value):

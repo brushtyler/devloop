@@ -48,6 +48,9 @@ job with its outcome and duration and, for a job that runs `scripts/run-tests.py
 CI logs (`[tests] ci_log_format = "run-tests"`, ADR 0006, R5). The agents, without network, can use those
 measures instead of asking the supervisor for them; a job log that cannot be read only leaves
 its summary out (see [Summary of the CI in the prompts](reference.md#summary-of-the-ci-in-the-prompts)).
+For each failed job the summary, and the `ci` finding of a CI failure, quote the last lines of
+its failed step under the name of the job, or why its log cannot be read, without the details of
+the host (#873, [The CI finding](reference.md#the-ci-finding)).
 
 A project with dependencies to install, such as the `node_modules/` of an npm project, names in
 its project file the command that installs them (`[prepare] cmd`, #696): the dispatcher runs it
