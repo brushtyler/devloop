@@ -1333,6 +1333,29 @@ replaces the section of the description; an output without the field (written be
 existed) keeps the section in force. The verdicts, the merge and the classes of escalation do
 not change.
 
+**The turns without network** (#880). The implement and fix prompts say that the turn has no
+network (`gh`, `curl` and any access to GitHub are refused) and where it finds the data of
+GitHub it needs: in the prompt, read by the dispatcher. A fix that needs a log it does not have
+stops as `blocked` and asks for a `/devloop fix` that cites its run or job. Of a
+`/devloop fix`, the dispatcher reads the links of GitHub Actions runs
+(`https://github.com/<owner>/<repo>/actions/runs/<run>`) and jobs (`…/job/<job>`) of
+the project's `repo` that the requests cite, and adds to the prompt, after the requests, the
+section "Logs cited in the requests": for each run or job, the error lines of its failed jobs
+(`gh run view --log-failed`, the last 80 lines, the limit of the `ci` finding), in a fenced
+block that cannot carry a marker, or that its log could not be read. It reads at most 5 per fix
+(`MAX_CITED_LOGS`) and names the rest; a link of another repository is never read, and is named
+as ignored, in the prompt and in the run.log. The output of a fix has the field `title`, empty
+unless the fix changes the title of the PR: devloop applies it on one line, within the 256
+characters of GitHub, with the client and the permissions of the comment of the fix
+(`pull_requests: write`), before that comment, which notes it ("Title of the pull request
+changed by this fix"); one equal to the current title changes nothing, and one GitHub refuses
+is logged and noted as not applied, without stopping the fix. When the outcome of the PATCH is
+unknown (a timeout, a connection lost after sending, a 5xx answer: GitHub may have applied it and
+lost the answer), the adapter reads the title back: the new one counts as applied, another one
+gets the PATCH once more; when the outcome stays unknown, the comment says that GitHub did not
+confirm it, not that the title stayed, and the marker does not record it. An output without the
+field (written before it existed) keeps the title.
+
 ### Integrity check of the diff
 
 An agent can make the tests and the CI pass by loosening the checks instead of fixing the code.
@@ -2609,7 +2632,7 @@ body published. It covers every visible text: the output of the tests in a `host
   through the same substitutions, whatever they hold, spaces or not, and the marker is encoded
   again. They are the reasons (`notice`, `hold`, `supervision`, `recheck`, `authorize`, `pin`,
   the closures of a `finding`), the summary, notes, checks and finding texts of a `review`, the
-  notes, requests, `summary` (#874) and `merge_risk` of a `fix`, the reasons of an acceptance map, the `host_step`, the
+  notes, requests, `summary` (#874), `merge_risk` and `title` (#880) of a `fix`, the reasons of an acceptance map, the `host_step`, the
   `operator_step` and the reasons of the skipped models of `pr`, `fix`, `sync` and `review`, the gaps, split and trust policy
   reason of a `preflight` and of the decisions of a `supervision`, the error, last command,
   denied command, test command and reason of a `ledger` record (in the sections of a register

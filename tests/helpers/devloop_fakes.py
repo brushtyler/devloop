@@ -281,6 +281,15 @@ class FakeGH:
         self.created.append({'base': base, 'head': head, 'title': title, 'body': body})
         return 100, 'https://example/pr/100'
 
+    # (number, title) of every edit_pr_title (#880); a test sets ``title_error`` to refuse them.
+    title_edits = ()
+    title_error = None
+
+    def edit_pr_title(self, number, *, title):
+        if self.title_error is not None:
+            raise self.title_error
+        self.title_edits = [*self.title_edits, (number, title)]
+
     def edit_pr_body(self, number, body):
         """Every edit in ``pr_edits``; the PR of ``any_prs``, if any, gets the body (#875)."""
         self.pr_edits = getattr(self, 'pr_edits', []) + [(number, body)]

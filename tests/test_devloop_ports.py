@@ -43,7 +43,7 @@ EXPECTED = {
                     'comment', 'close_issue', 'add_blocked_by', 'remove_blocked_by', 'edit_comment', 'ensure_label', 'repo_labels',
                     'rename_label'],
     ports.CodeReview: ['open_prs', 'merged_prs', 'find_pr', 'commit_prs', 'branch_prs', 'merge_state', 'pr_head', 'pr_commits', 'pr_state', 'merge_pr',
-                       'pr_reviews', 'create_pr', 'edit_pr_body', 'submit_review'],
+                       'pr_reviews', 'create_pr', 'edit_pr_title', 'edit_pr_body', 'submit_review'],
     ports.CI: ['checks', 'check_details', 'check_runs', 'failed_log', 'job_log', 'job_details',
                'check_annotations', 'rerun_failed_jobs',
                'commit_date', 'required_checks'],
