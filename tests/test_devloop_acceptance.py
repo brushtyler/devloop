@@ -4,6 +4,7 @@ import unittest
 
 from devloop import acceptance, markdown, review, schema
 from devloop.context import PROMPT_DIR
+from devloop.dispatch_preflight import GAP_TEXTS, criteria_gate
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
 from helpers.devloop_fakes import FakeGH, SnapshotGH
@@ -22,7 +23,7 @@ ISSUE = """Motivation.
 - [ ] The schemas have `acceptance_map`.
   There are tests.
 - [x] The prompt includes the map.
-- a plain bullet, not a criterion
+- A plain bullet, a criterion too (#878).
 
 ### Notes inside the section
 
@@ -35,7 +36,18 @@ ISSUE = """Motivation.
 """
 
 CRITERIA = ['The schemas have `acceptance_map`. There are tests.', 'The prompt includes the map.',
-            'A numbered criterion.', 'Another numbered one.']
+            'A plain bullet, a criterion too (#878).', 'A numbered criterion.',
+            'Another numbered one.']
+
+# The section of the criteria of #787, copied by the operator on #878 (comment 7458038741).
+ISSUE_787 = """## Criteri di accettazione
+
+- Dopo un turno con test, in `/tmp` non resta niente dell'utente degli agent. Un test lo verifica.
+- Il commit del dispatcher dopo un turno riuscito non dipende dallo spazio di `/tmp`.
+- `check-host.sh` avverte quando `/tmp` (tmpfs) supera la soglia.
+
+Collegate: #783 (ADR 0011, `PrivateTmp=` e limiti per turno), #746 (memoria dell'host).
+"""
 
 
 def entry(criterion, status='covered', reason='', tests=(('tests/test_x.py', 'test_x'),)):
@@ -93,10 +105,108 @@ class CriteriaTests(unittest.TestCase):
 
     def test_no_recognisable_criteria(self):
         for body in (None, '', 'Do the thing.\n\n- [ ] a task, outside any criteria section',
-                     '## Criteri di accettazione\n\n- only plain bullets\n- here\n',
+                     'Do the thing.\n\n- a plain bullet, outside any criteria section',
+                     '## Criteri di accettazione\n\nOnly text.\n',
+                     '## Criteri di accettazione\n\n* * *\n- - -\n',
                      '## Criteri di accettazione\n\n```\n- [ ] in a code block\n```\n'):
             with self.subTest(body=body):
                 self.assertEqual(acceptance.acceptance_criteria(body), [])
+
+    def test_the_bullets_of_issue_787_are_three_criteria(self):
+        # #878: the section of #787, as the operator copied it on #878 (comment 7458038741).
+        self.assertEqual(acceptance.acceptance_criteria(ISSUE_787), [
+            'Dopo un turno con test, in `/tmp` non resta niente dell\'utente degli agent. Un test '
+            'lo verifica.',
+            'Il commit del dispatcher dopo un turno riuscito non dipende dallo spazio di `/tmp`.',
+            '`check-host.sh` avverte quando `/tmp` (tmpfs) supera la soglia.'])
+        self.assertFalse(acceptance.criteria_gap(ISSUE_787))
+
+    def test_a_bullet_with_indented_sub_bullets_is_one_criterion(self):
+        for marker in '-*+':
+            with self.subTest(marker=marker):
+                body = (f'## Acceptance criteria\n\n{marker} One,\n  {marker} with a detail\n'
+                        f'    {marker} and a deeper one\n  continued.\n\n  {marker} After a blank '
+                        f'line.\n{marker} Two.\n\nA paragraph.\n\n  {marker} Three.\n')
+                self.assertEqual(acceptance.acceptance_criteria(body), [
+                    f'One, {marker} with a detail {marker} and a deeper one continued. '
+                    f'{marker} After a blank line.', 'Two.', 'Three.'])
+
+    def test_a_sub_item_indented_four_spaces_after_a_blank_line_continues_the_bullet(self):
+        # #878: the sub-items of a bullet continue it at any indentation, after a blank line too,
+        # a checkbox or a numbered one included.
+        for sub in ('- Dettaglio obbligatorio', '* Dettaglio obbligatorio', '1. Dettaglio obbligatorio',
+                    '- [ ] Dettaglio obbligatorio'):
+            with self.subTest(sub=sub):
+                body = f'## Criteri di accettazione\n\n- Uno\n\n    {sub}\n- Due\n'
+                self.assertEqual(acceptance.acceptance_criteria(body), [f'Uno {sub}', 'Due'])
+        body = '## Criteri di accettazione\n\n- Uno\n  - [ ] dettaglio\n- Due\n'
+        self.assertEqual(acceptance.acceptance_criteria(body), ['Uno - [ ] dettaglio', 'Due'])
+
+    def test_bullets_are_criteria_beside_checkbox_and_numbered_items(self):
+        # #878: the first-level bullets of the section are criteria whatever other lists it has.
+        for body, expected in (
+                ('## Criteri di accettazione\n\n- Primo criterio\n- [ ] Secondo criterio\n',
+                 ['Primo criterio', 'Secondo criterio']),
+                ('## Criteri di accettazione\n\n- [ ] One\n  - detail\n- note\n\nVedi:\n- #1\n',
+                 ['One - detail', 'note', '#1']),
+                ('## Criteri di accettazione\n\n1. One\n   - detail\n- note\n2. Two\n',
+                 ['One - detail', 'note', 'Two'])):
+            with self.subTest(body=body):
+                self.assertEqual(acceptance.acceptance_criteria(body), expected)
+                self.assertFalse(acceptance.criteria_gap(body))
+
+    def test_checkbox_and_numbered_lists_give_the_criteria_of_before(self):
+        # #878: a section of checkbox and numbered lists gives the criteria of before: the
+        # sub-bullets and the indented lines continue the item above, an item under another one
+        # stays a criterion of its own, and text is no criterion.
+        for body, expected in (
+                ('## Criteri di accettazione\n\n- [ ] One\n  - detail\n\nVedi sopra.\n',
+                 ['One - detail']),
+                ('## Criteri di accettazione\n\n1. One\n   - detail\n   continued\n2. Two\n',
+                 ['One - detail continued', 'Two']),
+                ('## Criteri di accettazione\n\n- [x] One\n  - [ ] Two\n   3. Three\n',
+                 ['One', 'Two', 'Three']),
+                ('## Criteri di accettazione\n\n- [ ] One\n    - [ ] detail\n2) Two\n',
+                 ['One - [ ] detail', 'Two'])):
+            with self.subTest(body=body):
+                self.assertEqual(acceptance.acceptance_criteria(body), expected)
+                self.assertFalse(acceptance.criteria_gap(body))
+
+    def test_a_criteria_section_without_criteria_is_a_gap(self):
+        for body in ('## Criteri di accettazione\n\nOnly text.\n',
+                     '# T\n\n## Acceptance criteria\n\n```\n- [ ] in a code block\n```\n\n## Next'
+                     '\n\n- [ ] out of the section\n'):
+            with self.subTest(body=body):
+                self.assertTrue(acceptance.criteria_gap(body))
+        for body in (None, '', 'Do the thing.\n\n- a task', ISSUE, ISSUE_787):
+            with self.subTest(body=body):
+                self.assertFalse(acceptance.criteria_gap(body))
+
+    def test_the_readiness_check_adds_the_gap_with_its_default(self):
+        texts = GAP_TEXTS.texts(CFG.language)
+        ready = {'ready': True, 'gaps': [], 'split': ''}
+        body = '## Criteri di accettazione\n\nLa cosa è fatta.\n'
+        outcome = criteria_gate(ready, body, language=CFG.language)
+        self.assertFalse(outcome['ready'])
+        self.assertEqual(outcome['gaps'], [
+            {'kind': 'default_available', 'description': texts('criteria_gap'), 'code_refs': [],
+             'proposed_default': texts('criteria_default'), 'repository_dependent': False}])
+        self.assertIn('una per criterio', texts('criteria_default'))
+        # The gaps of the agent come first; an issue with criteria, or without the section, has
+        # no such gap.
+        failed = {'ready': False, 'gaps': [{'kind': 'operator_decision'}], 'split': ''}
+        self.assertEqual([g['kind'] for g in criteria_gate(failed, body)['gaps']],
+                         ['operator_decision', 'default_available'])
+        for other in (ISSUE, ISSUE_787, 'Do the thing.'):
+            self.assertIs(criteria_gate(ready, other), ready)
+        # A decision recorded on the gap, in whatever language, settles it; one on another gap
+        # does not.
+        for language in ('English', 'italiano'):
+            text = GAP_TEXTS.texts(language)('criteria_gap')
+            for record in ({'defaults': [{'description': text}]}, {'gaps': [{'description': text}]}):
+                with self.subTest(language=language, record=record):
+                    self.assertIs(criteria_gate(ready, body, [record]), ready)
+        self.assertFalse(criteria_gate(ready, body, [{'defaults': [{'description': 'x'}]}])['ready'])
 
     def test_a_fence_closes_only_with_the_same_character_at_least_as_long(self):
         inner = '```'

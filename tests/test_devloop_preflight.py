@@ -7,8 +7,9 @@ import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
-from devloop import agents, config, markdown, schema
+from devloop import agents, config, dispatch_preflight, markdown, schema
 from devloop.dispatcher import FALLBACK_NOTE, Dispatcher, preflight_hash
 from devloop.planning import Snapshot, plan
 from devloop.workspace import Workspace
@@ -153,6 +154,28 @@ class PreflightTests(unittest.TestCase):
         # The new block is the check's own again: a positive recheck removes it.
         self.gh.say('/devloop recheck')
         self.assertEqual(self.planned(d), [('preflight', 7)])
+
+    def test_a_positive_check_reused_has_the_gap_of_a_criteria_section_without_criteria(self):
+        # #878: a positive check recorded before the gap existed, for the same text, does not
+        # start the implementer: it reads as failed, and the issue is blocked with the gap.
+        d = self.make(checked(True))
+        history = self.gh.issue_history
+        self.gh.issue_history = lambda n: dict(
+            history(n), body='Fare la cosa.\n\n## Criteri di accettazione\n\nLa cosa è fatta.\n')
+        with mock.patch.object(dispatch_preflight, 'criteria_gate', lambda outcome, *a, **k: outcome):
+            d.tick()
+            self.assertTrue(self.records()[-1]['ready'])
+            self.assertEqual(self.planned(d), [('implement', 7)])
+        self.assertEqual(self.planned(d), [('preflight_block', 7)])
+        d.tick()
+        self.assertEqual(self.gh.labels[7], {READY, NEEDS_OPERATOR})
+        self.assertEqual(len(self.runner.calls), 1)
+        record = self.records()[-1]
+        self.assertFalse(record['ready'])
+        self.assertEqual([(g['kind'], g['description']) for g in record['gaps']],
+                         [('default_available',
+                           dispatch_preflight.GAP_TEXTS.texts(PCFG.language)('criteria_gap'))])
+        self.assertIn('riusato', self.gh.thread[-1]['body'])
 
     # Ready and cache -----------------------------------------------------------------
 

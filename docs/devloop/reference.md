@@ -599,7 +599,8 @@ Today these texts follow it:
   question on a change to the trust policy that no decision covers, before the agent's reason,
   and the gap of an issue the coordinator opened, or not opened by a trusted user, that touches
   the trust policy without a trusted user's `agent:ready` nor, with `covered`, the operator's
-  `/devloop approve` (#644); the gaps the agent lists stay in its
+  `/devloop approve` (#644), and that of a section of acceptance criteria with no criterion
+  devloop recognises, with its default (#878); the gaps the agent lists stay in its
   own words, written in the project's language as its prompt asks;
 - the texts devloop writes in a new review record (#632), when it makes it: the note on what it
   corrected (a blocking finding without evidence, a corrected verdict, the findings it added

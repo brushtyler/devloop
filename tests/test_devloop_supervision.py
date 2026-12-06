@@ -6,6 +6,7 @@ import unittest
 from devloop import agents, markdown, supervision
 from devloop.config import MergePolicy
 from devloop.context import PROMPT_DIR, _template, prompt_values
+from devloop.dispatch_preflight import GAP_TEXTS
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.planning import Action, plan
@@ -887,6 +888,31 @@ class OperatorCommandTests(Case):
         self.runner.outputs.append(checked(True))
         self.assertEqual(self.tick(d), [('preflight', 7)])
         self.assertIn('Accepted default: JSON', self.runner.calls[-1][3])
+
+    def test_a_criteria_section_without_criteria_is_a_gap_until_its_default_is_accepted(self):
+        # #878: the section is there, but devloop recognises no criterion in it.
+        cfg = dataclasses.replace(STRICT, preflight=REV)
+        d = self.make(cfg, checked(True), has_pr=False)
+        history = self.gh.issue_history
+        self.gh.issue_history = lambda n: dict(
+            history(n), body='Fare la cosa.\n\n## Criteri di accettazione\n\nLa cosa è fatta.\n')
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        record = self.gh.records(7, 'preflight')[-1]
+        self.assertFalse(record['ready'])
+        self.assertEqual([(g['kind'], g['description'], g['proposed_default'])
+                          for g in record['gaps']],
+                         [('default_available', GAP_TEXTS.texts(cfg.language)('criteria_gap'),
+                           GAP_TEXTS.texts(cfg.language)('criteria_default'))])
+        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+        # The default accepted settles the gap: the next check is ready, and the implementer
+        # starts.
+        self.gh.command(7, '/devloop accept-defaults', login='brushtyler')
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.gh.labels[7], {READY})
+        self.runner.outputs.append(checked(True))
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertTrue(self.gh.records(7, 'preflight')[-1]['ready'])
+        self.assertEqual([a.kind for a in plan(d.snapshot(), cfg)], ['implement'])
 
     def test_a_refused_command_leaves_the_readiness_block_to_the_check(self):
         cfg = dataclasses.replace(STRICT, preflight=REV)
