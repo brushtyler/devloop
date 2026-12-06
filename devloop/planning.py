@@ -206,6 +206,12 @@ class PullRequest:
     # Fixes asked with ``FIX_COMMAND`` and not run yet (#195), oldest first, as
     # ``{comment, by, request}``: one fix of the current head answers all of them.
     fix_requests: list = field(default_factory=list)
+    # With ``fix_requests``, the fixes asked with ``FIX_COMMAND`` that already ran since the
+    # latest verdict (#874), ``{from, requests, summary, url}``: the prompt marks them handled.
+    answered_requests: list = field(default_factory=list)
+    # The commands ignored because a requested fix already ran on the head and not answered on
+    # the PR yet (#874), ``{comment, by}``: the dispatcher answers each once (``fix_ignored``).
+    fix_ignored: list = field(default_factory=list)
     # In agent:review, when the latest round approved an earlier head and the head differs from
     # it only by clean merges of the base branch (#235), or also by merges whose conflicts the
     # implementer resolved in a sync (#458), or approved this very head and the dispatcher then
@@ -744,6 +750,12 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             # tick overtakes it; the next tick plans with it.
             actions.append(Action('hold', pr.number, f'{pr.hold["event"]} by {pr.hold["by"]}'))
             continue
+        if pr.fix_ignored:
+            # A command on a head where a requested fix already ran (#874): answered once on
+            # the PR, without a slot; the PR goes on as planned below.
+            by = ', '.join(dict.fromkeys(r['by'] for r in pr.fix_ignored))
+            actions.append(Action('fix_ignored', pr.number,
+                                  f'{FIX_COMMAND} by {by} on a head where a requested fix ran'))
         # The latest round, and the reviewers it still waits for: its verdict counts only once
         # every reviewer its receipt requires has reviewed, or, with the conclave (#141), once
         # one of them asked for the operator.

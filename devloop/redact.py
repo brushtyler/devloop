@@ -102,7 +102,7 @@ TEXT_FIELDS = {
                *(f'{group}.*.{field}' for group in ('blocking_findings', 'non_blocking_findings')
                  for field in _FINDING),
                'previous_findings.*.note', 'skipped_models.*.reason'),
-    'fix': ('responses.*.note', 'requests.*.request', 'merge_risk', *_WRITE),
+    'fix': ('responses.*.note', 'requests.*.request', 'summary', 'merge_risk', *_WRITE),
     'pr': _WRITE,
     'sync': _WRITE,
     'preflight': ('split', 'trust_policy_reason', *(f'gaps.*.{field}' for field in _GAP)),
