@@ -140,6 +140,12 @@ TEXTS = Catalog(
         'local_none': ('No local verification bound to this commit (verifications are bound to '
                        'the commit created right after the test, if the tree is the same).'),
         'local_all': 'Local verifications recorded in all: `{n}`.',
+        'local_reused': ('**Reused verifications** (#863), not run again: an earlier run of '
+                         'this issue or PR, with the same tree, command, environment and devloop, '
+                         'passed without warnings of cost:'),
+        'reused_line': ('- {kind}, attempt {attempt}, at {at}: reuses the run of comment '
+                        '{comment}{section} ({orig_kind}, attempt {orig_attempt}, at {orig_at})'),
+        'reused_section': ', section {section}',
         'ci_head': '**CI on the approved head:**',
         'ci_none': ('Outcome {not_reported}: no `ci_round` event recorded for this commit and '
                     'this round.'),
@@ -256,6 +262,13 @@ TEXTS = Catalog(
         'local_none': ('Nessuna verifica locale legata a questo commit (le verifiche si legano '
                        'al commit creato subito dopo il test, se l\'albero è lo stesso).'),
         'local_all': 'Verifiche locali registrate in tutto: `{n}`.',
+        'local_reused': ('**Verifiche riusate** (#863), non rieseguite: un\'esecuzione '
+                         'precedente di questa issue o PR, con lo stesso albero, comando, '
+                         'ambiente e devloop, è passata senza avvisi di costo:'),
+        'reused_line': ('- {kind}, tentativo {attempt}, il {at}: riusa l\'esecuzione del '
+                        'commento {comment}{section} ({orig_kind}, tentativo {orig_attempt}, '
+                        'il {orig_at})'),
+        'reused_section': ', sezione {section}',
         'ci_head': '**CI sul head approvato:**',
         'ci_none': ('Esito {not_reported}: nessun evento `ci_round` registrato per questo '
                     'commit e questo round.'),
@@ -331,8 +344,13 @@ def _event(record):
 
 
 def _verification(record):
-    return {k: record.get(k) for k in ('kind', 'attempt', 'outcome', 'duration_ms', 'commit',
-                                       'at')}
+    found = {k: record.get(k) for k in ('kind', 'attempt', 'outcome', 'duration_ms', 'commit',
+                                        'at')}
+    if isinstance(record.get('reused'), dict):
+        # #863: not run again; the reference to the run it reuses, as the dispatcher recorded it.
+        found['reused'] = {k: record['reused'].get(k)
+                           for k in ('comment', 'section', 'kind', 'attempt', 'at')}
+    return found
 
 
 def _rounds(reviews):
@@ -683,7 +701,19 @@ def _verifications(t, content):
                   for x in v['head']]
     else:
         lines.append(t('local_none'))
-    lines += ['', t('local_all', n=len(v['local'])), '', t('ci_head'), '']
+    lines += ['', t('local_all', n=len(v['local']))]
+    reused = [x for x in v['local'] if isinstance(x.get('reused'), dict)]
+    if reused:
+        lines += ['', t('local_reused')]
+        for x in reused:
+            ref = x['reused']
+            section = (t('reused_section', section=_v(t, ref.get('section')))
+                       if ref.get('section') else '')
+            lines.append(t('reused_line', kind=_v(t, x['kind']), attempt=_v(t, x['attempt']),
+                           at=_v(t, x['at']), comment=_v(t, ref.get('comment')),
+                           section=section, orig_kind=_v(t, ref.get('kind')),
+                           orig_attempt=_v(t, ref.get('attempt')), orig_at=_v(t, ref.get('at'))))
+    lines += ['', t('ci_head'), '']
     ci = v['ci']
     if ci is None:
         lines.append(t('ci_none', not_reported=t('not_reported')))

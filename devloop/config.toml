@@ -29,6 +29,11 @@ state_dir = ".devloop"
 # also needs the project's [tests] selection and ci_log_format (ADR 0006, R5): without either
 # it is off.
 ci_rerun_unrelated = true
+# A local verification already green is not run again (issue #863): on the same issue or PR, with
+# the same tree before and after, the same command, the same fingerprint of the environment and
+# the same pinned copy of devloop, a `pass` without warnings of cost is reused, and recorded as
+# a reused verification that names the original. False runs the local tests every time.
+reuse_local_tests = true
 # The journal of the turns in state_dir (issue #362) records each turn's intent before its CLI
 # starts, and its outcome. A turn left without outcome becomes `uncertain` and is never re-run
 # automatically. With this key on, it also refuses every new turn of the same work (the issue

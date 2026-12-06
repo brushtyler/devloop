@@ -22,6 +22,13 @@ reproduce on the base commit of the branch is the base's, not the implementer's.
 unittest prints, so the check runs only with the ``python-unittest-modules`` selection.
 ``case_commands`` run those failed tests alone, before the failure is the host's (#598).
 
+A verification already green is not run again (#863, ``reusable``): the dispatcher records with
+each local run the fingerprint of what decides its outcome besides the tree
+(``environment_print``), the digest of the command it ran (``command_print``: the ``command``
+of the record is published redacted) and the version of devloop that ran it, and a later run on
+the same issue or PR, with the same tree, command, fingerprint and version, reuses a clean
+``pass``.
+
 The project declares both (ADR 0006, R5, ``Tests``): the selection is a strategy of the
 installation, with a name, and the project's name rules as its parameters (``SELECTIONS``); the
 format of the CI logs has a name too (``CI_LOG_FORMATS``). The code holds no rule of a project.
@@ -30,6 +37,8 @@ and ``ci_rerun_unrelated`` is off (``config.parse_config``).
 """
 
 import fnmatch
+import hashlib
+import json
 import re
 import shlex
 from dataclasses import dataclass
@@ -282,3 +291,60 @@ def case_commands(cases):
             command += ''.join(f' -k {shlex.quote("*" + i)}' for i in ids[module])
         commands.append(command)
     return commands
+
+
+# The measures of a ``verification`` that are a warning of cost by themselves (#863): a run with
+# one of them, or with ``oom_kills`` above 0, is never reused.
+_COST_SIGNS = ('timeout', 'signal', 'child_signal', 'shell_signal')
+
+
+def environment_print(facts):
+    """The fingerprint of what decides the outcome of a local run besides the tree tested (#863):
+    the SHA-256 of ``facts`` (the mode of ``local_tests``, ``test_cmd``, ``[tests]``,
+    ``[prepare]``, the time limit, the environment of the command and who runs it), as
+    canonical JSON. Only the digest is recorded, never a value of the environment."""
+    data = json.dumps(facts, sort_keys=True, separators=(',', ':'), default=str)
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+
+
+def command_print(command):
+    """The SHA-256 of ``command`` as it runs (#863). The ``command`` of a ``verification`` is a
+    free text, published redacted (``redact.TEXT_FIELDS``): a path of the host in it becomes the
+    name of its parameter, so the text recorded is never compared. This digest is."""
+    return hashlib.sha256(command.encode('utf-8')).hexdigest()
+
+
+def clean_pass(record):
+    """Whether ``record``, a ``verification``, is a ``pass`` that may be reused (#863): its tree
+    after is the one before, the tests changed no file, it is not the retry alone of failed
+    tests (#598), and it had no warning of cost (#761): no threshold of ``[test_cost]``
+    exceeded (``cost_warnings``), no timeout, no signal, no OOM kill."""
+    measures = record.get('measures') if isinstance(record.get('measures'), dict) else {}
+    ooms = measures.get('oom_kills')
+    return (record.get('outcome') == 'pass' and bool(record.get('tree_before'))
+            and record.get('tree_before') == record.get('tree_after')
+            and 'retried' not in record and not record.get('changed_by_tests')
+            and not record.get('cost_warnings')
+            and not any(measures.get(key) for key in _COST_SIGNS)
+            and not (isinstance(ooms, int) and ooms > 0))
+
+
+def reusable(found, tree, command, environment, version):
+    """``(comment id, record)`` of the verification of ``found`` (``ledger.entries`` of one issue
+    or PR) that the run of ``command`` on ``tree`` may reuse instead of running (#863), or None.
+    The candidates are the runs, never a reuse itself, with that tree before, that command (its
+    digest, ``command_print``, never the text recorded, which is redacted), the fingerprint ``environment`` (``environment_print``) and the version ``version`` of devloop;
+    the latest of them is reused only when it is a clean ``pass`` (``clean_pass``): a later
+    ``fail`` on the same tree runs the tests again. Without a tree, a fingerprint or a version,
+    None."""
+    if not (tree and environment and version):
+        return None
+    digest = command_print(command)
+    same = [(cid, r) for cid, r in found
+            if r.get('type') == 'verification' and r.get('kind') != 'prepare'
+            and not r.get('reused') and r.get('tree_before') == tree
+            and r.get('command_print') == digest and r.get('environment') == environment
+            and r.get('devloop') == version]
+    if not same or not clean_pass(same[-1][1]):
+        return None
+    return same[-1]
