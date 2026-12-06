@@ -293,6 +293,7 @@ from .planning import (BASE_CHANGED, MERGE_LANE, MERGING, PREREQUISITES_CLOSED,
 from .policy import (BINDING, MAX_LISTED_PATHS, agent_profile, differences, model_name,
                      profile_of, receipt_of)
 from .ports import Backend, Tracker, summarize_checks
+from .schema import without_blank_declarations
 from .review import (CI, FINDING_COMMAND, INTEGRITY, OPERATOR, UNPROVEN, current_round,
                      finding_commands,
                      finding_key, flow_verdict, open_findings, owner_of, round_verdict,
@@ -4626,7 +4627,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                          f'({candidate.model_label}) instead of {candidate.fallback_for}')
             if models.skipped:
                 candidate = replace(candidate, skipped=tuple(models.skipped))
-            return output, candidate
+            # A declaration returned as ``""`` declares nothing (#893).
+            return without_blank_declarations(schema, output), candidate
         if failed is not None and not models.agent.fallback_models:
             raise failed  # an agent without fallback models: as before #121
         error = ModelsUnavailable(models.agent.key, models.tried, getattr(failed, 'log', None))
