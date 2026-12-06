@@ -249,6 +249,17 @@ class ModelUnavailable(AgentError):
         self.resets_at = resets_at
 
 
+class ContentRefused(AgentError):
+    """A failed turn whose CLI error messages say that the provider refused its content, such
+    as codex's safety filter (#777, ``refusal_patterns``): a failure of the tool, never the
+    model's unavailability. ``refusal``: the provider's message, cleaned for a public comment
+    (``public_text``) and cut as an unavailability reason is."""
+
+    def __init__(self, message, log=None, refusal=''):
+        super().__init__(message, log)
+        self.refusal = refusal
+
+
 class PermissionDenied(AgentError):
     """An agy turn that exited 0 with no output because headless mode denied a permission it
     cannot ask for (issue #180): a failure of the tool, not of the change. ``permission`` is the
@@ -339,7 +350,8 @@ def _excerpt(text, match):
 def unavailable_reason(agent, returncode, text):
     """Why a failed turn of ``agent`` counts as its model being unavailable, or None. Call it
     only for a non-zero exit (``returncode``) or an explicit error envelope (``returncode``
-    None); a valid result, a parse or schema error and a timeout never count.
+    None); a valid result, a parse or schema error and a timeout never count. ``text``: the
+    CLI's error messages (``error_messages``), never the output of the agent's commands (#777).
 
     A pattern matches only as a delimited word or code (``delimited``). An output whose
     explicit error codes are all request errors (``INVALID_ARGUMENT (code 400)``) never counts,
@@ -356,6 +368,59 @@ def unavailable_reason(agent, returncode, text):
         if match:
             return f'`{pattern}` in "{_excerpt(text, match)}"'
     return None
+
+
+def refusal_reason(agent, text):
+    """The part of the line of ``text``, the error messages of a failed turn of ``agent``
+    (``error_messages``), that says the provider refused the turn's content (#777): the first
+    match of one of ``agent.refusal_patterns``, matched as ``unavailable_reason`` matches its
+    patterns, cut as its reason is; or None."""
+    text = text or ''
+    for pattern in agent.refusal_patterns:
+        match = re.search(delimited(pattern), text, re.IGNORECASE)
+        if match:
+            return _excerpt(text, match)
+    return None
+
+
+def error_messages(kind, stdout, stderr):
+    """The error messages a failed turn's CLI wrote, the only text ``unavailable_reason`` and
+    ``refusal_reason`` read (#777): never the output of the commands the agent ran, which holds
+    the project's text (codex's ``aggregated_output``), nor the model's answer.
+
+    - codex (``--json``): the ``message`` of its ``error`` events and the ``error.message`` of
+      its ``turn.failed`` events; any other event or line of stdout is left out;
+    - claude and agy: the explicit error of the JSON envelope (``envelope_error``), when stdout
+      is one;
+    - every CLI: stderr."""
+    found = []
+    if kind == 'codex':
+        for line in (stdout or '').splitlines():
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get('type') == 'error':
+                message = event.get('message')
+            elif event.get('type') == 'turn.failed' and isinstance(event.get('error'), dict):
+                message = event['error'].get('message')
+            else:
+                continue
+            if isinstance(message, str) and message.strip():
+                found.append(message)
+    else:
+        try:
+            envelope = json.loads(stdout or '')
+        except (ValueError, RecursionError):
+            envelope = None
+        error = envelope_error(kind, envelope) if isinstance(envelope, dict) else None
+        if error:
+            found.append(error)
+    if (stderr or '').strip():
+        found.append(stderr)
+    return '\n'.join(found)
 
 
 # ``thinking_tokens``: only agy reports them apart (#358); never added to another field.
@@ -1043,6 +1108,16 @@ class AgentRunner:
     def last_command(self, command):
         self._local.command = command
 
+    def _refused(self, agent, message, text, log, workdir):
+        """Raise ``ContentRefused`` when ``text``, the error messages of a failed turn, says
+        that the provider refused its content (#777): before any check of unavailability,
+        which it never is. The provider's message is cleaned for a public comment."""
+        refusal = refusal_reason(agent, text)
+        if refusal:
+            refusal = public_text(refusal, workdir, self._env)
+            raise ContentRefused(f'{message}; the provider refused the content of the turn: '
+                                 f'"{refusal}"', log, refusal)
+
     def _resets_at(self, text):
         """The epoch the error in ``text`` announces the model back at, or None (#151)."""
         seconds = reset_seconds(text)
@@ -1408,7 +1483,8 @@ class AgentRunner:
             except AgentError as exc:
                 exc.log = log
                 raise
-        text = f'{done.stdout}\n{done.stderr}'
+        # Only the CLI's error messages, never the output of the agent's commands (#777).
+        text = error_messages(agent.kind, done.stdout, done.stderr)
         stopped = no_output_reason(agent.kind, done.stdout, done.stderr)
         denied = denied_actions(agent.kind, done.stdout)
         denied = f'; denied_actions: {denied}' if denied else ''
@@ -1433,6 +1509,7 @@ class AgentRunner:
             if stopped and stopped != 'no output':
                 message += f': {stopped}'
             message += denied
+            self._refused(agent, message, text, log, workdir)
             if left_no_output(agent.kind, done.stdout, out_file):
                 reason = unavailable_reason(agent, done.returncode, text)
                 if reason:
@@ -1445,6 +1522,7 @@ class AgentRunner:
             # without ``operator_reason`` is a ``decision``, not a failure of the tool.
             return validate(with_defaults(schema_name, output), load_schema(schema_name))
         except EnvelopeError as exc:
+            self._refused(agent, f'{exc}{denied}', text, log, workdir)
             reason = unavailable_reason(agent, None, text)
             if reason:
                 raise ModelUnavailable(str(exc), log, reason, self._resets_at(text)) from exc

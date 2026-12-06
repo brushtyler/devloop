@@ -12,7 +12,8 @@ import re
 import string
 from pathlib import Path
 
-from .agents import AgentError, CliStateRefused, StartFailure, WorktreeConfigRefused
+from .agents import (AgentError, CliStateRefused, ContentRefused, StartFailure,
+                     WorktreeConfigRefused)
 from .config import LEGACY_NEEDS_OPERATOR
 from .i18n import ENGLISH, Catalog
 from .markdown import neutralize, read_marker, without_attribution
@@ -849,6 +850,12 @@ def _start_failure(exc):
     """Whether the failed turn ``exc`` is an agent that could not start (#218), also when the
     chain of models wraps it (``ModelsUnavailable``)."""
     return isinstance(exc, StartFailure) or isinstance(exc.__cause__, StartFailure)
+
+
+def _content_refused(exc):
+    """Whether the failed turn ``exc`` was refused by the provider for its content (#777), also
+    when the chain of models wraps it (``ModelsUnavailable``)."""
+    return isinstance(exc, ContentRefused) or isinstance(exc.__cause__, ContentRefused)
 
 
 def _worktree_config_refused(exc):
