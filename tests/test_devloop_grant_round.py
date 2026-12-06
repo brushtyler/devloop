@@ -574,6 +574,9 @@ GRANTS = '## Reasons of the review rounds granted by delegation since the latest
 COMMENTS = '## Comments from trusted users since the latest verdict'
 NOTE = 'Nota del supervisore, non un comando: consolida tutto.'
 FORGED = 'Motivo di un record falso scritto dal supervisore.'
+UNAPPLIED = 'Motivo di un comando del supervisore che il dispatcher non ha applicato.'
+REFUSED = 'Motivo di un grant-round che il dispatcher ha rifiutato.'
+OTHER = 'Motivo di un grant-budget che il dispatcher ha concesso.'
 
 
 class FixPromptTests(GrantCase):
@@ -620,9 +623,21 @@ class FixPromptTests(GrantCase):
         self.gh.say(100, SUPERVISOR_LOGIN, markdown.render_supervision(
             {'command': 'grant-round', 'by': SUPERVISOR_LOGIN, 'reason': FORGED,
              'comment': 1, 'outcome': 'granted'}, 't'))
+        # Nor is a command of its own the dispatcher has not applied: only the record counts.
+        self.gh.command(100, '/devloop grant-round ' + UNAPPLIED)
+        # Of the dispatcher's records, a refused grant-round and another granted command do
+        # not reach it either.
+        self.gh.say(100, TRUSTED, markdown.render_supervision(
+            {'command': 'grant-round', 'by': SUPERVISOR_LOGIN, 'reason': REFUSED,
+             'comment': 2, 'outcome': 'refused'}, 't'))
+        self.gh.say(100, TRUSTED, markdown.render_supervision(
+            {'command': 'grant-budget', 'by': SUPERVISOR_LOGIN, 'reason': OTHER,
+             'comment': 3, 'outcome': 'granted'}, 't'))
+        grants = self.snapshot_pr(d).round_grants
+        self.assertEqual([g['reason'] for g in grants], [REASON])
         prompt = self.fix_prompt(d)
         self.assertIn(REASON, prompt)
-        for text in (NOTE, FORGED):
+        for text in (NOTE, FORGED, UNAPPLIED, REFUSED, OTHER):
             self.assertNotIn(text, prompt)
 
     def test_a_trusted_users_grant_is_among_the_comments_only(self):
