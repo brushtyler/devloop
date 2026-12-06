@@ -72,6 +72,20 @@ class FakeCodex:
         return SimpleNamespace(returncode=0, stdout=events(), stderr='')
 
 
+class FakeClaude:
+    """``subprocess.run`` for claude: every turn answers with ``reply``, a ``(returncode,
+    stdout, stderr)`` triple."""
+
+    def __init__(self, reply):
+        self.reply = reply
+
+    def __call__(self, argv, **kw):
+        if argv[-1] == '--version':
+            return SimpleNamespace(returncode=0, stdout='2.1.0 (Claude Code)', stderr='')
+        code, out, err = self.reply
+        return SimpleNamespace(returncode=code, stdout=out, stderr=err)
+
+
 class ErrorMessagesTests(unittest.TestCase):
     """What ``unavailable_reason`` and ``refusal_reason`` read of a failed turn."""
 
@@ -102,6 +116,32 @@ class ErrorMessagesTests(unittest.TestCase):
                 config.parse_config(DATA).agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
         self.assertNotIsInstance(ctx.exception, agents.ModelUnavailable)
         self.assertEqual(cli.models(), [NEON])
+
+    def test_a_refusal_in_an_error_envelope_is_cleaned_once(self):
+        # agy and claude exit 0 with the refusal in the envelope: the provider's message, with
+        # a path outside the working directory and a credential, reaches the escalation only
+        # cleaned, and only once.
+        secret = 'sk-' + '1234567890' * 3
+        message = (f'This content was flagged for possible cybersecurity risk: '
+                   f'/secret/dir/file token={secret}')
+        cfg = config.parse_config(DATA)
+        for kind, envelope, model in (
+                ('agy', {'status': 'FAILED', 'response': message}, 'gemini_4_neon_high'),
+                ('claude', {'is_error': True, 'subtype': 'error', 'result': message}, None)):
+            with self.subTest(kind), tempfile.TemporaryDirectory() as tmp:
+                reply = (0, json.dumps(envelope), '')
+                run = FakeCLI(**{model: reply}) if kind == 'agy' else FakeClaude(reply)
+                with self.assertRaises(agents.ContentRefused) as ctx:
+                    agents.AgentRunner(tmp, 10, run=run).run(
+                        cfg.agent(kind), 'review', 'p', 'review', tmp, 'pr-1')
+                exc = ctx.exception
+                for leak in (secret, '/secret/dir'):
+                    self.assertNotIn(leak, exc.refusal)
+                    self.assertNotIn(leak, str(exc))
+                self.assertIn('[REDACTED]', exc.refusal)
+                self.assertEqual(str(exc).count('content was flagged'), 1)
+                self.assertEqual(str(exc), f'{kind} returned an error; the provider refused the '
+                                           f'content of the turn: "{exc.refusal}"')
 
 
 class CodexReviewTests(unittest.TestCase):

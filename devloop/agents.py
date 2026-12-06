@@ -1111,10 +1111,12 @@ class AgentRunner:
     def _refused(self, agent, message, text, log, workdir):
         """Raise ``ContentRefused`` when ``text``, the error messages of a failed turn, says
         that the provider refused its content (#777): before any check of unavailability,
-        which it never is. The provider's message is cleaned for a public comment."""
+        which it never is. The provider's message is cleaned for a public comment, and so is
+        ``message``: the caller never puts the provider's raw message in it."""
         refusal = refusal_reason(agent, text)
         if refusal:
             refusal = public_text(refusal, workdir, self._env)
+            message = public_text(message, workdir, self._env)
             raise ContentRefused(f'{message}; the provider refused the content of the turn: '
                                  f'"{refusal}"', log, refusal)
 
@@ -1522,7 +1524,8 @@ class AgentRunner:
             # without ``operator_reason`` is a ``decision``, not a failure of the tool.
             return validate(with_defaults(schema_name, output), load_schema(schema_name))
         except EnvelopeError as exc:
-            self._refused(agent, f'{exc}{denied}', text, log, workdir)
+            # The envelope's raw message is in ``exc`` and the refusal quotes it, cleaned.
+            self._refused(agent, f'{agent.key} returned an error{denied}', text, log, workdir)
             reason = unavailable_reason(agent, None, text)
             if reason:
                 raise ModelUnavailable(str(exc), log, reason, self._resets_at(text)) from exc
