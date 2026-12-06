@@ -2,7 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_message", "responses", "acceptance_map",
-               "host_step", "operator_step", "merge_risk", "blocked_reason"],
+               "host_step", "operator_step", "merge_risk", "title", "blocked_reason"],
   "properties": {
     "status": {"type": "string", "enum": ["completed", "blocked"]},
     "summary": {"type": "string"},
@@ -48,6 +48,7 @@
     "host_step": {"type": "string"},
     "operator_step": {"type": "string"},
     "merge_risk": {"type": "string"},
+    "title": {"type": "string"},
     "blocked_reason": {"type": "string"}
   }
 }

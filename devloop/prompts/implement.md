@@ -27,6 +27,11 @@ The working directory is a git worktree on a fresh branch from `$base_branch`.
   turn ends with it, without waiting for anything still running.
 - Do not commit, push, open pull requests or comment on GitHub. The dispatcher commits your
   working-tree changes and publishes them, with the attribution header, after you finish.
+- Your turn has no network: `gh`, `curl` and any other access to GitHub or to the internet are
+  refused. The data of GitHub you need is in this prompt, read by the dispatcher: the issue,
+  the comments of trusted users and the decisions of the operator. When the work needs another
+  datum of GitHub, such as a CI log, do not try to read it: return `status: "blocked"` and say
+  in the reason which one.
 - Never weaken explicit operator authority, approvals, limits, evidence or integrity checks unless
   the issue explicitly asks for it.
 - When an ADR or another document must cite a comment below, for example a decision of the
