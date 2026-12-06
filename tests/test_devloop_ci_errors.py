@@ -283,9 +283,52 @@ class CIFindingTests(unittest.TestCase):
         self.assertIn('`job 0`', detail)
         self.assertIn(TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0], detail)
         self.assertIn('`job 1999`', detail)
+        # Every job shown keeps its line, none an empty block (R4-1).
+        self.assertEqual(detail.count('```text\n\n```'), 0)
+        shown = detail.count('```text\n')
+        self.assertGreater(shown, 200)
+        self.assertEqual(detail.count('```text\nx\n```'), shown)
         # A name too long is cut.
         (long,) = [{'name': 'n' * 500, 'bucket': 'fail', 'failed_step': {'lines': ['x']}}]
         self.assertIn('`' + 'n' * CI_NAME_CHARS + '…`', ci_failure_detail([long]))
+
+    def test_a_job_shown_has_at_least_the_end_of_its_lines(self):
+        def size(text):
+            return len(json.dumps(text)) - 2
+
+        def blocks(detail):
+            return [part.split('\n```', 1)[0] for part in detail.split('```text\n')[1:]]
+
+        more = TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0]
+        # A small budget: the names of the jobs left out take a quarter of it at most, and the
+        # jobs shown keep their lines (R4-1).
+        jobs = [{'name': f'J{i}', 'bucket': 'fail', 'failed_step': {'lines': [f'ERROR_{i}']}}
+                for i in range(30)]
+        detail = ci_failure_detail(jobs, budget=500)
+        self.assertLessEqual(size(detail), 500)
+        self.assertIn(more, detail)
+        self.assertLessEqual(size(detail.rsplit('\n\n', 1)[1]), 500 // 4)
+        self.assertTrue(blocks(detail))
+        for i, block in enumerate(blocks(detail)):
+            self.assertTrue(block.endswith(f'_{i}'), block)
+        # A last character that is not ASCII takes six characters or twelve in the marker: a job
+        # shown keeps at least that one.
+        for last in ('é', '😀'):
+            jobs = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': ['a' + last]}}
+                    for i in range(1000)]
+            detail = ci_failure_detail(jobs)
+            self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
+            self.assertIn(more, detail)
+            self.assertGreater(len(blocks(detail)), 100)
+            for block in blocks(detail):
+                self.assertTrue(block.endswith(last), repr(block))
+        # Empty lines after the last one with text do not leave the block without it.
+        jobs = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': ['abc', '']}}
+                for i in range(1000)]
+        detail = ci_failure_detail(jobs)
+        self.assertLessEqual(size(detail), CI_DETAIL_BUDGET)
+        for block in blocks(detail):
+            self.assertTrue(block.strip(), repr(block))
 
 
 class ReviewPromptTests(unittest.TestCase):

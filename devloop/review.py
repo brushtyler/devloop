@@ -706,15 +706,26 @@ def _job_text(t, job):
             [str(line).replace('```', "'''") for line in step['lines']], '\n```')
 
 
+def _least(lines):
+    """The least room for which ``_kept`` shows a character of ``lines``: the last character of
+    the last line that is not empty, as the marker serializes it, with the line breaks after it."""
+    breaks = 0
+    for line in reversed(lines):
+        if line:
+            return _size(line[-1]) + _size('\n') * breaks
+        breaks += 1
+    return 0
+
+
 def _kept(lines, room):
     """The last ``lines`` whose ``_size``, line breaks included, is at most ``room``; when not
-    even the last one fits whole, its end (``_ending``)."""
+    even the last one with text fits whole, its end (``_ending``)."""
     kept, size = [], 0
     for line in reversed(lines):
         cost = _size(line) + (_size('\n') if kept else 0)
         if size + cost > room:
-            if not kept:
-                kept.append(_ending(line, room))
+            if not any(kept):
+                kept.append(_ending(line, room - size - (cost - _size(line))))
             break
         size += cost
         kept.append(line)
@@ -743,41 +754,45 @@ def ci_failure_detail(jobs, language=ENGLISH, budget=CI_DETAIL_BUDGET):
     The detail stays within ``budget``, measured as the marker serializes it (``_size``). The
     names of all the jobs come first; then the rest of the budget goes in equal shares to the
     lines of all of them, a job that needs less than its share leaving the rest to the others:
-    with many jobs each one shows fewer lines, at least the end of its last one. Only when not
-    even the name and one character of lines fit for every job are the last ones only named,
-    within ``CI_NAMES_BUDGET`` (a quarter of ``budget`` at most)."""
+    with many jobs each one shows fewer lines, at least the end of its last one (its last
+    character, ``_least``). Only when not even the name and that end fit for every job are the
+    last ones only named, within ``CI_NAMES_BUDGET`` (a quarter of ``budget`` at most)."""
     t = TEXTS.texts(language)
     failed = [j for j in jobs or () if isinstance(j.get('failed_step'), dict)]
     texts = [_job_text(t, job) for job in failed]
     sep = _size(_SEPARATOR)
     wants = [sum(_size(line) for line in lines) + _size('\n') * (len(lines) - 1) if lines else 0
              for _, lines, _ in texts]
-    # The least a job takes to be shown: its name and, when it has lines, one character of them
-    # (no more than they need); the lines get their shares only after every job is counted.
-    costs = [_size(head) + _size(tail) + min(want, 1)
-             for (head, _, tail), want in zip(texts, wants)]
+    # The least a job takes to be shown: its name and the end of its lines (``_least``), kept
+    # in ``spent`` until the lines get their shares, after every job is counted.
+    least = [_least(lines) for _, lines, _ in texts]
+    costs = [_size(head) + _size(tail) + end
+             for (head, _, tail), end in zip(texts, least)]
     # Every job, or the first ones, with room left for the names of the others.
+    names_room = min(CI_NAMES_BUDGET, budget // 4)
     room = budget
     if sum(costs) + sep * (len(costs) - 1) > budget:
-        room -= min(CI_NAMES_BUDGET, budget // 4)
+        room -= names_room
     shown, spent = 0, 0
-    for cost, want in zip(costs, wants):
+    for cost in costs:
         cost += sep if shown else 0
         if spent + cost > room:
             break
-        shown, spent = shown + 1, spent + cost - min(want, 1)
+        shown, spent = shown + 1, spent + cost
     named = ''
     if shown < len(texts):
         named = _left_out(t, failed[shown:],
-                          min(CI_NAMES_BUDGET, budget - spent - (sep if shown else 0)))
+                          min(names_room, budget - spent - (sep if shown else 0)))
         spent += _size(named) + (sep if shown and named else 0)
-    # The rest of the budget to the lines, in equal shares (max-min).
-    wants = {i: wants[i] for i in range(shown) if texts[i][1]}
+    # Each job shown has the end of its lines; the rest of the budget goes to the rest of their
+    # lines, in equal shares (max-min).
+    wants = {i: wants[i] - least[i] for i in range(shown) if texts[i][1]}
     left = budget - spent
     rooms = {}
     for n, i in enumerate(sorted(wants, key=wants.get)):
-        rooms[i] = min(wants[i], left // (len(wants) - n))
-        left -= rooms[i]
+        share = min(wants[i], left // (len(wants) - n))
+        rooms[i] = least[i] + share
+        left -= share
     parts = []
     for i in range(shown):
         head, lines, tail = texts[i]

@@ -1212,9 +1212,10 @@ the colour codes:
   the size GitHub accepts. The names of all the jobs (cut at 100 characters) come first, then
   the rest goes in equal shares to the lines of all the jobs, a job that needs less leaving the
   rest to the others. Every failed job is shown, with fewer lines when there are many, down to
-  the end of its last line; only when not even the name and one character of the lines of every
-  job fit, with hundreds of jobs or a budget cut by the rest of the record, are the last ones
-  just named, in at most 1000 characters. The comment stays within the size GitHub accepts.
+  the last character of its last line, never an empty block; only when not even the name and
+  that character (as the marker serializes it) of every job fit, with hundreds of jobs or a
+  budget cut by the rest of the record, are the last ones just named, in at most 1000
+  characters and a quarter of the budget. The comment stays within the size GitHub accepts.
 - **Log not readable.** The finding gives the error of `gh` (cut), with the names of the
   parameters in place of the paths the [redaction](#host-details-in-the-published-texts) knows,
   then `<host path>` in place of any other absolute path and `<key file>` in place of the name
