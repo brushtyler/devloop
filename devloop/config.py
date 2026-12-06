@@ -79,10 +79,16 @@ def _agy_model(model, declared, where):
 
 # What tells a failed turn that its model is unavailable (quota or budget exhausted, model not
 # available, rate limit, model retired or unknown), searched case-insensitively in the CLI's
-# stdout and stderr. agy rejects a model it no longer knows with "invalid model selection" or
+# error messages, never in the output of the agent's commands (``agents.error_messages``,
+# #777). agy rejects a model it no longer knows with "invalid model selection" or
 # "not recognized as a known model" (#763).
 DEFAULT_UNAVAILABLE_PATTERNS = ('RESOURCE_EXHAUSTED', 'quota', '429', 'model .* not available',
                                 'invalid model selection', 'not recognized as a known model')
+# What tells a failed turn that the provider refused its content (#777), searched as the
+# patterns above in the CLI's error messages: never the model's unavailability. The default is
+# the message of codex's safety filter ("This content was flagged for possible cybersecurity
+# risk").
+DEFAULT_REFUSAL_PATTERNS = ('content was flagged',)
 # Commands an agy turn may run besides ``test_cmd`` (issue #122): agy matches a
 # ``command(<prefix>)`` rule by token prefix. The write prompts ask for no `git add` nor
 # `git commit` (the dispatcher commits), so write turns get the same list as reviews.
@@ -522,6 +528,9 @@ class AgentConfig:
     fallback_models: tuple = ()
     unavailable_patterns: tuple = DEFAULT_UNAVAILABLE_PATTERNS
     unavailable_exit_codes: tuple = ()
+    # A failed turn whose CLI error messages match one of these: the provider refused the
+    # content of the turn, a ``tool_failure`` that never counts as unavailability (#777).
+    refusal_patterns: tuple = DEFAULT_REFUSAL_PATTERNS
     # How long a model found unavailable is skipped when the error does not say when it is
     # back (``Resets in <duration>``), with fallback models only (issue #151).
     fallback_memory_seconds: int = 3600
@@ -1017,16 +1026,23 @@ def _denied_cooldown(table, where):
     return value
 
 
-def _unavailable(table, where):
-    """``(unavailable_patterns, unavailable_exit_codes)`` of an agent."""
-    patterns = _str_list(table, 'unavailable_patterns', where, DEFAULT_UNAVAILABLE_PATTERNS)
+def _patterns(table, key, where, default):
+    """The patterns ``key`` of an agent, each checked as ``unavailable_reason`` and
+    ``refusal_reason`` compile it (#443)."""
+    patterns = _str_list(table, key, where, default)
     for pattern in patterns:
         if not pattern:
-            raise ConfigError(f'{where}.unavailable_patterns: empty pattern')
+            raise ConfigError(f'{where}.{key}: empty pattern')
         try:
-            re.compile(delimited(pattern))  # as unavailable_reason uses it (#443)
+            re.compile(delimited(pattern))
         except re.error as exc:
-            raise ConfigError(f'{where}.unavailable_patterns: {pattern!r}: {exc}') from exc
+            raise ConfigError(f'{where}.{key}: {pattern!r}: {exc}') from exc
+    return patterns
+
+
+def _unavailable(table, where):
+    """``(unavailable_patterns, unavailable_exit_codes)`` of an agent."""
+    patterns = _patterns(table, 'unavailable_patterns', where, DEFAULT_UNAVAILABLE_PATTERNS)
     codes = table.get('unavailable_exit_codes', [])
     if (not isinstance(codes, list)
             or not all(isinstance(c, int) and not isinstance(c, bool) and c != 0 for c in codes)):
@@ -2228,6 +2244,8 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
             commit_trailer=table.get('commit_trailer', ''),
             fallback_models=_fallback_models(table, where, kind, model, effort),
             unavailable_patterns=patterns, unavailable_exit_codes=codes,
+            refusal_patterns=_patterns(table, 'refusal_patterns', where,
+                                       DEFAULT_REFUSAL_PATTERNS),
             fallback_memory_seconds=_memory_seconds(table, where),
             denied_cooldown_hours=_denied_cooldown(table, where),
             write_commands=write_commands, review_commands=review_commands, app=app,
@@ -2488,7 +2506,7 @@ def sensitive_lists(data):
 _AGENT_KEYS = dict.fromkeys(('kind', 'display_name', 'model', 'model_label', 'effort',
                              'version_cmd', 'write_args', 'review_args', 'commit_trailer',
                              'fallback_models', 'unavailable_patterns', 'unavailable_exit_codes',
-                             'fallback_memory_seconds', 'denied_cooldown_hours',
+                             'refusal_patterns', 'fallback_memory_seconds', 'denied_cooldown_hours',
                              'write_commands', 'review_commands', 'app', 'provider'))
 _PROMPTS_KEYS = {**dict.fromkeys(('instructions', 'fix_instructions', 'module_test_cmd',
                                   'module_test_helpers')),

@@ -1953,11 +1953,25 @@ fallback_models = [
   behaves as before.
 - **When.** Only when the turn failed because the model is unavailable: the CLI exited with a
   non-zero code, or its JSON envelope is explicitly an error (claude `is_error`, agy `status`
-  other than `SUCCESS`), and its stdout or stderr matches one of `unavailable_patterns`
+  other than `SUCCESS`), and its error messages match one of `unavailable_patterns`
   (regular expressions, case-insensitive; default `RESOURCE_EXHAUSTED`, `quota`, `429`,
   `model .* not available`, and agy's errors for a model it does not know, retired or never
   there, `invalid model selection` and `not recognized as a known model`, #763), or the exit
   code is in `unavailable_exit_codes` (default none).
+  The error messages are only what the CLI writes as its errors, never the output of the
+  commands the agent ran nor the model's answer, which hold the project's text (#777): for codex
+  the `message` of its `error` events and the `error.message` of its `turn.failed` events, for
+  claude and agy the explicit error of the JSON envelope, and stderr for every CLI. A `429` in
+  a file the agent read, which codex reports in the `aggregated_output` of a command, never
+  counts.
+  A failed turn whose error messages match one of `refusal_patterns` (same syntax; default
+  `content was flagged`, the message of codex's safety filter, "This content was flagged for
+  possible cybersecurity risk") is a refusal of the provider, checked before any pattern of
+  unavailability (#777): never an unavailable model, neither tried on the next model nor
+  remembered. It escalates as the `tool_failure` it is, whose comment names it ("the provider
+  refused the content of the turn") with the provider's message, without secrets or absolute
+  paths; the refusal is not deterministic, so a `/devloop retry` may pass, and whether to retry
+  stays a choice of whoever handles the escalation.
   A pattern matches only as a delimited word or code, never next to a letter or a digit: `429`
   matches `HTTP 429` and `(code 429)`, not the `…1c42429607c6` of an identifier (#443); a
   pattern that does not compile so, such as one opening with the global flag `(?i)`, stops

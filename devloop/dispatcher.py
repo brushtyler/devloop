@@ -252,7 +252,8 @@ from .reviewerchoice import effect_set as reviewer_effect_set
 from .reviewerchoice import status_lines as reviewer_status_lines
 from .reviewerchoice import valid_set as valid_reviewer_set
 from .config import INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
-from .context import (_cli_state_refused, _describe_bases, _failure_text, label_styles,
+from .context import (_cli_state_refused, _content_refused, _describe_bases, _failure_text,
+                      label_styles,
                       _open_findings_reason, _worktree_config_refused, _worktree_refusal,
                       _render_issue_comments, both_labels_warning, issue_decisions,
                       label_transition, refused_approvals, transition_labels)
@@ -426,6 +427,11 @@ TEXTS = Catalog(
                       '`ops/host/migrate.md`, sections "Directory delle CLI con lo sticky bit '
                       '(#517)" and "La home sigillata e cron e at dell\'utente degli agent '
                       '(#792)".'),
+        'content_refused': ('\n\nThe provider refused the content of the turn (#777): not an '
+                            'unavailability of the model, which devloop does not remember as '
+                            'such. The refusal is not deterministic, but on the same change it '
+                            'may repeat: whoever handles the escalation decides whether to '
+                            'retry.'),
         'worktree_config': ('\n\nThe working directory of the turn holds configuration of the '
                             'agent CLIs that devloop could not move out of it (advisory '
                             'GHSA-3xpr-v9h8-27jh). With the loop stopped, the operator removes '
@@ -674,6 +680,10 @@ TEXTS = Catalog(
                       'test che l\'hanno scritta, oppure la aggiunge alla lista con una PR, come '
                       'in `ops/host/migrate.md`, sezioni "Directory delle CLI con lo sticky bit '
                       '(#517)" e "La home sigillata e cron e at dell\'utente degli agent (#792)".'),
+        'content_refused': ('\n\nIl fornitore ha rifiutato il contenuto del turno (#777): non è '
+                            'un\'indisponibilità del modello, e devloop non la ricorda come tale. '
+                            'Il rifiuto non è deterministico, ma sulla stessa modifica può '
+                            'ripetersi: chi gestisce l\'escalation decide se ritentare.'),
         'worktree_config': ('\n\nLa directory di lavoro del turno contiene configurazione delle '
                             'CLI degli agent che devloop non è riuscito a spostare (advisory '
                             'GHSA-3xpr-v9h8-27jh). A loop fermo, l\'operatore la rimuove dal '
@@ -3341,6 +3351,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             reason += t('worktree_config')
         elif _cli_state_refused(exc):
             reason += t('cli_state')
+        if _content_refused(exc):  # the provider's message is in the failure (#777)
+            reason += t('content_refused')
         if getattr(exc, 'kept_push', None):  # the commits a retry pushes again (#645)
             reason += t('push_kept', commit=exc.kept_push[:12])
         cls = ('configuration' if _cli_state_refused(exc)  # the CLIs' entries (#517)
