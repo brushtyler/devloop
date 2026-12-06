@@ -377,6 +377,55 @@ queued_jobs() {
     return 0
 }
 
+# Il /tmp condiviso dell'host (#787): su un tmpfs occupa RAM, e i turni e i test che girano fuori
+# da un'unità con il suo /tmp privato (ADR 0011, D8) vi lasciano le loro cache, senza limiti e
+# senza pulizia. check-host.sh avvisa quando è un tmpfs occupato oltre SHARED_TMP_MAX_PERCENT, e
+# per le directory dell'utente degli agent non modificate da più di SHARED_TMP_MAX_DAYS giorni;
+# clean-agent-tmp.sh toglie le sue cache, le directory AGENT_TMP_CACHES. I messaggi nominano
+# SHARED_TMP; sul disco sta sotto OPS_HOST_ROOT (host_path).
+SHARED_TMP=/tmp
+SHARED_TMP_MAX_PERCENT=80
+SHARED_TMP_MAX_DAYS=7
+AGENT_TMP_CACHES=('jest_*' '*-compile-cache*')
+
+# shared_tmp_usage: "<tipo> <percentuale>" del filesystem di SHARED_TMP, come li dà df (la
+# percentuale senza %); nulla, e 1, se df non risponde.
+shared_tmp_usage() {
+    local out
+    out=$(df -P -T -- "$(host_path "$SHARED_TMP")" 2>/dev/null \
+        | awk 'NR == 2 { sub(/%$/, "", $6); print $2, $6 }')
+    [[ $out =~ ^[^[:space:]]+\ [0-9]+$ ]] || return 1
+    printf '%s\n' "$out"
+}
+
+# shared_tmp_dirs USER [DAYS]: le directory di USER direttamente sotto SHARED_TMP, mai un link né
+# ciò a cui porta, come le nominano i messaggi, una per riga e in ordine; con DAYS solo quelle non
+# modificate da più di DAYS giorni, altrimenti solo le cache AGENT_TMP_CACHES. Nulla se
+# SHARED_TMP non c'è; 1 se find non riesce a leggerla.
+shared_tmp_dirs() {
+    local user=$1 days=${2:-} dir entry pattern
+    local -a test=() found=()
+    dir=$(host_path "$SHARED_TMP")
+    [ -d "$dir" ] && ! [ -L "$dir" ] || return 0
+    if [ -n "$days" ]; then
+        test=(-mmin "+$((days * 1440))")
+    else
+        test=('(')
+        for pattern in "${AGENT_TMP_CACHES[@]}"; do
+            [ "${#test[@]}" = 1 ] || test+=(-o)
+            test+=(-name "$pattern")
+        done
+        test+=(')')
+    fi
+    mapfile -d '' found < <(find -P "$dir" -mindepth 1 -maxdepth 1 -type d -user "$user" \
+        "${test[@]}" -print0 2>/dev/null)
+    wait "$!" || return 1
+    [ "${#found[@]}" -gt 0 ] || return 0
+    while IFS= read -r -d '' entry; do
+        printf '%s\n' "$SHARED_TMP/${entry##*/}"
+    done < <(printf '%s\0' "${found[@]}" | LC_ALL=C sort -z)
+}
+
 # Le skill di sistema di codex (#743): codex le installa in ~/.codex/skills/.system alla prima
 # esecuzione vera (codex exec o una sessione), non al login. Con ~/.codex/skills sigillata non può
 # più crearle, e a ogni avvio stampa un errore con `permission denied`. Va quindi eseguito una

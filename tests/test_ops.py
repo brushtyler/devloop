@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / 'ops'
 SCRIPTS = ('host/setup-devloop.sh', 'host/setup-supervisor.sh', 'host/setup-agent-user.sh',
            'host/setup-coordinator.sh', 'host/setup-project.sh', 'host/apply-params.sh',
-           'host/check-host.sh',
+           'host/check-host.sh', 'host/clean-agent-tmp.sh',
            'host/start-role.sh',
            'host/coordinator-wait.sh', 'host/role-wait.sh', 'host/role-watchdog.sh',
            'host/role-sentinel.sh', 'host/mailbox.sh', 'github/create-apps.sh')
@@ -312,7 +312,8 @@ class LayoutTests(unittest.TestCase):
                      'host/setup-agent-user.sh', 'host/sudoers-agent',
                      'host/setup-coordinator.sh', 'host/sudoers-coordinator',
                      'host/setup-project.sh', 'host/apply-params.sh',
-                     'host/check-host.sh', 'host/migrate.md', 'host/start-role.sh',
+                     'host/check-host.sh', 'host/clean-agent-tmp.sh', 'host/migrate.md',
+                     'host/start-role.sh',
                      'host/role-wait.sh', 'host/role-watchdog.sh',
                      'host/devloop-role-watchdog@.service', 'host/devloop-role-watchdog@.timer',
                      'host/devloop-role-watchdog-failed@.service',
@@ -9039,6 +9040,44 @@ exec {shlex.quote(shutil.which('find'))} "$@"''')
         self.assertEqual(done.stdout.splitlines(), [f'/var/spool/cron/{ME}',
                                                     '/var/spool/cron/atjobs/a0000101b2c3d4'])
 
+    def test_the_shared_tmp_warns_over_the_threshold_without_changing_the_exit_code(self):
+        # #787: a tmpfs /tmp occupied over 80% is a warning, as an old directory of the agent
+        # user would be (SharedTmpTests); never an error, the exit code stays the same.
+        (self.host_root / 'tmp').mkdir(parents=True)
+        step = '==> /tmp condiviso: occupazione e directory vecchie di root (#787)\n'
+        codes = set()
+        for kind, percent, line in (
+                ('tmpfs', 23, '  ok: /tmp è un tmpfs entro la soglia (occupazione 23%, soglia '
+                              '80%)'),
+                ('tmpfs', 80, '  ok: /tmp è un tmpfs entro la soglia (occupazione 80%, soglia '
+                              '80%)'),
+                ('tmpfs', 81, '  ATTENZIONE: /tmp è un tmpfs, che occupa RAM, oltre la soglia '
+                              '(occupazione 81%, soglia 80%): le cache dei turni si tolgono con '
+                              'clean-agent-tmp.sh a loop fermo (ops/host/migrate.md, '
+                              f'«{SHARED_TMP_SECTION}»)'),
+                ('ext4', 97, '  ok: /tmp non è un tmpfs (ext4, occupazione 97%)')):
+            with self.subTest(kind=kind, percent=percent):
+                self.shim('df', 'echo "Filesystem Type 1024-blocks Used Available Capacity '
+                                f'Mounted on"\necho "{kind} {kind} 3900000 100 3899900 '
+                                f'{percent}% /tmp"')
+                done, errors = self.check()
+                self.assertEqual(errors, [])
+                section = done.stdout[done.stdout.index(step):]
+                section = section[:section.index('\n==> ', 1)]
+                self.assertIn(f'\n{line}\n', section)
+                self.assertIn('  ok: nessuna directory di root in /tmp non modificata da più di 7 '
+                              'giorni\n', section)
+                codes.add(done.returncode)
+        self.assertEqual(len(codes), 1, codes)  # a warning is not an error
+        # A df that does not answer is a warning; a /tmp that does not exist, nothing to check.
+        self.shim('df', 'exit 1')
+        done, errors = self.check()
+        self.assertIn("  ATTENZIONE: l'occupazione di /tmp non si legge (df)\n", done.stdout)
+        shutil.rmtree(self.host_root / 'tmp')
+        done, errors = self.check()
+        self.assertIn(f'{step}  /tmp non esiste: nulla da verificare\n', done.stdout)
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_a_configuration_of_codex_that_does_not_turn_its_memories_off_is_an_error(self):
         # Request of the operator on PR #523: as the startup check of devloop, the
         # configuration of codex must set [features] memories = false, in so many words.
@@ -10963,6 +11002,189 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         self.assertIn(f'[dry-run] sudo -u {ME} -H -- env -C {self.devloop}/devloop /usr/bin/python3 '
                       f'{lib}/devloop-pinned --state-dir {state} apps', out)
         self.assertEqual(self.mutating_calls(), [])
+
+
+# #787: the section of ops/host/migrate.md that the warnings of check-host.sh, the cleanup script
+# and the step on the host name.
+SHARED_TMP_SECTION = 'Il /tmp condiviso e le cache degli agent (#787)'
+
+
+def old(path, days):
+    """Set the modification time of ``path`` (not of what a link leads to) ``days`` ago."""
+    when = time.time() - days * 86400
+    os.utime(path, (when, when), follow_symlinks=False)
+
+
+def shared_tmp(root):
+    """A ``/tmp`` of the host under ``root`` (OPS_HOST_ROOT) as the turns leave it (#787), all of
+    the user of the tests: the caches of Jest, Node and V8, old and new; another directory, old;
+    a file and a link with the name of a cache; a link to a directory outside ``/tmp``, and one
+    inside a cache. Returns the directory outside ``/tmp``, which the links lead to."""
+    tmp = root / 'tmp'
+    tmp.mkdir(parents=True)
+    outside = root / 'keep'
+    outside.mkdir()
+    (outside / 'precious').write_text('stays\n')
+    for name in ('jest_0a1b', 'node-compile-cache', 'v8-compile-cache-1000', 'pr12-pg.x'):
+        (tmp / name).mkdir()
+        (tmp / name / 'entry').write_text('cache\n')
+    (tmp / 'jest_0a1b' / 'outside').symlink_to(outside)
+    (tmp / 'jest_file').write_text('a file, not a directory\n')
+    (tmp / 'jest_link').symlink_to(outside)
+    old(tmp / 'jest_0a1b', 10)
+    old(tmp / 'pr12-pg.x', 8)
+    old(tmp / 'jest_link', 30)
+    return outside
+
+
+@unittest.skipIf(BASH is None, 'bash is not installed')
+class SharedTmpTests(OpsTestCase):
+    """#787: the /tmp shared by the users of the host. check-host.sh warns for a tmpfs over the
+    threshold and for the old directories of the agent user; clean-agent-tmp.sh removes the
+    caches of the agent user only in the maintenance, with the service stopped and no process of
+    that user."""
+
+    def lib(self, command, *args):
+        env = dict(os.environ, OPS_HOST_ROOT=str(self.host_root), LC_ALL='C.UTF-8')
+        return subprocess.run([BASH, '-c', f'. {OPS / "lib.sh"}; {command}', '_', *args],
+                              capture_output=True, text=True, env=env, timeout=60)
+
+    def test_the_directories_of_the_agent_user_in_tmp(self):
+        # The old ones (more than 7 days): directories only, of the user, not a link, whatever
+        # the name; the caches: only the directories jest_* and *-compile-cache*, of any age.
+        shared_tmp(self.host_root)
+        done = self.lib('shared_tmp_dirs "$1" 7', ME)
+        self.assertEqual((done.returncode, done.stdout.splitlines()),
+                         (0, ['/tmp/jest_0a1b', '/tmp/pr12-pg.x']))
+        done = self.lib('shared_tmp_dirs "$1"', ME)
+        self.assertEqual((done.returncode, done.stdout.splitlines()),
+                         (0, ['/tmp/jest_0a1b', '/tmp/node-compile-cache',
+                              '/tmp/v8-compile-cache-1000']))
+        # Another user's are not the agent user's.
+        other = 'root' if ME != 'root' else 'daemon'
+        self.assertEqual(self.lib('shared_tmp_dirs "$1"', other).stdout, '')
+        # No /tmp, nothing; a user find does not know, a failure.
+        shutil.rmtree(self.host_root / 'tmp')
+        self.assertEqual((self.lib('shared_tmp_dirs "$1" 7', ME).returncode,
+                          self.lib('shared_tmp_dirs "$1" 7', ME).stdout), (0, ''))
+        (self.host_root / 'tmp').mkdir()
+        self.assertEqual(self.lib('shared_tmp_dirs opsdry-nobody-787').returncode, 1)
+
+    def test_check_host_names_each_old_directory_of_the_agent_user(self):
+        # The message of each old directory, as check-host.sh composes it: the lines of
+        # shared_tmp_dirs with the days and the cleanup.
+        text = (OPS / 'host/check-host.sh').read_text(encoding='utf-8')
+        self.assertIn('tmp_old=$(shared_tmp_dirs "$AGENT_USER" "$SHARED_TMP_MAX_DAYS")', text)
+        self.assertIn('warn "$entry è una directory di $AGENT_USER non modificata da più di '
+                      '$SHARED_TMP_MAX_DAYS giorni: un residuo dei turni o dei loro test; le cache '
+                      '(${AGENT_TMP_CACHES[*]}) le toglie clean-agent-tmp.sh a loop fermo, il resto '
+                      "l'operatore ($CLEAN_AGENT_TMP)\"", text)
+        self.assertIn(f'CLEAN_AGENT_TMP="ops/host/migrate.md, «{SHARED_TMP_SECTION}»"', text)
+        lib = (OPS / 'lib.sh').read_text(encoding='utf-8')
+        for line in ('SHARED_TMP=/tmp\n', 'SHARED_TMP_MAX_PERCENT=80\n', 'SHARED_TMP_MAX_DAYS=7\n',
+                     "AGENT_TMP_CACHES=('jest_*' '*-compile-cache*')\n"):
+            self.assertIn(line, lib)
+
+    # clean-agent-tmp.sh ----------------------------------------------------------------------
+    def clean(self, *args, maintenance=True, service='inactive', processes=False, root=True):
+        """clean-agent-tmp.sh with ``args``, the user of the tests as the agent user, in a fake
+        host: the maintenance of the project (root's file), the service in state ``service``,
+        processes of the agent user or not; with ``root``, as root for ``require_root`` only."""
+        params = self.params(DEVLOOP_USER='opsdry-devloop', SUPERVISOR_USER=FAKE_SUPERVISOR,
+                             AGENT_USER=ME)
+        rest = self.tmp / 'coordination/rest'
+        rest.mkdir(parents=True, exist_ok=True)
+        (rest / 'maintenance').unlink(missing_ok=True)
+        if maintenance:
+            host_maintenance(self, rest, 1764115200, 1764122400)
+        self.shim('systemctl', f'[ "$1" = is-active ] && echo {service}\n'
+                               f'[ {service} = active ]')
+        self.shim('pgrep', f'exit {0 if processes else 1}')
+        real_id = shutil.which('id') or '/usr/bin/id'
+        (self.bin / 'id').unlink(missing_ok=True)
+        if root:
+            self.shim('id', f'if [ $# -eq 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi\n'
+                            f'exec {shlex.quote(real_id)} "$@"')
+        return self.run_script('host/clean-agent-tmp.sh', '--params', str(params), *args)
+
+    def remaining(self):
+        return sorted(p.name for p in (self.host_root / 'tmp').iterdir())
+
+    def test_clean_removes_only_the_caches_of_the_agent_user(self):
+        outside = shared_tmp(self.host_root)
+        done = self.clean('--dry-run')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        tmp = self.host_root / 'tmp'
+        for name in ('jest_0a1b', 'node-compile-cache', 'v8-compile-cache-1000'):
+            self.assertIn(f'  [dry-run] rm -rf --one-file-system -- {tmp / name}\n', done.stdout)
+        self.assertEqual(done.stdout.count('[dry-run] rm '), 3)
+        self.assertIn('  fatto (--dry-run: niente tolto)\n', done.stdout)
+        before = self.remaining()
+        self.assertEqual(len(before), 6)
+        done = self.clean()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('  ok: in manutenzione dal 2025-11-26T00:00:00Z', done.stdout)
+        self.assertIn('  ok: devloop è fermo (inactive)\n', done.stdout)
+        self.assertIn(f'  ok: nessun processo di {ME} in corso\n', done.stdout)
+        # The other directory, the file and the link with the names of caches stay; what the
+        # links lead to, inside a cache or not, stays.
+        self.assertEqual(self.remaining(), ['jest_file', 'jest_link', 'pr12-pg.x'])
+        self.assertEqual((outside / 'precious').read_text(), 'stays\n')
+        self.assertTrue((tmp / 'jest_link').is_symlink())
+        # Nothing left to remove: a second run says so.
+        done = self.clean()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'  ok: nessuna cache di {ME} in /tmp\n', done.stdout)
+
+    def test_clean_stops_without_the_conditions(self):
+        shared_tmp(self.host_root)
+        before = self.remaining()
+        for kwargs, error in (
+                ({'maintenance': False}, "il progetto non è nella manutenzione dell'host: "
+                                         'aprirla prima con devloop --project <progetto> '
+                                         'maintenance start'),
+                ({'service': 'active'}, 'devloop non è fermo (active)'),
+                ({'service': 'activating'}, 'devloop non è fermo (activating)'),
+                ({'processes': True}, f'processi di {ME} in corso (pgrep -u {ME}): un turno o un '
+                                      'comando dei test; riprovare quando sono finiti')):
+            with self.subTest(**kwargs):
+                done = self.clean(**kwargs)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(f'  ERRORE: {error}\n', done.stdout)
+                self.assertIn('condizioni non accertate (1): nulla è stato tolto', done.stderr)
+                self.assertNotIn(' rm ', done.stdout)
+                self.assertEqual(self.remaining(), before)
+                # --dry-run says it would stop, and lists what it would remove.
+                done = self.clean('--dry-run', **kwargs)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('  (--dry-run) condizioni non accertate (1): senza --dry-run si '
+                              'fermerebbe qui\n', done.stdout)
+                self.assertEqual(done.stdout.count('[dry-run] rm '), 3)
+                self.assertEqual(self.remaining(), before)
+        # Not as root, and without --dry-run: nothing.
+        done = self.clean(root=False)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('va eseguito come root', done.stderr)
+        self.assertEqual(self.remaining(), before)
+
+    def test_the_section_of_the_migration_guide(self):
+        section = ' '.join(RootStepsGuideTests().section(f'## {SHARED_TMP_SECTION}').split())
+        steps = [f'maintenance start "{SHARED_TMP_SECTION}"',
+                 'ops/host/setup-supervisor.sh --params <parametri> --dry-run',
+                 'ops/host/setup-coordinator.sh --params <parametri>',
+                 'devloop --project <progetto> pin origin/main',
+                 'ops/host/check-host.sh --params <parametri> --no-apps',
+                 'ops/host/clean-agent-tmp.sh --params <parametri> --dry-run',
+                 'ops/host/clean-agent-tmp.sh --params <parametri>',
+                 'devloop --project <progetto> maintenance end',
+                 "stat -c '%a %U' <STATE_DIR>/dispatcher-tmp", '**Rollback**']
+        positions = [section.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        for phrase in ('solo se l\'operatore l\'ha chiesta', 'Nessuna automazione periodica',
+                       'senza riempire `/tmp`', 'il codice di uscita non cambia',
+                       'non si forza: ci si ferma e si chiede all\'operatore'):
+            self.assertIn(phrase, section)
+        self.assertIn(SHARED_TMP_SECTION, (OPS / 'host/clean-agent-tmp.sh').read_text())
 
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
