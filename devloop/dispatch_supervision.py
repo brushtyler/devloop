@@ -17,7 +17,7 @@ from .apps import COORDINATOR, DISPATCHER
 from .budget import BUDGET, extension_text
 from .budget import grantable as budget_grantable
 from .config import same_agent
-from .context import REREVIEW_COMMAND, operator_comments, requests_rereview
+from .context import REREVIEW_COMMAND, operator_comments, requests_rereview, supervisor_notes
 from .github import GitHubError
 from .i18n import Catalog
 from .journal import OPERATOR_ROUNDS, JournalError
@@ -1679,7 +1679,8 @@ class SupervisionMixin:
                      reviews=[], fixes=[], syncs=[], closures=[], commands=[],
                      finding_problems=[], policy=[], zero_head=None, zero_problem='',
                      stale_receipt=False, revoked=None, operator_comments=[], round_grants=[],
-                     rereview=False, round_comments=[], acceptance=[], hold=None,
+                     rereview=False, round_comments=[], supervisor_notes=[],
+                     round_supervisor_notes=[], acceptance=[], hold=None,
                      granted_rounds=0,
                      operator_rounds=0)
         if pr.meta:
@@ -3103,6 +3104,12 @@ class SupervisionMixin:
                           if record['round'] < latest), default=-1)
             pr.round_comments = operator_comments(comments[before + 1:],
                                                   self.cfg.trusted_users)
+            # The notes of the supervisor's identity since the same verdicts (#876), for the
+            # review prompt: delegated indications, never its commands nor devloop's records.
+            supervisor = self._supervisor_login()
+            pr.supervisor_notes = supervisor_notes(since, supervisor, self.cfg.trusted_users)
+            pr.round_supervisor_notes = supervisor_notes(comments[before + 1:], supervisor,
+                                                         self.cfg.trusted_users)
         # Operator merge (#248): one notice per head, bound to the promotion it was written or
         # last edited for, and whether agent:needs-operator is the dispatcher's own. A notice
         # whose label the dispatcher released (#673) no longer counts: if a reason comes back,

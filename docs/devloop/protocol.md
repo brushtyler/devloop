@@ -1219,7 +1219,12 @@ indications, never a decision of the operator; `PullRequest.round_grants`). A fi
 with `/devloop fix` also gets the requests of the fixes asked with it that already ran since the
 latest verdict (since the first fix, before any review), each with the answer of the implementer,
 the `summary` its `fix` marker records with the requests since #874, marked as already handled:
-their comments are not repeated among the comments of trusted users (#874). A decision of
+their comments are not repeated among the comments of trusted users (#874). Since #876 the
+review prompt shows that answer too, beside each request of a `/devloop fix` among the previous
+rounds (`format_previous_rounds`), and gets, apart from the comments of trusted users, the notes
+of the supervisor's identity written after the previous verdict (`context.supervisor_notes`,
+`PullRequest.supervisor_notes`; delegated indications, never a decision of the operator): its
+`/devloop` commands and the texts with a devloop record stay out. A decision of
 the operator on the scope prevails over a finding that contradicts it, which the fix disputes
 citing the decision instead of choosing in silence
 ([Where to write the indications for the implementer](guide.md#where-to-write-the-indications-for-the-implementer)).
@@ -1646,7 +1651,8 @@ them.
 neither the implementer's key nor its model, and tell the reviewer that it is not the author of
 the change, which a separate session wrote, and that a `git log` or a commit trailer naming an
 agent or a model does not change that. The texts they pass on, the issue body, the PR
-description, the trusted users' comments and the implementer's responses to the findings, lose
+description, the trusted users' comments, the notes of the supervisor (#876, shown without the
+login of their author) and the implementer's responses and answers, lose
 every attribution block (a `> [!NOTE]` followed only by `Bot`, `Version`, `Agent`, `Model` and
 `Reasoning Level` lines, outside fenced code) and the markers that end them
 (`markdown.without_attribution`). Everything else stays, technical text that names an agent or a
