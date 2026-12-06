@@ -48,7 +48,7 @@ from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, select_modules,
                          suite_summary)
-from .markdown import (dispatcher_header, marker_room, publishable, render_fix,
+from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
 from .config import foreign, same_agent
@@ -1152,8 +1152,9 @@ class ActionsMixin:
         ``comment`` is the comment of the escalation. None otherwise: another escalation, one
         the supervisor handed to the operator, one that already resumed the PR (its record has
         ``resumed``: the label is no longer its own, but one put back since, by hand or by
-        another escalation), a head moved since, a CI that is still the failure of the
-        escalation, or checks that cannot be read."""
+        another escalation), one the PR moved on from (``_moved_since``: a ``/devloop retry``
+        applied, for one, which already gave the PR back its label), a head moved since, a CI
+        that is still the failure of the escalation, or checks that cannot be read."""
         if operator:
             position, anchor = self._operator_anchor(comments)
             record = anchor['record'] if anchor['kind'] == 'notice' else {}
@@ -1164,7 +1165,8 @@ class ActionsMixin:
         if (record.get('event') != 'escalation' or record.get('class') != CI_INFRASTRUCTURE
                 or record.get('to') != ('operator' if operator else 'supervisor')
                 or 'resumed' in record
-                or not isinstance(key, dict) or key.get('head') != head):
+                or not isinstance(key, dict) or key.get('head') != head
+                or self._moved_since(comments, position)):
             return None
         comment = comments[position]
         try:
@@ -1176,6 +1178,22 @@ class ActionsMixin:
             self.log(f'  the CI of {head[:12]} cannot be read: {exc}')
             return None
         return (record, state, comment) if state in ('pending', 'pass') else None
+
+    def _moved_since(self, comments, position):
+        """Whether the item of ``comments`` moved on after the comment at ``position``, as
+        ``_operator_anchor`` reads it: a command the dispatcher applied (a ``supervision``
+        record applied, accepted, decided or granted, not ``trace_only``), or a review, fix or
+        sync record. An escalation it moved on from is concluded: a label put back since is not
+        its own (#879)."""
+        if any(p > position and r.get('outcome') in ('applied', 'accepted', 'decided', 'granted')
+               and r.get('trace_only') is not True
+               for p, r in self._dispatcher_records(comments, 'supervision')):
+            return True
+        return any(
+            any(read_marker(comment.get('body', ''), kind) is not None
+                for kind in ('review', 'fix', 'sync'))
+            and self._writes_records((comment.get('author') or {}).get('login'))
+            for comment in comments[position + 1:])
 
     def _ci_resume(self, number, fresh, comments, operator):
         """Give PR ``number`` back the label of its ``ci_infrastructure`` escalation (#879) when

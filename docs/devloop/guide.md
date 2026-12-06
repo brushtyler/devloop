@@ -2171,6 +2171,8 @@ be read it says so. The escalation records the head and the label the PR resumes
   escalation) and gives the PR back its label. A new failure of the code then becomes its `ci`
   finding, as any other. A head moved since the escalation does not resume it, and a concluded
   escalation resumes nothing more: a label put back by hand later, on the same head too, stays.
+  An escalation the PR moved on from is concluded the same way: a `/devloop retry` applied (or
+  another command applied), or a review, fix or sync after it.
 - **The supervisor** may only check it again, with `/devloop retry`, which gives the PR back its
   label at once (a CI still failing for the infrastructure escalates again, still without a
   round, within the `MAX_RETRIES` of the head), or hand it to the operator with `/devloop

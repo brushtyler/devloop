@@ -291,6 +291,26 @@ class InfrastructureTests(Case):
                 self.assertEqual(sum('CI di nuovo in esecuzione' in c['body']
                                      for c in self.gh.threads[100]), 2)  # notice and comment
 
+    def test_an_escalation_retried_does_not_remove_a_later_manual_label(self):
+        # A retry applied concludes the escalation too: once the CI runs again, a
+        # needs-supervisor or needs-operator put back by hand on the same head stays.
+        for cfg, label in ((AUTO, SUPER), (dataclasses.replace(AUTO, supervisor=None), HUMAN)):
+            with self.subTest(label=label):
+                d = self.make(cfg)
+                self.assertEqual(self.tick(d), [('ci_failed', 100)])
+                self.assertEqual(self.gh.labels[100], {label})
+                self.gh.command(100, '/devloop retry', login='brushtyler')
+                self.assertEqual(self.tick(d), [('supervise', 100)])
+                self.assertEqual(self.gh.labels[100], {REVIEW})
+                self.assertEqual(self.decisions(100)[-1]['outcome'], 'applied')
+                self.gh.details = [check(2, conclusion='success', bucket='pass')]
+                self.gh.labels[100] = {REVIEW, label}
+                for _ in range(2):
+                    self.assertEqual(self.tick(d), [])
+                    self.assertEqual(self.gh.labels[100], {REVIEW, label})
+                self.assertFalse(any('CI di nuovo in esecuzione' in c['body']
+                                     for c in self.gh.threads[100]))
+
     def test_a_head_moved_since_the_escalation_does_not_resume(self):
         d = self.make()
         self.tick(d)
