@@ -474,9 +474,11 @@ def _unproven(review):
             if f.get('without_evidence') is True]
 
 
-def format_fix_requests(requests):
+def format_fix_requests(requests, answered=()):
     """The section of a fix prompt with the requests of ``FIX_COMMAND`` (#195), ``{comment, by,
-    request}``; empty without any."""
+    request}``; empty without any. ``answered``: the fixes asked with ``FIX_COMMAND`` that
+    already ran since the latest verdict (#874), ``{from, requests, summary, url}``, each
+    request with the answer of the implementer, marked as already handled."""
     if not requests:
         return ''
     # Each with the permalink of its comment (#506).
@@ -488,7 +490,31 @@ def format_fix_requests(requests):
             'would a blocking finding: implement it, or return `status: "blocked"` if it needs a '
             'product decision or contradicts the issue. List no response for it in `responses`, '
             'which is for the open findings only. Your `summary` must say how you handled each '
-            'request.\n\n' + rendered)
+            'request.\n\n' + rendered + _format_answered(answered))
+
+
+def _format_answered(answered):
+    """The part of the requests of a fix prompt with the requests already handled (#874), or ''
+    without any."""
+    if not answered:
+        return ''
+    parts = []
+    for fix in answered:
+        requests = '\n\n'.join(f'Request by {r.get("by")}:\n\n{_link_line(r)}'
+                               + '\n'.join('> ' + line
+                                           for line in str(r.get('request', '')).splitlines())
+                               for r in fix['requests'])
+        # A record written before #874 does not carry the answer.
+        answer = fix.get('summary') or 'Not recorded in the record of that fix.'
+        parts.append(f'### Already handled by the fix on {str(fix.get("from") or "?")[:12]}\n\n'
+                     f'{_link_line(fix)}{requests}\n\nAnswer of the implementer:\n\n{answer}')
+    return ('\n\n## Requests already handled since the latest verdict\n\n'
+            f'These requests were asked with `{FIX_COMMAND}` after the latest verdict, and an '
+            'earlier fix already handled them, with the answer below. Do not handle them again '
+            'and do not answer them in your `summary`, but read the requests above together with '
+            'them: a later request may complete, narrow or change an earlier one, and a rule an '
+            'earlier request set still holds unless a later one changes it.\n\n'
+            + '\n\n'.join(parts))
 
 
 def _format_requested(fix):

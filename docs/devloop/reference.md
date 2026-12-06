@@ -2557,7 +2557,7 @@ body published. It covers every visible text: the output of the tests in a `host
   through the same substitutions, whatever they hold, spaces or not, and the marker is encoded
   again. They are the reasons (`notice`, `hold`, `supervision`, `recheck`, `authorize`, `pin`,
   the closures of a `finding`), the summary, notes, checks and finding texts of a `review`, the
-  notes, requests and `merge_risk` of a `fix`, the reasons of an acceptance map, the `host_step`, the
+  notes, requests, `summary` (#874) and `merge_risk` of a `fix`, the reasons of an acceptance map, the `host_step`, the
   `operator_step` and the reasons of the skipped models of `pr`, `fix`, `sync` and `review`, the gaps, split and trust policy
   reason of a `preflight` and of the decisions of a `supervision`, the error, last command,
   denied command, test command and reason of a `ledger` record (in the sections of a register
