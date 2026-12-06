@@ -1341,7 +1341,9 @@ A fix that changes or withdraws either declaration says so in its comment (#875)
 after publishing the `fix` record, rewrites in the PR description only the section of that
 declaration and its own `pr` marker, with the implementer's identity
 (`CodeReview.edit_pr_body`, outside the publication outbox: an edit repeated gives the same
-description); the PR is read again first, and its marker must still hold. The rewritten marker
+description, but its `gh`, as that of every write, keeps the locks open and runs under its own
+timeout); the PR is read again first, and its marker must still hold. The section is found in
+any language devloop writes, not only the project's current one. The rewritten marker
 carries the declaration of the fix, or no longer carries it when the fix withdrew it, and
 `host_step_from` or `operator_step_from`, `{round, head}` of that fix. With `operator_step_from`
 the declaration of the opening is no longer known: the confirmations written before the first

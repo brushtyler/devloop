@@ -270,6 +270,49 @@ class FixDeclarationTests(unittest.TestCase):
                 self.assertNotIn('Questo fix', body)
                 self.assertEqual(getattr(self.gh, 'pr_edits', []), [])
 
+    def test_a_declaration_the_redaction_leaves_as_published_is_not_a_change(self):
+        # R1-2: the marker carries the declaration redacted (#583, #620); a fix that returns it
+        # with the host's path that the redaction replaces publishes the same text: its comment
+        # does not announce a change, the description is not rewritten, and the marker gets no
+        # ``operator_step_from``, which would void a valid confirmation.
+        from devloop.redact import RedactingClient
+        from helpers.devloop_fakes import FakeIdentities
+        from test_devloop_redact import redactor
+
+        class Redacting(FakeIdentities):
+            def github(self, actor, permissions=None):
+                return RedactingClient(super().github(actor, permissions), self.redactor)
+
+            def login(self, actor):
+                return None  # the ambient login, a trusted user, as in ``raw_pr``
+
+        published, raw = 'Copiare `$AGENT_HOME/x.env`.', 'Copiare `/srv/u-ag/x.env`.'
+        gh = FakeGH()
+        meta = dict(META, acceptance_map=[], operator_step=published)
+        gh.any_prs = {100: raw_pr(description(meta))}
+        p = pr(labels=['agent:changes'], reviews=[norm(raw_review('request_changes',
+                                                                  [finding()]))])
+        p.meta = meta
+        identities = Redacting(gh)
+        identities.redactor = redactor()
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(dict(fixed(), operator_step=raw)),
+                   log=lambda _: None, identities=identities)._do_fix(p)
+        (body,) = [b for _, b in gh.comments if markdown.read_marker(b, 'fix')]
+        self.assertEqual(markdown.read_marker(body, 'fix')['operator_step'], published)
+        self.assertIn('> ' + published, body)
+        self.assertNotIn('Questo fix', body)
+        self.assertEqual(getattr(gh, 'pr_edits', []), [])
+        # A real change is still one, compared as published.
+        gh.comments = []
+        Dispatcher(CFG, gh, FakeWS(), FakeRunner(dict(fixed(), operator_step=raw + ' Poi.')),
+                   log=lambda _: None, identities=identities)._do_fix(p)
+        (body,) = [b for _, b in gh.comments if markdown.read_marker(b, 'fix')]
+        self.assertIn('Questo fix cambia', flat(body))
+        ((_, edited),) = gh.pr_edits
+        self.assertEqual(markdown.read_marker(edited, 'pr')['operator_step'],
+                         published + ' Poi.')
+        self.assertNotIn('/srv/u-ag', edited)
+
     def test_a_description_without_a_valid_marker_is_not_rewritten(self):
         gh = FakeGH()
         gh.any_prs = {100: dict(raw_pr(description(dict(META, operator_step=STEP))),
@@ -314,6 +357,42 @@ class RewriteTests(unittest.TestCase):
                                                                 'head': SHA1}, CFG.language)
             self.assertNotIn(STEP, edited)
             self.assertIn('Closes #7', edited)
+
+    def test_a_section_in_any_supported_language_is_found(self):
+        # R1-3: a PR opened in Italian, a project now in English: the Italian sections are
+        # replaced or removed, never left beside new ones.
+        meta = dict(META, acceptance_map=[], host_step='Passo.', operator_step=STEP)
+        body = description(meta, 'Italian')
+        withdrawn = markdown.rewrite_declarations(
+            body, meta, {'host_step': '', 'operator_step': '', 'round': 1, 'head': SHA1},
+            'English')
+        self.assertNotIn('Passo.', withdrawn)
+        self.assertNotIn(STEP, withdrawn)
+        self.assertNotIn('### Passo sull\'host', withdrawn)
+        self.assertNotIn('### Azioni dell\'operatore', withdrawn)
+        self.assertTrue(withdrawn.startswith(PR_TEXT), withdrawn)
+        self.assertIn('Closes #7', withdrawn)
+        record = markdown.read_marker(withdrawn, 'pr')
+        self.assertNotIn('host_step', record)
+        self.assertNotIn('operator_step', record)
+        changed = markdown.rewrite_declarations(
+            body, meta, {'host_step': 'Altro passo.', 'operator_step': OTHER, 'round': 1,
+                         'head': SHA1}, 'English')
+        self.assertNotIn('> Passo.', changed)
+        self.assertNotIn('> ' + STEP, changed)
+        self.assertIn('> Altro passo.', changed)
+        self.assertIn('> ' + OTHER, changed)
+        self.assertEqual(changed.count('### Operator steps'), 1)
+        self.assertNotIn('### Azioni dell\'operatore', changed)
+        self.assertEqual(changed.count('### Step on the host'), 1)
+        self.assertNotIn('### Passo sull\'host', changed)
+        self.assertLess(changed.index('> Altro passo.'), changed.index('> ' + OTHER))
+        # A new section goes before the Italian acceptance map.
+        meta = dict(META, acceptance_map=[])
+        added = markdown.rewrite_declarations(
+            description(meta, 'Italian'), meta, {'operator_step': OTHER, 'round': 1,
+                                                 'head': SHA1}, 'English')
+        self.assertLess(added.index('> ' + OTHER), added.index(render_map([], 'Italian')))
 
 
 class PromptTests(unittest.TestCase):

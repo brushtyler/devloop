@@ -1884,8 +1884,15 @@ class ActionsMixin:
         if conclave is not None:
             fix['conclave'] = conclave
         register = fix_register(where)
-        declared = {key: result[key].strip() for key in ('host_step', 'operator_step')
-                    if isinstance(result.get(key), str)}
+        # The declarations as they are published (#583, #620: the record and the marker carry
+        # them redacted): the comparisons with the declarations before the fix, in the comment
+        # and in the rewrite of the description, are between published texts (#875, R1-2).
+        redactor = getattr(self.identities, 'redactor', None)
+        for key in ('host_step', 'operator_step'):
+            if redactor is not None and isinstance(fix.get(key), str):
+                fix[key] = redactor.redact_text(fix[key])
+        declared = {key: fix[key].strip() for key in ('host_step', 'operator_step')
+                    if isinstance(fix.get(key), str)}
         return {'body': render_fix(fix, self.runner.header(used), round_no,
                                    language=self.cfg.language, previous=previous),
                 'merged': merged,

@@ -33,7 +33,7 @@ from .config import INSTALL_ROOT
 from .generated import generated_record, render_generated
 from .github import GitHubError
 from .hoststep import render_cleared, render_step
-from .i18n import ENGLISH, Catalog
+from .i18n import ENGLISH, LANGUAGES, Catalog
 from .journal import ATTEMPT_ID, PHASES, STORY_ID
 from .operatorstep import render_cleared as render_operator_cleared
 from .operatorstep import render_step as render_operator_step
@@ -583,19 +583,22 @@ def rewrite_declarations(body, meta, declared, language=ENGLISH):
     stripped, each only when it carries it, with ``round`` and ``head`` of the fix.
 
     A section is found by its text as devloop rendered it from the marker, in ``language`` or in
-    English: it is replaced, or removed when the fix withdraws the declaration. A new section goes
+    any other supported language (``i18n.LANGUAGES``: the PR may have been opened before a change
+    of ``language``): it is replaced, in ``language``, or removed when the fix withdraws the
+    declaration. A new section goes
     before the next one (the actions of the operator after the step on the host), else before the
     acceptance map, else before the line that closes the issue, else at the end. The rest of the
     description stays as the implementer wrote it (#825). The marker gets the new declaration,
     or loses it, and ``<key>_from``, ``{round, head}`` of the fix it comes from."""
     text = split_markers((body or '').replace('\r\n', '\n'))[0]
     record, changed = dict(meta), False
+    languages = (language, *LANGUAGES)  # the project's first (R1-3)
 
     def sections(key, value):
         render = dict(DECLARATIONS)[key]
         if not isinstance(value, str) or not value.strip():
             return []
-        return [neutralize(render(value.strip(), lang)) for lang in (language, ENGLISH)]
+        return [neutralize(render(value.strip(), lang)) for lang in languages]
 
     for index, (key, render) in enumerate(DECLARATIONS):
         if key not in declared:
@@ -618,8 +621,7 @@ def rewrite_declarations(body, meta, declared, language=ENGLISH):
             anchors = [s for later, _ in DECLARATIONS[index + 1:]
                        for s in sections(later, record.get(later))]
             if isinstance(acceptance, list):
-                anchors += [neutralize(render_map(acceptance, lang))
-                            for lang in (language, ENGLISH)]
+                anchors += [neutralize(render_map(acceptance, lang)) for lang in languages]
             anchors.append(f'Closes #{meta.get("issue")}')
             at = next((text.rfind(a) for a in anchors if a in text), -1)
             text = (text[:at] + replacement + '\n\n' + text[at:] if at >= 0
