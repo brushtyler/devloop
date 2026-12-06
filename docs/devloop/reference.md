@@ -599,7 +599,8 @@ Today these texts follow it:
   question on a change to the trust policy that no decision covers, before the agent's reason,
   and the gap of an issue the coordinator opened, or not opened by a trusted user, that touches
   the trust policy without a trusted user's `agent:ready` nor, with `covered`, the operator's
-  `/devloop approve` (#644); the gaps the agent lists stay in its
+  `/devloop approve` (#644), and that of a section of acceptance criteria with no criterion
+  devloop recognises, with its default (#878); the gaps the agent lists stay in its
   own words, written in the project's language as its prompt asks;
 - the texts devloop writes in a new review record (#632), when it makes it: the note on what it
   corrected (a blocking finding without evidence, a corrected verdict, the findings it added
@@ -1147,6 +1148,61 @@ expected: …`. With
 reviewed and promoted as before, the gate of [Local tests](#local-tests). `grace_minutes` is a whole number of at least
 0 (0 turns the window off) and `required_timeout_minutes` one of at least 1; another value, or an
 unknown key of `[ci]`, stops devloop at startup.
+
+### Final part of the CI
+
+A complete CI on every head devloop pushes (opening, each fix, each sync) costs runner minutes on
+heads that the next fix replaces (#882). A project can split it in two: a **round** part, quick,
+that runs on every head as before, and a **final** part, complete, that devloop runs only on the
+head about to be promoted. The operator's decision is in
+[#882](https://github.com/brushtyler/devloop/issues/882#issuecomment-7461116903), for level 0 in
+[this comment](https://github.com/brushtyler/devloop/issues/882#issuecomment-7462307425).
+
+- **Configuration.** `[ci] final_workflow` (local overlay) is the file name of the workflow of
+  the final part, such as `"final.yml"`, without a directory, and without inputs: the workflow
+  must run on `workflow_dispatch`. Empty (the default), there is no final part and nothing
+  changes. Another value stops devloop at startup.
+- **When it starts.** When a head meets every condition of its promotion as before (the
+  quorum's approval with the round CI passed, the receipt, the acceptance map; at level 0 the
+  round CI, the expected checks and the other checks of level 0), the promotion does not happen
+  yet: the dispatcher runs the workflow with `workflow_dispatch` on the PR's branch, with the
+  dispatcher's app and `actions: write`, the permission it already has to re-run failed jobs.
+  Quorum and conditions of the promotion do not change.
+- **Once per head.** Before sending the dispatch, the dispatcher writes its intent in the
+  journal of the turns (`final_ci`: repository, PR, workflow, head and time). With the intent
+  recorded the dispatch is never sent again for that repository, PR, workflow and head, after a
+  restart too. A dispatch refused, or whose outcome is unknown (a timeout), is not repeated
+  either: the runs of the workflow started by `workflow_dispatch` on the head tell whether it
+  took effect. An intent that cannot be written sends nothing; without the journal nothing is
+  dispatched, and the PR is not promoted.
+- **The promotion waits for it.** The run counts as part of the CI of the head: while it is
+  queued or running, or dispatched and not started yet, the checks of the head count as
+  `pending` and the approval waits, as with a CI pending; once it passes, the approval is
+  applied without a new review. A failed run (`cancelled` and `timed_out` included) counts as a
+  CI failure: a `ci` finding, which joins the round that approved the head (one head, one
+  round), as any CI failure. The most recent run on the head counts, also one started by hand
+  or before the approval: the dispatcher reads the runs of the workflow on the head wherever it
+  reads its CI, and a failed one is a `ci` finding there too, and keeps an open `ci` finding
+  open in `agent:changes`.
+- **Run missing.** Without any run `[ci] required_timeout_minutes` after the intent, the PR
+  goes to `agent:needs-operator` with the escalation `ci_missing`, which names the workflow. A
+  workflow GitHub does not know (HTTP 404: a wrong name, or a file that is not on the default
+  branch) counts as without runs: the dispatch is tried once, and the PR escalates the same way.
+- **Ready PRs and merges.** A PR in `agent:ready-to-merge` whose head has no run of the final
+  part, for example because the key was set after its promotion, goes back to `agent:review`,
+  its approval kept, and the promotion dispatches it; one whose run is running again goes back
+  too, as with a CI pending. Devloop's merge and a merge delegated with `/devloop merge` check
+  again that the run passed on the head just before the merge.
+
+**Limit.** `workflow_dispatch` runs the workflow on the head of the PR's branch, not on the merge
+commit of the branch with the base that a `pull_request` workflow tests (#250): a final part
+that passes says nothing about the head merged with a base that advanced since. A branch that
+moved between the approval and the dispatch gets the run on its new head, whose own promotion
+dispatches it again.
+
+The tick log says `not promoted: final CI final.yml dispatched on agent/issue-7 at
+9ef3336dfbe6; the promotion waits for it`, then `PR #108: final CI final.yml pending on
+9ef3336dfbe6`, or `PR #108: final CI final.yml failed on 9ef3336dfbe6 (run 123)`.
 
 ### CI failures not pertinent to the PR
 

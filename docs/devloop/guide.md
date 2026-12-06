@@ -282,6 +282,13 @@ from GitHub, so it is never waited for (#392): the fix of a PR in `agent:changes
 and aligns the branch with `main`. The ruleset of `main` still requires its checks for any merge
 on GitHub.
 
+A project can split its CI in two (#882): a quick part that runs on every head, as before, and a
+full **final part**, the workflow named by `[ci] final_workflow`, that devloop runs with
+`workflow_dispatch` only on the head that meets the conditions of its promotion, once per head.
+The PR is promoted only once that run passed; a failure is a `ci` finding as any CI failure. The
+run is on the head of the branch, not on its merge with `main` (see
+[Final part of the CI](reference.md#final-part-of-the-ci)). Without the key nothing changes.
+
 Readiness belongs to the approved commit. Every tick re-checks ready PRs:
 
 - if the head is no longer the approved commit, the approval is revoked and the PR goes back to
@@ -1196,6 +1203,16 @@ Two checks of the prompt end in a `default_available` gap with its default (#823
   repository declare and certifies no allowlist. A part that only the host or a person can
   verify gets the default of #810: the tests of the PR cover the properties and the simulated
   verdicts, and the real verification is a `host_step` or an `operator_step` the PR declares.
+
+**How to write the acceptance criteria.** devloop reads them from the first section whose
+heading is "Criteri di accettazione" or "Acceptance criteria", one criterion per item of a
+checkbox list (`- [ ]`), of a numbered list (`1.`, `1)`) or of a bullet list (`-`, `*`, `+`,
+#878), also mixed in the same section. Indented lines and nested bullets continue the item above
+them, and so does any nested item under a bullet; text is not a criterion.
+A section from which devloop recognises no criterion, only text for example, is a
+`default_available` gap that devloop adds to the check itself, with the default "the items of the
+section, one per criterion": accept it, or rewrite the section as a list. The full rules are in
+[Acceptance criteria coverage](protocol.md#acceptance-criteria-coverage).
 
 A decision that an ADR on `main` records as taken by the operator ("Decise dall'operatore") counts
 as an operator decision for the issues that cite it (#367): `docs/adr/` is in

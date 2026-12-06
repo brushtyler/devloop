@@ -291,9 +291,17 @@ interval = 15
 # pull_request towards it, or an earlier head of the PR had CI. Then, with any local_tests, the
 # approval waits for it, neither promoted nor merged, and after required_timeout_minutes from
 # the push the PR goes to agent:needs-operator (class ci_missing).
+# final_workflow (issue #882): the file name of a workflow (such as "final.yml") that is the
+# final part of the CI. With it the dispatcher runs that workflow with workflow_dispatch, on the
+# PR's branch, once the head meets the conditions of its promotion (the quorum's approval, or
+# those of level 0), once per head, and promotes the head only once that run passed; a failed
+# run is a ci finding, and a run still missing required_timeout_minutes after the dispatch is a
+# ci_missing escalation. The workflow runs on the head of the branch, not on its merge with the
+# base. Empty (the default): no final part, nothing changes.
 [ci]
 grace_minutes = 5
 required_timeout_minutes = 30
+final_workflow = ""
 
 # The budget envelope of each story (issue #365, ADR 0004, P2-5a). With enabled = true each turn
 # of an agent is booked, before its CLI starts, in the envelope of its story (it needs

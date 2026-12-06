@@ -75,6 +75,12 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   the same: its entry stays marked in ``state_dir``, and each tick tries its event again, and
   the comment that says so while it is not published, until both are recorded, without a
   second comment.
+- ``final_ci``: the intent of running the final part of the CI (#882, ``[ci] final_workflow``)
+  with ``workflow_dispatch``: the ``repo``, the PR ``number``, the ``workflow`` and the
+  ``head``, with ``since``, the dispatcher's clock when it was written. It is written before the
+  dispatch is sent, once per repository, PR, workflow and head: with it recorded the dispatch
+  is never sent again, whatever its outcome, and the runs of the workflow on the head tell
+  whether it took effect.
 
 With ``story_identity`` on (#363, ADR 0004, P2-3a) it also holds the stories, the unit of the
 budget:
@@ -167,6 +173,7 @@ DELEGATED_MERGE = 'delegated_merge'  # a merge delegated to the supervisor (#486
 COORDINATOR_MERGE = 'coordinator_merge'  # a reserved merge of the coordinator (#529), for its cap
 CONFIG = 'config'  # the configuration read at a start or a reload (ADR 0006, T1)
 AGENT_DEFAULT = 'agent_default'  # a change of a runtime default of the project (ADR 0012, P12-5)
+FINAL_CI = 'final_ci'  # the intent of a dispatch of the final part of the CI (#882)
 CONFIG_HASHES = ('overlay', 'project', 'effective')
 # A turn's id: its sequence (or, for a legacy one, its number) and 8 hex digits that differ
 # between journals, so that a command written for the turns of a journal since lost never
@@ -1033,6 +1040,37 @@ class TurnJournal:
                 self._append(GRANT, {'delegation': delegation, 'number': number,
                                      'comment': comment, 'by': by})
             return others + 1
+
+    def final_ci(self, repo, number, workflow, head):
+        """The ``final_ci`` intent recorded for ``repo``, PR ``number``, ``workflow`` and
+        ``head`` (#882), the first one, or None."""
+        repo = self.repo_name(repo)
+        with self._lock:
+            self._load()
+            for e in self._events:
+                d = e['data']
+                if (e['event'] == FINAL_CI and self.repo_name(d.get('repo')) == repo
+                        and (d.get('number'), d.get('workflow'), d.get('head'))
+                        == (number, workflow, head)):
+                    return d
+            return None
+
+    def record_final_ci(self, repo, number, workflow, head, since):
+        """Record, before it is sent, the intent of a dispatch of ``workflow`` for ``head`` of
+        PR ``number`` of ``repo`` (#882), at ``since`` on the dispatcher's clock. Returns
+        ``(intent, new)``: the intent recorded, and whether it was recorded now; one already
+        recorded is never recorded again, and its dispatch is not sent again. Raises
+        ``JournalError`` if it cannot be written, and then nothing is sent."""
+        if self.read_only:
+            raise JournalError(f'{self.path}: read-only journal: no dispatch is recorded in it')
+        with self._lock:
+            found = self.final_ci(repo, number, workflow, head)
+            if found is not None:
+                return found, False
+            event = self._append(FINAL_CI, {'repo': self.repo_name(repo), 'number': number,
+                                            'workflow': workflow, 'head': head,
+                                            'since': since})
+            return event['data'], True
 
     def delegated_merges(self, day=None, event=DELEGATED_MERGE):
         """The merges delegated to the supervisor recorded on the UTC ``day`` (``YYYY-MM-DD``,

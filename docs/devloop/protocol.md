@@ -324,6 +324,14 @@ same head decides what the approval is worth:
   [CI of a new head](reference.md#ci-of-a-new-head)), `none` counts as pending, with any
   `local_tests`: the approval waits for it up to `[ci] required_timeout_minutes` from the push,
   then the PR is escalated as `ci_missing`.
+- **Final part of the CI.** With `[ci] final_workflow` (#882,
+  [Final part of the CI](reference.md#final-part-of-the-ci)), an approval whose head meets every
+  other condition of its promotion does not promote it yet: the dispatcher runs that workflow
+  with `workflow_dispatch`, once per head, and its run counts as part of the CI of the head.
+  Running, the approval waits as with a CI pending; passed, the approval is applied without a
+  new review; failed, it joins the round as a `ci` finding, as above. The same holds at level 0.
+  The intent of the dispatch is a `final_ci` event of the journal of the turns, written before
+  the dispatch is sent and never sent again for the same repository, PR, workflow and head.
 
 A request for changes waits for the CI of its head in `agent:changes`, unless the head conflicts
 with the base (#392): GitHub runs no CI on it, so the fix starts at once, with the review's
@@ -1296,7 +1304,12 @@ The acceptance criteria of an issue are the items of a checkbox list (`- [ ]`, `
 numbered list (`1.`, `1)`) in the first section whose Markdown heading is "Criteri di
 accettazione" or "Acceptance criteria" (any level, case-insensitive, an ending colon allowed).
 The section ends at the next heading of the same or a higher level. Indented lines continue the
-item above them; other bullets and text are not criteria. Nothing inside a fenced code block
+item above them. The first-level items of the bullet lists (`-`, `*`, `+`) of the section are
+criteria too (#878), beside the checkbox and numbered ones: a list item indented more than the
+first-level item above it continues that item, at any indentation and also after a blank line,
+when it is a bullet or the item above is a bullet; a checkbox or numbered item under another one
+stays a criterion of its own, as before. A line of text that is not indented ends the list, and
+text is not a criterion. Nothing inside a fenced code block
 counts, neither items nor headings: as in CommonMark, a block opened by a fence of backticks or
 tildes ends only at a line with the same character repeated at least as many times and nothing
 else, so a `` ``` `` example inside a ` ```` ` block stays in the block. The dispatcher reads
@@ -1392,6 +1405,17 @@ reviewer, for:
 So an `approve` with one of them becomes `request_changes`. An issue without recognisable
 criteria expects an empty map (`[]`), declared as such in the PR description, and blocks
 nothing; for it a missing map counts as an empty one.
+
+An issue that has the section, but from which no criterion is recognised (only text, for
+example), does not pass in silence (#878): the readiness check adds, on its own, a
+`default_available` gap that says so, with the forms the criteria take and the default "the
+items of the section, one per criterion" (in the project's language). A record of devloop of
+`/devloop accept-defaults` or `/devloop decide` on that gap settles it, and the next check no
+longer adds it; rewriting the section as a list settles it too. A positive check reused for the
+same text, recorded before the gap existed, gets the gap too: it reads as failed and blocks the
+issue again with the gap, without a new check, until the gap is settled. A PR already open keeps the map
+it recorded: the reviews after #878 read the criteria of its issue again, and a fix gives the map
+again when they no longer match.
 
 The same check guards an approval already recorded, which a review recorded before #134 gave
 without seeing a map. Before replaying an approval of the head from `agent:review`, and on every
