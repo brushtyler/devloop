@@ -26,11 +26,12 @@ class SchemaError(ValueError):
 # An implementation or a fix without ``host_step`` (#462) declares no step on the host, and one
 # without ``operator_step`` (#762) no action of the operator. An implementation without
 # ``prerequisite`` and ``blocked_by`` (#672) names no missing prerequisite. A fix without
-# ``merge_risk`` (#825) keeps the section "Merge risk" in force.
+# ``merge_risk`` (#825) keeps the section "Merge risk" in force, and one without ``title`` (#880)
+# the title of the pull request.
 DEFAULTS = {'review': {'operator_reason': 'none'},
             'implement': {'host_step': '', 'operator_step': '', 'prerequisite': '',
                           'blocked_by': 0},
-            'fix': {'host_step': '', 'operator_step': '', 'merge_risk': ''}}
+            'fix': {'host_step': '', 'operator_step': '', 'merge_risk': '', 'title': ''}}
 
 
 def with_defaults(name, value):
