@@ -350,4 +350,6 @@ $previous
 
 $operator_comments
 
+$supervisor_notes
+
 $conclave

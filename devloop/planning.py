@@ -160,6 +160,11 @@ class PullRequest:
     # The same, written after the latest review of an earlier round: what a reviewer joining the
     # latest round sees, as the round's first reviewer did.
     round_comments: list = field(default_factory=list)
+    # The notes of the supervisor's identity after the latest review record, and after the
+    # latest review of an earlier round (#876, ``context.supervisor_notes``): delegated
+    # indications for the review prompt, its commands and devloop's records left out.
+    supervisor_notes: list = field(default_factory=list)
+    round_supervisor_notes: list = field(default_factory=list)
     merge_state: str = 'clean'  # clean, conflict, unknown (see ports.CodeReview.merge_state)
     # Policy records the dispatcher wrote (``policy`` markers), and whether one written after
     # the latest review found that the approval's receipt no longer matches.

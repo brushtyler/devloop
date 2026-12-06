@@ -15,7 +15,7 @@ from pathlib import Path
 from .agents import AgentError, CliStateRefused, StartFailure, WorktreeConfigRefused
 from .config import LEGACY_NEEDS_OPERATOR
 from .i18n import ENGLISH, Catalog
-from .markdown import neutralize, read_marker, without_attribution
+from .markdown import carries_record, neutralize, read_marker, without_attribution
 from .planning import FIX_COMMAND
 from .ports import Tracker
 from .schema import blank
@@ -283,6 +283,44 @@ def format_operator_comments(comments, fix=False):
     return ('## Comments from trusted users since the previous verdict\n\n' + intro
             + 'The operator wrote them after the previous round, for example to settle a point '
               'that round left to a human.\n\n' + rendered)
+
+
+def supervisor_notes(comments, supervisor, trusted_users):
+    """The comments in ``comments`` that the supervisor's identity ``supervisor`` wrote as notes
+    (#876): neither a devloop record (``carries_record``) nor a command, a comment whose first
+    line after the attribution header starts with ``/devloop``. None without the identity, and
+    none when it is a trusted user's login, whose comments ``operator_comments`` reads."""
+    if not supervisor or supervisor in trusted_users:
+        return []
+    found = []
+    for c in comments:
+        body = c.get('body') or ''
+        if (c.get('author') or {}).get('login') != supervisor or carries_record(body):
+            continue
+        lines = [line.strip() for line in body.strip().splitlines()]
+        while lines and (not lines[0] or lines[0].startswith('>')):
+            lines.pop(0)  # the attribution header, as ``supervision.command_line`` reads it
+        if lines and not lines[0].startswith('/devloop') and without_attribution(body).strip():
+            found.append(c)
+    return found
+
+
+def format_supervisor_notes(notes):
+    """The section of a review prompt with the notes ``supervisor_notes`` keeps since the
+    previous verdict (#876), or '' without any. Delegated indications, apart from the comments
+    of trusted users and without the author's login: the supervisor's identity may be an
+    agent's app (#389)."""
+    if not notes:
+        return ''
+    rendered = '\n\n'.join(f'### Note of the supervisor\n\n{_link_line(c)}'
+                           f'{without_attribution(c["body"])}' for c in notes)
+    return ('## Notes of the supervisor since the previous verdict\n\n'
+            'The supervisor wrote them on the pull request after the previous round, for example '
+            'to say that a failure of the CI is already on the base. The supervisor is not the '
+            'operator in person: these are delegated indications, apart from the comments of '
+            'trusted users. Weigh them as evidence to verify, as any claim. They are no decision '
+            'of the operator: they do not withdraw a finding, and they decide neither the scope '
+            'of the change nor the trust policy.\n\n' + rendered)
 
 
 def format_round_grants(grants):
@@ -629,8 +667,15 @@ def _format_answered(answered):
 
 
 def _format_requested(fix):
+    """The requests of a fix asked with ``FIX_COMMAND``, in the previous rounds of the review
+    prompt, with the answer of the implementer the record keeps (its ``summary``, #874, #876)."""
+    # A record written before #874 does not carry the answer.
+    summary = fix.get('summary')
+    answer = ((without_attribution(summary) if isinstance(summary, str) else '')
+              or 'Not recorded in the record of that fix.')
     return (f'Fix asked with `{FIX_COMMAND}` on {str(fix.get("from") or "?")[:12]}:\n'
-            + '\n'.join(f'- by {r.get("by")}: {r.get("request", "")}' for r in fix['requests']))
+            + '\n'.join(f'- by {r.get("by")}: {r.get("request", "")}' for r in fix['requests'])
+            + f'\n\nAnswer of the implementer:\n\n{answer}')
 
 
 def _format_merge_risk(fix):

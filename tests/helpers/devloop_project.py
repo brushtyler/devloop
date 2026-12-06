@@ -1018,6 +1018,8 @@ SINCE_R4 = {
         ('   that devloop waits for before merging the PR.\n', _MERGE_RISK_REVIEW),
         # #848: the decisions on the gaps of the readiness check, after the operator's.
         ('$operator_decisions\n\n', '$readiness_decisions\n\n'),
+        # #876: the notes of the supervisor, apart from the comments of trusted users.
+        ('$operator_comments\n\n', '$supervisor_notes\n\n'),
     ),
     'advisory': (
         *_TRUST_POLICY_472,

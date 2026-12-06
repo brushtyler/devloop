@@ -36,7 +36,7 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
                       format_cited_logs,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
                       format_previous_rounds, format_readiness_decisions, format_round_grants,
-                      owner_assessments, prompt_values)
+                      format_supervisor_notes, owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
 from .github import GitHubError, GitHubUncertain, LogUnreadable, infrastructure_reason, job_id
 from .i18n import ENGLISH, ITALIAN, Catalog
@@ -1481,9 +1481,11 @@ class ActionsMixin:
         waive = waiver(cfg, pr.fixes, pr.closures)
         if joins:
             round_no, done, comments = latest[0]['round'], latest, pr.round_comments
+            notes = pr.round_supervisor_notes
             counted = counted_rounds(pr.reviews, **waive)
         else:
             round_no, done, comments = last_round(pr.reviews) + 1, [], pr.operator_comments
+            notes = pr.supervisor_notes
             counted = counted_rounds(pr.reviews, **waive) + 1
             # A new round chooses its reviewers again (#409): one whose chain is remembered
             # unavailable gives its place to the next valid one of the pool.
@@ -1622,6 +1624,7 @@ class ActionsMixin:
                            previous=format_previous_rounds(earlier, pr.fixes, pr.closures,
                                                            excluded),
                            operator_comments=format_operator_comments(comments),
+                           supervisor_notes=format_supervisor_notes(notes),
                            language=cfg.language, conclave=resolution)
         level2 = receipt['level'] > 1
         by_provider = cfg.review_policy.provider_quorum

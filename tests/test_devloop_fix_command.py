@@ -391,6 +391,102 @@ class AnsweredRequestsTests(Case):
                       text)
 
 
+REVIEW_COMMENTS = '## Comments from trusted users since the previous verdict'
+SUPERVISOR_NOTES = '## Notes of the supervisor since the previous verdict'
+NOTE = 'Il fallimento della CI è già su main: non correggerlo qui.'
+EARLIER_NOTE = 'Nota del supervisore scritta prima del verdetto.'
+DECIDED = 'Testo di una decisione del supervisore.'
+FORGED = 'Record scritto dal supervisore.'
+TRUSTED_NOTE = 'Commento dell\'operatore dopo il verdetto.'
+
+
+class ReviewAfterRequestedFixTests(Case):
+    """The review round after a requested fix sees the answer of the implementer to the request,
+    and the notes of the supervisor written since the previous verdict apart from the comments
+    of trusted users (#876)."""
+
+    def review_prompt(self, cfg=CFG, before=lambda: None, after=lambda: None):
+        """Round 1 approves SHA1, a ``/devloop fix`` runs and answers ``ANSWER``, the head
+        moves to SHA2: the prompt of the review of SHA2. ``before`` writes before the verdict,
+        ``after`` after the fix."""
+        d = self.make(cfg=cfg, runner=FakeRunner(dict(fixed(), responses=[], summary=ANSWER),
+                                                 raw_review()))
+        before()
+        self.approve()
+        self.gh.say('brushtyler', f'/devloop fix\n{REQUEST}')
+        d.tick()
+        self.gh.head = SHA2
+        after()
+        self.assertEqual([a.kind for a in self.planned(d, cfg)], ['review'])
+        d.tick()
+        self.assertEqual([call[1:3] for call in self.runner.calls],
+                         [('write', 'fix'), ('review', 'review')])
+        return self.runner.calls[1][3]
+
+    def test_the_next_round_sees_the_answer_to_the_request(self):
+        prompt = self.review_prompt()
+        previous = prompt[prompt.index('## Previous rounds'):prompt.index(REVIEW_COMMENTS)]
+        self.assertIn(f'Fix asked with `/devloop fix` on {SHA1[:12]}:\n'
+                      f'- by brushtyler: {REQUEST}', previous)
+        self.assertIn(f'Answer of the implementer:\n\n{ANSWER}', previous)
+        self.assertLess(previous.index(REQUEST), previous.index(ANSWER))
+
+    def test_a_record_without_the_answer_says_so(self):
+        previous = format_previous_rounds([], [{'round': 0, 'from': SHA1, 'head_sha': SHA2,
+                                                'responses': [], 'requests': [
+                                                    {'by': 'brushtyler', 'request': REQUEST}]}])
+        self.assertIn('Answer of the implementer:\n\nNot recorded in the record of that fix.',
+                      previous)
+
+    def test_a_note_of_the_supervisor_reaches_the_review_apart_and_its_command_does_not(self):
+        def before():
+            self.gh.say(SUPERVISOR_LOGIN, header() + '\n' + EARLIER_NOTE)
+
+        def after():
+            self.gh.say(SUPERVISOR_LOGIN, header() + '\n' + NOTE)
+            self.gh.say(SUPERVISOR_LOGIN, header() + '\n/devloop decide ' + DECIDED)
+            self.gh.say(SUPERVISOR_LOGIN, markdown.render_supervision(
+                {'command': 'grant-round', 'by': SUPERVISOR_LOGIN, 'reason': FORGED,
+                 'comment': 1, 'outcome': 'granted'}, header()))
+            self.gh.say('brushtyler', TRUSTED_NOTE)
+
+        prompt = self.review_prompt(SUPERVISED, before, after)
+        self.assertIn(SUPERVISOR_NOTES, prompt)
+        notes = prompt[prompt.index(SUPERVISOR_NOTES):]
+        self.assertIn(f'### Note of the supervisor\n\n{NOTE}', notes)
+        flat = ' '.join(notes.split())
+        self.assertIn('delegated indications', flat)
+        self.assertIn('no decision of the operator', flat)
+        self.assertNotIn('[!NOTE]', notes)
+        # Apart from the comments of trusted users, which do not carry it.
+        trusted = prompt[prompt.index(REVIEW_COMMENTS):prompt.index(SUPERVISOR_NOTES)]
+        self.assertIn(TRUSTED_NOTE, trusted)
+        self.assertNotIn(NOTE, trusted)
+        self.assertEqual(prompt.count(NOTE), 1)
+        # Neither a command of the supervisor, nor a record, nor a note before the verdict.
+        for text in (DECIDED, FORGED, EARLIER_NOTE):
+            self.assertNotIn(text, prompt)
+        self.assertNotIn('/devloop', notes)
+
+    def test_which_comments_are_notes_of_the_supervisor(self):
+        from devloop.context import supervisor_notes
+        note = {'author': {'login': SUPERVISOR_LOGIN}, 'body': header() + '\n' + NOTE}
+        comments = [note,
+                    {'author': {'login': SUPERVISOR_LOGIN}, 'body': header()},
+                    {'author': {'login': SUPERVISOR_LOGIN}, 'body': '/devloop hold x'},
+                    {'author': {'login': 'stranger'}, 'body': NOTE},
+                    {'author': {'login': 'brushtyler'}, 'body': NOTE}]
+        self.assertEqual(supervisor_notes(comments, SUPERVISOR_LOGIN, {'brushtyler'}), [note])
+        # Without the identity, or when it is a trusted user's login, there are none.
+        self.assertEqual(supervisor_notes(comments, None, {'brushtyler'}), [])
+        self.assertEqual(supervisor_notes(comments, 'brushtyler', {'brushtyler'}), [])
+
+    def test_without_a_note_the_section_is_absent(self):
+        prompt = self.review_prompt(SUPERVISED)
+        self.assertNotIn(SUPERVISOR_NOTES, prompt)
+        self.assertNotIn('$supervisor_notes', prompt)
+
+
 COMMENTS = '## Comments from trusted users since the latest verdict'
 SCOPE = "Niente consolidamento in questa PR: il consolidamento va in un'issue separata."
 GRANT = ('/devloop grant-round togliere il consolidamento\n'
