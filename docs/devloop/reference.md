@@ -1518,7 +1518,9 @@ coordinator (its `/devloop finding` on an `open_findings` escalation is refused 
   so on the PR; a round that approves with it open goes to the operator as `open_findings`;
 - the supervisor's identity, with `/devloop finding <key> withdrawn <reason>` as the first line
   after the attribution header of a comment, the reason holding such a citation: only
-  `withdrawn`, only for an integrity finding; anything else of it is ignored and logged;
+  `withdrawn`, only for an integrity finding; anything else of it on an open finding is
+  ignored and logged, while its command on a finding already closed is skipped in silence, as
+  anyone's (#909);
 - the operator, with `/devloop finding <key> resolved|withdrawn <reason>`, with no citation.
 
 The closure of a reviewer or of the supervisor is a `finding` record by `integrity`, with the

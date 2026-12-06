@@ -1539,8 +1539,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
         The supervisor's identity may withdraw an integrity finding (#820) with the same
         command: only ``withdrawn``, only of an integrity finding, and only with a citation
-        devloop finds in its source (``_supervisor_withdrawal``); anything else of it is
-        ignored and logged."""
+        devloop finds in its source (``_supervisor_withdrawal``); anything else of it on an
+        open finding is ignored and logged. Its command on a finding already closed is skipped
+        in silence, as anyone's (#909)."""
         open_keys = {f['key'] for f in state.open}
         integrity = {f['key'] for f in state.open if f['owner'] == INTEGRITY}
         supervisor = self._supervisor_login()
@@ -1577,15 +1578,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 why = ('the author is not a trusted user' if not (trusted or by_supervisor)
                        else 'malformed, expected `/devloop finding <round/reviewer/ID> '
                             'resolved|withdrawn <reason>`' if parsed is None
-                       else 'no such finding' if parsed[0] not in state.known
-                       else 'the supervisor only withdraws an open integrity finding'
-                       if by_supervisor and (parsed[0] not in integrity
-                                             or parsed[1] != 'withdrawn') else None)
+                       else 'no such finding' if parsed[0] not in state.known else None)
+                if why is None and parsed[0] not in open_keys:
+                    # Already closed, by this command or another: nothing left to do, for the
+                    # supervisor too (#909).
+                    continue
+                if why is None and by_supervisor and (parsed[0] not in integrity
+                                                      or parsed[1] != 'withdrawn'):
+                    why = 'the supervisor only withdraws an open integrity finding'
                 if why:
                     self.log(f'  PR #{pr.number}: ignored `{line[:120]}` by {login}: {why}')
                     continue
                 key, status, reason = parsed
-                if key not in open_keys or key in pending:
+                if key in pending:
                     continue
                 if by_supervisor:
                     closure = self._supervisor_withdrawal(pr, key, reason, login, sources)
