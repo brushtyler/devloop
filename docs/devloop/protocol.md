@@ -324,6 +324,14 @@ same head decides what the approval is worth:
   [CI of a new head](reference.md#ci-of-a-new-head)), `none` counts as pending, with any
   `local_tests`: the approval waits for it up to `[ci] required_timeout_minutes` from the push,
   then the PR is escalated as `ci_missing`.
+- **Final part of the CI.** With `[ci] final_workflow` (#882,
+  [Final part of the CI](reference.md#final-part-of-the-ci)), an approval whose head meets every
+  other condition of its promotion does not promote it yet: the dispatcher runs that workflow
+  with `workflow_dispatch`, once per head, and its run counts as part of the CI of the head.
+  Running, the approval waits as with a CI pending; passed, the approval is applied without a
+  new review; failed, it joins the round as a `ci` finding, as above. The same holds at level 0.
+  The intent of the dispatch is a `final_ci` event of the journal of the turns, written before
+  the dispatch is sent and never sent again for the same repository, PR, workflow and head.
 
 A request for changes waits for the CI of its head in `agent:changes`, unless the head conflicts
 with the base (#392): GitHub runs no CI on it, so the fix starts at once, with the review's

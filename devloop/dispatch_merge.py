@@ -21,11 +21,11 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from .acceptance import acceptance_criteria, acceptance_findings, latest_map
-from .apps import COORDINATOR, MERGER
+from .apps import COORDINATOR, DISPATCHER, MERGER, RERUN
 from .context import _describe_bases, _open_findings_reason, comment_link
 from .dispatch_supervision import RELEASE_COMMAND, merge_command
 from . import receipt as pr_receipt
-from .github import GitHubError
+from .github import GitHubError, workflow_run_state
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
@@ -37,7 +37,8 @@ from .ledger import timestamp as ledger_timestamp
 from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable, read_marker,
                        renamed_note, split_markers, with_record)
 from .pin import HAND_PIN, ScanFailed, merge_known
-from .planning import MERGING, label_names, pending_reviewers, touched_by_base, waiver
+from .planning import (FINAL_NOT_RUN, MERGING, label_names, pending_reviewers, touched_by_base,
+                       waiver)
 from .policy import describe as describe_receipt
 from .policy import (MAX_LISTED_PATHS, PARALLEL, ZERO_LEVEL, another_model, changes_requested,
                      check_outcome, check_states, differences, evaluate, profile_of,
@@ -161,6 +162,12 @@ TEXTS = Catalog(
             'The CI of the approved commit `{head}` is running again. The PR goes back to '
             'review: the approval stays recorded and will be applied again without a new review '
             'if the CI passes and the policy receipt still matches'),
+        'readiness_awaits_final': (
+            'The final part of the CI, the workflow `{workflow}`, has not passed on the approved '
+            'commit `{head}`. The PR goes back to review: the approval stays recorded, devloop '
+            'runs that workflow on the head unless it already did, and the approval will be '
+            'applied again without a new review if it passes and the policy receipt still '
+            'matches'),
         'approval_revoked': 'Approval revoked',
         'revoked_moved': ('Commit `{head}` is not the approved one (`{approved}`). The PR goes '
                           'back to review'),
@@ -263,6 +270,8 @@ TEXTS = Catalog(
         'not_clean': ('GitHub does not report the PR as `MERGEABLE` and `CLEAN` '
                       '(`{mergeable}`, `{status}`)'),
         'ci_not_green': 'the CI of the head is not green (`{ci}`)',
+        'final_not_green': ('the final part of the CI, the workflow `{workflow}`, has not passed '
+                            'on the head (`{ci}`)'),
         'ci_awaited': 'the head has no CI yet, but one is expected: {why}',
         # Why the CI of a head without CI is expected (#788, ``_ci_expected``).
         'ci_expected_required': '`{branch}` requires the checks {names}',
@@ -450,6 +459,12 @@ TEXTS = Catalog(
             'La CI del commit approvato `{head}` è di nuovo in corso. La PR torna in review: '
             'l\'approvazione resta registrata e verrà riapplicata senza una nuova review se la '
             'CI passa e la ricevuta di policy coincide ancora'),
+        'readiness_awaits_final': (
+            'La parte finale della CI, il workflow `{workflow}`, non è passata sul commit '
+            'approvato `{head}`. La PR torna in review: l\'approvazione resta registrata, devloop '
+            'avvia quel workflow sul head se non l\'ha già fatto, e l\'approvazione verrà '
+            'riapplicata senza una nuova review se passa e la ricevuta di policy coincide '
+            'ancora'),
         'approval_revoked': 'Approvazione revocata',
         'revoked_moved': ('Il commit `{head}` non è quello approvato (`{approved}`). La PR torna '
                           'in review'),
@@ -549,6 +564,8 @@ TEXTS = Catalog(
         'not_clean': ('GitHub non riporta la PR come `MERGEABLE` e `CLEAN` (`{mergeable}`, '
                       '`{status}`)'),
         'ci_not_green': 'la CI dell\'head non è verde (`{ci}`)',
+        'final_not_green': ('la parte finale della CI, il workflow `{workflow}`, non è passata '
+                            'sull\'head (`{ci}`)'),
         'ci_awaited': 'l\'head non ha ancora una CI, ma ne è attesa una: {why}',
         'ci_expected_required': '`{branch}` richiede i check {names}',
         'ci_expected_workflows': 'i workflow {names} girano su `pull_request` verso `{branch}`',
@@ -699,6 +716,92 @@ class MergeMixin:
             return False
         self._record_ci(pr, head, state, details, review['round'])
         return True
+
+    # Final part of the CI (#882) ---------------------------------------------
+    def _final_ci(self, number, head, read=True):
+        """``(state, run)`` of the final part of the CI (``[ci] final_workflow``, #882) on
+        ``head`` of PR ``number``: ``off`` without it; else the state of the latest run of the
+        workflow started by ``workflow_dispatch`` on ``head`` (``pending``, ``pass``,
+        ``fail``, with that run); without a run, ``pending`` while the intent of its dispatch,
+        recorded in the journal, is younger than ``[ci] required_timeout_minutes``,
+        ``missing`` after, and ``absent`` without an intent: it has not been dispatched. Runs
+        that cannot be read count as ``pending``. ``read`` False: without an intent the runs
+        are not read, and the state is ``absent``."""
+        workflow = self.cfg.ci.final_workflow
+        if not workflow:
+            return 'off', None
+        journal = getattr(self.ledger, 'journal', None)
+        try:
+            intent = (journal.final_ci(self.cfg.repo, number, workflow, head)
+                      if journal is not None else None)
+        except JournalError as exc:
+            self.log(f'  PR #{number}: the intent of the final CI is not readable: {exc}')
+            return 'pending', None
+        if intent is None and not read:
+            return 'absent', None
+        try:
+            runs = self.gh.workflow_dispatch_runs(workflow, head)
+        except GitHubError as exc:
+            self.log(f'  PR #{number}: the runs of the final CI {workflow} on {head[:12]} are '
+                     f'not readable, counted as pending: {exc}')
+            return 'pending', None
+        state, run = workflow_run_state(runs)
+        if state != 'none':
+            return state, run
+        if intent is None:
+            return 'absent', None
+        age = self.clock() - float(intent.get('since') or 0)
+        return ('missing' if age >= self.cfg.ci.required_timeout_minutes * 60
+                else 'pending'), None
+
+    def _final_ci_passed(self, pr, head):
+        """Whether the final part of the CI (#882) lets ``head`` of ``pr`` be promoted now: it
+        is not configured, or its run on ``head`` passed. Not dispatched yet, it is dispatched
+        now (``_dispatch_final``): the head meets every other condition of its promotion."""
+        state, run = self._final_ci(pr.number, head)
+        if state in ('off', 'pass'):
+            return True
+        workflow = self.cfg.ci.final_workflow
+        if state == 'absent':
+            self._dispatch_final(pr, head)
+        else:
+            self.log(f'  not promoted: the final CI {workflow} is {state} on {head[:12]}'
+                     + (f' (run {run["id"]})' if run else ''))
+        return False
+
+    def _dispatch_final(self, pr, head):
+        """Run the final part of the CI on ``head`` of ``pr`` (#882), once per repository, PR,
+        workflow and head: the intent is recorded in the journal before the dispatch is sent,
+        and with it recorded the dispatch is never sent again. A dispatch refused, or whose
+        outcome is unknown, is not repeated either: the runs of the workflow on the head tell
+        whether it took effect, and without one ``[ci] required_timeout_minutes`` after the
+        intent the PR escalates ``ci_missing``. ``workflow_dispatch`` runs on the head of the
+        branch, not on its merge with the base."""
+        workflow = self.cfg.ci.final_workflow
+        journal = getattr(self.ledger, 'journal', None)
+        if journal is None:
+            self.log(f'  not promoted: the final CI {workflow} is not dispatched without the '
+                     'journal of the turns, which records its intent')
+            return
+        try:
+            _, new = journal.record_final_ci(self.cfg.repo, pr.number, workflow, head,
+                                             self.clock())
+        except JournalError as exc:
+            self.log(f'  not promoted: the intent of the final CI {workflow} is not recorded, '
+                     f'nothing dispatched: {exc}')
+            return
+        if not new:
+            self.log(f'  not promoted: the final CI {workflow} was already dispatched on '
+                     f'{head[:12]}: not sent again')
+            return
+        try:
+            self._as(DISPATCHER, RERUN).dispatch_workflow(workflow, pr.head_ref)
+        except GitHubError as exc:
+            self.log(f'  not promoted: the dispatch of the final CI {workflow} on {pr.head_ref} '
+                     f'failed or its outcome is unknown, and it is not sent again: {exc}')
+            return
+        self.log(f'  not promoted: final CI {workflow} dispatched on {pr.head_ref} at '
+                 f'{head[:12]}; the promotion waits for it')
 
     # Earlier commits of a PR read for their CI, newest first (#788).
     EARLIER_HEADS = 20
@@ -1188,7 +1291,10 @@ class MergeMixin:
                                                    pr.reviews if reviews is None else reviews)
         if not coherent:
             return None
-        by = ', '.join(f'`{key}`' for key in current['reviewers'])
+        if not self._final_ci_passed(pr, records[0]['head_sha']):
+            # The final part of the CI (#882): dispatched now, or still to pass on the head.
+            return None
+        by =', '.join(f'`{key}`' for key in current['reviewers'])
         branch, t = self.cfg.base_branch, self._merge_texts()
         revalidated = t('revalidated', branch=branch, bases=_describe_bases(
             bases, branch, self.cfg.language)) if bases else ''
@@ -1247,6 +1353,10 @@ class MergeMixin:
                 'zero_changes_requested', who=', '.join(f'`{who}`' for who in blocking)), states)
         coherent, prepared = self._checked_receipt(pr, receipt, head, None, pr.reviews)
         if not coherent:
+            return None
+        if not self._final_ci_passed(pr, head):
+            # The final part of the CI (#882), as at the other levels: dispatched now, or
+            # still to pass on the head.
             return None
         # The tests the integrity check took as renamed in place (#857): with no review, the
         # promotion names them, in its record and in its text, for the operator who merges.
@@ -1428,6 +1538,11 @@ class MergeMixin:
             title = t('readiness_suspended')
             reason = t('readiness_awaits_ci', head=approved[:12],
                        why=self._ci_why(pr.ci_expected))
+        elif approved == pr.head_sha and pr.final_ci in FINAL_NOT_RUN:
+            # The final part of the CI has not passed on the approved commit (#882).
+            title = t('readiness_suspended')
+            reason = t('readiness_awaits_final', head=approved[:12],
+                       workflow=self.cfg.ci.final_workflow)
         elif approved == pr.head_sha:
             title = t('readiness_suspended')
             reason = t('readiness_suspended_text', head=approved[:12])
@@ -1531,6 +1646,10 @@ class MergeMixin:
             # #788: none counts as a CI absent only when no CI is expected.
             return skip(f'CI is none on {head[:12]}, but one is expected: '
                         + self._ci_why(evidence, ENGLISH))
+        final, _ = self._final_ci(pr.number, head)
+        if final not in ('off', 'pass'):
+            # #882: the final part of the CI passed on the head, or no merge.
+            return skip(f'the final CI {cfg.ci.final_workflow} is {final} on {head[:12]}')
         left = open_findings(pr.reviews, pr.closures)
         if left:
             return self._escalate(pr.number, _open_findings_reason(left, self.cfg.language),
@@ -2172,6 +2291,10 @@ class MergeMixin:
         if evidence:
             # #788: the same rule as devloop's own merge.
             return refuse(t('ci_awaited', why=self._ci_why(evidence)))
+        final, _ = self._final_ci(number, head)
+        if final not in ('off', 'pass'):
+            # #882: the same rule as devloop's own merge.
+            return refuse(t('final_not_green', workflow=cfg.ci.final_workflow, ci=final))
         if self._acceptance_problems(pr):
             return refuse(t('acceptance'))
         try:

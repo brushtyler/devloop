@@ -282,6 +282,13 @@ from GitHub, so it is never waited for (#392): the fix of a PR in `agent:changes
 and aligns the branch with `main`. The ruleset of `main` still requires its checks for any merge
 on GitHub.
 
+A project can split its CI in two (#882): a quick part that runs on every head, as before, and a
+full **final part**, the workflow named by `[ci] final_workflow`, that devloop runs with
+`workflow_dispatch` only on the head that meets the conditions of its promotion, once per head.
+The PR is promoted only once that run passed; a failure is a `ci` finding as any CI failure. The
+run is on the head of the branch, not on its merge with `main` (see
+[Final part of the CI](reference.md#final-part-of-the-ci)). Without the key nothing changes.
+
 Readiness belongs to the approved commit. Every tick re-checks ready PRs:
 
 - if the head is no longer the approved commit, the approval is revoked and the PR goes back to

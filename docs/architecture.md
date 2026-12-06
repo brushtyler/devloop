@@ -49,7 +49,7 @@ The dispatcher reaches GitHub through three ports, declared in `devloop/ports.py
 |---|---|
 | `Tracker` | issues and their history, comments of issues and PRs, labels: `issues_with_label`, `open_issue_numbers`, `issues_updated_since`, `issue`, `issue_history`, `issue_comments`, `pr_comments`, `comments_since`, `labelers`, `label_events`, `labeled_events`, `edit_labels`, `comment`, `close_issue`, `edit_comment`, `ensure_label`, `repo_labels`, `rename_label` |
 | `CodeReview` | PRs and reviews: `open_prs`, `merged_prs`, `find_pr` (#362), `commit_prs` (#473), `branch_prs` (#384), `merge_state` (`clean`, `conflict` or `unknown`), `pr_head`, `pr_state`, `merge_pr`, `pr_reviews`, `create_pr`, `edit_pr_title` (#880: the title a fix gives, idempotent, outside the outbox; an unknown outcome is read back, then `GitHubUncertain`), `edit_pr_body` (#875), `submit_review` |
-| `CI` | checks of a commit: `checks` (summarized by `summarize_checks`), `check_details`, `check_runs`, `failed_log`, `job_log` (#300), `rerun_failed_jobs` (#200) |
+| `CI` | checks of a commit: `checks` (summarized by `summarize_checks`), `check_details`, `check_runs`, `failed_log`, `job_log` (#300), `rerun_failed_jobs` (#200), `dispatch_workflow` and `workflow_dispatch_runs` (#882: the final part of the CI, run with `workflow_dispatch` and read on the head) |
 
 `CI.failed_log` raises `LogUnreadable`, with the error of `gh`, when `gh` cannot read the log
 (#545): the dispatcher writes the reason to the tick log. The `GitHub` adapter runs each `gh` with

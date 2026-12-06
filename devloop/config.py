@@ -238,9 +238,16 @@ class CIPolicy:
     reviewed for ``grace_minutes`` after its push (the dispatcher's push, else the commit date):
     the CI may not have registered yet. After that it gets the full suite locally, as before,
     unless the base branch requires checks: then it waits for them up to
-    ``required_timeout_minutes`` from the push, and is escalated after."""
+    ``required_timeout_minutes`` from the push, and is escalated after.
+
+    ``final_workflow`` (#882): the file name of the workflow of the final part of the CI, such
+    as ``final.yml``, or '' (the default) for none. With it the dispatcher runs that workflow
+    with ``workflow_dispatch`` on the head that meets the conditions of its promotion (the
+    quorum's approval, or those of level 0), once per head, and promotes the head only once
+    that run passed; a ready PR whose head has no such run passed goes back to review."""
     grace_minutes: int = 5
     required_timeout_minutes: int = 30
+    final_workflow: str = ''
 
 
 @dataclass(frozen=True)
@@ -1358,15 +1365,27 @@ def parse_direction(table):
     return DirectionPolicy(issue=value)
 
 
+# The file name of a workflow, as ``[ci] final_workflow`` names it (#882): what GitHub accepts
+# in ``actions/workflows/<name>``, without a directory.
+_WORKFLOW_FILE = re.compile(r'[A-Za-z0-9_.-]+\.ya?ml', re.ASCII)
+
+
 def parse_ci(table):
     """``[ci]`` (#263): ``grace_minutes`` (0 or more) and ``required_timeout_minutes`` (at least
-    1), whole minutes."""
+    1), whole minutes; ``final_workflow`` (#882), the file name of a workflow (``name.yml`` or
+    ``name.yaml``, without a directory), or '' for none."""
     if not isinstance(table, dict):
         raise ConfigError('ci: expected a table')
-    unknown = set(table) - {'grace_minutes', 'required_timeout_minutes'}
+    unknown = set(table) - {'grace_minutes', 'required_timeout_minutes', 'final_workflow'}
     if unknown:
         raise ConfigError(f'ci: unknown keys {sorted(unknown)}')
     values = {}
+    if 'final_workflow' in table:
+        value = table['final_workflow']
+        if not isinstance(value, str) or (value and not _WORKFLOW_FILE.fullmatch(value)):
+            raise ConfigError('ci.final_workflow: expected the file name of a workflow, such as '
+                              '"final.yml", without a directory, or "" for none')
+        values['final_workflow'] = value
     for key, low in (('grace_minutes', 0), ('required_timeout_minutes', 1)):
         if key in table:
             value = table[key]
@@ -2505,7 +2524,7 @@ OVERLAY_KEYS = {
     'report': dict.fromkeys(('issue', 'interval')),
     'direction': {'issue': None},
     'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval')),
-    'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes')),
+    'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes', 'final_workflow')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
                          'interval_minutes')),
     'agent_user': dict.fromkeys(('name', 'check', 'cli_denied', 'turn_helper')),

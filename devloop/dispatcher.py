@@ -206,6 +206,17 @@ locally before its promotion (``_do_apply_review``). A request for changes made 
 was known waits for that CI in agent:changes (``changes_before_ci``): a failure joins that same
 round as a ``ci`` finding (#352, ``ci_joins_round``), without a round of its own, so that one
 fix answers both.
+
+Final part of the CI (#882, ``[ci] final_workflow``): when a head meets every condition of its
+promotion (the quorum's approval with the CI of the round passed, or those of level 0), the
+promotion runs that workflow with ``workflow_dispatch`` on the PR's branch instead
+(``_final_ci_passed``), once per repository, PR, workflow and head: the intent is recorded in the
+journal before the dispatch is sent, and never sent again (``_dispatch_final``). The snapshot
+folds the run into the checks of the head (``_fold_final_ci``): running, the approval waits as
+for a CI pending; failed, it is a ``ci`` finding as any CI failure; passed, the promotion goes
+on. Without a run ``required_timeout_minutes`` after the intent, the PR escalates
+``ci_missing``. A ready PR whose head has no run of it goes back to review, and a merge checks
+it again. Without the key nothing changes.
 """
 
 import functools
@@ -567,6 +578,14 @@ TEXTS = Catalog(
                        'one is expected: {why}. Without it there is neither promotion nor '
                        'merge, and local tests do not replace it. Check that the CI started on '
                        'the head, or run it again.'),
+        'ci_missing_final': ('On head `{head}` the final part of the CI, the workflow '
+                             '`{workflow}` that devloop ran with `workflow_dispatch`, has no run '
+                             '{minutes} minutes after the dispatch. Without it there is neither '
+                             'promotion nor merge, and devloop does not send the dispatch again '
+                             'for this head. Check that the workflow is on the branch of the PR '
+                             'and runs on `workflow_dispatch`, and that the dispatcher\'s app '
+                             'has `actions: write`; then run the workflow on the branch, or push '
+                             'a new head.'),
         'round_limit_both': 'of the supervisor or of the operator',
         'round_limit_operator': 'of the operator',
         'round_limit': ('Reached the limit of {limit} review rounds: a new round (review or '
@@ -812,6 +831,14 @@ TEXTS = Catalog(
                        'ne è attesa una: {why}. Senza di essa non ci sono né promozione né '
                        'merge, e i test locali non la sostituiscono. Verificare che la CI sia '
                        'partita sul head, o rilanciarla.'),
+        'ci_missing_final': ('Sul head `{head}` la parte finale della CI, il workflow '
+                             '`{workflow}` che devloop ha avviato con `workflow_dispatch`, non '
+                             'ha alcuna run {minutes} minuti dopo l\'avvio. Senza di essa non ci '
+                             'sono né promozione né merge, e devloop non ripete l\'avvio per '
+                             'questo head. Verificare che il workflow sia sul branch della PR e '
+                             'giri su `workflow_dispatch`, e che l\'app del dispatcher abbia '
+                             '`actions: write`; poi avviare il workflow sul branch, o pubblicare '
+                             'un nuovo head.'),
         'round_limit_both': 'del supervisore o dell\'operatore',
         'round_limit_operator': 'dell\'operatore',
         'round_limit': ('Raggiunto il limite di {limit} round di review: un nuovo round (review o '
@@ -2145,6 +2172,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         pr.check_details)
                 else:
                     pr.checks, pr.failed_checks, pr.failed_runs = self.gh.checks(pr.head_sha)
+                if self.cfg.ci.final_workflow and pr.meta:
+                    # Also with a ci finding open in agent:changes: a failed final run without
+                    # jobs must not let the round CI alone close it (#882).
+                    self._fold_final_ci(pr, read=lb.ready_to_merge in pr.labels)
                 record = rerun_of(pr.reruns, pr.head_sha)
                 if pr.checks == 'fail' and record is not None:
                     details = (pr.check_details if pr.check_details is not None
@@ -2160,7 +2191,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     self.log(f'  PR #{pr.number}: no CI expected on {pr.head_sha[:12]}: it '
                              f'conflicts with {self.cfg.base_branch}, and GitHub runs no '
                              'pull_request workflow on it')
-                elif pr.meta and lb.review in pr.labels and pr.checks == 'none':
+                elif (pr.meta and lb.review in pr.labels and pr.checks == 'none'
+                      and not pr.ci_missing):
                     # With any local_tests: local tests do not replace a CI expected (#788).
                     pr.ci_wait, pr.ci_missing = self._ci_wait(pr)
                 elif pr.meta and lb.ready_to_merge in pr.labels and pr.checks == 'none':
@@ -2322,6 +2354,35 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         supervised=self._supervised_items(prs),
                         conclaves=self._conclave_items(prs),
                         advisories=self._advisory_items(prs))
+
+    def _fold_final_ci(self, pr, read):
+        """The final part of the CI on the head of ``pr`` (#882, ``_final_ci``) into its
+        checks: ``pr.final_ci``, and a run pending (or dispatched and not started yet) makes
+        the checks ``pending``, a failed one ``fail``, with the workflow among the failed
+        checks and its run among the failed runs, so that it becomes a ``ci`` finding as any
+        failure. Without a run ``required_timeout_minutes`` after its dispatch, a PR in
+        agent:review escalates ``ci_missing``. Without ``read`` (a PR not ready) the runs are
+        read only once the dispatch of the head is recorded: before, the promotion dispatches
+        it."""
+        workflow = self.cfg.ci.final_workflow
+        state, run = self._final_ci(pr.number, pr.head_sha, read=read)
+        pr.final_ci = state
+        if state == 'pending' and pr.checks in ('pass', 'none'):
+            self.log(f'  PR #{pr.number}: final CI {workflow} pending on {pr.head_sha[:12]}')
+            pr.checks = 'pending'
+        elif state == 'fail':
+            self.log(f'  PR #{pr.number}: final CI {workflow} failed on {pr.head_sha[:12]} '
+                     f'(run {run["id"]})')
+            if workflow not in pr.failed_checks:
+                pr.failed_checks = [*pr.failed_checks, workflow]
+            if str(run['id']) not in pr.failed_runs:
+                pr.failed_runs = sorted({*pr.failed_runs, str(run['id'])})
+            pr.checks = 'fail'
+        elif state == 'missing' and self.cfg.labels.review in pr.labels:
+            self.log(f'  PR #{pr.number}: no run of the final CI {workflow} on '
+                     f'{pr.head_sha[:12]} [ci] required_timeout_minutes = '
+                     f'{self.cfg.ci.required_timeout_minutes} after its dispatch')
+            pr.ci_missing = [workflow]
 
     def _pushed(self, commit):
         """Record the push time of ``commit`` for the CI waiting window (#263)."""
@@ -5202,6 +5263,18 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         lb = self.cfg.labels
         if self.gh.pr_head(pr.number) != pr.head_sha:
             self.log('  head moved since the snapshot; retrying next tick')
+            return
+        if pr.final_ci == 'missing':
+            # The final part of the CI dispatched on the head, without a run since (#882).
+            if self._final_ci(pr.number, pr.head_sha)[0] != 'missing':
+                self.log(f'  a run of the final CI appeared on {pr.head_sha[:12]}; retrying '
+                         'next tick')
+                return
+            self._escalate(pr.number, TEXTS.texts(self.cfg.language)(
+                               'ci_missing_final', head=pr.head_sha[:12],
+                               workflow=self.cfg.ci.final_workflow,
+                               minutes=self.cfg.ci.required_timeout_minutes),
+                           remove=[lb.review], cls='ci_missing')
             return
         if self.gh.checks(pr.head_sha)[0] != 'none':
             self.log(f'  CI appeared on {pr.head_sha[:12]}; retrying next tick')
