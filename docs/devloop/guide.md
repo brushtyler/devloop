@@ -19,7 +19,7 @@ plans the next steps and runs them. A crashed tick is resumed by the next one.
 |---|---|---|
 | Start | A trusted user adds `agent:ready` to an issue (or the [supervisor](#labels-from-the-supervisor), on an issue of a trusted user or of a devloop app; with `[roles.coordinator]` only on an issue the coordinator authorized with `/devloop authorize` for its current text, [#607](#authorization-by-the-coordinator)) | `agent:working`; the implementer works in a fresh worktree |
 | Implement | Changes made and [local tests](reference.md#local-tests) pass | Dispatcher commits, pushes `agent/issue-<n>`, opens a PR labelled `agent:review`; the PR points out the [generated files](reference.md#generated-files-in-the-commits) of the commit, such as `__pycache__/`, without leaving them out; the local tests and the turns run with `PYTHONDONTWRITEBYTECODE=1`, so a tracked bytecode is not rewritten (#660) |
-| CI | Checks pending | The review does not wait for them (#271); failing checks become a review round sent back as `agent:changes`, unless no failed test module is pertinent to the PR: then the failed jobs are re-run once, without a round (see [CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr)) |
+| CI | Checks pending | The review does not wait for them (#271); failing checks become a review round sent back as `agent:changes`, unless no failed test module is pertinent to the PR: then the failed jobs are re-run once, without a round (see [CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr)), or every failed job never ran: then a `ci_infrastructure` escalation, without a round (see [CI failures of the infrastructure](#ci-failures-of-the-infrastructure)) |
 | Review | CI pending, passed or absent, not failed (absent CI with `local_tests` other than `full`: the full suite first runs locally, except within the [window of a new head](reference.md#ci-of-a-new-head) or with a [CI expected](reference.md#ci-of-a-new-head), see [Local tests](reference.md#local-tests)) | The dispatcher computes the PR's [review level](reference.md#review-level-and-policy-receipt); at level 1 a **different** agent posts a structured verdict (see [Structured review](protocol.md#structured-review)), at level 2 two [independent reviewers](reference.md#level-2-two-independent-reviewers) do, one per action, and their verdicts are applied together |
 | Fix | `agent:changes`, or a [`/devloop fix`](#fix-requested-by-the-operator-or-the-supervisor) command on a PR in `agent:review` or `agent:changes` | The implementer fixes or disputes every open finding of the round, and applies the requests of the command, then back to `agent:review` |
 | Sync | A PR in `agent:review` or `agent:ready-to-merge` conflicts with `main` | The implementer resolves the conflicts of a merge of `origin/main`; the dispatcher pushes the merge commit, back to `agent:review` (see [Conflicts with `main`](protocol.md#conflicts-with-main)) |
@@ -1897,6 +1897,7 @@ next to the review; one for the trust policy gets none (#434, see
 | `push_failed` | The push of the branch of an implementation, a fix or a sync that failed twice for a [transient error of GitHub](#transient-errors-of-the-push) (a 5xx answer, a connection lost): the commits of the turn are kept for a retry | No |
 | `merged_issue` | An open issue in `agent:ready` that a merged devloop PR already resolved ([Closing the issue](#closing-the-issue)) | No |
 | `prerequisite` | A failed readiness check whose gaps all name a missing prerequisite, or an implementer that stopped for one, without the number of its issue ([Missing prerequisites](#missing-prerequisites)): the supervisor adds the "blocked by" and answers `/devloop retry` | No |
+| `ci_infrastructure` | The CI of a PR's head failed for the infrastructure, not for the code: every failed job never started or ran no step ([CI failures of the infrastructure](#ci-failures-of-the-infrastructure)); no `ci` finding, no round, and the PR resumes by itself when the CI of the same head runs again | No |
 | `round_grantable` | The limit of review rounds, with `[delegations] rounds` on and every condition of [granting a round](#granting-a-review-round) verified: the supervisor may grant one more | No |
 | `round_limit` | The limit of review rounds, when the supervisor may not grant another one | Yes |
 | `operator_decision` | A readiness check with an `operator_decision` or `tool_unavailable` gap, or a split | Yes |
@@ -2132,10 +2133,54 @@ the class does not admit (`accept-defaults` or `decide` on a tool failure, `retr
 `grant-round` on anything but `round_grantable`, `grant-budget` on anything but
 `budget_grantable`, `rereview` on anything but the `tool_failure` of a PR's review) is refused
 and the escalation stays with the supervisor. The answer lists the commands that apply to the
-escalation (`retry` for `tool_failure`, `sync_failed`, `push_failed` and `prerequisite`, `accept-defaults` and `decide` for
+escalation (`retry` for `tool_failure`, `sync_failed`, `push_failed`, `prerequisite` and `ci_infrastructure`, `accept-defaults` and `decide` for
 `preflight_default`, `grant-round` for `round_grantable`, `grant-budget` for `budget_grantable`,
 none of them for an input changed since, `escalate` always) and the manual steps without the
 supervisor.
+
+#### CI failures of the infrastructure
+
+A CI can fail without running the code of the PR: jobs that never started, with no runner or no
+step run, or stopped by GitHub for a limit of the account (#879). Such a failure is no defect of
+the code, and the [re-run of the failures not pertinent to the
+PR](reference.md#ci-failures-not-pertinent-to-the-pr) does not apply to it: its logs name no
+failed test module. The rule, the operator's decision on the issue: the CI failure of a head is
+of the infrastructure only when **every** failed check of that head is a GitHub Actions job with
+conclusion `startup_failure`, or one whose data, read with the API (`actions/jobs/<id>`), show
+that it completed without a runner or without running any step (a step skipped or still queued
+did not run). A `cancelled` job counts only when it meets one of these conditions too; a job
+cancelled for a newer head is ignored as before, since the dispatcher reads the CI of the
+current head. A failed check that is not such a job, such as a commit status, one job that ran
+a step, or a job whose data cannot be read make the failure one of the code, as before: a `ci`
+finding.
+
+Such a failure opens no `ci` finding and counts no review round, at the round limit too, where
+it does not become a `round_limit`. The PR gets an escalation of class `ci_infrastructure`,
+non-critical: to the supervisor in `"auto"` (under the conditions of **Routing** above), to the
+operator otherwise. Its comment names the failed jobs and why each one counts, and gives the
+text of their annotations (`check-runs/<id>/annotations`, read with the `checks: read` of the
+dispatcher's app), where GitHub writes the cause, such as an account locked; when they cannot
+be read it says so. The escalation records the head and the label the PR resumes from
+(`agent:review`, or `agent:changes` for a fix waiting for the CI).
+
+- **When the CI of the same head runs again** (a re-run from GitHub, once the cause is solved)
+  the PR resumes by itself, without `/devloop grant-round` and without a command: as soon as
+  that CI is pending, passed, or failed no longer for the infrastructure, the dispatcher edits
+  the comment of the escalation, whose record gets `resumed` and concludes it, writes a
+  comment, removes `agent:needs-supervisor` (or the `agent:needs-operator` of its own
+  escalation) and gives the PR back its label. A new failure of the code then becomes its `ci`
+  finding, as any other. A head moved since the escalation does not resume it, and a concluded
+  escalation resumes nothing more: a label put back by hand later, on the same head too, stays.
+  An escalation the PR moved on from is concluded the same way: a `/devloop retry` applied (or
+  another command applied), or a review, fix or sync after it.
+- **The supervisor** may only check it again, with `/devloop retry`, which gives the PR back its
+  label at once (a CI still failing for the infrastructure escalates again, still without a
+  round, within the `MAX_RETRIES` of the head), or hand it to the operator with `/devloop
+  escalate <reason>`. Handed to the operator, the PR no longer resumes by itself: it is the
+  operator's.
+- **The operator**, when the escalation went to the operator directly, may retry it as any
+  escalation that records its step ([Commands on escalations to the
+  operator](#commands-on-escalations-to-the-operator)).
 
 #### Granting a review round
 
@@ -2517,7 +2562,7 @@ no command applies, and the answer gives the manual steps. The commands valid th
   key of its input. Every escalation of a failed agent, `gh` or git step (`tool_failure`,
   `failure`, `untrusted`, `push_failed`) and of a sync with conflicts that failed (`sync_failed`,
   `sync_sensitive`, `tool_failure`) records it, also when it goes to the operator; so do `supervisor_escalated` and `supervisor_refused`
-  of a `tool_failure`, `sync_failed`, `push_failed`, `prerequisite` or `budget_grantable` escalation, which keep the step of
+  of a `tool_failure`, `sync_failed`, `push_failed`, `prerequisite`, `ci_infrastructure` or `budget_grantable` escalation, which keep the step of
   the supervisor's escalation. Their comment says that `/devloop retry` applies. An issue whose readiness check
   failed this way keeps `agent:ready`, so that the check can run again. The
   class may be critical: a retry runs the step again and bypasses none of its checks. The
