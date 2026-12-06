@@ -1702,7 +1702,8 @@ command. So does a `command-malformed` record (#899), the answer to the comments
 user in person or of the supervisor's identity whose first line almost writes one of their
 commands of a PR, such as `/devloop operator-step done`, `/devloop rereview` or `/devloop fix`,
 without the form it accepts ([Commands almost in their form](guide.md#commands-almost-in-their-form)):
-`comments`, the ids of the comments it answers, each once; it applies nothing. `trusted_users`
+`comments`, the ids of the comments it answers, each once; it applies nothing, and the reader of
+`/devloop reconcile` no longer answers a comment it names. `trusted_users`
 stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose
 labels count are the supervisor's, on the issues described in

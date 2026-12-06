@@ -2,7 +2,8 @@
 
 A comment of a trusted user or of the supervisor whose first line almost writes a command of a
 PR in the form devloop accepts (``/devloop operator-step done``, ``/devloop rereview``,
-``/devloop fix``, ``/devloop hold``, the commands of an escalation) applies nothing, as before,
+``/devloop fix``, ``/devloop hold``, ``/devloop finding``, ``/devloop veto``, ``/devloop
+reconcile``, the commands of an escalation) applies nothing, as before,
 and is answered once on the PR with the form accepted, also while the PR waits for the
 operator. The escalation of a reviewer's
 ``needs_operator`` says how to resume, and the same verdict applied again on the same head,
@@ -12,16 +13,21 @@ without a request for a new review, says that ``/devloop rereview`` is missing.
 import unittest
 
 from devloop import commandform, markdown, operatorstep
+from devloop.conclave import veto_command
 from devloop.context import REREVIEW_COMMAND, requests_rereview
-from devloop.planning import Action, plan
-from test_devloop import CFG, norm, raw_review
+from devloop.journal import reconcile_command
+from devloop.planning import Action, Snapshot, plan
+from devloop.review import finding_commands
+from test_devloop import CFG, norm, pr, raw_review
 from test_devloop_fix_command import REV_NAME, Case, header
 from test_devloop_merge import AUTO, SUPERVISOR_LOGIN, records
+import test_devloop_journal as journal_tests
 import test_devloop_operator_step as operator_step_tests
 from test_devloop_operator_step import DONE, OPERATOR, READY, STEP
 from test_devloop_quorum import Quorum
 
 ANSWER = 'command_malformed'
+TURN = 'turn-3-0a1b2c3d'
 
 
 def escalations(gh):
@@ -108,6 +114,55 @@ class NearMissTests(unittest.TestCase):
                      f'{DONE}: fatto', DONE, '/devloop fix correggi x'):
             with self.subTest(body=body):
                 self.assertIsNone(commandform.near_miss(body, supervisor))
+
+    def test_the_finding_the_veto_and_the_reconciliation(self):
+        # #899, R2-1: before, devloop logged them or ignored them in silence.
+        user = commandform.forms()
+        supervisor = commandform.forms(supervisor=True)
+        finding = '/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>'
+        withdrawal = '/devloop finding <round/reviewer/ID> withdrawn <reason>'
+        reconcile = '/devloop reconcile <turn> <outcome>'
+        cases = {
+            '/devloop veto: annulla la decisione': '/devloop veto [<reason>]',
+            '/devloop veto, annulla': '/devloop veto [<reason>]',
+            '/devloop finding: 1/codex/R1-1 withdrawn motivo': finding,
+            '/devloop finding': finding,
+            '/devloop finding 1/codex/R1-1 chiuso motivo': finding,
+            '/devloop finding 1/codex/R1-1 withdrawn': finding,
+            f'/devloop reconcile: {TURN} failed\nNota.': reconcile,
+            f'/devloop reconcile {TURN} failed': reconcile,
+            f'/devloop reconcile {TURN}\nNota.': reconcile,
+            f'/devloop reconcile {TURN} uncertain\nNota.': reconcile,
+        }
+        for body, form in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(commandform.near_miss(body, user), form)
+        # The forms accepted do not change.
+        for body in ('/devloop veto', '/devloop veto annulla la decisione',
+                     '/devloop finding 1/codex/R1-1 withdrawn motivo',
+                     '/devloop finding 1/codex/R1-1 resolved motivo\nAltro.',
+                     f'/devloop reconcile {TURN} failed\nNota.',
+                     header() + f'\n/devloop reconcile {TURN} returned\nNota.'):
+            with self.subTest(body=body):
+                self.assertIsNone(commandform.near_miss(body, user))
+        self.assertIsNotNone(veto_command('/devloop veto'))
+        self.assertIsNone(veto_command('/devloop veto: annulla la decisione'))
+        self.assertEqual(finding_commands('/devloop finding: 1/codex/R1-1 withdrawn motivo'),
+                         [('/devloop finding: 1/codex/R1-1 withdrawn motivo', None)])
+        self.assertIsNone(reconcile_command(f'/devloop reconcile: {TURN} failed\nNota.'))
+        # The supervisor only withdraws a finding (#820), and neither vetoes nor reconciles.
+        self.assertEqual(commandform.near_miss('/devloop finding: 1/codex/R1-1 withdrawn x',
+                                               supervisor), withdrawal)
+        self.assertEqual(commandform.near_miss('/devloop finding 1/codex/R1-1 resolved x',
+                                               supervisor), withdrawal)
+        for body in ('/devloop finding 1/codex/R1-1 withdrawn x', '/devloop veto: annulla',
+                     f'/devloop reconcile: {TURN} failed\nNota.'):
+            with self.subTest(body=body, supervisor=True):
+                self.assertIsNone(commandform.near_miss(body, supervisor))
+        # A reconciliation with its name in its form but malformed parts: its reader reads it.
+        self.assertTrue(commandform.reconcile_parts(f'/devloop reconcile {TURN} failed'))
+        self.assertFalse(commandform.reconcile_parts(f'/devloop reconcile: {TURN} failed'))
+        self.assertFalse(commandform.reconcile_parts(f'/devloop reconcile {TURN} failed\nN.'))
 
     def test_the_answer_names_each_comment_and_its_form(self):
         found = [{'comment': 7, 'by': 'brushtyler', 'form': DONE},
@@ -239,6 +294,90 @@ class OtherCommandTests(Case):
         d._do_command_malformed(snap.prs[0])
         self.assertEqual(records(self.gh, 'command-malformed'), [{'comments': [hold, fix]}])
         self.assertEqual(d.snapshot().prs[0].malformed_commands, [])
+
+    def test_a_veto_a_finding_and_a_reconciliation_not_in_their_form_are_answered(self):
+        # #899, R2-1: before, the veto was ignored and the finding only logged, in silence.
+        d = self.make(cfg=AUTO)
+        self.approve()
+        veto = self.gh.say('brushtyler', '/devloop veto: annulla la decisione')
+        finding = self.gh.say('brushtyler', '/devloop finding: 1/codex/R1-1 withdrawn motivo')
+        reconcile = self.gh.say('brushtyler', f'/devloop reconcile: {TURN} failed\nNota.')
+        withdrawal = self.gh.say(SUPERVISOR_LOGIN, '/devloop finding 1/codex/R1-1 resolved x')
+        snap = d.snapshot()
+        # Nothing applied, as before.
+        self.assertIsNone(snap.prs[0].veto)
+        self.assertEqual(snap.prs[0].commands, [])
+        self.assertEqual(d._veto_commands(self.gh.issue_comments(100), 100), [])
+        self.assertEqual(snap.prs[0].malformed_commands, [
+            {'comment': veto, 'by': 'brushtyler', 'form': '/devloop veto [<reason>]'},
+            {'comment': finding, 'by': 'brushtyler',
+             'form': '/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>'},
+            {'comment': reconcile, 'by': 'brushtyler',
+             'form': '/devloop reconcile <turn> <outcome>'},
+            {'comment': withdrawal, 'by': SUPERVISOR_LOGIN,
+             'form': '/devloop finding <round/reviewer/ID> withdrawn <reason>'}])
+        self.assertIn(ANSWER, [a.kind for a in d.tick()])
+        self.assertEqual(records(self.gh, 'command-malformed'),
+                         [{'comments': [veto, finding, reconcile, withdrawal]}])
+        answer = next(b for _, b in self.gh.comments
+                      if markdown.read_marker(b, 'command-malformed'))
+        self.assertIn(f'- il commento {veto} di `brushtyler`: la forma è '
+                      '`/devloop veto [<reason>]`', answer)
+        self.assertNotIn(ANSWER, [a.kind for a in d.tick()])
+        self.assertEqual(len(records(self.gh, 'command-malformed')), 1)
+
+
+class ReconcileTests(unittest.TestCase):
+    """A ``/devloop reconcile`` with its name in its form but malformed parts on the PR of a
+    work with an uncertain turn (#899, R2-1): its reader answers it while the turn waits, the
+    dispatcher when none does, never both."""
+
+    setUp = journal_tests.DispatcherJournalTests.setUp
+    make = journal_tests.DispatcherJournalTests.make
+    journal = journal_tests.DispatcherJournalTests.journal
+    crashed_implementation = journal_tests.DispatcherJournalTests.crashed_implementation
+    reconcile = journal_tests.DispatcherJournalTests.reconcile
+
+    def answers(self, number):
+        found = [markdown.read_marker(c['body'], 'command-malformed')
+                 for c in self.gh.thread.get(number, [])]
+        return [r for r in found if r is not None]
+
+    def refusals(self, number):
+        return [c for c in self.gh.thread.get(number, [])
+                if 'Riconciliazione non applicata' in c['body']]
+
+    def test_the_reader_answers_it_while_a_turn_waits_and_the_near_miss_is_not_repeated(self):
+        d = self.crashed_implementation()
+        (turn,) = self.journal().turns()
+        wrong = self.reconcile(100, f'/devloop reconcile {turn} failed')
+        self.assertEqual(d._malformed_commands(self.gh.issue_comments(100)), [
+            {'comment': wrong, 'by': 'brushtyler', 'form': '/devloop reconcile <turn> <outcome>'}])
+        # The reader runs after the snapshot, in the same tick: it refuses and answers.
+        snap = Snapshot(prs=[pr()], ready_issues=[], working_issues=[])
+        d._reconcile_turns(snap, dry_run=False)
+        self.assertEqual(len(self.refusals(100)), 1)
+        self.assertEqual(d._malformed_commands(self.gh.issue_comments(100)), [])
+        d._do_command_malformed(pr())
+        self.assertEqual(self.answers(100), [])
+        self.assertIn('  the commands not in their form were answered since the snapshot',
+                      self.logs)
+
+    def test_answered_as_a_near_miss_its_reader_does_not_answer_it_again(self):
+        d = self.crashed_implementation()
+        (turn,) = self.journal().turns()
+        wrong = self.reconcile(100, f'/devloop reconcile {turn}\nNota.')
+        d._do_command_malformed(pr())
+        self.assertEqual(self.answers(100), [{'comments': [wrong]}])
+        snap = Snapshot(prs=[pr()], ready_issues=[], working_issues=[])
+        d._reconcile_turns(snap, dry_run=False)
+        self.assertEqual(self.refusals(100), [])
+        self.assertIsNone(self.journal().turns()[turn]['reconciled'])
+        # In its form, the reconciliation applies as before.
+        self.reconcile(100, f'/devloop reconcile {turn} failed\nUcciso dopo il push.')
+        d._reconcile_turns(snap, dry_run=False)
+        self.assertEqual(self.journal().turns()[turn]['reconciled']['outcome'], 'failed')
+        self.assertEqual(d._malformed_commands(self.gh.issue_comments(100)), [])
 
 
 class ReviewerDecisionTests(Quorum):

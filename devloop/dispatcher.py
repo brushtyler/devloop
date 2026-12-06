@@ -280,7 +280,8 @@ from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlock
 from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
                      parse_branch)
 from .localtests import environment_print, module_command, reusable, select_modules
-from .markdown import (UNKNOWN_VERSION, carries_record, devloop_version, dispatcher_header,
+from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
+                       dispatcher_header,
                        publishable, read_marker,
                        render_authorize, render_cycle, render_escalation, render_operator_merge,
                        render_prerequisite,
@@ -4447,8 +4448,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                                   if pr.issue == issue]
         for number in dict.fromkeys(numbers):
             try:
-                for comment in self.gh.issue_comments(number):
-                    self._reconcile_comment(number, comment, dry_run)
+                comments = self.gh.issue_comments(number)
+                # A command the dispatcher already answered as malformed (#899, a
+                # ``command-malformed`` record, written while no turn waited) is not answered
+                # again here.
+                answered = {i for _, record in self._dispatcher_records(comments,
+                                                                        COMMAND_MALFORMED)
+                            for i in record['comments']}
+                for comment in comments:
+                    if comment_ref(comment) not in answered:
+                        self._reconcile_comment(number, comment, dry_run)
             except GitHubError as exc:
                 self.log(f'  reconciliations on #{number} not checked: {exc}')
 

@@ -1858,23 +1858,29 @@ as before (#899). The commands, with the form devloop shows:
 - of a trusted user: `/devloop operator-step done` and `/devloop rereview`, with nothing else
   on the line ([Resuming after a `needs_operator`
   verdict](#resuming-after-a-needs_operator-verdict-without-code-changes)), `/devloop fix
-  <request>`, and the commands of an escalation, such as `/devloop retry` or `/devloop decide
-  <text>`;
-- of the supervisor: `/devloop fix <request>`, its `/devloop rereview <reason>` and the other
-  commands of an escalation; it confirms no actions of the operator;
+  <request>`, `/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`, `/devloop
+  veto [<reason>]`, `/devloop reconcile <turn> <outcome>`, with the note in the lines below,
+  and the commands of an escalation, such as `/devloop retry` or `/devloop decide <text>`;
+- of the supervisor: `/devloop fix <request>`, `/devloop finding <round/reviewer/ID> withdrawn
+  <reason>`, its `/devloop rereview <reason>` and the other commands of an escalation; it
+  confirms no actions of the operator, and neither vetoes nor reconciles;
 - of both, only with `[merge] mode = "auto"`: `/devloop hold <reason>` and `/devloop release`.
 
 For example `/devloop operator-step done: the workflow is not needed` or `/devloop rereview
 decided`, with text on the same line, `/devloop fix: rename x`, `/devloop hold` without a
-reason, or the supervisor's `/devloop rereview: quotas restored`. devloop answers it once on the
+reason, `/devloop veto: void the decision`, `/devloop finding: 1/codex/R1-1 withdrawn why`, or
+the supervisor's `/devloop rereview: quotas restored`. devloop answers it once on the
 PR (`command-malformed` record): the comment, the form accepted, and why nothing was applied.
 It does so also while the PR waits in `agent:needs-operator` or `agent:needs-supervisor`, where
 it applies nothing else. To apply the command, write it again in a new comment, in that form.
 The forms accepted, and who may write each command, do not change. A command of an escalation
 that its reader already answers, such as one without its text (`missing_text`), is not answered
-twice. The comments of the coordinator and of the apps are not answered, nor the commands
-outside these lists, such as `/devloop finding`, `/devloop veto` and `/devloop reconcile`, which
-their own readers handle.
+twice. A `/devloop reconcile` with its name in its form but a turn, an outcome or the note
+missing or not valid is answered once too: by its reader, which refuses it while an uncertain
+turn waits ([turn journal](protocol.md#turn-journal)), otherwise by this answer, and then its
+reader no longer answers it. Only the thread of the PR is read: a command almost in its form
+written on an issue, such as a `/devloop veto` or `/devloop approve`, is not answered. The
+comments of the coordinator and of the apps are not answered either.
 
 ### Holding a merge
 

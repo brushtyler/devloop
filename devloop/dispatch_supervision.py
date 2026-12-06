@@ -28,7 +28,7 @@ from .operatorstep import declared as declared_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import REWRITTEN as OPERATOR_STEP_REWRITTEN
 from .commandform import forms as command_forms
-from .commandform import near_miss
+from .commandform import near_miss, reconcile_parts
 from .markdown import (COMMAND_MALFORMED, FIX_IGNORED, carries_record, operator_retry_text,
                        preflight_resume, read_marker, render_command_malformed,
                        render_escalation, render_fix_ignored, render_supervision, resume_text)
@@ -3185,7 +3185,8 @@ class SupervisionMixin:
     def _malformed_commands(self, comments):
         """The comments of ``comments`` whose first line almost writes a command of a PR in
         the form devloop accepts (#899, ``commandform.near_miss``), such as ``/devloop
-        operator-step done: …``, ``/devloop fix: …`` or ``/devloop hold`` without a reason, and
+        operator-step done: …``, ``/devloop fix: …``, ``/devloop veto: …`` or ``/devloop hold``
+        without a reason, and
         that no ``command-malformed`` record of the dispatcher answered yet: ``{comment, by,
         form}``, oldest first, ``form`` the form accepted. Only the comments of a trusted user
         in person (``_confirms_operator_step``), with its commands, and of the supervisor's
@@ -3210,9 +3211,25 @@ class SupervisionMixin:
             else:
                 continue
             form = near_miss(body, commands)
+            if form is not None and reconcile_parts(body) and self._reconcile_refused(ident):
+                # A reconciliation with malformed parts its own reader refused and answered
+                # while a turn waited (``_reconcile_turns``): not answered twice.
+                continue
             if form is not None:
                 found.append({'comment': ident, 'by': login, 'form': form})
         return found
+
+    def _reconcile_refused(self, ident):
+        """Whether the ``/devloop reconcile`` of comment ``ident`` was refused, and answered,
+        by its reader (#362), or the journal cannot say: it is then not answered here, until
+        a later tick reads the journal."""
+        if self.ledger is None:
+            return False
+        try:
+            return self.ledger.journal.handled(ident)
+        except JournalError as exc:
+            self.log(f'  the reconciliation of comment {ident} not checked: {exc}')
+            return True
 
     def _do_command_malformed(self, pr):
         """Answer on ``pr``, once, the commands a trusted user wrote almost in the form devloop
