@@ -285,7 +285,9 @@ utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso co
    `config.local.toml.role-<ora UTC>-<azione>-<ruolo>.bak`, con il suo proprietario e il suo modo,
    e cambia sul posto `name`, `kind`, `provider` (per default `anthropic` per claude, `openai` per
    codex) e `model` di `[roles.<ruolo>]`; il resto dell'overlay, commenti compresi, non cambia, e
-   la modifica si verifica rileggendolo;
+   la modifica si verifica rileggendolo. L'overlay nuovo si scrive in un temporaneo accanto, con
+   il proprietario, il modo e l'ACL di quello di prima, comprese le voci che danno la lettura agli
+   utenti dei ruoli (#885); se una delle tre copie non riesce, il comando esce senza modifiche;
 3. riavvia il servizio del progetto come `systemctl stop` + `start`: lo stop aspetta che devloop
    finisca il tick e le azioni in corso, senza interromperle; poi controlla che sia attivo. Durante
    la pausa dell'operatore il servizio resta fermo, e legge l'overlay nuovo alla ripresa. Il
@@ -363,7 +365,8 @@ Sono due cose diverse:
   contiene, con `--cli` e `--model` che ne cambiano solo `name`, `kind`, `provider` e `model` (le
   altre chiavi, come `max_merges_per_day`, restano come erano; senza copia, le sole quattro
   chiavi, e servono `--cli` e `--model`), riavvia il servizio, avvia la sessione aspettando il
-  primo battito e avvisa il supervisore che il coordinamento torna condiviso. Valgono solo per il
+  primo battito e avvisa il supervisore che il coordinamento torna condiviso. Come `role switch`,
+  riscrivono l'overlay conservandone proprietario, modo e ACL (#885). Valgono solo per il
   coordinatore: un progetto senza il supervisore non c'è. Togliere la tabella a mano resta
   possibile, ma il comando è la via raccomandata.
 

@@ -7468,8 +7468,9 @@ fi
         - ``systemctl stop`` waits for the simulated action (``self.action``, "running") to end
           and says how it found it; ``is-active`` fails with ``self.tmp/inactive``."""
         self.roles_project(name)
-        # The real chown (the overlay keeps its owner, the user of the tests) and mkdir.
-        for real in ('chown', 'mkdir'):
+        # The real chown (the overlay keeps its owner, the user of the tests), setfacl (and its
+        # ACL, #885) and mkdir.
+        for real in ('chown', 'setfacl', 'mkdir'):
             (self.bin / real).unlink()
         self.box = self.rest.parent
         for sub in ('heartbeat', 'to-supervisor/done', 'to-coordinator/done', 'to-operator/done'):
@@ -7947,6 +7948,51 @@ esac''')
         done = self.role('disable', 'coordinator')
         self.assertEqual(done.returncode, 2)
         self.assertIn('dopo devloop --project widget resume, ripetere', done.stderr)
+
+    def test_role_disable_enable_and_switch_keep_the_acl_of_the_overlay(self):
+        # #885: the rewrite of the overlay copied only its owner and mode, and lost the ACL
+        # entry that lets the users of the roles read it: supervisor-token.py then failed.
+        getfacl, setfacl = shutil.which('getfacl'), shutil.which('setfacl')
+        if getfacl is None or setfacl is None:
+            self.skipTest('getfacl or setfacl is not installed (package acl)')
+        self.role_project()
+        (self.bin / 'getfacl').unlink(missing_ok=True)  # the real one, as setfacl
+        if subprocess.run([setfacl, '-m', f'u:{ME}:r--', str(self.overlay)],
+                          capture_output=True).returncode != 0:
+            self.skipTest('the file system of the temporary directory has no ACLs')
+
+        def acl():
+            return subprocess.run([getfacl, '-p', '--omit-header', str(self.overlay)],
+                                  capture_output=True, text=True, check=True).stdout
+
+        before = acl()
+        self.assertIn(f'user:{ME}:r--', before)
+        done = self.role('disable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
+        self.assertEqual(acl(), before)
+        done = self.role('enable', 'coordinator')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
+        self.assertEqual(acl(), before)
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.table('supervisor')['kind'], 'codex')
+        self.assertEqual(acl(), before)
+
+    def test_role_disable_without_the_acl_of_the_overlay_changes_nothing(self):
+        # #885: a copy of the ACL that fails stops the command as chown and chmod do.
+        self.role_project()
+        self.shim('getfacl', f'echo "user::rw-"\necho "user:{ME}:r--"\necho "group::---"\n'
+                             'echo "mask::r--"\necho "other::---"')
+        self.shim('setfacl', 'echo "setfacl: operazione non permessa" >&2\nexit 1')
+        done = self.role('disable', 'coordinator')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("l'overlay non si cambia", done.stderr)
+        self.assertIn('resta com', done.stderr)
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
+        self.assertEqual(list(self.state_dir.glob('.config.local.toml.role-*')), [])
+        self.assertEqual(self.mutating_calls(), [])
 
     def test_role_enable_with_cli_and_model_keeps_the_rest_of_the_saved_table(self):
         # Finding R1-3 of PR #772: enable restores the table disable saved, and --cli and
