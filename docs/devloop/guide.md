@@ -1197,6 +1197,16 @@ Two checks of the prompt end in a `default_available` gap with its default (#823
   verify gets the default of #810: the tests of the PR cover the properties and the simulated
   verdicts, and the real verification is a `host_step` or an `operator_step` the PR declares.
 
+**How to write the acceptance criteria.** devloop reads them from the first section whose
+heading is "Criteri di accettazione" or "Acceptance criteria", one criterion per item of a
+checkbox list (`- [ ]`), of a numbered list (`1.`, `1)`) or, when the section has neither, of a
+bullet list (`-`, `*`, `+`, #878). Indented lines and nested bullets continue the item above
+them; with a checkbox or numbered item in the section, plain bullets and text are not criteria.
+A section from which devloop recognises no criterion, only text for example, is a
+`default_available` gap that devloop adds to the check itself, with the default "the items of the
+section, one per criterion": accept it, or rewrite the section as a list. The full rules are in
+[Acceptance criteria coverage](protocol.md#acceptance-criteria-coverage).
+
 A decision that an ADR on `main` records as taken by the operator ("Decise dall'operatore") counts
 as an operator decision for the issues that cite it (#367): `docs/adr/` is in
 `operator_only_paths`, so it reaches `main` only through the operator's merge. A point the ADR

@@ -9,6 +9,7 @@ recording of its outcome (``_publish_preflight``) and the check itself (``_do_pr
 from here, not re-exported by ``devloop/dispatcher.py``.
 """
 
+from .acceptance import criteria_gap
 from .agents import AgentError
 from .apps import DISPATCHER, ISSUE_COMMENT
 from .context import (APPROVE_COMMAND, _render_issue_comments, _template, _worktree_left,
@@ -40,7 +41,8 @@ PREFLIGHT_CLASSES = ('operator_decision', PREFLIGHT_DEFAULT)
 # ``authorized_gap``: the same gap on any other issue not opened by a trusted user, such as the
 # supervisor's, with ``[roles.coordinator]`` (#607): the coordinator's authorization does not
 # queue it. Both say that the operator admits it with ``agent:ready`` or with ``/devloop
-# approve`` (#644).
+# approve`` (#644). ``criteria_gap`` and ``criteria_default``: the gap, with its default, of a
+# section of acceptance criteria from which no criterion is recognised (#878, ``criteria_gate``).
 GAP_TEXTS = Catalog(
     en={
         'trust_question': 'Do you approve the change to the trust policy described here?',
@@ -56,6 +58,14 @@ GAP_TEXTS = Catalog(
                            'if the coordinator authorized it, only the operator admits it, by '
                            'adding `agent:ready` again in person or by approving the change on '
                            'the issue with `/devloop approve`.'),
+        'criteria_gap': ('The issue has a section "Acceptance criteria" (or "Criteri di '
+                         'accettazione"), but devloop recognises no criterion in it: the '
+                         'criteria are the items of a checkbox list (`- [ ]`), of a numbered '
+                         'list (`1.`) or of a bullet list (`-`, `*`, `+`), one per criterion. '
+                         'Without them the coverage map stays empty and checks nothing.'),
+        'criteria_default': ('The items of the section, one per criterion, in order: the '
+                             'implementer gives one entry of `acceptance_map` for each. Or the '
+                             'section is rewritten as a list in one of those forms.'),
     },
     it={
         'trust_question': 'Approvi la modifica della policy di fiducia descritta qui?',
@@ -71,6 +81,14 @@ GAP_TEXTS = Catalog(
                            'fidato: anche se il coordinatore l\'ha autorizzata, la ammette solo '
                            'l\'operatore, rimettendo `agent:ready` di persona oppure approvando '
                            'la modifica sull\'issue con `/devloop approve`.'),
+        'criteria_gap': ('L\'issue ha una sezione «Criteri di accettazione» (o «Acceptance '
+                         'criteria»), ma devloop non vi riconosce nessun criterio: i criteri '
+                         'sono le voci di una checklist (`- [ ]`), di un elenco numerato (`1.`) '
+                         'o di un elenco puntato (`-`, `*`, `+`), una per criterio. Senza, la '
+                         'mappa di copertura resta vuota e non controlla niente.'),
+        'criteria_default': ('Le voci della sezione, una per criterio, nell\'ordine: '
+                             'l\'implementer dà una voce di `acceptance_map` per ciascuna. '
+                             'Oppure si riscrive la sezione come elenco in una di quelle forme.'),
     })
 
 
@@ -134,6 +152,29 @@ def normalize_preflight(raw, language=ENGLISH):
                             'repository_dependent': False})
     ready = bool(raw['ready']) and not gaps and not raw['split'].strip()
     return {'ready': ready, 'gaps': gaps, 'split': raw['split'], **trust}
+
+
+def criteria_gate(outcome, body, decided=(), language=ENGLISH):
+    """``outcome`` of a readiness check, not ready with a last gap of kind
+    ``default_available`` when the issue ``body`` has a section of acceptance criteria from
+    which devloop recognises no criterion (#878, ``criteria_gap``): without criteria the
+    coverage map stays empty and checks nothing. devloop writes the gap itself, in ``language``,
+    with its default: the items of the section, one per criterion. ``decided``: the records
+    devloop wrote of the decisions on the gaps of the issue's checks (``/devloop
+    accept-defaults`` and ``/devloop decide``); one that answers this gap, in whatever language
+    it was written, settles it, and the outcome is returned as it is."""
+    if not criteria_gap(body):
+        return outcome
+    texts = set(GAP_TEXTS.variants('criteria_gap'))
+    for record in decided:
+        if any((g.get('description') or '').strip() in texts
+               for g in [*(record.get('defaults') or ()), *(record.get('gaps') or ())]):
+            return outcome
+    t = GAP_TEXTS.texts(language)
+    gap = {'kind': 'default_available', 'description': t('criteria_gap'),
+           'code_refs': [], 'proposed_default': t('criteria_default'),
+           'repository_dependent': False}
+    return dict(outcome, ready=False, gaps=[*outcome['gaps'], gap])
 
 
 class PreflightMixin:
@@ -628,6 +669,11 @@ class PreflightMixin:
         outcome = self._coordinator_gate(history,
                                          normalize_preflight(raw, language=self.cfg.language),
                                          comments)
+        # #878: a section of acceptance criteria with no criterion devloop recognises.
+        outcome = criteria_gate(outcome, history['body'],
+                                [read_marker(c['body'], 'supervision')
+                                 for c in comments if self._accepted(c)],
+                                language=self.cfg.language)
         self._publish_preflight(number, outcome, digest, agent.key, base=base,
                                 used=used, request=request, refused=refused)
 

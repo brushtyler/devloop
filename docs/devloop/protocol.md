@@ -1289,7 +1289,10 @@ The acceptance criteria of an issue are the items of a checkbox list (`- [ ]`, `
 numbered list (`1.`, `1)`) in the first section whose Markdown heading is "Criteri di
 accettazione" or "Acceptance criteria" (any level, case-insensitive, an ending colon allowed).
 The section ends at the next heading of the same or a higher level. Indented lines continue the
-item above them; other bullets and text are not criteria. Nothing inside a fenced code block
+item above them. A section with no such item takes instead the first-level items of its bullet
+lists (`-`, `*`, `+`, #878): a bullet indented more than the item above it continues that item,
+also after a blank line, and a line of text that is not indented ends the list. With a checkbox
+or a numbered item in the section, bullets and text are not criteria, as before. Nothing inside a fenced code block
 counts, neither items nor headings: as in CommonMark, a block opened by a fence of backticks or
 tildes ends only at a line with the same character repeated at least as many times and nothing
 else, so a `` ``` `` example inside a ` ```` ` block stays in the block. The dispatcher reads
@@ -1385,6 +1388,15 @@ reviewer, for:
 So an `approve` with one of them becomes `request_changes`. An issue without recognisable
 criteria expects an empty map (`[]`), declared as such in the PR description, and blocks
 nothing; for it a missing map counts as an empty one.
+
+An issue that has the section, but from which no criterion is recognised (only text, for
+example), does not pass in silence (#878): the readiness check adds, on its own, a
+`default_available` gap that says so, with the forms the criteria take and the default "the
+items of the section, one per criterion" (in the project's language). A record of devloop of
+`/devloop accept-defaults` or `/devloop decide` on that gap settles it, and the next check no
+longer adds it; rewriting the section as a list settles it too. A PR already open keeps the map
+it recorded: the reviews after #878 read the criteria of its issue again, and a fix gives the map
+again when they no longer match.
 
 The same check guards an approval already recorded, which a review recorded before #134 gave
 without seeing a map. Before replaying an approval of the head from `agent:review`, and on every
