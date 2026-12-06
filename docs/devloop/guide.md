@@ -479,6 +479,16 @@ outside `trusted_users`, when the command is not the first line, and in text dev
 that text starts with the attribution header, also when an actor without a GitHub App publishes
 with the operator's login.
 
+devloop says so on the PR (#899). The escalation `reviewer_decision` gives these steps, and the
+other way to resume: when the decision needs a change of the code, a comment whose first line is
+`/devloop fix` followed by the request ([Fix requested by the operator or the
+supervisor](#fix-requested-by-the-operator-or-the-supervisor)), then
+`agent:review`. When the PR comes back to `agent:review` on the same head without a request
+written after the verdict, devloop escalates `reviewer_decision` again, with a comment that says
+the verdict was applied again and that the `/devloop rereview` is missing. A first line that
+almost writes the command, such as `/devloop rereview: decided`, is no request: devloop answers
+it once with the form ([Commands almost in their form](#commands-almost-in-their-form)).
+
 **The supervisor's rereview** (#491). The supervisor's identity may also write `/devloop
 rereview <reason>`, but only as a command of a `tool_failure` escalation of a PR's review, and
 only while a reviewer of the quorum of the latest round has no verdict because its review failed
@@ -1836,6 +1846,21 @@ and neither the supervisor's [delegated merge](#delegated-merge) nor the coordin
 [reserved merge](#the-reserved-merge-of-the-coordinator) takes it. After the confirmation the
 next tick removes that label, and the merge is the normal one of a later tick. The operator may
 also merge the PR by hand, after the actions.
+
+#### Commands almost in their form
+
+Two commands of a PR count only in one exact form, as the first line of the comment:
+`/devloop operator-step done` and a trusted user's `/devloop rereview`
+([Resuming after a `needs_operator` verdict](#resuming-after-a-needs_operator-verdict-without-code-changes)).
+A comment of a user of `trusted_users` in person whose first line, after the attribution header
+if any, starts with one of them but is not that form (for example `/devloop operator-step done:
+the workflow is not needed`, or `/devloop rereview decided`, with text on the same line, or the
+command after another line) applies nothing, as before (#899). devloop answers it once on the PR
+(`command-malformed` record): the comment, the form accepted, and why nothing was applied. To
+apply the command, write it again in a new comment, in that form, with the reason in the lines
+below. The forms accepted do not change, and the comments of the supervisor, of the coordinator
+and of the apps are not answered: the supervisor's `/devloop rereview <reason>` is a command of
+its own.
 
 ### Holding a merge
 

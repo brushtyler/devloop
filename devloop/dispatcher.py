@@ -529,6 +529,23 @@ TEXTS = Catalog(
                              'review is needed, of the same commit too. '),
         'reviewer_decision': ('A reviewer asks for a decision of the operator: the reason is in '
                               'its review.'),
+        # How to resume after a ``needs_operator`` verdict (#899): the verdict is bound to the
+        # head, and devloop applies it again while the head stays the same.
+        'reviewer_decision_resume': (
+            'The verdict is bound to the head `{head}`: back in `agent:review` with the same '
+            'head, devloop applies it again, without a new review. To resume:\n\n'
+            '- when the decision needs a change of the code, a trusted user asks for it with a '
+            'comment whose first line is `/devloop fix`, followed by the request, and the fix '
+            'gives the PR a new head to review;\n'
+            '- when it needs none, a trusted user writes a comment whose first line is '
+            '`/devloop rereview`, and the decision in the lines below: the next review is of '
+            'the same head.\n\n'
+            'Then remove `agent:needs-operator` and set `agent:review`.'),
+        'reviewer_decision_again': (
+            'The PR came back to `agent:review` on the head `{head}`, where the latest review '
+            'round recorded `needs_operator`, and no trusted user asked for a new review after '
+            'that verdict: devloop applied it again, without a new review. The comment with '
+            '`/devloop rereview` as its first line is missing.'),
         'round_limit_open': ('Reached the limit of {limit} review rounds with blocking findings '
                              'still open.'),
         'merge_off': '- `[merge] mode = "off"`: devloop does not merge the PRs.',
@@ -780,6 +797,21 @@ TEXTS = Catalog(
                              'una nuova review, anche dello stesso commit. '),
         'reviewer_decision': ('Un reviewer chiede una decisione dell\'operatore: il motivo è '
                               'nella sua review.'),
+        'reviewer_decision_resume': (
+            'Il verdetto è legato all\'head `{head}`: in `agent:review` con lo stesso head, '
+            'devloop lo riapplica, senza una nuova review. Per riprendere:\n\n'
+            '- se la decisione richiede una modifica del codice, un utente fidato la chiede con '
+            'un commento la cui prima riga è `/devloop fix`, seguita dalla richiesta, e il fix '
+            'dà alla PR un nuovo head da rivedere;\n'
+            '- se non ne richiede, un utente fidato scrive un commento la cui prima riga è '
+            '`/devloop rereview`, con la decisione nelle righe successive: la prossima review è '
+            'dello stesso head.\n\n'
+            'Poi togliere `agent:needs-operator` e mettere `agent:review`.'),
+        'reviewer_decision_again': (
+            'La PR è tornata in `agent:review` sull\'head `{head}`, dove l\'ultimo round di '
+            'review ha registrato `needs_operator`, e nessun utente fidato ha chiesto una nuova '
+            'review dopo quel verdetto: devloop lo ha riapplicato, senza una nuova review. Manca '
+            'il commento con `/devloop rereview` come prima riga.'),
         'round_limit_open': ('Raggiunto il limite di {limit} round di review con finding '
                              'bloccanti ancora aperti.'),
         'merge_off': '- `[merge] mode = "off"`: devloop non mergia le PR.',
@@ -5061,11 +5093,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                         blind=not tested and ci_unknown(records)):
                 self._promote(pr, records, reviews)
         elif verdict == 'needs_operator':
-            if announce:
-                # The reviewer's record asks for the decision; this one classifies it (#182).
-                self.gh.comment(pr.number, self._for_operator(render_escalation(
-                    TEXTS.texts(self.cfg.language)('reviewer_decision'),
-                    cls='reviewer_decision', language=self.cfg.language)))
+            # The reviewer's record asks for the decision; this one classifies it (#182) and
+            # says how to resume (#899). A verdict applied again, on a PR back in agent:review
+            # on the same head without a request for a new review, says so too: without it the
+            # PR would go back to the operator in silence.
+            t = TEXTS.texts(self.cfg.language)
+            head = records[0]['head_sha'][:12]
+            reason = (t('reviewer_decision') if announce
+                      else t('reviewer_decision_again', head=head))
+            self.gh.comment(pr.number, self._for_operator(render_escalation(
+                reason + '\n\n' + t('reviewer_decision_resume', head=head),
+                cls='reviewer_decision', language=self.cfg.language)))
             self.gh.edit_labels(pr.number, add=[lb.needs_operator], remove=transient)
         elif verdict == UNPROVEN:
             # #481: a reviewer's request for changes had no evidence. Nothing to fix, and no

@@ -1132,7 +1132,12 @@ map, stay blocking as before. devloop then enforces consistency:
   with it every turn that uses it.
 
 **What devloop does with the verdict** (#434). Only a `needs_operator` for a `decision` stops the
-loop: escalation `reviewer_decision`, the round suspended with a conclave. A `needs_operator`
+loop: escalation `reviewer_decision`, the round suspended with a conclave. The escalation says
+how to resume (#899): a `/devloop fix` when the decision needs a change of the code, a
+`/devloop rereview` when it needs none, then `agent:review`; the same verdict applied again on
+the same head, without a request for a new review, escalates `reviewer_decision` again and says
+that the `/devloop rereview` is missing ([Resuming after a `needs_operator`
+verdict](guide.md#resuming-after-a-needs_operator-verdict-without-code-changes)). A `needs_operator`
 for the `trust_policy` acts as `request_changes` while blocking findings of its reviewer stay
 open (opened in the review, or of its earlier rounds and not resolved), and otherwise as
 `approve`: a round of such verdicts and approvals is approved, and with no open finding and CI
@@ -1693,7 +1698,10 @@ app, and only when the [turn journal](#story-identity) confirms it. An `agent-ch
 (ADR 0012, P12-2) counts only from the dispatcher's app. So does a `fix-ignored` record (#874),
 the answer to the `/devloop fix` that do not run because a fix asked with it already ran on the
 head: `comments`, the ids of the comments it answers, each once, and `head`; it spends no
-command. `trusted_users`
+command. So does a `command-malformed` record (#899), the answer to the comments of a trusted
+user in person whose first line almost writes `/devloop operator-step done` or `/devloop
+rereview` without the form they accept ([Commands almost in their form](guide.md#commands-almost-in-their-form)):
+`comments`, the ids of the comments it answers, each once; it applies nothing. `trusted_users`
 stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose
 labels count are the supervisor's, on the issues described in
