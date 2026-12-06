@@ -2268,6 +2268,9 @@ devloop --project=widget follow issue-12
 ```
 
 Rimuovere `params-<progetto>.env` toglie il progetto dal comando, senza toccare il servizio.
+Non sono i parametri dell'installazione: gli script di `ops/` vogliono `--params` con
+`ops/params-<progetto>.env`, e rifiutano quel file prima di eseguirlo, con il nome di quello
+giusto (#785).
 
 **Ruoli per progetto, utenti per insieme di app** (#629, #643; ADR 0002, precisazioni del
 2026-11-24 [sui ruoli per progetto](../docs/adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-24-ruoli-per-progetto-629)

@@ -13061,6 +13061,38 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
             with self.subTest(args=args):
                 self.assertEqual(self.mailbox('supervisor', *args).returncode, 2)
 
+    def test_the_project_file_of_the_devloop_command_is_refused_before_it_runs(self):
+        # #785: the file of the devloop command, DEVLOOP_PROJECTS_DIR/params-<project>.env, is
+        # read line by line by the command, never run. Passed to --params, ops_load_params
+        # stops before sourcing it, and names the parameters of the installation instead. A
+        # fake '-C' in the PATH records whether the line of LAUNCHER_CMD ran as a command.
+        ran = self.tmp / 'ran'
+        self.shim('-C', f': > {shlex.quote(str(ran))}')
+        watchdog = self.tmp / 'lib' / 'devloop-role-watchdog-widget'
+        project = self.tmp / 'params-widget.env'
+        project.write_text(render('host/devloop-command-project', {
+            'DEVLOOP_USER': 'devloop-widget', 'DEVLOOP_CLONE': str(self.tmp / 'clone'),
+            'DEVLOOP_PATH': '/usr/bin:/bin',
+            'LAUNCHER_CMD': f'/usr/bin/env -C {self.tmp / "clone"} /usr/bin/python3 launcher',
+            'SERVICE_NAME': 'devloop@widget', 'COORDINATION_DIR': str(self.box),
+            'STATE_PATH': str(self.tmp / 'state'), 'MAINTENANCE_TIMEOUT': '7200',
+            'MAINTENANCE_ACK_TIMEOUT': '300', 'SUPERVISOR_USER': FAKE_SUPERVISOR,
+            'COORDINATOR_USER': FAKE_COORDINATOR, 'WATCHDOG_OPS_DIR': str(watchdog),
+            'ROLES_CHECKOUT': ''}))
+        done = self.mailbox('root', 'send', '--to', 'supervisor', text='una nota\n',
+                            params=project)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertFalse(ran.exists(), done.stderr)
+        self.assertNotIn('command not found', done.stderr)
+        self.assertIn(f'{project} è il file di progetto del comando devloop', done.stderr)
+        self.assertIn('ops/params.env del checkout o la sua copia per progetto '
+                      '(ops/params-<progetto>.env)', done.stderr)
+        self.assertIn(f'{watchdog}/params.env', done.stderr)
+        self.assertEqual(self.messages('to-supervisor'), [])
+        # The parameters of the installation still load, with or without a header comment.
+        self.assertEqual(self.mailbox('root', 'send', '--to', 'supervisor',
+                                      text='una nota\n').returncode, 0)
+
     def test_send_shows_the_public_name_only_with_the_whole_message(self):
         # The atomic publication, watched while it writes: the code of the script runs here with
         # every write split in two, and between the halves (and after) no file of the box with
@@ -16002,7 +16034,14 @@ class RoleRunbookTests(unittest.TestCase):
         channel = host.split('## Channel, watching and startup')[1].split(' ## ')[0]
         for phrase in ('When the operator explicitly asks you, in this session',
                        'sudo bash <checkout>/ops/host/mailbox.sh --params <parametri> send --to',
-                       'You never use `list`, `show`, `done` or `read`', 'never read its messages'):
+                       'You never use `list`, `show`, `done` or `read`', 'never read its messages',
+                       # #785: which file --params wants, with the example of a host with more
+                       # projects, and the file of the devloop command it must never be.
+                       '`ops/params.env` of your checkout, or its copy for the project '
+                       '(`ops/params-<project>.env`)',
+                       'Never `DEVLOOP_PROJECTS_DIR/params-<project>.env`',
+                       'sudo bash <checkout>/ops/host/mailbox.sh --params '
+                       '<checkout>/ops/params-widget.env send --to supervisor'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, channel)
 
