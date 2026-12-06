@@ -45,9 +45,10 @@ from .operatorstep import format_step as format_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
-from .localtests import RUN_TESTS_LOG, failed_modules, select_modules, suite_summary
-from .markdown import (dispatcher_header, publishable, render_fix, render_native_review,
-                       render_review, without_attribution)
+from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, select_modules,
+                         suite_summary)
+from .markdown import (dispatcher_header, marker_room, publishable, render_fix,
+                       render_native_review, render_review, without_attribution)
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
@@ -58,9 +59,10 @@ from .planning import TEXTS as PLANNING_TEXTS
 from .policy import (PARALLEL_CANCEL, SEQUENTIAL, ZERO_LEVEL, another_model, independent,
                      profile_of)
 from .ports import summarize_checks
-from .review import (FINDINGS_ONLY, ci_failure_review, current_round, excluded_owners,
-                     findings_only, flow_verdict, last_round, normalize_review, open_findings,
-                     owner_of, round_verdict)
+from .redact import without_host_details
+from .review import (CI_DETAIL_BUDGET, FINDINGS_ONLY, ci_failure_detail, ci_failure_review,
+                     current_round, excluded_owners, findings_only, flow_verdict, last_round,
+                     normalize_review, open_findings, owner_of, round_verdict)
 from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED, TOOL_FAILURE
@@ -935,14 +937,15 @@ class ActionsMixin:
             return self._escalate_level(pr, receipt)
         if self._rerun_unrelated(pr, paths):
             return
-        log_tail = '\n'.join(self._failed_log(run) for run in pr.failed_runs[:2])
+        details = self.gh.check_details(pr.head_sha)
+        jobs = self._ci_jobs(details)
         # One head, one round (#352, #359): a failure on the head of a round that asked for
         # changes, or approved, is a ci finding of that round, not a round of its own.
         joined = ci_joins_round(pr)
         voided = bool(joined) and voided_approval(joined)
         round_no = joined[0]['round'] if joined else last_round(pr.reviews) + 1
         earlier = [r for r in pr.reviews if r['round'] < round_no]
-        review = ci_failure_review(failed_checks=pr.failed_checks, log_tail=log_tail,
+        review = ci_failure_review(failed_checks=pr.failed_checks, log_tail='',
                                    previous_open=open_findings(earlier, pr.closures),
                                    round_no=round_no,
                                    max_rounds=self._last_round_allowed(pr.reviews,
@@ -963,13 +966,12 @@ class ActionsMixin:
                            outcome=t('ci_rerun_joined' if joined else 'ci_rerun_round')))
         review['note'] = ' '.join(notes)
         review['receipt'] = receipt
+        self._ci_detail(pr, review, jobs)
         if self.ledger is not None:
             # The event of a joined round is a section of that round's register (#325).
-            details = self.gh.check_details(pr.head_sha)
             # Its approval voided by the failure leaves a trace in the event (#359).
             self._record_ci(pr, pr.head_sha, summarize_checks(details)[0], details,
-                            review['round'], jobs=self._ci_jobs(details),
-                            voided_approval=voided)
+                            review['round'], jobs=jobs, voided_approval=voided)
         self.gh.comment(pr.number, render_review(review, dispatcher_header(),
                                                  language=self.cfg.language))
         records = joined + [review]
@@ -983,14 +985,51 @@ class ActionsMixin:
                      + (', voiding its approval' if voided else ''))
         self._apply_round(pr, records, announce=True, reviews=earlier + records)
 
+    def _ci_detail(self, pr, review, jobs):
+        """The detail of the ci finding of ``review``, the record of the CI failure of ``pr``,
+        complete but for it: the lines of the failed step of each failed job of ``jobs`` (#873),
+        within the room the rest of the record leaves in the comment (``marker_room``: its
+        receipt, title, summary and earlier findings), at most ``CI_DETAIL_BUDGET``. Without a
+        job to read, such as a commit status, the tail of the failed runs, as before."""
+        finding = review['blocking_findings'][0]
+        finding['detail'] = ''
+        if any(isinstance(job.get('failed_step'), dict) for job in jobs):
+            room = marker_room(dispatcher_header(), 'review', review,
+                               language=self.cfg.language)
+            detail = ci_failure_detail(jobs, self.cfg.language,
+                                       budget=max(0, min(CI_DETAIL_BUDGET, room)))
+        else:
+            detail = '\n'.join(self._failed_log(run) for run in pr.failed_runs[:2])
+        finding['detail'] = (detail.strip()
+                             or REVIEW_TEXTS.texts(self.cfg.language)('ci_no_log'))
+
     def _failed_log(self, run):
-        """The tail of the failed log of run ``run`` for the CI finding, empty, with the reason
-        in the run.log, when `gh` cannot read it (#545)."""
+        """The tail of the failed log of run ``run`` for the CI finding. When `gh` cannot read
+        it the run.log has the reason (#545), and the finding too, without the details of the
+        host (#873)."""
         try:
             return self.gh.failed_log(run)
         except LogUnreadable as exc:
             self.log(f'  the failed log of run {run} cannot be read: {exc}')
-            return ''
+            return REVIEW_TEXTS.texts(self.cfg.language)(
+                'ci_run_unreadable', run=run, reason=self._public_reason(exc))
+
+    def _public_reason(self, exc):
+        """The message of ``exc``, an error of `gh`, fit for GitHub (#873): without the details
+        of the host, the names of the parameters in place of those the redactor knows (#583)."""
+        return without_host_details(str(exc), getattr(self.identities, 'redactor', None))
+
+    def _failed_step(self, check, job):
+        """The failed step of the failed job ``job`` of ``check`` (#873), as ``{lines}``, its
+        last lines (``failed_step_lines``), or ``{unreadable}``, the reason `gh` gives without
+        the details of the host; the run.log has the whole reason."""
+        try:
+            log = self.gh.failed_log(check['run_id'], max_lines=None, job_id=job)
+        except GitHubError as exc:
+            self.log(f'  the failed log of run {check["run_id"]} cannot be read (job '
+                     f'{check.get("name")}): {exc}')
+            return {'unreadable': self._public_reason(exc)}
+        return {'lines': failed_step_lines(log)}
 
     def _rerun_unrelated(self, pr, paths):
         """Re-run once the failed jobs of the head's CI when its failure does not concern the
@@ -1065,8 +1104,10 @@ class ActionsMixin:
         ``tests``, the final lines of ``scripts/run-tests.py`` its log holds
         (``suite_summary``, None when it holds none), or ``log: unavailable`` when the log
         could not be read: that only leaves the summary out, it never stops the action. Without
-        the format of the CI logs (``[tests] ci_log_format``, ADR 0006, R5) no log is read: each
-        job has its outcome and duration only."""
+        the format of the CI logs (``[tests] ci_log_format``, ADR 0006, R5) no whole log is
+        read: each job has its outcome and duration only. A failed GitHub Actions job has
+        ``failed_step`` too, whatever the format (#873, ``_failed_step``): the last lines of its
+        failed step, or why they could not be read."""
         jobs = []
         readable = self.cfg.tests.ci_log_format == RUN_TESTS_LOG
         for check in details:
@@ -1074,6 +1115,8 @@ class ActionsMixin:
                    or check.get('bucket'), 'bucket': check.get('bucket'),
                    'duration_s': check.get('duration_s')}
             number = job_id(check.get('link')) if check.get('run_id') is not None else None
+            if number is not None and check.get('bucket') == 'fail':
+                job['failed_step'] = self._failed_step(check, number)
             if readable and number is not None and check.get('bucket') != 'pending':
                 try:
                     log = self.gh.job_log(number)
