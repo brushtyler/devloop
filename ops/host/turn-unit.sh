@@ -17,8 +17,14 @@
 #   plan ID WORKTREE ... -- COMANDO ...   come start, ma stampa il comando systemd-run (separato
 #                                         da NUL) senza avviare nulla: per i test
 #   oom-probe ID WORKTREE   la prova della memoria di check-host.sh, con un limite di prova fisso
-# Utente, gruppo, limiti di memoria, slice, PartOf=, InaccessiblePaths= e le altre proprietà le
-# fissa l'helper, dai parametri, mai dagli argomenti.
+# Utente, gruppo, limiti di memoria, slice, InaccessiblePaths= e le altre proprietà le fissa
+# l'helper, dai parametri, mai dagli argomenti.
+#
+# L'unità non dipende dal servizio di devloop (#895): niente PartOf=, BindsTo= né ordinamenti.
+# Uno stop del servizio (role disable/enable/switch, la manutenzione, la pausa) manda SIGTERM al
+# solo dispatcher (KillMode=mixed), che aspetta la fine delle azioni in corso; con PartOf= lo
+# stop arrivava subito anche ai turni, e la CLI finiva con 143. Le unità rimaste da un dispatcher
+# ucciso le ferma lo sweep alla partenza di tick e run.
 
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -30,7 +36,6 @@ AGENT_HOME='@AGENT_HOME@'
 AGENT_PATH='@AGENT_PATH@'
 STATE_PATH='@STATE_PATH@'
 KEY_DIR='@DEVLOOP_KEY_DIR@'
-SERVICE='@SERVICE_NAME@.service'
 INSTANCE='@OPS_INSTANCE@'
 MEMORY_HIGH='@TURN_MEMORY_HIGH@'
 MEMORY_MAX='@TURN_MEMORY_MAX@'
@@ -143,7 +148,6 @@ plan_start() {
          --unit="$UNIT" --slice="$SLICE" --uid="$AGENT_USER" --gid="$group"
          --working-directory="$WORKDIR"
          -p "Description=devloop turn $id"
-         -p "PartOf=$SERVICE"
          -p NoNewPrivileges=yes
          -p PrivatePIDs=yes -p ProtectProc=invisible -p ProcSubset=all
          -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777

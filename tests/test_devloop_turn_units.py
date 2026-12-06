@@ -540,7 +540,7 @@ class HelperScriptTests(unittest.TestCase):
         # /proc/sys stays readable for bwrap, the sandbox of codex (#810); the processes of the
         # other turns stay out through PrivatePIDs=yes.
         self.assertNotIn('ProcSubset=pid', props)
-        for expected in ('PartOf=devloop@widget.service', 'NoNewPrivileges=yes',
+        for expected in ('NoNewPrivileges=yes',
                          'PrivatePIDs=yes', 'ProtectProc=invisible', 'ProcSubset=all',
                          'PrivateIPC=yes', 'TemporaryFileSystem=/dev/shm:mode=1777',
                          'KillMode=control-group', 'SendSIGKILL=yes', 'MemoryHigh=40%',
@@ -578,6 +578,51 @@ class HelperScriptTests(unittest.TestCase):
                          ['TemporaryFileSystem=/dev/shm:mode=1777',
                           f'TemporaryFileSystem={root}:mode=0755'])
         self.assertFalse([p for p in props if p.startswith('PrivateTmp=')])
+
+    def test_a_stop_of_the_service_does_not_reach_the_turn(self):
+        # #895: `devloop role disable|enable|switch`, the maintenance and the pause stop the
+        # service with systemctl stop, and the dispatcher waits for the actions in progress. A
+        # turn tied to the service (PartOf=, the form of #742) got the stop at once: its CLI
+        # ended with 143 and the turn was lost. A fake of systemd's stop: the processes that
+        # `systemctl stop <service>` signals at once, from the KillMode= of the service and the
+        # dependencies of the unit of the turn.
+        done = self.plan('0123456789ab', str(self.worktree), '--', BASH, '-c', 'true')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        argv = done.stdout.split('\0')[:-1]
+        props = [argv[i + 1] for i, a in enumerate(argv) if a == '-p']
+        service = 'devloop@widget.service'
+        # The dependencies through which systemd passes a stop or a restart of a unit to
+        # another one (systemd.unit(5)), and the orderings that would hold the start of a turn
+        # behind a stop of the service still in progress.
+        bound = ('PartOf', 'BindsTo', 'Requires', 'Requisite', 'StopPropagatedFrom',
+                 'PropagatesStopTo', 'Before', 'After', 'Conflicts')
+
+        def reached(kill_mode, unit_props):
+            signalled = {'dispatcher'}  # the main process: SIGTERM, it stops planning
+            if kill_mode != 'mixed':
+                signalled.add('helper')  # sudo and the helper, in the cgroup of the service
+            for prop in unit_props:
+                key, _, value = prop.partition('=')
+                if key in bound and service in value.split():
+                    signalled.add('turn')
+            return signalled
+
+        def kill_mode(*names):
+            values = [line.split('=', 1)[1] for name in names
+                      for line in (OPS / 'host' / name).read_text().splitlines()
+                      if line.startswith('KillMode=')]
+            return values[-1]
+
+        for unit in (('devloop.service',), ('devloop@.service', 'devloop-project.conf')):
+            with self.subTest(unit[0]):
+                self.assertEqual(reached(kill_mode(*unit), props), {'dispatcher'})
+        # The form of #742 failed the turn.
+        self.assertIn('turn', reached('mixed', props + [f'PartOf={service}']))
+        self.assertFalse([p for p in props if p.partition('=')[0] in bound])
+        # The turn is a unit of its own, in the slice of the turns: not in the cgroup of the
+        # service, which KillMode=mixed spares until the dispatcher has ended.
+        self.assertIn('--unit=devloop-turn-widget-0123456789ab.service', argv)
+        self.assertIn('--slice=devloop-turns.slice', argv)
 
     def test_the_arguments_it_refuses(self):
         outside = self.tmp / 'elsewhere'

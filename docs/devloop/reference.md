@@ -2995,8 +2995,12 @@ the key everything runs as before.
   when the unit starts); `KillMode=control-group`, `SendSIGKILL=yes`, `TimeoutStopSec=10s`;
   `MemoryHigh=`, `MemoryMax=` and `MemorySwapMax=` from `TURN_MEMORY_HIGH` (40%),
   `TURN_MEMORY_MAX` (50%) and `TURN_SWAP_MAX` (0); `OOMPolicy=stop`; `Slice=devloop-turns.slice`,
-  whose `MemoryMax=` (`TURNS_MEMORY_MAX`, 75%) caps all the turns of the host together;
-  `PartOf=` the service of devloop, so that stopping it stops its turns.
+  whose `MemoryMax=` (`TURNS_MEMORY_MAX`, 75%) caps all the turns of the host together.
+  No dependency on the service of devloop (#895): a stop of the service (`devloop role
+  disable|enable|switch`, the maintenance, the pause) sends `SIGTERM` to the dispatcher alone
+  (`KillMode=mixed`), which waits for the actions in progress, their turns included, to end.
+  With `PartOf=`, the form of #742, the stop reached the turns at once and their CLI ended
+  with 143. The units left by a dispatcher killed are stopped by the sweep below.
 - **The end of a turn.** A timeout, a stall `abort` or a cancellation stops the unit through
   the helper (`systemctl stop`): every process of its cgroup is killed, also one that opened a
   session of its own, and the processes of the agent user cannot leave the cgroup of a system
