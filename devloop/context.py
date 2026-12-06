@@ -15,7 +15,7 @@ from pathlib import Path
 from .agents import AgentError, CliStateRefused, StartFailure, WorktreeConfigRefused
 from .config import LEGACY_NEEDS_OPERATOR
 from .i18n import ENGLISH, Catalog
-from .markdown import read_marker, without_attribution
+from .markdown import neutralize, read_marker, without_attribution
 from .planning import FIX_COMMAND
 from .ports import Tracker
 from .review import CI, FINDING_COMMAND, INTEGRITY, finding_key, findings_only, owner_of
@@ -474,11 +474,12 @@ def _unproven(review):
             if f.get('without_evidence') is True]
 
 
-def format_fix_requests(requests, answered=()):
+def format_fix_requests(requests, answered=(), logs=''):
     """The section of a fix prompt with the requests of ``FIX_COMMAND`` (#195), ``{comment, by,
     request}``; empty without any. ``answered``: the fixes asked with ``FIX_COMMAND`` that
     already ran since the latest verdict (#874), ``{from, requests, summary, url}``, each
-    request with the answer of the implementer, marked as already handled."""
+    request with the answer of the implementer, marked as already handled. ``logs``: the
+    section of the logs the requests cite (``format_cited_logs``, #880), after them."""
     if not requests:
         return ''
     # Each with the permalink of its comment (#506).
@@ -490,7 +491,78 @@ def format_fix_requests(requests, answered=()):
             'would a blocking finding: implement it, or return `status: "blocked"` if it needs a '
             'product decision or contradicts the issue. List no response for it in `responses`, '
             'which is for the open findings only. Your `summary` must say how you handled each '
-            'request.\n\n' + rendered + _format_answered(answered))
+            'request.\n\n' + rendered + (f'\n\n{logs}' if logs else '')
+            + _format_answered(answered))
+
+
+# A run or a job of GitHub Actions cited in a request of ``FIX_COMMAND`` (#880): its link,
+# ``https://github.com/<owner>/<repo>/actions/runs/<run>``, with ``/job/<job>`` for a job.
+_CITED_RUN = re.compile(r'https?://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)'
+                        r'(?:/job/(\d+))?', re.I)
+# The runs and jobs cited whose logs a fix prompt gets, at most (#880): the rest are named.
+MAX_CITED_LOGS = 5
+
+
+def cited_runs(requests, repo):
+    """The GitHub Actions runs and jobs the ``requests`` of ``FIX_COMMAND`` cite (#880), in the
+    order they are cited and once each: ``(cited, foreign)``, ``cited`` the ``(run, job)`` of
+    ``repo`` (``job`` None for a whole run), ``foreign`` the links of other repositories,
+    whose logs the dispatcher does not read."""
+    cited, foreign = [], []
+    for request in requests:
+        for match in _CITED_RUN.finditer(str(request.get('request') or '')):
+            where, run, job = match.groups()
+            if where.lower() != repo.lower():
+                if match.group(0) not in foreign:
+                    foreign.append(match.group(0))
+                continue
+            found = (int(run), int(job) if job else None)
+            if found not in cited:
+                cited.append(found)
+    return cited, foreign
+
+
+def _fenced(text):
+    """``text`` in a fenced block that no run of backticks in it can close."""
+    longest = max((len(m) for m in re.findall(r'`+', text)), default=0)
+    fence = '`' * max(3, longest + 1)
+    return f'{fence}text\n{text}\n{fence}'
+
+
+def format_cited_logs(logs, foreign=(), left_out=()):
+    """The section of a fix prompt with the logs of the runs and jobs its requests cite (#880),
+    '' when they cite none. ``logs``: ``{run, job, log}``, ``log`` the error lines of the failed
+    jobs (``CI.failed_log``, the limit of the ``ci`` finding), '' when there are none, None when
+    the log could not be read. ``foreign``: the links of other repositories, ignored.
+    ``left_out``: the ``(run, job)`` cited beyond ``MAX_CITED_LOGS``, not read."""
+    if not (logs or foreign or left_out):
+        return ''
+    parts = ['## Logs cited in the requests', '',
+             'Your turn has no network. The dispatcher read for you the error lines of the failed '
+             'jobs of the GitHub Actions runs and jobs the requests above cite: the last lines '
+             'of their failed steps, as for the `ci` finding.']
+    for item in logs:
+        what = (f'Job {item["job"]} of run {item["run"]}' if item.get('job') is not None
+                else f'Run {item["run"]}')
+        log = item.get('log')
+        if log is None:
+            body = 'Its log could not be read: it may have expired, or not be available yet.'
+        elif not log.strip():
+            body = 'Its log has no failed step.'
+        else:
+            body = _fenced(neutralize(log.strip()))
+        parts += ['', f'### {what}', '', body]
+    if left_out:
+        parts += ['', f'Not read, beyond the {MAX_CITED_LOGS} logs a fix gets: '
+                  + ', '.join(f'job {job} of run {run}' if job is not None else f'run {run}'
+                              for run, job in left_out) + '.']
+    if foreign:
+        parts += ['', 'Ignored, because they are not runs of this repository: '
+                  + ', '.join(f'`{_plain(url)}`' for url in foreign)
+                  + '. The dispatcher reads only the logs of this repository. If you need one of '
+                    'them, return `status: "blocked"` and ask in the reason for its error lines '
+                    'in a new request.']
+    return '\n'.join(parts)
 
 
 def _format_answered(answered):

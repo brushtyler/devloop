@@ -102,7 +102,8 @@ TEXT_FIELDS = {
                *(f'{group}.*.{field}' for group in ('blocking_findings', 'non_blocking_findings')
                  for field in _FINDING),
                'previous_findings.*.note', 'skipped_models.*.reason'),
-    'fix': ('responses.*.note', 'requests.*.request', 'summary', 'merge_risk', *_WRITE),
+    'fix': ('responses.*.note', 'requests.*.request', 'summary', 'merge_risk', 'title',
+            *_WRITE),
     'pr': _WRITE,
     'sync': _WRITE,
     'preflight': ('split', 'trust_policy_reason', *(f'gaps.*.{field}' for field in _GAP)),
@@ -354,7 +355,7 @@ def runtime(cfg, state, log=None, uid=None):
 # The writes of the ports, with the arguments that carry text: what reaches GitHub.
 WRITES = {'comment': ('body',), 'alert': ('body',), 'edit_comment': ('body',),
           'submit_review': ('body',), 'create_pr': ('title', 'body'),
-          'edit_issue_body': ('body',)}
+          'edit_pr_title': ('title',), 'edit_issue_body': ('body',)}
 
 
 class RedactingClient:

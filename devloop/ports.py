@@ -239,6 +239,9 @@ class CodeReview(Protocol):
     def create_pr(self, *, base, head, title, body):
         """``(number, url)`` of the new pull request."""
 
+    def edit_pr_title(self, number, *, title):
+        """Replace the title of PR ``number`` with ``title`` (#880), the one a fix gives."""
+
     def submit_review(self, number, *, commit, event, body):
         """A native review (APPROVE, REQUEST_CHANGES or COMMENT) on ``commit``."""
 

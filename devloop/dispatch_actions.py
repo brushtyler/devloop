@@ -29,10 +29,11 @@ from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
 from .choice import check as check_choice
 from .agentchoice import in_effect, pr_changes
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
-from .context import (_cli_state_refused, _failure_text, _format_conflicts, _format_findings,
-                      _review_failure, _start_failure, _template, _trusted_comments,
-                      _worktree_config_refused, _worktree_left,
+from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format_conflicts,
+                      _format_findings, _review_failure, _start_failure, _template,
+                      _trusted_comments, _worktree_config_refused, _worktree_left, cited_runs,
                       docs_diff_section, docs_map_section, docs_review_section, format_ci_summary,
+                      format_cited_logs,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
                       format_previous_rounds, format_readiness_decisions, owner_assessments,
                       prompt_values)
@@ -430,6 +431,17 @@ def skipped_models(used):
         return {}
     return {'skipped_models': [{'model': model, 'reason': reason, 'until': until}
                                for model, reason, until in used.skipped]}
+
+
+# The longest title GitHub accepts for a pull request.
+MAX_PR_TITLE = 256
+
+
+def new_pr_title(title, current):
+    """The title a fix gives for its pull request (#880), on one line and within
+    ``MAX_PR_TITLE``: '' when it gives none, or the ``current`` one."""
+    title = ' '.join(title.split())[:MAX_PR_TITLE].strip() if isinstance(title, str) else ''
+    return '' if title == ' '.join((current or '').split()) else title
 
 
 class Models:
@@ -991,6 +1003,32 @@ class ActionsMixin:
         except LogUnreadable as exc:
             self.log(f'  the failed log of run {run} cannot be read: {exc}')
             return ''
+
+    def _cited_logs(self, requests):
+        """The section of a requested fix's prompt with the logs of the GitHub Actions runs and
+        jobs its ``requests`` cite (#880, ``format_cited_logs``): the turn has no network. The
+        error lines of their failed jobs, with the limit of the ``ci`` finding
+        (``CI.failed_log``), for at most ``MAX_CITED_LOGS`` of them; a run or a job of another
+        repository is ignored, and so is any beyond that limit, each with a warning in the
+        run.log and in the prompt."""
+        cited, foreign = cited_runs(requests, self.cfg.repo)
+        for url in foreign:
+            self.log(f'  {FIX_COMMAND} cites {url}, not of {self.cfg.repo}: its log is ignored')
+        left_out = cited[MAX_CITED_LOGS:]
+        if left_out:
+            self.log(f'  {FIX_COMMAND} cites {len(cited)} runs or jobs: only the first '
+                     f'{MAX_CITED_LOGS} logs are read')
+        logs = []
+        for run, job in cited[:MAX_CITED_LOGS]:
+            try:
+                log = self.gh.failed_log(run, job_id=job)
+            except LogUnreadable as exc:
+                # Why `gh` could not read it stays in the run.log, as for the CI finding (#545).
+                self.log(f'  the failed log of run {run}' + (f', job {job},' if job else '')
+                         + f' cited by {FIX_COMMAND} cannot be read: {exc}')
+                log = None
+            logs.append({'run': run, 'job': job, 'log': log})
+        return format_cited_logs(logs, foreign, left_out)
 
     def _rerun_unrelated(self, pr, paths):
         """Re-run once the failed jobs of the head's CI when its failure does not concern the
@@ -1688,7 +1726,7 @@ class ActionsMixin:
         def prompt(attempt):
             # The documents mapped to the diff each attempt starts from (#203).
             return _template('fix', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
-                             issue_number=pr.issue,
+                             pr_title=pr.title, issue_number=pr.issue,
                              issue_title=issue['title'], issue_body=issue.get('body') or '',
                              findings=_format_findings(findings,
                                                        owner_assessments(pr.reviews)),
@@ -1814,6 +1852,8 @@ class ActionsMixin:
                                   cls=('instruction_files'
                                        if isinstance(failure, InstructionsChanged)
                                        else 'tests_failed'))
+        # The new title the fix gives (#880): one line, '' when it is the current one.
+        result = dict(result, title=new_pr_title(result.get('title'), pr.title))
 
         def pending(commit):
             # The fix's push (#645): what its veto check reads, and the record it publishes
@@ -1874,16 +1914,33 @@ class ActionsMixin:
         if conclave is not None:
             fix['conclave'] = conclave
         register = fix_register(where)
-        return {'body': render_fix(fix, self.runner.header(used), round_no,
-                                   language=self.cfg.language),
-                'merged': merged,
-                'register': asdict(register) if register is not None else None}
+        record = {'body': render_fix(fix, self.runner.header(used), round_no,
+                                     language=self.cfg.language),
+                  'merged': merged,
+                  'register': asdict(register) if register is not None else None}
+        if fix.get('title'):
+            # The new title of the PR (#880), applied before the comment, and the comment to
+            # publish instead when GitHub refuses it.
+            record['title'] = fix['title']
+            record['title_refused'] = render_fix(dict(fix, title_refused=True),
+                                                 self.runner.header(used), round_no,
+                                                 language=self.cfg.language)
+        return record
 
     def _publish_fix_record(self, number, name, agent_key, record):
         """Publish the ``record`` (``_fix_record``) of the fix of PR ``number`` in worktree
         ``name``, pushed when it changed anything, and send the PR back to review
-        (``_publish_fix``)."""
+        (``_publish_fix``). The new title it gives (#880) is applied first, with the identity
+        that writes the comment: when GitHub refuses it, the comment says so."""
         lb = self.cfg.labels
+        body = record['body']
+        if record.get('title'):
+            try:
+                self._as(agent_key, PR_COMMENT).edit_pr_title(number, title=record['title'])
+                self.log(f'  title of PR #{number} changed by the fix: {record["title"]}')
+            except GitHubError as exc:
+                self.log(f'  the title the fix gave was not applied to PR #{number}: {exc}')
+                body = record['title_refused']
         merged = record['merged']
         if merged:
             # As for a sync without an agent (#133): an event, not a turn, in the fix's
@@ -1893,7 +1950,7 @@ class ActionsMixin:
                                register=FixRegister(**register) if register else None,
                                base=merged['base'], head=merged['head'],
                                previous_head=merged['from'])
-        self._as(agent_key, PR_COMMENT).comment(number, record['body'])
+        self._as(agent_key, PR_COMMENT).comment(number, body)
         self.gh.edit_labels(number, add=[lb.review], remove=[lb.changes])
         self.ws.remove(name)
 
@@ -1932,15 +1989,18 @@ class ActionsMixin:
         if start is None:
             return
         ci_summary = self._ci_summary(pr)[0]
+        # The turn has no network: the logs the requests cite, read for it (#880).
+        logs = self._cited_logs(requests)
 
         def prompt(attempt):
             return _template('fix', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
-                             issue_number=pr.issue,
+                             pr_title=pr.title, issue_number=pr.issue,
                              issue_title=issue['title'], issue_body=issue.get('body') or '',
                              findings=_format_findings(findings,
                                                        owner_assessments(pr.reviews)),
                              test_cmd=cfg.test_cmd, ci_summary=ci_summary,
-                             requests=format_fix_requests(requests, pr.answered_requests),
+                             requests=format_fix_requests(requests, pr.answered_requests,
+                                                          logs=logs),
                              acceptance_criteria=format_criteria(
                                  acceptance_criteria(issue.get('body'))),
                              acceptance_map=format_map(latest_map(pr.meta, pr.fixes)),

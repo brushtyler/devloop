@@ -61,6 +61,15 @@ branch.
   or any other background activity. Give the final answer only when the work is finished: the
   turn ends with it, without waiting for anything still running.
 - Do not commit, push or comment on GitHub. The dispatcher publishes your changes after you finish.
+- Your turn has no network: `gh`, `curl` and any other access to GitHub or to the internet are
+  refused. The data of GitHub you need is in this prompt, read by the dispatcher: the findings
+  (the `ci` finding carries the error lines of the failed CI of the head), the CI summary, the
+  requests with the logs of the runs or jobs of this repository they cite, the comments and the
+  decisions of the operator, the issue. When you need a log that is not here, do not try to read
+  it: return `status: "blocked"` and ask in the reason for a new `/devloop fix` request that
+  cites its run or job. You change the title of the pull request with `title` and the section
+  `Merge risk` of its description with `merge_risk`, below; the rest of the description stays
+  as it is.
 - When an ADR or another document must cite a request below, a decision of the operator for
   example, cite it with the link of its `Permalink:` line: the link GitHub gives its comment.
 - If a finding requires a product decision or contradicts the issue, return `status: "blocked"`.
@@ -109,6 +118,10 @@ Return only the structured result:
   description: it publishes the section in the comment of the fix and gives it to the reviewers
   of the next rounds, in place of the one of the description and of those of earlier fixes.
   Empty keeps the section in force.
+- `title`: the new title of the pull request, on one line, in the conventional-commit style of
+  the current one: empty, unless your changes make the current title wrong or a finding or a
+  request asks to change it. devloop applies it before publishing your changes and notes it in
+  the comment of the fix. The current title is: $pr_title
 - `blocked_reason`: empty unless `status` is `blocked`.
 
 ## Open findings

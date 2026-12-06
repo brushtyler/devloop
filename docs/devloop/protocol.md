@@ -1341,6 +1341,11 @@ the fix and recorded in its `fix` marker (`merge_risk`, absent when empty), and 
 the next rounds receive it among the previous rounds, where the latest replaces the section of
 the description.
 
+The fixer also returns `title` (#880): empty, or the new title of the PR. devloop applies it
+before publishing the comment of the fix, notes it there and records it in the `fix` marker
+(`title`, absent when empty, equal to the current title, or refused by GitHub, which the comment
+then says). The description stays as it is. A `fix` without the field keeps the title.
+
 The reviewer receives the criteria and the latest map, and must verify them: a criterion without
 real coverage, or with tests that do not actually verify it, is a blocking finding. A
 `not_covered` criterion with a reason is left to the reviewer's judgement. Independently of the

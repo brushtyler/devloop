@@ -281,6 +281,15 @@ class FakeGH:
         self.created.append({'base': base, 'head': head, 'title': title, 'body': body})
         return 100, 'https://example/pr/100'
 
+    # (number, title) of every edit_pr_title (#880); a test sets ``title_error`` to refuse them.
+    title_edits = ()
+    title_error = None
+
+    def edit_pr_title(self, number, *, title):
+        if self.title_error is not None:
+            raise self.title_error
+        self.title_edits = [*self.title_edits, (number, title)]
+
     _STATES = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED',
                'COMMENT': 'COMMENTED'}
 

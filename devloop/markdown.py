@@ -228,6 +228,9 @@ TEXTS = Catalog(
         'responses_table': '| Finding | Action | Note |',
         'merge_risk_title': ('### Merge risk, updated by this fix (it replaces the section of '
                              'the description)'),
+        'fix_pr_title': 'Title of the pull request changed by this fix: **{title}**',
+        'fix_pr_title_refused': ('This fix gave a new title for the pull request, **{title}**, '
+                                 'but GitHub did not apply it: the title stays as it was.'),
         'fix_conclave': ('The fix followed the resolution of the conclave recorded in comment '
                          '{comment}.'),
         # A `/devloop fix` on a head where a requested fix already ran (#874).
@@ -391,6 +394,10 @@ TEXTS = Catalog(
         'responses_table': '| Finding | Azione | Nota |',
         'merge_risk_title': ('### Rischio del merge, aggiornato da questa correzione (sostituisce '
                              'la sezione della descrizione)'),
+        'fix_pr_title': 'Titolo della pull request cambiato da questa correzione: **{title}**',
+        'fix_pr_title_refused': ('Questa correzione ha dato un titolo nuovo per la pull request, '
+                                 '**{title}**, ma GitHub non l\'ha applicato: il titolo resta '
+                                 'quello di prima.'),
         'fix_conclave': ('La correzione ha seguito la risoluzione del conclave registrata nel '
                          'commento {comment}.'),
         'fix_ignored_title': '## `/devloop fix` non applicato su `{sha}`',
@@ -1247,6 +1254,15 @@ def render_fix(fix, head, round_no, language=ENGLISH):
         # rewrite the description, and the reviewers of the next rounds read it from the record.
         parts += ['', t('merge_risk_title'), '', risk]
         payload['merge_risk'] = risk
+    title = ' '.join(fix['title'].split()) if isinstance(fix.get('title'), str) else ''
+    if title:
+        # The new title of the PR (#880), which the dispatcher applies before publishing the
+        # comment; ``title_refused`` when GitHub did not apply it.
+        if fix.get('title_refused'):
+            parts += ['', t('fix_pr_title_refused', title=title)]
+        else:
+            parts += ['', t('fix_pr_title', title=title)]
+            payload['title'] = title
     if 'profile' in fix:
         payload['profile'] = fix['profile']  # who wrote the fix (#111)
     if 'local_tests' in fix:
