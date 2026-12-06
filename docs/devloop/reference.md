@@ -992,7 +992,9 @@ only with a sign of memory pressure during the run: an OOM kill (of the unit of 
 on the host), a sampled peak beyond `memory_percent`, or the memory available, before or after,
 below the share of the RAM `memory_percent` leaves (25% by default). Without one it stays in
 the measures of the run, and alerts nothing; a `SIGKILL` of the OOM killer or of the memory limit
-of the unit comes with one, and is alerted. Every other signal is alerted as before. With the [turn units](#turn-units) the `oom` alert is
+of the unit comes with one, and is alerted. Every other signal is alerted as before, and when
+the same run saw another process of the tests terminated by one, that signal is recorded and
+alerted in place of the `SIGKILL`. With the [turn units](#turn-units) the `oom` alert is
 only for an OOM kill that stopped the unit of the command (#847): one elsewhere on the host,
 during the run, stays in the count of the host and alerts nothing. Without the units it is any
 OOM kill on the host during the run, as the count gives it, whose it does not say.

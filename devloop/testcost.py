@@ -35,7 +35,8 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
 
 A ``child_signal`` ``SIGKILL`` is alerted as ``signal`` only with a sign of memory pressure
 (``under_pressure``, #869): alone, it is what the tests send to their own processes to try time
-limits and stops, and the kernel does not say who sent it. Every other signal is alerted as is.
+limits and stops, and the kernel does not say who sent it. Every other signal is alerted as is,
+and ``child_signal`` gives it before a ``SIGKILL`` of another process of the same run.
 
 A value that could not be read is ``None``, never 0, and never stops the work.
 
@@ -343,7 +344,11 @@ class Meter:
         oom_after = oom_kills(self.proc)
         ooms = (oom_after - self.oom_before
                 if oom_after is not None and self.oom_before is not None else None)
-        child = signal_name(next(iter(self.ended.values()))) if self.ended else None
+        # The first signal seen, but one other than SIGKILL before any SIGKILL: a SIGKILL alone
+        # is alerted only with a sign of pressure (#869), and must not hide a crash seen after.
+        signals = list(self.ended.values())
+        child = (signal_name(next((s for s in signals if s != signal.SIGKILL), signals[0]))
+                 if signals else None)
         if not timeout and isinstance(returncode, int):
             if returncode < 0:
                 established = signal_name(-returncode)

@@ -157,6 +157,30 @@ class MeterTests(unittest.TestCase):
         quiet.sample(100)
         self.assertIsNone(quiet.finish(1)['child_signal'])
 
+    def test_a_crash_after_a_sigkill_the_tests_send_is_still_alerted(self):
+        """#869: a test kills a process of its tree with SIGKILL, then another process
+        crashes with SIGSEGV, on a host without memory pressure: the SIGKILL seen first must
+        not hide the crash, which is alerted."""
+        proc = fake_proc(self.tmp / 'proc', available_kib=7 * 1024 * 1024, processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 0, 9)])
+        meter = Meter(proc)
+        meter.sample(100)
+        (proc / '102' / 'stat').unlink()
+        (proc / '102').rmdir()
+        fake_proc(proc, available_kib=7 * 1024 * 1024, processes=[(103, 101, 0, 11)])
+        meter.sample(100)
+        self.assertEqual(meter.ended, {102: 9, 103: 11})
+        measures = meter.finish(1)
+        self.assertEqual(measures['child_signal'], 'SIGSEGV')
+        self.assertEqual(exceeded(dict(QUIET, **measures), [], Thresholds(), 100)['signal'],
+                         {'signal': 'SIGSEGV', 'source': 'process'})
+        # In the other order the crash, seen first, stays.
+        proc = fake_proc(self.tmp / 'other', processes=[
+            (100, 1, 10), (101, 100, 10), (103, 101, 0, 11), (102, 101, 0, 9)])
+        meter = Meter(proc)
+        meter.sample(100)
+        self.assertEqual(meter.finish(1)['child_signal'], 'SIGSEGV')
+
     def test_the_oom_kills_of_the_kernel_during_the_run(self):
         proc = fake_proc(self.tmp / 'proc', oom_kills=3)
         meter = Meter(proc)
