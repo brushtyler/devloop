@@ -103,10 +103,17 @@ BUDGET_GRANTABLE = 'budget_grantable'
 # block to close. The base of the step does not bind that retry (``UNBOUND_CLASSES``): the base
 # advances when the prerequisite is merged.
 PREREQUISITE = 'prerequisite'
+# A CI of a PR's head whose every failed job never started or ran no step (#879, the operator's
+# decision on the issue): no ci finding, no round. The supervisor may only check it again with
+# ``/devloop retry``, which gives the PR back its label, or hand it to the operator; when the CI
+# of the same head runs again the PR resumes by itself (``_ci_resume``).
+CI_INFRASTRUCTURE = 'ci_infrastructure'
+# The name, in the plan and in the log, of that resumption: devloop's own, never a command.
+CI_RESUME = 'ci-resume'
 NON_CRITICAL = (TOOL_FAILURE, PREFLIGHT_DEFAULT, SYNC_FAILED, MERGED_ISSUE, ROUND_GRANTABLE,
-                BUDGET_GRANTABLE, PUSH_FAILED, PREREQUISITE)
+                BUDGET_GRANTABLE, PUSH_FAILED, PREREQUISITE, CI_INFRASTRUCTURE)
 # The non-critical classes whose step a ``retry`` runs again.
-RETRY_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, PREREQUISITE)
+RETRY_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, PREREQUISITE, CI_INFRASTRUCTURE)
 
 # Critical classes: always to the operator. Any other value is critical too.
 CRITICAL = {
@@ -372,6 +379,7 @@ _ENGLISH = {
     BUDGET_GRANTABLE: ('budget envelope of the story used up, with the one extension the '
                        'supervisor may grant'),
     PREREQUISITE: 'prerequisite named without the number of its issue',
+    CI_INFRASTRUCTURE: 'CI failed for the infrastructure: jobs never started or without steps',
     'round_limit': 'limit of the review rounds',
     'operator_decision': 'decision of the operator asked by the readiness check',
     'untrusted': 'untrusted author or text changed after `agent:ready`',
@@ -427,6 +435,8 @@ def describe(cls, language=ENGLISH):
                 'supervisore può concedere')
     if cls == PREREQUISITE:
         return 'prerequisito indicato senza il numero della sua issue'
+    if cls == CI_INFRASTRUCTURE:
+        return 'CI fallita per l\'infrastruttura: job mai partiti o senza passi'
     return CRITICAL.get(cls, 'classe non riconosciuta, quindi critica')
 
 

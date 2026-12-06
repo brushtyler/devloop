@@ -1411,7 +1411,9 @@ class SupervisionMixin:
                                           resume=pending['resume'], operator=operator)
         command = self._supervisor_view(number, comments, operator)
         if command is None:
-            self.log('  no command to apply')
+            # A ci_infrastructure escalation whose CI runs again resumes by itself (#879).
+            if not (is_pr and self._ci_resume(number, fresh, comments, operator)):
+                self.log('  no command to apply')
             return
         if not merge and is_pr and command['command'] == MERGE and not command.get('refusal'):
             # The plan's own test (``planning.plan``): this command runs only in the merge lane.

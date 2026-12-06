@@ -298,7 +298,8 @@ from .review import (CI, FINDING_COMMAND, INTEGRITY, OPERATOR, UNPROVEN, current
                      finding_commands,
                      finding_key, flow_verdict, open_findings, owner_of, round_verdict,
                      trust_policy_parts)
-from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, COORDINATOR_DELEGATED, DECIDE,
+from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CI_RESUME, COORDINATOR_DELEGATED,
+                          DECIDE,
                           PREPARE_FAILED, PREREQUISITE_DROPPED, PUSH_FAILED, RETRY,
                           ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN, command_line,
                           operator_rounds_text, supervisor_command)
@@ -2395,6 +2396,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         items = [(pr.number, True, self.gh.pr_comments, operator_blocked(pr.labels, lb))
                  for pr in prs if lb.needs_supervisor in pr.labels
                  or operator_blocked(pr.labels, lb)]
+        heads = {pr.number: pr.head_sha for pr in prs}
         seen = set()
         for label in (lb.needs_supervisor, *sorted(lb.operator())):
             for raw in self.gh.issues_with_label(label):
@@ -2413,6 +2415,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                          anchor={'kind': 'notice', 'record': pending['escalation']},
                          trace_only=not pending['resume'])
                     if pending else self._supervisor_view(number, comments, operator))
+            if (view is None and is_pr and number in heads
+                    and self._ci_resumable(heads[number], comments, operator) is not None):
+                # Without a command, a ci_infrastructure escalation whose CI runs again (#879):
+                # the PR resumes by itself (``_ci_resume``).
+                view = {'command': CI_RESUME, 'reason': '', 'by': 'devloop', 'comment': None,
+                        'step': 'review', 'anchor': {'kind': 'notice', 'record': {}}}
             if view is not None:
                 # ``coordinator``: the command is the coordinator's, whose grant-budget on a
                 # budget escalation to the operator runs the step (#595, ``runs_issue_step``).
@@ -5217,8 +5225,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """Escalate ``pr`` at its round limit: ``max_review_rounds`` plus the rounds the
         supervisor granted. To the supervisor as ``round_grantable`` when it may grant the next
         round (#405, ``_round_grant``), otherwise to the operator as ``round_limit``, with why
-        the delegation does not apply when it is on."""
+        the delegation does not apply when it is on. A head whose CI failed for the
+        infrastructure (#879) needs no round: it escalates ``ci_infrastructure`` instead."""
         lb = self.cfg.labels
+        if pr.checks == 'fail':
+            if self.gh.pr_head(pr.number) != pr.head_sha:
+                self.log('  head moved since the snapshot; retrying next tick')
+                return
+            infrastructure = self._ci_infrastructure(self.gh.check_details(pr.head_sha))
+            if infrastructure is not None:
+                return self._escalate_ci_infrastructure(pr, infrastructure)
         limit = self.cfg.max_review_rounds + pr.granted_rounds
         route, why = self._round_grant(pr, pr.reviews)
         t = TEXTS.texts(self.cfg.language)
