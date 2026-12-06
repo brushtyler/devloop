@@ -444,6 +444,9 @@ class PreflightMixin:
             # still be a trusted user's, or the outcome reads as failed (``preflight_block``),
             # unless the operator's ``/devloop approve`` admits it (#644).
             record = self._coordinator_gate(history, record, comments)
+            # So does the gap of a section of acceptance criteria with no criterion (#878): a
+            # positive check recorded before it reads as failed until the gap is decided.
+            record = self._criteria_gate(history, record, comments)
         base = None
         if repository_bound(record):
             try:
@@ -670,10 +673,7 @@ class PreflightMixin:
                                          normalize_preflight(raw, language=self.cfg.language),
                                          comments)
         # #878: a section of acceptance criteria with no criterion devloop recognises.
-        outcome = criteria_gate(outcome, history['body'],
-                                [read_marker(c['body'], 'supervision')
-                                 for c in comments if self._accepted(c)],
-                                language=self.cfg.language)
+        outcome = self._criteria_gate(history, outcome, comments)
         self._publish_preflight(number, outcome, digest, agent.key, base=base,
                                 used=used, request=request, refused=refused)
 
@@ -697,6 +697,16 @@ class PreflightMixin:
         else:
             role = OTHER_ROLE
         return login, at, role
+
+    def _criteria_gate(self, history, outcome, comments):
+        """``criteria_gate`` of ``outcome`` for the body of the issue's ``history`` (#878), with
+        the records of the decisions devloop wrote among its ``comments``, in the project's
+        language: applied to a new check (``_do_preflight``) and to a positive one reused
+        (``_preflight_view``)."""
+        return criteria_gate(outcome, history['body'],
+                             [read_marker(c['body'], 'supervision')
+                              for c in comments if self._accepted(c)],
+                             language=self.cfg.language)
 
     def _coordinator_gate(self, history, outcome, comments=()):
         """``outcome`` of a readiness check, not ready with a first gap of kind

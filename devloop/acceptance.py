@@ -2,9 +2,9 @@
 
 The criteria are the items of a checkbox list (``- [ ]``, ``- [x]``) or of a numbered list
 (``1.``, ``1)``) in the first section of the issue whose heading is "Criteri di accettazione" or
-"Acceptance criteria". A section without such items takes the first-level items of its bullet
-lists (``-``, ``*``, ``+``) instead, the indented ones continuing the item above (#878); a section
-that yields no criterion at all is a gap of the readiness check (:func:`criteria_gap`).
+"Acceptance criteria", and the first-level items of its bullet lists (``-``, ``*``, ``+``) too, the
+indented ones continuing the item above (#878); a section that yields no criterion at all is a gap
+of the readiness check (:func:`criteria_gap`).
 Implementer and fixer return ``acceptance_map``: one entry per criterion, in the order of the
 issue, ``{criterion, tests: [{file, name}], status, reason}``. The latest map of a PR holds: the
 one of the latest fix that carries one, else the one recorded when the PR was opened. A sync
@@ -28,6 +28,8 @@ TITLES = ('criteri di accettazione', 'acceptance criteria')
 _HEADING = re.compile(r'(#{1,6})\s+(.*?)\s*#*\s*')
 _ITEM = re.compile(r'( {0,3})(?:[-*+]\s+\[[ xX]\]|\d{1,9}[.)])\s+(\S.*)')
 _BULLET = re.compile(r'( {0,3})[-*+]\s+(\S.*)')
+# Any list item, at any indentation: under a first-level item it continues that item (#878).
+_NESTED = re.compile(r'( *)(?:[-*+]|\d{1,9}[.)])\s+(\S.*)')
 _BREAK = re.compile(r' {0,3}([-*_])\s*(?:\1\s*){2,}')
 _FENCE = re.compile(r'\s{0,3}(`{3,}|~{3,})(.*)')
 
@@ -49,23 +51,26 @@ def _closes(match, fence):
 
 def acceptance_criteria(body):
     """The criteria of the issue ``body``, in order (an empty list when it has none): the items
-    of the checkbox and numbered lists of its section of acceptance criteria or, when the
-    section has none, the first-level items of its bullet lists (#878)."""
-    return _section(body, False)[1] or _section(body, True)[1]
+    of the checkbox and numbered lists of its section of acceptance criteria, and the
+    first-level items of its bullet lists (#878)."""
+    return _section(body)[1]
 
 
 def criteria_gap(body):
     """Whether the issue ``body`` has a section of acceptance criteria from which no criterion
     is recognised (#878): the readiness check reports it as a gap."""
-    found, criteria = _section(body, True)
+    found, criteria = _section(body)
     return found and not criteria
 
 
-def _section(body, bullets):
+def _section(body):
     """``(found, criteria)`` of the issue ``body``: whether it has a section of acceptance
-    criteria, and the items of its checkbox and numbered lists, with those of its bullet lists
-    too when ``bullets``. A bullet indented more than the item above it continues that item,
-    also after a blank line, until a line of text not indented ends the list."""
+    criteria, and the items of its checkbox, numbered and bullet lists. Indented lines continue
+    the item above them. A list item indented more than the first-level item above it continues
+    that item too, at any indentation and also after a blank line, until a line of text not
+    indented ends the list (#878): a bullet under any item, any item under a bullet. A checkbox
+    or numbered item under another one stays a criterion of its own, as before #878."""
+    # ``top``: the indentation of the latest first-level item, and whether it is a bullet.
     criteria, level, current, fence, top = [], None, None, None, None
     for line in (body or '').splitlines():
         stripped = line.strip()
@@ -90,17 +95,20 @@ def _section(body, bullets):
             continue
         if level is None:
             continue
-        item = _ITEM.fullmatch(line.rstrip())
-        bullet = (_BULLET.fullmatch(line.rstrip())
-                  if bullets and not item and not _BREAK.fullmatch(line.rstrip()) else None)
-        if bullet and top is not None and len(bullet.group(1)) > top:
-            # A nested bullet: it continues the first-level item above it.
+        text = line.rstrip()
+        rule = _BREAK.fullmatch(text)
+        item = _ITEM.fullmatch(text)
+        bullet = _BULLET.fullmatch(text) if not item and not rule else None
+        nested = _NESTED.fullmatch(text) if not rule else None
+        if (nested and top is not None and len(nested.group(1)) > top[0]
+                and (top[1] or not item)):
+            # A nested item: it continues the first-level item above it.
             criteria[-1] += ' ' + ' '.join(stripped.split())
             current = len(criteria) - 1
         elif item or bullet:
             criteria.append(' '.join((item or bullet).group(2).split()))
             current = len(criteria) - 1
-            top = len((item or bullet).group(1))
+            top = (len((item or bullet).group(1)), bullet is not None)
         elif stripped and current is not None and line[:1].isspace():
             criteria[current] += ' ' + ' '.join(stripped.split())
         else:

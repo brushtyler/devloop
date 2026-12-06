@@ -1199,9 +1199,9 @@ Two checks of the prompt end in a `default_available` gap with its default (#823
 
 **How to write the acceptance criteria.** devloop reads them from the first section whose
 heading is "Criteri di accettazione" or "Acceptance criteria", one criterion per item of a
-checkbox list (`- [ ]`), of a numbered list (`1.`, `1)`) or, when the section has neither, of a
-bullet list (`-`, `*`, `+`, #878). Indented lines and nested bullets continue the item above
-them; with a checkbox or numbered item in the section, plain bullets and text are not criteria.
+checkbox list (`- [ ]`), of a numbered list (`1.`, `1)`) or of a bullet list (`-`, `*`, `+`,
+#878), also mixed in the same section. Indented lines and nested bullets continue the item above
+them, and so does any nested item under a bullet; text is not a criterion.
 A section from which devloop recognises no criterion, only text for example, is a
 `default_available` gap that devloop adds to the check itself, with the default "the items of the
 section, one per criterion": accept it, or rewrite the section as a list. The full rules are in

@@ -23,7 +23,7 @@ ISSUE = """Motivation.
 - [ ] The schemas have `acceptance_map`.
   There are tests.
 - [x] The prompt includes the map.
-- a plain bullet, not a criterion
+- A plain bullet, a criterion too (#878).
 
 ### Notes inside the section
 
@@ -36,7 +36,8 @@ ISSUE = """Motivation.
 """
 
 CRITERIA = ['The schemas have `acceptance_map`. There are tests.', 'The prompt includes the map.',
-            'A numbered criterion.', 'Another numbered one.']
+            'A plain bullet, a criterion too (#878).', 'A numbered criterion.',
+            'Another numbered one.']
 
 # The section of the criteria of #787, copied by the operator on #878 (comment 7458038741).
 ISSUE_787 = """## Criteri di accettazione
@@ -130,16 +131,43 @@ class CriteriaTests(unittest.TestCase):
                     f'One, {marker} with a detail {marker} and a deeper one continued. '
                     f'{marker} After a blank line.', 'Two.', 'Three.'])
 
-    def test_checkbox_and_numbered_lists_give_the_criteria_of_before(self):
-        # #878: with a checkbox or a numbered item in the section, plain bullets stay out, and
-        # the sub-bullets continue the item above, as before.
-        self.assertEqual(acceptance.acceptance_criteria(ISSUE), CRITERIA)
+    def test_a_sub_item_indented_four_spaces_after_a_blank_line_continues_the_bullet(self):
+        # #878: the sub-items of a bullet continue it at any indentation, after a blank line too,
+        # a checkbox or a numbered one included.
+        for sub in ('- Dettaglio obbligatorio', '* Dettaglio obbligatorio', '1. Dettaglio obbligatorio',
+                    '- [ ] Dettaglio obbligatorio'):
+            with self.subTest(sub=sub):
+                body = f'## Criteri di accettazione\n\n- Uno\n\n    {sub}\n- Due\n'
+                self.assertEqual(acceptance.acceptance_criteria(body), [f'Uno {sub}', 'Due'])
+        body = '## Criteri di accettazione\n\n- Uno\n  - [ ] dettaglio\n- Due\n'
+        self.assertEqual(acceptance.acceptance_criteria(body), ['Uno - [ ] dettaglio', 'Due'])
+
+    def test_bullets_are_criteria_beside_checkbox_and_numbered_items(self):
+        # #878: the first-level bullets of the section are criteria whatever other lists it has.
         for body, expected in (
+                ('## Criteri di accettazione\n\n- Primo criterio\n- [ ] Secondo criterio\n',
+                 ['Primo criterio', 'Secondo criterio']),
                 ('## Criteri di accettazione\n\n- [ ] One\n  - detail\n- note\n\nVedi:\n- #1\n',
-                 ['One - detail']),
+                 ['One - detail', 'note', '#1']),
                 ('## Criteri di accettazione\n\n1. One\n   - detail\n- note\n2. Two\n',
-                 ['One - detail', 'Two']),
-                ('## Criteri di accettazione\n\n- [x] One\n  - [ ] Two\n', ['One', 'Two'])):
+                 ['One - detail', 'note', 'Two'])):
+            with self.subTest(body=body):
+                self.assertEqual(acceptance.acceptance_criteria(body), expected)
+                self.assertFalse(acceptance.criteria_gap(body))
+
+    def test_checkbox_and_numbered_lists_give_the_criteria_of_before(self):
+        # #878: a section of checkbox and numbered lists gives the criteria of before: the
+        # sub-bullets and the indented lines continue the item above, an item under another one
+        # stays a criterion of its own, and text is no criterion.
+        for body, expected in (
+                ('## Criteri di accettazione\n\n- [ ] One\n  - detail\n\nVedi sopra.\n',
+                 ['One - detail']),
+                ('## Criteri di accettazione\n\n1. One\n   - detail\n   continued\n2. Two\n',
+                 ['One - detail continued', 'Two']),
+                ('## Criteri di accettazione\n\n- [x] One\n  - [ ] Two\n   3. Three\n',
+                 ['One', 'Two', 'Three']),
+                ('## Criteri di accettazione\n\n- [ ] One\n    - [ ] detail\n2) Two\n',
+                 ['One - [ ] detail', 'Two'])):
             with self.subTest(body=body):
                 self.assertEqual(acceptance.acceptance_criteria(body), expected)
                 self.assertFalse(acceptance.criteria_gap(body))
