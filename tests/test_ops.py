@@ -11037,7 +11037,6 @@ def shared_tmp(root):
     return outside
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class SharedTmpTests(OpsTestCase):
     """#787: the /tmp shared by the users of the host. check-host.sh warns for a tmpfs over the
     threshold and for the old directories of the agent user; clean-agent-tmp.sh removes the
