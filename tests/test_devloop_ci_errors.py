@@ -7,6 +7,7 @@ within a limit per job, in the `ci` finding and in the CI section of the review 
 A log `gh` cannot read gives its reason, without the details of the host.
 """
 
+import json
 import unittest
 
 from devloop import markdown
@@ -15,7 +16,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
 from devloop.localtests import FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines
 from devloop.redact import HOST_KEY_FILE, HOST_PATH, Redactor, without_host_details
-from devloop.review import CI_JOBS_SHOWN, TEXTS, ci_failure_detail
+from devloop.review import CI_DETAIL_BUDGET, CI_NAMES_BUDGET, TEXTS, ci_failure_detail
 from helpers.devloop_fakes import SHA1, FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, pr, raw_review
 from test_devloop_ledger import SnapLedgerGH
@@ -147,14 +148,54 @@ class CIFindingTests(unittest.TestCase):
         self.assertEqual(record['blocking_findings'][0]['detail'],
                          TEXTS.texts(CFG.language)('ci_job_no_lines', job='Lint'))
 
-    def test_the_jobs_beyond_the_limit_are_only_named(self):
-        jobs = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': [f'error {i}']}}
-                for i in range(CI_JOBS_SHOWN + 2)]
-        detail = ci_failure_detail(jobs)
-        self.assertIn(f'error {CI_JOBS_SHOWN - 1}', detail)
-        self.assertNotIn(f'error {CI_JOBS_SHOWN}', detail)
-        self.assertIn(f'`job {CI_JOBS_SHOWN}`, `job {CI_JOBS_SHOWN + 1}`', detail)
+    def test_every_failed_job_has_its_lines(self):
+        # Five jobs, one line each: each one is shown, none only named.
+        count = 5
+        d = self.make([check(i, f'J{i}') for i in range(1, count + 1)],
+                      logs={(RUN, i): gh_lines(f'J{i}', 's', [f'ERROR_UNIQUE_{i}'])
+                            for i in range(1, count + 1)})
+        d._do_ci_failed(pr(checks='fail'))
+        _, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(1, count + 1):
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ERROR_UNIQUE_{i}', detail)
         self.assertEqual(ci_failure_detail([{'name': 'ok', 'bucket': 'pass'}]), '')
+
+    def test_unicode_lines_of_many_jobs_fit_the_comment(self):
+        # The marker escapes each character that is not ASCII (``\\u00e9``) before Base64: the
+        # lines of many jobs are cut on their serialized size, and the round is applied.
+        count = 6
+        d = self.make([check(i, f'J{i}') for i in range(1, count + 1)],
+                      logs={(RUN, i): gh_lines(f'J{i}', 's',
+                                               ['é' * 70] * 39 + [f'ÉRREUR_{i}'])
+                            for i in range(1, count + 1)})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        self.assertNotIn(markdown.TEXTS.texts(CFG.language)('truncated'), body)
+        detail = record['blocking_findings'][0]['detail']
+        for i in range(1, count + 1):
+            # The last line of each job, the most recent, stays.
+            self.assertIn(f'`J{i}`', detail)
+            self.assertIn(f'ÉRREUR_{i}', detail)
+        self.assertIn('agent:changes', self.gh.labels[100])
+
+    def test_the_detail_stays_within_its_budget(self):
+        jobs = [{'name': f'job {i}', 'bucket': 'fail',
+                 'failed_step': {'lines': ['😀' * 70] * FAILED_STEP_LINES}} for i in range(8)]
+        detail = ci_failure_detail(jobs)
+        self.assertLessEqual(len(json.dumps(detail)), CI_DETAIL_BUDGET + CI_NAMES_BUDGET)
+        for i in range(8):
+            self.assertIn(f'`job {i}`', detail)
+        # So many jobs that the budget has no room for their lines: the last ones are named.
+        many = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': ['x']}}
+                for i in range(2000)]
+        detail = ci_failure_detail(many)
+        self.assertLessEqual(len(json.dumps(detail)), CI_DETAIL_BUDGET + CI_NAMES_BUDGET)
+        self.assertIn('`job 0`', detail)
+        self.assertIn(TEXTS.texts('en')('ci_jobs_more', jobs='X').split('X')[0], detail)
+        self.assertIn('`job 1999`', detail)
 
 
 class ReviewPromptTests(unittest.TestCase):

@@ -1204,8 +1204,14 @@ job its last lines, without the job, step and timestamp `gh` puts before each on
 the colour codes:
 
 - **Limit per job:** the last 40 lines, and 3000 characters in all; the oldest go first.
-- **Jobs shown:** the first four failed jobs; the others are only named, so that the comment,
-  which holds the finding in its text and in its marker, stays within the size GitHub accepts.
+- **Limit of the finding:** the comment holds the finding twice, in its text and in its marker,
+  where a character that is not ASCII takes up to twelve characters before Base64. So the lines
+  of all the failed jobs share a budget of 20000 characters measured as the marker serializes
+  them: each job first gets its name and the end of its last line (up to 200 characters), then
+  the rest goes in equal shares to the older lines, a job that needs less leaving the rest to
+  the others. Every failed job is shown, with fewer lines when there are many; only when not
+  even the name and the last line of a job fit, with hundreds of jobs, is it just named, in at
+  most 1000 characters. The comment stays within the size GitHub accepts.
 - **Log not readable.** The finding gives the error of `gh` (cut), with the names of the
   parameters in place of the paths the [redaction](#host-details-in-the-published-texts) knows,
   then `<host path>` in place of any other absolute path and `<key file>` in place of the name
