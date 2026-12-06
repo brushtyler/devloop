@@ -26,6 +26,7 @@ from .operatorstep import confirmed as operator_step_confirmed
 from .operatorstep import confirms as confirms_operator_step
 from .operatorstep import declared as declared_operator_step
 from .operatorstep import latest as latest_operator_step
+from .operatorstep import REWRITTEN as OPERATOR_STEP_REWRITTEN
 from .markdown import (FIX_IGNORED, carries_record, operator_retry_text, preflight_resume,
                        read_marker, render_escalation, render_fix_ignored, render_supervision,
                        resume_text)
@@ -3143,6 +3144,11 @@ class SupervisionMixin:
                  in self._marker_entries(pr, comments, 'fix') if 'operator_step' in record}
         initial = (declared_operator_step(pr.meta, self.cfg.language)
                    if 'operator_step' in (pr.meta or {}) else '')
+        if 'operator_step_from' in (pr.meta or {}):
+            # A marker a fix rewrote (#875) carries that fix's declaration, not the opening's:
+            # the confirmations before that fix do not hold, as its change of the text voided
+            # them.
+            initial = OPERATOR_STEP_REWRITTEN
         events = []
         for position, comment in enumerate(comments):
             if position in fixes:

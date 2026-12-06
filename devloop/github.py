@@ -819,6 +819,12 @@ class GitHub:
             write=self.uncertain_publications).stdout)
         return created['number'], created['html_url']
 
+    def edit_pr_body(self, number, body):
+        """Replace the description of PR ``number`` (#875). An edit repeated gives the same
+        description: it is not in the outbox of the publications."""
+        self._gh('api', '-X', 'PATCH', f'repos/{self.repo}/pulls/{int(number)}',
+                 '-F', 'body=@-', stdin=body)
+
     def submit_review(self, number, *, commit, event, body):
         """A native PR review (APPROVE, REQUEST_CHANGES or COMMENT) on ``commit``. With
         ``uncertain_publications`` (#385, #397) it raises ``GitHubUncertain`` when the outcome

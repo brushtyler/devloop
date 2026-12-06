@@ -1742,7 +1742,20 @@ empty when there are none. The latest declaration holds: the PR's, or that of it
 devloop shows it:
 
 - in the PR description, under "Operator steps" ("Azioni dell'operatore" in Italian), and in
-  the comment of each fix that declares it;
+  the comment of each fix that declares it. A fix that changes the declaration says so in its
+  comment, above the new text; a fix that withdraws it writes that the PR no longer declares
+  actions of the operator and that the section of the description no longer holds (#875);
+- in the description again, after such a fix: devloop rewrites the section "Operator steps" and
+  its own marker with the declaration of the fix, removes the section when the fix withdraws
+  it, and adds one when the PR had none (decision of the operator on
+  [#875](https://github.com/brushtyler/devloop/issues/875#issuecomment-7456176403)). The rest
+  of the description stays as the implementer wrote it, as for the merge risk
+  ([reference](reference.md#evidence-of-a-blocking-finding), #825). A rewrite that fails is only
+  logged: the comment of the fix
+  already says what holds;
+- in the comment "The merge is the operator's" while no confirmation covers it: the text in
+  force, quoted, and where it comes from, the description of the PR or the fix of round N with
+  its commit;
 - in the notice of `agent:needs-operator` of a change it does not publish: for
   `protected_paths`, after the list of the paths; when the implementer or the fixer stops as
   `blocked`, after its reason.
@@ -4967,7 +4980,12 @@ a needed declaration whose reference does not counts as missing. After the merge
 launches the agent of the host (`ops/host/start-role.sh host`,
 [runbook](roles/host.md)), which runs only that section or script, as `main` has it. A missing
 declaration is a blocking finding, a superfluous one only a non-blocking finding. The latest
-declaration holds: the PR's, or that of its latest fix.
+declaration holds: the PR's, or that of its latest fix. As for the
+[operator steps](#operator-steps) (#875), a fix that changes the step says so in its comment, one
+that withdraws it writes that the PR no longer declares a step and that the section of the
+description no longer holds, and devloop rewrites the section "Step on the host" of the
+description and its own marker with the declaration of the fix; the alert after the merge quotes
+the step in force, that of the latest fix.
 
 devloop merges such a PR as any other: the queue does not stop. With `[pin] auto = true`,
 though, the merge does not request the pin. Before merging, devloop records a hold of the

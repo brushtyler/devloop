@@ -239,6 +239,10 @@ class CodeReview(Protocol):
     def create_pr(self, *, base, head, title, body):
         """``(number, url)`` of the new pull request."""
 
+    def edit_pr_body(self, number, body):
+        """Replace the description of pull request ``number`` (#875: the declarations a fix
+        changed, ``Dispatcher._rewrite_declarations``)."""
+
     def submit_review(self, number, *, commit, event, body):
         """A native review (APPROVE, REQUEST_CHANGES or COMMENT) on ``commit``."""
 
