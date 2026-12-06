@@ -116,7 +116,8 @@ TEXTS = Catalog(
         'what_role-stop:supervisor': 'the supervisor stopped by the operator (role stop)',
         'what_role-stop:coordinator': 'the coordinator stopped by the operator (role stop)',
         'what_role-disable:coordinator': 'the coordinator turned off (role disable)',
-        'what_merge-hold': 'the merge of PR #{number} held (`/devloop hold`)',
+        'what_merge-hold': ('the merge, the new reviews and the fixes of PR #{number} held '
+                            '(`/devloop hold`)'),
         'undo_merge-hold': '`/devloop release` on PR #{number}, or removing its label',
         'what_capacity': 'the temporary capacity limit `{setting}`{value} (`/devloop capacity`)',
         'undo_capacity': ('it ends by itself at its end; a later `/devloop capacity` of the same '
@@ -156,7 +157,8 @@ TEXTS = Catalog(
         'what_role-stop:supervisor': "il supervisore fermato dall'operatore (role stop)",
         'what_role-stop:coordinator': "il coordinatore fermato dall'operatore (role stop)",
         'what_role-disable:coordinator': 'il coordinatore spento (role disable)',
-        'what_merge-hold': 'il merge della PR #{number} trattenuto (`/devloop hold`)',
+        'what_merge-hold': ('il merge, le nuove review e le correzioni della PR #{number} '
+                            'trattenuti (`/devloop hold`)'),
         'undo_merge-hold': '`/devloop release` sulla PR #{number}, o togliendo la sua label',
         'what_capacity': ('il limite temporaneo di capacità `{setting}`{value} '
                           '(`/devloop capacity`)'),

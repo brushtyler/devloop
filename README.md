@@ -57,7 +57,7 @@ Keep the existing error message when the project file is missing.
 | `agent:changes` | Reviewer requested changes or CI failed; waiting for a fix round |
 | `agent:ready-to-merge` | Required approvals and green CI are in place; ready to merge |
 | `agent:needs-operator` | Work stopped for an operator decision or escalation |
-| `agent:merge-hold` | Blocks automatic or delegated merge until released ([Holding a merge](docs/devloop/guide.md#holding-a-merge)) |
+| `agent:merge-hold` | Blocks automatic or delegated merge, and new reviews and fixes, until released ([Holding a merge](docs/devloop/guide.md#holding-a-merge)) |
 | `agent:needs-supervisor` | Non-critical escalation routed to the supervisor in `auto` mode ([Escalations to the supervisor](docs/devloop/guide.md#escalations-to-the-supervisor)) |
 | `agent:needs-coordinator` | Issue waiting for coordinator authorization ([The coordinator](docs/devloop/guide.md#the-coordinator)) |
 
@@ -71,7 +71,7 @@ Keep the existing error message when the project file is missing.
 | `/devloop retry` | Re-runs the failed step recorded by an escalation without counting a round ([Commands on escalations](docs/devloop/guide.md#commands-on-escalations-to-the-operator)) |
 | `/devloop grant-round <reason>` | Grants one extra review round to a PR at the round limit ([Commands on escalations](docs/devloop/guide.md#commands-on-escalations-to-the-operator)) |
 | `/devloop accept-defaults` / `/devloop decide <decisions>` | Resolves readiness-check gaps and returns the issue to the queue ([Commands on escalations](docs/devloop/guide.md#commands-on-escalations-to-the-operator)) |
-| `/devloop hold <reason>` / `/devloop release` | Holds or releases automatic merge in `auto` mode ([Holding a merge](docs/devloop/guide.md#holding-a-merge)) |
+| `/devloop hold <reason>` / `/devloop release` | Holds or releases automatic merge, and the PR's new reviews and fixes, in `auto` mode ([Holding a merge](docs/devloop/guide.md#holding-a-merge)) |
 
 Full command rules, merge modes, and role delegations live in the [operator guide](docs/devloop/guide.md) and the [reference](docs/devloop/reference.md).
 
