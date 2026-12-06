@@ -34,8 +34,8 @@ from .context import (_cli_state_refused, _failure_text, _format_conflicts, _for
                       _worktree_config_refused, _worktree_left,
                       docs_diff_section, docs_map_section, docs_review_section, format_ci_summary,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
-                      format_previous_rounds, format_readiness_decisions, owner_assessments,
-                      prompt_values)
+                      format_previous_rounds, format_readiness_decisions, format_round_grants,
+                      owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
 from .github import GitHubError, GitHubUncertain, LogUnreadable, job_id
 from .i18n import ENGLISH, ITALIAN, Catalog
@@ -1719,13 +1719,16 @@ class ActionsMixin:
         (``issue['decisions']``, ``pr.operator_comments``): the reason of a
         ``/devloop grant-round`` included. The comments of the ``FIX_COMMAND`` this fix answers
         are left out, since ``requests`` already carries them, and so are those of the fixes
-        asked with it that already ran (``answered``, #874), which the prompt gives apart."""
+        asked with it that already ran (``answered``, #874), which the prompt gives apart. Apart
+        too, the reasons of the rounds granted since that verdict by the supervisor or the
+        coordinator, from the dispatcher's records (``pr.round_grants``, #881)."""
         asked = {r.get('comment') for r in (*requests, *(q for fix in answered
                                                          for q in fix['requests']))} - {None}
         comments = [c for c in pr.operator_comments if c.get('id') not in asked]
         return {'operator_decisions': format_operator_decisions(issue.get('decisions') or [],
                                                                 fix=True),
-                'operator_comments': format_operator_comments(comments, fix=True)}
+                'operator_comments': format_operator_comments(comments, fix=True),
+                'round_grants': format_round_grants(pr.round_grants)}
 
     def _changed_implementer_refused(self, pr, key, remove):
         """Whether the implementer ``key`` of ``pr`` that a change chose (ADR 0012, P12-6) no

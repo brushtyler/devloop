@@ -1505,7 +1505,8 @@ class MergeMixin:
         pr = replace(pr, labels=labels, reviews=[], fixes=[], syncs=[], closures=[],
                      commands=[], finding_problems=[], policy=[], zero_head=None,
                      zero_problem='', stale_receipt=False, revoked=None, operator_comments=[],
-                     rereview=False, round_comments=[], acceptance=[], hold=None)
+                     round_grants=[], rereview=False, round_comments=[], acceptance=[],
+                     hold=None)
         thread = self._pr_thread(pr.number)
         self._read_thread(pr, thread)
         if pr.hold:

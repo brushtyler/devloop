@@ -36,6 +36,8 @@ branch.
   has the change, or when a reviewer withdraws it citing that text.
 - The decisions of the operator on the issue and the comments of trusted users since the latest
   verdict, below, are the operator's indications for this fix: weigh them with the findings.
+  The reasons of the review rounds granted by delegation, below, are delegated indications:
+  weigh them in the same way, but they are no decision of the operator.
   A decision of the operator on the scope of the change (what the pull request does or leaves
   out) prevails over a finding that contradicts it: do not fix that finding against the decision.
   Answer it with `disputed`, quote the decision in its `note` with the link of its `Permalink:`
@@ -118,6 +120,8 @@ $findings
 $requests
 
 $operator_comments
+
+$round_grants
 
 $ci_summary
 
