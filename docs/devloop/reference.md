@@ -1170,9 +1170,14 @@ head about to be promoted. The operator's decision is in
   `pending` and the approval waits, as with a CI pending; once it passes, the approval is
   applied without a new review. A failed run (`cancelled` and `timed_out` included) counts as a
   CI failure: a `ci` finding, which joins the round that approved the head (one head, one
-  round), as any CI failure. The most recent run on the head counts.
+  round), as any CI failure. The most recent run on the head counts, also one started by hand
+  or before the approval: the dispatcher reads the runs of the workflow on the head wherever it
+  reads its CI, and a failed one is a `ci` finding there too, and keeps an open `ci` finding
+  open in `agent:changes`.
 - **Run missing.** Without any run `[ci] required_timeout_minutes` after the intent, the PR
-  goes to `agent:needs-operator` with the escalation `ci_missing`, which names the workflow.
+  goes to `agent:needs-operator` with the escalation `ci_missing`, which names the workflow. A
+  workflow GitHub does not know (HTTP 404: a wrong name, or a file that is not on the default
+  branch) counts as without runs: the dispatch is tried once, and the PR escalates the same way.
 - **Ready PRs and merges.** A PR in `agent:ready-to-merge` whose head has no run of the final
   part, for example because the key was set after its promotion, goes back to `agent:review`,
   its approval kept, and the promotion dispatches it; one whose run is running again goes back

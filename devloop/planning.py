@@ -246,9 +246,9 @@ class PullRequest:
     # ``none`` counts as a CI absent; None when not read.
     ci_expected: tuple | None = None
     # The final part of the CI on the head (#882, ``[ci] final_workflow``,
-    # ``Dispatcher._final_ci``), as the snapshot read it for a PR in agent:review once its
-    # dispatch was recorded, and for one in agent:ready-to-merge: '' when not read or not
-    # configured, else ``absent`` (not dispatched), ``pending``, ``pass``, ``fail`` or
+    # ``Dispatcher._final_ci``), as the snapshot read it wherever it read the checks of the
+    # head: '' when not read or not configured, else ``absent`` (no run, and not dispatched),
+    # ``pending``, ``pass``, ``fail`` or
     # ``missing`` (dispatched, and no run after ``[ci] required_timeout_minutes``). A pending
     # or failed one is also in ``checks``.
     final_ci: str = ''

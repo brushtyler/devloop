@@ -25,7 +25,7 @@ from .apps import COORDINATOR, DISPATCHER, MERGER, RERUN
 from .context import _describe_bases, _open_findings_reason, comment_link
 from .dispatch_supervision import RELEASE_COMMAND, merge_command
 from . import receipt as pr_receipt
-from .github import GitHubError, workflow_run_state
+from .github import GitHubError, GitHubNotFound, workflow_run_state
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
@@ -724,15 +724,16 @@ class MergeMixin:
         return True
 
     # Final part of the CI (#882) ---------------------------------------------
-    def _final_ci(self, number, head, read=True):
+    def _final_ci(self, number, head):
         """``(state, run)`` of the final part of the CI (``[ci] final_workflow``, #882) on
         ``head`` of PR ``number``: ``off`` without it; else the state of the latest run of the
         workflow started by ``workflow_dispatch`` on ``head`` (``pending``, ``pass``,
         ``fail``, with that run); without a run, ``pending`` while the intent of its dispatch,
         recorded in the journal, is younger than ``[ci] required_timeout_minutes``,
         ``missing`` after, and ``absent`` without an intent: it has not been dispatched. Runs
-        that cannot be read count as ``pending``. ``read`` False: without an intent the runs
-        are not read, and the state is ``absent``."""
+        that cannot be read count as ``pending``; a workflow GitHub does not know (404: a
+        wrong name, or a file not on the default branch) has no runs, so that its dispatch is
+        tried once and the PR escalates ``ci_missing`` after the timeout."""
         workflow = self.cfg.ci.final_workflow
         if not workflow:
             return 'off', None
@@ -743,10 +744,12 @@ class MergeMixin:
         except JournalError as exc:
             self.log(f'  PR #{number}: the intent of the final CI is not readable: {exc}')
             return 'pending', None
-        if intent is None and not read:
-            return 'absent', None
         try:
             runs = self.gh.workflow_dispatch_runs(workflow, head)
+        except GitHubNotFound as exc:
+            self.log(f'  PR #{number}: GitHub does not know the workflow of the final CI '
+                     f'{workflow}, counted as without runs on {head[:12]}: {exc}')
+            runs = []
         except GitHubError as exc:
             self.log(f'  PR #{number}: the runs of the final CI {workflow} on {head[:12]} are '
                      f'not readable, counted as pending: {exc}')

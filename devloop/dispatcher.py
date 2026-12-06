@@ -2174,9 +2174,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 else:
                     pr.checks, pr.failed_checks, pr.failed_runs = self.gh.checks(pr.head_sha)
                 if self.cfg.ci.final_workflow and pr.meta:
-                    # Also with a ci finding open in agent:changes: a failed final run without
-                    # jobs must not let the round CI alone close it (#882).
-                    self._fold_final_ci(pr, read=lb.ready_to_merge in pr.labels)
+                    # Wherever the checks are read, with or without a dispatch recorded (#882):
+                    # a failed final run is a ci finding in agent:review, and with a ci finding
+                    # open in agent:changes it must not let the round CI alone close it.
+                    self._fold_final_ci(pr)
                 record = rerun_of(pr.reruns, pr.head_sha)
                 if pr.checks == 'fail' and record is not None:
                     details = (pr.check_details if pr.check_details is not None
@@ -2356,17 +2357,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         conclaves=self._conclave_items(prs),
                         advisories=self._advisory_items(prs))
 
-    def _fold_final_ci(self, pr, read):
+    def _fold_final_ci(self, pr):
         """The final part of the CI on the head of ``pr`` (#882, ``_final_ci``) into its
         checks: ``pr.final_ci``, and a run pending (or dispatched and not started yet) makes
         the checks ``pending``, a failed one ``fail``, with the workflow among the failed
         checks and its run among the failed runs, so that it becomes a ``ci`` finding as any
         failure. Without a run ``required_timeout_minutes`` after its dispatch, a PR in
-        agent:review escalates ``ci_missing``. Without ``read`` (a PR not ready) the runs are
-        read only once the dispatch of the head is recorded: before, the promotion dispatches
-        it."""
+        agent:review escalates ``ci_missing``. The runs are read as the promotion reads them,
+        with or without a dispatch recorded: a run on the head started by hand counts too, so
+        that the snapshot and the promotion agree on its state."""
         workflow = self.cfg.ci.final_workflow
-        state, run = self._final_ci(pr.number, pr.head_sha, read=read)
+        state, run = self._final_ci(pr.number, pr.head_sha)
         pr.final_ci = state
         if state == 'pending' and pr.checks in ('pass', 'none'):
             self.log(f'  PR #{pr.number}: final CI {workflow} pending on {pr.head_sha[:12]}')

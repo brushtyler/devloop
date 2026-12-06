@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from devloop import config, markdown
 from devloop.dispatcher import Dispatcher
-from devloop.github import GitHub, GitHubError, workflow_run_state
+from devloop.github import GitHub, GitHubError, GitHubNotFound, workflow_run_state
 from devloop.journal import TurnJournal
 from devloop.ledger import Ledger
 from devloop.planning import Action, plan
@@ -239,6 +239,47 @@ class FinalCITests(unittest.TestCase):
         self.assertEqual(self.gh.labels[100], {'agent:changes'})
         self.assertNotIn('agent:ready-to-merge', self.gh.labels[100])
         self.assertEqual(len(self.dispatches()), 1)
+
+    def test_a_workflow_github_does_not_know_escalates_ci_missing(self):
+        # A wrong name, or a workflow not on the default branch: GitHub answers 404 to the
+        # reads of its runs and to its dispatch. Dispatched once, then ci_missing.
+        d = self.make()
+        missing = GitHubNotFound('gh api repos/o/r/actions/workflows/final.yml/runs: HTTP 404')
+
+        def no_workflow(workflow, sha):
+            raise missing
+        self.gh.workflow_dispatch_runs = no_workflow
+        self.gh.dispatch_error = missing
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(len(self.dispatches()), 1)
+        self.assertIsNotNone(self.ledger.journal.final_ci(CFG.repo, 100, WORKFLOW, SHA1))
+        self.now += 30 * 60 - 1
+        self.assertEqual(self.step(d), [])
+        self.now += 1
+        self.assertEqual(self.step(d), ['ci_missing'])
+        self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
+        self.assertIn('`final.yml`', self.gh.comments[-1][1])
+        self.assertEqual(len(self.dispatches()), 1)
+
+    def test_a_failed_run_without_a_dispatch_recorded_is_a_ci_finding_kept_open(self):
+        # A run started by hand on the head, failed before any job: no intent in the journal.
+        d = self.make()
+        self.gh.dispatch_runs[(WORKFLOW, SHA1)] = [run(conclusion='startup_failure')]
+        snap = d.snapshot()
+        [p] = snap.prs
+        self.assertEqual((p.final_ci, p.checks), ('fail', 'fail'))
+        self.assertIn(WORKFLOW, p.failed_checks)
+        self.assertNotIn('apply_review', [a.kind for a in plan(snap, self.cfg)])
+        # A ci finding, as any CI failure: nothing dispatched, nothing promoted.
+        self.assertIn('ci_failed', self.step(d))
+        self.assertEqual(self.gh.labels[100], {'agent:changes'})
+        [ci] = [r for r in reviews(self.gh) if r['source'] == 'ci']
+        self.assertIn(WORKFLOW, ci['blocking_findings'][0]['title'])
+        self.assertEqual(self.dispatches(), [])
+        # In agent:changes, the round CI alone (passed) does not close the ci finding.
+        snap = d.snapshot()
+        [p] = snap.prs
+        self.assertEqual((p.final_ci, p.checks), ('fail', 'fail'))
 
     def test_without_a_journal_nothing_is_dispatched_nor_promoted(self):
         d = self.make(ledger=False)
