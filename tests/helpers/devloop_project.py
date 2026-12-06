@@ -828,6 +828,17 @@ _MERGE_RISK_REVIEW = """\
     under "Previous rounds") replaces it, and you check that one against the diff.
 """
 
+# #786: the fix weighs the decisions of the operator and the comments of trusted users since the
+# latest verdict, as the review does; a decision on the scope prevails over a finding.
+_OPERATOR_INDICATIONS_FIX = """\
+- The decisions of the operator on the issue and the comments of trusted users since the latest
+  verdict, below, are the operator's indications for this fix: weigh them with the findings.
+  A decision of the operator on the scope of the change (what the pull request does or leaves
+  out) prevails over a finding that contradicts it: do not fix that finding against the decision.
+  Answer it with `disputed`, quote the decision in its `note` with the link of its `Permalink:`
+  line when it has one, and say so in the `summary`. Never choose between them in silence.
+"""
+
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
     'implement': (
@@ -882,6 +893,12 @@ SINCE_R4 = {
         # #825: after the actions of the operator of #762.
         ('  devloop does not merge the pull request until the operator confirms it.\n',
          _MERGE_RISK_FIX),
+        # #786: the decisions of the operator and the comments of trusted users since the
+        # latest verdict, after the integrity rule of #820, before the loop of #822.
+        ('  has the change, or when a reviewer withdraws it citing that text.\n',
+         _OPERATOR_INDICATIONS_FIX),
+        ('$requests\n\n', '$operator_comments\n\n'),
+        ('$issue_body\n\n', '$operator_decisions\n\n'),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),

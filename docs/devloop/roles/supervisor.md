@@ -590,6 +590,14 @@ coordinator in the mailbox.
   `retry`, `rereview`, `grant-round` within the caps, `accept-defaults`, `decide`, `hold` and
   `release` ([Escalations to the supervisor](../guide.md#escalations-to-the-supervisor)), each
   with its reason.
+- **What the implementer must change goes in `/devloop fix <request>`** (#786), in a comment of
+  its own on the pull request in `agent:review` or `agent:changes`, never only in the reason of
+  a `grant-round` or in another comment: your comments carry the attribution header, so they
+  are not among the comments of trusted users that reach the fix, while your `/devloop fix`
+  counts when `[roles].supervisor` is configured ([Where to write the indications for the
+  implementer](../guide.md#where-to-write-the-indications-for-the-implementer)). Ask only what
+  your decisions already allow: a change of the scope the operator decided stays the
+  operator's.
 - Only when the operator turned the delegation on, in merge mode `auto`, and only when every one
   of its conditions holds: `grant-budget` on a `budget_grantable` escalation, once per story and never on a pull
   request implemented by your own agent
