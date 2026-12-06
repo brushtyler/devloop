@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from devloop import config, ledger, localtests, receipt
+from devloop import config, ledger, localtests, receipt, redact
 from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
 from helpers import devloop_project
@@ -68,6 +68,26 @@ class ReuseDispatcherTests(unittest.TestCase):
         self.assertTrue(any('not run again' in line for line in self.logs))
         # Bound to the commit whose tree is the one tested, as a run is.
         self.assertTrue(d.ledger.bind_commit(entry, 'c0ffee', 't1'))
+
+    def test_a_command_redacted_in_the_ledger_is_still_reused(self):
+        # The ledger publishes ``command`` redacted (redact.TEXT_FIELDS): a path of the host in
+        # the command becomes a parameter. The comparison uses the digest of the command run.
+        d = self.make()
+        d.gh = redact.RedactingClient(self.gh, redact.Redactor(
+            paths=[('AGENT_HOME', '/srv/agent-x')]))
+        d.ledger = Ledger(d.gh)
+        command = '/srv/agent-x/venv/bin/python -m pytest'
+        _, _, first = d._run_tests(WHERE, PATH, 1, command)
+        d._run_tests((7, 'fix'), PATH, 1, command)
+        self.assertEqual(self.ws.commands, [(PATH, command)])
+        original, reused = self.checks()
+        self.assertEqual(original['command'], '$AGENT_HOME/venv/bin/python -m pytest')
+        self.assertEqual(original['command_print'], localtests.command_print(command))
+        self.assertEqual(reused['command_print'], original['command_print'])
+        self.assertEqual(reused['reused']['comment'], first.comment_id)
+        # Another command whose redacted text is the same is not the same command.
+        d._run_tests((7, 'fix'), PATH, 2, '/srv/agent-y/venv/bin/python -m pytest')
+        self.assertEqual(len(self.ws.commands), 2)
 
     def test_a_reuse_points_to_the_original_run_not_to_another_reuse(self):
         d = self.make()
@@ -181,7 +201,7 @@ class ReusableTests(unittest.TestCase):
 
     def record(self, **changes):
         return dict({'type': 'verification', 'kind': 'fix', 'attempt': 1, 'command': COMMAND,
-                     'outcome': 'pass', 'tree_before': 't1', 'tree_after': 't1',
+                     'command_print': localtests.command_print(COMMAND), 'outcome': 'pass', 'tree_before': 't1', 'tree_after': 't1',
                      'environment': 'e', 'devloop': VERSION, 'at': 'x'}, **changes)
 
     def find(self, *records):
@@ -193,7 +213,9 @@ class ReusableTests(unittest.TestCase):
     def test_anything_else_is_not(self):
         for name, changes in {
                 'fail': {'outcome': 'fail'}, 'tree before': {'tree_before': 't2'},
-                'tree after': {'tree_after': 't2'}, 'command': {'command': 'make'},
+                'tree after': {'tree_after': 't2'},
+                'command': {'command_print': localtests.command_print('make')},
+                'no digest of the command': {'command_print': None},
                 'environment': {'environment': 'f'}, 'version': {'devloop': 'other'},
                 'no environment, before #863': {'environment': None},
                 'no version, before #863': {'devloop': None},

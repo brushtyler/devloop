@@ -57,6 +57,7 @@ from .github import GitHubError
 from .i18n import ENGLISH, Catalog
 from .journal import (FAILED, LEGACY, MAX_BYTES, NOT_DISPATCHED, RETURNED, JournalError,
                       TurnJournal)
+from .localtests import command_print
 from .markdown import dispatcher_header, publishable, read_marker
 from .ports import Tracker
 
@@ -500,7 +501,9 @@ class Ledger:
 
         #863: ``environment``, the fingerprint of what decides the outcome besides the tree
         (``localtests.environment_print``), and ``devloop``, the version that ran it, recorded
-        when given; ``cost_warnings``, the kinds of ``[test_cost]`` the run exceeded, when there
+        when given; with ``environment``, ``command_print`` too, the digest of ``command`` as it
+        runs (``localtests.command_print``), the one compared for a reuse, since ``command`` is
+        published redacted (``redact.TEXT_FIELDS``); ``cost_warnings``, the kinds of ``[test_cost]`` the run exceeded, when there
         are any; ``reused``, for a verification not run again because an earlier ``pass`` on the
         same tree holds, the reference to that run (its comment, its section, its step, attempt
         and time)."""
@@ -511,6 +514,7 @@ class Ledger:
             'at': self._now()}
         if environment is not None:
             record['environment'] = environment
+            record['command_print'] = command_print(command)
         if devloop is not None:
             record['devloop'] = devloop
         if reused is not None:

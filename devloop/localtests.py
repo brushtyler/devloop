@@ -24,8 +24,10 @@ unittest prints, so the check runs only with the ``python-unittest-modules`` sel
 
 A verification already green is not run again (#863, ``reusable``): the dispatcher records with
 each local run the fingerprint of what decides its outcome besides the tree
-(``environment_print``) and the version of devloop that ran it, and a later run on the same
-issue or PR, with the same tree, command, fingerprint and version, reuses a clean ``pass``.
+(``environment_print``), the digest of the command it ran (``command_print``: the ``command``
+of the record is published redacted) and the version of devloop that ran it, and a later run on
+the same issue or PR, with the same tree, command, fingerprint and version, reuses a clean
+``pass``.
 
 The project declares both (ADR 0006, R5, ``Tests``): the selection is a strategy of the
 installation, with a name, and the project's name rules as its parameters (``SELECTIONS``); the
@@ -305,6 +307,13 @@ def environment_print(facts):
     return hashlib.sha256(data.encode('utf-8')).hexdigest()
 
 
+def command_print(command):
+    """The SHA-256 of ``command`` as it runs (#863). The ``command`` of a ``verification`` is a
+    free text, published redacted (``redact.TEXT_FIELDS``): a path of the host in it becomes the
+    name of its parameter, so the text recorded is never compared. This digest is."""
+    return hashlib.sha256(command.encode('utf-8')).hexdigest()
+
+
 def clean_pass(record):
     """Whether ``record``, a ``verification``, is a ``pass`` that may be reused (#863): its tree
     after is the one before, the tests changed no file, it is not the retry alone of failed
@@ -323,17 +332,18 @@ def clean_pass(record):
 def reusable(found, tree, command, environment, version):
     """``(comment id, record)`` of the verification of ``found`` (``ledger.entries`` of one issue
     or PR) that the run of ``command`` on ``tree`` may reuse instead of running (#863), or None.
-    The candidates are the runs, never a reuse itself, with that tree before, that command, the
-    fingerprint ``environment`` (``environment_print``) and the version ``version`` of devloop;
+    The candidates are the runs, never a reuse itself, with that tree before, that command (its
+    digest, ``command_print``, never the text recorded, which is redacted), the fingerprint ``environment`` (``environment_print``) and the version ``version`` of devloop;
     the latest of them is reused only when it is a clean ``pass`` (``clean_pass``): a later
     ``fail`` on the same tree runs the tests again. Without a tree, a fingerprint or a version,
     None."""
     if not (tree and environment and version):
         return None
+    digest = command_print(command)
     same = [(cid, r) for cid, r in found
             if r.get('type') == 'verification' and r.get('kind') != 'prepare'
             and not r.get('reused') and r.get('tree_before') == tree
-            and r.get('command') == command and r.get('environment') == environment
+            and r.get('command_print') == digest and r.get('environment') == environment
             and r.get('devloop') == version]
     if not same or not clean_pass(same[-1][1]):
         return None

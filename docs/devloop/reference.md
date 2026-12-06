@@ -851,6 +851,10 @@ lists it among the reused verifications, with the run it reuses.
   temporary directories of the [parallel actions](#parallel-actions). Only the digest is
   recorded. A change of any of them, a restart that changes a variable of the environment
   included, runs the tests again.
+- **The command** is compared by its digest (`command_print`, the SHA-256 of the command as it
+  runs), never by the `command` of the record: that is published with the names of the
+  parameters in place of the paths of the host ([Host details](#host-details-in-the-published-texts)),
+  and would no longer equal the command run.
 - **The version of devloop** (`devloop`) is the commit of the pinned copy, or of the checkout:
   a new pin runs them again. With a version that cannot be read nothing is reused.
 - **Never reused:** a `fail`; a run whose tree after is not the one before, or that changed files
