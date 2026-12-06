@@ -1,0 +1,188 @@
+"""devloop: the error lines of the failed CI jobs in the `ci` finding and in the review prompt
+(#873).
+
+For each failed GitHub Actions job of the head the dispatcher reads the log of its failed step
+(`gh run view --job <id> --log-failed`) and shows its last lines, under the name of the job and
+within a limit per job, in the `ci` finding and in the CI section of the review and fix prompts.
+A log `gh` cannot read gives its reason, without the details of the host.
+"""
+
+import unittest
+
+from devloop import markdown
+from devloop.context import format_ci_summary
+from devloop.dispatcher import Dispatcher
+from devloop.ledger import Ledger
+from devloop.localtests import FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines
+from devloop.redact import HOST_KEY_FILE, HOST_PATH, Redactor, without_host_details
+from devloop.review import CI_JOBS_SHOWN, TEXTS, ci_failure_detail
+from helpers.devloop_fakes import SHA1, FakeGH
+from test_devloop import CFG, FakeRunner, FakeWS, pr, raw_review
+from test_devloop_ledger import SnapLedgerGH
+
+RUN = 42
+
+
+def check(job, name):
+    return {'name': name, 'bucket': 'fail', 'conclusion': 'failure', 'run_id': RUN,
+            'link': f'https://github.com/o/r/actions/runs/{RUN}/job/{job}', 'duration_s': 30}
+
+
+def gh_lines(job, step, texts):
+    """``texts`` as `gh run view --log-failed` prints them: job, step, timestamp, text."""
+    return '\n'.join(f'{job}\t{step}\t2026-12-04T10:00:{i % 60:02d}.1234567Z {text}'
+                     for i, text in enumerate(texts))
+
+
+LINT = gh_lines('Lint', 'Run ruff', ['ruff check .', 'x.py:3:1: F401 `os` imported but unused',
+                                     'Found 1 error.', '##[error]Process completed with exit '
+                                     'code 1.'])
+# A long suite: more lines than a job may show.
+SUITE = gh_lines('Unit Tests', 'Run tests', [f'line {i}' for i in range(200)]
+                 + ['FAILED MODULE test_x', '##[error]Process completed with exit code 1.'])
+UNREADABLE = ('gh run view --job 1: failed to get run log: open /home/devloop/state/gh-tmp/'
+              'gh-cli-cache/run-log-42-1.zip: permission denied')
+
+
+def ci_record(gh):
+    (body,) = [b for _, b in gh.comments if markdown.read_marker(b, 'review')]
+    return body, markdown.read_marker(body, 'review')
+
+
+class FailedStepLinesTests(unittest.TestCase):
+    def test_the_lines_lose_the_prefix_of_gh_and_the_colour_codes(self):
+        log = gh_lines('Lint', 'Run ruff', ['\x1b[31mred\x1b[0m', 'plain', '', ''])
+        self.assertEqual(failed_step_lines(log), ['red', 'plain'])
+        # A line without the prefix stays as it is.
+        self.assertEqual(failed_step_lines('just a line'), ['just a line'])
+        self.assertEqual(failed_step_lines(''), [])
+        self.assertEqual(failed_step_lines(None), [])
+
+    def test_the_last_lines_within_the_limits(self):
+        lines = failed_step_lines(SUITE)
+        self.assertEqual(len(lines), FAILED_STEP_LINES)
+        self.assertEqual(lines[-1], '##[error]Process completed with exit code 1.')
+        long = failed_step_lines('\n'.join('x' * 500 for _ in range(20)))
+        self.assertLessEqual(len('\n'.join(long)), FAILED_STEP_CHARS)
+        # A single line longer than the limit keeps its end.
+        (only,) = failed_step_lines('a' * 10 + 'b' * FAILED_STEP_CHARS)
+        self.assertEqual(only, 'b' * FAILED_STEP_CHARS)
+
+
+class HostDetailsTests(unittest.TestCase):
+    def test_paths_and_key_files_leave_the_text(self):
+        text = without_host_details(UNREADABLE + ' (key /etc/devloop/x.2026-01-01.private-key.pem;'
+                                    ' see https://api.github.com/repos/o/r)')
+        self.assertNotIn('/home/', text)
+        self.assertNotIn('/etc/', text)
+        self.assertNotIn('private-key', text)
+        self.assertIn(f'open {HOST_PATH}: permission denied', text)
+        self.assertIn(f'key {HOST_PATH};', text)
+        self.assertIn('https://api.github.com/repos/o/r', text)
+        self.assertEqual(without_host_details('read x.2026-01-01.private-key.pem'),
+                         f'read {HOST_KEY_FILE}')
+
+    def test_the_redactor_names_the_parameters_first(self):
+        redactor = Redactor(paths=[('STATE_DIR', '/home/devloop/state')])
+        self.assertIn('open $STATE_DIR/gh-tmp/gh-cli-cache/run-log-42-1.zip: permission denied',
+                      without_host_details(UNREADABLE, redactor))
+
+
+class CIFindingTests(unittest.TestCase):
+    def make(self, details, logs=None, errors=None):
+        self.gh = FakeGH()
+        self.gh.details = details
+        self.gh.logs = dict(logs or {})
+        self.gh.log_errors = dict(errors or {})
+        self.lines = []
+        return Dispatcher(CFG, self.gh, FakeWS(), FakeRunner(), log=self.lines.append)
+
+    def test_an_unreadable_log_gives_its_reason_without_host_details(self):
+        d = self.make([check(1, 'Lint')], errors={(RUN, 1): UNREADABLE})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        self.assertIn('`Lint`', detail)
+        self.assertIn(f'failed to get run log: open {HOST_PATH}: permission denied', detail)
+        self.assertNotIn('/home/', body)
+        self.assertNotIn('Log not available.', detail)
+        # The whole reason stays in the run.log.
+        self.assertTrue(any(UNREADABLE in line for line in self.lines))
+
+    def test_an_unreadable_log_of_a_run_without_jobs_gives_its_reason_too(self):
+        # No failed check with a job in its link: the tail of the run, as before #873.
+        d = self.make([], errors={'42': UNREADABLE.replace('--job 1', '42')})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        self.assertIn('42', detail)
+        self.assertIn(f'open {HOST_PATH}: permission denied', detail)
+        self.assertNotIn('/home/', body)
+
+    def test_each_failed_job_with_its_error_lines_within_the_limit(self):
+        d = self.make([check(1, 'Lint'), check(2, 'Unit Tests')],
+                      logs={(RUN, 1): LINT, (RUN, 2): SUITE})
+        d._do_ci_failed(pr(checks='fail'))
+        _, record = ci_record(self.gh)
+        detail = record['blocking_findings'][0]['detail']
+        lint, suite = detail.split('`Unit Tests`')
+        self.assertIn('`Lint`', lint)
+        self.assertIn('x.py:3:1: F401 `os` imported but unused', lint)
+        self.assertIn('Found 1 error.', lint)
+        self.assertNotIn('line 199', lint)
+        self.assertIn('FAILED MODULE test_x', suite)
+        self.assertIn('line 199', suite)
+        # The oldest lines of the long job are left out: only the last ones fit.
+        self.assertNotIn('line 100\n', suite)
+        block = suite.split('```text\n', 1)[1].split('\n```', 1)[0]
+        self.assertEqual(len(block.splitlines()), FAILED_STEP_LINES)
+        self.assertLessEqual(len(block), FAILED_STEP_CHARS)
+        # No prefix of gh in the lines.
+        self.assertNotIn('\tRun tests\t', detail)
+
+    def test_a_failed_step_without_lines_says_so(self):
+        d = self.make([check(1, 'Lint')], logs={(RUN, 1): ''})
+        d._do_ci_failed(pr(checks='fail'))
+        _, record = ci_record(self.gh)
+        self.assertEqual(record['blocking_findings'][0]['detail'],
+                         TEXTS.texts(CFG.language)('ci_job_no_lines', job='Lint'))
+
+    def test_the_jobs_beyond_the_limit_are_only_named(self):
+        jobs = [{'name': f'job {i}', 'bucket': 'fail', 'failed_step': {'lines': [f'error {i}']}}
+                for i in range(CI_JOBS_SHOWN + 2)]
+        detail = ci_failure_detail(jobs)
+        self.assertIn(f'error {CI_JOBS_SHOWN - 1}', detail)
+        self.assertNotIn(f'error {CI_JOBS_SHOWN}', detail)
+        self.assertIn(f'`job {CI_JOBS_SHOWN}`, `job {CI_JOBS_SHOWN + 1}`', detail)
+        self.assertEqual(ci_failure_detail([{'name': 'ok', 'bucket': 'pass'}]), '')
+
+
+class ReviewPromptTests(unittest.TestCase):
+    def test_the_review_prompt_shows_the_error_lines_of_a_failed_job(self):
+        gh = SnapLedgerGH()
+        gh.details = [dict(c) for c in gh.details] + [check(5, 'Lint')]
+        gh.logs = {(RUN, 5): LINT}
+        gh.labels[100] = {'agent:review'}
+        runner = FakeRunner(raw_review())
+        d = Dispatcher(CFG, gh, FakeWS(), runner, log=lambda m: None, ledger=Ledger(gh))
+        d._do_review(d.snapshot().prs[0])
+        prompt = runner.calls[0][3]
+        section = prompt.split('## CI of the head', 1)[1]
+        lint = section.split('- `Lint`: failure', 1)[1]
+        self.assertIn('the last lines of its failed step', lint)
+        self.assertIn("x.py:3:1: F401 `os` imported but unused", lint)
+        self.assertIn('##[error]Process completed with exit code 1.', lint)
+        self.assertNotIn('\tRun ruff\t', prompt)
+        # The jobs that passed have none.
+        self.assertIn('- `Unit Tests`: success, 372s (6m 12s)\n- `ext`: success', section)
+
+    def test_an_unreadable_failed_step_in_the_prompt(self):
+        jobs = [{'name': 'Lint', 'outcome': 'failure', 'bucket': 'fail', 'duration_s': 3,
+                 'failed_step': {'unreadable': f'open {HOST_PATH}: permission denied'}}]
+        text = format_ci_summary(SHA1, 'fail', jobs)
+        self.assertIn('- `Lint`: failure, 3s\n  - the log of its failed step could not be read: '
+                      f'open {HOST_PATH}: permission denied', text)
+
+
+if __name__ == '__main__':
+    unittest.main()

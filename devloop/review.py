@@ -83,6 +83,12 @@ TEXTS = Catalog(
         # The review of a CI failure (``ci_failure_review``).
         'ci_title': 'CI failed: {names}',
         'ci_no_log': 'Log not available.',
+        # The detail of a CI finding (#873, ``ci_failure_detail``, ``ActionsMixin._failed_log``).
+        'ci_job_lines': 'Job `{job}`, the last lines of its failed step:',
+        'ci_job_no_lines': 'Job `{job}`: the log of its failed step has no lines.',
+        'ci_job_unreadable': 'Job `{job}`: the log of its failed step cannot be read: {reason}',
+        'ci_jobs_more': 'Other failed jobs, not shown: {jobs}.',
+        'ci_run_unreadable': 'The log of run {run} cannot be read: {reason}',
         'ci_fix': 'Fix the cause of the failure and make the CI pass.',
         'ci_summary': ('The CI is not green ({names}). The review of the code resumes after the '
                        'fix.'),
@@ -133,6 +139,11 @@ TEXTS = Catalog(
                           'reviewer del quorum.'),
         'ci_title': 'CI fallita: {names}',
         'ci_no_log': 'Log non disponibile.',
+        'ci_job_lines': 'Job `{job}`, le ultime righe del passo fallito:',
+        'ci_job_no_lines': 'Job `{job}`: il log del passo fallito non ha righe.',
+        'ci_job_unreadable': 'Job `{job}`: il log del passo fallito non si legge: {reason}',
+        'ci_jobs_more': 'Altri job falliti, non riportati: {jobs}.',
+        'ci_run_unreadable': 'Il log del run {run} non si legge: {reason}',
         'ci_fix': 'Correggere la causa del fallimento e far passare la CI.',
         'ci_summary': ('La CI non è verde ({names}). La review del codice riprende dopo la '
                        'correzione.'),
@@ -646,6 +657,38 @@ def trust_policy_parts(reviews):
                   if not _trust_cleared(owner, reviews, final)}
     found = sorted(latest.values(), key=lambda r: r['round'])
     return [(owner_of(r), r['round'], (r.get('human_reason') or '').strip()) for r in found]
+
+
+# The failed jobs whose lines a CI finding shows (#873); the others are only named, so that the
+# comment, which holds the finding twice (its text and its marker), stays within GitHub's limit.
+CI_JOBS_SHOWN = 4
+
+
+def _inline(text):
+    return ' '.join(str(text).replace('`', "'").split())
+
+
+def ci_failure_detail(jobs, language=ENGLISH):
+    """The detail of a CI finding (#873): for each failed job of ``jobs`` (``_ci_jobs``) whose
+    failed step was read, its name and the last lines of that step in a code block, or why they
+    could not be read; at most ``CI_JOBS_SHOWN`` jobs, the others named. Empty when no failed
+    job has one, such as a commit status, which has no log."""
+    t = TEXTS.texts(language)
+    failed = [j for j in jobs or () if isinstance(j.get('failed_step'), dict)]
+    parts = []
+    for job in failed[:CI_JOBS_SHOWN]:
+        name, step = _inline(job.get('name')), job['failed_step']
+        if 'unreadable' in step:
+            parts.append(t('ci_job_unreadable', job=name, reason=_inline(step['unreadable'])))
+        elif not step.get('lines'):
+            parts.append(t('ci_job_no_lines', job=name))
+        else:
+            text = '\n'.join(step['lines']).replace('```', "'''")
+            parts.append(t('ci_job_lines', job=name) + '\n\n```text\n' + text + '\n```')
+    if len(failed) > CI_JOBS_SHOWN:
+        parts.append(t('ci_jobs_more', jobs=', '.join(f'`{_inline(j.get("name"))}`'
+                                                      for j in failed[CI_JOBS_SHOWN:])))
+    return '\n\n'.join(parts)
 
 
 def ci_failure_review(*, failed_checks, log_tail, previous_open, round_no, max_rounds, head_sha,
