@@ -370,5 +370,28 @@ class GuideWithoutDuplicatesTests(unittest.TestCase):
             self.assertNotIn(copied, self.text)
 
 
+class HoldingAMergeDocTests(unittest.TestCase):
+    """The guide's «Holding a merge» describes what a hold stops (#877)."""
+
+    def test_a_hold_stops_new_turns_lets_running_ones_end_and_release_restarts_them(self):
+        text = (REPO / 'docs/devloop/guide.md').read_text(encoding='utf-8')
+        start = text.index('\n### Holding a merge\n')
+        section = ' '.join(text[start:text.index('\n### ', start + 1)].split())
+        for phrase in (
+                # New review and fix turns stop, in any merge mode and with the label by hand.
+                'A hold stops the rounds of the PR too (#877)',
+                'in any [merge mode](#merge-modes) and also added by hand',
+                'devloop starts no new review and no new fix of the PR',
+                # A turn already running ends and its outcome is recorded.
+                'A review or a fix already running when the hold arrives ends, '
+                'and its outcome is recorded',
+                # release, or the label removed, starts them again.
+                'After `release`, or once the label is removed, the review or the fix starts '
+                'again from where the PR stood',
+                # The notice and the temporary measures say what the hold stops.
+                'The notice of the hold says what it stops'):
+            self.assertIn(phrase, section)
+
+
 if __name__ == '__main__':
     unittest.main()
