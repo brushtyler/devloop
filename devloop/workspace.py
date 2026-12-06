@@ -1585,10 +1585,11 @@ class Workspace:
     def diff_blocks(self, base, head, prefix):
         """The changes under ``prefix`` of the diff from ``base`` to ``head`` (from their merge
         base, as ``review_diff``), for a delegated merge (#486): one ``{path, blocks, removed,
-        binary, other}`` per file, ``blocks`` the text of each run of consecutive added lines
-        (a hunk of ``--unified=0`` with no line removed), ``removed`` whether a line was removed
-        or changed, or the file deleted, ``binary`` a file git shows as binary, ``other`` a
-        change of mode or a path git quotes. Raises WorkspaceError when git cannot tell."""
+        binary, other, added}`` per file, ``blocks`` the text of each run of consecutive added
+        lines (a hunk of ``--unified=0`` with no line removed), ``removed`` whether a line was
+        removed or changed, or the file deleted, ``binary`` a file git shows as binary,
+        ``other`` a change of mode or a path git quotes, ``added`` a file the diff creates
+        (#886). Raises WorkspaceError when git cannot tell."""
         out = self._git('diff', '--unified=0', '--no-renames', '--no-ext-diff', '--no-color',
                         '--no-textconv', f'{base}...{head}', '--', prefix)
         files, entry, in_hunk = [], None, False
@@ -1596,7 +1597,7 @@ class Workspace:
             if line.startswith('diff --git '):
                 rest = line[len('diff --git '):]
                 entry = {'path': rest, 'blocks': [], 'removed': False, 'binary': False,
-                         'other': True}
+                         'other': True, 'added': False}
                 if rest.startswith('a/') and len(rest) % 2 == 1:
                     half = (len(rest) - 1) // 2  # 'a/<path> b/<path>', the same path twice
                     old, new = rest[2:half], rest[half + 3:]
@@ -1617,9 +1618,12 @@ class Workspace:
                 continue  # '\ No newline at end of file'
             elif line.startswith('deleted file mode'):
                 entry['removed'] = True
-            elif line.startswith(('old mode', 'new mode')) or (
-                    line.startswith('new file mode') and line.split()[-1] != '100644'):
-                entry['other'] = True  # a mode changed, or a new file that is no plain file
+            elif line.startswith('new file mode'):
+                entry['added'] = True  # a new file (#886)
+                if line.split()[-1] != '100644':
+                    entry['other'] = True  # a new file that is no plain file
+            elif line.startswith(('old mode', 'new mode')):
+                entry['other'] = True  # a mode changed
             elif line.startswith(('Binary files', 'GIT binary patch')):
                 entry['binary'] = True
         for entry in files:

@@ -2424,6 +2424,11 @@ read), the command is refused, the answer says why, and the PR stays with the op
   (`repo_aliases`, [rename of the repository](reference.md#rename-of-the-repository)) counts
   the same way, only when that comment is found by id among the comments of issue `<N>` in
   `repo`: a comment that is not there (a 404) is refused;
+- the diff creates no file under `docs/adr/` (#886): a new file there is a new ADR, and approving
+  an ADR stays the operator's ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+  point 1b). The whole PR is refused, the lines it adds to `docs/adr/README.md` included, even
+  when every block carries a valid link; without a new file, the added lines of an existing ADR
+  or of that README follow the rule above;
 - no `/devloop hold` of the supervisor or of a trusted user was written after the command: a
   trusted user cancels a command still waiting this way;
 - the daily cap of the delegated merges is not reached.

@@ -36,6 +36,7 @@ REPORT = 50  # the issue of the daily summary
 DECISIONS = 486  # the issue whose comments record the operator's decisions
 TRUSTED_COMMENT, STRANGER_COMMENT = 7054515134, 7054515200
 ADR = 'docs/adr/0005-deleghe-e-ruoli-degli-agent.md'
+README = 'docs/adr/README.md'
 LINK = f'https://github.com/{CFG.repo}/issues/{DECISIONS}#issuecomment-{TRUSTED_COMMENT}'
 REASON = ('La PR registra soltanto la decisione dell\'operatore su #486, già scritta.\n'
           'Nessuna decisione nuova.')
@@ -47,10 +48,10 @@ OFF = dataclasses.replace(ON, delegations=DelegationPolicy())
 OPERATOR, READY = 'agent:needs-operator', 'agent:ready-to-merge'
 
 
-def adr_entry(path=ADR, *blocks, removed=False, binary=False):
+def adr_entry(path=ADR, *blocks, removed=False, binary=False, added=False):
     """A file of ``Workspace.diff_blocks``."""
     return {'path': path, 'blocks': list(blocks), 'removed': removed, 'binary': binary,
-            'other': False}
+            'other': False, 'added': added}
 
 
 PRECISION = f'- **Precisazione del 2026-11-21** ([commento]({LINK})): la delega del merge.\n'
@@ -391,6 +392,35 @@ class RefusalTests(Case):
                 self.merge()
                 self.assert_refused(d, why)
 
+    def test_a_new_adr_stays_the_operators(self):
+        # #886, ADR 0013, point 1b: approving an ADR stays the operator's, even when each
+        # block of the new file quotes a comment of a trusted user; the README of the ADRs
+        # in the same PR does not change that.
+        new = 'docs/adr/0014-nuovo.md'
+        cases = {
+            'a new ADR with valid links': ((new,), [adr_entry(new, PRECISION, added=True)]),
+            'a new ADR and its line in the README': (
+                (new, README), [adr_entry(new, PRECISION, added=True),
+                                adr_entry(README, PRECISION)]),
+        }
+        for name, (diff, adr) in cases.items():
+            with self.subTest(case=name):
+                d = self.make(diff=diff, adr=adr)
+                self.merge()
+                self.assert_refused(d, f'la PR aggiunge un ADR (`{new}`): approvarlo resta '
+                                       'all\'operatore (ADR 0013, punto 1b)')
+
+    def test_added_lines_with_links_are_merged_as_before(self):
+        # #886: without a new file, an existing ADR or the README of the ADRs alone, with
+        # added lines each quoting a comment of a trusted user, merge as before.
+        for name, path in (('an existing ADR', ADR), ('the README of the ADRs', README)):
+            with self.subTest(case=name):
+                d = self.make(diff=(path,), adr=[adr_entry(path, PRECISION)])
+                self.merge()
+                self.apply(d)
+                self.assertEqual(self.gh.merged, [(100, SHA1)])
+                self.assertEqual(self.decisions()[-1]['outcome'], 'merged')
+
     def test_a_trust_policy_of_the_quorum(self):
         # The reviewer of the quorum says, on the head, that the PR touches the trust policy:
         # its merge is the operator's for that reason too.
@@ -695,8 +725,10 @@ class DiffBlocksTests(unittest.TestCase):
         self.assertEqual(found['docs/adr/a.md'],
                          {'path': 'docs/adr/a.md', 'blocks': ['prima aggiunta\nseconda\n',
                                                               'in fondo\n'],
-                          'removed': False, 'binary': False, 'other': False})
+                          'removed': False, 'binary': False, 'other': False, 'added': False})
         self.assertEqual(found['docs/adr/d.md']['blocks'], ['nuovo\n'])
+        self.assertTrue(found['docs/adr/d.md']['added'])  # a new file (#886)
+        self.assertFalse(found['docs/adr/b.md']['added'])
         self.assertFalse(found['docs/adr/d.md']['removed'])
         self.assertTrue(found['docs/adr/b.md']['removed'])
         self.assertTrue(found['docs/adr/c.md']['removed'])
@@ -723,6 +755,10 @@ class DocsTests(unittest.TestCase):
         reference = text('docs', 'devloop', 'reference.md')
         self.assertIn('`max_merges_per_day`', reference)
         self.assertIn('`merge_trust_paths`', reference)
+        # #886: a new ADR stays the operator's.
+        self.assertIn('the diff creates no file under `docs/adr/` (#886)', guide)
+        self.assertIn('A PR that creates a file under `docs/adr/`, a new ADR, is never a '
+                      'delegated merge', reference)
         adr = text('docs', 'adr', '0005-deleghe-e-ruoli-degli-agent.md')
         self.assertIn('issuecomment-7054515134', adr)
         self.assertIn('issuecomment-7035777312', adr)
