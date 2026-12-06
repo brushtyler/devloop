@@ -20,8 +20,8 @@ from devloop.dispatcher import Dispatcher
 from devloop.integrity import (Hit, Integrity, Rename, Rule, Threshold, check, parse_citation,
                                scan)
 from helpers.devloop_fakes import FakeGH, SnapshotGH
-from test_devloop import CFG, REV, SHA1, FakeRunner, FakeWS, pr, raw_review
-from test_devloop_findings import Flow, fix_comment, review_comment
+from test_devloop import CFG, REV, SHA1, FakeRunner, FakeWS, finding, pr, raw_review
+from test_devloop_findings import Flow, fix_comment, review_comment, reviewed_by
 from test_devloop_zero import GRANT, SUCCESS, ZCFG, ZERO_LABELS, changes
 from test_devloop_zero import published as zero_published
 from test_devloop_zero import records as zero_records
@@ -541,6 +541,54 @@ class DispatcherTests(Flow, unittest.TestCase):
                 commands = self.d.snapshot().prs[0].commands
                 self.assertEqual([(c['by'], c['author']) for c in commands],
                                  [('integrity', sup)] if closed else [])
+
+    def test_an_applied_withdrawal_of_the_supervisor_is_skipped_in_silence(self):
+        """#909: once the supervisor's withdrawal is applied, the ticks that read its command
+        again log nothing; the comment that closes it names the state once."""
+        record = self.integrity_round()
+        sup = 'devloop-supervisor[bot]'
+        cited = ('/devloop finding 1/integrity/R1-1 withdrawn Citation: issue "skip it until '
+                 'the fix of #12"')
+        for language, state in (('English', 'withdrawn'), ('Italian', 'ritirato')):
+            with self.subTest(language=language), mock.patch.object(
+                    Dispatcher, '_supervisor_login', return_value=sup):
+                self.make([review_comment(record), {'author': {'login': sup}, 'body': cited}],
+                          diff=SKIP_DIFF, labels=('agent:changes',),
+                          runner=FakeRunner(*[raw_review('approve')] * 4),
+                          cfg=dataclasses.replace(CFG, language=language))
+                self.d.tick()
+                (closed,) = self.published('finding')
+                self.assertEqual([(c['key'], c['by'], c['author']) for c in closed['closed']],
+                                 [('1/integrity/R1-1', 'integrity', sup)])
+                (body,) = [b for _, b in self.gh.comments if markdown.read_marker(b, 'finding')]
+                self.assertIn(f'`1/integrity/R1-1`: {state} ', body)
+                self.assertNotIn(f'{state} by {state} by', body)
+                self.assertNotIn(f'{state} da {state} da', body)
+                self.assertEqual(body.count(state), 1)
+                self.logs.clear()
+                for _ in range(3):
+                    self.d.tick()
+                self.assertEqual([line for line in self.logs if 'ignored' in line], [])
+                self.assertEqual(len(self.published('finding')), 1)
+
+    def test_the_supervisor_command_on_an_open_finding_not_its_own_is_still_refused(self):
+        """#909: on an open finding, a command of the supervisor that is not the withdrawal of
+        an integrity finding is still logged as ignored."""
+        record = self.integrity_round()
+        sup = 'devloop-supervisor[bot]'
+        reviewed = reviewed_by(REV, raw_review('request_changes', [finding()]))
+        quote = ' Citation: issue "skip it until the fix of #12"'
+        cases = (([record], '/devloop finding 1/integrity/R1-1 resolved' + quote),
+                 ([reviewed], f'/devloop finding 1/{REV}/R1-1 withdrawn' + quote))
+        for records, body in cases:
+            with self.subTest(body=body), mock.patch.object(Dispatcher, '_supervisor_login',
+                                                            return_value=sup):
+                self.make([review_comment(r) for r in records]
+                          + [{'author': {'login': sup}, 'body': body}],
+                          diff=SKIP_DIFF, labels=('agent:changes',))
+                self.assertEqual(self.d.snapshot().prs[0].commands, [])
+                self.assertTrue(any('ignored' in line and 'only withdraws an open integrity'
+                                    in line for line in self.logs), self.logs)
 
     def test_a_withdrawal_does_not_cover_more_removed_assertions(self):
         one = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)

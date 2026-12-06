@@ -495,7 +495,8 @@ TEXTS = Catalog(
         'not_assessed': 'Not assessed: integrity check.',
         'closures_title': 'Integrity findings',
         'resolved': 'no longer present on `{head}`',
-        'withdrawn': 'withdrawn by {who}, citation verified ({source})',
+        # After the state of ``closed_line`` ("withdrawn by {who}"): not the state again (#909).
+        'withdrawn': '{who}, citation verified ({source})',
         'refused': ('`{finding}` stays open: {who} withdrew it without a citation that devloop '
                     'finds literally in the issue, in a `/devloop approve` of the operator or '
                     'in an ADR on the base branch.'),
@@ -527,7 +528,7 @@ TEXTS = Catalog(
         'not_assessed': 'Non valutato: controllo d\'integrità.',
         'closures_title': 'Rilievi d\'integrità',
         'resolved': 'non più presente su `{head}`',
-        'withdrawn': 'ritirato da {who}, citazione verificata ({source})',
+        'withdrawn': '{who}, citazione verificata ({source})',
         'refused': ('`{finding}` resta aperto: {who} lo ha ritirato senza una citazione che devloop '
                     'trovi alla lettera nell\'issue, in un `/devloop approve` dell\'operatore o '
                     'in un ADR sul branch base.'),
