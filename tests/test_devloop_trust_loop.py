@@ -281,10 +281,10 @@ class ReviewRoundTests(unittest.TestCase):
                     turn(raw_review(reason='other'), kind)
                 self.assertIsInstance(ctx.exception.__cause__, SchemaError)
         # The default belongs to the review: the other schemas do not get it. ``fix`` has
-        # only its own defaults, ``host_step`` (#462), ``operator_step`` (#762) and
-        # ``merge_risk`` (#825); ``sync`` has none.
+        # only its own defaults, ``host_step`` (#462), ``operator_step`` (#762),
+        # ``merge_risk`` (#825) and ``title`` (#880); ``sync`` has none.
         self.assertEqual(with_defaults('fix', {}),
-                         {'host_step': '', 'operator_step': '', 'merge_risk': ''})
+                         {'host_step': '', 'operator_step': '', 'merge_risk': '', 'title': ''})
         self.assertEqual(with_defaults('sync', {}), {})
         self.assertIn('operator_reason', agents.load_schema('review')['required'])
 
