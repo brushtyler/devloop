@@ -336,6 +336,32 @@ class FakeGH:
         self.job_log_reads = getattr(self, 'job_log_reads', []) + [job_id]
         return self.job_logs.get(job_id, f'log of job {job_id}')
 
+    # The GitHub Actions jobs by job id (#879): a job not listed ran its steps on a runner and
+    # failed; a GitHubError, a job that cannot be read.
+    jobs = {}
+    # The annotations of check runs by id (#879): none for one not listed; a GitHubError,
+    # annotations that cannot be read.
+    annotations = {}
+
+    def job_details(self, job_id):
+        self.job_reads = getattr(self, 'job_reads', []) + [job_id]
+        job = self.jobs.get(job_id, {'id': job_id, 'status': 'completed',
+                                     'conclusion': 'failure', 'runner_id': 7,
+                                     'runner_name': 'GitHub Actions 7',
+                                     'steps': [{'name': 'Set up job', 'status': 'completed',
+                                                'conclusion': 'success'},
+                                               {'name': 'Run tests', 'status': 'completed',
+                                                'conclusion': 'failure'}]})
+        if isinstance(job, Exception):
+            raise job
+        return dict(job)
+
+    def check_annotations(self, check_id):
+        found = self.annotations.get(check_id, [])
+        if isinstance(found, Exception):
+            raise found
+        return [dict(a) for a in found]
+
     # What a re-run of failed jobs raises (#200), e.g. a GitHubError for a 403; None: it runs.
     rerun_error = None
 

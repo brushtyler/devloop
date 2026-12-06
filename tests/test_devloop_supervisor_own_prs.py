@@ -76,7 +76,8 @@ class ProcessTests(Case):
         d = self.make(OWN)
         for cls, step in (('tool_failure', 'review'), ('sync_failed', 'sync'),
                           ('preflight_default', 'preflight'), ('merged_issue', 'implement'),
-                          ('round_grantable', 'review'), ('push_failed', 'fix')):
+                          ('round_grantable', 'review'), ('push_failed', 'fix'),
+                          ('ci_infrastructure', 'review')):
             with self.subTest(cls=cls):
                 route, why = d._supervised(100, cls, step, pr())
                 self.assertIsNotNone(route)
@@ -84,9 +85,11 @@ class ProcessTests(Case):
         # push_failed (#645): a retry of the push, decided by the supervisor (the operator's
         # /devloop approve on #645). prerequisite (#672): a prerequisite named without the
         # number of its issue, an escalation of issues only (the operator's /devloop approve on
-        # #672).
+        # #672). ci_infrastructure (#879): a CI that never ran, checked again or handed to the
+        # operator by the supervisor (the operator's /devloop approve on #879).
         self.assertEqual({'tool_failure', 'sync_failed', 'preflight_default', 'merged_issue',
-                          'round_grantable', 'budget_grantable', 'push_failed', 'prerequisite'},
+                          'round_grantable', 'budget_grantable', 'push_failed', 'prerequisite',
+                          'ci_infrastructure'},
                          set(NON_CRITICAL))
 
     def test_a_budget_extension_is_not_among_them(self):
