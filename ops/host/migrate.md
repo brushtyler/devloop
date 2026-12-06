@@ -2507,6 +2507,74 @@ della versione di prima il codice di prima, che scrive i suoi temporanei in `/tm
 l'operatore non la toglie. L'avviso di `check-host.sh` e lo script di pulizia non cambiano nulla
 da soli. Le cache tolte non si rimettono: Jest e Node le ricreano al primo uso.
 
+## Le ACL dell'overlay nei cambi dei ruoli (#885)
+
+`devloop --project <progetto> role switch`, `role disable coordinator` e `role enable coordinator`
+riscrivono l'overlay dello `state_dir` da un temporaneo accanto. Prima di #885 il temporaneo
+prendeva solo il proprietario e il modo dell'overlay: le voci ACL che danno la lettura agli utenti
+dei ruoli ([ACL dell'overlay e del file di progetto (#543)](#acl-delloverlay-e-del-file-di-progetto-543))
+si perdevano, e `scripts/supervisor-token.py` e `scripts/coordinator-token.py` fallivano con
+`Permission denied`. Con #885 il comando copia anche l'ACL, con `getfacl` e `setfacl`; se la copia
+non riesce si ferma senza modifiche ([ops/README.md, «Il cambio»](../README.md#il-cambio)).
+
+Il comando `devloop` dell'host è una copia di root, che il pin non cambia: serve il comando nuovo,
+installato da `setup-devloop.sh`, e la copia di root del coordinatore, che lo contiene. Nessuna
+chiave nuova dell'overlay né del file del progetto, nessuna unità, nessun sudoers e nessuna ACL
+nuovi. Il codice di devloop non cambia: devloop mergia la PR di #885 come le altre, ma non fa il pin
+automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio
+con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #885), **per ogni progetto
+dell'host**, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo,
+con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Le ACL dell'overlay nei
+   cambi dei ruoli (#885)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando.
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si
+   ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **le copie di root di `ops/`**, solo se il progetto ha il coordinatore, prima con `--dry-run`:
+   le azioni nuove sono solo la copia `COORDINATOR_OPS_DIR`, con `host/devloop-command` nuovo, e
+   l'ACL di lettura dell'overlay per il coordinatore, se un cambio di prima l'ha tolta:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+5. **la verifica**: nessun `ERRORE` di `check-host.sh`, nel passo *Comando devloop* la riga `ok: …
+   coincide con ops/host/devloop-command`, e le righe `ok: ACL user:<utente>:r-- su …` dell'overlay
+   per il supervisore e, se c'è, per il coordinatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Se manca l'ACL del supervisore (un `role` eseguito prima di questo passo l'ha tolta),
+   `setup-supervisor.sh --params <parametri>`, prima con `--dry-run`, la rimette, poi di nuovo
+   `check-host.sh`. `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`;
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`.
+
+I ruoli li sposta e li spegne solo l'operatore, di persona: l'agent dell'host non esegue `role
+switch`, `disable` né `enable` per provare il passo, salvo `--dry-run`, che non cambia nulla.
+
+**Rollback**: i passi 2 e 3 dal checkout della versione di prima rimettono il comando e la copia di
+prima, che al prossimo `role` torna a perdere le ACL dell'overlay; le ACL rimesse restano.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
