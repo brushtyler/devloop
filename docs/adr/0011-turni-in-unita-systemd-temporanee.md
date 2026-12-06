@@ -1,6 +1,6 @@
 # ADR 0011: ogni turno in un'unità systemd temporanea, con un limite di memoria per turno
 
-- **Stato:** approvato dall'operatore il 2026-12-02, accettando le raccomandazioni della [sezione 7](#7-decisioni-riservate-alloperatore), [con il comando `/devloop fix` sulla PR #783](https://github.com/brushtyler/devloop/pull/783#issuecomment-7355799762) e il merge. Il resto è il registro della proposta, come scritta prima dell'approvazione. Fanno eccezione, perché la sandbox di codex parta nell'unità, `ProcSubset=`, da `pid` ad `all` nelle sezioni 1.1 e 1.6 e in D8, per [decisione dell'operatore su #810](https://github.com/brushtyler/devloop/issues/810#issuecomment-7383584250) (modificata il 2026-12-03 da #810), e il passo 3.1 (modificata il 2026-12-04 da #818).
+- **Stato:** approvato dall'operatore il 2026-12-02, accettando le raccomandazioni della [sezione 7](#7-decisioni-riservate-alloperatore), [con il comando `/devloop fix` sulla PR #783](https://github.com/brushtyler/devloop/pull/783#issuecomment-7355799762) e il merge. Il resto è il registro della proposta, come scritta prima dell'approvazione. Fanno eccezione, perché la sandbox di codex parta nell'unità, `ProcSubset=`, da `pid` ad `all` nelle sezioni 1.1 e 1.6 e in D8, per [decisione dell'operatore su #810](https://github.com/brushtyler/devloop/issues/810#issuecomment-7383584250) (modificata il 2026-12-03 da #810), e il passo 3.1 (modificata il 2026-12-04 da #818), e `PartOf=`, tolto (modificata il 2026-12-06 da #895).
 - **Fase:** design (#747), per l'attuazione di #742.
 - **Data:** 2026-12-02.
 - **Base verificata:** `main` al commit b57702a.
@@ -47,7 +47,7 @@ Ogni turno di un agent diventa un **servizio temporaneo del gestore di sistema**
 | `MemoryHigh=`, `MemoryMax=`, `MemorySwapMax=` | sezione 2 | limite di memoria per turno |
 | `OOMPolicy=` | sezione 2.3 | cosa succede al superamento |
 | `Slice=` | una slice di devloop (sezione 2.2) | tetto comune ai turni in parallelo |
-| `PartOf=` | `$SERVICE_NAME` | fermare o riavviare il servizio di devloop ferma anche i suoi turni, come oggi fa il cgroup del servizio |
+| `PartOf=` | nessuno (#895) | lo stop del servizio arriva al solo dispatcher (`KillMode=mixed`), che aspetta i turni |
 | `--pipe`, `--wait` | stdin, stdout e stderr del turno passano al dispatcher; l'uscita è quella del comando | il dispatcher legge il turno come oggi |
 | `--collect` | no: l'helper legge `Result=` e poi rimuove l'unità | serve a riconoscere il superamento della memoria (sezione 2.3) |
 
@@ -70,7 +70,7 @@ Le CLI cercano la loro configurazione anche nelle directory sopra quella di lavo
 - Systemd ferma l'unità e uccide **ogni processo del suo cgroup**. Un processo dell'utente degli agent non può spostarsi in un altro cgroup: il cgroup di un servizio di sistema è di root, e l'unità non ha `Delegate=`.
 - **La prova.** Prima del controllo di fine turno sui file, il dispatcher verifica, tramite l'helper, che l'unità sia ferma e il suo cgroup vuoto (`ActiveState=inactive` o `failed`, nessun processo in `cgroup.procs`). Solo allora il controllo dei file vale per il turno dopo: nessuno scrive più. È la prova del vincolo 5 dell'ADR 0001 per i processi avviati nell'unità.
 - **Se la prova manca** (un processo che non muore entro `TimeoutStopSec=`, per esempio bloccato in I/O), il worktree resta fermo: nessun turno nuovo vi parte, il risultato del turno non si pubblica, e l'escalation è critica, di classe `failure`, con il nome dell'unità. È una condizione dell'host, non dell'agent.
-- **Alla partenza di `tick` e `run`** il dispatcher ferma, tramite l'helper, le unità di turno del suo progetto rimaste da un'esecuzione precedente (un dispatcher ucciso senza `PartOf=`, un riavvio dell'host fallito a metà), prima di riconciliare i turni incerti.
+- **Alla partenza di `tick` e `run`** il dispatcher ferma, tramite l'helper, le unità di turno del suo progetto rimaste da un'esecuzione precedente (un dispatcher ucciso, un riavvio dell'host fallito a metà), prima di riconciliare i turni incerti.
 
 ### 1.4 Ciò che il cgroup non copre: shell, `cron`, `at`
 
@@ -146,7 +146,7 @@ Descritto, non eseguito. L'attuazione (#742) lo aggiunge a `ops/host/migrate.md`
    - `start`: il progetto, l'id del turno, il worktree (che deve stare sotto `$STATE_DIR/worktrees`), le variabili dell'ambiente isolato (nomi da una lista fissa), e un comando fra quelli che il sudoers degli agent ammette oggi: le tre CLI di `$AGENT_HOME/.local/bin` e `/usr/bin/bash -c <comando dei test>`;
    - `stop`, `status` (con `Result=` e il cgroup vuoto) e `sweep` (le unità rimaste del progetto), solo su unità del suo prefisso e del suo progetto.
 
-   Utente, gruppo, limiti di memoria, slice, `PartOf=`, `InaccessiblePaths=` e le altre proprietà le fissa l'helper dai parametri, mai dagli argomenti.
+   Utente, gruppo, limiti di memoria, slice, `InaccessiblePaths=` e le altre proprietà le fissa l'helper dai parametri, mai dagli argomenti.
 
    **Il `/tmp` del turno** (D8). Prima dell'unità, `start` crea la directory del turno, col nome dell'unità, sotto `$STATE_DIR/turn-tmp` (nome provvisorio, `0700`, di root): dentro, le sottodirectory per `/tmp` e `/var/tmp`, dell'utente degli agent e `0700`, montate con `BindPaths=`. Chiusa la madre, né gli altri turni (lo stesso utente) né l'utente di devloop la raggiungono dall'host. Nell'unità è `/tmp` e `/var/tmp` e, per bwrap, la sandbox di codex, che ne ricava il socket del suo demone, il suo percorso reale, dove un tmpfs vuoto di root copre `turn-tmp` e mostra solo le due sottodirectory del turno, su disco (modificata il 2026-12-04 da #818). La strada di `/proc/<pid>/root` e `/proc/<pid>/cwd` fra turni la chiude `PrivatePIDs=yes` (sezione 1.6). L'helper la rimuove alla fine dell'unità, qualunque sia `Result=` (anche memoria o timeout); `sweep` quelle rimaste senza unità attiva (un helper ucciso a metà).
 2. **Il sudoers**: `$AGENT_SUDOERS_FILE` concede a `$DEVLOOP_USER` l'helper come root, **senza `SETENV`** (l'ambiente arriva come argomenti controllati, non attraverso sudo). La regola `($AGENT_USER)` di oggi resta solo per ciò che D2 lascia fuori dalle unità.
@@ -179,7 +179,7 @@ Il corpo di #747 nomina altri limiti dichiarati in #728. Nessuno è un limite de
 | Q1 | La sandbox di codex non si attiva nell'unità (namespace di mount, namespace dei PID di `PrivatePIDs=`, `NoNewPrivileges=`) | La prova del passo 3.7 prima di ogni turno vero; se fallisce, il passo si ferma e torna all'operatore, come #426 |
 | Q2 | L'helper di root diventa una superficie di privilegio | Argomenti chiusi, proprietà fissate dai parametri, comandi uguali a quelli del sudoers di oggi, test del parsing degli argomenti in `tests/` |
 | Q3 | Un limite troppo basso ferma turni sani | Percentuali, `MemoryHigh=` sotto `MemoryMax=`, motivo esplicito nell'escalation, valore cambiabile con il passo dei parametri |
-| Q4 | Turni orfani dopo un crash del dispatcher | `PartOf=$SERVICE_NAME` e `sweep` alla partenza di `tick` e `run` |
+| Q4 | Turni orfani dopo un crash del dispatcher | `sweep` alla partenza di `tick` e `run` |
 | Q5 | L'ambiente del turno è leggibile da `systemctl show` | Nessun segreto nell'ambiente isolato, verificato da un test sui nomi ammessi |
 | Q6 | Versione di systemd dell'host senza una proprietà (`PrivatePIDs=`, che richiede systemd 257, `PrivateIPC=`, percentuali di `MemoryMax=`) | La [piattaforma verificata](../../ops/README.md#piattaforma-verificata) dichiara la versione minima; `check-host.sh` la controlla (passo 3.8) |
 | Q7 | Un processo dell'utente degli agent **fuori da un'unità** sta nel namespace dei PID dell'host: vede i processi dei turni e, essendo lo stesso utente, ne raggiunge `/proc/<pid>/root` e `/proc/<pid>/cwd` (sezione 1.6) | Fuori dalle unità girano solo i comandi brevi che D2 lascia alla regola `($AGENT_USER)`: `--version` e i controlli all'avvio, comandi di devloop, non scritti dall'agent. Un turno non avvia processi fuori dalla sua unità: il cgroup non si lascia, `cron`, `at` e il gestore utente sono chiusi (sezione 1.4). Il limite resta: un eseguibile delle CLI alterato girerebbe anche in quei comandi brevi, ed è il motivo della sigillatura di `~/.local/bin` di oggi |

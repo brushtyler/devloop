@@ -2141,6 +2141,47 @@ dal checkout dell'operatore aggiornato con il merge di #818, con le stesse azion
 (la scrittura di `TURN_HELPER`; con il coordinatore, le copie di `host/check-host.sh` e
 `host/turn-unit.sh`) e le stesse righe `ok:` richieste al passo 4.
 
+### Un host con l'helper di prima (#895)
+
+Con #895 l'unità del turno non ha più `PartOf=` il servizio di devloop (ADR 0011, sezione 1.1 e
+Q4). Con `PartOf=` uno stop voluto del servizio (`devloop --project <progetto> role disable`,
+`enable` o `switch`, la manutenzione, la pausa) arrivava subito anche ai turni in corso: la CLI
+finiva con 143, il turno era un `tool_failure` e serviva un `/devloop retry`. Senza, lo stop manda
+`SIGTERM` al solo dispatcher (`KillMode=mixed` dell'unità del servizio, che non cambia), che
+aspetta la fine delle azioni in corso, i loro turni compresi. Le unità rimaste da un dispatcher
+ucciso le ferma lo sweep alla partenza di `tick` e `run`, come prima. Su un host dove l'helper è
+già installato, `check-host.sh` segnala l'helper diverso dal modello finché non si riscrive, e
+fino ad allora uno stop del servizio interrompe ancora i turni. Nessuna chiave nuova dell'overlay
+né del file del progetto, nessuna unità del servizio e nessun sudoers nuovi.
+
+I passi da 1 a 6 sono quelli di [Un host con l'helper di prima
+(#810)](#un-host-con-lhelper-di-prima-810), dal checkout dell'operatore aggiornato con il merge di
+#895, con le stesse azioni nuove attese (la scrittura di `TURN_HELPER`; con il coordinatore, le
+copie di `host/check-host.sh` e `host/turn-unit.sh`) e, al passo 4, nessun `ERRORE` nel passo
+*Turni in unità systemd temporanee*. Poi:
+
+7. **la verifica con un turno in corso**, dopo la fine della manutenzione. Quando `devloop
+   --project <progetto> status` mostra un'azione in corso e `systemctl list-units --plain
+   --no-legend 'devloop-turn-<progetto>-*'` un'unità di turno attiva, `devloop --project
+   <progetto> maintenance start "Verifica dello stop con un turno in corso (#895)"`. Il comando
+   aspetta che il servizio si fermi: in `run.log` dello `state_dir`, dopo `stop requested
+   (SIGTERM): no further tick` e `waiting for … to end`, il turno arriva alla sua fine (nessuna
+   uscita 143, nessun `tool_failure` né escalation del turno), e dopo lo stop la lista delle unità
+   di turno del progetto è vuota. Poi `devloop --project <progetto> maintenance end`. Un turno
+   finito con 143 vuol dire che l'helper installato è ancora quello di prima: lo si dice
+   all'operatore. L'agent dell'host non usa `role switch`, `disable` né `enable` per la prova
+   ([Le ACL dell'overlay nei cambi dei ruoli (#885)](#le-acl-delloverlay-nei-cambi-dei-ruoli-885));
+8. **i due episodi del 2026-12-06** (#895), da riportare all'operatore senza dettagli dell'host:
+   in `run.log` e nel giornale delle unità di turno (`journalctl -u 'devloop-turn-<progetto>-*'`
+   per quel giorno), alle 11:04 lo stop del `role disable coordinator` e l'uscita 143 del turno di
+   #874, alle 09:32 lo stop della manutenzione e il preflight arrivato alla fine: se il preflight
+   girava in quel momento in un'unità di turno, o solo nel dispatcher, e se la chiave
+   `[agent_user] turn_helper` era già nell'overlay.
+
+**Rollback**: i passi 2 e 3 di [#810](#un-host-con-lhelper-di-prima-810) dal checkout della
+versione di prima rimettono l'helper con `PartOf=`, e con esso l'interruzione dei turni a uno stop
+del servizio.
+
 ## La home sigillata e cron e at dell'utente degli agent (#792)
 
 Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)
