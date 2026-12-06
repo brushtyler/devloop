@@ -1032,10 +1032,12 @@ joins the same fix (see [Approval and CI](protocol.md#approval-and-ci)).
     they cannot be read, the dispatcher writes a line to the tick log and counts them as none;
   - a workflow of `base_branch` (`.github/workflows/*.yml` and `*.yaml`, as last fetched) runs
     on `pull_request` towards it: its `branches` match `base_branch` (`*` does not match `/`,
-    `**` does, a `!` pattern excludes, the last match wins), its `branches-ignore` do not, and
-    its `types`, when given, include `opened`, `synchronize` or `reopened`. `paths` and
-    `paths-ignore` are not evaluated: such a workflow counts as applicable. A pattern with `?`,
-    `+` or `[` counts as matching in `branches` and as not matching in `branches-ignore`;
+    `**` does, a `!` pattern excludes, the last match wins), its `branches-ignore` do not (a
+    `!` pattern takes the branch back, the last match wins), and its `types`, when given,
+    include `opened`, `synchronize` or `reopened`. `paths` and `paths-ignore` are not
+    evaluated: such a workflow counts as applicable. A pattern with `?`, `+` or `[` counts as
+    matching in `branches` and as not matching in `branches-ignore`, where a `!` one counts as
+    matching;
   - an earlier commit of the same PR, among its latest 20, had checks or statuses;
   - the workflows, one of them (its `on` key, read as text in the forms GitHub documents), or
     the commits of the PR cannot be read: in doubt the CI is expected. An `on` key with any

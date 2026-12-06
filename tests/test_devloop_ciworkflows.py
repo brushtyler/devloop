@@ -57,6 +57,20 @@ class TriggerTests(unittest.TestCase):
         self.assertTrue(applies({'branches': ['ma[a-z]n']}, 'main'))
         self.assertTrue(applies({'branches-ignore': ['ma?n']}, 'main'))
 
+    def test_negated_patterns_in_branches_ignore(self):
+        # A `!` pattern takes back the branches a previous pattern ignored: the last match wins.
+        self.assertTrue(applies({'branches-ignore': ['**', '!main']}, 'main'))
+        self.assertFalse(applies({'branches-ignore': ['**', '!main']}, 'dev'))
+        self.assertFalse(applies({'branches-ignore': ['!main', '**']}, 'main'))
+        trigger = {'branches-ignore': ['releases/**', '!releases/**-alpha']}
+        self.assertFalse(applies(trigger, 'releases/1.0'))
+        self.assertTrue(applies(trigger, 'releases/1.0-alpha'))
+        self.assertTrue(applies(trigger, 'main'))
+        # A negated glob form not read counts as matching: in doubt the branch is not ignored.
+        self.assertTrue(applies({'branches-ignore': ['main', '!ma?n']}, 'main'))
+        self.assertTrue(runs("on:\n  pull_request:\n    branches-ignore:\n      - '**'\n"
+                             "      - '!main'\n"))
+
     def test_what_cannot_be_read(self):
         for text in ('name: x\n', 'on: {pull_request: {}}\n',
                      'on:\n  pull_request: {branches: [main]}\n',

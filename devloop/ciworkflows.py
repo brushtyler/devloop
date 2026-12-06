@@ -222,9 +222,15 @@ def applies(trigger, branch):
                 included = True
         if not included:
             return False
-    if any(_match(p, branch) for p in trigger.get('branches-ignore') or ()):
-        return False
-    return True
+    ignored = False
+    for pattern in trigger.get('branches-ignore') or ():
+        negated = pattern.startswith('!')
+        matched = _match(pattern[1:] if negated else pattern, branch)
+        if negated and matched is not False:
+            ignored = False
+        elif not negated and matched:
+            ignored = True
+    return not ignored
 
 
 def pull_request_workflows(files, branch):

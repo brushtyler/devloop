@@ -769,6 +769,19 @@ class ExpectedCITests(unittest.TestCase):
         self.assertEqual(self.step(d), [])
         self.assertEqual(self.merged(), [])
 
+    def test_a_negated_pattern_of_branches_ignore_holds_promotion_and_merge(self):
+        # `branches-ignore: ['**', '!main']` ignores every branch but `main`: the CI is expected.
+        d = self.auto()
+        self.ws.workflows = {'.github/workflows/test.yml':
+                             "name: Test\non:\n  pull_request:\n    branches-ignore:\n"
+                             "      - '**'\n      - '!main'\njobs: {}\n"}
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual((self.ws.commands, self.gh.labels[100]), ([], {'agent:review'}))
+        self.assertTrue(any('`.github/workflows/test.yml` run on `pull_request` towards `main`'
+                            in line for line in self.lines))
+        self.assertEqual(self.step(d), [])
+        self.assertEqual(self.merged(), [])
+
     def test_evidence_that_cannot_be_read_makes_it_expected(self):
         for what in ('workflows', 'commits'):
             with self.subTest(what=what):
