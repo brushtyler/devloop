@@ -2403,6 +2403,110 @@ la registrazione. Lo stesso con `role stop <ruolo> --reason … --until …` e `
 prima, e il pin della versione di prima il codice di prima. Il registro `measures.json` dello
 `state_dir` resta, senza effetto, finché l'operatore non lo toglie.
 
+## Il /tmp condiviso e le cache degli agent (#787)
+
+Sull'host `/tmp` è un tmpfs: occupa RAM, e i turni e i test che girano fuori da un'unità con il
+suo `/tmp` privato ([I turni in unità systemd temporanee (#742)](#i-turni-in-unità-systemd-temporanee-742),
+ADR 0011, D8) vi lasciano le loro cache (`jest_*`, `node-compile-cache`,
+`v8-compile-cache-<uid>`), senza limiti e senza pulizia. Il 2026-12-02 si è riempito, e il commit
+di un turno già riuscito è fallito con `ENOSPC` copiando l'indice del worktree in `/tmp`. Con #787:
+
+- **i file temporanei del dispatcher** (la copia dell'indice da cui calcola l'albero del commit e
+  l'indice di un merge a tre vie) stanno in `$STATE_DIR/dispatcher-tmp`, che devloop crea da sé con
+  mode `700`, mai in `/tmp` ([reference](../../docs/devloop/reference.md#parallel-actions));
+- **`check-host.sh` avvisa** quando `/tmp` è un tmpfs occupato oltre l'80%, e per ogni directory
+  dell'utente degli agent direttamente sotto `/tmp` non modificata da più di 7 giorni, senza
+  seguire link. Sono avvisi (`ATTENZIONE`): il codice di uscita non cambia;
+- **`clean-agent-tmp.sh` toglie le cache** dell'utente degli agent: solo le directory `jest_*` e
+  `*-compile-cache*` direttamente sotto `/tmp`, di `AGENT_USER`, senza seguire link; i nomi
+  restano delimitati da NUL fino alla cancellazione, e ognuno si verifica di nuovo prima di
+  toglierlo (un nome con un a capo resta una voce sola). Si ferma,
+  senza togliere nulla, se il progetto non è nella manutenzione dell'host, se il servizio non è
+  fermo o se un processo di `AGENT_USER` è in corso (un turno, un comando dei test), e quando non
+  riesce ad accertarlo. `AGENT_USER` è di un solo progetto (gli script si fermano se un'altra
+  installazione dell'host lo usa): la manutenzione di quel progetto basta. Nessuna automazione
+  periodica: la pulizia si esegue su richiesta dell'operatore.
+
+Nessuna chiave nuova dell'overlay né del file del progetto, nessun sudoers e nessuna ACL. Il
+passo è il pin della copia con #787 e la verifica sull'host, senza riempire `/tmp`; la pulizia,
+quando l'operatore la chiede. devloop mergia la PR di #787 come le altre, ma non fa il pin
+automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio
+con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3. Le copie di root
+di `ops/` dei ruoli si aggiornano, perché `lib.sh` e `check-host.sh` cambiano.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #787), **per ogni progetto
+dell'host**, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo,
+con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Il /tmp condiviso e le
+   cache degli agent (#787)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **le copie di root di `ops/`**, prima con `--dry-run`: le azioni nuove sono solo le copie
+   (`SUPERVISOR_OPS_DIR`, `COORDINATOR_OPS_DIR`, `WATCHDOG_OPS_DIR`), con `lib.sh` e, per il
+   coordinatore, `host/check-host.sh` nuovi. `setup-coordinator.sh` si esegue solo se il progetto
+   ha il coordinatore, e trova già fatto ciò che `setup-supervisor.sh` ha fatto. Un'altra azione
+   che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si ferma e si
+   chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica degli avvisi**: nessun `ERRORE` nuovo di `check-host.sh`, le righe `ok` delle
+   copie di root, e nel passo «/tmp condiviso» una riga `ok` o `ATTENZIONE` sull'occupazione e
+   una sulle directory vecchie dell'utente degli agent:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Un `ATTENZIONE` qui non ferma il passo: si riporta all'operatore, che decide se eseguire il
+   passo 5;
+
+5. **la pulizia**, solo se l'operatore l'ha chiesta, con la manutenzione ancora aperta, prima con
+   `--dry-run`, che verifica le condizioni ed elenca le directory che toglierebbe:
+
+   ```bash
+   sudo bash <checkout>/ops/host/clean-agent-tmp.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/clean-agent-tmp.sh --params <parametri>
+   ```
+
+   Se il `--dry-run` elenca qualcosa che non è una directory `jest_*` o `*-compile-cache*` di
+   `AGENT_USER` in `/tmp`, o lo script si ferma su una condizione (`ERRORE`, uscita 1), non si
+   forza: ci si ferma e si chiede all'operatore. Un processo di `AGENT_USER` in corso a servizio
+   fermo è un turno o un test rimasto: lo valuta l'operatore. Poi `check-host.sh` come al passo 4;
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`;
+
+7. **la verifica dei temporanei del dispatcher**, dopo il primo commit di un turno (una PR nuova o
+   una correzione pubblicata), come root:
+
+   ```bash
+   stat -c '%a %U' <STATE_DIR>/dispatcher-tmp
+   ls -A <STATE_DIR>/dispatcher-tmp
+   ```
+
+   `stat` dice `700` e l'utente `DEVLOOP_USER`, e `ls -A` elenca solo il `.gitignore` (`*`) che
+   devloop vi scrive, o al più anche la directory di un commit in corso. `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`; `<STATE_DIR>` è
+   lo `state_dir` del progetto.
+
+La pulizia si ripete, su richiesta dell'operatore, con i passi 1, 5 e 6 (senza le copie e senza
+il pin).
+
+**Rollback**: il passo 2 dal checkout della versione di prima rimette le copie di prima, e il pin
+della versione di prima il codice di prima, che scrive i suoi temporanei in `/tmp`; `$STATE_DIR/dispatcher-tmp` resta, vuota e senza effetto, finché
+l'operatore non la toglie. L'avviso di `check-host.sh` e lo script di pulizia non cambiano nulla
+da soli. Le cache tolte non si rimettono: Jest e Node le ricreano al primo uso.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

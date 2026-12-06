@@ -26,7 +26,8 @@
 # dell'overlay e, senza --read-only né --dry-run, le unità di prova), la radice della home
 # dell'utente degli agent (i segnaposto di root dei file della shell e di avvio, solo le voci
 # delle liste) e che non possa usare cron né at, senza lavori in coda né linger (ADR 0011, D6 e
-# D7, #792). Con più progetti sullo stesso host si esegue una volta
+# D7, #792), e il /tmp condiviso (avvisi: un tmpfs occupato oltre la soglia, le directory
+# dell'utente degli agent non modificate da giorni, #787). Con più progetti sullo stesso host si esegue una volta
 # per progetto, con i suoi parametri (--params). Per un progetto con SOURCE_REPO, un avviso se il
 # checkout da cui gira non è al tag SOURCE_REF: le copie di root di ops/ si confrontano con
 # quelle del checkout (#687).
@@ -1238,6 +1239,42 @@ if [ -e "$linger" ] || [ -L "$linger" ]; then
     fail "$AGENT_USER ha il linger ($LINGER_DIR/$AGENT_USER): il suo gestore utente di systemd, con i suoi timer, gira senza una sessione (setup-agent-user.sh lo toglie con loginctl disable-linger)"
 else
     ok "$AGENT_USER senza linger"
+fi
+
+# Il /tmp condiviso (#787): su un tmpfs occupa RAM, e le cache dei turni e dei test lo riempiono.
+# Solo avvisi, che non cambiano il codice di uscita: l'occupazione oltre SHARED_TMP_MAX_PERCENT
+# di un tmpfs, e le directory dell'utente degli agent direttamente sotto /tmp non modificate da
+# più di SHARED_TMP_MAX_DAYS giorni, senza seguire link. Nulla si toglie: la pulizia delle cache è
+# di clean-agent-tmp.sh, a loop fermo.
+step "$SHARED_TMP condiviso: occupazione e directory vecchie di $AGENT_USER (#787)"
+CLEAN_AGENT_TMP="ops/host/migrate.md, «Il /tmp condiviso e le cache degli agent (#787)»"
+if ! [ -d "$(host_path "$SHARED_TMP")" ]; then
+    say "  $SHARED_TMP non esiste: nulla da verificare"
+elif ! tmp_usage=$(shared_tmp_usage); then
+    warn "l'occupazione di $SHARED_TMP non si legge (df)"
+else
+    read -r tmp_type tmp_percent <<<"$tmp_usage"
+    if [ "$tmp_type" != tmpfs ]; then
+        ok "$SHARED_TMP non è un tmpfs ($tmp_type, occupazione $tmp_percent%)"
+    elif [ "$tmp_percent" -gt "$SHARED_TMP_MAX_PERCENT" ]; then
+        warn "$SHARED_TMP è un tmpfs, che occupa RAM, oltre la soglia (occupazione $tmp_percent%, soglia $SHARED_TMP_MAX_PERCENT%): le cache dei turni si tolgono con clean-agent-tmp.sh a loop fermo ($CLEAN_AGENT_TMP)"
+    else
+        ok "$SHARED_TMP è un tmpfs entro la soglia (occupazione $tmp_percent%, soglia $SHARED_TMP_MAX_PERCENT%)"
+    fi
+fi
+if [ -d "$(host_path "$SHARED_TMP")" ]; then
+    if ! user_exists "$AGENT_USER"; then
+        say "  $AGENT_USER non esiste: nessuna sua directory in $SHARED_TMP da verificare"
+    elif ! mapfile -d '' tmp_old < <(shared_tmp_dirs "$AGENT_USER" "$SHARED_TMP_MAX_DAYS") \
+        || ! wait "$!"; then
+        warn "le directory di $AGENT_USER in $SHARED_TMP non si leggono (find)"
+    elif [ "${#tmp_old[@]}" = 0 ]; then
+        ok "nessuna directory di $AGENT_USER in $SHARED_TMP non modificata da più di $SHARED_TMP_MAX_DAYS giorni"
+    else
+        for entry in "${tmp_old[@]}"; do
+            warn "$(shared_tmp_shown "$entry") è una directory di $AGENT_USER non modificata da più di $SHARED_TMP_MAX_DAYS giorni: un residuo dei turni o dei loro test; le cache (${AGENT_TMP_CACHES[*]}) le toglie clean-agent-tmp.sh a loop fermo, il resto l'operatore ($CLEAN_AGENT_TMP)"
+        done
+    fi
 fi
 
 step "sudoers dell'utente degli agent ($AGENT_SUDOERS_FILE)"

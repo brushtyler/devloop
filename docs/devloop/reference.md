@@ -746,6 +746,12 @@ This repository sets 3: implement, fix, sync and review of different issues and 
   under a lock, and the telemetry of a turn (`last_report`) belongs to the thread that ran it.
   Each run of `test_cmd` gets a temporary directory of its own (`TMPDIR`), removed afterwards,
   so parallel test runs do not share one.
+- **The dispatcher's temporary files** (#787). The copy of the index from which the dispatcher
+  computes the tree of a commit, and the index of a three-way merge of saved work, are in a
+  directory of their own in `<state_dir>/dispatcher-tmp` (created with mode `700`, with a
+  `.gitignore` of `*` that keeps its files out of `git add -A`), removed afterwards, never in the
+  system's `/tmp`. On a host whose `/tmp` is a tmpfs the agents' caches
+  can fill it; the commit of a turn that succeeded does not depend on its space.
 
 ### Local tests
 

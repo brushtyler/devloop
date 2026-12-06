@@ -456,7 +456,9 @@ ops/
     config.local.toml.example  overlay di devloop, tutto commentato
     check-host.sh            verifica utenti, permessi (700/600), chiavi, ACL, sudoers, casella,
                              utente degli agent, coordinatore, servizio, CLI e `devloop apps`;
-                             --read-only per il coordinatore
+                             --read-only per il coordinatore; avvisa per il /tmp condiviso (#787)
+    clean-agent-tmp.sh       toglie da /tmp le cache jest_* e *-compile-cache* dell'utente degli
+                             agent, in manutenzione e a loop fermo (#787)
     start-role.sh            avvia in tmux la sessione di supervisore, coordinatore o agent
                              dell'host, con il suo utente, CLI, modello e runbook
     migrate.md               cosa copiare dalla macchina vecchia e cosa ricreare, e la

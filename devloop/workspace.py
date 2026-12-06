@@ -24,6 +24,11 @@ from .turnunit import split_outcome
 # The opening and closing lines git writes around a conflict (`=======` alone also underlines
 # Markdown and reST headings, so it is not a reliable sign).
 _CONFLICT_MARKER = re.compile(rb'^(?:<{7}|>{7})(?: |\r?$)', re.MULTILINE)
+# The directory of the dispatcher's own temporary files (#787), in ``state_dir``, mode 700: the
+# copy of the index of :meth:`Workspace.tree` and the index of a three-way merge. Never the
+# system's ``/tmp``, which a tmpfs shared with other users may have filled: the commit of a turn
+# that succeeded does not depend on its space.
+DISPATCHER_TMP_DIR = 'dispatcher-tmp'
 
 
 class WorkspaceError(RuntimeError):
@@ -738,6 +743,21 @@ class Workspace:
             self.agent_user.release(path)
         shutil.rmtree(path, ignore_errors=ignore_errors)
 
+    def temp_dir(self, prefix):
+        """A new temporary directory of the dispatcher (#787), removed when its ``with`` ends:
+        in ``<state_dir>/dispatcher-tmp`` (``DISPATCHER_TMP_DIR``), created if missing with mode
+        700, never in the system's ``/tmp``. A ``.gitignore`` of ``*`` in it keeps its files out
+        of ``git add -A`` when ``state_dir`` lies in a work tree that does not ignore it: the
+        index copied there must not end up in the tree it computes. Raises OSError."""
+        tmp = self.root.parent / DISPATCHER_TMP_DIR
+        tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(tmp, 0o700)
+        ignore = tmp / '.gitignore'
+        if not ignore.is_file() or ignore.is_symlink():
+            ignore.unlink(missing_ok=True)
+            ignore.write_text('*\n')
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=tmp)
+
     def _agent_tmp(self):
         """A new private temporary directory the agent user can write (#415), in
         ``<state_dir>/agent-shared/tmp`` (``SharedDir.new_dir``: no link followed, mode
@@ -1185,7 +1205,7 @@ class Workspace:
         """``patch`` merged three ways onto the HEAD of ``path`` (#475), as a patch against it
         that ``git apply`` takes, or None when the merge leaves conflicts or fails. The merge
         runs in a temporary index: neither the worktree nor its index is touched."""
-        with tempfile.TemporaryDirectory(prefix='devloop-3way-') as tmp:
+        with self.temp_dir('devloop-3way-') as tmp:
             env = {'GIT_INDEX_FILE': str(Path(tmp) / 'index')}
             if self._git_run('read-tree', 'HEAD', cwd=path, env=env,
                              check=False).returncode != 0:
@@ -1810,9 +1830,10 @@ class Workspace:
         stages, written from a copy of the index, so that the real index, a merge in progress
         included, stays as it is. The copy keeps the modification time of the index: git reads
         again the files racily clean against it (#627, R3-1), and a copy with a later time would
-        take a same-size change made in the tick of the index for unchanged."""
+        take a same-size change made in the tick of the index for unchanged. The copy is in
+        :meth:`temp_dir`, not in the system's ``/tmp`` (#787)."""
         index = Path(path) / self._git('rev-parse', '--git-path', 'index', cwd=path).strip()
-        with tempfile.TemporaryDirectory() as tmp:
+        with self.temp_dir('devloop-index-') as tmp:
             copy = Path(tmp) / 'index'
             if index.exists():
                 shutil.copy2(index, copy)

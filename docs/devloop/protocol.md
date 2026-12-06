@@ -1699,7 +1699,8 @@ removes neither its worktrees nor its files in the logs.
 
 **Tests and commits.** A passing test is bound to the commit created right after it only if the
 tree is the same at three points: before the test, after the test and in the commit. The tree is
-what the commit would contain (`git add -A`), computed on a copy of the index. If the test
+what the commit would contain (`git add -A`), computed on a copy of the index (in
+`<state_dir>/dispatcher-tmp`, not in the system's `/tmp`, #787). If the test
 changed files headed for the commit, or anything else differs, the commit stays `null`; the
 attempts that failed, or that no commit followed, have commit `null` too.
 
