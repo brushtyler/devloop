@@ -225,6 +225,18 @@ class CIWaitTests(unittest.TestCase):
         d._do_ci_missing(p)
         self.assertEqual((self.gh.comments, self.gh.labels[100]), ([], {'agent:review'}))
 
+    def test_unreadable_required_checks_count_as_none(self):
+        # Since #884 only the 403 of the plan counts as none: any other failure is `unread`
+        # (ExpectedCITests).
+        d = self.make(committed=NOW - 6 * 60)
+
+        def fail(branch):
+            raise GitHubPlanUnavailable(f'gh api repos/o/r/rules/branches/main: {PLAN}')
+        self.gh.required_checks = fail
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(self.ws.commands, [SUITE])
+        self.assertTrue(any('neither rulesets nor branch protection on main: no required check'
+                            in line for line in self.lines))
 
 
 class ReviewDuringCITests(unittest.TestCase):
