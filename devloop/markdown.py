@@ -34,6 +34,7 @@ from .generated import generated_record, render_generated
 from .github import GitHubError
 from .hoststep import render_cleared, render_step
 from .i18n import ENGLISH, LANGUAGES, Catalog
+from .schema import declaration
 from .journal import ATTEMPT_ID, PHASES, STORY_ID
 from .operatorstep import render_cleared as render_operator_cleared
 from .operatorstep import render_step as render_operator_step
@@ -1311,7 +1312,8 @@ def render_fix(fix, head, round_no, language=ENGLISH, previous=None):
         payload['acceptance_map'] = fix['acceptance_map']
     if 'host_step' in fix:
         # The step on the host of the PR from now on (#462), '' when there is none.
-        step = (fix['host_step'] or '').strip() if isinstance(fix['host_step'], str) else ''
+        # A blank text as ``""`` declares none (#893).
+        step = declaration(fix['host_step']) if isinstance(fix['host_step'], str) else ''
         before = previous.get('host_step')
         if step:
             parts += ['', render_step(step, language,
@@ -1321,8 +1323,8 @@ def render_fix(fix, head, round_no, language=ENGLISH, previous=None):
         payload['host_step'] = step
     if 'operator_step' in fix:
         # The actions of the operator of the PR from now on (#762), '' when there are none.
-        step = (fix['operator_step'] or '').strip() if isinstance(fix['operator_step'],
-                                                                 str) else ''
+        step = (declaration(fix['operator_step']) if isinstance(fix['operator_step'], str)
+                else '')
         before = previous.get('operator_step')
         if step:
             parts += ['', render_operator_step(step, language,
@@ -1331,7 +1333,8 @@ def render_fix(fix, head, round_no, language=ENGLISH, previous=None):
             parts += ['', render_operator_cleared(language)]  # withdrawn (#875)
         payload['operator_step'] = step
     risk = fix.get('merge_risk')
-    risk = risk.strip() if isinstance(risk, str) else ''
+    # A blank one, as ``""``, keeps the section of the description in force (#893).
+    risk = declaration(risk) if isinstance(risk, str) else ''
     if risk:
         # The section "Merge risk" of the description, updated (#825): devloop does not
         # rewrite the description, and the reviewers of the next rounds read it from the record.

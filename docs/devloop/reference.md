@@ -1325,6 +1325,19 @@ replaces the section of the description; an output without the field (written be
 existed) keeps the section in force. The verdicts, the merge and the classes of escalation do
 not change.
 
+**An empty declaration written as quotes** (#893, decision of the operator on
+[#893](https://github.com/brushtyler/devloop/issues/893#issuecomment-7461117649)). A value of
+`host_step`, `operator_step` or `merge_risk` that a turn returns, or that a record already
+carries, is absent when, without spaces and line ends, it is empty or made only of quotes (`"`,
+`'`, `` ` ``, `“`, `”`, `‘`, `’`): `""`, `''`, `“ ”` declare nothing, as the empty string. No
+other word does: `-`, `none`, `nessuno` or `n/a` remain a declaration. The dispatcher makes such
+a value the empty string as soon as the turn returns (`schema.without_blank_declarations`), and
+reads it as absent in the records written before (`hoststep.latest`, `operatorstep.declared`,
+the comment of a fix, the previous rounds of the review prompt). So it neither holds the
+auto-pin nor waits for `/devloop operator-step done`, and a `merge_risk` so written does not
+replace the section "Merge risk" of the description, which stays in force. The other rules of
+the two declarations do not change: an empty one in a fix still replaces the one before.
+
 ### Integrity check of the diff
 
 An agent can make the tests and the CI pass by loosening the checks instead of fixing the code.

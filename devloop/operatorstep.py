@@ -22,6 +22,7 @@ notice that holds the merge quotes the declaration in force and says where it co
 """
 
 from .i18n import ENGLISH, Catalog
+from .schema import declaration
 
 CONFIRM_COMMAND = '/devloop operator-step done'
 # The declaration of the opening of a PR whose marker a fix rewrote (#875, ``confirmed``): not
@@ -65,10 +66,10 @@ UNREADABLE = TEXTS.texts(ENGLISH)('unreadable')
 
 def declared(record, language=ENGLISH):
     """The declaration of one record (the PR marker or a fix record) that carries
-    ``operator_step``: the text stripped, or ``unreadable`` in ``language`` when it is not a
-    string."""
+    ``operator_step``: the text stripped, '' when it is ``blank`` as ``""`` (#893), or
+    ``unreadable`` in ``language`` when it is not a string."""
     value = record['operator_step']
-    return value.strip() if isinstance(value, str) else TEXTS.texts(language)('unreadable')
+    return declaration(value) if isinstance(value, str) else TEXTS.texts(language)('unreadable')
 
 
 def latest(meta, fixes, language=ENGLISH):

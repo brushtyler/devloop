@@ -33,6 +33,38 @@ DEFAULTS = {'review': {'operator_reason': 'none'},
             'fix': {'host_step': '', 'operator_step': '', 'merge_risk': ''}}
 
 
+# The fields of a turn that declare something only with a text (#893, decision of the operator):
+# the step on the host (#462), the actions of the operator (#762) and the merge risk a fix
+# updates (#825). A value that, without spaces and line ends, is empty or made only of quotes
+# (``BLANK_QUOTES``), as ``""`` written for the empty string, is absent: no other word (``-``,
+# ``none``, ``n/a``) is.
+DECLARATIONS = {'implement': ('host_step', 'operator_step'),
+                'fix': ('host_step', 'operator_step', 'merge_risk')}
+BLANK_QUOTES = frozenset('"\'`“”‘’')
+
+
+def blank(text):
+    """Whether ``text`` declares nothing (#893): without spaces and line ends, it is empty or
+    made only of quotes."""
+    return all(char.isspace() or char in BLANK_QUOTES for char in text)
+
+
+def declaration(text):
+    """The declaration ``text`` stripped, '' when it is ``blank`` (#893)."""
+    return '' if blank(text) else text.strip()
+
+
+def without_blank_declarations(name, value):
+    """``value``, the output of a turn of schema ``name``, with every field of
+    ``DECLARATIONS[name]`` that is ``blank`` made the empty string (#893); anything else is
+    returned as it is."""
+    fields = DECLARATIONS.get(name)
+    if not fields or not isinstance(value, dict):
+        return value
+    blanks = {key: '' for key in fields if isinstance(value.get(key), str) and blank(value[key])}
+    return {**value, **blanks} if blanks else value
+
+
 def with_defaults(name, value):
     """``value`` with the missing fields of ``DEFAULTS[name]`` filled in; anything that is not
     an object is returned as it is, for the validator to reject."""

@@ -13,6 +13,7 @@ marker it wrote (#875, ``markdown.rewrite_declarations``).
 """
 
 from .i18n import ENGLISH, Catalog
+from .schema import declaration
 
 # The texts of the declaration on GitHub, in the project's ``language`` (#635); English for a
 # language without translation. ``unreadable``: a declaration whose record is not a string,
@@ -48,12 +49,13 @@ UNREADABLE = TEXTS.texts(ENGLISH)('unreadable')
 
 def latest(meta, fixes, language=ENGLISH):
     """The step on the host that holds for a PR: that of the latest fix record that carries
-    ``host_step``, else that of the PR marker ``meta``; '' when none declares one. A
-    declaration that is not a string reads ``unreadable`` in ``language`` (#635)."""
+    ``host_step``, else that of the PR marker ``meta``; '' when none declares one, a ``blank``
+    text as ``""`` included (#893). A declaration that is not a string reads ``unreadable`` in
+    ``language`` (#635)."""
     for record in [meta or {}, *(fixes or ())][::-1]:
         if 'host_step' in record:
             value = record['host_step']
-            return (value.strip() if isinstance(value, str)
+            return (declaration(value) if isinstance(value, str)
                     else TEXTS.texts(language)('unreadable'))
     return ''
 
