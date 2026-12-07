@@ -181,6 +181,43 @@ class MeterTests(unittest.TestCase):
         meter.sample(100)
         self.assertEqual(meter.finish(1)['child_signal'], 'SIGSEGV')
 
+    def test_a_sigterm_the_tests_send_is_no_signal_but_a_crash_after_it_is(self):
+        """#911: a test stops a process of its tree with SIGTERM, as the `timeout` of coreutils
+        does to the `gh` of ``test_devloop_outbox``, the runner passes and the host has no
+        memory pressure: no ``signal`` alert. A process that crashes with SIGSEGV in the same
+        run is still alerted, and a SIGTERM is given before a SIGKILL."""
+        proc = fake_proc(self.tmp / 'proc', available_kib=7 * 1024 * 1024, processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 0, 15)])
+        meter = Meter(proc)
+        meter.sample(100)
+        measures = meter.finish(0)
+        self.assertEqual(measures['child_signal'], 'SIGTERM')  # still in the record
+        passed = run_record(testcost.SELECTION,'python3 -m unittest x', True, 1000,
+                            dict(QUIET, **measures))
+        self.assertNotIn('signal', exceeded(passed, [], Thresholds(), 100))
+        # The same run, then a crash: the crash is recorded and alerted.
+        proc = fake_proc(self.tmp / 'crash', available_kib=7 * 1024 * 1024, processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 0, 15)])
+        meter = Meter(proc)
+        meter.sample(100)
+        (proc / '102' / 'stat').unlink()
+        (proc / '102').rmdir()
+        fake_proc(proc, available_kib=7 * 1024 * 1024, processes=[(103, 101, 0, 11)])
+        meter.sample(100)
+        self.assertEqual(meter.ended, {102: 15, 103: 11})
+        measures = meter.finish(0)
+        self.assertEqual(measures['child_signal'], 'SIGSEGV')
+        crashed = run_record(testcost.SELECTION,'python3 -m unittest x', True, 1000,
+                             dict(QUIET, **measures))
+        self.assertEqual(exceeded(crashed, [], Thresholds(), 100)['signal'],
+                         {'signal': 'SIGSEGV', 'source': 'process'})
+        # A SIGKILL seen first does not hide a SIGTERM, which a failed runner alerts.
+        proc = fake_proc(self.tmp / 'both', processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 0, 9), (103, 101, 0, 15)])
+        meter = Meter(proc)
+        meter.sample(100)
+        self.assertEqual(meter.finish(1)['child_signal'], 'SIGTERM')
+
     def test_the_oom_kills_of_the_kernel_during_the_run(self):
         proc = fake_proc(self.tmp / 'proc', oom_kills=3)
         meter = Meter(proc)
@@ -518,13 +555,31 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(exceeded(self.run_of(**killed, mem_available_after_pct=49.0), [],
                                   strict, 100)['signal'], alerted)
         # Any other signal of a process, the shell's and the hint are alerted as before.
-        for run, detail in ((self.run_of(child_signal='SIGTERM'), ('SIGTERM', 'process')),
+        for run, detail in ((self.run_of(child_signal='SIGSEGV'), ('SIGSEGV', 'process')),
                             (self.run_of(signal='SIGKILL', **killed), ('SIGKILL', 'shell')),
                             (self.run_of(shell_signal='SIGKILL', **killed),
                              ('SIGKILL', 'hint'))):
             with self.subTest(run=detail):
                 self.assertEqual(exceeded(run, [], Thresholds(), 100)['signal'],
                                  dict(zip(('signal', 'source'), detail)))
+
+    def test_a_sigterm_of_a_process_of_the_tests_needs_pressure_or_a_failed_runner(self):
+        # #911: what the tests send to try the time limit of a command, with a runner that
+        # passed and no sign of memory pressure, is no alert.
+        stopped = {'child_signal': 'SIGTERM'}
+        self.assertNotIn('signal', exceeded(self.run_of(**stopped), [], Thresholds(), 100))
+        alerted = {'signal': 'SIGTERM', 'source': 'process'}
+        for run in (self.run_of(passed=False, **stopped),
+                    self.run_of(oom_kills=1, **stopped),
+                    self.run_of(mem_available_after_pct=10.0, **stopped)):
+            with self.subTest(run=run):
+                self.assertEqual(exceeded(run, [], Thresholds(), 100)['signal'], alerted)
+        # The shell's SIGTERM and its hint are alerted as before.
+        for run, source in ((self.run_of(signal='SIGTERM', **stopped), 'shell'),
+                            (self.run_of(shell_signal='SIGTERM', **stopped), 'hint')):
+            with self.subTest(source=source):
+                self.assertEqual(exceeded(run, [], Thresholds(), 100)['signal'],
+                                 {'signal': 'SIGTERM', 'source': source})
 
     def test_configured_thresholds_replace_the_defaults(self):
         strict = Thresholds(duration_percent=10, growth_percent=5, memory_percent=5,
@@ -746,6 +801,19 @@ class DispatcherAlertTests(unittest.TestCase):
         (body,) = self.alerts()
         self.assertIn('`signal`: `SIGKILL` ha terminato un processo dei test', body)
         self.assertIn('`oom`', body)
+
+    def test_a_sigterm_the_tests_send_alerts_nothing_but_a_crash_does(self):
+        """#911: a selection that passes, whose tests stop a process of theirs with SIGTERM,
+        on a host without memory pressure (as on #76 for #909), alerts nothing; a process
+        terminated by SIGSEGV alerts ``signal``."""
+        d = self.make([dict(QUIET, child_signal='SIGTERM', peak_memory_pct=1.7,
+                            mem_available_before_pct=71.0, mem_available_after_pct=60.0),
+                       dict(QUIET, child_signal='SIGSEGV')])
+        d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, 'python3 -m unittest x')
+        self.assertEqual(self.alerts(), [])
+        d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, 'python3 -m unittest x')
+        (body,) = self.alerts()
+        self.assertIn('`signal`: `SIGSEGV` ha terminato un processo dei test', body)
 
     def test_below_the_thresholds_no_alert(self):
         d = self.make([QUIET])
