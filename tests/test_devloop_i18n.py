@@ -765,11 +765,13 @@ class EscalationLanguageTests(unittest.TestCase):
     FRAMES = {
         'Italian': ('## Serve un intervento dell\'operatore', '**Classe:** `tool_failure` '
                     '(l\'agent o il modello non ha prodotto un risultato), non critica.',
-                    'Per riprendere: correggere la causa', 'In alternativa, un utente fidato '
+                    'Per riprendere senza un comando: correggere la causa',
+                    'In alternativa, un utente fidato '
                     'può ripetere il passo `review`', '## Escalation al supervisore',
                     'Escalation non critica: decide il supervisore'),
         'English': ('## The operator is needed', '**Class:** `tool_failure` (the agent or the '
-                    'model produced no result), non-critical.', 'To resume: fix the cause',
+                    'model produced no result), non-critical.',
+                    'To resume without a command: fix the cause',
                     'Otherwise, a trusted user may run the step `review` again',
                     '## Escalation to the supervisor',
                     'Non-critical escalation: the supervisor decides'),

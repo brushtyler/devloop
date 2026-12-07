@@ -320,7 +320,8 @@ set devloop ignores the PR or issue, so to resume: fix the cause, **remove `agen
 and set the label that should run next (`agent:ready` on the issue, `agent:review` or
 `agent:changes` on the PR). Every escalation comment repeats this. When the escalation records a
 step that can run again, a trusted user may instead answer with `/devloop retry`, and the comment
-says so ([Commands on escalations to the operator](#commands-on-escalations-to-the-operator)). The only exception is the
+says so ([Commands on escalations to the operator](#commands-on-escalations-to-the-operator)):
+with a command no label is changed by hand, devloop changes them (#915). The only exception is the
 `agent:needs-operator` the dispatcher adds to a ready PR it does not merge (see
 [Ready PRs whose merge is the operator's](#ready-prs-whose-merge-is-the-operators)). Every escalation has a
 **class**, recorded in its marker; with `[merge].mode = "auto"` the non-critical ones go to
@@ -2675,6 +2676,21 @@ item stays in `agent:needs-operator`. A command from outside `trusted_users` and
 identity is only logged. The trace is the one of the supervisor's commands, under the title
 "Command on an escalation to the operator" ("Comando su un'escalation all'operatore" in Italian,
 the project's [language](reference.md#language-of-the-texts) choosing, #633).
+
+A command needs no change of label: devloop changes them itself when it applies the command.
+The labels are changed by hand only to resume without a command, and the escalation comment
+says so. Since #915 a `/devloop retry`, `grant-round`, `decide` or `accept-defaults` written by
+an admitted identity after the escalation to the operator it answers applies even if
+`agent:needs-operator` was already removed and the label of the step set again when the
+dispatcher reads it: on that tick the command is the item's only action, so the review, the
+readiness check or the implementation do not run without it. Every other check stays (author,
+delegation, caps), and so does the input: the head of the PR, or the title and body of the
+issue, must still be those of the escalation. If they changed, or the escalation is already
+closed (by another command, by the step that resumed, or by a CI of the infrastructure that ran
+again and resumed the PR by itself), the command is not applied and
+devloop answers why; the item keeps the labels set by hand and goes on from them. This holds
+only for the escalations to the operator, and only on the items devloop is about to run: a PR
+in `agent:review`, `agent:changes` or `agent:ready-to-merge`, an issue in `agent:ready`.
 
 A turn left without an outcome, because devloop stopped while it ran, becomes `uncertain` in the
 [turn journal](protocol.md#turn-journal) and is never run again automatically. With

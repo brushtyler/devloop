@@ -751,6 +751,8 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
         else:
             actions.append(Action('stale', number, 'agent:working without an open devloop PR'))
     first_pr_action = len(actions)
+    relabeled = {item['number'] for item in snapshot.supervised
+                 if item.get('relabeled') and item['pr']}
     for pr in snapshot.prs:
         if pr.malformed_commands:
             # A command a trusted user or the supervisor wrote almost in the form devloop
@@ -760,8 +762,10 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             by = ', '.join(dict.fromkeys(r['by'] for r in pr.malformed_commands))
             actions.append(Action('command_malformed', pr.number,
                                   f'/devloop command not in its form by {by}'))
-        # The dispatcher's own label of an operator merge (#248) does not stop devloop.
-        if lb.needs_supervisor in pr.labels or operator_held(pr, lb):
+        # The dispatcher's own label of an operator merge (#248) does not stop devloop. A
+        # command whose escalation to the operator lost its labels by hand (#915) is the PR's
+        # only action of this tick.
+        if lb.needs_supervisor in pr.labels or operator_held(pr, lb) or pr.number in relabeled:
             continue
         if pr.veto:
             # A trusted user vetoed the latest conclave decision (#142): the work it restarted
@@ -1024,11 +1028,18 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
                               f'advisory review of {item["head"][:12]} for the operator'))
     # A ready issue that a merged devloop PR already resolved is never checked nor implemented
     # again (#228): it is escalated, once, and waits for whoever decides it.
-    held_back = set()
+    # A command whose escalation to the operator lost its labels by hand (#915) is the only
+    # action of its issue in this tick: no check nor implementation without it, and no
+    # escalation of its own (``merged_issue``, ``prerequisite_dropped``, which its command
+    # already plans when it runs the issue's step).
+    relabeled_issues = {item['number'] for item in snapshot.supervised
+                        if item.get('relabeled') and not item['pr']}
+    held_back = set(relabeled_issues)
     for issue in snapshot.ready_issues:
         if issue.get('merged'):
             held_back.add(issue['number'])
-            if not issue['labels'] & (lb.operator() | {lb.needs_supervisor}):
+            if (not issue['labels'] & (lb.operator() | {lb.needs_supervisor})
+                    and issue['number'] not in relabeled_issues):
                 actions.append(Action('merged_issue', issue['number'], 'resolved by merged PR '
                                       + ', '.join(f'#{n}' for n in issue['merged'])))
     # A ready issue blocked by an open issue (#277) neither is checked nor starts, and takes no
@@ -1038,8 +1049,8 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
         if issue.get('cycle') and not issue.get('cycle_reported'):
             actions.append(Action('dependency_cycle', issue['number'],
                                   'dependency cycle ' + ', '.join(issue['cycle'])))
-        if issue.get('dropped') and not issue['labels'] & (lb.operator()
-                                                           | {lb.needs_supervisor}):
+        if (issue.get('dropped') and not issue['labels'] & (lb.operator() | {lb.needs_supervisor})
+                and issue['number'] not in relabeled_issues):
             actions.append(Action('prerequisite_dropped', issue['number'],
                                   'prerequisite closed without being completed: '
                                   + ', '.join(ref for ref, _ in issue['dropped'])))
