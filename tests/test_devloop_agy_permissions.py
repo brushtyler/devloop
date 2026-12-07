@@ -847,6 +847,221 @@ class WriteDeniedTests(unittest.TestCase):
         self.assertIn(WRITE_LISTED, self.turn_logs)
 
 
+# agy 1.5.24 with --output-format stream-json (#920), as the host agent recorded it on
+# 2026-12-07: one JSON event per line, the ``step_update`` of each tool, then ``result``,
+# which holds the fields of the envelope of --output-format json.
+CONV = '2f22371e-d737-404c-bf8a-dbe555caf972'
+
+
+def stream(*events):
+    return '\n'.join(json.dumps(e) for e in events) + '\n'
+
+
+def init_event():
+    return {'event': 'init', 'conversation_id': CONV,
+            'init': {'model': NEON, 'cwd': '/w', 'permission_mode': 'request-review'}}
+
+
+def step(index, state, tool=None, parameters=None, **extra):
+    update = {'conversation_id': CONV, 'step_index': index, 'state': state,
+              'step_type': 'tool' if tool else 'agent_response'}
+    if tool:
+        update['tool_name'] = tool
+        update['tool_info'] = dict({'name': tool, 'parameters': parameters or {}}, **extra)
+    return {'event': 'step_update', 'step_update': update}
+
+
+def result_event(result):
+    return {'event': 'result', 'result': result}
+
+
+USAGE = {'input_tokens': 10102, 'output_tokens': 400, 'thinking_tokens': 358,
+         'cache_read_tokens': 7, 'total_tokens': 10502}
+# The result of a turn that stops on a denial: no structured_output (sample B of #920).
+DENIED_RESULT = {'conversation_id': CONV, 'status': 'SUCCESS', 'response': '',
+                 'duration_seconds': 5.92276273, 'num_turns': 1, 'usage': USAGE}
+NOTES = '/tmp/review-notes.md'
+# A write_file started, then denied: agy names the permission on stderr (WRITE_JETSKI).
+WRITE_STREAM = stream(init_event(), step(0, 'DONE'), step(1, 'DONE'),
+                      step(2, 'ACTIVE', 'write_file', {'Content': '# Review notes', 'Path': NOTES}),
+                      result_event(DENIED_RESULT))
+WRITE_STEP_TARGET_FULL = json.dumps(
+    {'tool_name': 'write_file', 'parameters': {'Content': '# Review notes', 'Path': NOTES}},
+    separators=(',', ':'))
+DENIAL = ('permission check failed for unsandboxed "ls -la": user denied permission to run '
+          'command:\nls -la\nDo not attempt to circumvent this denial.')
+# Sample B: a command outside the prefixes, denied in an ERROR step; denied_actions without it.
+LS_STREAM = stream(init_event(), step(0, 'DONE'), step(1, 'DONE'),
+                   step(2, 'ACTIVE', 'run_command', {'CommandLine': 'ls -la'}),
+                   step(2, 'ERROR', 'run_command', {'CommandLine': 'ls -la'},
+                        error={'type': 'TOOL_ERROR', 'message': DENIAL}),
+                   result_event(dict(DENIED_RESULT, denied_actions=[
+                       {'action': 'command', 'display_name': 'Bash'}])))
+
+
+class StreamJsonTests(unittest.TestCase):
+    """#920: devloop runs agy with --output-format stream-json and reads the target of a denied
+    permission from its ``step_update`` events; every other reading of agy's output is the one of
+    the envelope of --output-format json."""
+
+    tick = WriteDeniedTests.tick
+
+    def run_turn(self, out, err='', code=0):
+        """What a review turn of agy that wrote ``out`` and ``err`` gives: ``('ok', output,
+        telemetry)`` or ``(type of the error, message, attributes)``."""
+        cli = FakeCLI(gemini_4_neon_high=(code, out, err))
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(tmp, 10, run=cli)
+            try:
+                output = runner.run(CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
+            except agents.AgentError as exc:
+                return (type(exc).__name__, str(exc).replace(tmp, '<tmp>'),
+                        {k: getattr(exc, k, None) for k in ('permission', 'target', 'command',
+                                                              'reason')})
+        return 'ok', output, runner.last_report
+
+    def test_agy_runs_with_stream_json(self):
+        for mode in agents.MODES:
+            argv, _ = agents.build_command(CFG.agent('agy'), mode, 'p',
+                                           schema_file=schema.schema_path('review'),
+                                           out_file='o')
+            self.assertEqual(argv[argv.index('--output-format') + 1], 'stream-json')
+            self.assertEqual(argv.count('--output-format'), 1)
+
+    def test_a_write_file_step_gives_the_target_of_the_denial(self):
+        # Failed before #920: the stream was not read, and the target was not reported.
+        cli = SequenceCLI(gemini_4_neon_high=[(0, WRITE_STREAM, WRITE_JETSKI)])
+        log = self.tick(cli)
+        self.assertEqual(cli.models(), [NEON, NEON])
+        self.assertIn(f'agy: model {NEON} denied the "write_file" permission '
+                      f'({WRITE_STEP_TARGET_FULL}); retrying once', log)
+        self.assertIn(f'denied the `write_file` permission (target {WRITE_STEP_TARGET_FULL})',
+                      cli.calls[1][1])
+        self.assertIn(NOTES, cli.calls[1][1])
+        self.assertNotIn('target not reported by agy', log)
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        # The turn's log keeps the events whole.
+        self.assertIn(f'--- stdout\n{WRITE_STREAM}', self.turn_logs)
+
+    def test_a_second_denial_escalates_with_the_target_of_the_step(self):
+        gh, logs = FakeGH(), []
+        cli = FakeCLI(gemini_4_neon_high=(0, WRITE_STREAM, WRITE_JETSKI))
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Dispatcher(NO_FALLBACK, gh, FakeWS(), agents.AgentRunner(tmp, 10, run=cli),
+                           log=logs.append)
+            p = pr()
+            p.meta['reviewer'] = 'agy'
+            gh.labels[100] = set(p.labels)
+            d.snapshot = lambda: Snapshot([p], [], [])
+            d.tick()
+        self.assertEqual(gh.labels[100], {'agent:needs-operator'})
+        self.assertIn('permission `write_file` denied again after one retry; model '
+                      f'`{NEON}`; target {WRITE_STEP_TARGET_FULL}', gh.comments[-1][1])
+
+    def test_a_stream_without_step_update_still_reports_no_target(self):
+        bare = stream(init_event(), result_event(DENIED_RESULT))
+        for out in (bare, stream(result_event(DENIED_RESULT))):
+            with self.subTest(out=out):
+                cli = SequenceCLI(gemini_4_neon_high=[(0, out, WRITE_JETSKI)])
+                log = self.tick(cli)
+                self.assertIn(f'agy: model {NEON} denied the "write_file" permission '
+                              '(target not reported by agy); retrying once', log)
+                self.assertIn('denied the `write_file` permission (target not reported by '
+                              'agy)', cli.calls[1][1])
+
+    def test_a_write_file_step_that_ended_done_is_not_the_target(self):
+        done = stream(init_event(),
+                      step(2, 'ACTIVE', 'write_file', {'Path': NOTES}),
+                      step(2, 'DONE', 'write_file', {'Path': NOTES}),
+                      result_event(DENIED_RESULT))
+        self.assertIsNone(agents.step_target('agy', done, 'write_file'))
+        self.assertIsNone(agents.denied_target('agy', done, 'write_file'))
+        self.assertEqual(agents.step_target('agy', WRITE_STREAM, 'write_file'),
+                         WRITE_STEP_TARGET_FULL)
+        # A long content, listed first, does not push the Path past the cut.
+        long = stream(step(2, 'ACTIVE', 'write_file', {'Content': 'x' * 2000, 'Path': NOTES}))
+        target = agents.step_target('agy', long, 'write_file')
+        self.assertEqual(len(target), 500)
+        self.assertTrue(target.startswith('{"tool_name":"write_file","parameters":{"Path":'
+                                          f'"{NOTES}","Content":"xxx'), target)
+        # Another tool's step is not the target of a write_file denial; nor anything for
+        # another CLI.
+        self.assertIsNone(agents.step_target('agy', WRITE_STREAM, 'read_file'))
+        self.assertIsNone(agents.step_target('claude', WRITE_STREAM, 'write_file'))
+
+    def test_a_denied_command_step_gives_the_command(self):
+        # Sample B: denied_actions names no command; its ERROR step does.
+        target = json.dumps({'tool_name': 'run_command', 'parameters': {'CommandLine': 'ls -la'}},
+                            separators=(',', ':'))
+        kind, message, found = self.run_turn(LS_STREAM, JETSKI)
+        self.assertEqual(kind, 'PermissionDenied')
+        self.assertEqual((found['permission'], found['target'], found['command']),
+                         ('command', target, 'ls -la'))
+        self.assertIn('; denied_actions: [{"action":"command","display_name":"Bash"}]', message)
+        self.assertEqual(agents.denied_class(CFG.agent('agy'), 'review', agents.raw_denied_command(
+            'agy', LS_STREAM, 'command')), 'outside the allowed prefixes')
+        cli = SequenceCLI(gemini_4_neon_high=[(0, LS_STREAM, JETSKI)])
+        log = self.tick(cli)
+        self.assertIn(f'denied the "command" permission (command `ls -la`, outside the allowed '
+                      f'prefixes; {target}); retrying once', log)
+        self.assertIn('denied the `command` permission (command `ls -la`)', cli.calls[1][1])
+
+    def test_every_reading_of_the_stream_is_the_one_of_the_envelope(self):
+        review = dict(DENIED_RESULT, response=json.dumps(raw_review()),
+                      structured_output=raw_review())
+        error = {'conversation_id': '', 'status': 'ERROR', 'response': '',
+                 'error': 'invalid model selection: model x is not recognized',
+                 'duration_seconds': 0, 'num_turns': 0, 'finished_reason': 'error',
+                 'usage': dict.fromkeys(USAGE, 0)}
+        cases = {
+            'verdict': (review, '', 0, (step(2, 'ACTIVE', 'run_command',
+                                             {'CommandLine': 'git diff'}),)),
+            'denied, no result': (dict(DENIED_RESULT, denied_actions=[
+                {'action': 'command', 'display_name': 'Bash'}]), '', 0, ()),
+            'denied with jetski': (DENIED_RESULT, READ_JETSKI, 0, ()),
+            'error': (error, 'invalid model selection: model x is not recognized', 1, ()),
+            'no usage': ({'status': 'SUCCESS', 'structured_output': raw_review()}, '', 0, ()),
+        }
+        for name, (result, err, code, steps) in cases.items():
+            with self.subTest(name):
+                envelope = json.dumps(result)
+                out = stream(init_event(), *steps, result_event(result))
+                self.assertEqual(agents.agy_envelope('agy', out), json.dumps(result))
+                self.assertEqual(self.run_turn(out, err, code),
+                                 self.run_turn(envelope, err, code))
+                self.assertEqual(agents.telemetry('agy', out), agents.telemetry('agy', envelope))
+                self.assertEqual(agents.error_messages('agy', out, err),
+                                 agents.error_messages('agy', envelope, err))
+                self.assertEqual(agents.denied_actions('agy', out),
+                                 agents.denied_actions('agy', envelope))
+                self.assertEqual(agents.left_no_output('agy', out, 'o'),
+                                 agents.left_no_output('agy', envelope, 'o'))
+                self.assertEqual(agents.no_output_reason('agy', out, err),
+                                 agents.no_output_reason('agy', envelope, err))
+        # The telemetry of a review, read from the result event.
+        fields, models = agents.telemetry('agy', stream(init_event(), result_event(review)))
+        self.assertEqual((fields['duration_ms'], fields['num_turns'], fields['input_tokens'],
+                          fields['cache_read_input_tokens'], fields['thinking_tokens'], models),
+                         (5923, 1, 10102, 7, 358, None))
+        self.assertEqual(self.run_turn(stream(init_event(), result_event(review)))[1],
+                         raw_review())
+        # The last result event counts; the envelope of --output-format json reads as before.
+        twice = stream(result_event(error), result_event(review))
+        self.assertEqual(agents.agy_envelope('agy', twice), json.dumps(review))
+        self.assertEqual(agents.agy_envelope('agy', WRITE_ENVELOPE), WRITE_ENVELOPE)
+        self.assertEqual(agents.agy_envelope('claude', twice), twice)
+
+    def test_a_stream_without_result_is_an_empty_run(self):
+        # As an empty stdout (#222): agy ended before writing its result.
+        out = stream(init_event(), step(0, 'DONE'))
+        empty = 'Error: run ended with no output'
+        self.assertEqual(agents.agy_envelope('agy', out), '')
+        self.assertEqual(self.run_turn(out, empty), self.run_turn('', empty))
+        self.assertEqual(self.run_turn(out, empty)[0], 'NoOutput')
+        self.assertEqual(self.run_turn(out), self.run_turn(''))
+        self.assertEqual(agents.no_output_reason('agy', out, ''), 'no output')
+
+
 class PreflightPermissionRetryTests(unittest.TestCase):
     """The readiness check run by agy gets the same single retry on a denied permission (#180)."""
 

@@ -1827,6 +1827,18 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   narrower scope) and never to read logs or files outside the working directory, the logs of
   agy's own background tasks included. The prompt file in the turn's log includes it. The other
   agents' prompts do not get it.
+- **Output format.** devloop runs agy with `--output-format stream-json` (#920): one JSON event
+  per line, `init`, then a `step_update` for each step (for a tool, `tool_name`, its
+  `tool_info.parameters`, such as `Path` for `write_file` or `CommandLine` for `run_command`,
+  and its `state`, `ERROR` with agy's `user denied permission …` message for a denied
+  command), then a final `result` event. devloop reads the `result` of the last `result` event
+  as it read the envelope of `--output-format json`, which holds the same fields
+  (`structured_output`, `status`, `response`, `duration_seconds`, `num_turns`, `usage`,
+  `denied_actions`, `error`): the verdict, the errors, the [telemetry](protocol.md#evidence-and-telemetry)
+  and everything below read the same values. A stream with no `result` event reads as an empty
+  stdout, and an output without events, such as an envelope of `--output-format json`, is read
+  as before. The turn's log keeps every event. The `step_update` events are read only for the
+  target of a denied permission (below).
 - **No output is an error.** An agy turn that exits with no output, or with
   `jetski: no output produced`, fails with `<agent> stopped without output: <message>`, which
   goes to the turn's log and to the `agent:needs-operator` comment. When agy's JSON lists
@@ -1853,10 +1865,15 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
 - **A denied permission is retried once.** When that diagnostic names the permission (`a tool
   required the "read_file" permission …`) and the turn exited 0, the failure is the tool's,
   not the change's (#180): the same model runs the same turn once more, in the same directory
-  and tick, with `-retry` in its log name. devloop's log reports the permission and the last
-  action agy's JSON lists in `denied_actions`, or `target not reported by agy` when there is
-  none, preceded by ``command `<command line>`, <class>;`` when agy's JSON reports the command
-  line of that action (#479), or by `command not reported by agy;` for a denied `command`
+  and tick, with `-retry` in its log name. devloop's log reports the permission and its
+  target: the step of agy's [stream](#agy-permissions) that holds the denied action (#920),
+  as `{"tool_name":…,"parameters":{…}}`, the parameters shortest first and the whole cut to
+  500 characters; that step is the last `step_update` of a tool in state `ERROR` with agy's
+  `denied permission` message, or else the last of the denied tool (`write_file`;
+  `run_command` for `command`) that never ended `DONE`. Without such a step, the target is the
+  last action agy's JSON lists in `denied_actions`, or `target not reported by agy` when there
+  is none. It is preceded by ``command `<command line>`, <class>;`` when agy's JSON reports the command
+  line of that action (#479), or the denied step does (#920), or by `command not reported by agy;` for a denied `command`
   permission whose line agy does not report (#836). `<class>` reads the command against the
   prefixes of the turn's `--settings`, word by word as `devloop status` does, on the whole
   line agy reports, before devloop puts it on one line and cuts it for the log (#836); the
@@ -1873,11 +1890,15 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   the action agy reports; for another permission, its target), not to run it again, and the
   command prefixes the turn may run, from the same list as `--settings`, followed by the same
   rules on running one command at a time (#858). agy 1.5 reports no
-  command line (`{"action":"command","display_name":"Bash"}`). For a denied `write_file` agy
-  may report no target at all (#913): the review stops of 2026-12-06 had an envelope with no
-  `denied_actions` and only the placeholder `write_file(<target>)` in the hint on stderr, so
-  the log line says `target not reported by agy`; the turn's log keeps agy's stdout and stderr
-  whole. A target that agy lists in `denied_actions` is logged as above.
+  command line in `denied_actions` (`{"action":"command","display_name":"Bash"}`): devloop
+  takes it then from the `CommandLine` of the denied step (#920). For a denied `write_file`
+  agy reports no target in its envelope (#913): the review stops of 2026-12-06 had an envelope
+  with no `denied_actions` and only the placeholder `write_file(<target>)` in the hint on
+  stderr. Since #920 the target, with its `Path`, comes from the `step_update` of the
+  `write_file`; a stream without one still logs `target not reported by agy`. The turn's log
+  keeps agy's stdout, every event included, and stderr whole. The target goes to the log
+  line, the retry's prompt and the escalation as it is; what devloop publishes passes through
+  the [cleaning of the host details](#host-details-in-the-published-texts) as before.
 - **A model denied twice leaves the turn to the next one.** A second denial on the same model,
   when the [fallback chain](#fallback-models) has another model after it, moves the turn to that
   model, as for an unavailable model (#319): the tick log says

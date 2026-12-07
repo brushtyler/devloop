@@ -207,8 +207,8 @@ def output_tail(stdout, stderr, workdir=None, env=None, lines=TAIL_LINES, width=
 def last_command(kind, stdout):
     """The last command the turn's output says the agent ran or started, as written, or None
     when the CLI does not expose it (issue #215). Only codex does, with ``--json``: its
-    ``command_execution`` items. claude and agy write their JSON only at the end, without the
-    commands."""
+    ``command_execution`` items. claude writes its JSON only at the end, without the commands;
+    agy's ``step_update`` events are read only for a denied permission (``step_target``)."""
     if kind != 'codex':
         return None
     found = None
@@ -263,8 +263,9 @@ class ContentRefused(AgentError):
 class PermissionDenied(AgentError):
     """An agy turn that exited 0 with no output because headless mode denied a permission it
     cannot ask for (issue #180): a failure of the tool, not of the change. ``permission`` is the
-    denied one, as agy names it; ``target`` the last action agy's JSON lists as denied, as
-    compact JSON, or None when agy does not report it."""
+    denied one, as agy names it; ``target`` the denied step of agy's events or else the last
+    action agy's JSON lists as denied (``denied_target``), as compact JSON, or None when agy
+    does not report it."""
 
     def __init__(self, message, log=None, permission='', target=None, command=None,
                  command_class=''):
@@ -412,7 +413,7 @@ def error_messages(kind, stdout, stderr):
                 found.append(message)
     else:
         try:
-            envelope = json.loads(stdout or '')
+            envelope = json.loads(agy_envelope(kind, stdout) or '')
         except (ValueError, RecursionError):
             envelope = None
         error = envelope_error(kind, envelope) if isinstance(envelope, dict) else None
@@ -461,7 +462,9 @@ def telemetry(kind, stdout):
     - codex (``--json``): the token usage of every ``turn.completed`` event, summed; its
       ``input_tokens`` already includes the cached input (``cached_input_tokens``). No cost,
       duration or model;
-    - agy (``--output-format json``, #358): ``duration_seconds`` (as ``duration_ms``),
+    - agy (the envelope of ``--output-format json``, #358, or the ``result`` of the last
+      ``result`` event of ``stream-json``, #920, ``agy_envelope``): ``duration_seconds`` (as
+      ``duration_ms``),
       ``num_turns`` and ``usage``: ``input_tokens`` (without the cached input, unlike codex),
       ``output_tokens``, ``cache_read_tokens`` (as ``cache_read_input_tokens``) and
       ``thinking_tokens``, each as reported: whether ``output_tokens`` already counts the
@@ -474,7 +477,7 @@ def telemetry(kind, stdout):
     models = None
     if kind == 'agy':
         try:
-            envelope = json.loads(stdout or '')
+            envelope = json.loads(agy_envelope(kind, stdout) or '')
         except (ValueError, RecursionError):  # also an integer with too many digits
             return fields, None
         if not isinstance(envelope, dict):
@@ -563,9 +566,11 @@ def build_command(agent, mode, prompt, *, schema_file, out_file):
         return argv, prompt
     if agent.kind == 'agy':
         # No --effort (#763): agy's reasoning level is in the model name (``…-high``), and agy
-        # rejects --effort for some models.
+        # rejects --effort for some models. stream-json (#920): the ``step_update`` of each
+        # tool, the only place that names the target of a denied permission, then the final
+        # ``result`` event, which holds what the envelope of ``json`` held (``agy_envelope``).
         argv = ['agy', '-p', prompt, '--model', agent.model,
-                '--output-format', 'json', '--json-schema', str(schema_file),
+                '--output-format', 'stream-json', '--json-schema', str(schema_file),
                 '--mode', 'accept-edits' if mode == 'write' else 'plan',
                 '--settings', json.dumps(agy_settings(agent, mode)), *extra]
         return argv, None
@@ -806,10 +811,99 @@ EMPTY_RUN = 'run ended with no output'
 def empty_run(kind, stdout, stderr):
     """The line of agy's stderr saying that the run ended with no output, when stdout is empty,
     or None (issue #222)."""
-    if kind != 'agy' or (stdout or '').strip():
+    if kind != 'agy' or (agy_envelope(kind, stdout) or '').strip():
         return None
     lines = [line.strip() for line in (stderr or '').splitlines() if EMPTY_RUN in line]
     return lines[0][:500] if lines else None
+
+
+def _agy_events(stdout):
+    """The events of an agy ``--output-format stream-json`` output (#920), in order: each line
+    of stdout that is a JSON object with an ``event`` key. Empty for the single envelope of
+    ``--output-format json``, which has none."""
+    events = []
+    for line in (stdout or '').splitlines():
+        if '"event"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict) and isinstance(event.get('event'), str):
+            events.append(event)
+    return events
+
+
+def agy_envelope(kind, stdout):
+    """agy's output as the envelope of ``--output-format json`` would hold it (#920): for the
+    ``--output-format stream-json`` events devloop runs agy with, the ``result`` of the last
+    ``result`` event as compact JSON, or '' when the stream has none (the run ended before
+    agy wrote it); stdout as it is for any other output, an envelope of ``json`` included,
+    and for the other CLIs. Every reading of agy's envelope goes through it: the result, the
+    error, the telemetry and ``denied_actions`` read the same fields as before."""
+    if kind != 'agy':
+        return stdout
+    events = _agy_events(stdout)
+    if not events:
+        return stdout
+    results = [e['result'] for e in events
+               if e['event'] == 'result' and isinstance(e.get('result'), dict)]
+    return json.dumps(results[-1], ensure_ascii=False) if results else ''
+
+
+# The tools whose ``step_update`` holds a denied permission that agy names otherwise (#920).
+_AGY_TOOLS = {'command': ('run_command',)}
+# How agy's error says that it denied a tool's permission (``user denied permission to run
+# command: …``).
+_DENIED_STEP = 'denied permission'
+
+
+def _denied_step(stdout, permission=''):
+    """The last ``step_update`` of agy that holds the denied action (``step_target``), as
+    ``{"tool_name":…,"parameters":{…}}``, or None."""
+    steps = [e['step_update'] for e in _agy_events(stdout)
+             if e['event'] == 'step_update' and isinstance(e.get('step_update'), dict)]
+    steps = [s for s in steps if isinstance(s.get('tool_name'), str) and s['tool_name']]
+
+    def info(step):
+        found = step.get('tool_info')
+        return found if isinstance(found, dict) else {}
+
+    def denied(step):
+        error = info(step).get('error') or step.get('error')
+        message = error.get('message') if isinstance(error, dict) else None
+        return (step.get('state') == 'ERROR' and isinstance(message, str)
+                and _DENIED_STEP in message)
+
+    chosen = next((s for s in reversed(steps) if denied(s)), None)
+    if chosen is None and permission:
+        tools = _AGY_TOOLS.get(permission, (permission,))
+        done = {(s.get('step_index'), s['tool_name']) for s in steps if s.get('state') == 'DONE'}
+        chosen = next((s for s in reversed(steps) if s['tool_name'] in tools
+                       and (s.get('step_index'), s['tool_name']) not in done), None)
+    if chosen is None:
+        return None
+    parameters = info(chosen).get('parameters')
+    parameters = parameters if isinstance(parameters, dict) else {}
+    # The shortest first: the content of a write_file never pushes its Path past the cut.
+    return {'tool_name': chosen['tool_name'],
+            'parameters': dict(sorted(parameters.items(),
+                                      key=lambda item: len(json.dumps(item[1], default=str))))}
+
+
+def step_target(kind, stdout, permission=''):
+    """The target of the denied action, from agy's ``step_update`` events (#920): the last
+    step of a tool that ended in ``ERROR`` with agy's ``denied permission`` message, else the
+    last step of the tool of ``permission`` (``write_file``; ``run_command`` for ``command``)
+    that never ended ``DONE``. ``{"tool_name":…,"parameters":{…}}`` as compact JSON, cut to
+    500 characters, or None when the output holds no such step (an envelope of
+    ``--output-format json`` holds none)."""
+    if kind != 'agy':
+        return None
+    step = _denied_step(stdout, permission)
+    if step is None:
+        return None
+    return json.dumps(step, ensure_ascii=False, separators=(',', ':'))[:500]
 
 
 def denied_actions(kind, stdout):
@@ -818,7 +912,7 @@ def denied_actions(kind, stdout):
     if kind != 'agy':
         return None
     try:
-        envelope = json.loads(stdout or '')
+        envelope = json.loads(agy_envelope(kind, stdout) or '')
     except json.JSONDecodeError:
         return None
     denied = envelope.get('denied_actions') if isinstance(envelope, dict) else None
@@ -837,23 +931,36 @@ def denied_permission(stopped):
     return match.group(1) if match else None
 
 
-def denied_target(kind, stdout):
-    """The last action agy's JSON envelope lists in ``denied_actions``, with the arguments agy
-    reports for it, as compact JSON, or None (issue #180)."""
+def denied_target(kind, stdout, permission=''):
+    """The target of the action headless agy denied, as compact JSON, or None: the one of its
+    ``step_update`` events (``step_target``, #920), which names the tool and its parameters,
+    such as the ``Path`` of a ``write_file``; without such a step, the last action agy's JSON
+    envelope lists in ``denied_actions``, with the arguments agy reports for it (issue #180),
+    which in agy 1.5 is only ``{"action":"command","display_name":"Bash"}``."""
     if kind != 'agy':
         return None
-    try:
-        envelope = json.loads(stdout or '')
-    except json.JSONDecodeError:
-        return None
-    denied = envelope.get('denied_actions') if isinstance(envelope, dict) else None
-    if not isinstance(denied, list) or not denied:
+    step = step_target(kind, stdout, permission)
+    if step is not None:
+        return step
+    denied = _denied_actions(stdout)
+    if not denied:
         return None
     return json.dumps(denied[-1], ensure_ascii=False, separators=(',', ':'))[:500]
 
 
+def _denied_actions(stdout):
+    """The ``denied_actions`` list of agy's envelope (``agy_envelope``), or None."""
+    try:
+        envelope = json.loads(agy_envelope('agy', stdout) or '')
+    except (ValueError, RecursionError):
+        return None
+    denied = envelope.get('denied_actions') if isinstance(envelope, dict) else None
+    return denied if isinstance(denied, list) and denied else None
+
+
 # The keys of a denied action, or of its arguments, that may hold its command line (#319): agy
 # 1.5 reports none of them (``{"action":"command","display_name":"Bash"}``), later versions may.
+# ``CommandLine`` is the parameter of agy's ``run_command`` in its ``step_update`` (#920).
 _COMMAND_KEYS = ('command', 'command_line', 'commandLine', 'CommandLine', 'cmd')
 
 
@@ -866,34 +973,29 @@ def _command_of(action):
             value = ' '.join(value)
         if isinstance(value, str) and value.strip():
             return value
-    for key in ('args', 'arguments', 'input'):
+    for key in ('args', 'arguments', 'input', 'parameters'):
         found = _command_of(action.get(key))
         if found:
             return found
     return None
 
 
-def raw_denied_command(kind, stdout):
-    """The command line of the last action agy's JSON envelope lists in ``denied_actions``, as
-    agy reports it (not cleaned: never to publish), or None (#319). ``denied_class`` reads it
-    whole, newlines and all, before ``denied_command`` flattens and cuts it (#836)."""
+def raw_denied_command(kind, stdout, permission=''):
+    """The command line of the last action agy's JSON envelope lists in ``denied_actions``, or,
+    when it reports none, of the denied step of its ``step_update`` events (``step_target``,
+    #920), as agy reports it (not cleaned: never to publish), or None (#319). ``denied_class``
+    reads it whole, newlines and all, before ``denied_command`` flattens and cuts it (#836)."""
     if kind != 'agy':
         return None
-    try:
-        envelope = json.loads(stdout or '')
-    except json.JSONDecodeError:
-        return None
-    denied = envelope.get('denied_actions') if isinstance(envelope, dict) else None
-    if not isinstance(denied, list) or not denied:
-        return None
-    return _command_of(denied[-1])
+    denied = _denied_actions(stdout)
+    command = _command_of(denied[-1]) if denied else None
+    return command or _command_of(_denied_step(stdout, permission))
 
 
-def denied_command(kind, stdout, workdir=None, env=None, width=COMMAND_WIDTH):
-    """The command line of the last action agy's JSON envelope lists in ``denied_actions``,
-    cleaned by ``public_text``, on one line and cut to ``width``, or None when agy does not
-    report it (#319)."""
-    command = raw_denied_command(kind, stdout)
+def denied_command(kind, stdout, workdir=None, env=None, width=COMMAND_WIDTH, permission=''):
+    """The command line ``raw_denied_command`` reads, cleaned by ``public_text``, on one line
+    and cut to ``width``, or None when agy does not report it (#319)."""
+    command = raw_denied_command(kind, stdout, permission)
     if command is None:
         return None
     return _cut(' '.join(public_text(command, workdir, env).split()), width) or None
@@ -910,7 +1012,7 @@ def no_output_reason(kind, stdout, stderr):
     lines += [line for line in (stdout or '').splitlines() if line.strip().startswith(NO_OUTPUT)]
     if lines:
         return lines[0].strip()[:500]
-    if not (stdout or '').strip():
+    if not (agy_envelope(kind, stdout) or '').strip():  # a stream-json without result too
         return 'no output'
     return None
 
@@ -934,7 +1036,7 @@ def extract_output(kind, stdout, out_file):
             raise AgentError(f'codex wrote no final message: {exc}') from exc
         return json.loads(text)
     try:
-        envelope = json.loads(stdout)
+        envelope = json.loads(agy_envelope(kind, stdout))
     except json.JSONDecodeError as exc:
         raise AgentError(f'{kind} output is not JSON: {exc}') from exc
     if not isinstance(envelope, dict):
@@ -961,6 +1063,7 @@ def left_no_output(kind, stdout, out_file):
         except OSError:
             return True
         return not text.strip()
+    stdout = agy_envelope(kind, stdout)
     if not (stdout or '').strip():
         return True
     try:
@@ -1496,11 +1599,11 @@ class AgentRunner:
             permission = denied_permission(stopped)
             if permission:
                 raise PermissionDenied(message, log, permission,
-                                       denied_target(agent.kind, done.stdout),
+                                       denied_target(agent.kind, done.stdout, permission),
                                        denied_command(agent.kind, done.stdout, workdir,
-                                                      self._env),
+                                                      self._env, permission=permission),
                                        denied_class(agent, mode, raw_denied_command(
-                                           agent.kind, done.stdout)))
+                                           agent.kind, done.stdout, permission)))
             # No diagnostic of a denial, only agy's note of an empty run (#222).
             empty = stopped == 'no output' and empty_run(agent.kind, done.stdout, done.stderr)
             if empty:
