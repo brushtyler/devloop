@@ -2728,6 +2728,116 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) non si fa nulla qui.
 **Rollback**: il passo 2 dal checkout della versione di prima, senza l'opzione (gli script di
 prima non la conoscono), rimette i tre file di prima, senza la riga della versione.
 
+## Le sessioni dei ruoli all'avvio dell'host (#926)
+
+Dopo un riavvio dell'host ripartono da soli il servizio di ogni progetto, la sentinella, il
+watchdog e i timer, ma non le sessioni tmux dei ruoli, aperte da `ops/host/start-role.sh`: il
+watchdog le segnala, e finché l'operatore non le riavvia le escalation non critiche aspettano. Con
+#926 le riapre l'unità di root `devloop-role-boot@<progetto>.service`, una per progetto, ordinata
+dopo il servizio del progetto, abilitata e non avviata: all'avvio dell'host esegue `devloop
+--project <progetto> role boot`, che riapre le sessioni dei ruoli accesi con `start-role.sh` del
+checkout dell'operatore (`ROLES_CHECKOUT`) e i parametri della copia di root, come `resume`, una
+per volta sull'intero host, salvo la manutenzione, la pausa (anche con i ruoli spenti) e un ruolo
+fermato con `role stop`; un ruolo che non scrive il primo battito non si riprova, e l'unità resta
+`failed` con il motivo e cosa fare ([ops/README.md](../README.md#10-coordinatore-facoltativo), "Le
+sessioni dei ruoli all'avvio dell'host"). Servono quindi:
+
+- il comando `devloop` nuovo, con `role boot` (versione 2 di `host/devloop-command`), da
+  `setup-devloop.sh`;
+- l'unità template `devloop-role-boot@.service` in `SYSTEMD_DIR`, una per host, la drop-in del
+  progetto `SYSTEMD_DIR/devloop-role-boot@<progetto>.service.d/project.conf` e l'istanza
+  abilitata, da `setup-supervisor.sh` e, se il progetto lo ha, `setup-coordinator.sh`, con le
+  copie di root nuove di `ops/`;
+- `ROLES_CHECKOUT` in `<parametri>` (dal passo di [#748](#i-ruoli-spenti-per-ordine-delloperatore-748)):
+  senza, l'unità all'avvio non riapre nulla e fallisce dicendo il comando per farlo. Il checkout
+  deve essere di root, o dell'operatore che esegue gli script di setup con sudo: la drop-in
+  registra il suo uid (`--operator-uid`), che all'avvio prende il posto di `SUDO_UID`.
+
+Nessuna chiave nuova dell'overlay né del file del progetto, nessun sudoers e nessuna ACL nuovi.
+Il codice di devloop non cambia: devloop mergia la PR di #926 come le altre, ma non fa il pin
+automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio
+con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 5.
+
+### Comandi
+
+Come root, con `sudo` dall'utente dell'operatore (quello che possiede `ROLES_CHECKOUT`, se non è
+di root), dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #926), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **`ROLES_CHECKOUT`**: `grep '^ROLES_CHECKOUT=' <parametri>` deve dare un checkout, di root o
+   dell'operatore e non scrivibile dal gruppo né da altri. Se manca, ci si ferma e si chiede
+   all'operatore: lo sceglie lui, l'agent dell'host non lo scrive da sé;
+
+2. **la manutenzione**: `devloop --project <progetto> maintenance start "Le sessioni dei ruoli
+   all'avvio dell'host (#926)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+3. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`devloop-shared-version: 2`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri, e una riga `ATTENZIONE: … ha la versione N, più recente …` che il
+   checkout non è il più nuovo dell'host: in entrambi i casi ci si ferma e si chiede
+   all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+4. **l'unità delle sessioni all'avvio**, prima con `--dry-run`: le azioni nuove sono
+   `devloop-role-boot@.service` (una volta per host), la drop-in del progetto (con
+   `After=<SERVICE_NAME>.service` e `role boot --operator-uid <uid>`), `systemctl daemon-reload`,
+   `systemctl enable devloop-role-boot@<progetto>.service` (senza `--now`) e le copie di root di
+   `ops/`. Una riga `ATTENZIONE` su `ROLES_CHECKOUT` vuol dire che l'unità non potrà riaprire le
+   sessioni: ci si ferma e si chiede all'operatore. `setup-coordinator.sh` si esegue solo se il
+   progetto ha il coordinatore, e trova già fatto ciò che `setup-supervisor.sh` ha fatto:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+   `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`;
+
+5. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+6. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nel passo
+   *Riapertura dei ruoli all'avvio dell'host* le righe `ok: … coincide con
+   ops/host/devloop-role-boot@.service`, `ok: … coincide con ops/host/role-boot-project.conf` e
+   `ok: devloop-role-boot@<progetto>.service è abilitato`; poi l'ordine dell'unità dopo il
+   servizio, con `<SERVICE_NAME>.service` nella riga `After=`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   systemctl show -p After devloop-role-boot@<progetto>.service
+   ```
+
+7. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`;
+
+8. **la prova dell'unità, senza riavvio**, con le sessioni dei ruoli aperte: `systemctl start
+   devloop-role-boot@<progetto>.service`, poi `journalctl -u devloop-role-boot@<progetto> -n 20`
+   deve avere, per ogni ruolo acceso, la riga `la sessione … è già aperta: non la riavvio` e la
+   riga `role boot: sessioni dei ruoli del progetto … avviate o già aperte`, e `systemctl is-failed
+   devloop-role-boot@<progetto>.service` non deve dire `failed`. Nessuna sessione si chiude né si
+   riapre. Con una sessione chiusa la prova la riaprirebbe: si fa solo con le sessioni aperte, e
+   altrimenti ci si ferma e si chiede all'operatore.
+
+La prova con un riavvio vero dell'host è dell'operatore, che la autorizza e la esegue: dopo il
+riavvio, `journalctl -b -u 'devloop-role-boot@*'` dice per ogni progetto le sessioni riaperte (una
+per volta), `devloop --project <progetto> role status` le dice aperte, e nessun avviso del watchdog
+dei ruoli. L'agent dell'host non riavvia l'host.
+
+**Rollback**: `systemctl disable devloop-role-boot@<progetto>.service`, poi, come root, la rimozione
+della drop-in `SYSTEMD_DIR/devloop-role-boot@<progetto>.service.d/` e, quando nessun progetto
+dell'host la usa più, dell'unità `SYSTEMD_DIR/devloop-role-boot@.service`, e `systemctl
+daemon-reload`; il comando `devloop` di prima con `setup-devloop.sh` dal checkout della versione di
+prima e `--replace-newer` ([Le versioni dei file condivisi
+dell'host](#le-versioni-dei-file-condivisi-dellhost-916)), e il pin della versione di prima. Le
+sessioni dei ruoli restano come sono; dopo un riavvio si riaprono di nuovo a mano.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

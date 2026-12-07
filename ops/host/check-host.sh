@@ -227,11 +227,11 @@ default_key_dirs() {
     fi
     for other in "$SYSTEMD_DIR"/devloop*.service; do
         # Le unità del watchdog dei ruoli (#602), dell'avviso di un servizio caduto (#593), della
-        # scadenza della manutenzione (#705) e della pulizia delle caselle (#707) non sono
-        # un'installazione.
+        # scadenza della manutenzione (#705), della pulizia delle caselle (#707) e delle sessioni
+        # dei ruoli all'avvio (#926) non sono un'installazione.
         case $(basename "$other") in
-            devloop-role-watchdog* | devloop-role-sentinel* | devloop-failed@* \
-                | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
+            devloop-role-watchdog* | devloop-role-sentinel* | devloop-role-boot@* \
+                | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
         esac
         if [ -f "$other" ] && [ "$other" != "$UNIT_FILE" ]; then
             printf '%s\n' "$home/.ghapps-$PROJECT"
@@ -861,6 +861,40 @@ else
         check_acls "$SENTINEL_USER" sentinel_acls
     fi
     check_acls "$DEVLOOP_USER" rest_devloop_acls
+fi
+
+# Le sessioni dei ruoli all'avvio dell'host (#926), con il watchdog: l'unità template dell'host, la
+# drop-in dell'istanza del progetto e l'istanza abilitata, che dopo un riavvio riapre le sessioni
+# dei ruoli accesi. Non si avvia fuori dall'avvio dell'host: il suo stato attivo non si verifica.
+step "Riapertura dei ruoli all'avvio dell'host: $ROLE_BOOT_UNIT (#926)"
+if [ "$MONITORS" != 1 ]; then
+    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessuna sessione da riaprire all'avvio"
+else
+    for unit in $OPS_ROLE_BOOT_UNITS; do
+        if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
+            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, \"Le sessioni dei ruoli all'avvio dell'host (#926)\")"
+        elif cmp -s "$SYSTEMD_DIR/$unit" <(render "$OPS_DIR/host/$unit"); then
+            ok "$SYSTEMD_DIR/$unit coincide con ops/host/$unit"
+        else
+            warn "$SYSTEMD_DIR/$unit è diverso da ops/host/$unit"
+        fi
+    done
+    if ! [ -f "$ROLE_BOOT_DROPIN" ]; then
+        fail "$ROLE_BOOT_DROPIN non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+    elif cmp -s "$ROLE_BOOT_DROPIN" <(render "$OPS_DIR/host/role-boot-project.conf"); then
+        ok "$ROLE_BOOT_DROPIN coincide con ops/host/role-boot-project.conf"
+    else
+        warn "$ROLE_BOOT_DROPIN è diverso da ops/host/role-boot-project.conf con questi parametri (eseguito da un altro operatore? --operator-uid è l'uid del proprietario di ROLES_CHECKOUT)"
+    fi
+    enabled=$(systemctl is-enabled "$ROLE_BOOT_UNIT.service" 2>/dev/null)
+    if [ "$enabled" = enabled ]; then
+        ok "$ROLE_BOOT_UNIT.service è abilitato"
+    else
+        fail "$ROLE_BOOT_UNIT.service non è abilitato (${enabled:-sconosciuto}): dopo un riavvio dell'host le sessioni dei ruoli non si riaprono (setup-supervisor.sh o setup-coordinator.sh)"
+    fi
+    if [ -z "$ROLES_CHECKOUT" ]; then
+        warn "manca ROLES_CHECKOUT: all'avvio dell'host $ROLE_BOOT_UNIT non riapre le sessioni dei ruoli"
+    fi
 fi
 
 # La pulizia di done/ delle caselle (#707): le unità template dell'host, la drop-in dell'istanza

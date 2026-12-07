@@ -31,7 +31,7 @@ VERIFIED_ARCH=aarch64
 OPS_STATE_DIR=.devloop
 
 # I segnaposto @NOME@ che `render` sostituisce nei file dichiarativi (unità, sudoers).
-OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX'
+OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX ROLE_BOOT_UID'
 
 # I turni nelle unità systemd temporanee (ADR 0011, #742): la slice di tutti i turni dell'host,
 # in SYSTEMD_DIR, il suo cgroup, il prefisso delle unità del progetto (devloop-turn-<istanza>-) e
@@ -47,7 +47,7 @@ SYSTEMD_MIN=257
 # root `check-host.sh --read-only`, mai dal clone di devloop né da un checkout scrivibile. Con
 # loro il risveglio dei ruoli (role-wait.sh, #602) e il suo involucro coordinator-wait.sh (#543).
 # Anche i modelli dell'helper e della slice dei turni (#742), che check-host.sh confronta.
-OPS_COORDINATOR_FILES='lib.sh host/check-host.sh host/role-wait.sh host/coordinator-wait.sh host/mailbox.sh host/devloop-mailbox-prune@.service host/devloop-mailbox-prune@.timer host/mailbox-prune-project.conf host/role-watchdog.sh host/role-sentinel.sh host/sudoers-supervisor host/sudoers-agent host/sudoers-coordinator host/tmpfiles-devloop-repos.conf host/devloop.service host/devloop@.service host/devloop-project.conf host/devloop-role-watchdog@.service host/devloop-role-watchdog@.timer host/devloop-role-watchdog-failed@.service host/devloop-role-watchdog-notify@.service host/role-watchdog-project.conf host/devloop-role-sentinel@.service host/devloop-role-sentinel-failed@.service host/role-sentinel-project.conf host/devloop-command host/devloop-command-project host/devloop-failed@.service host/devloop-maintenance@.service host/devloop-maintenance@.timer host/turn-unit.sh host/devloop-turns.slice'
+OPS_COORDINATOR_FILES='lib.sh host/check-host.sh host/role-wait.sh host/coordinator-wait.sh host/mailbox.sh host/devloop-mailbox-prune@.service host/devloop-mailbox-prune@.timer host/mailbox-prune-project.conf host/role-watchdog.sh host/role-sentinel.sh host/sudoers-supervisor host/sudoers-agent host/sudoers-coordinator host/tmpfiles-devloop-repos.conf host/devloop.service host/devloop@.service host/devloop-project.conf host/devloop-role-watchdog@.service host/devloop-role-watchdog@.timer host/devloop-role-watchdog-failed@.service host/devloop-role-watchdog-notify@.service host/role-watchdog-project.conf host/devloop-role-sentinel@.service host/devloop-role-sentinel-failed@.service host/role-sentinel-project.conf host/devloop-role-boot@.service host/role-boot-project.conf host/devloop-command host/devloop-command-project host/devloop-failed@.service host/devloop-maintenance@.service host/devloop-maintenance@.timer host/turn-unit.sh host/devloop-turns.slice'
 # Il risveglio del supervisore (#602): setup-supervisor.sh copia questi file, con i parametri,
 # nella directory di root SUPERVISOR_OPS_DIR, da cui il supervisore lo esegue. Con loro lo script
 # delle caselle (#707), che anche il coordinatore ha nella sua copia.
@@ -72,6 +72,11 @@ MAILBOX_OPS_DIR=''
 OPS_WATCHDOG_FILES='lib.sh host/role-watchdog.sh host/role-sentinel.sh'
 OPS_WATCHDOG_UNITS='devloop-role-watchdog@.service devloop-role-watchdog@.timer devloop-role-watchdog-failed@.service devloop-role-watchdog-notify@.service'
 OPS_SENTINEL_UNITS='devloop-role-sentinel@.service devloop-role-sentinel-failed@.service'
+# Le sessioni dei ruoli all'avvio dell'host (#926): con il watchdog, l'istanza
+# devloop-role-boot@<progetto>, di root, con la sua unità template (OPS_ROLE_BOOT_UNITS) e la sua
+# drop-in (host/role-boot-project.conf), abilitata e non avviata: parte all'avvio dell'host, dopo
+# il servizio del progetto, ed esegue `devloop --project <progetto> role boot`.
+OPS_ROLE_BOOT_UNITS='devloop-role-boot@.service'
 
 # La casella fra supervisore e coordinatore (#543): sotto COORDINATION_DIR una directory di
 # messaggi per destinatario, ciascuna con la sua done/ per i messaggi letti. Tutte di root, del
@@ -1333,6 +1338,9 @@ ops_load_params() {
     # La sentinella dei ruoli a riposo (#684), della stessa istanza.
     SENTINEL_UNIT=devloop-role-sentinel@$WATCHDOG_INSTANCE
     SENTINEL_DROPIN=$SYSTEMD_DIR/$SENTINEL_UNIT.service.d/project.conf
+    # Le sessioni dei ruoli all'avvio dell'host (#926), della stessa istanza.
+    ROLE_BOOT_UNIT=devloop-role-boot@$WATCHDOG_INSTANCE
+    ROLE_BOOT_DROPIN=$SYSTEMD_DIR/$ROLE_BOOT_UNIT.service.d/project.conf
     # La pulizia di done/ delle caselle (#707), della stessa istanza.
     MAILBOX_UNIT=devloop-mailbox-prune@$OPS_INSTANCE
     MAILBOX_DROPIN=$SYSTEMD_DIR/$MAILBOX_UNIT.service.d/project.conf
@@ -1501,6 +1509,16 @@ ops_load_params() {
     [ -z "$ROLES_CHECKOUT" ] || { [[ $ROLES_CHECKOUT =~ ^/[A-Za-z0-9._/-]*$ ]] \
         && ! [[ $ROLES_CHECKOUT/ =~ /\.\.?/ ]]; } \
         || die "ROLES_CHECKOUT deve essere un percorso assoluto senza spazi né '.' o '..': '$ROLES_CHECKOUT'"
+    # L'operatore di cui role boot (#926) accetta il checkout ROLES_CHECKOUT, nella drop-in della
+    # sua unità: il proprietario di ROLES_CHECKOUT quando è l'operatore che esegue lo script con
+    # sudo (SUDO_UID); altrimenti 0, e role boot accetta solo un checkout di root.
+    ROLE_BOOT_UID=0
+    local boot_owner
+    if [ -n "$ROLES_CHECKOUT" ] && [[ ${SUDO_UID:-} =~ ^[1-9][0-9]{0,9}$ ]] \
+        && boot_owner=$(stat -c %u -- "$ROLES_CHECKOUT" 2>/dev/null) \
+        && [ "$boot_owner" = "$SUDO_UID" ]; then
+        ROLE_BOOT_UID=$boot_owner
+    fi
     # L'helper dei turni (ADR 0011, #742), che root esegue dal sudoers dell'utente devloop: fuori
     # dalle home, dallo state_dir e dal clone, come le copie di root qui sopra.
     [[ $TURN_HELPER =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]] && ! [[ $TURN_HELPER/ =~ /\.\.?/ ]] \
@@ -1532,11 +1550,11 @@ _ops_host_users() {
         [ -f "$file" ] && [ -r "$file" ] || continue
         [ "$file" = "$UNIT_FILE" ] || [ "$file" = "$DROPIN_FILE" ] && continue
         # Le unità del watchdog dei ruoli (#602), dell'avviso di un servizio caduto (#593), della
-        # scadenza della manutenzione (#705) e della pulizia delle caselle (#707) non sono il
-        # servizio di un progetto.
+        # scadenza della manutenzione (#705), della pulizia delle caselle (#707) e delle sessioni
+        # dei ruoli all'avvio (#926) non sono il servizio di un progetto.
         case $(basename "$file") in
-            devloop-role-watchdog* | devloop-role-sentinel* | devloop-failed@* \
-                | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
+            devloop-role-watchdog* | devloop-role-sentinel* | devloop-role-boot@* \
+                | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
         esac
         sed -n "s|^User=\([a-z_][a-z0-9_-]*\)\$|\1 devloop $file|p" "$file"
     done
@@ -1644,8 +1662,8 @@ _ops_unit_overlay() {
     for file in "$SYSTEMD_DIR"/devloop*.service "$SYSTEMD_DIR"/devloop@*.service.d/project.conf; do
         [ -f "$file" ] && [ -r "$file" ] || continue
         case $(basename "$file") in
-            devloop-role-watchdog* | devloop-role-sentinel* | devloop-failed@* \
-                | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
+            devloop-role-watchdog* | devloop-role-sentinel* | devloop-role-boot@* \
+                | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
         esac
         grep -qxF "User=$1" "$file" || continue
         sed -n 's|^StandardOutput=append:\(/.*\)/run\.log$|\1/config.local.toml|p' "$file" | head -n 1
@@ -2471,11 +2489,43 @@ ensure_role_watchdog() {
     done
     ensure_role_sentinel
     [ "$SENTINEL_CHANGED" = 0 ] || changed=1
+    ensure_role_boot
+    [ "$ROLE_BOOT_CHANGED" = 0 ] || changed=1
     # I ruoli accesi (#751), che il watchdog e la sentinella leggono al posto dell'overlay.
     ensure_role_flags
     [ "$changed" = 0 ] || run systemctl daemon-reload
     run systemctl enable --now "$WATCHDOG_UNIT.timer"
     run systemctl enable --now "$SENTINEL_UNIT.service"
+    # Abilitata, non avviata: parte all'avvio dell'host (#926).
+    if [ -L "$SYSTEMD_DIR/multi-user.target.wants/$ROLE_BOOT_UNIT.service" ]; then
+        ok "$ROLE_BOOT_UNIT.service è abilitato"
+    else
+        run systemctl enable "$ROLE_BOOT_UNIT.service"
+    fi
+}
+
+# ensure_role_boot: le sessioni dei ruoli all'avvio dell'host (#926), con il watchdog: l'unità
+# template in SYSTEMD_DIR, una volta per host, e la drop-in dell'istanza del progetto, con
+# l'operatore di cui role boot accetta il checkout (ROLE_BOOT_UID). Avvisa se il comando non
+# potrà riaprire le sessioni: senza ROLES_CHECKOUT, o con un checkout né di root né
+# dell'operatore che esegue lo script. ROLE_BOOT_CHANGED=1 se ha scritto (o scriverebbe)
+# l'unità o la drop-in.
+ROLE_BOOT_CHANGED=0
+ensure_role_boot() {
+    local unit
+    ROLE_BOOT_CHANGED=0
+    for unit in $OPS_ROLE_BOOT_UNITS; do
+        put_template "$SYSTEMD_DIR/$unit" 644 root "$unit" && ROLE_BOOT_CHANGED=1
+    done
+    ensure_dir "$(dirname "$ROLE_BOOT_DROPIN")" 755 root
+    put_template "$ROLE_BOOT_DROPIN" 644 root role-boot-project.conf && ROLE_BOOT_CHANGED=1
+    if [ -z "$ROLES_CHECKOUT" ]; then
+        warn "manca ROLES_CHECKOUT: all'avvio dell'host $ROLE_BOOT_UNIT non riapre le sessioni dei ruoli, e fallisce dicendo il comando per farlo (ops/host/migrate.md, \"Le sessioni dei ruoli all'avvio dell'host (#926)\")"
+    elif [ "$ROLE_BOOT_UID" = 0 ] \
+        && [ "$(stat -c %u -- "$ROLES_CHECKOUT" 2>/dev/null || true)" != 0 ]; then
+        warn "ROLES_CHECKOUT ($ROLES_CHECKOUT) non c'è, o non è né di root né dell'operatore che esegue questo script con sudo: all'avvio dell'host $ROLE_BOOT_UNIT non vi esegue start-role.sh, e fallisce dicendo perché"
+    fi
+    return 0
 }
 
 # ensure_state_reader USER: USER legge il flusso degli eventi del progetto (#683) e run.log:

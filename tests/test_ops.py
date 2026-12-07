@@ -8146,6 +8146,240 @@ esac''')
         for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
             self.assertNotIn('role ', (OPS / 'host' / sudoers).read_text())
 
+    # The sessions of the roles at the boot of the host (#926) ---------------------------------
+
+    def boot_project(self):
+        """``role_project`` for ``role boot``, as the unit devloop-role-boot@widget runs it at
+        the boot of the host: as root, without SUDO_UID nor SUDO_USER. ``systemctl is-enabled``
+        says the service enabled unless ``self.tmp/disabled`` exists; the lock of the host is
+        ``self.lock``."""
+        self.role_project()
+        q = shlex.quote
+        self.shim('systemctl', f'''case $1 in
+    is-enabled) [ ! -e {q(str(self.tmp / 'disabled'))} ] ;;
+    *) echo "systemctl $*" >> "$OPS_TEST_CALLS" ;;
+esac''')
+        self.lock = self.tmp / 'role-boot.lock'
+        text = self.command.read_text()
+        old = '\nROLE_BOOT_LOCK=/run/devloop-role-boot.lock\n'
+        self.assertIn(old, text)
+        self.command.write_text(text.replace(old, f'\nROLE_BOOT_LOCK={q(str(self.lock))}\n'))
+
+    def boot(self, *args):
+        """``devloop --project widget role boot`` as the unit runs it, with the operator's uid
+        (the owner of the checkout of the tests)."""
+        return self.devloop('--project', 'widget', 'role', 'boot',
+                            *(args or ('--operator-uid', str(os.getuid()))))
+
+    def started(self):
+        return [call for call in self.mutating_calls() if call.startswith('start-role ')]
+
+    def test_role_boot_opens_the_roles_turned_on_the_supervisor_first(self):
+        self.boot_project()
+        done = self.boot()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # The same start-role.sh and parameters as resume, the supervisor then the coordinator,
+        # each waiting for its first beat (start-role.sh, without --startup-timeout: 300s).
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env supervisor',
+            f'start-role --params {self.copy}/params.env coordinator'])
+        self.assertIn(f'devloop: riavvio il supervisor: {self.checkout}/ops/host/start-role.sh\n',
+                      done.stdout)
+        self.assertIn('devloop: role boot: sessioni dei ruoli del progetto widget avviate o già '
+                      'aperte: supervisor coordinator\n', done.stdout)
+        # Nothing to do the second time: the sessions are open.
+        self.calls.unlink()
+        done = self.boot()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertIn('devloop: la sessione devloop-supervisor-widget del supervisor è già '
+                      'aperta: non la riavvio\n', done.stdout)
+
+    def test_role_boot_opens_only_the_roles_turned_on_in_the_overlay(self):
+        self.boot_project()
+        for overlay, roles in (
+                # Without [roles.coordinator] the coordinator is off (#751).
+                (self.ROLE_OVERLAY.split('[roles.coordinator]')[0], ['supervisor']),
+                # roles.supervisor not as a table: no session of start-role.sh.
+                ('[roles]\nsupervisor = "claude"\n', []),
+                ('', [])):
+            with self.subTest(roles=roles):
+                shutil.rmtree(self.sessions)
+                self.sessions.mkdir()
+                self.calls.unlink(missing_ok=True)
+                self.overlay.write_text(overlay)
+                done = self.boot()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(self.started(), [
+                    f'start-role --params {self.copy}/params.env {role}' for role in roles])
+                self.assertIn("devloop: role boot: il coordinator è spento (l'overlay non ha "
+                              '[roles.coordinator] come tabella)\n', done.stdout)
+        self.assertIn('nessuna sessione dei ruoli del progetto widget da riaprire', done.stdout)
+
+    def test_role_boot_opens_nothing_the_operator_wanted_stopped(self):
+        self.boot_project()
+        start = int(time.time()) - 600
+        maintenance = self.rest / 'maintenance'
+        pause = self.rest / 'pause'
+        stopped = self.rest / 'supervisor.stopped'
+        # The maintenance, the pause, the pause with the roles off: no session.
+        for files, why in (
+                ({maintenance: f'{start} manutenzione - Sezione\n'},
+                 'role boot: il progetto widget è in manutenzione'),
+                ({pause: f'{start} pausa\n'},
+                 'role boot: il progetto widget è in pausa dal '),
+                ({pause: f'{start} pausa\n',
+                  self.rest / 'roles-off': f'{start} ruoli-spenti supervisor coordinator\n'},
+                 'role boot: i ruoli del progetto widget sono spenti per la pausa '
+                 '(pause --roles-off')):
+            with self.subTest(why=why):
+                for path, text in files.items():
+                    path.write_text(text)
+                self.as_root(*files)
+                self.calls.unlink(missing_ok=True)
+                done = self.boot()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(why, done.stdout)
+                self.assertEqual(self.mutating_calls(), [])
+                for path in files:
+                    path.unlink()
+        # A role stopped with role stop: only that role stays closed.
+        stopped.write_text(f'{start} fermato operatore\n')
+        self.as_root(stopped)
+        done = self.boot()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(),
+                         [f'start-role --params {self.copy}/params.env coordinator'])
+        self.assertIn("devloop: role boot: il supervisor è fermato dall'operatore dalle ", done.stdout)
+        self.assertTrue(stopped.exists())
+        # The files of another user are no stop: a role cannot keep the other closed.
+        shutil.rmtree(self.sessions)
+        self.sessions.mkdir()
+        self.calls.unlink()
+        self.as_root()
+        pause.write_text(f'{start} pausa\n')
+        done = self.boot()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(self.started()), 2)
+
+    def test_role_boot_needs_the_service_enabled(self):
+        self.boot_project()
+        (self.tmp / 'disabled').touch()
+        done = self.boot()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('devloop: role boot: devloop@widget non è abilitato: le sessioni dei ruoli '
+                      'del progetto widget non si riaprono\n', done.stdout)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_role_boot_does_not_retry_a_role_that_does_not_start_and_says_what_to_do(self):
+        self.boot_project()
+        (self.failing / 'supervisor').touch()
+        done = self.boot()
+        # The unit fails: one start for each role, the coordinator after the supervisor that
+        # did not write its first beat, and no other attempt.
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env supervisor',
+            f'start-role --params {self.copy}/params.env coordinator'])
+        self.assertIn('devloop: role boot: le sessioni di supervisor del progetto widget non sono '
+                      "ripartite all'avvio dell'host, e non si riprovano da sole: il watchdog dei "
+                      'ruoli le segnala.', done.stderr)
+        self.assertIn('Togliere la causa: entrare nella sessione rimasta aperta e rispondere alla '
+                      'CLI, oppure chiuderla e riavviare il ruolo:\n'
+                      '  devloop --project widget role start supervisor\n', done.stderr)
+        self.assertIn('role boot: le sessioni di supervisor', self.journal.read_text())
+
+    def test_role_boot_runs_start_role_only_from_a_checkout_of_root_or_of_the_operator(self):
+        if os.getuid() == 0:
+            self.skipTest("the checkout of the tests would be root's")
+        self.boot_project()
+        # The checkout is the user's of the tests: without --operator-uid, or with another uid,
+        # only root's counts; SUDO_UID and ROLES_OPERATOR_UID of the environment count neither.
+        for args, environ in (((), {}),
+                              (('--operator-uid', str(os.getuid() + 1)), {}),
+                              (('--operator-uid', '0'), {'ROLES_OPERATOR_UID': str(os.getuid())})):
+            with self.subTest(args=args, environ=environ):
+                self.calls.unlink(missing_ok=True)
+                done = self.devloop('--project', 'widget', 'role', 'boot', *args, **environ)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(f"devloop: non riavvio il supervisor: {self.checkout} non c'è, o non "
+                              "è di root o dell'operatore", done.stderr)
+                self.assertEqual(self.started(), [])
+        for args, why in ((('--operator-uid', 'x'), "--operator-uid vuole un uid numerico: 'x'"),
+                          (('supervisor',), 'role boot vuole solo --operator-uid'),
+                          (('--dry-run',), 'role boot vuole solo --operator-uid')):
+            with self.subTest(args=args):
+                done = self.boot(*args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn(why, done.stderr)
+        done = self.role('status', '--operator-uid', str(os.getuid()))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('--operator-uid vale solo per role boot', done.stderr)
+        self.assertEqual(self.started(), [])
+
+    def test_role_boot_starts_the_roles_one_project_at_a_time_on_the_host(self):
+        self.boot_project()
+        # start-role.sh leaves a process running, as the tmux server of the sessions.
+        daemons = self.tmp / 'daemons'
+        script = self.checkout / 'ops/host/start-role.sh'
+        script.write_text(script.read_text() + f'(sleep 30 >/dev/null 2>&1 </dev/null & '
+                                               f'echo $! >> {shlex.quote(str(daemons))})\n')
+
+        def kill_daemons():
+            for pid in daemons.read_text().split() if daemons.exists() else ():
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self.addCleanup(kill_daemons)
+        # Another project of the host holds the lock while it starts its roles.
+        holder = subprocess.Popen(['flock', '-x', str(self.lock), 'sleep', '60'])
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        deadline = time.time() + 10
+        while subprocess.run(['flock', '-n', str(self.lock), 'true']).returncode == 0:
+            self.assertLess(time.time(), deadline, 'the lock is not held')
+            time.sleep(0.05)
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   OPS_TEST_UID='0', OPS_TEST_OWNER='0', OPS_TEST_CALLS=str(self.calls),
+                   LC_ALL='C.UTF-8')
+        env.pop('SUDO_UID', None)
+        boot = subprocess.Popen([BASH, str(self.command), '--project', 'widget', 'role', 'boot',
+                                 '--operator-uid', str(os.getuid())], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env,
+                                stdin=subprocess.DEVNULL, cwd=self.tmp)
+        self.addCleanup(boot.kill)
+        time.sleep(1.5)
+        self.assertIsNone(boot.poll())
+        self.assertEqual(self.mutating_calls(), [])
+        holder.kill()
+        out, err = boot.communicate(timeout=60)
+        self.assertEqual(boot.returncode, 0, out + err)
+        self.assertIn("devloop: role boot: aspetto gli avvii dei ruoli di un altro progetto "
+                      "dell'host (uno per volta)\n", out)
+        self.assertEqual(len(self.started()), 2)
+        # The lock goes with the command: the processes it leaves running do not hold it, and
+        # the next project of the host does not wait for them.
+        self.assertEqual(len(daemons.read_text().split()), 2)
+        self.assertEqual(subprocess.run(['flock', '-n', str(self.lock), 'true']).returncode, 0)
+
+    def test_the_unit_of_the_sessions_at_boot(self):
+        # #926: one instance per project, of root, after the service of the project, enabled
+        # for the boot of the host; no retry, and the tmux server of the sessions outlives it.
+        unit = (OPS / 'host/devloop-role-boot@.service').read_text()
+        self.assertIn('\nType=exec\n', unit)
+        self.assertIn('\nKillMode=process\n', unit)
+        self.assertIn('\nWantedBy=multi-user.target\n', unit)
+        self.assertNotRegex(unit, r'(?m)^(Restart|User|ExecStart)=')
+        dropin = render('host/role-boot-project.conf', {
+            'REPO': 'brushtyler/widget', 'SERVICE_NAME': 'devloop@widget',
+            'DEVLOOP_COMMAND': '/usr/local/bin/devloop', 'OPS_INSTANCE': 'widget',
+            'ROLE_BOOT_UID': '1000'})
+        self.assertIn('\nAfter=devloop@widget.service\n', dropin)
+        self.assertIn('\nExecStart=/usr/local/bin/devloop --project widget role boot '
+                      '--operator-uid 1000\n', dropin)
+        self.assertNotRegex(dropin, r'@[A-Z_]+@')
+
 
 class PutFileTests(unittest.TestCase):
     """put_file of ops/lib.sh, called the way the scripts call it: in an `if` or with `|| true`,
@@ -8381,7 +8615,7 @@ class SharedFileVersionTests(OpsTestCase):
     # ops/host/<file>: its version and the sha256 of its content at that version.
     VERSIONS = {
         'devloop-command':
-            (1, '1b484f0043af34d2298ef17b53d188b84cecb223ec546a8b631516683cf7a591'),
+            (2, '039b9ef23ec38282d73921746180308386fbf23708bb5649e5d629c639dae3c3'),
         'devloop-maintenance@.service':
             (1, '018d9777dd1e2b0c0819c3117090d52aff52a9c5a504394358a1bc43836acd3b'),
         'devloop-maintenance@.timer':
@@ -10596,6 +10830,61 @@ exec "$@"''')
         self.assertNotIn('ERRORE', out[out.index('==> Coordinatore'):out.index('==> Watchdog')])
         self.assertEqual(self.mutating_calls(), [])
 
+    def test_the_sessions_of_the_roles_at_the_boot_of_the_host_are_checked(self):
+        # #926: with roles to watch, the unit of the host, the drop-in of the project and its
+        # instance enabled, which after a reboot opens the sessions of the roles again.
+        done, errors = self.check()
+        self.assertIn("  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come "
+                      "tabella né il coordinatore): nessuna sessione da riaprire all'avvio\n",
+                      done.stdout)
+        self.declare_coordinator()
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
+        checkout = self.tmp / 'operator-checkout'
+        checkout.mkdir()
+        values = dict(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR, AGENT_USER=FAKE_AGENT)
+        self.service('active')
+
+        def boot(**overrides):
+            params = self.params(**values, **overrides)
+            done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
+            out = done.stdout
+            return out[out.index("==> Riapertura dei ruoli all'avvio dell'host: "
+                                 'devloop-role-boot@_default (#926)'):
+                       out.index('==> Pulizia di done/')]
+        out = boot()
+        systemd = self.tmp / 'systemd'
+        dropin = systemd / 'devloop-role-boot@_default.service.d/project.conf'
+        self.assertIn(f'  ERRORE: {systemd}/devloop-role-boot@.service non esiste '
+                      '(setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, "Le '
+                      'sessioni dei ruoli all\'avvio dell\'host (#926)")\n', out)
+        self.assertIn(f'  ERRORE: {dropin} non esiste', out)
+        self.assertIn("  ATTENZIONE: manca ROLES_CHECKOUT: all'avvio dell'host "
+                      'devloop-role-boot@_default non riapre le sessioni dei ruoli\n', out)
+        # Installed as the setup scripts install them: no error, no warning.
+        (systemd / 'devloop-role-boot@.service').write_text(
+            render('host/devloop-role-boot@.service', {}))
+        dropin.parent.mkdir()
+        dropin.write_text(render('host/role-boot-project.conf', {
+            'REPO': 'brushtyler/devloop', 'SERVICE_NAME': 'devloop',
+            'DEVLOOP_COMMAND': str(self.tmp / 'bin-root' / 'devloop'), 'OPS_INSTANCE': '_default',
+            'ROLE_BOOT_UID': '0'}))
+        self.assertIn('After=devloop.service\n', dropin.read_text())
+        out = boot(ROLES_CHECKOUT=str(checkout))
+        self.assertIn(f'  ok: {systemd}/devloop-role-boot@.service coincide con '
+                      'ops/host/devloop-role-boot@.service\n', out)
+        self.assertIn(f'  ok: {dropin} coincide con ops/host/role-boot-project.conf\n', out)
+        self.assertIn('  ok: devloop-role-boot@_default.service è abilitato\n', out)
+        self.assertNotIn('ERRORE', out)
+        self.assertNotIn('ATTENZIONE', out)
+        # An instance not enabled is an error: after a reboot the sessions stay closed.
+        self.shim('systemctl', 'case "$1" in is-active) echo active ;; is-enabled) echo disabled'
+                               ' ;; show) echo mixed ;; esac')
+        out = boot(ROLES_CHECKOUT=str(checkout))
+        self.assertIn("  ERRORE: devloop-role-boot@_default.service non è abilitato (disabled): "
+                      "dopo un riavvio dell'host le sessioni dei ruoli non si riaprono "
+                      '(setup-supervisor.sh o setup-coordinator.sh)\n', out)
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_the_sentinel_of_the_roles_at_rest_and_its_directory_are_checked(self):
         # #684: with the coordinator, the units of the sentinel, its drop-in, its service enabled
         # and active, its user and its ACLs on the mailbox, devloop's reading of the rest; and
@@ -10993,6 +11282,10 @@ esac''')
         # And those of the cleanup of done/ of the mailboxes (#707), in OPS_MAILBOX_UNITS.
         named |= {f'host/{unit}' for unit in re.search(
             r"^OPS_MAILBOX_UNITS='(.*)'$", lib, re.M).group(1).split()}
+        # And that of the sessions of the roles at the boot of the host (#926).
+        named |= {f'host/{unit}' for unit in re.search(
+            r"^OPS_ROLE_BOOT_UNITS='(.*)'$", lib, re.M).group(1).split()}
+        self.assertIn('host/devloop-role-boot@.service', named)
         # And the templates that check_turn_file renders (#742), by a literal name or through a
         # parameter of lib.sh: the helper of the turn units and their slice.
         params = dict(re.findall(r'^([A-Z_]+)=(\S+)$', lib, re.M))
@@ -11011,6 +11304,7 @@ esac''')
         self.assertIn('host/devloop@.service', named)
         self.assertIn('host/role-watchdog-project.conf', named)
         self.assertIn('host/role-sentinel-project.conf', named)
+        self.assertIn('host/role-boot-project.conf', named)
         self.assertIn('host/mailbox-prune-project.conf', named)
 
     def real_sudo(self, sudo, env_stderr='', env_status=0):
@@ -15061,6 +15355,30 @@ exec {shlex.quote(STAT)} "$@"''',
                               'service.d/project.conf', out)
                 self.assertIn(f'[dry-run] systemctl enable --now devloop-role-sentinel@{name}.'
                               'service\n', out)
+                # The sessions of the roles at the boot of the host (#926): the unit of the
+                # host, the drop-in of the project, after its own service and with its own
+                # command, and its instance enabled, not started.
+                self.assertIn(f'scriverebbe {self.tmp}/systemd/devloop-role-boot@.service ', out)
+                self.assertIn(f'scriverebbe {self.tmp}/systemd/devloop-role-boot@{name}.'
+                              'service.d/project.conf', out)
+                dropin_text = out[out.index(f'devloop-role-boot@{name}.service.d/project.conf'):]
+                self.assertIn(f'    | After=devloop@{name}.service\n', dropin_text)
+                self.assertRegex(dropin_text, rf'    \| ExecStart=\S+/devloop --project {name} '
+                                              r'role boot --operator-uid [0-9]+\n')
+                self.assertIn(f'[dry-run] systemctl enable devloop-role-boot@{name}.service\n',
+                              out)
+                self.assertNotIn('enable --now devloop-role-boot', out)
+                # Idempotent: an instance already enabled is not enabled again.
+                wants = self.tmp / 'systemd/multi-user.target.wants'
+                wants.mkdir(parents=True, exist_ok=True)
+                (wants / f'devloop-role-boot@{name}.service').symlink_to(
+                    self.tmp / 'systemd/devloop-role-boot@.service')
+                again = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params',
+                                        str(params))
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                self.assertIn(f'  ok: devloop-role-boot@{name}.service è abilitato\n',
+                              again.stdout)
+                self.assertNotIn('systemctl enable devloop-role-boot', again.stdout)
                 self.assertNotIn(f'usermod -aG {GROUP} role-watchdog', out)
                 self.assertNotIn(f'coordination-{other}', out)
                 self.assertIn(f'scriverebbe {self.tmp}/systemd/devloop-role-watchdog@{name}.'
