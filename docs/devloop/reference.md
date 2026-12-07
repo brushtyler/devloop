@@ -1873,7 +1873,11 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   the action agy reports; for another permission, its target), not to run it again, and the
   command prefixes the turn may run, from the same list as `--settings`, followed by the same
   rules on running one command at a time (#858). agy 1.5 reports no
-  command line (`{"action":"command","display_name":"Bash"}`).
+  command line (`{"action":"command","display_name":"Bash"}`). For a denied `write_file` agy
+  may report no target at all (#913): the review stops of 2026-12-06 had an envelope with no
+  `denied_actions` and only the placeholder `write_file(<target>)` in the hint on stderr, so
+  the log line says `target not reported by agy`; the turn's log keeps agy's stdout and stderr
+  whole. A target that agy lists in `denied_actions` is logged as above.
 - **A model denied twice leaves the turn to the next one.** A second denial on the same model,
   when the [fallback chain](#fallback-models) has another model after it, moves the turn to that
   model, as for an unavailable model (#319): the tick log says
