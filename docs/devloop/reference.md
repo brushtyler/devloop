@@ -1825,7 +1825,14 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   never `A\|B`. The same block (#180) asks to run commands so that their output stays
   short and complete (one test module at a time, with `-q`; a truncated output is rerun on a
   narrower scope) and never to read logs or files outside the working directory, the logs of
-  agy's own background tasks included. The prompt file in the turn's log includes it. The other
+  agy's own background tasks included. In the turns of review mode (review, preflight, advisory
+  and conclave turns; not implement, fix or sync), the block ends with a read-only line (#918):
+  `This turn is read-only: do not create or write any file, inside or outside the working
+  directory; put your notes in your answer.` The review turns of 2026-12-06 stopped 15 times on
+  a denied `write_file` permission whose target agy did not report ([#913](https://github.com/brushtyler/devloop/issues/913)),
+  and the block did not say that such a turn writes no file. The line only tells: it grants
+  nothing, the `--settings` and `--mode plan` of those turns stay as above, with no write rule
+  and no other prefix. The prompt file in the turn's log includes the block. The other
   agents' prompts do not get it.
 - **No output is an error.** An agy turn that exits with no output, or with
   `jetski: no output produced`, fails with `<agent> stopped without output: <message>`, which
