@@ -743,7 +743,16 @@ written before the labels change, so a
 lost label change never runs a retry twice. A command that does not apply (#321) gets the same
 record, `refused`, with the reason and how to resume in the comment: it spends the command, which
 is answered once. The applied retries counted against the limit are those of both records, the
-supervisor's and the operator's.
+supervisor's and the operator's. A `/devloop retry`, `grant-round`, `decide` or
+`accept-defaults` written after an escalation to the operator whose labels were changed by hand
+before the tick (#915, [Commands on escalations to the operator](guide.md#commands-on-escalations-to-the-operator))
+gets the same records: the snapshot plans it as the item's only `supervise` action, which applies
+it on the same checks or answers it `refused`, the item keeping the labels set by hand. On an
+escalation already closed (a `supervision` record `applied`, `accepted`, `decided` or `granted`,
+or a `review`, `fix` or `sync` record, after it, or a `ci_infrastructure` escalation whose record
+has `resumed`) the earliest such command not spent yet is answered `refused`. On that tick an
+issue's `merged_issue` or `prerequisite_dropped` is not planned besides the command: a command
+that runs the issue's step plans its own `prerequisite_dropped` instead.
 
 **Escalation.** The `notice` marker of an escalation to the operator records, as one to the
 supervisor does, the step that failed, the key of its input and, for a PR, the label a retry

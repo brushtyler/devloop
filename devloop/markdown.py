@@ -1525,9 +1525,11 @@ ESCALATION_TEXTS = Catalog(
         'class_line': '**Class:** `{cls}` ({described}), {severity}.',
         'critical': 'critical',
         'non_critical': 'non-critical',
-        'resume': ('To resume: fix the cause, **remove `agent:needs-operator`** and set the '
-                   'label of the step to run (`agent:ready` on the issue, `agent:review` or '
-                   '`agent:changes` on the PR).'),
+        'resume': ('To resume without a command: fix the cause, **remove '
+                   '`agent:needs-operator`** and set the label of the step to run '
+                   '(`agent:ready` on the issue, `agent:review` or `agent:changes` on the PR). '
+                   'With a command that answers this escalation, where one applies, change no '
+                   'label: devloop changes them itself.'),
         'supervisor_resume': (
             'Non-critical escalation: the supervisor decides (merge mode `auto`, or `[merge] '
             'supervisor_escalations`). Commands, as '
@@ -1561,9 +1563,11 @@ ESCALATION_TEXTS = Catalog(
         'class_line': '**Classe:** `{cls}` ({described}), {severity}.',
         'critical': 'critica',
         'non_critical': 'non critica',
-        'resume': ('Per riprendere: correggere la causa, **rimuovere `agent:needs-operator`** e '
-                   'impostare la label del passo da eseguire (`agent:ready` sulla issue, '
-                   '`agent:review` o `agent:changes` sulla PR).'),
+        'resume': ('Per riprendere senza un comando: correggere la causa, **rimuovere '
+                   '`agent:needs-operator`** e impostare la label del passo da eseguire '
+                   '(`agent:ready` sulla issue, `agent:review` o `agent:changes` sulla PR). '
+                   'Con un comando che risponde a questa escalation, dove se ne applica uno, '
+                   'non si tocca nessuna label: le cambia devloop.'),
         'supervisor_resume': (
             'Escalation non critica: decide il supervisore (modalità di merge `auto`, o `[merge] '
             'supervisor_escalations`). Comandi, '
