@@ -753,12 +753,19 @@ AGY_COMMAND_RULES = (
 # `## Shell commands` block and in the retry's note: headless agy denies a pipe, a chain or a
 # `\|` in a pattern even after an allowed prefix, since each asks for a confirmation.
 
+AGY_READ_ONLY = ('This turn is read-only: do not create or write any file, inside or outside the '
+                 'working directory; put your notes in your answer.\n')
+# What the `## Shell commands` block of an agy turn in review mode adds (#918): on 2026-12-06 the
+# review turns of agy stopped 15 times on a denied `write_file` (#913), and the block did not say
+# that such a turn writes no file. The line grants nothing: `agy_settings` stays the same.
+
 
 def agy_prompt_block(agent, mode):
     """What an agy turn is told about its shell commands (issue #155), generated from the same
     list as its ``--settings``: headless agy cannot ask for a permission, and a command outside
     the list ends the turn with no result; with a list, how to run each command
-    (``AGY_COMMAND_RULES``, #858). Empty for the other agents."""
+    (``AGY_COMMAND_RULES``, #858); in review mode, that the turn writes no file
+    (``AGY_READ_ONLY``, #918). Empty for the other agents."""
     if agent.kind != 'agy':
         return ''
     commands = agy_commands(agent, mode)
@@ -777,7 +784,8 @@ def agy_prompt_block(agent, mode):
             'test module at a time, with `-q`. If an output is truncated, run the command again '
             'on a narrower scope. Never read logs or files outside the working directory, '
             'including the logs of your own background tasks: reading them needs a permission '
-            'this session cannot ask for, and ends the turn with no result.\n')
+            'this session cannot ask for, and ends the turn with no result.\n'
+            + ('\n' + AGY_READ_ONLY if mode == 'review' else ''))
 
 
 def denied_retry_note(agent, mode, denial):
