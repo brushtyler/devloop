@@ -8290,14 +8290,18 @@ esac''')
         self.assertIn('role boot: le sessioni di supervisor', self.journal.read_text())
 
     def test_role_boot_runs_start_role_only_from_a_checkout_of_root_or_of_the_operator(self):
-        if os.getuid() == 0:
-            self.skipTest("the checkout of the tests would be root's")
         self.boot_project()
-        # The checkout is the user's of the tests: without --operator-uid, or with another uid,
-        # only root's counts; SUDO_UID and ROLES_OPERATOR_UID of the environment count neither.
+        # The checkout is of a user other than root: the user's of the tests, or nobody's when
+        # the tests run as root.
+        owner = self.checkout.stat().st_uid
+        if owner == 0:
+            owner = 65534
+            os.chown(self.checkout, owner, -1)
+        # Without --operator-uid, or with another uid, only root's counts; SUDO_UID and
+        # ROLES_OPERATOR_UID of the environment count neither.
         for args, environ in (((), {}),
-                              (('--operator-uid', str(os.getuid() + 1)), {}),
-                              (('--operator-uid', '0'), {'ROLES_OPERATOR_UID': str(os.getuid())})):
+                              (('--operator-uid', str(owner + 1)), {}),
+                              (('--operator-uid', '0'), {'ROLES_OPERATOR_UID': str(owner)})):
             with self.subTest(args=args, environ=environ):
                 self.calls.unlink(missing_ok=True)
                 done = self.devloop('--project', 'widget', 'role', 'boot', *args, **environ)
@@ -8319,19 +8323,17 @@ esac''')
 
     def test_role_boot_starts_the_roles_one_project_at_a_time_on_the_host(self):
         self.boot_project()
-        # start-role.sh leaves a process running, as the tmux server of the sessions.
+        # start-role.sh leaves a process running, as the tmux server of the sessions: it ends
+        # by itself when the test removes its marker, at most after 30 seconds.
         daemons = self.tmp / 'daemons'
+        running = self.tmp / 'daemons-running'
+        running.touch()
+        self.addCleanup(running.unlink, missing_ok=True)
+        q = shlex.quote
         script = self.checkout / 'ops/host/start-role.sh'
-        script.write_text(script.read_text() + f'(sleep 30 >/dev/null 2>&1 </dev/null & '
-                                               f'echo $! >> {shlex.quote(str(daemons))})\n')
-
-        def kill_daemons():
-            for pid in daemons.read_text().split() if daemons.exists() else ():
-                try:
-                    os.kill(int(pid), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        self.addCleanup(kill_daemons)
+        script.write_text(script.read_text() + (
+            f'((end=$((SECONDS + 30)); while [ -e {q(str(running))} ] && [ $SECONDS -lt $end ]; '
+            f'do sleep 0.1; done) >/dev/null 2>&1 </dev/null & echo $! >> {q(str(daemons))})\n'))
         # Another project of the host holds the lock while it starts its roles.
         holder = subprocess.Popen(['flock', '-x', str(self.lock), 'sleep', '60'])
         self.addCleanup(holder.wait)
