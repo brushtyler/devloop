@@ -1210,16 +1210,19 @@ class SupervisionMixin:
         While nothing moved the item after that escalation (``_operator_anchor``), it is the
         command ``_supervisor_view`` reads there, the same that ``_operator_command`` applies
         with every check of today (author, delegation, caps, the head of the PR or the text of
-        the issue). Once something closed it (another command applied, the step resumed), the
-        earliest such command of an admitted identity not spent yet is only answered, with
-        ``refusal``. Either carries ``relabeled`` true. An escalation to the supervisor, or a
+        the issue). Once something closed it (another command applied, the step resumed, a
+        ``ci_infrastructure`` escalation whose record has ``resumed``), the earliest such
+        command of an admitted identity not spent yet is only answered, with ``refusal``. Either carries ``relabeled`` true. An escalation to the supervisor, or a
         notice that is no escalation, has none: its commands stay as they are."""
         position, kind, record = self._operator_record(comments)
         if kind is None or kind == 'notice' and (record.get('event') != 'escalation'
                                                  or record.get('to') == 'supervisor'):
             return None
         start, anchor = self._operator_anchor(comments)
-        if anchor['kind'] is not None:
+        # A ci_infrastructure escalation that resumed the PR by itself (#879) is concluded by
+        # the ``resumed`` of its own record, before any record follows it.
+        if anchor['kind'] is not None and not (anchor['kind'] == 'notice'
+                                               and 'resumed' in anchor['record']):
             view = self._supervisor_view(number, comments, operator=True)
             if view is None or view['command'] not in RELABELED:
                 return None

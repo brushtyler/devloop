@@ -749,8 +749,10 @@ before the tick (#915, [Commands on escalations to the operator](guide.md#comman
 gets the same records: the snapshot plans it as the item's only `supervise` action, which applies
 it on the same checks or answers it `refused`, the item keeping the labels set by hand. On an
 escalation already closed (a `supervision` record `applied`, `accepted`, `decided` or `granted`,
-or a `review`, `fix` or `sync` record, after it) the earliest such command not spent yet is
-answered `refused`.
+or a `review`, `fix` or `sync` record, after it, or a `ci_infrastructure` escalation whose record
+has `resumed`) the earliest such command not spent yet is answered `refused`. On that tick an
+issue's `merged_issue` or `prerequisite_dropped` is not planned besides the command: a command
+that runs the issue's step plans its own `prerequisite_dropped` instead.
 
 **Escalation.** The `notice` marker of an escalation to the operator records, as one to the
 supervisor does, the step that failed, the key of its input and, for a PR, the label a retry

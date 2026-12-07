@@ -2686,7 +2686,8 @@ dispatcher reads it: on that tick the command is the item's only action, so the 
 readiness check or the implementation do not run without it. Every other check stays (author,
 delegation, caps), and so does the input: the head of the PR, or the title and body of the
 issue, must still be those of the escalation. If they changed, or the escalation is already
-closed (by another command, or by the step that resumed), the command is not applied and
+closed (by another command, by the step that resumed, or by a CI of the infrastructure that ran
+again and resumed the PR by itself), the command is not applied and
 devloop answers why; the item keeps the labels set by hand and goes on from them. This holds
 only for the escalations to the operator, and only on the items devloop is about to run: a PR
 in `agent:review`, `agent:changes` or `agent:ready-to-merge`, an issue in `agent:ready`.
