@@ -1043,6 +1043,22 @@ class PromptBlockTests(unittest.TestCase):
                 self.assertFalse([r for r in settings(argv)['permissions']['allow']
                                   if not r.startswith('command(')])
 
+    def test_the_reference_describes_the_read_only_line_and_its_reason(self):
+        """#918: the section on agy's permissions quotes the line, says which turns get it and
+        why (the denied `write_file` of 2026-12-06), links #913 and says it grants nothing."""
+        text = (Path(__file__).resolve().parents[1] / 'docs/devloop/reference.md').read_text(
+            encoding='utf-8')
+        start = text.index('\n### agy permissions\n')
+        section = ' '.join(text[start:text.index('\n#', start + 1)].split())
+        self.assertIn(f'`{agents.AGY_READ_ONLY.strip()}`', section)
+        for part in ('In the turns of review mode (review, preflight, advisory and conclave '
+                     'turns; not implement, fix or sync)',
+                     'stopped 15 times on a denied `write_file` permission',
+                     '([#913](https://github.com/brushtyler/devloop/issues/913))',
+                     'The line only tells: it grants nothing'):
+            with self.subTest(part=part):
+                self.assertIn(part, section)
+
     def test_no_commands_says_so(self):
         agy = dataclasses.replace(CFG.agent('agy'), review_commands=())
         sent = self.run_agy(agy, 'review')
