@@ -9,20 +9,27 @@
 # Idempotente: si può rieseguire, fa solo ciò che manca. Non scrive segreti e non avvia il
 # servizio. L'utente degli agent e le sue CLI li prepara setup-agent-user.sh (#415); i login
 # delle CLI, le chiavi delle app e il pin restano passi manuali (ops/README.md).
+# Il comando devloop dell'host e le unità della manutenzione, comuni ai progetti dell'host, non si
+# sostituiscono con una versione più vecchia di quella installata, salvo con --replace-newer
+# (#916, put_shared_template di ops/lib.sh).
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=../lib.sh
 . "$OPS_DIR/lib.sh"
 
 usage() {
-    say "Uso: sudo bash $0 [--params FILE] [--dry-run] [--yes]"
+    say "Uso: sudo bash $0 [--params FILE] [--replace-newer] [--dry-run] [--yes]"
     say
+    say '  --replace-newer sostituisce il comando devloop e le unità della manutenzione,'
+    say "                  comuni ai progetti dell'host, anche se quelli installati sono più"
+    say '                  recenti di questo checkout o non hanno una versione leggibile (#916)'
     say "$OPS_COMMON_HELP"
 }
 
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
+        --replace-newer) OPS_REPLACE_NEWER=1; shift ;;
         *) ops_common_arg "$@" || exit 2; shift "$OPS_SHIFT" ;;
     esac
 done
@@ -233,8 +240,9 @@ fi
 put_template "$FAILED_UNIT_FILE" 644 root devloop-failed@.service && unit_changed=1
 # L'avviso della scadenza della manutenzione dell'host (#705): il timer e la sua unità, template
 # comuni ai progetti dell'host; l'istanza del progetto si abilita con il comando devloop, sotto.
-put_template "$MAINTENANCE_UNIT_FILE" 644 root devloop-maintenance@.service && unit_changed=1
-put_template "$MAINTENANCE_TIMER_FILE" 644 root devloop-maintenance@.timer && unit_changed=1
+# Una versione installata più recente di quella di questo checkout resta (#916).
+put_shared_template "$MAINTENANCE_UNIT_FILE" 644 root devloop-maintenance@.service && unit_changed=1
+put_shared_template "$MAINTENANCE_TIMER_FILE" 644 root devloop-maintenance@.timer && unit_changed=1
 if [ "$unit_changed" = 1 ]; then
     run systemctl daemon-reload
 fi
@@ -251,7 +259,8 @@ else
     run install -d -m 755 -o root -g root "$DEVLOOP_PROJECTS_DIR"
 fi
 put_template "$DEVLOOP_PROJECT_FILE" 644 root devloop-command-project || true
-put_template "$DEVLOOP_COMMAND" 755 root devloop-command || true
+# Comune ai progetti dell'host: una versione installata più recente di questa resta (#916).
+put_shared_template "$DEVLOOP_COMMAND" 755 root devloop-command || true
 # Il timer dell'avviso della scadenza della manutenzione (#705), che esegue il comando devloop:
 # abilitato, sopravvive a un riavvio; senza una manutenzione scaduta non fa nulla. Già abilitato
 # (il link di systemctl enable in timers.target.wants/), non si tocca.

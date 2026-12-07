@@ -18,18 +18,23 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$OPS_DIR/lib.sh"
 
 usage() {
-    say "Uso: sudo bash $0 --params FILE [--coordinator] [--dry-run] [--yes]"
+    say "Uso: sudo bash $0 --params FILE [--coordinator] [--replace-newer] [--dry-run] [--yes]"
     say
     say '  --coordinator   anche setup-coordinator.sh, anche se l'"'"'overlay non dichiara ancora il'
     say '                  coordinatore'
+    say '  --replace-newer a setup-devloop.sh: sostituisce anche il comando devloop e le unità'
+    say "                  della manutenzione dell'host più recenti di questo checkout (#916)"
     say "$OPS_COMMON_HELP"
 }
 
 WITH_COORDINATOR=0
+# Gli argomenti in più del solo setup-devloop.sh (#916).
+DEVLOOP_SETUP_ARGS=()
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
         --coordinator) WITH_COORDINATOR=1; shift ;;
+        --replace-newer) DEVLOOP_SETUP_ARGS+=(--replace-newer); shift ;;
         *) ops_common_arg "$@" || exit 2; shift "$OPS_SHIFT" ;;
     esac
 done
@@ -50,10 +55,11 @@ OUT=$(mktemp -d) || die 'non riesce a creare una directory temporanea'
 trap 'rm -rf "$OUT"' EXIT
 
 # run_setup SCRIPT ARG...: lo script con i parametri del progetto, con l'output anche in
-# $OUT/SCRIPT; torna il suo codice di uscita.
+# $OUT/SCRIPT; torna il suo codice di uscita. setup-devloop.sh ha anche DEVLOOP_SETUP_ARGS.
 run_setup() {
     local script=$1
     shift
+    [ "$script" != setup-devloop.sh ] || set -- "${DEVLOOP_SETUP_ARGS[@]}" "$@"
     bash "$OPS_DIR/host/$script" --params "$PARAMS_FILE" "$@" 2>&1 | tee "$OUT/$script"
 }
 

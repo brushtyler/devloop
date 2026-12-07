@@ -811,7 +811,8 @@ Installa infine il **comando `devloop`** dell'host (#588): l'involucro del launc
 `PROJECT`; 644 di root) nella directory di root `DEVLOOP_PROJECTS_DIR` (`/etc/devloop/projects`),
 con l'utente, il clone, il `PATH` e il comando del launcher dell'unità
 ([`host/devloop-command-project`](host/devloop-command-project)); entrambi si riscrivono a ogni
-esecuzione. `devloop <sottocomando> [argomenti]` esegue il launcher del progetto come la sua
+esecuzione, salvo un comando installato più recente di quello del checkout (#916, [Un altro
+progetto](#un-altro-progetto)). `devloop <sottocomando> [argomenti]` esegue il launcher del progetto come la sua
 unità: come l'utente `devloop` (`sudo -u devloop -H`), nel clone, con la copia fissata del servizio e
 lo `--state-dir` del progetto, e gli passa sottocomando e argomenti così come sono:
 
@@ -2108,6 +2109,20 @@ nuovo](host/migrate.md#un-progetto-con-la-sorgente-a-un-tag-nuovo-666). `check-h
 confronta le copie con quelle del checkout da cui gira, e con `SOURCE_REPO` avvisa quando quel
 checkout non è al tag `SOURCE_REF` (o non ha il tag). Il repository di devloop, senza
 `SOURCE_REPO`, resta su `main`.
+
+**Il comando `devloop` dell'host e le unità della manutenzione, comuni ai progetti** (#916).
+Sono uno per host: `setup-devloop.sh` non li sostituisce con una versione più vecchia di quella
+installata. Ognuno ha la riga `# devloop-shared-version: N`, un intero che cresce a ogni cambio
+del file; il setup confronta il numero installato con quello del suo checkout e, se l'installato
+è più alto o non si legge, lascia il file, avvisa e prosegue, anche con `--dry-run`. Lo sostituisce
+solo con `--replace-newer` (anche di `setup-project.sh`), che serve a togliere dall'host la
+versione più recente, come in un rollback (#733). Un progetto a un tag più vecchio usa quindi il
+comando più nuovo, e `check-host.sh` dal checkout del tag lo dice con un avviso. Un tag di prima di
+#916 non ha questa protezione: non si esegue il setup da un tag più vecchio della copia
+installata, o, se è stato eseguito, si riesegue subito dopo `setup-devloop.sh` dal checkout più
+nuovo dell'host con `--replace-newer`, perché il setup del tag lascia i tre file senza la riga
+della versione e senza l'opzione restano com'è
+([host/migrate.md](host/migrate.md#le-versioni-dei-file-condivisi-dellhost-916)).
 
 **devloop nel repository gestito**, come il repository di devloop stesso (il progetto devloop):
 
