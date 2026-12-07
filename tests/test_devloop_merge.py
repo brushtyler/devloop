@@ -168,6 +168,23 @@ class MergeConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, 'expected true or false'):
             self.parse({'supervisor_escalations': 'yes'}, supervisor='claude')
 
+    def test_supervisor_escalations_from_the_overlay(self):
+        # #917: the overlay sets the key, the way the reference documents it; the project file
+        # does not.
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / 'config.local.toml'
+            for mode in ('off', 'strict'):
+                with self.subTest(mode=mode):
+                    local.write_text(f'[roles]\nsupervisor = "claude"\n\n[merge]\nmode = "{mode}"\n'
+                                     'supervisor_escalations = true\n', encoding='utf-8')
+                    cfg = devloop_project.load(local)
+                    self.assertEqual((cfg.merge.mode, cfg.merge.supervisor_escalations),
+                                     (mode, True))
+            project = Path(tmp) / 'project.toml'
+            project.write_text('[merge]\nsupervisor_escalations = true\n', encoding='utf-8')
+            with self.assertRaisesRegex(config.ConfigError, 'merge.supervisor_escalations'):
+                config.load_config(None, None, project)
+
     def test_invalid_merge_tables_stop_devloop(self):
         for merge, supervisor in (({'mode': 'yes'}, None), ({'mode': 'auto'}, 'nobody'),
                                   ({'levels': {'3': 'off'}}, None),

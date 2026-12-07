@@ -825,7 +825,9 @@ an escalation of that check keeps `agent:working` and the wait, and its retry or
 resume it. A later `prerequisite` record ends a wait for the base in the same way.
 
 Without the number of an issue, the escalation is of class `prerequisite`, non-critical: a
-`notice` with `to` `supervisor`, the `step` and the `key` of its input in `"auto"`, and the
+`notice` with `to` `supervisor`, the `step` and the `key` of its input in `"auto"`, or in `"off"`
+and `"strict"` with `[merge] supervisor_escalations` (#917), under the conditions of the
+routing of [Escalations to the supervisor](guide.md#escalations-to-the-supervisor), and the
 supervisor's `/devloop retry` waits for the blocks it adds. Its key does not bind the `base`
 (`UNBOUND_CLASSES` in `devloop/supervision.py`), since the merge of the prerequisite advances it.
 
