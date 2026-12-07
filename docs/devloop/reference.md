@@ -96,8 +96,14 @@ story (#365); on, it needs `story_identity = true` and every value of the envelo
 or invalid value, an unknown key or a token cap stops devloop at startup. Today `enabled = true`
 stops devloop at startup in any case, until a story at its limit can be extended
 ([prerequisites of activation](#prerequisites-of-activation), #396).
-`[merge]` (`mode`, `levels`, `operator_only_paths`) and `roles.supervisor` set the
-[merge modes](guide.md#merge-modes); an unknown mode, level or key stops devloop at startup.
+`[merge]` (`mode`, `levels`, `operator_only_paths`, `supervisor_escalations`) and
+`roles.supervisor` set the [merge modes](guide.md#merge-modes); an unknown mode, level or key
+stops devloop at startup. `supervisor_escalations` (true or false, default false, #917) sends
+the non-critical escalations to the supervisor in `"off"` and `"strict"` too, as in `"auto"`,
+with the same commands, delegations and caps, while who merges does not change and hold,
+release and the delegated merge stay `"auto"`'s
+([Merge modes](guide.md#merge-modes)); it is the overlay's alone, and a value that is not a
+boolean, or `true` without `roles.supervisor`, stops devloop at startup.
 `roles.supervisor` is the key of a configured agent, which signs with that agent's app, or the
 table of the supervisor actor (`name`, `kind`, `provider`, `model`), which signs with the role app
 `[apps.supervisor]` ([The supervisor app](#the-supervisor-app), #408); a table with another key,
@@ -493,7 +499,8 @@ names it (a key of the overlay is told so: `set it in the local overlay`):
 | Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]` and `[prompts]` merge key by key); the overlay replaces them in turn |
 | Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths`, [`[integrity]`](#integrity-check-of-the-diff) `test_paths`, `rules` and `thresholds` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
 
-Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode`, roles, review
+Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode` and
+`supervisor_escalations`, roles, review
 levels, the level-0 allowlist, the agents and their permissions, `[budget]`, `preflight`,
 `conclave`, `[delegations]`), the limits and `state_dir`, is the overlay's alone. The
 `test_cmd` and the `[tests]` of the project file are the dispatcher's, never a permission of the
@@ -1679,7 +1686,7 @@ covers the turn again. Its escalation says that the review of that head is held;
 tried again and, if refused, escalated again, never held in silence.
 
 **The one extension** (#411, ADR 0005, P5-7). With `[delegations] budget = true` and merge mode
-`"auto"`, a turn of `implement`, `review`, `fix` or `sync` refused at a limit (`LIMIT_REACHED`)
+`"auto"` (or `[merge] supervisor_escalations`, #917), a turn of `implement`, `review`, `fix` or `sync` refused at a limit (`LIMIT_REACHED`)
 goes instead to the supervisor as `budget_grantable` when the story was never extended and the
 extension would cover the turn now; the supervisor extends the envelope with
 `/devloop grant-budget <reason>`

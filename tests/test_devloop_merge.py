@@ -149,6 +149,25 @@ class MergeConfigTests(unittest.TestCase):
         self.assertEqual((cfg.merge.mode, cfg.merge.levels, cfg.supervisor),
                          ('auto', ((2, 'off'),), 'claude'))
 
+    def test_supervisor_escalations(self):
+        # #917: off by default, true or false only, and with a supervisor.
+        self.assertFalse(self.parse().merge.supervisor_escalations)
+        for mode in ('off', 'strict', 'auto'):
+            with self.subTest(mode=mode):
+                cfg = self.parse({'mode': mode, 'supervisor_escalations': True},
+                                 supervisor='claude')
+                self.assertEqual((cfg.merge.mode, cfg.merge.supervisor_escalations),
+                                 (mode, True))
+                self.assertTrue(cfg.merge.supervised())
+                self.assertEqual(cfg.merge.enabled(), mode != 'off')
+        self.assertFalse(self.parse({'mode': 'strict', 'supervisor_escalations': False},
+                                    supervisor='claude').merge.supervised())
+        with self.assertRaisesRegex(config.ConfigError, 'supervisor_escalations: needs '
+                                                        'roles.supervisor'):
+            self.parse({'supervisor_escalations': True})
+        with self.assertRaisesRegex(config.ConfigError, 'expected true or false'):
+            self.parse({'supervisor_escalations': 'yes'}, supervisor='claude')
+
     def test_invalid_merge_tables_stop_devloop(self):
         for merge, supervisor in (({'mode': 'yes'}, None), ({'mode': 'auto'}, 'nobody'),
                                   ({'levels': {'3': 'off'}}, None),
@@ -281,6 +300,31 @@ class OffTests(Case):
                                     for line in self.logs))
                 self.assertEqual([a.kind for a in actions],
                                  ['operator_merge'] if cfg is CFG else ['merge'])
+
+    def test_supervisor_escalations_leave_the_merges_where_the_mode_puts_them(self):
+        # #917: the key sends the non-critical escalations to the supervisor, never a merge:
+        # in "off" every merge stays the operator's, in "strict" the merges are strict's, and
+        # the supervisor's hold and release are ignored as without the key.
+        for mode, kind in (('off', 'operator_merge'), ('strict', 'merge')):
+            cfg = dataclasses.replace(
+                CFG, merge=MergePolicy(mode=mode, supervisor_escalations=True),
+                supervisor=SUPERVISOR)
+            with self.subTest(mode=mode):
+                d = self.make(cfg)
+                self.gh.say(SUPERVISOR_LOGIN, header() + '\n/devloop hold aspetto')
+                self.gh.say(SUPERVISOR_LOGIN, header() + '\n/devloop release')
+                actions = d.tick()
+                self.assertEqual([a.kind for a in actions], [kind])
+                self.assertNotIn(HOLD, self.gh.labels[100])
+                self.assertEqual(records(self.gh, 'hold'), [])
+                for event in ('hold', 'release'):
+                    self.assertTrue(any(f'ignored `/devloop {event}` by {SUPERVISOR_LOGIN}' in line
+                                        and 'not "auto"' in line for line in self.logs))
+                if mode == 'off':
+                    self.assertEqual(self.gh.merged, [])
+                    self.assertEqual(self.gh.labels[100], {READY, 'agent:needs-operator'})
+                else:
+                    self.assertEqual(self.gh.merged, [(100, SHA1)])
 
 
 class StrictTests(Case):

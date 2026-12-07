@@ -1997,6 +1997,21 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return None
         return self.cfg.merge.mode_for(receipt['level'], paths)
 
+    def _supervised_merge(self, pr):
+        """``(supervised, mode)`` of ``pr`` now: whether its non-critical escalations go to the
+        supervisor (``MergePolicy.supervised_for``, #917) and its merge mode. ``(None, None)``
+        when they cannot be computed."""
+        try:
+            receipt, paths = self._receipt_and_paths(pr)
+        except (GitHubError, WorkspaceError) as exc:
+            self.log(f'  merge mode of #{pr.number} not computable: {exc}')
+            return None, None
+        if receipt['head'] != pr.head_sha:
+            return None, None
+        merge = self.cfg.merge
+        return (merge.supervised_for(receipt['level'], paths),
+                merge.mode_for(receipt['level'], paths))
+
     def _merged_prs(self, number):
         """The merged devloop PRs of issue ``number`` (#228), newest first, as ``{number,
         merge_commit}``: those from its branch that ``_devloop_pr`` recognises, whether or not

@@ -20,7 +20,7 @@ ADR_HARD_WORD_LIMIT = 3000
 # Words (``wc -w``) of the ADRs in force on 2026-12-03. Only lower them; never add a new ADR here.
 ADR_CEILINGS = {
     '0001': 2797,
-    '0002': 8979,
+    '0002': 8904,
     '0003': 4917,
     '0004': 6657,
     '0005': 12274,

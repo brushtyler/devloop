@@ -132,18 +132,21 @@ TEXTS = Catalog(
         'why_own_budget': ('the supervisor implemented this PR, and the grant of budget is not '
                            'among the escalations of process it decides on the PRs of its own '
                            'agent too'),
-        'why_mode': ('the merge mode of this PR is `{mode}`, not `auto` (override of the level '
+        'why_mode': ('the merge mode of this PR is `{mode}`, not `{base}` (override of the level '
                      'or `operator_only_paths`)'),
+        'why_operator_only': 'the diff of this PR touches a path of `operator_only_paths`',
         'not_computable': 'not computable',
         'why_author': ('issue #{issue} was opened by `{author}`, who is neither a trusted user '
                        'nor an app of devloop'),
         'why_design': 'the label `{label}` is present',
         'why_key': 'the input of the step was not recorded before it ran',
         'why_unverifiable': 'it could not be verified that the escalation is not critical ({error})',
-        'why_operator': ('In merge mode `auto` this escalation would go to the supervisor, but '
-                         'it stays with the operator: {why}.'),
-        'why_round': ('In merge mode `auto` the supervisor could grant another round, but the '
-                      'escalation stays with the operator: {why}.'),
+        'why_operator': ('In merge mode `auto`, or with `[merge] supervisor_escalations`, this '
+                         'escalation would go to the supervisor, but it stays with the operator: '
+                         '{why}.'),
+        'why_round': ('In merge mode `auto`, or with `[merge] supervisor_escalations`, the '
+                      'supervisor could grant another round, but the escalation stays with the '
+                      'operator: {why}.'),
         'preflight_defaults': ('The readiness check found only gaps with a proposed default '
                                '(`default_available`): the supervisor may accept them with '
                                '`/devloop {accept}`, or decide otherwise with `/devloop {decide} '
@@ -186,6 +189,9 @@ TEXTS = Catalog(
                                 'supervisor: a trusted user decides'),
         'not_auto': ('the merge mode is `{mode}`, not `auto`, so the supervisor\'s commands do '
                      'not apply'),
+        'not_supervised': ('the merge mode is `{mode}`, not `auto`, and `[merge] '
+                           'supervisor_escalations` is off, so the supervisor\'s commands do not '
+                           'apply'),
         # Commands on an escalation to the supervisor (``_do_supervise``).
         'only_merge': ('applies only to a ready PR whose merge is the operator\'s, not to an '
                        'escalation to the supervisor'),
@@ -220,7 +226,8 @@ TEXTS = Catalog(
                        'command refers to a superseded input'),
         'superseded_grant': ('the input of the step changed after the escalation ({changed}), so '
                              'the grant refers to a superseded input'),
-        'no_longer_auto': 'the merge mode is no longer `auto` with a supervisor',
+        'no_longer_auto': ('the merge mode is no longer `auto`, nor `[merge] '
+                           'supervisor_escalations` on, with a supervisor'),
         'became_critical': 'refused: the escalation became critical ({why}).',
         'to_operator_became': ('The supervisor can no longer decide this escalation: {why}. '
                                '`/devloop {name}` of `{by}` was refused.'),
@@ -272,7 +279,8 @@ TEXTS = Catalog(
         'to_operator_round': ('The supervisor cannot grant another round to this PR: {why}. '
                               '`/devloop {command}` of `{by}` was refused.\n\n{rounds}'),
         'rounds_off': ('the delegation of the rounds is off (`[delegations] rounds`), or the '
-                       'merge mode is no longer `auto` with a supervisor'),
+                       'merge mode is no longer `auto`, nor `[merge] supervisor_escalations` '
+                       'on, with a supervisor'),
         'daily_reached': ('meanwhile today\'s grants reached the daily maximum (`[delegations] '
                           'max_grants_per_day` = {cap})'),
         'round_granted': ('one more round granted to this PR: its limit becomes {limit} rounds '
@@ -508,8 +516,9 @@ TEXTS = Catalog(
         'why_own_budget': ('il supervisore ha implementato questa PR, e la concessione di budget '
                            'non è fra le escalation di processo che decide anche sulle PR del '
                            'proprio agent'),
-        'why_mode': ('la modalità di merge di questa PR è `{mode}`, non `auto` (override del '
+        'why_mode': ('la modalità di merge di questa PR è `{mode}`, non `{base}` (override del '
                      'livello o `operator_only_paths`)'),
+        'why_operator_only': 'il diff di questa PR tocca un percorso di `operator_only_paths`',
         'not_computable': 'non calcolabile',
         'why_author': ('l\'issue #{issue} è stata aperta da `{author}`, che non è un utente '
                        'fidato né un\'app di devloop'),
@@ -517,10 +526,12 @@ TEXTS = Catalog(
         'why_key': 'l\'input del passo non è stato registrato prima dell\'esecuzione',
         'why_unverifiable': ('non è stato possibile verificare che l\'escalation non sia critica '
                              '({error})'),
-        'why_operator': ('In modalità di merge `auto` questa escalation andrebbe al supervisore, '
-                         'ma resta all\'operatore: {why}.'),
-        'why_round': ('In modalità di merge `auto` il supervisore potrebbe concedere un altro '
-                      'round, ma l\'escalation resta all\'operatore: {why}.'),
+        'why_operator': ('In modalità di merge `auto`, o con `[merge] supervisor_escalations`, '
+                         'questa escalation andrebbe al supervisore, ma resta all\'operatore: '
+                         '{why}.'),
+        'why_round': ('In modalità di merge `auto`, o con `[merge] supervisor_escalations`, il '
+                      'supervisore potrebbe concedere un altro round, ma l\'escalation resta '
+                      'all\'operatore: {why}.'),
         'preflight_defaults': ('Il controllo di prontezza ha trovato solo lacune con un default '
                                'proposto (`default_available`): il supervisore può accettarli '
                                'con `/devloop {accept}`, o decidere diversamente con `/devloop '
@@ -563,6 +574,9 @@ TEXTS = Catalog(
                                 'decide un utente fidato'),
         'not_auto': ('la modalità di merge è `{mode}`, non `auto`, quindi i comandi del '
                      'supervisore non valgono'),
+        'not_supervised': ('la modalità di merge è `{mode}`, non `auto`, e `[merge] '
+                           'supervisor_escalations` è spenta, quindi i comandi del supervisore '
+                           'non valgono'),
         'only_merge': ('vale solo su una PR pronta il cui merge spetta all\'operatore, non su '
                        'un\'escalation al supervisore'),
         'only_finding': 'vale solo su un\'escalation `open_findings` all\'operatore',
@@ -597,7 +611,8 @@ TEXTS = Catalog(
                        'comando si riferisce a un input superato'),
         'superseded_grant': ('l\'input del passo è cambiato dopo l\'escalation ({changed}), '
                              'quindi la concessione si riferisce a un input superato'),
-        'no_longer_auto': 'la modalità di merge non è più `auto` con un supervisore',
+        'no_longer_auto': ('la modalità di merge non è più `auto`, né `[merge] '
+                           'supervisor_escalations` è accesa, con un supervisore'),
         'became_critical': 'rifiutato: l\'escalation è diventata critica ({why}).',
         'to_operator_became': ('Il supervisore non può più decidere questa escalation: {why}. '
                                '`/devloop {name}` di `{by}` è stato rifiutato.'),
@@ -649,7 +664,8 @@ TEXTS = Catalog(
                               '{why}. `/devloop {command}` di `{by}` è stato rifiutato.\n\n'
                               '{rounds}'),
         'rounds_off': ('la delega dei round è spenta (`[delegations] rounds`), o la modalità di '
-                       'merge non è più `auto` con un supervisore'),
+                       'merge non è più `auto`, né `[merge] supervisor_escalations` è accesa, '
+                       'con un supervisore'),
         'daily_reached': ('nel frattempo le concessioni di oggi hanno raggiunto il massimo '
                           'giornaliero (`[delegations] max_grants_per_day` = {cap})'),
         'round_granted': ('concesso un round in più a questa PR: il suo limite passa a {limit} '
@@ -1002,9 +1018,11 @@ class SupervisionMixin:
         issue, the key of the input the step ran on (``_issue_key``), bound before it ran; an
         issue step without one goes to the operator.
 
-        Only in merge mode ``auto`` with a supervisor, and only when nothing makes the
-        escalation critical: a PR whose own merge mode is not ``auto`` (the override of its
-        level, an ``operator_only_paths`` path), a ``budget_grantable`` escalation on a PR the
+        Only in merge mode ``auto``, or with ``[merge] supervisor_escalations`` in ``off`` and
+        ``strict`` too (#917), with a supervisor, and only when nothing makes the escalation
+        critical: a PR whose own merge mode is more restrictive than ``[merge] mode`` (the
+        override of its level) or that touches an ``operator_only_paths`` path
+        (``MergePolicy.supervised_for``), a ``budget_grantable`` escalation on a PR the
         supervisor's agent implemented, an issue opened by someone else than a trusted user or a
         devloop app, an issue text no longer approved by ``agent:ready``, the ``phase:design``
         label, or anything that cannot be verified. With ``any_merge`` the PR's own merge mode is
@@ -1019,7 +1037,7 @@ class SupervisionMixin:
         ADR 0005, P5-2 (#406), and with it ``[delegations] retry_own_prs``, now without
         effect."""
         cfg, t = self.cfg, self._texts()
-        if critical(cls) or cfg.merge.mode != 'auto' or not cfg.supervisor:
+        if critical(cls) or not cfg.merge.supervised() or not cfg.supervisor:
             return None, ''
         if step not in RETRY_STEPS:
             return None, t('why_step', step=step)
@@ -1034,9 +1052,14 @@ class SupervisionMixin:
                     # (#527) are those the operator listed on #524; an extension of the budget
                     # is not among them.
                     return None, t('why_own_budget')
-                mode = 'auto' if any_merge else self._merge_mode(pr)
-                if mode != 'auto':
-                    return None, t('why_mode', mode=mode or t('not_computable'))
+                supervised, mode = (True, None) if any_merge else self._supervised_merge(pr)
+                if not supervised:
+                    # In "off" with ``supervisor_escalations`` (#917) only an operator-only
+                    # path leaves the PR's mode as ``[merge] mode`` and its escalations with
+                    # the operator.
+                    return None, (t('why_operator_only') if mode == cfg.merge.mode
+                                  else t('why_mode', mode=mode or t('not_computable'),
+                                         base=cfg.merge.mode))
             issue = pr.issue if pr is not None else number
             history = self.gh.issue_history(issue)
             if not self._devloop_author(history['author']):
@@ -1286,9 +1309,10 @@ class SupervisionMixin:
                 why, refusal = (
                     ('the author is neither the supervisor nor a trusted user', None)
                     if not (self._may_hold(login) or delegated)
-                    else (f'merge mode is "{self.cfg.merge.mode}", not "auto"',
-                          t('not_auto', mode=self.cfg.merge.mode))
-                    if self.cfg.merge.mode != 'auto'
+                    else (f'merge mode is "{self.cfg.merge.mode}", not "auto", and '
+                          '[merge] supervisor_escalations is off',
+                          t('not_supervised', mode=self.cfg.merge.mode))
+                    if not self.cfg.merge.supervised()
                     else (f'malformed, expected `/devloop {command} <text>`',
                           t('missing_text', command=command, arguments=t('text_arg')))
                     if reason is None
@@ -1637,7 +1661,7 @@ class SupervisionMixin:
         """The supervisor's ``/devloop rereview <reason>`` on an item in ``agent:needs-operator``
         (#491). The command does not touch the merge, so it also applies to a PR whose merge is
         the operator's: only to the ``tool_failure`` escalation of a PR's review, in merge mode
-        ``auto`` with a supervisor, on the head of its key, and when every condition of
+        ``auto`` or with ``[merge] supervisor_escalations`` (#917), with a supervisor, on the head of its key, and when every condition of
         ``_supervised`` but the PR's own merge mode (the override of its level, an
         ``operator_only_paths`` path) still holds on the PR read now. Then ``_rereview``
         decides, as on an escalation to the supervisor. Any other case is refused with the
@@ -1654,8 +1678,8 @@ class SupervisionMixin:
                                               label=lb.needs_operator))
                          + f'\n\n{resume}')
 
-        if self.cfg.merge.mode != 'auto' or not self.cfg.supervisor:
-            return refuse(t('not_auto', mode=self.cfg.merge.mode))
+        if not self.cfg.merge.supervised() or not self.cfg.supervisor:
+            return refuse(t('not_supervised', mode=self.cfg.merge.mode))
         if not (is_pr and anchor['kind'] == 'notice' and escalation.get('event') == 'escalation'
                 and escalation.get('class') == TOOL_FAILURE
                 and escalation.get('step') == 'review' and self._retryable(escalation, True)):
@@ -2437,11 +2461,12 @@ class SupervisionMixin:
     def _supervisor_resume(self, escalation, is_pr, superseded=False):
         """How an item in ``agent:needs-supervisor`` with ``escalation`` resumes, for the
         answer to a command that does not apply (#321): the commands that apply to its class in
-        ``auto`` (none outside it; with ``superseded``, an input changed since the escalation,
-        no retry nor decision of that input) and the manual steps."""
+        ``auto`` or with ``[merge] supervisor_escalations`` (none otherwise; with
+        ``superseded``, an input changed since the escalation, no retry nor decision of that
+        input) and the manual steps."""
         lb, t = self.cfg.labels, self._texts()
         manual = t('manual', label=lb.needs_supervisor)
-        if self.cfg.merge.mode != 'auto':
+        if not self.cfg.merge.supervised():
             return t('without_supervisor', manual=manual)
         cls = escalation.get('class')
         reason = t('reason_arg')

@@ -205,6 +205,9 @@ checks = []
 # decision.
 [merge]
 mode = "off"
+# supervisor_escalations = true sends the non-critical escalations to the supervisor in "off"
+# and "strict" too, as in "auto" (issue #917): who merges does not change, and the supervisor
+# cannot hold, release nor merge a PR. Needs roles.supervisor; default false.
 # operator_only_paths: a PR touching one of these paths is merged by a person, whatever the mode
 # (issue #248). The project file adds the project's to the code's default.
 # A mode per review level: the most restrictive of this and `mode` applies (off, then strict,

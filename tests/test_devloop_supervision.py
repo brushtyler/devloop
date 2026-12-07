@@ -19,6 +19,12 @@ SUPERVISOR_LOGIN = 'agy-agent[bot]'
 AUTO = dataclasses.replace(CFG, merge=MergePolicy(mode='auto'), supervisor=SUPERVISOR)
 STRICT = dataclasses.replace(CFG, merge=MergePolicy(mode='strict'))
 PREFLIGHT_AUTO = dataclasses.replace(AUTO, preflight=REV)
+# [merge] supervisor_escalations (#917): the escalations of "auto", the merges of the mode.
+OFF_KEY = dataclasses.replace(CFG, merge=MergePolicy(supervisor_escalations=True),
+                              supervisor=SUPERVISOR)
+STRICT_KEY = dataclasses.replace(CFG, merge=MergePolicy(mode='strict',
+                                                        supervisor_escalations=True),
+                                 supervisor=SUPERVISOR)
 HUMAN, SUPER = 'agent:needs-operator', 'agent:needs-supervisor'
 REVIEW, READY = 'agent:review', 'agent:ready'
 
@@ -346,6 +352,97 @@ class RoutingTests(Case):
         d = self.make(dataclasses.replace(AUTO, supervisor=CFG.implementer), crash())
         self.tick(d)
         self.assertEqual(self.gh.labels[100], {SUPER})
+
+
+class SupervisorEscalationsTests(Case):
+    """``[merge] supervisor_escalations`` (#917): the non-critical escalations go to the
+    supervisor in "off" and "strict" too, as in "auto", while the merges stay the mode's."""
+
+    def test_in_off_a_pr_retry_goes_to_the_supervisor_and_the_merge_stays_the_operators(self):
+        d = self.make(OFF_KEY, crash(), raw_review())
+        self.assertEqual(self.tick(d), [('review', 100)])
+        self.assertEqual(self.gh.labels[100], {SUPER})
+        (record,) = self.escalations(100)
+        self.assertEqual((record['class'], record['to']), ('tool_failure', 'supervisor'))
+        self.assertIn('`[merge] supervisor_escalations`', self.gh.threads[100][-1]['body'])
+        self.gh.command(100, '/devloop retry')
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'applied')
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(self.tick(d), [('review', 100)])
+        # Approved and ready: the merge is the operator's, as in "off" without the key.
+        self.assertEqual(self.tick(d), [('operator_merge', 100)])
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge', HUMAN})
+        self.assertEqual(self.gh.records(100, 'merged'), [])
+        self.assertEqual(self.tick(d), [])
+
+    def test_in_off_readiness_defaults_go_to_the_supervisor(self):
+        d = self.make(dataclasses.replace(OFF_KEY, preflight=REV),
+                      checked(False, [gap('default_available', 'JSON')]), has_pr=False)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertEqual(self.gh.labels[7], {READY, SUPER})
+        record = self.escalations(7)[-1]
+        self.assertEqual((record['class'], record['to']), ('preflight_default', 'supervisor'))
+        self.gh.command(7, '/devloop accept-defaults')
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'accepted')
+        self.assertEqual(self.gh.labels[7], {READY})
+
+    def test_without_the_key_nothing_changes(self):
+        for cfg in (CFG, STRICT, dataclasses.replace(CFG, supervisor=SUPERVISOR)):
+            with self.subTest(mode=cfg.merge.mode, supervisor=cfg.supervisor):
+                self.assertFalse(cfg.merge.supervisor_escalations)
+                d = self.make(cfg, crash())
+                self.tick(d)
+                self.assertEqual(self.gh.labels[100], {HUMAN})
+                self.assertEqual(self.escalations(100)[-1]['to'], 'operator')
+                # The supervisor's command is answered as not applicable.
+                self.gh.labels[100] = {SUPER}
+                self.gh.say(100, 'brushtyler', markdown.publishable(
+                    markdown.dispatcher_header() + '\nx', 'notice',
+                    {'event': 'escalation', 'class': 'tool_failure', 'to': 'supervisor',
+                     'step': 'review', 'key': {'step': 'review', 'head': SHA1,
+                                               'reviewer': REV}, 'resume': REVIEW}))
+                self.gh.command(100, '/devloop retry', login='brushtyler')
+                self.assertEqual(self.tick(d), [('supervise', 100)])
+                self.assertEqual(self.decisions(100)[-1]['outcome'], 'refused')
+                self.assertEqual(len(self.runner.calls), 1)
+
+    def test_an_operator_only_path_keeps_the_escalation_with_the_operator(self):
+        for cfg in (OFF_KEY, STRICT_KEY):
+            with self.subTest(mode=cfg.merge.mode):
+                d = self.make(cfg, crash())
+                self.ws.diff = [{'path': 'docs/adr/0009-x.md', 'links': []}]
+                self.tick(d)
+                self.assertEqual(self.gh.labels[100], {HUMAN})
+                self.assertEqual(self.escalations(100)[-1]['to'], 'operator')
+                self.assertIn('andrebbe al supervisore', self.gh.threads[100][-1]['body'])
+                self.assertIn('`operator_only_paths`', self.gh.threads[100][-1]['body'])
+
+    def test_a_level_more_restrictive_than_the_mode_keeps_it_with_the_operator(self):
+        cfg = dataclasses.replace(STRICT_KEY, merge=MergePolicy(
+            mode='strict', levels=((1, 'off'),), supervisor_escalations=True))
+        d = self.make(cfg, crash())
+        self.tick(d)
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        self.assertIn('`off`, non `strict`', self.gh.threads[100][-1]['body'])
+        # In "strict" with the key and no override, it goes to the supervisor.
+        d = self.make(STRICT_KEY, crash())
+        self.tick(d)
+        self.assertEqual(self.gh.labels[100], {SUPER})
+
+    def test_the_policy(self):
+        self.assertTrue(OFF_KEY.merge.supervised())
+        self.assertFalse(CFG.merge.supervised())
+        self.assertTrue(AUTO.merge.supervised())
+        self.assertTrue(OFF_KEY.merge.supervised_for(1, ['x.py']))
+        self.assertFalse(OFF_KEY.merge.supervised_for(1, ['AGENTS.md']))
+        self.assertFalse(CFG.merge.supervised_for(1, ['x.py']))
+        self.assertTrue(AUTO.merge.supervised_for(1, ['x.py']))
+        self.assertFalse(AUTO.merge.supervised_for(1, ['docs/adr/0002.md']))
+        # The merges do not change.
+        self.assertFalse(OFF_KEY.merge.enabled())
+        self.assertEqual(OFF_KEY.merge.mode_for(1, ['x.py']), 'off')
 
 
 class RetryTests(Case):
@@ -1296,8 +1393,12 @@ class DocsTests(unittest.TestCase):
         text = ' '.join(self.section().split())
         self.assertIn('With `[merge].mode = "auto"` a non-critical escalation adds '
                       '`agent:needs-supervisor` instead of `agent:needs-operator`', text)
-        self.assertIn('With `"off"` and `"strict"` every escalation goes to '
-                      '`agent:needs-operator`', text)
+        self.assertIn('With `"off"` and `"strict"`, without `supervisor_escalations`, every '
+                      'escalation goes to `agent:needs-operator`', text)
+        # #917: the key, with the merges that stay where the mode puts them.
+        self.assertIn('With `[merge] supervisor_escalations = true` the same holds in `"off"` '
+                      'and `"strict"` too (#917), while the merges stay where the mode puts '
+                      'them', text)
         self.assertIn(f'`{supervision.DESIGN_LABEL}`', text)
 
     def test_the_commands_are_documented(self):

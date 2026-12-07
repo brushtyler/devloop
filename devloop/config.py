@@ -144,9 +144,27 @@ class MergePolicy:
     levels: tuple = ()
     # Directory prefixes (``docs/adr/``) or files relative to the root (``AGENTS.md``).
     operator_only_paths: tuple = DEFAULT_OPERATOR_ONLY
+    # The non-critical escalations to the supervisor in ``off`` and ``strict`` too (#917), as in
+    # ``auto``: it changes nothing of who merges, and never lets the supervisor hold, release
+    # or merge a PR.
+    supervisor_escalations: bool = False
 
     def enabled(self):
         return self.mode != 'off'
+
+    def supervised(self):
+        """Whether the non-critical escalations go to the supervisor (``roles.supervisor``
+        required): in ``auto``, or with ``supervisor_escalations`` (#917)."""
+        return self.mode == 'auto' or self.supervisor_escalations
+
+    def supervised_for(self, level, paths):
+        """Whether the non-critical escalations of a PR at review ``level`` whose diff touches
+        ``paths`` go to the supervisor: ``supervised``, no path reserved to the operator and no
+        override of ``level`` more restrictive than ``mode``. In ``auto`` this is the merge mode
+        ``auto`` of the PR, as before #917."""
+        if not self.supervised() or any(self.operator_only(p) for p in paths):
+            return False
+        return self.mode_for(level, paths) == self.mode
 
     def operator_only(self, path):
         """Whether ``path`` is, or is under, an entry of ``operator_only_paths``, is an
@@ -1227,12 +1245,12 @@ def _zero_policy(table, level_label, default):
 
 
 def parse_merge(table, supervisor):
-    """``[merge]`` (#172): ``auto``, also as the override of a level, needs
-    ``roles.supervisor``."""
+    """``[merge]`` (#172): ``auto``, also as the override of a level, and
+    ``supervisor_escalations`` (#917) need ``roles.supervisor``."""
     where = 'merge'
     if not isinstance(table, dict):
         raise ConfigError(f'{where}: expected a table')
-    unknown = set(table) - {'mode', 'levels', 'operator_only_paths'}
+    unknown = set(table) - {'mode', 'levels', 'operator_only_paths', 'supervisor_escalations'}
     if unknown:
         raise ConfigError(f'{where}: unknown keys {sorted(unknown)}')
     mode = table.get('mode', 'off')
@@ -1257,7 +1275,13 @@ def parse_merge(table, supervisor):
             raise ConfigError(f'{where}.operator_only_paths: invalid entry {entry!r}')
     if 'auto' in (mode, *(m for _, m in levels)) and not supervisor:
         raise ConfigError(f'{where}: "auto" needs roles.supervisor')
-    return MergePolicy(mode=mode, levels=tuple(sorted(levels)), operator_only_paths=paths)
+    escalations = table.get('supervisor_escalations', False)
+    if not isinstance(escalations, bool):
+        raise ConfigError(f'{where}.supervisor_escalations: expected true or false')
+    if escalations and not supervisor:
+        raise ConfigError(f'{where}.supervisor_escalations: needs roles.supervisor')
+    return MergePolicy(mode=mode, levels=tuple(sorted(levels)), operator_only_paths=paths,
+                       supervisor_escalations=escalations)
 
 
 def parse_pin(table, lists):

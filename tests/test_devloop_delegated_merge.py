@@ -470,6 +470,20 @@ class RefusalTests(Case):
         self.merge()
         self.assert_refused(d, 'è `off`, non `auto`')
 
+    def test_supervisor_escalations_do_not_open_the_delegated_merge(self):
+        # #917: with the key the escalations go to the supervisor, while in "off" every merge
+        # stays the operator's: the supervisor's merge is refused, with the delegation on.
+        cfg = dataclasses.replace(ON, merge=config.MergePolicy(mode='off',
+                                                               supervisor_escalations=True))
+        d = self.make(cfg)
+        self.merge()
+        self.assertEqual(d.tick(), [Action('delegated_merge', 100, f'merge by {SUPERVISOR_LOGIN}')])
+        self.assertEqual(self.gh.merged, [])
+        self.assertEqual(self.decisions()[-1]['outcome'], 'refused')
+        self.assertIn('la modalità di merge è `off`, non `auto` con un supervisore', self.text())
+        self.assertEqual(self.gh.labels[100], {READY, OPERATOR})
+        self.assertEqual(d.ledger.journal.delegated_merges(), [])
+
     def test_a_pr_that_is_not_an_operator_merge(self):
         d = self.make()
         d._escalate(100, 'Serve una decisione.', remove=[], cls='failure')
