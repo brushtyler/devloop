@@ -325,8 +325,9 @@ TEXTS = Catalog(
         'note_block_removed': 'The block set by the readiness check was removed.',
         'note_label_stays': ('{labels} stays: it was not set by the readiness check, so a '
                              'person removes it.'),
-        'note_not_supervised': ('In merge mode `auto` these gaps would go to the supervisor, '
-                                'but the escalation stays with the operator: {why}.'),
+        'note_not_supervised': ('In merge mode `auto`, or with `[merge] supervisor_escalations`, '
+                                'these gaps would go to the supervisor, but the escalation stays '
+                                'with the operator: {why}.'),
         'note_label_present': ('{labels} was already there and is not attributed to the '
                                'readiness check: a new positive outcome does not remove it.'),
         'note_reused': ('Outcome of the previous check, reused: the text of the issue has not '
@@ -502,7 +503,8 @@ TEXTS = Catalog(
         'note_block_removed': 'Il blocco messo dal controllo di prontezza è stato rimosso.',
         'note_label_stays': ('{labels} resta: non risulta messo dal controllo di prontezza, '
                              'quindi lo rimuove una persona.'),
-        'note_not_supervised': ('In modalità di merge `auto` queste lacune andrebbero al '
+        'note_not_supervised': ('In modalità di merge `auto`, o con `[merge] '
+                                'supervisor_escalations`, queste lacune andrebbero al '
                                 'supervisore, ma l\'escalation resta all\'operatore: {why}.'),
         'note_label_present': ('{labels} era già presente e non è attribuito al controllo di '
                                'prontezza: un nuovo esito positivo non lo rimuove.'),
@@ -1529,7 +1531,8 @@ ESCALATION_TEXTS = Catalog(
                    'With a command that answers this escalation, where one applies, change no '
                    'label: devloop changes them itself.'),
         'supervisor_resume': (
-            'Non-critical escalation: the supervisor decides (merge mode `auto`). Commands, as '
+            'Non-critical escalation: the supervisor decides (merge mode `auto`, or `[merge] '
+            'supervisor_escalations`). Commands, as '
             'the first line of a comment, from the identity of `[roles].supervisor` or from a '
             'trusted user:\n\n'
             '- `/devloop retry`: runs the failed step again, without counting a round (at most '
@@ -1566,7 +1569,8 @@ ESCALATION_TEXTS = Catalog(
                    'Con un comando che risponde a questa escalation, dove se ne applica uno, '
                    'non si tocca nessuna label: le cambia devloop.'),
         'supervisor_resume': (
-            'Escalation non critica: decide il supervisore (modalità di merge `auto`). Comandi, '
+            'Escalation non critica: decide il supervisore (modalità di merge `auto`, o `[merge] '
+            'supervisor_escalations`). Comandi, '
             'come prima riga di un commento, dall\'identità di `[roles].supervisor` o da un '
             'utente fidato:\n\n'
             '- `/devloop retry`: ripete il passo fallito, senza contare un round (al massimo '

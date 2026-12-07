@@ -324,7 +324,8 @@ says so ([Commands on escalations to the operator](#commands-on-escalations-to-t
 with a command no label is changed by hand, devloop changes them (#915). The only exception is the
 `agent:needs-operator` the dispatcher adds to a ready PR it does not merge (see
 [Ready PRs whose merge is the operator's](#ready-prs-whose-merge-is-the-operators)). Every escalation has a
-**class**, recorded in its marker; with `[merge].mode = "auto"` the non-critical ones go to
+**class**, recorded in its marker; with `[merge].mode = "auto"`, or with
+`[merge] supervisor_escalations = true` (#917), the non-critical ones go to
 `agent:needs-supervisor` instead (see [Escalations to the supervisor](#escalations-to-the-supervisor)).
 
 ### Fix requested by the operator or the supervisor
@@ -750,13 +751,14 @@ repository when the issue, its comments or the repository give it (`0` otherwise
   removes nothing, and the error stays. The issue does not go
   to the operator for a prerequisite that only lacked a block that counts.
 - **Without the number** (a reference in words): an escalation of class `prerequisite`,
-  non-critical. In `"auto"` it goes to the supervisor (under the conditions of the
+  non-critical. In `"auto"`, or in `"off"` and `"strict"` with `[merge] supervisor_escalations`
+  (#917), it goes to the supervisor (under the conditions of the
   [routing](#escalations-to-the-supervisor)), which finds the issue, adds the "blocked by" with
   its app (a trusted block) and answers `/devloop retry`: the retry waits until the blocks
   close, then runs the step again. The base of the step does not bind that retry, since the
   merge of the prerequisite advances it. When no such issue exists, `/devloop escalate
-  <reason>`. Outside `"auto"`, or when the routing keeps it with the operator, the escalation of
-  before.
+  <reason>`. Outside `"auto"` without `supervisor_escalations`, or when the routing keeps it with
+  the operator, the escalation of before.
 - **Other gaps.** A check with any gap that names no prerequisite (an `operator_decision`, a
   default, the question on the trust policy), or with a split, escalates as before: the
   prerequisites are listed among its gaps, and the dispatcher adds no block.
@@ -1655,6 +1657,16 @@ Which modes exist, and that choosing one is the operator's decision, is set by
 | `"strict"` | devloop, only when every [merge directive](protocol.md#merge-directives-and-record) holds |
 | `"auto"` | As `"strict"`; in addition the supervisor can [hold a merge](#holding-a-merge) and [decide non-critical escalations](#escalations-to-the-supervisor) |
 
+- **Escalations to the supervisor, merges to the operator** (#917). With
+  `[merge] supervisor_escalations = true`, in `"off"` or `"strict"` too, the non-critical
+  escalations go to the supervisor as in `"auto"`
+  ([Escalations to the supervisor](#escalations-to-the-supervisor)), with the same commands,
+  delegations and caps. Who merges does not change: with `"off"` every merge stays a person's,
+  with `"strict"` devloop merges what `"strict"` merges. The supervisor can still neither
+  [hold a merge](#holding-a-merge), nor release one, nor make a [delegated merge](#delegated-merge):
+  those stay `"auto"`'s. The key needs `roles.supervisor`, is off by default, and is the
+  overlay's alone, as `mode`; in `"auto"` it changes nothing. The modes stay three
+  ([ADR 0002](../adr/0002-ruoli-e-responsabilita.md)).
 - **Per level.** `[merge.levels]` gives a mode to a review level, for example `"2" = "off"`.
   The most restrictive of that mode and `mode` applies: `off`, then `strict`, then `auto`. An
   override never relaxes `mode`.
@@ -1717,7 +1729,8 @@ dispatcher log and leaves the merge as it is.
 its branch, `<branch_prefix><issue>`, or with `attempt_identity` the branch of one of its later
 [attempts](protocol.md#attempt-identity), by a trusted user or a devloop app, merged by anyone) is
 never checked nor implemented again. It becomes a `merged_issue` escalation, non-critical: in
-`"auto"` it goes to `agent:needs-supervisor` and keeps `agent:ready`, otherwise to
+`"auto"`, or with `[merge] supervisor_escalations`, it goes to `agent:needs-supervisor` and
+keeps `agent:ready`, otherwise to
 `agent:needs-operator` without `agent:ready`. `/devloop retry` is refused for it: closing the issue,
 or `/devloop escalate <reason>`, settles it. More work on the same subject needs a new issue.
 The same check runs before a `/devloop retry` of an issue already escalated for another class
@@ -2010,7 +2023,8 @@ again: it stays a `failure`, critical, to the operator, also when its message ha
 transient error too.
 
 When the second attempt fails too for a transient error, the escalation is `push_failed`,
-non-critical: to the supervisor in `"auto"` (under the conditions of the routing above), to the
+non-critical: to the supervisor in `"auto"` or with `[merge] supervisor_escalations` (under
+the conditions of the routing below), to the
 operator otherwise, with the step and the key of its input recorded as for any retry. Its
 comment names the commit kept. `/devloop retry`, of the supervisor, of the coordinator or of a
 trusted user, then pushes the same commits again, without a new turn of the agent: an issue's
@@ -2034,10 +2048,14 @@ that is neither the one the step started from nor the commit kept refuses the re
 before.
 
 **Routing.** With `[merge].mode = "auto"` a non-critical escalation adds
-`agent:needs-supervisor` instead of `agent:needs-operator`, and an issue keeps `agent:ready`. It
+`agent:needs-supervisor` instead of `agent:needs-operator`, and an issue keeps `agent:ready`.
+With `[merge] supervisor_escalations = true` the same holds in `"off"` and `"strict"` too
+(#917), while the merges stay where the mode puts them ([Merge modes](#merge-modes)). It
 stays with the operator, with a comment that says why, when:
 
-- the [merge mode](#merge-modes) of the PR is not `"auto"`;
+- the [merge mode](#merge-modes) of the PR is not `"auto"`; with `supervisor_escalations`, in
+  `"off"` or `"strict"`, when the override of its level is more restrictive than
+  `[merge].mode` or its diff touches an operator-only path, as in `"auto"`;
 - the escalation is `budget_grantable` and the supervisor's agent implemented the PR: an
   extension of the budget is not among the escalations of process the operator delegated on
   those PRs. Every other non-critical escalation on a PR of the supervisor's agent goes to the
@@ -2062,7 +2080,8 @@ stays with the operator, with a comment that says why, when:
 - the issue (or the PR) has the label `phase:design`;
 - any of this cannot be verified.
 
-With `"off"` and `"strict"` every escalation goes to `agent:needs-operator`, as before. An item in
+With `"off"` and `"strict"`, without `supervisor_escalations`, every escalation goes to
+`agent:needs-operator`, as before. An item in
 `agent:needs-supervisor` is not worked on, and a merge does not run, until the supervisor
 decides. `devloop setup` creates the label.
 
@@ -2079,7 +2098,8 @@ any, is one of:
 /devloop rereview <reason>
 ```
 
-They count only in `"auto"`, from the identity of `[roles].supervisor` (the GitHub App of that
+They count only in `"auto"` or with `[merge] supervisor_escalations`, from the identity of
+`[roles].supervisor` (the GitHub App of that
 agent, or with `[roles.supervisor]` as a table the role app of
 [The supervisor app](reference.md#the-supervisor-app)) or from `trusted_users`, only on an item in `agent:needs-supervisor` without
 `agent:needs-operator`, and only when written after the latest escalation. On an item in
@@ -2088,7 +2108,8 @@ agent, or with `[roles.supervisor]` as a table the role app of
 from anyone else is ignored and written to the dispatcher log only; text devloop publishes is
 never a command. A command from an allowed author that does not apply (outside `"auto"`, a
 `decide` or an `escalate` without its text, or one refused below) always gets an answer: a
-dispatcher comment with the reason and how to resume, besides the log line. As for
+dispatcher comment with the reason and how to resume, besides the log line (outside `"auto"`
+means here without `supervisor_escalations` too). As for
 [holding a merge](#holding-a-merge), a dispatcher record, the answer included, spends the command
 it handled and every command before it, and among the commands that wait the latest applicable
 one wins; without one, the latest that does not apply is answered.
@@ -2230,8 +2251,8 @@ finding.
 
 Such a failure opens no `ci` finding and counts no review round, at the round limit too, where
 it does not become a `round_limit`. The PR gets an escalation of class `ci_infrastructure`,
-non-critical: to the supervisor in `"auto"` (under the conditions of **Routing** above), to the
-operator otherwise. Its comment names the failed jobs and why each one counts, and gives the
+non-critical: to the supervisor in `"auto"` or with `[merge] supervisor_escalations` (under the
+conditions of **Routing** above), to the operator otherwise. Its comment names the failed jobs and why each one counts, and gives the
 text of their annotations (`check-runs/<id>/annotations`, read with the `checks: read` of the
 dispatcher's app), where GitHub writes the cause, such as an account locked; when they cannot
 be read it says so. The escalation records the head and the label the PR resumes from
@@ -2263,12 +2284,14 @@ P5-1), **off by default**: `[delegations] rounds = false`. It replaces raising
 `max_review_rounds` by hand, which applies to every PR: a round granted applies to one PR only,
 and `max_review_rounds` does not change.
 
-With `rounds = true`, in merge mode `"auto"`, a PR that reaches its round limit goes to
-`agent:needs-supervisor` as `round_grantable` instead of `agent:needs-operator` as
-`round_limit`, when every one of these holds, each verified by the dispatcher:
+With `rounds = true`, in merge mode `"auto"` or with `[merge] supervisor_escalations` (#917), a
+PR that reaches its round limit goes to `agent:needs-supervisor` as `round_grantable` instead
+of `agent:needs-operator` as `round_limit`, when every one of these holds, each verified by the
+dispatcher:
 
 - the conditions of **Routing** above: the merge mode of the PR is `"auto"` (so it touches no
-  `operator_only_paths`), the issue is trusted and still approved, no `phase:design`; since #527
+  `operator_only_paths`), or with the key no override of its level more restrictive than
+  `[merge].mode` and no `operator_only_paths`, the issue is trusted and still approved, no `phase:design`; since #527
   the PR may be one the supervisor's agent implemented;
 - the latest round that counts against the limit is a CI failure, **or** the blocking findings
   left open are fewer than after the round before;
@@ -2322,13 +2345,16 @@ raising `max_review_rounds` still grants more rounds to every PR.
 The delegated commands that change limits or resources, `/devloop capacity` and
 `/devloop grant-budget`, follow one rule (#611, decided by the operator on the issue): the
 supervisor decides within the delegation, the coordinator beyond it, within the caps of the
-code, and both only in merge mode `"auto"`; the rest is the operator's.
+code, and both only in merge mode `"auto"`; the rest is the operator's. The one exception is the
+supervisor's `grant-budget` on a `budget_grantable` escalation, which follows the routing of the
+escalations: in `"auto"`, or in `"off"` and `"strict"` with `[merge] supervisor_escalations`
+(#917).
 
 | Who | `capacity` ([Temporary capacity limits](#temporary-capacity-limits)) | `grant-budget` ([Extending the budget envelope](#extending-the-budget-envelope)) |
 |---|---|---|
-| Supervisor (and a trusted user's `capacity`) | Only with `[delegations] capacity` on, within the caps of the delegation (`capacity_max_open_prs`, `capacity_max_parked_prs`, `capacity_max_hours`), in merge mode `"auto"` | Only with `[delegations] budget` on, on a `budget_grantable` escalation, the one extension of the story within the tolerance of the code, in merge mode `"auto"` |
+| Supervisor (and a trusted user's `capacity`) | Only with `[delegations] capacity` on, within the caps of the delegation (`capacity_max_open_prs`, `capacity_max_parked_prs`, `capacity_max_hours`), in merge mode `"auto"` | Only with `[delegations] budget` on, on a `budget_grantable` escalation, the one extension of the story within the tolerance of the code, in merge mode `"auto"` or with `[merge] supervisor_escalations` |
 | Coordinator (with `[roles.coordinator]`) | Also with the switch off or beyond the caps of the delegation, within the caps of the code only (`MAX_CAPACITY`, `MAX_CAPACITY_HOURS`), in merge mode `"auto"` | Also with the switch off, on a `budget` escalation to the operator too, the one extension of the story within the tolerance of the code, in merge mode `"auto"` |
-| Operator | The configured values and the caps themselves; everything in merge mode `"strict"` and `"off"` | The values of the envelope, a second extension of a story; everything in merge mode `"strict"` and `"off"` |
+| Operator | The configured values and the caps themselves; everything in merge mode `"strict"` and `"off"` | The values of the envelope, a second extension of a story; everything in merge mode `"strict"` and `"off"`, except the supervisor's grant on a `budget_grantable` escalation with `[merge] supervisor_escalations` |
 
 Every grant of the supervisor and of the coordinator counts against the daily cap of the
 delegations (`max_grants_per_day`). A command of either outside these conditions is refused,
@@ -2342,7 +2368,8 @@ P5-7), **off by default**: `[delegations] budget = false`. It applies only with 
 own ([Prerequisites of activation](reference.md#prerequisites-of-activation)). Who grants an
 extension, and within which caps, is in [Limits and resources: who decides](#limits-and-resources-who-decides).
 
-With `budget = true`, in merge mode `"auto"`, a turn of `implement`, `review`, `fix` or `sync`
+With `budget = true`, in merge mode `"auto"` or with `[merge] supervisor_escalations` (#917), a
+turn of `implement`, `review`, `fix` or `sync`
 that the envelope of its story refuses goes to `agent:needs-supervisor` as `budget_grantable`
 instead of `agent:needs-operator` as `budget`, when every one of these holds, each verified by
 the dispatcher:
