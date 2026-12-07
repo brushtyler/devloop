@@ -200,6 +200,9 @@ sorveglia ciascuno e cosa fa all'avvio:
   --project <progetto> pause`, e lo fa ripartire con `resume`; i ruoli aspettano in pausa (passo
   10, "La pausa dell'operatore"), o con `pause --roles-off` hanno le sessioni chiuse, che `resume`
   riavvia (#748, passo 10, "I ruoli spenti per ordine dell'operatore");
+- **il riavvio dell'host** (#926): l'unità `devloop-role-boot@<progetto>` riapre le sessioni dei
+  ruoli accesi dopo il servizio, salvo la pausa, la manutenzione e un ruolo fermato dall'operatore
+  (passo 10, "Le sessioni dei ruoli all'avvio dell'host");
 - **la manutenzione dell'host** (#705): un passo sull'host si apre con `devloop --project
   <progetto> maintenance start "<sezioni>"` e si chiude con `maintenance end`; nel frattempo
   `devloop run` non fa tick, `devloop pin` si rifiuta e i ruoli aspettano in manutenzione (passo
@@ -237,6 +240,10 @@ devloop --project <progetto> role start coordinator
 devloop --project <progetto> role disable coordinator
 devloop --project <progetto> role enable coordinator [--cli codex --model gpt-6.1-sol]
 ```
+
+`role boot` non è dell'operatore: lo esegue l'unità `devloop-role-boot@<progetto>` all'avvio
+dell'host, per riaprire le sessioni dei ruoli accesi (#926, passo 10, "Le sessioni dei ruoli
+all'avvio dell'host").
 
 ### Preparare una CLI per un ruolo
 
@@ -436,6 +443,9 @@ ops/
                              della sentinella, una istanza per progetto; -failed@ avvisa
                              l'operatore con devloop notify
     role-sentinel-project.conf  drop-in di un progetto per l'istanza della sentinella
+    devloop-role-boot@.service  unità template di root delle sessioni dei ruoli all'avvio
+                             dell'host, una istanza per progetto: devloop role boot (#926)
+    role-boot-project.conf   drop-in di un progetto per l'istanza delle sessioni all'avvio
     devloop.service          unità systemd (con segnaposto @NOME@)
     devloop@.service         unità template, per più progetti sullo stesso host (PROJECT)
     devloop-project.conf     drop-in di un progetto per devloop@<progetto> (con segnaposto)
@@ -837,7 +847,8 @@ progetto ha anche il nome del servizio (`SERVICE_NAME`), la casella fra i ruoli
 manutenzione (`MAINTENANCE_TIMEOUT`) e l'attesa delle conferme dei ruoli
 (`MAINTENANCE_ACK_TIMEOUT`), e per i ruoli spenti (`pause --roles-off`, #748) gli utenti dei ruoli
 (`SUPERVISOR_USER`, `COORDINATOR_USER`), la copia di root dei parametri (`WATCHDOG_OPS_DIR`) e il
-checkout dell'operatore (`ROLES_CHECKOUT`); ogni altro sottocomando è di devloop. Durante la
+checkout dell'operatore (`ROLES_CHECKOUT`), che usano anche `role` (#753) e `role boot`, le
+sessioni dei ruoli all'avvio dell'host (#926); ogni altro sottocomando è di devloop. Durante la
 manutenzione il suo `pin` passa a devloop l'inizio della manutenzione: è il pin del passo
 sull'host, l'unico che devloop accetta finché la manutenzione c'è.
 
@@ -1712,6 +1723,36 @@ servizio, e i ruoli si svegliano con `ripresa:`. Se un ruolo non riparte (o `ROL
 pausa, lo stato lo apre e lo chiude solo l'operatore: nessun ruolo ha una regola di sudo per il
 comando `devloop`, e un file `roles-off` di un ruolo non conta e non riavvia nulla. Su un host già
 attivo: [host/migrate.md](host/migrate.md#i-ruoli-spenti-per-ordine-delloperatore-748).
+
+**Le sessioni dei ruoli all'avvio dell'host** (#926). Un riavvio dell'host chiude le sessioni tmux
+dei ruoli; il servizio, la sentinella, il watchdog e i timer ripartono da soli. Le riapre l'unità di
+root `devloop-role-boot@<progetto>.service` (`_default` senza `PROJECT`), che
+`setup-supervisor.sh` e `setup-coordinator.sh` installano con il watchdog
+(`ops/host/devloop-role-boot@.service`, una volta per host, e la drop-in del progetto
+`ops/host/role-boot-project.conf`) e **abilitano senza avviarla**: parte all'avvio dell'host, dopo
+il servizio del progetto, ed esegue `devloop --project <progetto> role boot`. Il comando, come
+`resume`:
+
+- non fa nulla se il servizio del progetto non è abilitato, durante la manutenzione o la pausa
+  (anche con i ruoli spenti), e per un ruolo fermato con `role stop`: in quei casi le sessioni
+  restano chiuse, come prima, e il comando dice nel journal come riaprirle;
+- riapre, con `ops/host/start-role.sh` del checkout dell'operatore (`ROLES_CHECKOUT`) e i
+  parametri della copia di root `WATCHDOG_OPS_DIR/params.env`, le sessioni dei ruoli accesi
+  (`[roles.supervisor]` come tabella, `[roles.coordinator]`) che non sono aperte: prima il
+  supervisore, poi il coordinatore, ciascuno aspettando il primo battito (`--startup-timeout`,
+  300 secondi). Gli avvii sono **uno per volta sull'intero host**: un progetto aspetta che
+  l'altro abbia finito (il lock `/run/devloop-role-boot.lock`);
+- accetta il checkout se è di root o dell'operatore che ha eseguito lo script di setup con sudo
+  (il suo uid, `--operator-uid` della drop-in, al posto di `SUDO_UID`), e non scrivibile dal
+  gruppo né da altri;
+- se un ruolo non scrive il primo battito (la CLI ferma su una domanda, come la fiducia in una
+  cartella nuova, o un login scaduto), **non riprova**: dice cosa fare (entrare nella sessione
+  rimasta aperta, o chiuderla e `devloop --project <progetto> role start <ruolo>`) ed esce con 2,
+  l'unità resta `failed` (`journalctl -u devloop-role-boot@<progetto>`), e il watchdog dei ruoli
+  segnala il ruolo fermo come sempre.
+
+`check-host.sh` verifica l'unità, la drop-in e che l'istanza sia abilitata. Su un host già attivo:
+[host/migrate.md](host/migrate.md#le-sessioni-dei-ruoli-allavvio-dellhost-926).
 
 **La manutenzione dell'host** (#705). Durante un passo sull'host (le sezioni di
 [host/migrate.md](host/migrate.md)) i ruoli vedrebbero il servizio fermo o fallito senza sapere che

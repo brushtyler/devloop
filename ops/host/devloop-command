@@ -1,5 +1,5 @@
 #!/bin/bash
-# devloop-shared-version: 1
+# devloop-shared-version: 2
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
@@ -68,6 +68,18 @@
 # notify, una volta per intervallo di [notify]): lo esegue ogni 5 minuti, come root, il timer
 # devloop-maintenance@<progetto>.timer (ops/host/devloop-maintenance@.timer), che setup-devloop.sh
 # installa e abilita, e che sopravvive a un riavvio; senza una manutenzione scaduta non fa nulla.
+#
+# role boot (#926): le sessioni dei ruoli all'avvio dell'host. Lo esegue, come root, l'unità
+# devloop-role-boot@<progetto> (ops/host/devloop-role-boot@.service), che setup-supervisor.sh e
+# setup-coordinator.sh installano e abilitano, ordinata dopo il servizio del progetto. Con il
+# servizio abilitato riapre, con start-role.sh del checkout dell'operatore (ROLES_CHECKOUT) e i
+# parametri della copia di root, come resume, le sessioni dei ruoli accesi ([roles.supervisor] come
+# tabella, [roles.coordinator]) che non sono aperte: prima il supervisore, poi il coordinatore,
+# ciascuno aspettando il suo primo battito (start-role.sh, --startup-timeout). Gli avvii sono uno
+# per volta sull'intero host (il lock ROLE_BOOT_LOCK). Non riapre nulla durante la manutenzione o
+# la pausa (anche con i ruoli spenti), né un ruolo fermato con role stop. Un ruolo che non parte
+# non si riprova: il comando dice cosa fare ed esce con 2, l'unità fallisce, e il watchdog dei
+# ruoli lo segnala come prima.
 #
 # I progetti sono i file params-<progetto>.env della directory dei progetti (params-_default.env
 # per l'installazione senza PROJECT), che setup-devloop.sh scrive da ops/host/devloop-command-project:
@@ -141,6 +153,9 @@ I ruoli esterni al servizio e la loro CLI (#753), come root:
                                    il progetto senza il coordinatore, o di nuovo con lui
                                    (#751): l'overlay, il servizio, la sessione e un messaggio
                                    al supervisore
+  devloop [--project NOME] role boot [--operator-uid UID]
+                                   le sessioni dei ruoli accesi all'avvio dell'host (#926):
+                                   la esegue l'unità devloop-role-boot@<progetto>
 
 Le misure temporanee (#838): pause, role stop e role disable registrano la misura nello
 state_dir, con --reason e --until (una data AAAA-MM-GG, l'ultimo giorno, o una condizione
@@ -256,6 +271,10 @@ utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 # ferma il comando, che lo dice con il comando per farlo a mano. Mai nell'overlay.
 measure_why='' measure_until=''
 author=${SUDO_USER:-root}
+# L'operatore di cui role boot (#926) accetta il checkout ROLES_CHECKOUT, oltre a root: il
+# --operator-uid della sua unità, al posto di SUDO_UID, che all'avvio dell'host non c'è. Mai
+# dall'ambiente.
+ROLES_OPERATOR_UID=''
 [[ $author =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || author=root
 
 # measure_option OPZIONE VALORE: --reason o --until, una riga di testo di al più 300 caratteri.
@@ -869,12 +888,13 @@ roles_off_now() {
 }
 
 # operator_owned PERCORSO: PERCORSO è di root o dell'operatore che esegue il comando con sudo
-# (SUDO_UID), e il gruppo e gli altri non lo scrivono: resume vi esegue start-role.sh come root
-# (#748), come l'operatore lo esegue a mano dal suo checkout.
+# (SUDO_UID; per role boot, #926, l'operatore che ha installato la sua unità, --operator-uid), e il
+# gruppo e gli altri non lo scrivono: resume vi esegue start-role.sh come root (#748), come
+# l'operatore lo esegue a mano dal suo checkout.
 operator_owned() {
-    local owner mode
+    local owner mode operator=${ROLES_OPERATOR_UID:-${SUDO_UID:-}}
     read -r owner mode < <(stat -c '%u %a' "$1" 2>/dev/null) || return 1
-    { [ "$owner" = 0 ] || { [[ ${SUDO_UID:-} =~ ^[0-9]+$ ]] && [ "$owner" = "$SUDO_UID" ]; }; } \
+    { [ "$owner" = 0 ] || { [[ $operator =~ ^[0-9]+$ ]] && [ "$owner" = "$operator" ]; }; } \
         && ! (( 8#$mode & 8#022 ))
 }
 
@@ -1581,12 +1601,94 @@ send_to() {
     printf '%s\n' "$2" | bash "$mailbox" --params "$params" send --to "$1" >/dev/null
 }
 
+# Il lock dell'host per role boot (#926): gli avvii dei ruoli all'avvio dell'host sono uno per
+# volta, per tutti i progetti.
+ROLE_BOOT_LOCK=/run/devloop-role-boot.lock
+
+# role_boot: le sessioni dei ruoli all'avvio dell'host (#926), dall'unità
+# devloop-role-boot@<progetto>, ordinata dopo il servizio del progetto. Solo con il servizio
+# abilitato; aspetta il lock dell'host (ROLE_BOOT_LOCK), poi legge gli stati di arresto: la
+# manutenzione, i ruoli spenti, la pausa (nessuna sessione), lo stop dell'operatore (non quel
+# ruolo). Riapre con start_roles, come resume, i ruoli accesi nell'overlay ([roles.<ruolo>] come
+# tabella) la cui sessione non è aperta, prima il supervisore: start-role.sh aspetta il primo
+# battito di ciascuno, al più --startup-timeout. Un ruolo che non parte non si riprova: esce con 2,
+# con cosa fare, e il watchdog dei ruoli lo segnala.
+role_boot() {
+    local role queued='' line rc retry_boot=''
+    if ! systemctl is-enabled --quiet "$SERVICE_NAME"; then
+        rnote "role boot: $SERVICE_NAME non è abilitato: le sessioni dei ruoli del progetto $project non si riaprono"
+        exit 0
+    fi
+    exec 9>>"$ROLE_BOOT_LOCK" \
+        || rdie "role boot: non apro il lock dell'host $ROLE_BOOT_LOCK: nessuna sessione dei ruoli del progetto $project riaperta; avviarle con devloop --project $project role start <ruolo>"
+    if ! flock -n 9; then
+        printf "devloop: role boot: aspetto gli avvii dei ruoli di un altro progetto dell'host (uno per volta)\n"
+        flock 9 \
+            || rdie "role boot: il lock dell'host $ROLE_BOOT_LOCK non si prende: nessuna sessione dei ruoli del progetto $project riaperta; avviarle con devloop --project $project role start <ruolo>"
+    fi
+    if maintenance_valid; then
+        rnote "role boot: il progetto $project è in manutenzione ($(maintenance_text)): le sessioni dei ruoli non si riaprono; dopo devloop --project $project maintenance end, devloop --project $project role start <ruolo>"
+        exit 0
+    fi
+    if roles_off_valid; then
+        rnote "role boot: i ruoli del progetto $project sono spenti per la pausa (pause --roles-off, dal $(utc "$r_start")): le sessioni non si riaprono; devloop --project $project resume le riavvia"
+        exit 0
+    fi
+    if pause_valid; then
+        rnote "role boot: il progetto $project è in pausa dal $(utc "$start"): le sessioni dei ruoli non si riaprono; per riaprirle, devloop --project $project role start <ruolo>"
+        exit 0
+    fi
+    for role in supervisor coordinator; do
+        line=$(overlay_tool get "$overlay" "$role") && rc=0 || rc=$?
+        case $rc in
+            # 6: la tabella c'è, senza tutte le chiavi che role switch scrive; start-role.sh
+            # legge solo kind e model, e dice se mancano.
+            0 | 6) ;;
+            4 | 5)
+                printf "devloop: role boot: il %s è spento (l'overlay non ha [roles.%s] come tabella)\n" \
+                    "$role" "$role"
+                continue
+                ;;
+            *) rdie "role boot: l'overlay $overlay: $line; nessuna sessione dei ruoli del progetto $project riaperta" ;;
+        esac
+        if stopped_valid "$role"; then
+            printf "devloop: role boot: il %s è fermato dall'operatore dalle %s (%s): la sua sessione non si riapre (devloop --project %s role start %s)\n" \
+                "$role" "$(utc "$s_at")" "$s_who" "$project" "$role"
+            continue
+        fi
+        queued="$queued $role"
+    done
+    if [ -z "$queued" ]; then
+        rnote "role boot: nessuna sessione dei ruoli del progetto $project da riaprire"
+        exit 0
+    fi
+    # Il lock resta di questo comando, non dei processi che avvia: il server tmux delle sessioni,
+    # che sopravvive, lo terrebbe per sempre, e gli altri progetti aspetterebbero.
+    # shellcheck disable=SC2086  # i ruoli, separati da spazi
+    start_roles $queued 9>&-
+    if [ -n "$failed" ]; then
+        for role in $failed; do
+            retry_boot="$retry_boot
+  devloop --project $project role start $role"
+        done
+        rdie "role boot: le sessioni di$failed del progetto $project non sono ripartite all'avvio dell'host, e non si riprovano da sole: il watchdog dei ruoli le segnala. Il motivo è sopra (start-role.sh dice dove si è fermata la CLI: per esempio la domanda di fiducia di una cartella nuova, o un login scaduto). Togliere la causa: entrare nella sessione rimasta aperta e rispondere alla CLI, oppure chiuderla e riavviare il ruolo:$retry_boot"
+    fi
+    rnote "role boot: sessioni dei ruoli del progetto $project avviate o già aperte:$queued"
+    exit 0
+}
+
 if [ "$1" = role ]; then
     action=${2:-}
     [ $# -lt 2 ] || shift 2
-    target='' cli='' model='' provider='' dry=0
+    target='' cli='' model='' provider='' dry=0 operator_uid=''
     while [ $# -gt 0 ]; do
         case $1 in
+            --operator-uid)
+                [ $# -ge 2 ] || die "$1 vuole un valore"
+                [[ $2 =~ ^[0-9]{1,10}$ ]] || die "--operator-uid vuole un uid numerico: '$2'"
+                operator_uid=$2
+                shift 2
+                ;;
             --cli | --model | --provider)
                 [ $# -ge 2 ] || die "$1 vuole un valore"
                 case $1 in
@@ -1636,9 +1738,15 @@ if [ "$1" = role ]; then
                     || die 'role enable vuole --cli e --model insieme, o nessuno dei due (la tabella dell'"'"'ultima copia dell'"'"'overlay)'
             fi
             ;;
-        '') die 'role vuole status, start, stop, switch, disable o enable (devloop --help)' ;;
-        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, disable o enable)" ;;
+        boot)
+            [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] \
+                || die 'role boot vuole solo --operator-uid'
+            ROLES_OPERATOR_UID=$operator_uid
+            ;;
+        '') die 'role vuole status, start, stop, switch, disable, enable o boot (devloop --help)' ;;
+        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, disable, enable o boot)" ;;
     esac
+    [ -z "$operator_uid" ] || [ "$action" = boot ] || die '--operator-uid vale solo per role boot'
     if [ -n "$measure_why$measure_until" ] && [ "$action" != stop ] && [ "$action" != disable ]; then
         die "role $action non vuole --reason né --until: valgono per role stop e role disable, le misure temporanee (#838)"
     fi
@@ -1691,6 +1799,8 @@ if [ "$1" = role ]; then
     [[ $STATE_PATH =~ ^/[A-Za-z0-9._/-]+$ ]] \
         || die "$file: manca STATE_PATH, o non è valido, che role $action usa: rieseguire setup-devloop.sh (ops/host/migrate.md, \"$ROLE_SECTION\")"
     overlay=$STATE_PATH/config.local.toml
+
+    [ "$action" != boot ] || role_boot
 
     if [ "$action" = status ]; then
         for role in supervisor coordinator; do

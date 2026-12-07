@@ -1,0 +1,28 @@
+# Unità template delle sessioni dei ruoli all'avvio dell'host (ops/host/devloop-role-boot@.service,
+# #926). L'istanza è il progetto: devloop-role-boot@<progetto> (_default senza PROJECT), come il
+# watchdog e la sentinella dei ruoli. Esegue come root `devloop --project <progetto> role boot`
+# (ops/host/devloop-command): con il servizio del progetto abilitato riapre, con start-role.sh, le
+# sessioni tmux dei ruoli accesi che un riavvio ha chiuso, salvo la manutenzione, la pausa (anche
+# con i ruoli spenti) e un ruolo fermato dall'operatore. setup-supervisor.sh e setup-coordinator.sh
+# la installano in SYSTEMD_DIR, una volta per host, con il watchdog, e i parametri del progetto
+# (l'ordine dopo il suo servizio, il comando) in una drop-in della sua istanza,
+# SYSTEMD_DIR/devloop-role-boot@<progetto>.service.d/project.conf (ops/host/role-boot-project.conf);
+# la abilitano senza avviarla: parte all'avvio dell'host. Un'istanza senza drop-in non parte:
+# manca ExecStart.
+[Unit]
+Description=devloop role sessions at boot (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# Attiva appena il comando parte: l'avvio dell'host non aspetta i primi battiti dei ruoli, che
+# il comando aspetta uno per volta sull'intero host. Un ruolo che non parte fa uscire il comando
+# con un errore e l'unità resta nello stato failed: nessun nuovo tentativo (niente Restart=).
+Type=exec
+RemainAfterExit=yes
+# Il server tmux delle sessioni nasce nel gruppo di processi dell'unità: alla fine del comando,
+# riuscito o no, systemd non lo termina, e le sessioni restano aperte.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
