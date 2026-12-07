@@ -2120,7 +2120,9 @@ versione più recente, come in un rollback (#733). Un progetto a un tag più vec
 comando più nuovo, e `check-host.sh` dal checkout del tag lo dice con un avviso. Un tag di prima di
 #916 non ha questa protezione: non si esegue il setup da un tag più vecchio della copia
 installata, o, se è stato eseguito, si riesegue subito dopo `setup-devloop.sh` dal checkout più
-nuovo dell'host ([host/migrate.md](host/migrate.md#le-versioni-dei-file-condivisi-dellhost-916)).
+nuovo dell'host con `--replace-newer`, perché il setup del tag lascia i tre file senza la riga
+della versione e senza l'opzione restano com'è
+([host/migrate.md](host/migrate.md#le-versioni-dei-file-condivisi-dellhost-916)).
 
 **devloop nel repository gestito**, come il repository di devloop stesso (il progetto devloop):
 

@@ -4753,9 +4753,11 @@ state_dir = "/var/lib/devloop/widget"
   `# devloop-shared-version: N`, a positive integer raised at each change of the file; the setup
   compares the installed number with its checkout's and keeps an installed file that is newer, or
   has no readable version, with a warning, also with `--dry-run`. `--replace-newer` replaces it,
-  only to take the newer version off the host, as in a rollback (#733). The project at an older tag
-  then runs with the newer command, and `check-host.sh` from its checkout warns. A tag from before
-  #916 has no such protection: the steps are in
+  only to take the installed version off the host, as in a rollback (#733). The project at an older
+  tag then runs with the newer command, and `check-host.sh` from its checkout warns. A tag from
+  before #916 has no such protection and leaves the three files without the version line: right
+  after its setup, the setup from the newest checkout of the host restores them with
+  `--replace-newer`, since without it the files stay as they are. The steps are in
   [Le versioni dei file condivisi dell'host](../../ops/host/migrate.md#le-versioni-dei-file-condivisi-dellhost-916).
 
 The facts of the project (`test_cmd`, `[docs.map]`, …) and the restrictions it adds go in the

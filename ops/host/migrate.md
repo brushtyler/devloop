@@ -2638,18 +2638,38 @@ dal file installato e dal modello del checkout da cui gira, e confronta i due nu
 il progetto a un tag usa il comando più nuovo, che resta compatibile con i tag ancora serviti, e
 l'avviso non è un errore.
 
-**Quando usare `--replace-newer`.** Solo per togliere dall'host la versione più recente: una
-volta, con il passo qui sotto, per i file installati prima di #916, che non hanno la riga; o in un
-rollback che deve rimettere il comando o le unità di prima (come quello di #733), sapendo che gli
-altri progetti dell'host gireranno con quella versione. Mai per il setup di un progetto a un tag
-più vecchio: il progetto usa il comando più nuovo.
+**Quando usare `--replace-newer`.** Solo per togliere dall'host la versione installata, quando è
+più recente o non si legge: una volta, con il passo qui sotto, per i file installati prima di
+#916, che non hanno la riga; dal checkout più nuovo dell'host, dopo il setup da un tag di prima di
+#916 (qui sotto), che lascia i tre file senza la riga; o in un rollback che deve rimettere il
+comando o le unità di prima (come quello di #733), sapendo che gli altri progetti dell'host
+gireranno con quella versione. Mai per il setup di un progetto a un tag più vecchio: il progetto
+usa il comando più nuovo.
 
 **Un tag di prima di #916** (il suo `ops/host/migrate.md` non ha questa sezione) non ha la
-protezione: il suo setup sostituisce i tre file con le sue versioni anche se quelle installate
-sono più recenti. Non si esegue il setup da un tag più vecchio della copia installata; se è stato
-eseguito, o se la [procedura del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) lo
-richiede, subito dopo si riesegue `setup-devloop.sh` dal checkout più nuovo dell'host, con i
-parametri del suo progetto, che rimette le versioni più recenti.
+protezione: il suo setup sostituisce i tre file con le sue versioni, senza la riga della
+versione, anche se quelle installate sono più recenti. Non si esegue il setup da un tag più
+vecchio della copia installata; se è stato eseguito, o se la [procedura del
+tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) lo richiede, subito dopo si rimettono le
+versioni più recenti con `setup-devloop.sh` dal checkout più nuovo dell'host, con i parametri del
+suo progetto e **con `--replace-newer`**: senza l'opzione quel setup lascia i tre file senza la
+riga com'è, con una riga `ATTENZIONE`, e l'host resta con i file del tag. Prima con `--dry-run` e
+senza l'opzione: per i tre file le sole righe `ATTENZIONE` sono `… non ha una versione leggibile
+…`. Una riga `ATTENZIONE: … ha la versione N, più recente …` vuol dire che il checkout non è il
+più nuovo dell'host: ci si ferma e si chiede all'operatore. Poi con `--replace-newer`, prima con
+`--dry-run` (l'output dice `lo sostituisce con quello di questo checkout (--replace-newer)` per i
+tre file), e infine un setup con `--dry-run` senza l'opzione, che non dà più nessuna riga
+`ATTENZIONE` per i tre file:
+
+```bash
+sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri> --replace-newer --dry-run
+sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri> --replace-newer
+sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+```
+
+Il setup ordinario di un progetto al suo tag resta senza l'opzione: `--replace-newer` serve solo a
+questo ripristino, dal checkout più nuovo dell'host.
 
 Il passo è uno per host, non per progetto. Il comando `devloop` dell'host è una copia di root, che
 il pin non cambia. Nessuna chiave nuova dell'overlay né del file del progetto, nessun sudoers e
@@ -6054,14 +6074,17 @@ progetti: il setup dal checkout del tag non li sostituisce con una versione più
 installata, li lascia con una riga `ATTENZIONE` e prosegue, e `check-host.sh` del passo 4 lo dice
 con un avviso. Le versioni sono la riga `# devloop-shared-version: N` di ciascun file, confrontate
 come numeri ([Le versioni dei file condivisi dell'host
-(#916)](#le-versioni-dei-file-condivisi-dellhost-916)). La procedura non usa `--replace-newer`,
-che serve solo a togliere dall'host la versione più recente, come in un rollback che la deve
-togliere (#733). Un `<tag nuovo>` senza #916 (`git -C <checkout> show '<tag
+(#916)](#le-versioni-dei-file-condivisi-dellhost-916)). Il setup dal checkout del tag non usa
+`--replace-newer`, che serve solo a togliere dall'host la versione installata, come in un rollback
+che la deve togliere (#733). Un `<tag nuovo>` senza #916 (`git -C <checkout> show '<tag
 nuovo>:ops/host/migrate.md' | grep -F '(#916)'` non stampa nulla) non ha questa protezione: se i
 file installati hanno la riga della versione, cioè vengono da un checkout più nuovo, subito dopo
 il suo setup del passo 3 si riesegue `setup-devloop.sh` dal checkout più nuovo dell'host, con i
-parametri del suo progetto, che rimette le versioni più recenti; lo stesso nel rollback, con il
-setup del tag di prima.
+parametri del suo progetto e con `--replace-newer`, che rimette le versioni più recenti: il setup
+del tag lascia i tre file senza la riga, e senza l'opzione il checkout più nuovo li conserva con
+un avviso. I comandi, con i controlli prima e dopo, sono in [Un tag di prima di
+#916](#le-versioni-dei-file-condivisi-dellhost-916); lo stesso nel rollback, con il setup del tag
+di prima.
 
 **Le sezioni da eseguire, prima del passo 1 (#730).** Sono i titoli `## ` di questo file nel tag
 nuovo che il tag di prima non ha, nell'ordine del file; il messaggio del tag nuovo li elenca già

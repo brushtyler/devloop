@@ -2244,10 +2244,14 @@ class TagUpgradeGuideTests(unittest.TestCase):
                        '`# devloop-shared-version: N`', 'confrontate come numeri',
                        '`--replace-newer`', '(#733)', 'Un `<tag nuovo>` senza #916',
                        'subito dopo il suo setup del passo 3 si riesegue `setup-devloop.sh` dal '
-                       'checkout più nuovo dell\'host',
+                       'checkout più nuovo dell\'host, con i parametri del suo progetto e con '
+                       '`--replace-newer`',
+                       'senza l\'opzione il checkout più nuovo li conserva con un avviso',
+                       'Il setup dal checkout del tag non usa `--replace-newer`',
                        '(#le-versioni-dei-file-condivisi-dellhost-916)'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, before)
+        self.assertNotIn('La procedura non usa `--replace-newer`', before)
         shared = ' '.join(RootStepsGuideTests().section(
             "## Le versioni dei file condivisi dell'host (#916)").split())
         for phrase in ('parte da 1 e cresce di 1 a ogni cambio del file',
@@ -2260,6 +2264,30 @@ class TagUpgradeGuideTests(unittest.TestCase):
                        'check-host.sh --params <parametri> --no-apps', 'maintenance end'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, shared)
+        # The recovery after the setup from a tag from before #916, which leaves the three files
+        # without the version line: from the newest checkout, with --replace-newer, which the
+        # setup needs to replace a file without a readable version.
+        tag = shared[shared.index('**Un tag di prima di #916**'):
+                     shared.index('Il passo è uno per host')]
+        recovery = ['senza la riga della versione',
+                    'dal checkout più nuovo dell\'host, con i parametri del suo progetto e **con '
+                    '`--replace-newer`**',
+                    '`ATTENZIONE` sono `… non ha una versione leggibile …`',
+                    'ci si ferma e si chiede all\'operatore',
+                    'non dà più nessuna riga `ATTENZIONE` per i tre file',
+                    'setup-devloop.sh --params <parametri> --dry-run sudo',
+                    'setup-devloop.sh --params <parametri> --replace-newer --dry-run',
+                    'setup-devloop.sh --params <parametri> --replace-newer sudo',
+                    '--replace-newer sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh '
+                    '--params <parametri> --dry-run ```',
+                    'Il setup ordinario di un progetto al suo tag resta senza l\'opzione']
+        positions = [tag.index(phrase) for phrase in recovery]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('dopo il setup da un tag di prima di #916',
+                      shared[shared.index('**Quando usare `--replace-newer`.**'):])
+        readme = ' '.join((ROOT / 'ops/README.md').read_text(encoding='utf-8').split())
+        self.assertIn('si riesegue subito dopo `setup-devloop.sh` dal checkout più nuovo '
+                      'dell\'host con `--replace-newer`', readme)
 
     def test_the_sections_are_listed_before_step_1_for_the_maintenance(self):
         # #730: the maintenance opens with the titles of the sections (#705), so the command that
@@ -8276,6 +8304,52 @@ echo "avvisi: $WARNINGS"
                               'checkout (--replace-newer)\n', out)
                 self.assertEqual(self.dest.read_text(), model)
 
+    OLD_SETUP = '''
+. "$OPS_LIB"
+OPS_DIR=$1
+DRY_RUN=0
+OPS_TEMPLATE_VARS=''
+put_template "$2" 644 "$3" shared
+'''
+
+    def test_after_a_setup_without_versions_replace_newer_restores_the_newest(self):
+        # #916, the setup from a tag from before #916: its put_template replaces the installed
+        # file, which has a version, with the model of the tag, without one. The setup from the
+        # newest checkout then keeps it with a warning, and restores its model only with
+        # --replace-newer, as ops/host/migrate.md says.
+        model = self.model(2)
+        self.assertIn('scritto\n', self.put())
+        self.assertEqual(self.dest.read_text(), model)
+        old = self.tmp / 'old'
+        (old / 'ops/host').mkdir(parents=True)
+        (old / 'ops/host/shared').write_text(self.text(None, 'dal tag'))
+        env = dict(os.environ, OPS_LIB=str(OPS / 'lib.sh'), LC_ALL='C.UTF-8')
+        done = subprocess.run([BASH, '-c', self.OLD_SETUP, 'old-setup-test', str(old / 'ops'),
+                               str(self.dest), ME], capture_output=True, text=True, env=env,
+                              timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        tagged = self.dest.read_text()
+        self.assertEqual(tagged, self.text(None, 'dal tag'))
+        why = ('non ha una versione leggibile (la riga # devloop-shared-version: N), '
+               'ops/host/shared di questo checkout ha la 2')
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                self.kept(self.put(dry_run=dry_run), why)
+                self.assertEqual(self.dest.read_text(), tagged)
+        said = (f'  {self.dest} {why}: lo sostituisce con quello di questo checkout '
+                '(--replace-newer)\n')
+        out = self.put(dry_run=True, replace=True)
+        self.assertIn(said, out)
+        self.assertEqual(self.dest.read_text(), tagged)
+        out = self.put(replace=True)
+        self.assertIn(said, out)
+        self.assertIn('scritto\n', out)
+        self.assertEqual(self.dest.read_text(), model)
+        # The last setup without the option: no warning any more.
+        out = self.put()
+        self.assertIn(f'  ok: {self.dest} è già aggiornato\n', out)
+        self.assertIn('avvisi: 0\n', out)
+
     def test_an_equal_or_older_version_is_replaced_as_before(self):
         # As put_template: a different content is written, the same one is left, no warning.
         model = self.model(10)
@@ -8375,6 +8449,30 @@ class SharedFileVersionTests(OpsTestCase):
                               '(--replace-newer)\n', out)
                 self.assertIn(f'[dry-run] scriverebbe {path} (mode', out)
                 self.assertNotIn(f'ATTENZIONE: {path} ', out)
+
+    def test_files_without_the_version_line_stay_until_replace_newer(self):
+        # #916: the three files as the setup from a tag from before #916 leaves them, without the
+        # version line. The setup from this checkout keeps them with a warning each, and replaces
+        # them only with --replace-newer: the recovery of ops/host/migrate.md.
+        for path, model in self.files().items():
+            self.install(path, model)
+            path.write_text(re.sub(r'(?m)^# devloop-shared-version: \d+\n', '',
+                                   path.read_text()))
+        out = self.setup()
+        replaced = self.setup('--replace-newer')
+        for path, model in self.files().items():
+            version = self.VERSIONS[model][0]
+            why = (f'{path} non ha una versione leggibile (la riga # devloop-shared-version: N), '
+                   f'ops/host/{model} di questo checkout ha la {version}')
+            with self.subTest(file=model):
+                self.assertIn(f'  ATTENZIONE: {why}: lo lascia com\'è e prosegue; per '
+                              'sostituirlo, --replace-newer', out)
+                self.assertNotIn(f'scriverebbe {path} ', out)
+                self.assertIn(f'  {why}: lo sostituisce con quello di questo checkout '
+                              '(--replace-newer)\n', replaced)
+                self.assertIn(f'[dry-run] scriverebbe {path} (mode', replaced)
+                self.assertNotIn(f'ATTENZIONE: {path} ', replaced)
+        self.assertIn('==> Fatto', out)
 
     def test_an_equal_version_behaves_as_before(self):
         for path, model in self.files().items():
