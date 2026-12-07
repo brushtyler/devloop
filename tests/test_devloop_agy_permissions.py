@@ -780,6 +780,73 @@ class PermissionRetryTests(unittest.TestCase):
                 self.assertNotIn('retrying once', log)
 
 
+# The stops of the review turns of agy on 2026-12-06 (#913): agy names the permission on stderr,
+# but neither its envelope nor its stderr says what it wanted to write.
+WRITE_JETSKI = ('jetski: no output produced — a tool required the "write_file" permission that '
+                'headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under '
+                'permissions.allow in settings.json (e.g. write_file(<target>)).')
+WRITE_ENVELOPE = '{"status":"SUCCESS","response":"","num_turns":1}'
+# The same stop, had agy listed the denied write with its path, as it does for a read (#180).
+WRITE_TARGET = '{"action":"write_file","display_name":"Write","path":"/tmp/review-notes.md"}'
+WRITE_LISTED = ('{"status":"SUCCESS","response":"","num_turns":1,"denied_actions":'
+                f'[{WRITE_TARGET}]}}')
+
+
+class WriteDeniedTests(unittest.TestCase):
+    """#913: a review turn agy ends on a denied ``write_file``. devloop records the target in
+    its log line and the turn's log whenever agy's JSON reports it, and says ``target not
+    reported by agy`` when, as on 2026-12-06, agy reports none."""
+
+    def tick(self, cli):
+        self.gh, self.logs = FakeGH(), []
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Dispatcher(CFG, self.gh, FakeWS(), agents.AgentRunner(tmp, 10, run=cli),
+                           log=self.logs.append)
+            p = pr()
+            p.meta['reviewer'] = 'agy'
+            self.gh.labels[100] = set(p.labels)
+            d.snapshot = lambda: Snapshot([p], [], [])
+            self.assertEqual(d.tick(), [Action('review', 100)])
+            self.turn_logs = '\n'.join(f.read_text(encoding='utf-8')
+                                       for f in sorted(Path(tmp).glob('*.log')))
+        return '\n'.join(self.logs)
+
+    def test_the_runner_finds_no_target_in_the_stop_of_2026_12_06(self):
+        cli = FakeCLI(gemini_4_neon_high=(0, WRITE_ENVELOPE, WRITE_JETSKI))
+        with tempfile.TemporaryDirectory() as tmp, \
+                self.assertRaises(agents.PermissionDenied) as ctx:
+            agents.AgentRunner(tmp, 10, run=cli).run(CFG.agent('agy'), 'review', 'p', 'review',
+                                                     tmp, 'pr-1')
+        exc = ctx.exception
+        self.assertEqual((exc.permission, exc.target, exc.command), ('write_file', None, None))
+        self.assertEqual(exc.denied(), 'target not reported by agy')
+        # The placeholder of agy's hint is not taken for a target.
+        self.assertNotIn('<target>', exc.denied())
+
+    def test_without_a_target_the_log_says_so_and_the_retry_runs(self):
+        cli = SequenceCLI(gemini_4_neon_high=[(0, WRITE_ENVELOPE, WRITE_JETSKI)])
+        log = self.tick(cli)
+        self.assertEqual(cli.models(), [NEON, NEON])
+        self.assertIn(f'agy: model {NEON} denied the "write_file" permission '
+                      '(target not reported by agy); retrying once', log)
+        self.assertIn('denied the `write_file` permission (target not reported by agy)',
+                      cli.calls[1][1])
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        # The turn's log keeps all that agy wrote, for whoever looks for the target.
+        self.assertIn(f'--- stdout\n{WRITE_ENVELOPE}\n--- stderr\n{WRITE_JETSKI}',
+                      self.turn_logs)
+
+    def test_a_target_agy_reports_is_in_the_log_line_and_the_retry(self):
+        cli = SequenceCLI(gemini_4_neon_high=[(0, WRITE_LISTED, WRITE_JETSKI)])
+        log = self.tick(cli)
+        self.assertEqual(cli.models(), [NEON, NEON])
+        self.assertIn(f'agy: model {NEON} denied the "write_file" permission ({WRITE_TARGET}); '
+                      'retrying once', log)
+        self.assertIn(f'denied the `write_file` permission (target {WRITE_TARGET})',
+                      cli.calls[1][1])
+        self.assertIn(WRITE_LISTED, self.turn_logs)
+
+
 class PreflightPermissionRetryTests(unittest.TestCase):
     """The readiness check run by agy gets the same single retry on a denied permission (#180)."""
 
