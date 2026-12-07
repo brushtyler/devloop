@@ -1061,6 +1061,33 @@ class StreamJsonTests(unittest.TestCase):
         self.assertEqual(self.run_turn(out), self.run_turn(''))
         self.assertEqual(agents.no_output_reason('agy', out, ''), 'no output')
 
+    def test_the_reference_describes_the_stream_and_the_origin_of_the_target(self):
+        """#920: the section on agy's permissions says that agy runs with stream-json, that the
+        verdict and the rest come from the ``result`` of the last ``result`` event, and that the
+        target of a denial comes from the ``step_update`` of the denied tool, ``Path`` included."""
+        text = (Path(__file__).resolve().parents[1] / 'docs/devloop/reference.md').read_text(
+            encoding='utf-8')
+        start = text.index('\n### agy permissions\n')
+        section = ' '.join(text[start:text.index('\n#', start + 1)].split())
+        for part in ('devloop runs agy with `--output-format stream-json` (#920)',
+                     'then a `step_update` for each step (for a tool, `tool_name`, its '
+                     '`tool_info.parameters`, such as `Path` for `write_file` or `CommandLine` '
+                     'for `run_command`',
+                     'devloop reads the `result` of the last `result` event as it read the '
+                     'envelope of `--output-format json`, which holds the same fields',
+                     'A stream with no `result` event reads as an empty stdout',
+                     'The `step_update` events are read only for the target of a denied '
+                     'permission',
+                     'that step is the last `step_update` of a tool in state `ERROR`',
+                     'Without such a step, the target is the last action agy\'s JSON lists in '
+                     '`denied_actions`, or `target not reported by agy` when there is none',
+                     'devloop takes it then from the `CommandLine` of the denied step (#920)',
+                     'Since #920 the target, with its `Path`, comes from the `step_update` of '
+                     'the `write_file`; a stream without one still logs `target not reported by '
+                     'agy`'):
+            with self.subTest(part=part):
+                self.assertIn(part, section)
+
 
 class PreflightPermissionRetryTests(unittest.TestCase):
     """The readiness check run by agy gets the same single retry on a denied permission (#180)."""
