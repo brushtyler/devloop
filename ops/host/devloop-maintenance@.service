@@ -13,6 +13,11 @@
 # fine passata (devloop notify, una volta per intervallo) e, durante la pausa, il riepilogo di
 # [report] issue, al più ogni [report] interval minuti. Il "-" ne ignora l'esito: un errore (una
 # copia fissata di prima di #838) non toglie l'avviso della manutenzione.
+#
+# La riga devloop-shared-version (#916) è la versione di questo file: cresce di 1 a ogni cambio,
+# e setup-devloop.sh non sostituisce un'unità installata con una versione più alta, salvo con
+# --replace-newer.
+# devloop-shared-version: 1
 [Unit]
 Description=devloop maintenance of the host, notice of its expiry (%i)
 

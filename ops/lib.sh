@@ -17,6 +17,9 @@ PARAMS_FILE="$OPS_DIR/params.env"
 OPS_SHIFT=1
 FAILURES=0
 WARNINGS=0
+# --replace-newer di setup-devloop.sh (#916): put_shared_template sostituisce anche un file
+# condiviso dell'host più recente di quello del checkout, o senza una versione leggibile.
+OPS_REPLACE_NEWER=0
 
 # La piattaforma su cui gli script sono stati verificati.
 VERIFIED_ID=ubuntu
@@ -1772,6 +1775,53 @@ put_template() {
     local content
     content=$(render "$OPS_DIR/host/$4") || die "non riesco a comporre $4 per $1"
     put_file "$1" "$2" "$3" "$content" "$OPS_DIR/host/$4"
+}
+
+# La versione di un file condiviso fra i progetti dell'host (#916): il comando devloop dell'host
+# (ops/host/devloop-command) e le due unità della manutenzione (devloop-maintenance@.service e
+# .timer) hanno ciascuno la riga `# devloop-shared-version: N`, un intero positivo che parte da 1
+# e cresce a ogni cambio del file. Il setup da un checkout più vecchio non li sostituisce.
+OPS_SHARED_VERSION_RE='^# devloop-shared-version: ([1-9][0-9]{0,8})$'
+
+# ops_shared_version FILE: la versione di FILE, dalla prima riga `# devloop-shared-version: `;
+# 1, senza stampare nulla, se FILE non si legge, non ha la riga o la riga non è una versione.
+ops_shared_version() {
+    local line
+    [ -f "$1" ] && [ -r "$1" ] || return 1
+    line=$(grep -m 1 -e '^# devloop-shared-version: ' "$1" 2>/dev/null) || return 1
+    [[ $line =~ $OPS_SHARED_VERSION_RE ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# put_shared_template DEST MODE OWNER MODELLO: put_template di un file condiviso fra i progetti
+# dell'host (#916). Un DEST assente, o con una versione uguale o più vecchia di quella del
+# MODELLO di questo checkout, si scrive come con put_template. Un DEST con una versione più
+# recente, o senza una versione leggibile, si lascia com'è con un avviso, e torna 1 come un file
+# già aggiornato; con --replace-newer (OPS_REPLACE_NEWER=1) si sostituisce, e l'output lo dice.
+# Il verdetto è lo stesso con --dry-run.
+put_shared_template() {
+    local dest=$1 model=$4 installed source why
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+        put_template "$@"
+        return
+    fi
+    source=$(ops_shared_version "$OPS_DIR/host/$model") || source=0
+    if installed=$(ops_shared_version "$dest"); then
+        if ((installed <= source)); then
+            put_template "$@"
+            return
+        fi
+        why="ha la versione $installed, più recente della $source di ops/host/$model di questo checkout"
+    else
+        why="non ha una versione leggibile (la riga # devloop-shared-version: N), ops/host/$model di questo checkout ha la $source"
+    fi
+    if [ "$OPS_REPLACE_NEWER" = 1 ]; then
+        say "  $dest $why: lo sostituisce con quello di questo checkout (--replace-newer)"
+        put_template "$@"
+        return
+    fi
+    warn "$dest $why: lo lascia com'è e prosegue; per sostituirlo, --replace-newer (ops/host/migrate.md, «Le versioni dei file condivisi dell'host (#916)»)"
+    return 1
 }
 
 # Il registro dell'installazione (#740), INSTALL_RECORD: una riga per file installato, con i campi

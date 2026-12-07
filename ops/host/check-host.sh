@@ -1365,12 +1365,25 @@ else
 fi
 
 step "Servizio $SERVICE_NAME"
+# shared_newer FILE MODELLO (#916): avvisa se FILE, condiviso fra i progetti dell'host, ha una
+# versione più recente di ops/host/MODELLO di questo checkout, che il setup da qui conserva; 1,
+# senza avvisi, se non la ha (o FILE non ha una versione leggibile).
+shared_newer() {
+    local installed source
+    installed=$(ops_shared_version "$1") || return 1
+    source=$(ops_shared_version "$OPS_DIR/host/$2") || source=0
+    ((installed > source)) || return 1
+    warn "$1 è più recente di ops/host/$2 di questo checkout (versione $installed, il checkout ha la $source): viene da un checkout più nuovo, e il setup da questo lo conserva (#916)"
+}
+
 check_unit() {
     local file=$1 template=$2
     if [ ! -f "$file" ]; then
         fail "$file non esiste (setup-devloop.sh)"
     elif cmp -s "$file" <(render "$OPS_DIR/host/$template"); then
         ok "$file coincide con ops/host/$template"
+    elif shared_newer "$file" "$template"; then
+        :
     else
         warn "$file è diverso da ops/host/$template con questi parametri"
     fi
@@ -1476,6 +1489,8 @@ check_generated() {
     [ "$actual" = "$mode root" ] || fail "$file è $actual, deve essere $mode root (setup-devloop.sh)"
     if cmp -s "$file" <(render "$OPS_DIR/host/$template"); then
         ok "$file coincide con ops/host/$template"
+    elif shared_newer "$file" "$template"; then
+        :
     else
         warn "$file è diverso da ops/host/$template con questi parametri: rieseguire setup-devloop.sh"
     fi

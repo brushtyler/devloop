@@ -2234,6 +2234,33 @@ class TagUpgradeGuideTests(unittest.TestCase):
         positions = [section.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
 
+    def test_the_shared_files_of_the_host_are_described(self):
+        # #916: the procedure of the tag says that its setup keeps the newer devloop command and
+        # units of the maintenance, how the versions compare, when --replace-newer serves, and
+        # what to do with a tag from before #916; the section of the one-time step has them too.
+        section = ' '.join(self.section().split())
+        before = section[:section.index('1. **Fermare il loop**')]
+        for phrase in ("**Il comando dell'host e le unità della manutenzione (#916).**",
+                       '`# devloop-shared-version: N`', 'confrontate come numeri',
+                       '`--replace-newer`', '(#733)', 'Un `<tag nuovo>` senza #916',
+                       'subito dopo il suo setup del passo 3 si riesegue `setup-devloop.sh` dal '
+                       'checkout più nuovo dell\'host',
+                       '(#le-versioni-dei-file-condivisi-dellhost-916)'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, before)
+        shared = ' '.join(RootStepsGuideTests().section(
+            "## Le versioni dei file condivisi dell'host (#916)").split())
+        for phrase in ('parte da 1 e cresce di 1 a ogni cambio del file',
+                       'un file assente si installa',
+                       'una versione installata uguale o più vecchia si tratta come prima',
+                       'Il verdetto è lo stesso con `--dry-run`',
+                       '**Quando usare `--replace-newer`.**',
+                       'Non si esegue il setup da un tag più vecchio della copia installata',
+                       'setup-devloop.sh --params <parametri> --replace-newer',
+                       'check-host.sh --params <parametri> --no-apps', 'maintenance end'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, shared)
+
     def test_the_sections_are_listed_before_step_1_for_the_maintenance(self):
         # #730: the maintenance opens with the titles of the sections (#705), so the command that
         # lists them runs before the service stops, with the checkout of the new tag ready.
@@ -5842,6 +5869,31 @@ esac''')
                         'exec "$(dirname "$0")/id-fake" "$@"')
         return self.run_script(script, *args)
 
+    def test_setup_project_passes_replace_newer_to_setup_devloop(self):
+        # #916: the devloop command installed newer than this checkout stays, and
+        # setup-project.sh --replace-newer passes the option to setup-devloop.sh only.
+        params = self.devloop_project()
+        command = self.tmp / 'bin-root/devloop'
+        command.parent.mkdir()
+        text = render('host/devloop-command',
+                      {'DEVLOOP_PROJECTS_DIR': str(self.tmp / 'etc-devloop/projects')})
+        command.write_text(re.sub(r'(?m)^# devloop-shared-version: (\d+)$',
+                                  lambda m: f'# devloop-shared-version: {int(m[1]) + 1}', text))
+        outs = {}
+        for args in ((), ('--replace-newer',)):
+            with self.subTest(args=args):
+                done = self.run_script('host/setup-project.sh', '--dry-run', '--params',
+                                       str(params), *args)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                outs[args] = done.stdout
+        self.assertIn(f'  ATTENZIONE: {command} ha la versione', outs[()])
+        self.assertNotIn(f'scriverebbe {command} ', outs[()])
+        replaced = outs[('--replace-newer',)]
+        self.assertIn('lo sostituisce con quello di questo checkout (--replace-newer)', replaced)
+        self.assertIn(f'[dry-run] scriverebbe {command} (mode', replaced)
+        self.assertNotIn(f'ATTENZIONE: {command} ', replaced)
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_setup_project_runs_every_dry_run_first_in_order(self):
         # #643: one script for a project: the dry runs of setup-devloop.sh, setup-agent-user.sh,
         # setup-supervisor.sh and, with the coordinator, setup-coordinator.sh, in this order,
@@ -8125,6 +8177,222 @@ echo dopo
         self.assertFalse(dest.exists())
 
 
+class PutSharedTemplateTests(unittest.TestCase):
+    """put_shared_template of ops/lib.sh (#916), for real on temporary files: a file shared by
+    the projects of the host is not replaced with an older version than the installed one, nor
+    when the installed one has no readable version, unless with --replace-newer. The checkout is
+    a temporary OPS_DIR whose model ``shared`` has the version of each test."""
+
+    SCRIPT = '''
+. "$OPS_LIB"
+OPS_DIR=$1
+DRY_RUN=$3
+OPS_REPLACE_NEWER=$4
+OPS_TEMPLATE_VARS=''
+if put_shared_template "$2" 644 "$5" shared; then echo scritto; else echo lasciato; fi
+echo "avvisi: $WARNINGS"
+'''
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='ops-put-shared-'))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        (self.tmp / 'ops/host').mkdir(parents=True)
+        self.dest = self.tmp / 'installed'
+
+    @staticmethod
+    def text(version, body):
+        line = '' if version is None else f'# devloop-shared-version: {version}\n'
+        return f'# un file condiviso\n{line}{body}\n'
+
+    def model(self, version):
+        """The model of the checkout, with ``version`` (None: no version line)."""
+        text = self.text(version, 'dal checkout')
+        (self.tmp / 'ops/host/shared').write_text(text)
+        return text
+
+    def install(self, version, body='installato'):
+        self.dest.write_text(self.text(version, body))
+        return self.dest.read_text()
+
+    def put(self, dry_run=False, replace=False):
+        env = dict(os.environ, OPS_LIB=str(OPS / 'lib.sh'), LC_ALL='C.UTF-8')
+        done = subprocess.run([BASH, '-c', self.SCRIPT, 'put-shared-test', str(self.tmp / 'ops'),
+                               str(self.dest), '1' if dry_run else '0', '1' if replace else '0',
+                               ME], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def kept(self, out, why):
+        self.assertIn('lasciato\n', out)
+        self.assertIn('avvisi: 1\n', out)
+        self.assertIn(f'  ATTENZIONE: {self.dest} {why}: lo lascia com\'è e prosegue; per '
+                      'sostituirlo, --replace-newer (ops/host/migrate.md, «Le versioni dei file '
+                      'condivisi dell\'host (#916)»)\n', out)
+        self.assertNotIn('scriverebbe', out)
+
+    def test_an_installed_version_newer_than_the_checkout_stays_with_a_warning(self):
+        self.model(2)
+        installed = self.install(3)
+        why = 'ha la versione 3, più recente della 2 di ops/host/shared di questo checkout'
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                self.kept(self.put(dry_run=dry_run), why)
+                self.assertEqual(self.dest.read_text(), installed)
+        # The versions are compared as numbers, not as text.
+        self.model(9)
+        installed = self.install(10)
+        self.kept(self.put(), 'ha la versione 10, più recente della 9 di ops/host/shared di '
+                              'questo checkout')
+        self.assertEqual(self.dest.read_text(), installed)
+
+    def test_with_replace_newer_a_newer_version_is_replaced_and_said(self):
+        model = self.model(2)
+        installed = self.install(3)
+        said = (f'  {self.dest} ha la versione 3, più recente della 2 di ops/host/shared di questo '
+                'checkout: lo sostituisce con quello di questo checkout (--replace-newer)\n')
+        out = self.put(dry_run=True, replace=True)
+        self.assertIn(said, out)
+        self.assertIn(f'  [dry-run] scriverebbe {self.dest} (mode 644, proprietario {ME}):', out)
+        self.assertIn('scritto\n', out)
+        self.assertIn('avvisi: 0\n', out)
+        self.assertEqual(self.dest.read_text(), installed)
+        out = self.put(replace=True)
+        self.assertIn(said, out)
+        self.assertIn('scritto\n', out)
+        self.assertEqual(self.dest.read_text(), model)
+
+    def test_a_file_without_a_readable_version_stays_unless_replace_newer(self):
+        model = self.model(2)
+        why = ('non ha una versione leggibile (la riga # devloop-shared-version: N), '
+               'ops/host/shared di questo checkout ha la 2')
+        for version in (None, '0', '01', '-1', 'due', '2 ', '1234567890'):
+            with self.subTest(version=version):
+                installed = self.install(version)
+                for dry_run in (True, False):
+                    self.kept(self.put(dry_run=dry_run), why)
+                    self.assertEqual(self.dest.read_text(), installed)
+                out = self.put(replace=True)
+                self.assertIn(f'  {self.dest} {why}: lo sostituisce con quello di questo '
+                              'checkout (--replace-newer)\n', out)
+                self.assertEqual(self.dest.read_text(), model)
+
+    def test_an_equal_or_older_version_is_replaced_as_before(self):
+        # As put_template: a different content is written, the same one is left, no warning.
+        model = self.model(10)
+        for version in (10, 9, 1):
+            for dry_run in (True, False):
+                with self.subTest(version=version, dry_run=dry_run):
+                    installed = self.install(version)
+                    out = self.put(dry_run=dry_run)
+                    self.assertIn('scritto\n', out)
+                    self.assertIn('avvisi: 0\n', out)
+                    self.assertNotIn('--replace-newer', out)
+                    self.assertEqual(self.dest.read_text(), installed if dry_run else model)
+        out = self.put()
+        self.assertIn(f'  ok: {self.dest} è già aggiornato\n', out)
+        self.assertIn('lasciato\n', out)
+        self.assertIn('avvisi: 0\n', out)
+        # A missing file is installed.
+        self.dest.unlink()
+        out = self.put()
+        self.assertIn('scritto\n', out)
+        self.assertEqual(self.dest.read_text(), model)
+
+
+class SharedFileVersionTests(OpsTestCase):
+    """The versions of the files shared by the projects of the host (#916): the devloop command
+    and the two units of the maintenance, in setup-devloop.sh and setup-project.sh run with
+    --dry-run from this checkout, with installed copies newer than it."""
+
+    # ops/host/<file>: its version and the sha256 of its content at that version.
+    VERSIONS = {
+        'devloop-command':
+            (1, '1b484f0043af34d2298ef17b53d188b84cecb223ec546a8b631516683cf7a591'),
+        'devloop-maintenance@.service':
+            (1, '018d9777dd1e2b0c0819c3117090d52aff52a9c5a504394358a1bc43836acd3b'),
+        'devloop-maintenance@.timer':
+            (1, 'ccaca625a760e3fc8199fb9b0ba4fef3d94c4398dcb1cd82724bf236f17d1bf7'),
+    }
+
+    def test_each_change_of_a_shared_file_raises_its_version(self):
+        # The setup compares the versions only: a change without a higher version would let an
+        # older copy with the same version replace a newer one.
+        import hashlib
+        for name, (version, digest) in self.VERSIONS.items():
+            with self.subTest(file=name):
+                data = (OPS / 'host' / name).read_bytes()
+                lines = [line for line in data.decode().splitlines()
+                         if line.startswith('# devloop-shared-version: ')]
+                self.assertEqual(lines, [f'# devloop-shared-version: {version}'])
+                self.assertEqual(
+                    hashlib.sha256(data).hexdigest(), digest,
+                    f'ops/host/{name} changed: raise its devloop-shared-version by 1, then '
+                    'update its version and sha256 in SharedFileVersionTests.VERSIONS (#916)')
+
+    def files(self):
+        """Each shared file: where the parameters of the tests install it, and its model."""
+        return {self.tmp / 'bin-root/devloop': 'devloop-command',
+                self.tmp / 'systemd/devloop-maintenance@.service': 'devloop-maintenance@.service',
+                self.tmp / 'systemd/devloop-maintenance@.timer': 'devloop-maintenance@.timer'}
+
+    def install(self, path, model, version=None, extra=''):
+        """``model`` rendered with the parameters of the tests, in ``path``, with ``version``
+        in place of its own (the same with None) and ``extra`` at the end."""
+        text = render(f'host/{model}', {'DEVLOOP_COMMAND': str(self.tmp / 'bin-root/devloop'),
+                                        'DEVLOOP_PROJECTS_DIR':
+                                            str(self.tmp / 'etc-devloop/projects')})
+        if version is not None:
+            text = re.sub(r'(?m)^# devloop-shared-version: \d+$',
+                          f'# devloop-shared-version: {version}', text)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + extra)
+
+    def setup(self, *args, script='host/setup-devloop.sh'):
+        params = self.params(DEVLOOP_USER='opsdry-nouser')
+        done = self.run_script(script, '--dry-run', '--params', str(params), *args)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), [])
+        return done.stdout
+
+    def test_a_newer_installed_copy_stays_and_replace_newer_replaces_it(self):
+        for path, model in self.files().items():
+            version = self.VERSIONS[model][0]
+            self.install(path, model, version + 1)
+        for path, model in self.files().items():
+            version = self.VERSIONS[model][0]
+            why = (f'{path} ha la versione {version + 1}, più recente della {version} di '
+                   f'ops/host/{model} di questo checkout')
+            with self.subTest(file=model):
+                out = self.setup()
+                self.assertIn(f'  ATTENZIONE: {why}: lo lascia com\'è e prosegue; per '
+                              'sostituirlo, --replace-newer', out)
+                self.assertNotIn(f'scriverebbe {path} ', out)
+                # The setup goes on with the rest.
+                self.assertIn('==> Chiavi delle GitHub App', out)
+                self.assertIn('==> Fatto', out)
+                out = self.setup('--replace-newer')
+                self.assertIn(f'  {why}: lo sostituisce con quello di questo checkout '
+                              '(--replace-newer)\n', out)
+                self.assertIn(f'[dry-run] scriverebbe {path} (mode', out)
+                self.assertNotIn(f'ATTENZIONE: {path} ', out)
+
+    def test_an_equal_version_behaves_as_before(self):
+        for path, model in self.files().items():
+            self.install(path, model)
+        out = self.setup()
+        for path, model in self.files().items():
+            with self.subTest(file=model):
+                self.assertIn(f'  ok: {path} è già aggiornato\n', out)
+                self.assertNotIn(f'ATTENZIONE: {path} ', out)
+        for path, model in self.files().items():
+            self.install(path, model, extra='# cambiato a mano\n')
+        out = self.setup()
+        for path, model in self.files().items():
+            with self.subTest(file=model):
+                self.assertIn(f'[dry-run] scriverebbe {path} (mode', out)
+                self.assertNotIn(f'ATTENZIONE: {path} ', out)
+
+
 class CheckHostTests(OpsTestCase):
     """check-host.sh on a temporary installation: key permissions, ACLs and the service."""
 
@@ -9324,6 +9592,45 @@ exec {shlex.quote(shutil.which('find'))} "$@"''')
     def test_a_correct_installation_has_no_errors(self):
         done, errors = self.check()
         self.assertEqual(errors, [], done.stdout + done.stderr)
+
+    def test_a_shared_file_newer_than_the_checkout_is_a_warning(self):
+        # #916: the devloop command and the units of the maintenance, shared by the projects of
+        # the host, installed with a higher version than this checkout's: a warning that says so
+        # (the setup from here keeps them), not the one of a file to install again.
+        command = self.tmp / 'bin-root/devloop'
+        command.parent.mkdir()
+        files = {command: render('host/devloop-command', {
+            'DEVLOOP_PROJECTS_DIR': str(self.tmp / 'etc-devloop/projects')})}
+        for unit in ('devloop-maintenance@.service', 'devloop-maintenance@.timer'):
+            files[self.tmp / 'systemd' / unit] = (self.tmp / 'systemd' / unit).read_text()
+        models = dict(zip(files, ('devloop-command', 'devloop-maintenance@.service',
+                                  'devloop-maintenance@.timer')))
+        for path, text in files.items():
+            path.write_text(text)
+        done, errors = self.check()
+        for path, model in models.items():
+            self.assertIn(f'  ok: {path} coincide con ops/host/{model}', done.stdout)
+        for path, text in files.items():
+            path.write_text(re.sub(r'(?m)^# devloop-shared-version: (\d+)$',
+                                   lambda m: f'# devloop-shared-version: {int(m[1]) + 1}', text))
+        done, errors = self.check()
+        for path, model in models.items():
+            version = int(re.search(r'(?m)^# devloop-shared-version: (\d+)$', files[path])[1])
+            with self.subTest(file=model):
+                self.assertIn(f'  ATTENZIONE: {path} è più recente di ops/host/{model} di questo '
+                              f'checkout (versione {version + 1}, il checkout ha la {version}): '
+                              'viene da un checkout più nuovo, e il setup da questo lo conserva '
+                              '(#916)\n', done.stdout)
+                self.assertNotIn(f'{path} è diverso da', done.stdout)
+        # Without a readable version, a different file is the warning of before.
+        for path, text in files.items():
+            path.write_text(re.sub(r'(?m)^# devloop-shared-version: \d+\n', '', text))
+        done, errors = self.check()
+        for path, model in models.items():
+            with self.subTest(file=model):
+                self.assertIn(f'  ATTENZIONE: {path} è diverso da ops/host/{model} con questi '
+                              'parametri', done.stdout)
+                self.assertNotIn(f'{path} è più recente', done.stdout)
 
     def test_the_devloop_command_and_the_file_of_the_project_are_checked(self):
         # #588: as setup-devloop.sh generates them, root's (755 and 644), in a directory of root

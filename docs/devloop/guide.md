@@ -4747,6 +4747,16 @@ state_dir = "/var/lib/devloop/widget"
   procedure; so does a fix of `ops/` merged on `main`. `check-host.sh` of a project with
   `SOURCE_REPO` warns when the checkout it runs from is not at `SOURCE_REF`, since it compares the
   root copies with those of that checkout.
+- **The files shared by the projects of the host** (#916): the devloop command of the host and the
+  two units of the maintenance are one per host, so the setup from the checkout of a tag does not
+  replace them with an older version than the installed one. Each has a line
+  `# devloop-shared-version: N`, a positive integer raised at each change of the file; the setup
+  compares the installed number with its checkout's and keeps an installed file that is newer, or
+  has no readable version, with a warning, also with `--dry-run`. `--replace-newer` replaces it,
+  only to take the newer version off the host, as in a rollback (#733). The project at an older tag
+  then runs with the newer command, and `check-host.sh` from its checkout warns. A tag from before
+  #916 has no such protection: the steps are in
+  [Le versioni dei file condivisi dell'host](../../ops/host/migrate.md#le-versioni-dei-file-condivisi-dellhost-916).
 
 The facts of the project (`test_cmd`, `[docs.map]`, …) and the restrictions it adds go in the
 [project file](reference.md#project-file) `DIR/project.toml` (ADR 0006, R2), on the host; the

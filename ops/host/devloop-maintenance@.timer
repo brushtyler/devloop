@@ -4,6 +4,11 @@
 # progetto è scaduta senza essere chiusa. Abilitato, sopravvive a un riavvio: l'avviso non dipende
 # da `maintenance start`. Comune ai progetti dell'host: setup-devloop.sh lo installa in
 # SYSTEMD_DIR/devloop-maintenance@.timer e abilita l'istanza del progetto.
+#
+# La riga devloop-shared-version (#916) è la versione di questo file: cresce di 1 a ogni cambio,
+# e setup-devloop.sh non sostituisce un timer installato con una versione più alta, salvo con
+# --replace-newer.
+# devloop-shared-version: 1
 [Unit]
 Description=devloop maintenance of the host, check of its expiry (%i)
 

@@ -2616,6 +2616,98 @@ switch`, `disable` né `enable` per provare il passo, salvo `--dry-run`, che non
 **Rollback**: i passi 2 e 3 dal checkout della versione di prima rimettono il comando e la copia di
 prima, che al prossimo `role` torna a perdere le ACL dell'overlay; le ACL rimesse restano.
 
+## Le versioni dei file condivisi dell'host (#916)
+
+Il comando `devloop` dell'host (`DEVLOOP_COMMAND`, da `host/devloop-command`) e le due unità della
+manutenzione (`devloop-maintenance@.service` e `devloop-maintenance@.timer` in `SYSTEMD_DIR`)
+sono uno per host e servono tutti i progetti. Prima di #916 il setup da un checkout più vecchio,
+come quello di un tag, li sostituiva con le sue versioni, e gli altri progetti dell'host
+giravano con un comando più vecchio del loro codice (#733). Con #916 ognuno dei tre file ha una
+riga `# devloop-shared-version: N`: un intero positivo, separato per file, che parte da 1 e
+cresce di 1 a ogni cambio del file. `setup-devloop.sh` (anche dentro `setup-project.sh`) la legge
+dal file installato e dal modello del checkout da cui gira, e confronta i due numeri:
+
+- un file assente si installa;
+- una versione installata uguale o più vecchia si tratta come prima: il file si riscrive se è
+  diverso;
+- una versione installata più recente, o un file installato senza una versione leggibile, resta
+  com'è: il setup lo dice con una riga `ATTENZIONE` e prosegue con il resto. Con
+  `--replace-newer` lo sostituisce, e l'output lo dice. Il verdetto è lo stesso con `--dry-run`.
+
+`check-host.sh` avvisa quando un file installato è più recente di quello del checkout da cui gira:
+il progetto a un tag usa il comando più nuovo, che resta compatibile con i tag ancora serviti, e
+l'avviso non è un errore.
+
+**Quando usare `--replace-newer`.** Solo per togliere dall'host la versione più recente: una
+volta, con il passo qui sotto, per i file installati prima di #916, che non hanno la riga; o in un
+rollback che deve rimettere il comando o le unità di prima (come quello di #733), sapendo che gli
+altri progetti dell'host gireranno con quella versione. Mai per il setup di un progetto a un tag
+più vecchio: il progetto usa il comando più nuovo.
+
+**Un tag di prima di #916** (il suo `ops/host/migrate.md` non ha questa sezione) non ha la
+protezione: il suo setup sostituisce i tre file con le sue versioni anche se quelle installate
+sono più recenti. Non si esegue il setup da un tag più vecchio della copia installata; se è stato
+eseguito, o se la [procedura del tag](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) lo
+richiede, subito dopo si riesegue `setup-devloop.sh` dal checkout più nuovo dell'host, con i
+parametri del suo progetto, che rimette le versioni più recenti.
+
+Il passo è uno per host, non per progetto. Il comando `devloop` dell'host è una copia di root, che
+il pin non cambia. Nessuna chiave nuova dell'overlay né del file del progetto, nessun sudoers e
+nessuna ACL nuovi. Il codice di devloop non cambia: devloop mergia la PR di #916 come le altre, ma
+non fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano
+([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout più nuovo dell'host: per l'host del repository di devloop `<checkout>`
+aggiornato (`git -C <checkout> fetch origin` e `git -C <checkout> checkout --detach origin/main`,
+con il merge di #916), con i parametri del suo progetto `<parametri>`; su un host di soli progetti
+a un tag, il checkout del tag più nuovo dell'host, con i parametri di quel progetto. Se i tre file
+hanno già la riga (`grep -c '^# devloop-shared-version: ' <file>` stampa `1` per ciascuno, per
+esempio perché questo passo è già stato fatto per un altro progetto), il passo è già fatto: per un
+progetto a un tag che arriva a questa sezione con la [sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) non si fa nulla qui.
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Le versioni dei file
+   condivisi dell'host (#916)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il comando `devloop` e le unità della manutenzione**, prima con `--dry-run` e senza
+   l'opzione: le azioni nuove sono le tre righe `ATTENZIONE: … non ha una versione leggibile …`,
+   una per file. Una riga `ATTENZIONE: … ha la versione N, più recente …` vuol dire che il
+   checkout non è il più nuovo dell'host, e un'altra azione che il passo non spiega che l'host non
+   corrisponde ai parametri: in entrambi i casi ci si ferma e si chiede all'operatore. Poi con
+   `--replace-newer`, prima con `--dry-run`: l'output dice `lo sostituisce con quello di questo
+   checkout (--replace-newer)` per i tre file:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --replace-newer --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --replace-newer
+   ```
+
+3. **un nuovo setup senza l'opzione**, che non dà più nessuna riga `ATTENZIONE` per i tre file:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`
+   (per un progetto a un tag, il pin lo fa il passo 5 della sua procedura). Il pin a mano fa
+   riprendere il pin automatico;
+
+5. **la verifica**: nessun `ERRORE` di `check-host.sh`, e le righe `ok: … coincide con
+   ops/host/devloop-command`, `ok: … coincide con ops/host/devloop-maintenance@.service` e `ok: …
+   coincide con ops/host/devloop-maintenance@.timer`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`.
+
+**Rollback**: il passo 2 dal checkout della versione di prima, senza l'opzione (gli script di
+prima non la conoscono), rimette i tre file di prima, senza la riga della versione.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
@@ -5956,6 +6048,20 @@ git -C <checkout del tag> status --porcelain
 ```
 
 `describe` stampa `<tag nuovo>`; `status` non stampa nulla.
+
+**Il comando dell'host e le unità della manutenzione (#916).** Sono uno per host, comuni a tutti i
+progetti: il setup dal checkout del tag non li sostituisce con una versione più vecchia di quella
+installata, li lascia con una riga `ATTENZIONE` e prosegue, e `check-host.sh` del passo 4 lo dice
+con un avviso. Le versioni sono la riga `# devloop-shared-version: N` di ciascun file, confrontate
+come numeri ([Le versioni dei file condivisi dell'host
+(#916)](#le-versioni-dei-file-condivisi-dellhost-916)). La procedura non usa `--replace-newer`,
+che serve solo a togliere dall'host la versione più recente, come in un rollback che la deve
+togliere (#733). Un `<tag nuovo>` senza #916 (`git -C <checkout> show '<tag
+nuovo>:ops/host/migrate.md' | grep -F '(#916)'` non stampa nulla) non ha questa protezione: se i
+file installati hanno la riga della versione, cioè vengono da un checkout più nuovo, subito dopo
+il suo setup del passo 3 si riesegue `setup-devloop.sh` dal checkout più nuovo dell'host, con i
+parametri del suo progetto, che rimette le versioni più recenti; lo stesso nel rollback, con il
+setup del tag di prima.
 
 **Le sezioni da eseguire, prima del passo 1 (#730).** Sono i titoli `## ` di questo file nel tag
 nuovo che il tag di prima non ha, nell'ordine del file; il messaggio del tag nuovo li elenca già

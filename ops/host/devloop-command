@@ -1,7 +1,13 @@
 #!/bin/bash
+# devloop-shared-version: 1
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
+#
+# La riga devloop-shared-version (#916) è la versione di questo file, comune ai progetti
+# dell'host: cresce di 1 a ogni cambio del file, e setup-devloop.sh non sostituisce un comando
+# installato con una versione più alta, salvo con --replace-newer (put_shared_template di
+# ops/lib.sh).
 #
 # Esegue il launcher di un progetto come la sua unità systemd: come l'utente devloop del progetto
 # (sudo -u … -H), nel suo clone, con il suo PATH e il suo LAUNCHER_CMD, quindi la copia fissata del
