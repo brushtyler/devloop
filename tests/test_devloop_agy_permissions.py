@@ -1005,6 +1005,60 @@ class PromptBlockTests(unittest.TestCase):
                     self.assertEqual([f'command({c})' for c in block_commands(block)],
                                      settings(argv)['permissions']['allow'])
 
+    def test_only_the_review_block_says_the_turn_is_read_only(self):
+        """#918: the review turns of agy stopped on a denied `write_file` (#913); their block
+        says that the turn writes no file. The write turns (implement, fix) do not get it."""
+        line = ('This turn is read-only: do not create or write any file, inside or outside the '
+                'working directory; put your notes in your answer.')
+        custom = dataclasses.replace(CFG.agent('agy'), review_commands=())
+        for agent in (CFG.agent('agy'), custom, CFG.agent('agy').chain()[1]):
+            with self.subTest(model=agent.model, commands=bool(agent.review_commands)):
+                sent = self.run_agy(agent, 'review')
+                block = sent[sent.index('\n\n## Shell commands\n'):]
+                self.assertEqual(block, agents.agy_prompt_block(agent, 'review'))
+                self.assertTrue(block.endswith('\n\n' + line + '\n'))
+                self.assertEqual(sent.count(line), 1)
+                self.assertNotIn('read-only', self.run_agy(agent, 'write'))
+                self.assertNotIn('read-only', agents.agy_prompt_block(agent, 'write'))
+
+    def test_the_read_only_line_grants_no_permission(self):
+        """#918: the line is in the prompt only; the settings of agy's turns stay the command
+        prefixes of the mode, with no write rule and no other prefix, and the modes stay."""
+        expected = {
+            'write': {'permissions': {'allow': [f'command({c})'
+                                                for c in CFG.agent('agy').write_commands]}},
+            'review': {'permissions': {'allow': DEFAULT_RULES}},
+        }
+        for mode in agents.MODES:
+            with self.subTest(mode=mode):
+                agent = CFG.agent('agy')
+                sent = self.run_agy(agent, mode)
+                argv, _ = agents.build_command(agent, mode, sent,
+                                               schema_file=schema.schema_path('review'),
+                                               out_file='o')
+                self.assertEqual(settings(argv), expected[mode])
+                self.assertEqual(agents.agy_settings(agent, mode), expected[mode])
+                self.assertEqual(argv[argv.index('--mode') + 1],
+                                 'accept-edits' if mode == 'write' else 'plan')
+                self.assertFalse([r for r in settings(argv)['permissions']['allow']
+                                  if not r.startswith('command(')])
+
+    def test_the_reference_describes_the_read_only_line_and_its_reason(self):
+        """#918: the section on agy's permissions quotes the line, says which turns get it and
+        why (the denied `write_file` of 2026-12-06), links #913 and says it grants nothing."""
+        text = (Path(__file__).resolve().parents[1] / 'docs/devloop/reference.md').read_text(
+            encoding='utf-8')
+        start = text.index('\n### agy permissions\n')
+        section = ' '.join(text[start:text.index('\n#', start + 1)].split())
+        self.assertIn(f'`{agents.AGY_READ_ONLY.strip()}`', section)
+        for part in ('In the turns of review mode (review, preflight, advisory and conclave '
+                     'turns; not implement, fix or sync)',
+                     'stopped 15 times on a denied `write_file` permission',
+                     '([#913](https://github.com/brushtyler/devloop/issues/913))',
+                     'The line only tells: it grants nothing'):
+            with self.subTest(part=part):
+                self.assertIn(part, section)
+
     def test_no_commands_says_so(self):
         agy = dataclasses.replace(CFG.agent('agy'), review_commands=())
         sent = self.run_agy(agy, 'review')
