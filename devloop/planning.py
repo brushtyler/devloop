@@ -751,6 +751,8 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
         else:
             actions.append(Action('stale', number, 'agent:working without an open devloop PR'))
     first_pr_action = len(actions)
+    relabeled = {item['number'] for item in snapshot.supervised
+                 if item.get('relabeled') and item['pr']}
     for pr in snapshot.prs:
         if pr.malformed_commands:
             # A command a trusted user or the supervisor wrote almost in the form devloop
@@ -760,8 +762,10 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             by = ', '.join(dict.fromkeys(r['by'] for r in pr.malformed_commands))
             actions.append(Action('command_malformed', pr.number,
                                   f'/devloop command not in its form by {by}'))
-        # The dispatcher's own label of an operator merge (#248) does not stop devloop.
-        if lb.needs_supervisor in pr.labels or operator_held(pr, lb):
+        # The dispatcher's own label of an operator merge (#248) does not stop devloop. A
+        # command whose escalation to the operator lost its labels by hand (#915) is the PR's
+        # only action of this tick.
+        if lb.needs_supervisor in pr.labels or operator_held(pr, lb) or pr.number in relabeled:
             continue
         if pr.veto:
             # A trusted user vetoed the latest conclave decision (#142): the work it restarted
@@ -1024,7 +1028,10 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
                               f'advisory review of {item["head"][:12]} for the operator'))
     # A ready issue that a merged devloop PR already resolved is never checked nor implemented
     # again (#228): it is escalated, once, and waits for whoever decides it.
-    held_back = set()
+    # A command whose escalation to the operator lost its labels by hand (#915) is the only
+    # action of its issue in this tick: no check nor implementation without it.
+    held_back = {item['number'] for item in snapshot.supervised
+                 if item.get('relabeled') and not item['pr']}
     for issue in snapshot.ready_issues:
         if issue.get('merged'):
             held_back.add(issue['number'])

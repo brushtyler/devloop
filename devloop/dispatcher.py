@@ -2194,6 +2194,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # The CI of the base commit of a wait that holds, read at most once per commit: once
         # green, the step escalates host_tests instead of waiting further (#497).
         base_ci = functools.cache(self._base_ci_green)
+        relabeled = {}
         for raw in self.gh.open_prs():
             pr = self._devloop_pr(raw)
             if pr is None:
@@ -2211,6 +2212,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                 else ''))
                 # A veto to apply, or a review block restarted by a conclave (#142).
                 self._conclave_pr_state(pr, thread)
+                if not (operator_blocked(pr.labels, lb) or lb.needs_supervisor in pr.labels):
+                    # A command whose escalation to the operator lost its labels by hand
+                    # before this tick (#915): the PR's action, from the thread read here.
+                    view = self._relabeled_command(pr.number, thread)
+                    if view is not None:
+                        relabeled[pr.number] = view
             # In agent:changes CI matters to close an open CI finding, and after a review that
             # asked for changes before the CI of the head was known: the fix waits for it, so
             # that a failure joins the same fix (#271, ``plan``).
@@ -2404,7 +2411,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         f'past {wait["base"][:12]}'))
         return Snapshot(prs=prs, ready_issues=ready, working_issues=working, base_waits=waits,
                         authorizations=list(dict.fromkeys(authorizing)),
-                        supervised=self._supervised_items(prs),
+                        supervised=self._supervised_items(prs, ready, relabeled),
                         conclaves=self._conclave_items(prs),
                         advisories=self._advisory_items(prs))
 
@@ -2499,12 +2506,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  f'{expected}')
         return '', list(items)
 
-    def _supervised_items(self, prs):
+    def _supervised_items(self, prs, ready=(), relabeled=None):
         """The issues and PRs in ``agent:needs-supervisor``, not in ``agent:needs-operator``,
         with a supervisor command to apply (#182), and those in ``agent:needs-operator`` with a
         command of a trusted user (#321); either may be a command only to answer
         (``_supervisor_view``). An extension of the budget envelope recorded in the journal and
-        not yet traced (``_pending_extension``, #411) is the command of its item."""
+        not yet traced (``_pending_extension``, #411) is the command of its item.
+
+        So is, with ``relabeled`` true, a command whose escalation to the operator lost its
+        labels by hand before the tick (#915, ``_relabeled_command``): of the PRs, as the
+        snapshot read it from their threads (``relabeled``, ``{number: command}``), and of the
+        ``ready`` issues of the snapshot that may start a step, read here."""
         lb = self.cfg.labels
         items = [(pr.number, True, self.gh.pr_comments, operator_blocked(pr.labels, lb))
                  for pr in prs if lb.needs_supervisor in pr.labels
@@ -2545,6 +2557,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 # budget escalation to the operator runs the step (#595, ``runs_issue_step``).
                 found.append(dict(view, number=number, pr=is_pr,
                                   coordinator=self._is_coordinator(view.get('by'))))
+        # A command whose escalation to the operator lost its labels by hand (#915).
+        relabeled = [(number, True, view) for number, view in (relabeled or {}).items()]
+        skip = set(self.cfg.blocked_labels) | lb.operator() | {lb.working, lb.needs_supervisor}
+        busy = seen | {pr.issue for pr in prs}
+        for issue in ready:
+            number = issue['number']
+            if issue['admitted'] and not issue['labels'] & skip and number not in busy:
+                view = self._relabeled_command(number, self.gh.issue_comments(number))
+                if view is not None:
+                    relabeled.append((number, False, view))
+        for number, is_pr, view in relabeled:
+            found.append(dict(view, number=number, pr=is_pr,
+                              coordinator=self._is_coordinator(view.get('by'))))
         # A retry of an issue's step, or an extension of the budget envelope that runs it
         # (#411, #595), waits while the issue is blocked (#277), as a ready issue does:
         # ``blocked_by`` holds its open blocks. With a block closed without being completed

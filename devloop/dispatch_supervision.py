@@ -59,6 +59,9 @@ from .workspace import WorkspaceError
 # operator records (#595): the story, the kind and the agent of the turn, for the coordinator's
 # extension of the envelope (``_operator_grant_budget``), and the refusal's category.
 BUDGET_FIELDS = ('story', 'kind', 'agent', 'category')
+# The commands that answer an escalation to the operator and still apply, or are answered, when
+# its labels were changed by hand before the tick read them (#915, ``_relabeled_command``).
+RELABELED = (GRANT_ROUND, DECIDE, ACCEPT_DEFAULTS, RETRY)
 
 
 def budget_fields(source):
@@ -125,6 +128,14 @@ TEXTS = Catalog(
         'spent': 'The command is spent; {stays}',
         'item_stays': '{where} stays in `{label}`.',
         'escalation_stays': 'the escalation stays with the supervisor.',
+        # A command whose escalation lost its labels before the tick (#915).
+        'relabeled_stays': '{where} keeps the labels set by hand.',
+        'relabeled_resume': ('The labels of the escalation were changed by hand before devloop '
+                             'read the command: devloop goes on from them, without the command. '
+                             'A command that answers an escalation needs no change of label.'),
+        'relabeled_closed': ('the escalation it answers is already closed (by another command or '
+                             'by the step that resumed), so `/devloop {command}` no longer '
+                             'answers it'),
         # Why an escalation stays with the operator (``_supervised``).
         'why_step': 'the step `{step}` is not among those the supervisor may run again',
         'why_marker': ('the body of the PR no longer ends with its marker: who implemented it '
@@ -502,6 +513,14 @@ TEXTS = Catalog(
         'spent': 'Il comando è speso; {stays}',
         'item_stays': '{where} resta in `{label}`.',
         'escalation_stays': 'l\'escalation resta al supervisore.',
+        'relabeled_stays': '{where} tiene le label impostate a mano.',
+        'relabeled_resume': ('Le label dell\'escalation sono state cambiate a mano prima che '
+                             'devloop leggesse il comando: devloop prosegue da quelle, senza il '
+                             'comando. Un comando che risponde a un\'escalation non richiede di '
+                             'cambiare nessuna label.'),
+        'relabeled_closed': ('l\'escalation a cui risponde è già chiusa (da un altro comando o '
+                             'dal passo ripreso), quindi `/devloop {command}` non le risponde '
+                             'più'),
         'why_step': 'il passo `{step}` non è fra quelli che il supervisore può ripetere',
         'why_marker': ('il corpo della PR non termina più con il suo marker: chi l\'ha '
                        'implementata e la sua modalità di merge non sono verificabili'),
@@ -1135,20 +1154,9 @@ class SupervisionMixin:
         count after what moved it. ``origin``, for a supervisor's escalation handed to the
         operator (``supervisor_escalated``, ``supervisor_refused``), is the class of the
         escalation the supervisor had."""
+        start, kind, record = self._operator_record(comments)
         policy = self._dispatcher_records(comments, 'policy')
-        promotions = [p for p, r in policy if r.get('event') == 'promoted']
-        anchors = []
-        for position, record in self._dispatcher_records(comments, 'notice'):
-            promotion = record.get('promotion')
-            if (record.get('event') == 'operator_merge' and isinstance(promotion, int)
-                    and not isinstance(promotion, bool) and 0 < promotion <= len(promotions)):
-                position = max(position, promotions[promotion - 1])
-            anchors.append((position, 'notice', record))
-        anchors += [(p, 'policy', r) for p, r in policy if r.get('class')]
         checks = self._preflight_records(comments)
-        anchors += [(p, 'preflight', r) for p, r in checks if not r['ready']]
-        anchors.sort(key=lambda entry: entry[0])
-        start, kind, record = anchors[-1] if anchors else (-1, None, {})
         moved = {p for p, r in checks if r['ready']}
         moved |= {p for p, r in policy if not r.get('class')}
         # The records of an extension of the budget envelope completed on an item already with
@@ -1172,6 +1180,73 @@ class SupervisionMixin:
             if handed and isinstance(handed[-1].get('class'), str):
                 anchor['origin'] = handed[-1]['class']
         return start, anchor
+
+    def _operator_record(self, comments):
+        """``(start, kind, record)`` of the latest record that may put an item in
+        ``agent:needs-operator`` (``_operator_anchor``), whether or not the item moved on after
+        it: ``(-1, None, {})`` without one."""
+        policy = self._dispatcher_records(comments, 'policy')
+        promotions = [p for p, r in policy if r.get('event') == 'promoted']
+        anchors = []
+        for position, record in self._dispatcher_records(comments, 'notice'):
+            promotion = record.get('promotion')
+            if (record.get('event') == 'operator_merge' and isinstance(promotion, int)
+                    and not isinstance(promotion, bool) and 0 < promotion <= len(promotions)):
+                position = max(position, promotions[promotion - 1])
+            anchors.append((position, 'notice', record))
+        anchors += [(p, 'policy', r) for p, r in policy if r.get('class')]
+        checks = self._preflight_records(comments)
+        anchors += [(p, 'preflight', r) for p, r in checks if not r['ready']]
+        anchors.sort(key=lambda entry: entry[0])
+        return anchors[-1] if anchors else (-1, None, {})
+
+    def _relabeled_command(self, number, comments):
+        """The command to apply or answer on issue or PR ``number``, from its ``comments``,
+        when it is in neither ``agent:needs-operator`` nor ``agent:needs-supervisor`` any more
+        (#915, approved by the operator on the issue): a ``RELABELED`` command written after
+        the latest escalation to the operator, whose labels were changed by hand before the
+        tick read the command. None without one.
+
+        While nothing moved the item after that escalation (``_operator_anchor``), it is the
+        command ``_supervisor_view`` reads there, the same that ``_operator_command`` applies
+        with every check of today (author, delegation, caps, the head of the PR or the text of
+        the issue). Once something closed it (another command applied, the step resumed), the
+        earliest such command of an admitted identity not spent yet is only answered, with
+        ``refusal``. Either carries ``relabeled`` true. An escalation to the supervisor, or a
+        notice that is no escalation, has none: its commands stay as they are."""
+        position, kind, record = self._operator_record(comments)
+        if kind is None or kind == 'notice' and (record.get('event') != 'escalation'
+                                                 or record.get('to') == 'supervisor'):
+            return None
+        start, anchor = self._operator_anchor(comments)
+        if anchor['kind'] is not None:
+            view = self._supervisor_view(number, comments, operator=True)
+            if view is None or view['command'] not in RELABELED:
+                return None
+            return dict(view, relabeled=True)
+        spent = None
+        for at, done in self._dispatcher_records(comments, 'supervision'):
+            ident = done.get('comment')
+            if isinstance(ident, int) and not isinstance(ident, bool):
+                spent = ident if spent is None else max(spent, ident)
+            else:
+                position = max(position, at)  # a record without the id spends what precedes it
+        for comment in comments[position + 1:]:
+            body = comment.get('body') or ''
+            parsed = None if carries_record(body) else supervisor_command(body)
+            ident, login = comment.get('id'), (comment.get('author') or {}).get('login')
+            if (parsed is None or parsed[0] not in RELABELED or not isinstance(ident, int)
+                    or spent is not None and ident <= spent):
+                continue
+            if not (login in self.cfg.trusted_users and login != self._supervisor_login()
+                    or self._coordinator_may(login, parsed[0])):
+                continue
+            command = parsed[0]
+            return {'command': command, 'reason': parsed[1] or '', 'by': login,
+                    'comment': ident, 'step': record.get('step'),
+                    'anchor': {'kind': kind, 'record': record}, 'relabeled': True,
+                    'refusal': self._texts()('relabeled_closed', command=command)}
+        return None
 
     def _supervisor_view(self, number, comments, operator=False):
         """The command still to apply on issue or PR ``number``, from its ``comments``:
@@ -1372,10 +1447,16 @@ class SupervisionMixin:
             labels = label_names(self.gh.issue(number).get('labels') or [])
             comments = self.gh.issue_comments(number)
         operator = operator_blocked(labels, lb)
+        relabeled = None
         if not operator and lb.needs_supervisor not in labels:
-            self.log('  in neither agent:needs-supervisor nor agent:needs-operator any more; '
-                     'nothing to do')
-            return
+            # A command whose escalation to the operator lost its labels by hand before the
+            # tick (#915): applied as on the escalation, or answered.
+            relabeled = self._relabeled_command(number, comments)
+            if relabeled is None:
+                self.log('  in neither agent:needs-supervisor nor agent:needs-operator any '
+                         'more; nothing to do')
+                return
+            operator = True
         t = self._texts()
 
         def tracer(command, cls):
@@ -1404,14 +1485,15 @@ class SupervisionMixin:
         # now, whatever changed since and wherever the item is: it is part of the envelope of
         # the story already. Its step resumes only from its own escalation, still the
         # supervisor's; on an item with the operator only the records are written.
-        pending = self._pending_extension(number, comments, is_pr, operator)
+        pending = None if relabeled else self._pending_extension(number, comments, is_pr,
+                                                                 operator)
         if pending is not None:
             escalation, command = pending['escalation'], pending['command']
             return self._finish_extension(number, is_pr, comments, escalation, command,
                                           tracer(command, escalation.get('class')),
                                           pending['grant'], pending['daily'], recovered=True,
                                           resume=pending['resume'], operator=operator)
-        command = self._supervisor_view(number, comments, operator)
+        command = relabeled or self._supervisor_view(number, comments, operator)
         if command is None:
             # A ci_infrastructure escalation whose CI runs again resumes by itself (#879).
             if not (is_pr and self._ci_resume(number, fresh, comments, operator)):
@@ -1450,11 +1532,13 @@ class SupervisionMixin:
                          + self._supervisor_resume(escalation, is_pr, superseded=superseded))
 
         if command.get('refusal'):
-            where = self._where(is_pr)
-            how = (t('spent', stays=t('item_stays', where=where, label=lb.needs_operator))
-                   + '\n\n' + self._operator_resume(command['anchor'], is_pr) if operator
-                   else t('spent', stays=t('item_stays', where=where, label=lb.needs_supervisor))
-                   + '\n\n' + self._supervisor_resume(escalation, is_pr))
+            if operator:
+                held, how = self._operator_answer(command, labels, is_pr)
+                how = t('spent', stays=held) + '\n\n' + how
+            else:
+                how = (t('spent', stays=t('item_stays', where=self._where(is_pr),
+                                          label=lb.needs_supervisor))
+                       + '\n\n' + self._supervisor_resume(escalation, is_pr))
             return trace('refused', t('not_applicable', why=command['refusal'], how=how))
         if name in (CAPACITY, MERGE_BUDGET) or name in (MERGE, FINDING) and not operator:
             # A temporary capacity limit (#412) and an extension of the delegated merges (#486)
@@ -2482,6 +2566,22 @@ class SupervisionMixin:
             return resume + '\n\n' + operator_rounds_text(language)  # #553
         return resume
 
+    def _operator_answer(self, command, labels, is_pr):
+        """``(stays, how)`` of the answer to ``command`` on an escalation to the operator that
+        does not apply: where the item stays, the command spent, and how it resumes. On an item
+        whose labels were changed by hand before the tick (``relabeled``, #915) it stays in the
+        label of its step set by hand and goes on from it; otherwise in
+        ``agent:needs-operator``, with ``_operator_resume``."""
+        lb, t = self.cfg.labels, self._texts()
+        where = self._where(is_pr)
+        if not command.get('relabeled'):
+            return (t('item_stays', where=where, label=lb.needs_operator),
+                    self._operator_resume(command['anchor'], is_pr))
+        step = [label for label in (lb.review, lb.changes, lb.ready_to_merge, lb.ready,
+                                    lb.working) if label in labels]
+        return (t('item_stays', where=where, label=step[0]) if step
+                else t('relabeled_stays', where=where)), t('relabeled_resume')
+
     def _operator_command(self, target, number, labels, comments, command, trace, fresh=None):
         """Apply a command of a trusted user on an issue or PR in ``agent:needs-operator``
         (#321), or answer why it does not apply and how to resume; the item stays with the
@@ -2514,15 +2614,18 @@ class SupervisionMixin:
         - ``finding``: only from the coordinator's identity, on an ``open_findings`` escalation
           of a PR (``_coordinator_findings``, #606)."""
         lb, t = self.cfg.labels, self._texts()
-        resume_ = resume_text(self.cfg.language)
         is_pr = isinstance(target, PullRequest)
         name, anchor = command['command'], command['anchor']
         kind, record = anchor['kind'], anchor['record']
-        stays = t('spent', stays=t('item_stays', where=self._where(is_pr),
-                                   label=lb.needs_operator))
-        how = self._operator_resume(anchor, is_pr)
+        held, how = self._operator_answer(command, labels, is_pr)
+        stays = t('spent', stays=held)
+        # A command whose labels were changed by hand (#915) resumes nothing by hand: the item
+        # already went on from them.
+        relabeled = bool(command.get('relabeled'))
+        resume_ = how if relabeled else resume_text(self.cfg.language)
 
         def refuse(why, resume=how):
+            resume = how if relabeled else resume
             return trace('refused', t('not_applicable', why=why, how=f'{stays}\n\n{resume}'))
 
         if name == MERGE:
@@ -2564,9 +2667,9 @@ class SupervisionMixin:
                 return refuse(t('decide_only'))
             if name == DECIDE:
                 return self._decide(number, labels, comments, trace, command['reason'],
-                                    operator=how,
+                                    operator=(held, how),
                                     coordinator=self._is_coordinator(command['by']))
-            return self._accept_defaults(number, labels, comments, trace, operator=how)
+            return self._accept_defaults(number, labels, comments, trace, operator=(held, how))
         if kind == 'preflight':
             return refuse(t('preflight_no_retry'))
         # A supervisor's escalation of a check's defaults or of a resolved issue, handed to the
@@ -2890,9 +2993,10 @@ class SupervisionMixin:
         ``refusal``; a superseded check leaves it to the supervisor. ``what``: what the command
         decides and its verb (``'the defaults refer'``), for the refusal of a superseded
         check. ``operator``: a command on an escalation to the operator (#321), refused with an
-        answer only, the issue staying in ``agent:needs-operator``; a string is how the answer
-        says to resume (``_operator_resume``), ``preflight_resume`` otherwise. Every text in the
-        project's language (#633).
+        answer only, the issue staying in ``agent:needs-operator``; a pair ``(held, how)`` is
+        where the answer says the issue stays and how to resume (``_operator_answer``, also for
+        a command whose labels were changed by hand, #915), ``agent:needs-operator`` and
+        ``preflight_resume`` otherwise. Every text in the project's language (#633).
 
         ``coordinator``: a ``decide`` of the coordinator's identity (#528), which decides no gap
         of the trust policy, of the credentials or of the budget. The last two are never
@@ -2910,9 +3014,11 @@ class SupervisionMixin:
                    else self._untrusted_change(history)
                    or (t('coordinator_trust')
                        if coordinator and record.get('trust_policy') != 'none' else None))
-        stays = (t('item_stays', where=t('the_issue'), label=self.cfg.labels.needs_operator)
-                 + '\n\n' + (operator if isinstance(operator, str)
-                             else preflight_resume(self.cfg.language)) if operator
+        held, how = (operator if isinstance(operator, tuple)
+                     else (t('item_stays', where=t('the_issue'),
+                             label=self.cfg.labels.needs_operator),
+                           preflight_resume(self.cfg.language)))
+        stays = (held + '\n\n' + how if operator
                  else t('escalation_stays') + '\n\n'
                  + self._supervisor_resume({'class': PREFLIGHT_DEFAULT}, False, superseded=True))
         if problem:
