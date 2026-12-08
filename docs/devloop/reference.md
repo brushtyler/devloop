@@ -49,7 +49,8 @@ without a role, never an implementer key (#499); anything else stops devloop
 at startup. Their fallback models are checked when each call runs: one whose tuple coincides with
 another member's is not used. `conclave_substitute_timeout_seconds` (an integer of at least 1,
 default 7200, in the local overlay) is how long a conclave waits, from the first unavailability
-of a voter, for the coordinator's substitute vote; it counts only with `[roles.coordinator]`
+of a voter, for the substitute vote of the coordinator or of the operator in person (#945); it
+counts only with `[roles.coordinator]`
 ([Substitute vote of the coordinator](guide.md#conclave-on-a-block), #605). The prompts of
 `implement`, `fix` and `review`
 (`devloop/prompts/`) end with `$conclave`: the verified resolution of the latest `UNANIMOUS`
@@ -618,7 +619,8 @@ Today these texts follow it:
 - the comment of a [conclave](guide.md#conclave-on-a-block) (#632), and the reasons devloop
   writes in a new conclave record: a contribution missing (an agent failed or timed out, an
   output beyond the limits, a call started without a result, no proposal to vote on), a
-  context changed, a substitute vote of the coordinator refused or not given by its deadline.
+  context changed, a substitute vote refused (the supervisor's always, #945) or not given by
+  its deadline.
   The checks of a record read back (`consistent`) are only logged, in Italian;
 - the frame of every [escalation](guide.md#escalations-to-the-supervisor) (#633): its title
   ("The operator is needed", "Serve un intervento dell'operatore" in Italian; "Escalation to

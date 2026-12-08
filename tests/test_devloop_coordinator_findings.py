@@ -11,6 +11,7 @@ reviewer of the latest round asks for changes on the head; a closure without a r
 any other identity, closes nothing.
 """
 
+import dataclasses
 import unittest
 
 from devloop import markdown, report, review, supervision
@@ -20,7 +21,7 @@ from test_devloop import CFG, FIX_PROFILE, IMPL, REV, SHA1, SHA2, finding, raw_r
 from test_devloop_coordinator import COORDINATOR, coordinated, declared
 from test_devloop_report import TRUST, ReportGH
 from test_devloop_supervision import (AUTO, HUMAN, REVIEW, SUPER, SUPERVISOR, SUPERVISOR_LOGIN,
-                                     Case)
+                                     Case, header)
 
 # A reviewer other than the one of the later round: its finding is no agent's to close then.
 OTHER = next(k for k in sorted(CFG.agents) if k not in (IMPL, REV))
@@ -28,6 +29,9 @@ CO = coordinated(CFG)
 KEY = f'1/{OTHER}/R1-1'
 REASON = 'il controllo è già nel chiamante, vedi x.py:3'
 READY = 'agent:ready-to-merge'
+# The supervisor's identity, the app of its agent (``SUPERVISOR_LOGIN``), outside merge mode
+# ``auto``: an escalation to the operator does not depend on it.
+SUPERVISED = dataclasses.replace(CFG, supervisor=SUPERVISOR)
 
 
 def reviewed(reviewer, raw, previous_open=(), round_no=1, head=SHA1):
@@ -253,6 +257,65 @@ class ClosureTests(FindingCase):
         self.assertIn('vale solo su un\'escalation `open_findings` all\'operatore', self.trace())
         self.assertEqual(self.gh.labels[100], {SUPER})
         self.assertEqual(self.runner.calls, [])  # never a retry
+
+
+class OperatorTests(FindingCase):
+    """ADR 0013, point 1 (#945): the closure of findings on an ``open_findings`` escalation is
+    the operator's, never the supervisor's."""
+
+    def approval(self):
+        first = first_round()
+        return first, reviewed(REV, raw_review('approve'), review.open_findings([first]),
+                               round_no=2)
+
+    def test_the_supervisors_closure_is_refused_with_the_reason(self):
+        for name, cfg in (('without the coordinator', SUPERVISED),
+                          ('with the coordinator', coordinated(SUPERVISED))):
+            with self.subTest(name):
+                d = self.make(cfg)
+                self.escalated(*self.approval())
+                decision = self.refused(
+                    d, f'/devloop finding {KEY} withdrawn {REASON}',
+                    'chiudere i finding su un\'escalation spetta all\'operatore, mai al '
+                    'supervisore (ADR 0013, punto 1)', login=SUPERVISOR_LOGIN)
+                self.assertEqual(decision['class'], 'open_findings')
+                self.assertIn('un utente fidato chiude gli altri con `/devloop finding`',
+                              self.trace())
+                # Spent: answered once.
+                self.assertEqual(self.tick(d), [])
+                self.assertEqual(len(self.decisions(100)), 1)
+
+    def test_an_integrity_withdrawal_of_the_supervisor_is_not_refused_here(self):
+        d = self.make(SUPERVISED)
+        integrity = f'/devloop finding 1/{review.INTEGRITY}/R1-1 withdrawn {REASON}'
+        self.assertFalse(d._supervisor_closure(SUPERVISOR_LOGIN, header() + '\n' + integrity))
+        # Mixed with another finding, the comment is refused whole.
+        self.assertTrue(d._supervisor_closure(
+            SUPERVISOR_LOGIN, header() + f'\n{integrity}\n/devloop finding {KEY} withdrawn x'))
+        # A `resolved` is a near miss of the supervisor's form, answered there.
+        self.assertFalse(d._supervisor_closure(
+            SUPERVISOR_LOGIN, header() + f'\n/devloop finding {KEY} resolved {REASON}'))
+        # Only the supervisor's identity.
+        self.assertFalse(d._supervisor_closure(
+            'brushtyler', f'/devloop finding {KEY} withdrawn {REASON}'))
+
+    def test_the_operators_closure_counts(self):
+        d = self.make(SUPERVISED, raw_review('approve'))
+        self.escalated(*self.approval())
+        # The operator's line, in person: no command of the escalation, nothing refused.
+        self.gh.say(100, 'brushtyler', f'/devloop finding {KEY} withdrawn {REASON}')
+        self.assertEqual(self.tick(d), [])
+        self.assertEqual(self.decisions(100), [])
+        # Back in review, it is the operator's closure, applied with the recorded approval.
+        self.gh.labels[100] = {REVIEW}
+        self.tick(d)
+        self.assertEqual(self.closures(), [{'key': KEY, 'status': 'withdrawn',
+                                            'by': review.OPERATOR, 'author': 'brushtyler',
+                                            'reason': REASON, 'head_sha': SHA1}])
+        # No finding left open: the recorded approval is applied, without a new review.
+        self.tick(d)
+        self.assertEqual(self.gh.labels[100], {READY})
+        self.assertEqual(self.runner.calls, [])
 
 
 class SummaryTests(unittest.TestCase):

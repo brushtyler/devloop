@@ -28,6 +28,10 @@ APPROVE|BLOCK|RESERVED <reason>`` (``vote_command``), bound to the conclave's co
 hash of its proposal (``apply_substitute``). One substitute vote per conclave: a second member
 that fails leaves it to the operator. Past the deadline the vote is missing
 (``expire_substitute``). The proposer is never substituted.
+
+Since #945 (ADR 0013, point 1) the substitute vote is the operator's: a trusted user in person
+votes with the same command, recorded with ``role: operator`` in ``substitute`` and the profile
+``OPERATOR_KIND``; the supervisor's identity never votes in place of a member.
 """
 
 import hashlib
@@ -73,6 +77,10 @@ SUB_WAITING, SUB_VOTED, SUB_EXPIRED, SUB_VOID = 'waiting', 'voted', 'expired', '
 SUB_STATES = (SUB_WAITING, SUB_VOTED, SUB_EXPIRED, SUB_VOID)
 # The refused commands a record keeps: the latest ones.
 MAX_REFUSED = 5
+# The ``role`` of a substitute vote of the operator (#945), and the ``kind`` of its profile: a
+# person votes, with no agent nor model. Without ``role`` the vote is the coordinator's (#605).
+OPERATOR_ROLE = 'operator'
+OPERATOR_KIND = 'operator'
 _PROPOSAL_HASH = re.compile(r'[0-9a-f]{64}')
 _COMMENT_ID = re.compile(r'[1-9][0-9]{0,19}')
 
@@ -261,11 +269,12 @@ def substitute_problem(record, command, language=ENGLISH):
     return ''
 
 
-def apply_substitute(record, command, comment, by, profile, at):
-    """``record`` with the coordinator's substitute vote ``command`` (``vote_command``, already
-    checked), written in comment ``comment`` by ``by`` with ``profile`` and recorded at ``at``:
+def apply_substitute(record, command, comment, by, profile, at, role=None):
+    """``record`` with the substitute vote ``command`` (``vote_command``, already checked),
+    written in comment ``comment`` by ``by`` with ``profile`` and recorded at ``at``:
     ``APPROVE`` and ``BLOCK`` are ``APPROVA`` and ``BLOCCA``, ``RESERVED`` flags the reserved
-    perimeter, which ends the conclave ``RESERVED``."""
+    perimeter, which ends the conclave ``RESERVED``. ``role``: ``OPERATOR_ROLE`` for the
+    operator's vote (#945), recorded in ``substitute``; None for the coordinator's."""
     substitute = record['substitute']
     reserved = command['verdict'] == 'RESERVED'
     record['votes'][substitute['index']].update(
@@ -275,6 +284,8 @@ def apply_substitute(record, command, comment, by, profile, at):
         operator_question='', options=[])
     substitute.update(state=SUB_VOTED, comment=comment, by=by, verdict=command['verdict'],
                       at=at, last=max(substitute['last'], comment))
+    if role is not None:
+        substitute['role'] = role
     return record
 
 
@@ -378,6 +389,7 @@ def valid_substitute(record):
             and all(_is_str(s.get(k)) for k in ('member', 'why', 'deadline', 'by', 'verdict',
                                                 'at'))
             and _is_id(s.get('conclave')) and _is_id(s.get('last'))
+            and s.get('role') in (None, OPERATOR_ROLE)
             and (s.get('comment') is None or _is_id(s['comment']))
             and isinstance(s.get('refused'), list)
             and all(isinstance(r, dict) and _is_id(r.get('comment')) and _is_str(r.get('why'))
@@ -562,8 +574,7 @@ TEXTS = Catalog(
         'pending': '*not asked yet*',
         'reserved': '  *Reserved perimeter:* {reason}',
         'no_reason': '(reason not given)',
-        'expired': ('No substitute vote of the coordinator in place of `{member}` by {deadline} '
-                    '(UTC).'),
+        'expired': 'No substitute vote in place of `{member}` by {deadline} (UTC).',
         'void': 'The wait for the substitute vote in place of `{member}` ended without a vote.',
         'refused': '- Command `{command}` of comment {comment} refused: {why}.',
         'title': '## Conclave on the block',
@@ -579,9 +590,11 @@ TEXTS = Catalog(
         'votes': '### Votes',
         'substituted': (' (substitute vote `{verdict}` of the coordinator `{by}`, model '
                         '`{kind}` `{model}`, in place of `{agent}`, unavailable: {why})'),
+        'substituted_operator': (' (substitute vote `{verdict}` of the operator `{by}`, in '
+                                 'place of `{agent}`, unavailable: {why})'),
         'outcome': '### Outcome',
-        'awaiting': ('Conclave waiting for the substitute vote of the coordinator in place of '
-                     '`{member}`, until {deadline} (UTC). The coordinator votes with '
+        'awaiting': ('Conclave waiting for the substitute vote in place of `{member}`, until '
+                     '{deadline} (UTC). The operator in person, or the coordinator, votes with '
                      '`{command} {conclave} {hash} APPROVE|BLOCK|RESERVED <reason>` as the first '
                      'line of a comment; without a vote by the deadline the block stays with '
                      'the operator.'),
@@ -617,7 +630,9 @@ TEXTS = Catalog(
                               'conclave'),
         'why_other_member': ('{reason}; another member did not vote: one substitute vote per '
                              'conclave'),
-        'why_expired': 'no substitute vote of the coordinator by the deadline',
+        'why_expired': 'no substitute vote by the deadline',
+        'why_supervisor': ('the substitute vote is the operator\'s (ADR 0013, point 1), never '
+                           'the supervisor\'s'),
         'why_other_conclave': 'the command names conclave {named}, not this one ({conclave})',
         'why_hash': 'the SHA-256 is not the one of the current proposal of the conclave',
         'why_stale': 'context changed: {reason}',
@@ -653,8 +668,7 @@ TEXTS = Catalog(
         'pending': '*non ancora richiesto*',
         'reserved': '  *Perimetro riservato:* {reason}',
         'no_reason': '(motivo non indicato)',
-        'expired': ('Nessun voto sostitutivo del coordinatore al posto di `{member}` entro '
-                    '{deadline} (UTC).'),
+        'expired': 'Nessun voto sostitutivo al posto di `{member}` entro {deadline} (UTC).',
         'void': ('L\'attesa del voto sostitutivo al posto di `{member}` è finita senza '
                  'voto.'),
         'refused': '- Comando `{command}` del commento {comment} rifiutato: {why}.',
@@ -671,9 +685,11 @@ TEXTS = Catalog(
         'votes': '### Voti',
         'substituted': (' (voto sostitutivo `{verdict}` del coordinatore `{by}`, modello '
                         '`{kind}` `{model}`, al posto di `{agent}`, indisponibile: {why})'),
+        'substituted_operator': (' (voto sostitutivo `{verdict}` dell\'operatore `{by}`, al '
+                                 'posto di `{agent}`, indisponibile: {why})'),
         'outcome': '### Esito',
-        'awaiting': ('Conclave in attesa del voto sostitutivo del coordinatore al posto di '
-                     '`{member}`, fino a {deadline} (UTC). Il coordinatore vota con '
+        'awaiting': ('Conclave in attesa del voto sostitutivo al posto di `{member}`, fino a '
+                     '{deadline} (UTC). L\'operatore di persona, o il coordinatore, vota con '
                      '`{command} {conclave} {hash} APPROVE|BLOCK|RESERVED <motivo>` come prima '
                      'riga di un commento; senza un voto entro la scadenza il blocco resta '
                      'all\'operatore.'),
@@ -707,7 +723,9 @@ TEXTS = Catalog(
                               'conclave'),
         'why_other_member': ('{reason}; un altro membro non ha votato: un solo voto sostitutivo '
                              'per conclave'),
-        'why_expired': 'nessun voto sostitutivo del coordinatore entro la scadenza',
+        'why_expired': 'nessun voto sostitutivo entro la scadenza',
+        'why_supervisor': ('il voto sostitutivo è dell\'operatore (ADR 0013, punto 1), mai del '
+                           'supervisore'),
         'why_other_conclave': ('il comando nomina il conclave {named}, non questo '
                                '({conclave})'),
         'why_hash': 'lo SHA-256 non è quello della proposta corrente del conclave',
@@ -805,7 +823,9 @@ def render(record, language=ENGLISH):
             line = f'- `{vote["agent"]}`: **{vote["vote"]}**'
             if vote is substituted:
                 profile = vote['profile']
-                line += t('substituted', verdict=substitute['verdict'], by=substitute['by'],
+                which = ('substituted_operator' if substitute.get('role') == OPERATOR_ROLE
+                         else 'substituted')
+                line += t(which, verdict=substitute['verdict'], by=substitute['by'],
                           kind=profile['kind'], model=profile['model'], agent=vote['agent'],
                           why=substitute['why'])
             if vote['reason']:
