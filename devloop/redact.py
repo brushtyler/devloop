@@ -15,7 +15,8 @@ the names of the parameters of ``ops/params.env`` in their place:
   of the documented defaults (``PUBLIC_USERS``, already in the public documentation, and
   common words of devloop's own texts), at least ``MIN_USER`` characters long, and not one of
   the GitHub logins of ``keep`` (the trusted users, whose names the records carry, and the
-  logins of ``operator_mentions``, #593, whose mentions must reach them);
+  logins of ``operator_mentions``, #593, whose mentions must reach them, and the owner and the
+  name of the managed repository, ``repo``, #939);
 - the name of a key file (``<slug>.<date>.private-key.pem``) as the role of its app, never the
   slug nor the date: ``<chiave dell'app implementer>``;
 - the other names of the installation (``names`` of the map: ``SERVICE_NAME``), as
@@ -354,7 +355,8 @@ def runtime(cfg, state, log=None, uid=None):
     runtime values prevailing for its ``state_dir`` (``state``, as given and resolved) and its
     key_dir (``$DEVLOOP_APP_KEY_DIR``, else ``apps.key_dir`` of ``cfg``), and its own user and
     home, the agent user's (``[agent_user] name``) and that user's home filling what the map
-    lacks. ``log`` takes a line about a map missing or not valid."""
+    lacks. The owner and the name of ``repo`` of ``cfg`` are kept as the trusted users are
+    (#939). ``log`` takes a line about a map missing or not valid."""
     data, why = read_map(Path(state) / MAP_FILE)
     if data is None:
         data = {}
@@ -386,9 +388,14 @@ def runtime(cfg, state, log=None, uid=None):
         if _home(agent):
             paths.setdefault('AGENT_HOME', _home(agent))
     roles = {app.slug: actor for actor, app in (getattr(cfg, 'apps', None) or {}).items()}
+    # The owner and the name of the managed repository are not details of the host (#939),
+    # even when a user or a name of the installation equals them (``PROJECT=foo``: the user
+    # ``devloop-foo`` of the repository ``devloop-foo``).
+    repo = getattr(cfg, 'repo', '')
     return Redactor(pairs + list(paths.items()), users.items(), roles,
                     keep=(*getattr(cfg, 'trusted_users', ()),
-                          *getattr(cfg, 'operator_mentions', ())),
+                          *getattr(cfg, 'operator_mentions', ()),
+                          *(repo.split('/') if isinstance(repo, str) else ())),
                     prefix=data.get('app_prefix', ''),
                     names=names.items())
 
