@@ -71,6 +71,92 @@ class FailedStepLinesTests(unittest.TestCase):
         self.assertEqual(only, 'b' * FAILED_STEP_CHARS)
 
 
+# A failed Jest step (#930): the error blocks of the failed tests come first, then much output,
+# then the final table; the tail alone has only the table.
+JEST = gh_lines('Tests', 'Run jest', [
+    '> app@1.0.0 test', '> jest --ci',
+    'FAIL src/orders.test.js',
+    '  ● Orders › totals the lines', '',
+    '    expect(received).toBe(expected) // Object.is equality', '',
+    '    Expected: 42', '    Received: 41', '',
+    "      10 |   it('totals the lines', () => {",
+    '    > 11 |     expect(total(lines)).toBe(42);',
+    '      12 |   });', '      13 |   it(1);', '      14 |   it(2);', '      15 | });', '',
+    '      at Object.<anonymous> (src/orders.test.js:11:26)', '',
+    'PASS src/users.test.js',
+    'FAIL src/db.test.js',
+    '  ● Database › saves an order', '',
+    '    error: relation "orders" does not exist', '',
+    '      at Parser.parseErrorMessage (node_modules/pg-protocol/dist/parser.js:283:98)', '',
+    '  ● Console', '', '    console.log', '      connected', '']
+    + [f'  query {i}: SELECT * FROM table_{i} WHERE id = $1' for i in range(120)]
+    + ['Test Suites: 2 failed, 1 passed, 3 total',
+       'Tests:       2 failed, 30 passed, 32 total',
+       'Snapshots:   0 total', 'Time:        12.3 s', 'Ran all test suites.',
+       '##[error]Process completed with exit code 1.'])
+
+
+class FailureLinesFirstTests(unittest.TestCase):
+    """#930: the lines that tell which tests failed and why come before the tail."""
+
+    def test_a_jest_log_shows_both_failed_tests_and_their_assertions(self):
+        lines = failed_step_lines(JEST)
+        self.assertLessEqual(len(lines), FAILED_STEP_LINES)
+        self.assertLessEqual(len('\n'.join(lines)), FAILED_STEP_CHARS)
+        for wanted in ('FAIL src/orders.test.js', '  ● Orders › totals the lines',
+                       '    Expected: 42', '    Received: 41', 'FAIL src/db.test.js',
+                       '  ● Database › saves an order',
+                       '    error: relation "orders" does not exist'):
+            self.assertIn(wanted, lines)
+        # The failures come first, in the order of the log, then the tail with the table.
+        self.assertEqual(lines[0], 'FAIL src/orders.test.js')
+        self.assertLess(lines.index('  ● Orders › totals the lines'),
+                        lines.index('  ● Database › saves an order'))
+        self.assertLess(lines.index('    error: relation "orders" does not exist'),
+                        lines.index('Tests:       2 failed, 30 passed, 32 total'))
+        self.assertIn('Test Suites: 2 failed, 1 passed, 3 total', lines)
+        self.assertEqual(lines[-1], '##[error]Process completed with exit code 1.')
+        # The console output of Jest is not a failure, and a block has a limited number of lines.
+        self.assertNotIn('  ● Console', lines)
+        self.assertNotIn('      15 | });', lines)
+        self.assertNotIn('', lines[:lines.index('…')])
+
+    def test_other_runners_show_their_error_lines(self):
+        log = gh_lines('Tests', 'Run pytest', [
+            'FAILED tests/test_a.py::test_one - AssertionError: assert 1 == 2',
+            'Traceback (most recent call last):', 'ValueError: Error: bad value']
+            + [f'noise {i}' for i in range(100)] + ['=== 1 failed in 0.1s ==='])
+        lines = failed_step_lines(log)
+        self.assertEqual(lines[:4], ['FAILED tests/test_a.py::test_one - AssertionError: '
+                                     'assert 1 == 2', 'Traceback (most recent call last):',
+                                     'ValueError: Error: bad value', '…'])
+        self.assertEqual(lines[-1], '=== 1 failed in 0.1s ===')
+        self.assertEqual(len(lines), FAILED_STEP_LINES)
+
+    def test_without_failure_lines_before_the_tail_the_tail_stays(self):
+        # SUITE's FAILED MODULE line is already among its last lines.
+        self.assertEqual(failed_step_lines(SUITE)[0], 'line 162')
+        log = gh_lines('Tests', 'Run', [f'noise {i}' for i in range(100)])
+        self.assertEqual(failed_step_lines(log), [f'noise {i}' for i in range(60, 100)])
+
+    def test_many_failures_stay_within_the_limits(self):
+        log = gh_lines('Tests', 'Run jest', [
+            line for i in range(60) for line in (
+                f'FAIL src/t{i}.test.js', f'  ● T{i} › case {i}', '    ' + 'x' * 200, '')]
+            + [f'noise {i}' for i in range(100)] + ['Tests:       60 failed, 60 total'])
+        lines = failed_step_lines(log)
+        self.assertLessEqual(len(lines), FAILED_STEP_LINES)
+        self.assertLessEqual(len('\n'.join(lines)), FAILED_STEP_CHARS)
+        self.assertEqual(lines[:2], ['FAIL src/t0.test.js', '  ● T0 › case 0'])
+        self.assertEqual(lines[-1], 'Tests:       60 failed, 60 total')
+        # The same block repeated (the summary of Jest) is shown once.
+        twice = gh_lines('T', 'R', ['FAIL a.test.js', '  ● A › b', '    boom', '']
+                         + [f'noise {i}' for i in range(100)]
+                         + ['FAIL a.test.js', '  ● A › b', '    boom', '']
+                         + [f'more {i}' for i in range(100)])
+        self.assertEqual(failed_step_lines(twice).count('  ● A › b'), 1)
+
+
 class HostDetailsTests(unittest.TestCase):
     def test_paths_and_key_files_leave_the_text(self):
         text = without_host_details(UNREADABLE + ' (key /etc/devloop/x.2026-01-01.private-key.pem;'
@@ -343,7 +429,7 @@ class ReviewPromptTests(unittest.TestCase):
         prompt = runner.calls[0][3]
         section = prompt.split('## CI of the head', 1)[1]
         lint = section.split('- `Lint`: failure', 1)[1]
-        self.assertIn('the last lines of its failed step', lint)
+        self.assertIn('the lines of its failed step:', lint)
         self.assertIn("x.py:3:1: F401 `os` imported but unused", lint)
         self.assertIn('##[error]Process completed with exit code 1.', lint)
         self.assertNotIn('\tRun ruff\t', prompt)

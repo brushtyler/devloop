@@ -15,7 +15,8 @@ reads the modules ``scripts/run-tests.py`` reports as failed in a CI log, and a 
 whose modules ``select_modules`` picks for the PR's diff is re-run once instead of becoming a
 round. ``suite_summary`` reads the final lines of ``scripts/run-tests.py`` in a CI job log, for
 the summary of the CI in the review and fix prompts (#300); ``failed_step_lines`` the last lines of
-the failed step of a job, for the ``ci`` finding and the same summary (#873).
+the failed step of a job, after those that tell which tests failed and why (#930), for the ``ci``
+finding and the same summary (#873).
 
 ``failed_cases`` reads the identities of the failed tests from the whole output of a local run
 (#459), and ``case_modules`` the test modules they belong to: a failure that the same modules
@@ -175,16 +176,110 @@ _GH_LOG_PREFIX = re.compile(r'^[^\t\n]*\t[^\t\n]*\t﻿?(?:\d{4}-\d\d-\d\dT[\d:.]
 _ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
 
+# The lines that tell which tests failed and why (#930), shown before the tail when the tail
+# alone leaves them out: Jest's ``FAIL <file>`` and its ``● <suite> › <test>`` blocks (not
+# ``● Console``), each with at most FAILURE_BLOCK_LINES lines that are not blank after it, and the
+# error lines of the other runners; together at most FAILURE_SHARE of each limit.
+_JEST_FILE = re.compile(r'\s*FAIL\s+\S')
+_JEST_PASS = re.compile(r'\s*PASS\s+\S')
+_JEST_BLOCK = re.compile(r'\s*●\s')
+_JEST_CONSOLE = re.compile(r'\s*●\s+Console\s*$')
+_ERROR_LINE = re.compile(r'\bFAILED\b|Error:|AssertionError|\bTraceback\b|^(?:FAIL|ERROR): ')
+FAILURE_BLOCK_LINES = 6
+FAILURE_SHARE = 2 / 3
+# The line between the failures and the tail when lines between them are left out.
+FAILURES_GAP = '…'
+
+
+def _failure_blocks(lines):
+    """The failure blocks of ``lines`` (#930), as lists of indices: a Jest ``●`` block with the
+    lines after it, or a single ``FAIL <file>`` or error line."""
+    blocks, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        if _JEST_BLOCK.match(line) and not _JEST_CONSOLE.match(line):
+            block, i = [i], i + 1
+            while i < len(lines) and len(block) <= FAILURE_BLOCK_LINES:
+                if (_JEST_BLOCK.match(lines[i]) or _JEST_FILE.match(lines[i])
+                        or _JEST_PASS.match(lines[i])):
+                    break
+                if lines[i].strip():
+                    block.append(i)
+                i += 1
+            blocks.append(block)
+            continue
+        if _JEST_FILE.match(line) or _ERROR_LINE.search(line):
+            blocks.append([i])
+        i += 1
+    return blocks
+
+
+def _failure_lines(lines, blocks, max_lines, max_chars):
+    """The indices of ``lines`` shown for ``blocks`` (#930), in order, within ``max_lines`` and
+    ``max_chars`` (each line counting its line break): first the first line of as many blocks as
+    fit, a block whose first line comes again (Jest's summary) only once, then their other
+    lines, block by block."""
+    chosen, seen, lines_left, chars_left = [], set(), max_lines, max_chars
+    for block in blocks:
+        text = lines[block[0]]
+        if text in seen:
+            continue
+        cost = len(lines[block[0]]) + 1
+        if lines_left < 1 or cost > chars_left:
+            break
+        seen.add(text)
+        chosen.append(block)
+        lines_left, chars_left = lines_left - 1, chars_left - cost
+    shown = set()
+    for block in chosen:
+        shown.add(block[0])
+        for i in block[1:]:
+            cost = len(lines[i]) + 1
+            if lines_left < 1 or cost > chars_left:
+                break
+            shown.add(i)
+            lines_left, chars_left = lines_left - 1, chars_left - cost
+    return sorted(shown)
+
+
 def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CHARS):
-    """The last lines of ``log``, the failed log of one CI job as `gh run view --job <id>
+    """The lines of ``log``, the failed log of one CI job as `gh run view --job <id>
     --log-failed` prints it (#873), without the job, step and timestamp `gh` puts before each
     line, the colour codes and the blank lines at the end: at most ``max_lines``, and
-    ``max_chars`` characters in all, the oldest left out first; a single line longer than that
-    keeps its end. Empty when the log has no line."""
+    ``max_chars`` characters in all. Empty when the log has no line.
+
+    They are its last lines, the oldest left out first; a single line longer than that keeps its
+    end. When the log has lines that tell which tests failed and why before those (#930,
+    ``_failure_blocks``), they come first, within ``FAILURE_SHARE`` of each limit, then
+    ``FAILURES_GAP`` when lines are left out between them and the rest, then the last lines
+    after them within what is left."""
     lines = [_ANSI.sub('', _GH_LOG_PREFIX.sub('', line, count=1)).rstrip()
              for line in (log or '').splitlines()]
     while lines and not lines[-1]:
         lines.pop()
+    tail = _last_lines(lines, max_lines, max_chars)
+    start = len(lines) - len(tail)
+    blocks = _failure_blocks(lines)
+    if not blocks or blocks[0][0] >= start:
+        return tail
+    shown = _failure_lines(lines, blocks, int(max_lines * FAILURE_SHARE),
+                           int(max_chars * FAILURE_SHARE))
+    if not shown:
+        return tail
+    head = [lines[i] for i in shown]
+    rest = lines[shown[-1] + 1:]
+    used = sum(len(line) + 1 for line in head)
+    tail = _last_lines(rest, max_lines - len(head) - 1, max_chars - used - len(FAILURES_GAP) - 1)
+    if not tail:
+        return head
+    return head + ([FAILURES_GAP] if len(tail) < len(rest) else []) + tail
+
+
+def _last_lines(lines, max_lines, max_chars):
+    """The last of ``lines``, at most ``max_lines`` and ``max_chars`` characters with the line
+    breaks between them; a single line longer than that keeps its end."""
+    if max_lines < 1 or max_chars < 1:
+        return []
     kept, size = [], 0
     for line in reversed(lines[-max_lines:]):
         if size + len(line) + (1 if kept else 0) > max_chars:

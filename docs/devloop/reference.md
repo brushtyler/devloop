@@ -1290,6 +1290,15 @@ job its last lines, without the job, step and timestamp `gh` puts before each on
 the colour codes:
 
 - **Limit per job:** the last 40 lines, and 3000 characters in all; the oldest go first.
+- **The failures first (#930).** When the last lines leave out lines that tell which tests
+  failed and why, those come first, in the order of the log, within two thirds of each limit:
+  Jest's `FAIL <file>` lines and its `● <suite> › <test>` blocks (not `● Console`), each with at
+  most 6 lines that are not blank after its first, and the lines of the other runners with
+  `FAILED`, `Error:`, `AssertionError` or `Traceback`, or that start with unittest's `FAIL: ` or
+  `ERROR: `. The first lines of the blocks come before their other lines, and a block whose
+  first line comes again (Jest's summary of the failing tests) is shown once. Then a `…` line
+  when lines are left out, and the last lines after them within what is left. A log without
+  such lines before its last ones gives its last lines, as before.
 - **Limit of the finding:** the comment holds the finding twice, in its text and in its marker,
   where a character that is not ASCII takes up to twelve characters before Base64. So the lines
   of all the failed jobs share a budget measured as the marker serializes them: 20000
@@ -1331,8 +1340,9 @@ a **CI of the head** section that the dispatcher reads with its own identity (#3
   reads the logs only when the project declares `[tests] ci_log_format = "run-tests"`
   ([Local tests](#local-tests)); without it every job shows only its outcome and duration.
 - **The failed step.** For each failed GitHub Actions job, whatever the format, the last lines of
-  its failed step, as the [CI finding](#the-ci-finding) quotes them, or why its log could not be
-  read (#873): the reviewer judges from them whether the failure concerns the PR.
+  its failed step, after the lines that tell which tests failed and why (#930), as the
+  [CI finding](#the-ci-finding) quotes them, or why its log could not be read (#873): the
+  reviewer judges from them whether the failure concerns the PR.
 - **Log not readable.** A log `gh` cannot read (expired, deleted, an error from GitHub) shows
   `the job log could not be read: its test summary is not available`, and the action goes on;
   checks that cannot be read at all leave the section saying the summary is not available. The
