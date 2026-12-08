@@ -2754,6 +2754,8 @@ body published. It covers every visible text: the output of the tests in a `host
 | the other directories and files of ops | `$COORDINATION_DIR`, `$SUDOERS_FILE`, `$SYSTEMD_DIR`, ... |
 | a role's user, standing alone | `<DEVLOOP_USER>`, `<AGENT_USER>`, ... |
 | the name of the service, alone or in a path or a unit | `$SERVICE_NAME`, e.g. `$SYSTEMD_DIR/$SERVICE_NAME.service` |
+| the unit of a turn, `devloop-turn-<project>-<id>`, alone or in a path | `<unità del turno>`, e.g. `<unità del turno>.service` |
+| the project in the other units of a project (watchdog, sentinel, role boot, maintenance, mailbox prune, failure notices) | `$PROJECT`, e.g. `devloop-role-watchdog@$PROJECT.timer` |
 | a key file, `<slug>.<date>.private-key.pem` | the role of its app: `<chiave dell'app implementer>` |
 
 - The longest path is replaced first: the `state_dir` lies in devloop's home, and becomes
@@ -2766,6 +2768,14 @@ body published. It covers every visible text: the output of the tests in a `host
   or of `operator_mentions` (#593: a mention stays a mention). The
   name of the service follows the same conditions (its default `devloop` stays), but is replaced
   inside a path or the name of a unit too.
+- The units need no map (#929): their names follow the schema of ops. The name of a turn's unit
+  ([Turn units](#turn-units)), which holds the project and the id of the turn, becomes
+  `<unità del turno>` wherever it stands, its suffix kept (an output of `systemd-run` that
+  refuses it, the `/tmp` of the turn, its cgroup). The units of the templates of `ops/host/`
+  with the project as their instance, but the service's, keep the template and name the
+  project `$PROJECT`, alone or in a path (`$SYSTEMD_DIR/devloop-role-boot@$PROJECT.service.d`);
+  a template without an instance (`devloop-role-watchdog@.timer`) and the instance `_default` of
+  an installation without `PROJECT` stay, as the default name of the service does.
 - The markers `devloop:<kind>:v1` that end a body are JSON in Base64, which anyone decodes
   (#620): a name never matches inside their Base64, but the free texts of their records pass
   through the same substitutions, whatever they hold, spaces or not, and the marker is encoded

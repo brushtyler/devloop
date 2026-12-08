@@ -1023,8 +1023,9 @@ EOF
 # parametri della mappa MAP (ops_redactions) al posto dei valori dell'host: i percorsi dal più
 # lungo e fino alla fine di un nome ($STATE_DIR/worktrees/...), i file di chiave come ruolo
 # dell'app (<chiave dell'app dispatcher>), gli altri nomi ($SERVICE_NAME, anche nel nome
-# dell'unità), gli utenti da soli (<DEVLOOP_USER>). La stessa regola
-# di devloop/redact.py, qui perché la copia di root del coordinatore ha solo i file di ops/.
+# dell'unità), le unità dei turni (<unità del turno>) e il progetto nelle altre unità del
+# progetto (devloop-role-watchdog@$PROJECT, #929), gli utenti da soli (<DEVLOOP_USER>). La
+# stessa regola di devloop/redact.py, qui perché la copia di root del coordinatore ha solo i file di ops/.
 ops_redact_filter() {
     python3 -I -B -u -c '
 import json, re, sys
@@ -1052,6 +1053,12 @@ path_re = re.compile(r"(?<![\w.-])(" + alt(paths) + r")(?![\w.-])") if paths els
 user_re = re.compile(r"(?<![\w./-])(" + alt(users) + r")(?![\w/-])") if users else None
 name_re = re.compile(r"(?<![\w.@-])(" + alt(names) + r")(?![\w@-])") if names else None
 key_re = re.compile(r"(?<![\w.-])([A-Za-z0-9][A-Za-z0-9-]*)\.\d{4}-\d{2}-\d{2}\.private-key\.pem\b")
+turn_re = re.compile(r"(?<![\w.@-])devloop-turn-(?:_default|[a-z0-9][a-z0-9-]*)-[0-9a-f]{12}(?![\w@-])")
+units = ("devloop-failed", "devloop-mailbox-prune", "devloop-maintenance", "devloop-role-boot",
+         "devloop-role-sentinel", "devloop-role-sentinel-failed", "devloop-role-watchdog",
+         "devloop-role-watchdog-failed", "devloop-role-watchdog-notify")
+unit_re = re.compile(r"(?<![\w.@-])(" + "|".join(re.escape(u) for u in units)
+                     + r")@[a-z0-9][a-z0-9-]*(?![\w@-])")
 def key(m):
     slug = m.group(1)
     return ("<chiave dell\x27app %s>" % slug[len(prefix):]) if prefix and slug.startswith(prefix) \
@@ -1063,6 +1070,8 @@ for line in sys.stdin:
     line = key_re.sub(key, line)
     if name_re:
         line = name_re.sub(lambda m: "$" + names[m.group(1)], line)
+    line = turn_re.sub("<unità del turno>", line)
+    line = unit_re.sub(lambda m: m.group(1) + "@$PROJECT", line)
     if user_re:
         line = user_re.sub(lambda m: "<%s>" % users[m.group(1)], line)
     sys.stdout.write(line)

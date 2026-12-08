@@ -20,7 +20,13 @@ the names of the parameters of ``ops/params.env`` in their place:
   slug nor the date: ``<chiave dell'app implementer>``;
 - the other names of the installation (``names`` of the map: ``SERVICE_NAME``), as
   ``$SERVICE_NAME``, standing alone or in a path or the name of a unit
-  (``$SYSTEMD_DIR/$SERVICE_NAME.service``), under the same conditions as a user's.
+  (``$SYSTEMD_DIR/$SERVICE_NAME.service``), under the same conditions as a user's;
+- the name of a turn's unit (``devloop-turn-<project>-<id>``, #742), with the project and the
+  id of the turn, as ``TURN_UNIT``, standing alone or in a path (#929);
+- the project in the name of the other units of a project (``PROJECT_UNITS``: the instance of
+  their templates, ``devloop-role-watchdog@<project>.timer``), as ``$PROJECT``: its default
+  ``_default``, without ``PROJECT``, stays, as the default of the service does (#929). These
+  two need no map: the schema of the names is ops'.
 
 The records of the markers that end a body (``markdown.publishable``) are JSON in Base64, and
 anyone decodes them (#620). Their free texts (``TEXT_FIELDS``: reasons, summaries, findings,
@@ -83,6 +89,21 @@ _AFTER_USER = r'(?![\w/-])'
 # (``/etc/systemd/system/<name>.service``), never a part of a longer name.
 _BEFORE_NAME = r'(?<![\w.@-])'
 _AFTER_NAME = r'(?![\w@-])'
+# The unit of a turn (``ops/host/turn-unit.sh``: ``devloop-turn-<project>-<id>``, #742), with
+# the project (``PROJECT``, or ``_default`` without it) and the id of the turn
+# (``turnunit.TURN_ID``), alone or in a path; its suffix (``.service``) stays (#929).
+_TURN_UNIT = re.compile(_BEFORE_NAME + r'devloop-turn-(?:_default|[a-z0-9][a-z0-9-]*)'
+                        r'-[0-9a-f]{12}' + _AFTER_NAME)
+TURN_UNIT = '<unità del turno>'
+# The templates of ops whose instance is the project (``OPS_INSTANCE`` of ``ops/lib.sh``), but
+# the service's (``SERVICE_NAME``): their instance becomes ``$PROJECT`` (#929), never
+# ``_default`` nor an empty one (the template itself).
+PROJECT_UNITS = ('devloop-failed', 'devloop-mailbox-prune', 'devloop-maintenance',
+                 'devloop-role-boot', 'devloop-role-sentinel', 'devloop-role-sentinel-failed',
+                 'devloop-role-watchdog', 'devloop-role-watchdog-failed',
+                 'devloop-role-watchdog-notify')
+_PROJECT_UNIT = re.compile(_BEFORE_NAME + '(' + '|'.join(re.escape(u) for u in PROJECT_UNITS)
+                           + r')@[a-z0-9][a-z0-9-]*' + _AFTER_NAME)
 # A marker of a record (``markdown.marker``): its payload, JSON in Base64.
 _MARKER = re.compile(r'<!-- devloop:(?P<kind>[a-z]+(?:-[a-z]+)*):v1 '
                      r'(?P<payload>[A-Za-z0-9+/=]+) -->')
@@ -210,10 +231,10 @@ class Redactor:
 
     def redact(self, text):
         """``text`` with the names of the parameters in place of the host's values: the paths
-        first, longest first, then the key files, then the other names, then the users standing
-        alone. Its markers are never matched as text (a name could match inside their Base64):
-        the free texts of their records are redacted (``_marker``). Anything else, None
-        included, is returned as it is."""
+        first, longest first, then the key files, then the other names, then the units of the
+        turns and of the project, then the users standing alone. Its markers are never matched
+        as text (a name could match inside their Base64): the free texts of their records are
+        redacted (``_marker``). Anything else, None included, is returned as it is."""
         if not isinstance(text, str) or not text:
             return text
         out, end = [], 0
@@ -260,6 +281,8 @@ class Redactor:
         if self._name_re is not None:
             names = dict(self.names)
             text = self._name_re.sub(lambda m: '$' + names[m.group(1)], text)
+        text = _TURN_UNIT.sub(TURN_UNIT, text)
+        text = _PROJECT_UNIT.sub(lambda m: m.group(1) + '@$PROJECT', text)
         if self._user_re is not None:
             users = dict(self.users)
             text = self._user_re.sub(lambda m: f'<{users[m.group(1)]}>', text)

@@ -1208,7 +1208,9 @@ sudo bash ops/host/check-host.sh --verbose   # con i percorsi reali, per la diag
 
 Senza `--verbose` l'output, errori dei comandi compresi, nomina i parametri (`$STATE_DIR`,
 `$DEVLOOP_KEY_DIR`, `$AGENT_HOME`, …), il ruolo dell'app al posto del nome di un file di chiave
-(`<chiave dell'app dispatcher>`), il servizio non di default come `$SERVICE_NAME` e gli utenti
+(`<chiave dell'app dispatcher>`), il servizio non di default come `$SERVICE_NAME`, l'unità di
+un turno come `<unità del turno>` e il progetto nelle altre unità del progetto come `$PROJECT`
+(`devloop-role-watchdog@$PROJECT.timer`, #929) e gli utenti
 non di default come `<AGENT_USER>`, al posto dei valori dell'host (#583): è l'output che si può
 citare in un testo pubblico. Un errore nel caricamento dei parametri resta generico. Con
 `--verbose` resta sull'host.
