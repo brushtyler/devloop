@@ -443,6 +443,34 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(r.redact('u-agent-x /srv/agent-x-home/.claude'),
                          '<AGENT_USER> $AGENT_HOME/.claude')
 
+    def test_the_managed_repository_is_not_a_detail_of_the_host(self):
+        # #939: the repository has the name of devloop's user (PROJECT=foo): its name stays,
+        # alone, in OWNER/NAME#N and in a URL of GitHub, and so does a name of the installation
+        # equal to it; the home of the user and the other users of the roles are still replaced.
+        (self.state / redact.MAP_FILE).write_text(json.dumps({
+            'paths': {'DEVLOOP_HOME': '/home/devloop-foo', 'AGENT_HOME': '/home/devloop-foo-agent'},
+            'users': {'DEVLOOP_USER': 'devloop-foo', 'AGENT_USER': 'devloop-foo-agent'},
+            'names': {'SERVICE_NAME': 'devloop-foo'}}))
+        self.cfg.repo = 'o/devloop-foo'
+        r = redact.runtime(self.cfg, self.state)
+        same = ('il repository devloop-foo, o/devloop-foo#3, '
+                'https://github.com/o/devloop-foo/pull/3, `devloop-foo`.')
+        self.assertEqual(r.redact(same), same)
+        self.assertEqual(r.redact('/home/devloop-foo/x devloop-foo-agent /home/devloop-foo-agent/y'),
+                         '$DEVLOOP_HOME/x <AGENT_USER> $AGENT_HOME/y')
+        # Of another repository, the same name is replaced, as before.
+        self.cfg.repo = 'o/other'
+        self.assertNotIn('devloop-foo', redact.runtime(self.cfg, self.state).redact(same))
+        # The user alone, without a name of the installation equal to it.
+        (self.state / redact.MAP_FILE).write_text(json.dumps({
+            'users': {'DEVLOOP_USER': 'devloop-foo', 'AGENT_USER': 'devloop-foo-agent'}}))
+        self.assertEqual(redact.runtime(self.cfg, self.state).redact('di devloop-foo'),
+                         'di <DEVLOOP_USER>')
+        self.cfg.repo = 'O/Devloop-Foo'
+        r = redact.runtime(self.cfg, self.state)
+        self.assertEqual(r.redact('di devloop-foo, devloop-foo-agent'),
+                         'di devloop-foo, <AGENT_USER>')
+
 
 class FakeClient:
     def __init__(self):

@@ -2777,7 +2777,10 @@ body published. It covers every visible text: the output of the tests in a `host
 - A user is replaced only standing alone (not inside a name or a path), and never when it is a
   documented default (`devloop`, `devloop-agent`, `supervisor`, `coordinator`,
   `role-watchdog`), a common word of devloop's own texts, a name shorter than three characters, or one of `trusted_users`
-  or of `operator_mentions` (#593: a mention stays a mention). The
+  or of `operator_mentions` (#593: a mention stays a mention), or the owner or the name of the
+  managed repository (`repo`, #939: with `PROJECT=foo` the user `devloop-foo` of the repository
+  `devloop-foo` stays, alone, in `OWNER/NAME#N` and in a URL, while its home still becomes
+  `$DEVLOOP_HOME`). The
   name of the service follows the same conditions (its default `devloop` stays), but is replaced
   inside a path or the name of a unit too.
 - The units need no map (#929): their names follow the schema of ops. The name of a turn's unit
