@@ -19,8 +19,7 @@ if _TESTS_DIR not in sys.path:
 
 from devloop import agents, conclave, config, markdown, report  # noqa: E402
 from devloop.activity import iso  # noqa: E402
-from devloop.config import (AppConfig, ConfigError, CoordinatorActor,  # noqa: E402
-                            SupervisorActor)
+from devloop.config import AppConfig, ConfigError, CoordinatorActor  # noqa: E402
 from helpers import devloop_project  # noqa: E402
 from test_devloop_conclave import (CCFG, LOGINS, RESOLUTION, STARTED_WITHOUT_RESULT,  # noqa: E402
                                    Base, proposal, vote)
@@ -37,7 +36,8 @@ COORDINATED = dataclasses.replace(
                                                                         slug=SLUG)))
 # The supervisor as a role app (ADR 0005, P5-4) and the operator, a trusted user in person: the
 # substitute vote is the operator's, never the supervisor's (#945, ADR 0013, point 1).
-SUPERVISOR_ACTOR = SupervisorActor('claude-supervisor', 'claude', 'anthropic', 'claude-opus-5-5')
+SUPERVISOR_ACTOR = config.SupervisorActor('claude-supervisor', 'claude', 'anthropic',
+                                          'claude-opus-5-5')
 SUPERVISED = dataclasses.replace(COORDINATED, supervisor=SUPERVISOR_ACTOR.name,
                                  supervisor_actor=SUPERVISOR_ACTOR)
 SUPERVISOR_APP = 'brushtyler-devloop-supervisor[bot]'
