@@ -471,6 +471,24 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(r.redact('di devloop-foo, devloop-foo-agent'),
                          'di devloop-foo, <AGENT_USER>')
 
+    def test_the_owner_of_the_managed_repository_is_not_a_detail_of_the_host(self):
+        # #939: the owner of ``repo`` stays as its name does, when a user of the roles and a
+        # name of the installation equal it: alone, in OWNER/NAME#N and in a URL of GitHub.
+        (self.state / redact.MAP_FILE).write_text(json.dumps({
+            'paths': {'DEVLOOP_HOME': '/home/owner-foo'},
+            'users': {'DEVLOOP_USER': 'owner-foo', 'AGENT_USER': 'owner-foo-agent'},
+            'names': {'SERVICE_NAME': 'owner-foo'}}))
+        self.cfg.repo = 'owner-foo/devloop-foo'
+        r = redact.runtime(self.cfg, self.state)
+        same = ('di owner-foo, owner-foo/devloop-foo#3, '
+                'https://github.com/owner-foo/devloop-foo/pull/3, `owner-foo`.')
+        self.assertEqual(r.redact(same), same)
+        self.assertEqual(r.redact('/home/owner-foo/x owner-foo-agent'),
+                         '$DEVLOOP_HOME/x <AGENT_USER>')
+        # Of another owner, the same name is replaced, as before.
+        self.cfg.repo = 'other/devloop-foo'
+        self.assertNotIn('owner-foo', redact.runtime(self.cfg, self.state).redact(same))
+
 
 class FakeClient:
     def __init__(self):
