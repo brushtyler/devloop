@@ -41,6 +41,13 @@ class CitedAdrsTests(unittest.TestCase):
                 'mydocs/adr/0001-x.md né docs/adr/sub/0002-y.md.')
         self.assertEqual(cited_adrs(text, 'docs/adr/'), [ADR, OTHER])
 
+    def test_a_path_that_ends_the_sentence(self):
+        # The full stop after the path ends the sentence; a further extension is another file.
+        for text in (f'Attua {ADR}.', f'Attua {ADR}, poi {OTHER}; fine', f'({ADR}).'):
+            with self.subTest(text=text):
+                self.assertEqual(cited_adrs(text, 'docs/adr/')[0], ADR)
+        self.assertEqual(cited_adrs(f'Attua {ADR}.bak e {ADR}-old.', 'docs/adr/'), [])
+
     def test_no_directory_no_citation(self):
         self.assertEqual(cited_adrs(body(ADR), ''), [])
 
@@ -60,6 +67,19 @@ class DecidedSectionsTests(unittest.TestCase):
         text = "Testo.\n\n```markdown\n## Decise dall'operatore\n```\n"
         self.assertEqual(decided_sections(text, "Decise dall'operatore"), [])
 
+    def test_a_shorter_or_other_fence_inside_a_code_block_does_not_close_it(self):
+        # As in CommonMark: only a fence of the same character, at least as long as the
+        # opening one and with nothing after it, closes the block.
+        for inner in ('```python', '```', '~~~~', '````markdown'):
+            with self.subTest(inner=inner):
+                text = ("## Esempio di formato\n\n````markdown\n" + inner + "\n"
+                        "## Decise dall'operatore\n\n1. Esempio.\n````\n")
+                self.assertEqual(decided_sections(text, "Decise dall'operatore"), [])
+        text = ("~~~\n```\n## Decise dall'operatore\n~~~\n\n"
+                "## Decise dall'operatore il 2026-12-05\n\n1. Vera.\n")
+        self.assertEqual(decided_sections(text, "Decise dall'operatore"),
+                         ["## Decise dall'operatore il 2026-12-05\n\n1. Vera."])
+
 
 class FormatTests(unittest.TestCase):
     FACTS = CFG.prompts
@@ -67,6 +87,13 @@ class FormatTests(unittest.TestCase):
     def test_a_project_without_the_rule_gets_no_section(self):
         self.assertEqual(format_adr_decisions(body(ADR), PromptFacts(), 'main',
                                               {ADR: adr(BASE_DECISION)}.get), '')
+
+    def test_a_single_citation_that_ends_the_sentence_brings_the_decision(self):
+        text = format_adr_decisions(f'Attua {ADR}.', self.FACTS, 'main',
+                                    {ADR: adr(BASE_DECISION)}.get)
+        self.assertIn(f"### `{ADR}`, as on `origin/main`\n\n## Decise dall'operatore il "
+                      f'2026-12-05\n\n1. {BASE_DECISION}', text)
+        self.assertNotIn('None:', text)
 
     def test_an_issue_that_cites_no_adr(self):
         self.assertEqual(format_adr_decisions('Nessun ADR.', self.FACTS, 'main', {}.get),

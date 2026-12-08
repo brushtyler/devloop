@@ -251,29 +251,40 @@ def format_operator_decisions(decisions, fix=False):
 def cited_adrs(text, adr_dir):
     """The ADRs under ``adr_dir`` that ``text`` cites by their path (#942), in the order of
     their first citation, without repeats: ``<adr_dir><file>.md``, also inside a link or a URL
-    (``docs/adr/0013-x.md#section``). Empty without ``adr_dir``."""
+    (``docs/adr/0013-x.md#section``), also followed by the full stop that ends a sentence, but
+    not by a further extension (``.md.bak``). Empty without ``adr_dir``."""
     if not adr_dir:
         return []
     directory = adr_dir if adr_dir.endswith('/') else adr_dir + '/'
-    pattern = re.compile(r'(?<![\w.-])' + re.escape(directory) + r'([\w-]+\.md)(?![\w.-])')
+    pattern = re.compile(r'(?<![\w.-])' + re.escape(directory)
+                         + r'([\w-]+\.md)(?![\w-]|\.[\w-])')
     return list(dict.fromkeys(directory + name for name in pattern.findall(text or '')))
 
 
 _HEADING = re.compile(r'(#{1,6})[ \t]+(.*?)[ \t#]*$')
+# The opening fence of a block of code, as in CommonMark: the info string after backticks has
+# none of them.
+_FENCE_OPEN = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})')
 
 
 def decided_sections(text, heading):
     """The sections of the Markdown ``text`` whose heading contains ``heading`` (#942),
     regardless of case, as the operator's decisions in an ADR (``[prompts.adr] decided``):
     each from its heading up to the next heading of the same or a higher level. A heading
-    inside a fenced block of code is text."""
-    sections, current, level, fence = [], None, 0, False
+    inside a fenced block of code is text: as in CommonMark, only a fence of the character of
+    the opening one, at least as long and with nothing after it, closes the block, so a shorter
+    or other fence of an example inside it is text too."""
+    sections, current, level, fence = [], None, 0, ''
     for line in (text or '').splitlines():
-        if line.lstrip().startswith(('```', '~~~')):
-            fence = not fence
-            match = None
+        match = None
+        if fence:
+            closing = line.strip()
+            if len(closing) >= len(fence) and closing == fence[0] * len(closing):
+                fence = ''
+        elif opening := _FENCE_OPEN.match(line):
+            fence = opening.group(1)
         else:
-            match = None if fence else _HEADING.fullmatch(line)
+            match = _HEADING.fullmatch(line)
         if match and current is not None and len(match.group(1)) <= level:
             sections.append(current)
             current = None

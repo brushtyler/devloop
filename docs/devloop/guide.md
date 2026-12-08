@@ -168,8 +168,8 @@ stay with the operator, and a `needs_operator` for a `decision` works as below.
 section "Decise dall'operatore" of an ADR the issue cites reaches the reviewers, as it already
 reaches the readiness check, under "Decisions of the operator in the ADRs the issue cites" in
 their prompt, after the `/devloop approve` of the operator. devloop takes it from the title and
-the body of the issue, which cite the ADR by its path (`docs/adr/<file>.md`, also in a link or a
-URL), and reads the ADR on the base branch as last fetched (`origin/main`), **never in the PR**:
+the body of the issue, which cite the ADR by its path (its `.md` file under `docs/adr/`, also at
+the end of a sentence, in a link or a URL), and reads the ADR on the base branch as last fetched (`origin/main`), **never in the PR**:
 a section the PR adds to an ADR, or changes, is part of its diff and not a decision, and an ADR
 that exists only in the PR, or that has no such section on the base, gives none (the prompt
 names it as such). Each section goes in whole, up to the next heading of its level, so the
