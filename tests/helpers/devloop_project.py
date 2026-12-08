@@ -1020,6 +1020,9 @@ SINCE_R4 = {
         ('$operator_decisions\n\n', '$readiness_decisions\n\n'),
         # #876: the notes of the supervisor, apart from the comments of trusted users.
         ('$operator_comments\n\n', '$supervisor_notes\n\n'),
+        # #942: the decisions of the ADRs the issue cites, read on the base, after the
+        # operator's comments and before the delegated decisions of #848.
+        ('$operator_decisions\n\n', '$adr_decisions\n\n'),
     ),
     'advisory': (
         *_TRUST_POLICY_472,
