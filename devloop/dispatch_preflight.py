@@ -576,7 +576,11 @@ class PreflightMixin:
             note = note or t('note_no_prerequisite_block', why=why)
         elif prerequisites:
             cls = PREREQUISITE
-        supervised, why = (None, '') if present else self._supervised(
+        # The escalation is routed again from the class of each new outcome (#928): the check's
+        # own block, set by an earlier check of a critical class, passes to the supervisor when
+        # the new outcome would have gone there as a new escalation. A block someone else set
+        # stays with the operator.
+        supervised, why = (None, '') if present and not owned else self._supervised(
             number, cls, 'preflight',
             key=self._issue_key('preflight', base, digest) if base else None)
         if supervised:
@@ -589,8 +593,10 @@ class PreflightMixin:
                     else st('preflight_defaults', accept=ACCEPT_DEFAULTS, decide=DECIDE))
             self.gh.comment(number, render_escalation(text, cls=cls, supervised=supervised,
                                                       language=language))
-            self.gh.edit_labels(number, add=[lb.needs_supervisor])
-            self.log(f'  not ready: {len(record["gaps"])} gap(s), to the supervisor')
+            self.gh.edit_labels(number, add=[lb.needs_supervisor],
+                                remove=sorted(labels & lb.operator()) if present else [])
+            self.log(f'  not ready: {len(record["gaps"])} gap(s), to the supervisor'
+                     + (', block of the readiness check removed' if present else ''))
             return
         if why:
             note = note or t('note_not_supervised', why=why)

@@ -448,6 +448,13 @@ marker), or if the attribution is uncertain. A comment from
 anyone else, header or not, never touches the attribution. A label already present when the
 check failed is never the check's.
 
+A failed outcome on a block the check owns is routed again from its own class (#928), as a new
+escalation would be: when it goes to the supervisor (`preflight_default` in merge mode `auto`,
+under the conditions of any escalation to the supervisor), its record is not `blocked`, the
+dispatcher writes a `notice` escalation with `to: supervisor` after it, adds
+`agent:needs-supervisor` and then removes `agent:needs-operator`. Otherwise the record stays
+`blocked` and the block stays with the operator.
+
 On a request of a person (#468), `/devloop recheck` from a trusted user or `agent:ready` added
 again by one of the issue's admitters, the check runs; with `[roles.coordinator]` (#528) the
 coordinator's identity counts for both as a trusted user, its `agent:ready` only on an issue

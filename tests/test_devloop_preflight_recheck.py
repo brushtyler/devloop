@@ -504,5 +504,83 @@ class RequestTests(Case):
             issues=(468,))
 
 
+class RerouteTests(Case):
+    """A new outcome of the readiness check routes its escalation again (#928): a check of the
+    operator's whose recheck leaves only gaps with a default goes to the supervisor."""
+
+    SUPER = 'agent:needs-supervisor'
+
+    def escalations(self):
+        return [r for r in self.gh.records(7, 'notice') if r['event'] == 'escalation']
+
+    def decisions(self):
+        return self.gh.records(7, 'supervision')
+
+    def rechecked(self, *gaps):
+        """Issue #7 blocked by a critical check, then checked again on a recheck of the
+        operator's with ``gaps``."""
+        d = self.make()
+        self.blocked(d, gap('tool_unavailable'))
+        self.assertEqual(self.escalations(), [])
+        self.gh.say(7, 'brushtyler', '/devloop recheck')
+        self.assertEqual(self.planned(d), [('preflight', 7)])
+        self.runner.outputs.append(checked(False, list(gaps)))
+        self.assertEqual([a.kind for a in d.tick()], ['preflight'])
+        return d
+
+    def test_a_recheck_with_only_defaults_goes_to_the_supervisor(self):
+        d = self.rechecked(gap('default_available', 'JSON'), gap('default_available', 'CSV'))
+        self.assertEqual(self.gh.labels[7], {READY, self.SUPER})
+        record = self.records()[-1]
+        self.assertEqual((record['class'], record['blocked']), ('preflight_default', False))
+        (escalation,) = self.escalations()
+        self.assertEqual((escalation['class'], escalation['to'], escalation['step']),
+                         ('preflight_default', 'supervisor', 'preflight'))
+        self.assertTrue(any('to the supervisor' in m for m in self.logs))
+        # The supervisor's accept-defaults is applied.
+        self.gh.command(7, '/devloop accept-defaults')
+        self.assertEqual([a.kind for a in d.tick()], ['supervise'])
+        self.assertEqual(self.decisions()[-1]['outcome'], 'accepted')
+        self.assertEqual(self.gh.labels[7], {READY})
+        self.assertEqual(self.planned(d), [('preflight', 7)])
+
+    def test_an_operators_command_holds_on_the_escalation_passed_to_the_supervisor(self):
+        d = self.rechecked(gap('default_available', 'JSON'))
+        self.assertEqual(self.gh.labels[7], {READY, self.SUPER})
+        self.gh.command(7, '/devloop accept-defaults', login='brushtyler')
+        self.assertEqual([a.kind for a in d.tick()], ['supervise'])
+        decision = self.decisions()[-1]
+        self.assertEqual((decision['outcome'], decision['by']), ('accepted', 'brushtyler'))
+        self.assertEqual(self.gh.labels[7], {READY})
+
+    def test_a_recheck_with_a_critical_gap_stays_with_the_operator(self):
+        d = self.rechecked(gap('default_available', 'JSON'), gap('tool_unavailable'))
+        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+        record = self.records()[-1]
+        self.assertEqual((record['class'], record['blocked']), ('operator_decision', True))
+        self.assertEqual(self.escalations(), [])
+        # The supervisor's command is refused as before: the escalation is the operator's.
+        self.gh.command(7, '/devloop accept-defaults')
+        self.assertEqual([a.kind for a in d.tick()], ['supervise'])
+        self.assertEqual(self.decisions()[-1]['outcome'], 'refused')
+        self.assertIn('supervisore', self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+
+    def test_a_block_someone_else_added_stays_with_the_operator(self):
+        d = self.make()
+        self.blocked(d, gap('tool_unavailable'))
+        self.gh.label_log[(7, HUMAN)].append('brushtyler')
+        self.runner.outputs.append(checked(False, [gap('default_available', 'JSON')]))
+        d._do_preflight(7)
+        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+        self.assertEqual(self.escalations(), [])
+
+    def test_the_rerouting_is_documented(self):
+        guide = docs.plan_section('docs/devloop/guide.md',
+                                  'Readiness check before implementation', root=docs.ROOT)
+        docs.assert_documented(self, guide, ['routed again', 'agent:needs-supervisor'],
+                               issues=(928,))
+
+
 if __name__ == '__main__':
     unittest.main()
