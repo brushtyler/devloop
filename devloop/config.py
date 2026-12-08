@@ -7,6 +7,7 @@ import math
 import os
 import re
 import stat
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,7 +24,9 @@ from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZE
 from .testcost import KEYS as TEST_COST_KEYS
 from .testcost import Thresholds
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_MERGES,
-                          MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS)
+                          MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS,
+                          RAISE_MAX_DAYS, RAISE_MAX_FACTOR, raise_problem, raised_cap,
+                          until_epoch)
 from .unavailability import delimited
 from .workspace import CLI_CONFIG, INSTRUCTION_FILES, instruction_file
 
@@ -360,8 +363,10 @@ class DelegationPolicy:
     - ``merge`` (#486): the supervisor may merge a ready PR whose merge is the operator's with
       ``/devloop merge <sha> <reason>``, when every condition of the delegation holds.
       ``max_merges_per_day`` lowers the cap of the code (``supervision.MAX_DELEGATED_MERGES``),
-      a cap of its own, outside ``max_grants_per_day``; ``merge_trust_paths`` adds paths to the
-      trust rule of the code (``supervision.TRUST_RULE_PATHS``), which it may only lengthen."""
+      a cap of its own, outside ``max_grants_per_day``, or raises it with an expiry,
+      ``max_merges_per_day_until`` (the seconds since the epoch), under the rule of the caps
+      of ADR 0013 (#941, ``merges_cap``); ``merge_trust_paths`` adds paths to the trust rule of
+      the code (``supervision.TRUST_RULE_PATHS``), which it may only lengthen."""
     retry_own_prs: bool = False
     rounds: bool = False
     budget: bool = False
@@ -373,7 +378,22 @@ class DelegationPolicy:
     capacity_max_hours: int = MAX_CAPACITY_HOURS
     merge: bool = False
     max_merges_per_day: int = MAX_DELEGATED_MERGES
+    max_merges_per_day_until: float | None = None
     merge_trust_paths: tuple = ()
+
+    def merges_cap(self, now):
+        """The daily cap of the delegated merges at ``now`` (#941): ``max_merges_per_day``, or
+        the default of the code once the expiry of its raise is past, with no restart."""
+        return raised_cap(MAX_DELEGATED_MERGES, self.max_merges_per_day,
+                          self.max_merges_per_day_until, now)
+
+    def raises(self, now):
+        """The raises of the caps in force at ``now`` (#941), as ``{key: (value, default,
+        until)}``: ``until`` the seconds since the epoch of their expiry."""
+        until = self.max_merges_per_day_until
+        if until is None or now >= until:
+            return {}
+        return {'max_merges_per_day': (self.max_merges_per_day, MAX_DELEGATED_MERGES, until)}
 
     def capacity_cap(self, key):
         """The cap of the temporary value of ``key`` (#412), None for a key the delegation does
@@ -1609,7 +1629,46 @@ def parse_integrity(table):
     return Integrity(test_paths=test_paths, rules=tuple(rules), thresholds=tuple(thresholds))
 
 
-def parse_delegations(table):
+# The suffix of the key of the expiry of a raised cap (#941): ``<cap>_until``.
+UNTIL = '_until'
+
+
+def _raised_cap(table, key, default, now):
+    """``{key: value, key_until: seconds}`` of the cap ``key`` of ``table`` under the rule of
+    the caps of ADR 0013 (#941): a whole number from 0 to ``default`` with no expiry, or above
+    ``default`` up to ``RAISE_MAX_FACTOR`` times it with the expiry ``<key>_until`` at most
+    ``RAISE_MAX_DAYS`` days after ``now``. ``{}`` when neither is set."""
+    where, until_key = f'delegations.{key}', key + UNTIL
+    values = {}
+    rule = (f'the configuration may lower the cap of the code ({default}) and only the '
+            f'operator raises it, in the local overlay, up to {RAISE_MAX_FACTOR * default} '
+            f'({RAISE_MAX_FACTOR} times the default) with {where}{UNTIL} at most '
+            f'{RAISE_MAX_DAYS} days ahead (a day YYYY-MM-DD or an instant YYYY-MM-DDTHH:MMZ, '
+            'in UTC)')
+    value = table.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f'{where}: expected a whole number from 0: {rule}')
+    if key in table:
+        values[key] = value
+    if until_key not in table:
+        if value > default:
+            raise ConfigError(f'{where}: {raise_problem(default, value, None, now)}: {rule}')
+        return values
+    until = until_epoch(table[until_key])
+    if until is None:
+        raise ConfigError(f'{where}{UNTIL}: expected a day YYYY-MM-DD or an instant '
+                          f'YYYY-MM-DDTHH:MMZ, in UTC: {rule}')
+    if value <= default:
+        raise ConfigError(f'{where}{UNTIL}: only a raise has an expiry, and {where} = {value} '
+                          f'is not above the cap of the code ({default}): {rule}')
+    problem = raise_problem(default, value, until, now)
+    if problem:
+        raise ConfigError(f'{where}: {problem}: {rule}')
+    values[until_key] = until
+    return values
+
+
+def parse_delegations(table, now=None):
     """``[delegations]`` (ADR 0005): ``retry_own_prs`` (#406), ``rounds`` (#405), ``budget``
     (#411), ``capacity`` (#412) and ``merge`` (#486), true or false (default false, D10);
     ``max_rounds_per_pr``, ``max_grants_per_day`` and ``max_merges_per_day``, whole numbers from
@@ -1617,7 +1676,15 @@ def parse_delegations(table):
     ``capacity_max_hours``, whole numbers from 1 to the caps of the code; ``merge_trust_paths``,
     a list of paths (files, or directories ending in ``/``) the trust rule of the code gains. A
     value above a cap is refused: the configuration and the overlay may only lower the caps
-    (D4), and only lengthen the trust rule."""
+    (D4), and only lengthen the trust rule.
+
+    The one exception is the rule of the caps of ADR 0013 (#941), for ``max_merges_per_day``:
+    a value above the cap of the code needs its expiry, ``max_merges_per_day_until`` (a day or
+    an instant in UTC, ``supervision.until_epoch``), at most ``RAISE_MAX_DAYS`` days after
+    ``now`` (default: the current time), and is at most ``RAISE_MAX_FACTOR`` times the cap of
+    the code. An expiry already past is accepted, and the cap is the code's again
+    (``DelegationPolicy.merges_cap``); an expiry with no raise is refused. Only the overlay
+    raises a cap (``compose``)."""
     if not isinstance(table, dict):
         raise ConfigError('delegations: expected a table')
     unknown = set(table) - {f.name for f in dataclasses.fields(DelegationPolicy)}
@@ -1633,8 +1700,7 @@ def parse_delegations(table):
                           ('max_grants_per_day', 0, MAX_DAILY_GRANTS),
                           ('capacity_max_open_prs', 1, MAX_CAPACITY['max_open_prs']),
                           ('capacity_max_parked_prs', 1, MAX_CAPACITY['max_parked_prs']),
-                          ('capacity_max_hours', 1, MAX_CAPACITY_HOURS),
-                          ('max_merges_per_day', 0, MAX_DELEGATED_MERGES)):
+                          ('capacity_max_hours', 1, MAX_CAPACITY_HOURS)):
         if key in table:
             value = table[key]
             if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= cap:
@@ -1642,6 +1708,8 @@ def parse_delegations(table):
                                   f'{cap}, the cap of the code, which the configuration may only '
                                   'lower')
             values[key] = value
+    values.update(_raised_cap(table, 'max_merges_per_day', MAX_DELEGATED_MERGES,
+                              time.time() if now is None else now))
     if 'merge_trust_paths' in table:
         paths = table['merge_trust_paths']
         if (not isinstance(paths, list)
@@ -2581,7 +2649,8 @@ OVERLAY_KEYS = {
     'delegations': dict.fromkeys(('retry_own_prs', 'rounds', 'budget', 'max_rounds_per_pr',
                                   'max_grants_per_day', 'capacity', 'capacity_max_open_prs',
                                   'capacity_max_parked_prs', 'capacity_max_hours', 'merge',
-                                  'max_merges_per_day', 'merge_trust_paths')),
+                                  'max_merges_per_day', 'max_merges_per_day_until',
+                                  'merge_trust_paths')),
     # Every key of [budget] (#365) is checked by ``parse_budget``, a token cap with its message.
     'budget': {'*': None},
 }
@@ -2787,7 +2856,15 @@ def compose(data, project=None, overlay=None):
     """The raw configuration (ADR 0006, R2): the installation's ``data``, the facts of the
     ``project`` file over it, the ``overlay`` over both, and the restrictions of the project
     file added on top. ``project`` and ``overlay`` are parsed tables, or None without the file.
-    A key the project file cannot have is refused, naming it."""
+    A key the project file cannot have is refused, naming it. A raise of a cap is the
+    operator's, in the overlay alone (#941, ADR 0013, point 1): the installation's ``data``
+    with the expiry of one is refused, and the project file has no ``[delegations]``."""
+    below = data.get('delegations') if isinstance(data, dict) else None
+    if isinstance(below, dict):
+        for key in below:
+            if key.endswith(UNTIL):
+                raise ConfigError(f'config: delegations.{key}: only the operator raises a cap, '
+                                  'in the local overlay (config.local.toml)')
     if project is not None:
         refuse_removed(project, 'project file')
         _check_project(project, PROJECT_KEYS, OVERLAY_KEYS)

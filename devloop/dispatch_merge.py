@@ -23,7 +23,8 @@ from types import SimpleNamespace
 from .acceptance import acceptance_criteria, acceptance_findings, latest_map
 from .apps import COORDINATOR, DISPATCHER, MERGER, RERUN
 from .context import _describe_bases, _open_findings_reason, comment_link
-from .dispatch_supervision import RELEASE_COMMAND, merge_command
+from .activity import iso
+from .dispatch_supervision import RELEASE_COMMAND, _epoch, merge_command
 from . import receipt as pr_receipt
 from .github import GitHubError, GitHubNotFound, GitHubPlanUnavailable, workflow_run_state
 from .hoststep import TEXTS as HOST_STEP_TEXTS
@@ -51,9 +52,9 @@ from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
                      owner_of, round_verdict, trust_policy, trust_policy_parts)
-from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_MERGE_BUDGET, MERGE,
-                          MERGE_BUDGET, MERGE_OPINIONS, MERGED_ISSUE, adr_paths, adr_problems,
-                          merge_arguments, rule_paths)
+from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
+                          MERGE, MERGE_BUDGET, MERGE_OPINIONS, MERGED_ISSUE, RAISE_MAX_DAYS,
+                          adr_paths, adr_problems, merge_arguments, rule_paths, until_epoch)
 from .workspace import WorkspaceError, cli_config_path
 
 # The texts of promotions, merges and their refusals (#634), in the project's ``language``
@@ -319,8 +320,8 @@ TEXTS = Catalog(
         'limit_coordinator': ('`[roles.coordinator] max_merges_per_day` = {cap}, at most '
                               '{max}'),
         'what_delegated': 'delegated merges',
-        'limit_delegated': ('`[delegations] max_merges_per_day` = {cap}, plus the extensions of '
-                            'today'),
+        'limit_delegated': ('`[delegations] max_merges_per_day` = {cap}, plus the extensions in '
+                            'force (`/devloop merge-budget`), at most {max}'),
         'journal_unavailable': ('today\'s {what} cannot be verified: the turn journal is not '
                                 'available or not readable'),
         'daily_cap': 'today\'s {what} already reached the daily maximum ({cap}: {limit})',
@@ -615,8 +616,8 @@ TEXTS = Catalog(
         'limit_coordinator': ('`[roles.coordinator] max_merges_per_day` = {cap}, al massimo '
                               '{max}'),
         'what_delegated': 'i merge delegati',
-        'limit_delegated': ('`[delegations] max_merges_per_day` = {cap}, più le estensioni di '
-                            'oggi'),
+        'limit_delegated': ('`[delegations] max_merges_per_day` = {cap}, più le estensioni in '
+                            'vigore (`/devloop merge-budget`), al massimo {max}'),
         'journal_unavailable': ('{what} di oggi non sono verificabili: il journal dei turni non '
                                 'è disponibile o non è leggibile'),
         'daily_cap': 'oggi {what} hanno già raggiunto il massimo giornaliero ({cap}: {limit})',
@@ -2122,11 +2123,15 @@ class MergeMixin:
                        supervised=supervised, why=why)
 
     # Delegated merge (#486) ------------------------------------------------------------
-    def _merge_budget_extensions(self, day):
-        """The extensions of the cap of the delegated merges of the UTC ``day`` (#486): the
-        dispatcher's ``supervision`` records of a ``merge-budget`` it granted for that day on
-        ``[report] issue``, as ``[{n, by, reason, comment}]``. None without the issue; when it
-        cannot be read, none (logged): the cap of the configuration applies, never more."""
+    def _merge_budget_extensions(self, now):
+        """The extensions of the cap of the delegated merges in force at ``now`` (#486, #941):
+        the dispatcher's ``supervision`` records of a ``merge-budget`` it granted on ``[report]
+        issue``, as ``[{n, by, reason, comment, until}]``. An extension with its expiry
+        (``until``) is in force from when its command was written (``since``) until then, at
+        most ``RAISE_MAX_DAYS`` days later; one recorded before #941, with no expiry, only on
+        its UTC ``day``, as when it was granted (the operator's decision on #941), and never
+        again. None without the issue; when it cannot be read, none (logged): the cap of the
+        configuration applies, never more."""
         issue = self.cfg.report.issue
         if not issue:
             return []
@@ -2136,15 +2141,35 @@ class MergeMixin:
             self.log(f'  the extensions of the delegated merges on #{issue} cannot be read: '
                      f'{exc}')
             return []
+        today = iso(now)[:10]
         found = []
         for _, record in self._dispatcher_records(comments, 'supervision'):
-            n = record.get('value')
-            if (record.get('command') == MERGE_BUDGET and record.get('outcome') == 'granted'
-                    and record.get('day') == day and isinstance(n, int)
-                    and not isinstance(n, bool) and 1 <= n <= MAX_MERGE_BUDGET):
-                found.append({'n': n, 'by': record.get('by'), 'reason': record.get('reason'),
-                              'comment': record.get('comment')})
+            n, day, until = record.get('value'), record.get('day'), record.get('until')
+            if (record.get('command') != MERGE_BUDGET or record.get('outcome') != 'granted'
+                    or not isinstance(n, int) or isinstance(n, bool)
+                    or not 1 <= n <= MAX_MERGE_BUDGET or not isinstance(day, str)):
+                continue
+            if until is None:
+                if day != today:
+                    continue
+            else:
+                start, end = _epoch(record.get('since')), until_epoch(until)
+                if (start is None or end is None or not start <= now < end
+                        or end > start + RAISE_MAX_DAYS * 86400):
+                    continue
+            found.append({'n': n, 'by': record.get('by'), 'reason': record.get('reason'),
+                          'comment': record.get('comment'), 'until': until})
         return found
+
+    def _delegated_merges_cap(self, now=None):
+        """``(cap, base)`` of the delegated merges at ``now`` (default: the dispatcher's clock,
+        #941): ``base`` the configured cap in force (``DelegationPolicy.merges_cap``: the raise
+        of the overlay until its expiry), ``cap`` it plus the extensions in force
+        (``_merge_budget_extensions``), never beyond ``MAX_RAISED_MERGES``."""
+        now = self.clock() if now is None else now
+        base = self.cfg.delegations.merges_cap(now)
+        extra = sum(e['n'] for e in self._merge_budget_extensions(now))
+        return min(base + extra, MAX_RAISED_MERGES), base
 
     def _trusted_comment(self, number, comment, seen):
         """Whether comment ``comment`` of issue or PR ``number`` of the repository is by a user
@@ -2203,9 +2228,11 @@ class MergeMixin:
         - under ``docs/adr/`` no new file, since approving an ADR stays the operator's (#886,
           ADR 0013, point 1b), and only added lines, each block of them with the link to a
           comment of this repository by a trusted user, read with the API (``_adr_problem``);
-        - the daily cap of the delegated merges not reached: ``max_merges_per_day`` plus the
-          extensions of the day (``_merge_budget_extensions``), checked and recorded in the
-          turn journal in one step (``TurnJournal.delegated_merge``).
+        - the daily cap of the delegated merges not reached: ``max_merges_per_day`` as in force
+          now (``DelegationPolicy.merges_cap``, #941) plus the extensions in force
+          (``_merge_budget_extensions``), never beyond ``RAISE_MAX_FACTOR`` times the default
+          of the code, checked and recorded in the turn journal in one step
+          (``TurnJournal.delegated_merge``).
 
         Then the merge, as an automatic one (``_execute_merge``), whose ``merged`` record
         carries the command and its reason, and last the ``supervision`` record ``merged``,
@@ -2380,17 +2407,15 @@ class MergeMixin:
         if bases is None:
             return trace('refused', t('approvals_stale'))
         journal = getattr(self.ledger, 'journal', None)
-        day = ledger_timestamp(self.clock)[:10]
         if coordinator:
             # A cap of its own, with no extension (#529).
             cap, event, what = (cfg.coordinator.max_merges_per_day, COORDINATOR_MERGE,
                                 t('what_coordinator'))
             limit = t('limit_coordinator', cap=cap, max=MAX_COORDINATOR_MERGES)
         else:
-            extensions = self._merge_budget_extensions(day)
-            cap = rules.max_merges_per_day + sum(e['n'] for e in extensions)
+            cap, base = self._delegated_merges_cap()
             event, what = DELEGATED_MERGE, t('what_delegated')
-            limit = t('limit_delegated', cap=rules.max_merges_per_day)
+            limit = t('limit_delegated', cap=base, max=MAX_RAISED_MERGES)
         try:
             daily = (None if journal is None else
                      journal.delegated_merge(number, command['comment'], by, head, cap, event))

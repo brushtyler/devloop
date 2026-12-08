@@ -733,11 +733,14 @@ supervisore" in Italian, the project's [language](reference.md#language-of-the-t
 `merged`, with the `head`, the `opinion` of the advisory review, the delegated merges of the UTC
 day with this one (`daily`), the cap of the day (`daily_cap`, extensions included) and what
 remains (`daily_left`), after a `delegated_merge` event in the turn journal; a refusal is
-`refused`, with why. An extension of their cap (`/devloop merge-budget <N> <reason>`) has its
-record on `[report] issue`: `granted` with `N` in `value`, the UTC `day` it is for and the `cap`
-of that day with it, or `refused`; the `granted` records of a day are what raises its cap, and
-the same figures go in a ledger `event` `delegation_grant` with the `delegation`
-`merge_budget`. A `/devloop merge` of the coordinator's identity (#529,
+`refused`, with why. An extension of their cap (`/devloop merge-budget <N> <until> <reason>`,
+#941) has its record on `[report] issue`: `granted` with `N` in `value`, the UTC `day` and the
+time (`since`, `YYYY-MM-DDTHH:MM:SSZ`) of the command, its expiry (`until`,
+`YYYY-MM-DDTHH:MMZ`) and the `cap` with it, or `refused`; a `granted` record raises the cap from
+`since` until `until`, when `until` is at most 7 days after `since`, and the cap with every
+extension never goes beyond 3 times the default. A `granted` record written before #941, with no
+`until`, counted only on its `day`. The same figures go in a ledger `event` `delegation_grant`
+with the `delegation` `merge_budget`. A `/devloop merge` of the coordinator's identity (#529,
 [The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)) has
 the same records, with `role: coordinator`, under the title "Reserved merge of the coordinator"
 ("Merge riservato del coordinatore" in Italian):
@@ -1069,7 +1072,7 @@ The [daily summary](guide.md#daily-summary) (#256) reads only records bound to i
 (#466: the grants of the supervisor of the day, with the caps left their figures record: `left`
 of `cap` for the rounds of the PR, `daily_left` of `daily_cap` for the day) and of `merge` and
 `merge-budget` (#486: the delegated merges, with `daily` of `daily_cap`, and the extensions of
-their cap, with author, reason, `value`, `day` and `cap`), the `review` records
+their cap, with author, reason, `value`, `day` or `until`, and `cap`), the `review` records
 of a configured reviewer written with its identity (a CI round with the dispatcher's), the `pin`
 records the dispatcher signed (#453: the alert on `[run].alert_issue` of an auto-pin that did not
 move `current`, with `sha`, `ref`, `at` and the `reason` the alert shows, never a path of the

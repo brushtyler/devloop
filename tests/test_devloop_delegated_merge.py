@@ -4,15 +4,18 @@
 <sha> <reason>`` on a ready PR whose merge is the operator's (an ``operator_merge``): devloop
 merges it with the merger's app, as an automatic merge, only when every condition holds on
 ``sha``, each verified mechanically just before; otherwise the command is refused with why, and
-the PR stays with the operator. The delegated merges have a daily cap of their own (5, a constant
-of the code), which ``/devloop merge-budget <N> <reason>`` of a trusted user on ``[report]
-issue`` raises for the day it is written.
+the PR stays with the operator. The delegated merges have a daily cap of their own (10, a
+constant of the code, ADR 0013), under the rule of the caps (#941): the overlay lowers it, or
+raises it up to 3 times the default with an expiry at most 7 days ahead, and ``/devloop
+merge-budget <N> <until> <reason>`` of a trusted user on ``[report] issue`` extends it until its
+expiry, within the same limits.
 """
 
 import dataclasses
 import tempfile
+import tomllib
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from devloop import config, markdown, report, supervision
@@ -183,8 +186,11 @@ class OffTests(Case):
     def test_off_by_default(self):
         self.assertFalse(devloop_project.load().delegations.merge)
         self.assertFalse(AUTO.delegations.merge)
-        self.assertEqual(parse_delegations({}).max_merges_per_day, 5)
-        self.assertEqual(supervision.MAX_DELEGATED_MERGES, 5)
+        # #941: one cap of 10 for every merge of the supervisor (ADR 0013, point 1b).
+        self.assertEqual(parse_delegations({}).max_merges_per_day, 10)
+        self.assertEqual(supervision.MAX_DELEGATED_MERGES, 10)
+        self.assertEqual(supervision.MAX_RAISED_MERGES, 30)
+        self.assertEqual(supervision.MAX_MERGE_BUDGET, 20)
 
     def test_off_the_command_of_the_supervisor_is_refused(self):
         d = self.make(OFF)
@@ -219,7 +225,7 @@ class MergeTests(Case):
         self.assertEqual({k: decision[k] for k in ('command', 'by', 'outcome', 'head', 'daily',
                                                     'daily_cap', 'daily_left', 'opinion')},
                          {'command': 'merge', 'by': SUPERVISOR_LOGIN, 'outcome': 'merged',
-                          'head': SHA1, 'daily': 1, 'daily_cap': 5, 'daily_left': 4,
+                          'head': SHA1, 'daily': 1, 'daily_cap': 10, 'daily_left': 9,
                           'opinion': 'ok'})
         self.assertEqual(decision['reason'], f'{SHA1} {REASON}')
         self.assertIn('Merge delegato al supervisore', self.gh.comments[-1][1])
@@ -530,15 +536,44 @@ class CapTests(Case):
     def budget(self, text, login='brushtyler', at=None):
         self.gh.say_on(REPORT, login, header() + '\n' + text, at)
 
+    def again(self, d):
+        """A new delegated merge of PR #100, open again: whether it was merged."""
+        self.gh.state, self.gh.merged = 'OPEN', []
+        self.merge()
+        self.apply(d)
+        return self.gh.merged == [(100, SHA1)]
+
+    def report_text(self):
+        return ' '.join(self.gh.others[REPORT][-1]['body'].split())
+
     def test_the_daily_cap_holds(self):
         d = self.make()
-        self.fill(d, 5)
+        self.fill(d, 10)
         self.merge()
         self.apply(d)
         self.assertEqual(self.gh.merged, [])
-        self.assertIn('oggi i merge delegati hanno già raggiunto il massimo giornaliero (5',
+        self.assertIn('oggi i merge delegati hanno già raggiunto il massimo giornaliero (10',
                       self.text())
-        self.assertEqual(len(d.ledger.journal.delegated_merges()), 5)
+        self.assertEqual(len(d.ledger.journal.delegated_merges()), 10)
+
+    def test_a_raise_of_the_overlay_ends_at_its_expiry_with_no_restart(self):
+        # #941: the cap of the overlay, 15 until one hour from now, then 10 again, on the same
+        # configuration, with the clock of the test.
+        cfg = dataclasses.replace(ON, delegations=DelegationPolicy(
+            merge=True, max_merges_per_day=15, max_merges_per_day_until=NOW + 3600))
+        d = self.make(cfg)
+        self.fill(d, 10)
+        self.assertEqual(d._delegated_merges_cap(), (15, 15))
+        self.merge()
+        self.apply(d)
+        self.assertEqual(self.gh.merged, [(100, SHA1)])
+        self.assertEqual(self.decisions()[-1]['daily_cap'], 15)
+        self.now += 3600
+        self.assertEqual(d._delegated_merges_cap(), (10, 10))
+        self.assertFalse(self.again(d))
+        self.assertIn('massimo giornaliero (10: `[delegations] max_merges_per_day` = 10',
+                      self.text())
+        self.assertIs(d.cfg, cfg)  # no new configuration: the same one, read at the merge
 
     def test_the_configuration_may_lower_it(self):
         cfg = dataclasses.replace(ON, delegations=DelegationPolicy(merge=True,
@@ -549,52 +584,122 @@ class CapTests(Case):
         self.apply(d)
         self.assertIn('massimo giornaliero (1', self.text())
 
-    def test_a_trusted_user_raises_the_cap_of_the_day_and_the_next_day_it_is_5_again(self):
+    def test_a_trusted_user_extends_the_cap_until_the_expiry_and_then_it_is_10_again(self):
         d = self.make()
-        self.fill(d, 5)
-        self.budget('/devloop merge-budget 2 Molte PR di sole precisazioni degli ADR.')
-        self.budget('/devloop merge-budget 1 Ancora una.')
+        self.fill(d, 10)
+        self.budget('/devloop merge-budget 2 2026-11-23 Molte PR di sole precisazioni degli ADR.')
+        self.budget('/devloop merge-budget 1 2026-11-21T18:00Z Ancora una.')
         d.tick()  # the commands on the summary issue are answered at every tick
         granted = [r for r in self.decisions(REPORT) if r['outcome'] == 'granted']
-        self.assertEqual([(r['by'], r['value'], r['day'], r['cap']) for r in granted],
-                         [('brushtyler', 2, '2026-11-21', 7), ('brushtyler', 1, '2026-11-21', 8)])
+        self.assertEqual([(r['by'], r['value'], r['day'], r['until'], r['cap']) for r in granted],
+                         [('brushtyler', 2, '2026-11-21', '2026-11-24T00:00Z', 12),
+                          ('brushtyler', 1, '2026-11-21', '2026-11-21T18:00Z', 13)])
+        self.assertEqual(granted[0]['since'], '2026-11-21T10:00:00Z')
         self.assertEqual(granted[0]['reason'], 'Molte PR di sole precisazioni degli ADR.')
-        self.assertEqual(sum(e['n'] for e in d._merge_budget_extensions('2026-11-21')), 3)
+        self.assertIn('fino a 2026-11-24T00:00Z (UTC) i merge delegati al supervisore possono '
+                      'essere 2 in più al giorno: il tetto passa a 12', ' '.join(
+                          ' '.join(c['body'] for c in self.gh.others[REPORT]).split()))
+        self.assertEqual(sum(e['n'] for e in d._merge_budget_extensions(NOW)), 3)
         self.merge()
         self.apply(d)
         self.assertEqual(self.gh.merged, [(100, SHA1)])
-        self.assertEqual(self.decisions()[-1]['daily'], 6)
-        self.assertEqual(self.decisions()[-1]['daily_cap'], 8)
-        # The next day the extensions of the day before do not count.
+        self.assertEqual(self.decisions()[-1]['daily'], 11)
+        self.assertEqual(self.decisions()[-1]['daily_cap'], 13)
+        # The next day the extension until 18:00 of the day before no longer counts, the other
+        # does.
         self.now += DAY
-        self.assertEqual(d._merge_budget_extensions('2026-11-22'), [])
-        self.fill(d, 5)
-        self.gh.state, self.gh.merged = 'OPEN', []
-        self.merge()
-        self.apply(d)
-        self.assertEqual(self.gh.merged, [])
-        self.assertIn('massimo giornaliero (5', self.text())
+        self.assertEqual(d._delegated_merges_cap(), (12, 10))
+        self.fill(d, 12)
+        self.assertFalse(self.again(d))
+        self.assertIn('massimo giornaliero (12', self.text())
+        # After its expiry, the cap is the default again, with no restart.
+        self.now += 2 * DAY
+        self.assertEqual(d._merge_budget_extensions(self.now), [])
+        self.assertEqual(d._delegated_merges_cap(), (10, 10))
+
+    def test_an_extension_never_takes_the_cap_beyond_3_times_the_default(self):
+        cfg = dataclasses.replace(ON, delegations=DelegationPolicy(
+            merge=True, max_merges_per_day=25, max_merges_per_day_until=NOW + DAY))
+        d = self.make(cfg)
+        self.budget('/devloop merge-budget 6 2026-11-22 Troppe.')
+        d.tick()
+        (decision,) = self.decisions(REPORT)
+        self.assertEqual(decision['outcome'], 'refused')
+        self.assertIn('il tetto passerebbe a 31, oltre 30, 3 volte il default del codice (10): '
+                      'oggi è 25 (`[delegations] max_merges_per_day` in vigore = 25',
+                      self.report_text())
+        self.budget('/devloop merge-budget 5 2026-11-22 Fino al limite.')
+        d.tick()
+        self.assertEqual([(r['outcome'], r.get('cap')) for r in self.decisions(REPORT)],
+                         [('refused', None), ('granted', 30)])
+        self.budget('/devloop merge-budget 1 2026-11-22 Una in più.')
+        d.tick()
+        self.assertEqual(self.decisions(REPORT)[-1]['outcome'], 'refused')
+        self.assertIn('il tetto passerebbe a 31, oltre 30', self.report_text())
+        self.assertEqual(d._delegated_merges_cap(), (30, 25))
+
+    def test_an_extension_without_expiry_or_beyond_7_days_is_refused(self):
+        for text, why in (
+                ('/devloop merge-budget 2 Molte PR.', 'l\'estensione non ha una scadenza'),
+                ('/devloop merge-budget 2 domani Molte PR.', 'l\'estensione non ha una scadenza'),
+                ('/devloop merge-budget 2 2026-11-21T10:00 Molte PR.',
+                 'l\'estensione non ha una scadenza'),
+                ('/devloop merge-budget 2 2026-11-28 Molte PR.',
+                 'la sua scadenza, 2026-11-29T00:00Z, è più di 7 giorni dopo il comando '
+                 '(2026-11-21T10:00Z)'),
+                ('/devloop merge-budget 2 2026-11-28T10:01Z Molte PR.', 'più di 7 giorni'),
+                ('/devloop merge-budget 2 2026-11-20 Molte PR.',
+                 'la sua scadenza, 2026-11-21T00:00Z, è già passata')):
+            with self.subTest(text=text):
+                d = self.make()
+                self.budget(text)
+                d.tick()
+                (decision,) = self.decisions(REPORT)
+                self.assertEqual(decision['outcome'], 'refused')
+                self.assertIn(why, self.report_text())
+                self.assertIn('/devloop merge-budget <N> <scadenza> <motivo>', self.report_text())
+                self.assertEqual(d._merge_budget_extensions(NOW), [])
+        d = self.make()
+        self.budget('/devloop merge-budget 2 2026-11-28T10:00Z Fino a 7 giorni esatti.')
+        d.tick()
+        self.assertEqual(self.decisions(REPORT)[-1]['outcome'], 'granted')
+
+    def test_an_extension_recorded_before_counts_only_for_its_day(self):
+        # Recorded before #941, with no expiry: only on its UTC day, as when it was granted (the
+        # operator's decision on #941), and never again.
+        d = self.make()
+        self.gh.comment(REPORT, markdown.render_supervision(
+            {'command': 'merge-budget', 'by': 'brushtyler', 'comment': 1, 'outcome': 'granted',
+             'reason': 'Prima di #941.', 'value': 3, 'day': '2026-11-21', 'cap': 13}, 'testo'))
+        self.assertEqual([e['n'] for e in d._merge_budget_extensions(NOW)], [3])
+        self.assertEqual(d._delegated_merges_cap(), (13, 10))
+        for later in (DAY, 7 * DAY, 8 * DAY, 30 * DAY):
+            with self.subTest(later=later):
+                self.assertEqual(d._merge_budget_extensions(NOW + later), [])
+                self.assertEqual(d._delegated_merges_cap(NOW + later), (10, 10))
 
     def test_the_supervisor_or_an_app_does_not_raise_it(self):
         d = self.make()
-        self.budget('/devloop merge-budget 3 Le alzo io.', login=SUPERVISOR_LOGIN)
-        self.budget('/devloop merge-budget 3 Anche io.', login='codex-agent[bot]')
+        self.budget('/devloop merge-budget 3 2026-11-22 Le alzo io.', login=SUPERVISOR_LOGIN)
+        self.budget('/devloop merge-budget 3 2026-11-22 Anche io.', login='codex-agent[bot]')
         d.tick()
         (decision,) = self.decisions(REPORT)
         self.assertEqual((decision['by'], decision['outcome']), (SUPERVISOR_LOGIN, 'refused'))
         self.assertIn('solo un utente fidato', ' '.join(self.gh.others[REPORT][-1]['body'].split()))
         self.assertTrue(any('ignored `/devloop merge-budget` by codex-agent[bot]' in line
                             for line in self.logs))
-        self.assertEqual(d._merge_budget_extensions('2026-11-21'), [])
+        self.assertEqual(d._merge_budget_extensions(NOW), [])
 
     def test_a_malformed_or_late_extension_is_refused(self):
         for text, at, why in (
-                ('/devloop merge-budget 0 x', None, 'da 1 a 20'),
-                ('/devloop merge-budget 21 x', None, 'da 1 a 20'),
+                ('/devloop merge-budget 0 2026-11-22 x', None, 'da 1 a 20'),
+                ('/devloop merge-budget 21 2026-11-22 x', None, 'da 1 a 20'),
                 ('/devloop merge-budget 2', None, 'da 1 a 20'),
+                ('/devloop merge-budget 2 2026-11-22', None, 'da 1 a 20, la scadenza e il motivo'),
                 ('/devloop merge-budget', None, 'da 1 a 20'),
-                ('/devloop merge-budget due x', None, 'da 1 a 20'),
-                ('/devloop merge-budget 2 ieri', '2026-11-20T23:00:00Z', 'è già finito')):
+                ('/devloop merge-budget due 2026-11-22 x', None, 'da 1 a 20'),
+                ('/devloop merge-budget 2 2026-11-20T23:30Z ieri', '2026-11-20T23:00:00Z',
+                 'è già passata')):
             with self.subTest(text=text):
                 d = self.make()
                 self.budget(text, at=at)
@@ -602,11 +707,11 @@ class CapTests(Case):
                 (decision,) = self.decisions(REPORT)
                 self.assertEqual(decision['outcome'], 'refused')
                 self.assertIn(why, ' '.join(self.gh.others[REPORT][-1]['body'].split()))
-                self.assertEqual(d._merge_budget_extensions('2026-11-21'), [])
+                self.assertEqual(d._merge_budget_extensions(NOW), [])
 
     def test_off_an_extension_is_refused(self):
         d = self.make(OFF)
-        self.budget('/devloop merge-budget 2 x')
+        self.budget('/devloop merge-budget 2 2026-11-22 x')
         d.tick()
         (decision,) = self.decisions(REPORT)
         self.assertEqual(decision['outcome'], 'refused')
@@ -631,6 +736,10 @@ class ReportTests(unittest.TestCase):
                     outcome='granted', reason='Molte precisazioni.', value=2, day=day, cap=7)
         supervision(101, f'{day}T10:00:00Z', command='merge', by=SUPERVISOR_LOGIN,
                     outcome='refused', reason=f'{SHA2} altro')
+        # #941: an extension with its expiry.
+        supervision(REPORT, f'{day}T11:00:00Z', command='merge-budget', by='brushtyler',
+                    outcome='granted', reason='Fino a lunedì.', value=3, day=day,
+                    since=f'{day}T11:00:00Z', until='2026-11-24T00:00Z', cap=10)
         when = report.parse_day(day)
         s = report.Records(gh, TRUST, when, when, RCFG.agents, 'Italian').summary(when)
         self.assertEqual(s.delegated, [
@@ -638,7 +747,9 @@ class ReportTests(unittest.TestCase):
              f'+2 il {day}: tetto 7'),
             ('09:00', 100, 'merge', SUPERVISOR_LOGIN, f'{SHA1} Solo la precisazione dell\'ADR.',
              'mergiata', 'giorno: 1 di 5'),
-            ('10:00', 101, 'merge', SUPERVISOR_LOGIN, f'{SHA2} altro', 'rifiutato', '—')])
+            ('10:00', 101, 'merge', SUPERVISOR_LOGIN, f'{SHA2} altro', 'rifiutato', '—'),
+            ('11:00', REPORT, 'merge-budget', 'brushtyler', 'Fino a lunedì.', 'concessa',
+             '+3 al giorno fino a 2026-11-24T00:00Z: tetto 10')])
         self.assertEqual(s.grants, [])
         text = report.render_text(s)
         self.assertIn('### Merge delegati al supervisore', text)
@@ -655,10 +766,97 @@ class UnitTests(unittest.TestCase):
         for text in (SHA1, f'{SHA1[:39]} x', f'{SHA1.upper()} x', '', f'x {SHA1}'):
             with self.subTest(text=text):
                 self.assertIsNone(supervision.merge_arguments(text))
-        self.assertEqual(supervision.merge_budget_arguments('3 perché'), (3, 'perché'))
-        for text in ('0 x', '21 x', '3', '² x', '-1 x', 'tre x', '9' * 50 + ' x'):
+        day = datetime(2026, 11, 23, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(supervision.merge_budget_arguments('3 2026-11-22 perché\nsì'),
+                         (3, day, 'perché\nsì'))
+        self.assertEqual(supervision.merge_budget_arguments('3 2026-11-22T18:30Z perché'),
+                         (3, day - 5.5 * 3600, 'perché'))
+        # Without an expiry: the reason is all the rest, and the command is refused for it.
+        self.assertEqual(supervision.merge_budget_arguments('3 perché no'), (3, None, 'perché no'))
+        for text in ('0 2026-11-22 x', '21 2026-11-22 x', '3', '3 2026-11-22', '² x', '-1 x',
+                     'tre x', '9' * 50 + ' x'):
             with self.subTest(text=text):
                 self.assertIsNone(supervision.merge_budget_arguments(text))
+
+    def test_the_expiry_of_a_raise(self):
+        until = supervision.until_epoch
+        end = datetime(2026, 12, 13, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(until('2026-12-12'), end)
+        self.assertEqual(until(datetime(2026, 12, 12).date()), end)
+        self.assertEqual(until('2026-12-12T18:00Z'), end - 6 * 3600)
+        self.assertEqual(until('2026-12-12T18:00:30Z'), end - 6 * 3600 + 30)
+        self.assertEqual(until(datetime(2026, 12, 12, 18, tzinfo=timezone.utc)), end - 6 * 3600)
+        for value in ('2026-12-12T18:00', '2026-02-30', 'domani', datetime(2026, 12, 12, 18), 5,
+                      None, '2026-12-12T18:00+01:00'):
+            with self.subTest(value=value):
+                self.assertIsNone(until(value))
+        self.assertEqual(supervision.until_text(end), '2026-12-13T00:00Z')
+
+    def test_the_rule_of_the_caps_in_the_configuration(self):
+        # #941, ADR 0013, point 1: lowered with no expiry; raised only with an expiry at most 7
+        # days ahead and up to 3 times the default; at the expiry the default again.
+        now = NOW
+        in_3_days = datetime(2026, 11, 24, 10, 0, tzinfo=timezone.utc)
+        raised = parse_delegations({'max_merges_per_day': 30,
+                                    'max_merges_per_day_until': in_3_days}, now=now)
+        self.assertEqual((raised.max_merges_per_day, raised.max_merges_per_day_until),
+                         (30, in_3_days.timestamp()))
+        self.assertEqual(raised.merges_cap(now), 30)
+        self.assertEqual(raised.raises(now),
+                         {'max_merges_per_day': (30, 10, in_3_days.timestamp())})
+        self.assertEqual(raised.merges_cap(in_3_days.timestamp() - 1), 30)
+        self.assertEqual(raised.merges_cap(in_3_days.timestamp()), 10)
+        self.assertEqual(raised.raises(in_3_days.timestamp()), {})
+        self.assertEqual(parse_delegations({'max_merges_per_day': 12,
+                                            'max_merges_per_day_until': '2026-11-28T10:00Z'},
+                                           now=now).merges_cap(now), 12)
+        # An expiry already past loads, and the cap is the default.
+        past = parse_delegations({'max_merges_per_day': 20,
+                                  'max_merges_per_day_until': '2026-11-20'}, now=now)
+        self.assertEqual(past.merges_cap(now), 10)
+        self.assertEqual(parse_delegations({'max_merges_per_day': 3}, now=now).merges_cap(now), 3)
+        for table, why in (
+                ({'max_merges_per_day': 11},
+                 'delegations.max_merges_per_day: 11 is above the default of the code (10) and '
+                 'has no expiry: the configuration may lower the cap of the code (10) and only '
+                 'the operator raises it, in the local overlay, up to 30 (3 times the default) '
+                 'with delegations.max_merges_per_day_until at most 7 days ahead'),
+                ({'max_merges_per_day': 31, 'max_merges_per_day_until': in_3_days},
+                 'delegations.max_merges_per_day: 31 is above 3 times the default of the code '
+                 '(30)'),
+                ({'max_merges_per_day': 20, 'max_merges_per_day_until': '2026-11-28T10:01Z'},
+                 'delegations.max_merges_per_day: its expiry, 2026-11-28T10:01Z, is more than 7 '
+                 'days ahead'),
+                ({'max_merges_per_day': 20, 'max_merges_per_day_until': 'domani'},
+                 'delegations.max_merges_per_day_until: expected a day YYYY-MM-DD or an instant'),
+                ({'max_merges_per_day': 20,
+                  'max_merges_per_day_until': datetime(2026, 11, 22, 10, 0)},
+                 'delegations.max_merges_per_day_until: expected a day'),
+                ({'max_merges_per_day': 8, 'max_merges_per_day_until': in_3_days},
+                 'only a raise has an expiry'),
+                ({'max_merges_per_day_until': in_3_days}, 'only a raise has an expiry'),
+                ({'max_merges_per_day': -1}, 'expected a whole number from 0'),
+                ({'max_merges_per_day': True}, 'expected a whole number from 0')):
+            with self.subTest(table=table):
+                with self.assertRaises(ConfigError) as caught:
+                    parse_delegations(table, now=now)
+                self.assertIn(why, str(caught.exception))
+
+    def test_only_the_overlay_raises_a_cap(self):
+        until = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=2)
+        data = devloop_project.data()
+        overlay = tomllib.loads('[delegations]\nmax_merges_per_day = 20\n'
+                                f'max_merges_per_day_until = {until.isoformat()}\n')
+        cfg = config.parse_config(config.compose(data, None, overlay))
+        self.assertEqual(cfg.delegations.max_merges_per_day_until, until.timestamp())
+        self.assertEqual(cfg.delegations.merges_cap(until.timestamp() - 1), 20)
+        self.assertEqual(cfg.delegations.merges_cap(until.timestamp()), 10)
+        installation = config.apply_overlay(data, overlay)
+        with self.assertRaisesRegex(ConfigError, 'config: delegations.max_merges_per_day_until: '
+                                    'only the operator raises a cap, in the local overlay'):
+            config.compose(installation, None, None)
+        with self.assertRaisesRegex(ConfigError, 'project file'):
+            config.compose(data, overlay, None)
 
     def test_the_trust_rule_by_path(self):
         self.assertEqual(supervision.TRUST_RULE_PATHS, (
@@ -693,7 +891,7 @@ class UnitTests(unittest.TestCase):
                          DelegationPolicy(merge=True, max_merges_per_day=2))
         self.assertEqual(parse_delegations({'merge_trust_paths': ['docs/devloop/']})
                          .merge_trust_paths, ('docs/devloop/',))
-        for table in ({'max_merges_per_day': 6}, {'merge': 'yes'},
+        for table in ({'max_merges_per_day': 11}, {'merge': 'yes'},
                       {'merge_trust_paths': 'docs/'}, {'merge_trust_paths': ['']}):
             with self.subTest(table=table), self.assertRaises(ConfigError):
                 parse_delegations(table)
@@ -765,8 +963,12 @@ class DocsTests(unittest.TestCase):
         self.assertIn('#### Delegated merge', guide)
         self.assertIn('**off by default**: `[delegations] merge = false`', guide)
         self.assertIn('/devloop merge <sha> <reason>', guide)
-        self.assertIn('/devloop merge-budget <N> <reason>', guide)
+        self.assertIn('/devloop merge-budget <N> <until> <reason>', guide)
         reference = text('docs', 'devloop', 'reference.md')
+        # #941: the rule of the caps.
+        self.assertIn('`max_merges_per_day_until`', reference)
+        self.assertIn('at most 7 days', guide)
+        self.assertIn('3 times the default', guide)
         self.assertIn('`max_merges_per_day`', reference)
         self.assertIn('`merge_trust_paths`', reference)
         # #886: a new ADR stays the operator's.

@@ -44,14 +44,14 @@ from .review import (FINDING_COMMAND, current_round, current_verdict, finding_co
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED, DECIDE,
                           DESIGN_LABEL, ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
                           MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_OPERATOR_ROUNDS,
-                          MAX_MERGE_BUDGET,
+                          MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
                           MAX_RETRIES, MERGE, MERGE_BUDGET, MERGED_ISSUE, OPEN_FINDINGS,
-                          PREFLIGHT_DEFAULT, REREVIEW, RETRY, RETRY_STEPS,
-                          RETRY_CLASSES, ROUND_GRANTABLE, TOOL_FAILURE, capacity_arguments,
-                          changed_input, command_line, coordinator_command,
+                          PREFLIGHT_DEFAULT, RAISE_MAX_DAYS, RAISE_MAX_FACTOR, REREVIEW, RETRY,
+                          RETRY_STEPS, RETRY_CLASSES, ROUND_GRANTABLE, TOOL_FAILURE,
+                          capacity_arguments, changed_input, command_line, coordinator_command,
                           coordinator_refusal, critical,
                           merge_budget_arguments, operator_rounds_text, preflight_class,
-                          retries_done, supervisor_command)
+                          retries_done, supervisor_command, until_text)
 from .turnunit import TurnNotClosed
 from .workspace import WorkspaceError
 
@@ -102,10 +102,15 @@ TEXTS = Catalog(
                            f'the key is {_KEYS}, the duration `<N>h` or `<N>m`, the reason, '
                            'which may go on in the following lines, gives or cites the analysis '
                            'of the causes.'),
-        'merge_budget_usage': (f'The command is written as `/devloop {MERGE_BUDGET} <N> '
+        'merge_budget_usage': (f'The command is written as `/devloop {MERGE_BUDGET} <N> <until> '
                                '<reason>`, as the first line of a comment of a trusted user on '
                                f'this issue: `N` from 1 to {MAX_MERGE_BUDGET} more delegated '
-                               'merges for the UTC day it is written in, the reason required.'),
+                               'merges per UTC day, from when it is written until `<until>`, its '
+                               'expiry, required: a day `YYYY-MM-DD` (the last one) or an '
+                               f'instant `YYYY-MM-DDTHH:MMZ`, in UTC, at most {RAISE_MAX_DAYS} '
+                               'days later; the cap with every extension in force is at most '
+                               f'{MAX_RAISED_MERGES} ({RAISE_MAX_FACTOR} times the default); the '
+                               'reason required.'),
         # Pieces.
         'trace': '`/devloop {name}` by `{by}`: {text}',
         'the_pr': 'the PR',
@@ -366,13 +371,24 @@ TEXTS = Catalog(
                                  'delegated merges, never the supervisor nor an app'),
         'merge_off': 'the delegation of the merge is off (`[delegations] merge`)',
         'merge_budget_malformed': ('the command is not complete or not well formed: an integer '
-                                   'from 1 to {max} and the reason are needed'),
-        'time_day': 'the time of the command cannot be read, so the day cannot be verified',
-        'day_over': 'the UTC day of the command ({day}) is already over',
-        'merge_budget_granted': ('on {day} (UTC) the merges delegated to the supervisor may be '
-                                 '{n} more: the cap of the day becomes {cap} (`[delegations] '
-                                 'max_merges_per_day` = {max}, plus the extensions of the day). '
-                                 'The next day it is the configured one again.'),
+                                   'from 1 to {max}, the expiry and the reason are needed'),
+        'merge_budget_no_until': ('the extension has no expiry: after `N` an expiry is '
+                                  'required, a day `YYYY-MM-DD` or an instant '
+                                  '`YYYY-MM-DDTHH:MMZ`, in UTC, at most {days} days after the '
+                                  'command'),
+        'merge_budget_far': ('its expiry, {until}, is more than {days} days after the command '
+                             '({written})'),
+        'merge_budget_past': 'its expiry, {until}, is already past',
+        'merge_budget_ceiling': ('the cap would become {cap}, above {max}, {factor} times the '
+                                 'default of the code ({default}): today it is {now} '
+                                 '(`[delegations] max_merges_per_day` in force = {base}, plus '
+                                 'the extensions in force)'),
+        'time_day': 'the time of the command cannot be read, so its expiry cannot be verified',
+        'merge_budget_granted': ('until {until} (UTC) the merges delegated to the supervisor may '
+                                 'be {n} more per day: the cap becomes {cap} (`[delegations] '
+                                 'max_merges_per_day` in force = {max}, plus the extensions in '
+                                 'force, at most {ceiling}). At the expiry it goes back by {n}, '
+                                 'with no restart.'),
         # Retries and how to resume.
         'retry_applied': ('the step `{step}` runs again (attempt {attempt} of {max}), without '
                           'counting a review round.'),
@@ -498,9 +514,14 @@ TEXTS = Catalog(
                            'può continuare nelle righe successive, riporta o cita l\'analisi '
                            'delle cause.'),
         'merge_budget_usage': (f'Il comando si scrive come `/devloop {MERGE_BUDGET} <N> '
-                               '<motivo>`, come prima riga di un commento di un utente fidato su '
-                               f'questa issue: `N` da 1 a {MAX_MERGE_BUDGET} merge delegati in '
-                               'più per il giorno UTC in cui è scritto, il motivo obbligatorio.'),
+                               '<scadenza> <motivo>`, come prima riga di un commento di un utente '
+                               f'fidato su questa issue: `N` da 1 a {MAX_MERGE_BUDGET} merge '
+                               'delegati in più al giorno, da quando è scritto fino a '
+                               '`<scadenza>`, obbligatoria: un giorno `AAAA-MM-GG` (l\'ultimo) o '
+                               f'un istante `AAAA-MM-GGTHH:MMZ`, in UTC, al massimo '
+                               f'{RAISE_MAX_DAYS} giorni dopo; il tetto con tutte le estensioni '
+                               f'in vigore è al massimo {MAX_RAISED_MERGES} ({RAISE_MAX_FACTOR} '
+                               'volte il default); il motivo obbligatorio.'),
         'trace': '`/devloop {name}` di `{by}`: {text}',
         'the_pr': 'la PR',
         'the_issue': 'l\'issue',
@@ -758,13 +779,25 @@ TEXTS = Catalog(
                                  '(`trusted_users`), mai il supervisore né un\'app'),
         'merge_off': 'la delega del merge è spenta (`[delegations] merge`)',
         'merge_budget_malformed': ('il comando non è completo o non è ben formato: servono un '
-                                   'numero intero da 1 a {max} e il motivo'),
-        'time_day': 'l\'ora del comando non è leggibile, quindi il giorno non è verificabile',
-        'day_over': 'il giorno UTC del comando ({day}) è già finito',
-        'merge_budget_granted': ('il {day} (UTC) i merge delegati al supervisore possono essere '
-                                 '{n} in più: il tetto del giorno passa a {cap} (`[delegations] '
-                                 'max_merges_per_day` = {max}, più le estensioni del giorno). Il '
-                                 'giorno dopo torna quello configurato.'),
+                                   'numero intero da 1 a {max}, la scadenza e il motivo'),
+        'merge_budget_no_until': ('l\'estensione non ha una scadenza: dopo `N` serve una '
+                                  'scadenza, un giorno `AAAA-MM-GG` o un istante '
+                                  '`AAAA-MM-GGTHH:MMZ`, in UTC, al massimo {days} giorni dopo il '
+                                  'comando'),
+        'merge_budget_far': ('la sua scadenza, {until}, è più di {days} giorni dopo il comando '
+                             '({written})'),
+        'merge_budget_past': 'la sua scadenza, {until}, è già passata',
+        'merge_budget_ceiling': ('il tetto passerebbe a {cap}, oltre {max}, {factor} volte il '
+                                 'default del codice ({default}): oggi è {now} (`[delegations] '
+                                 'max_merges_per_day` in vigore = {base}, più le estensioni in '
+                                 'vigore)'),
+        'time_day': ('l\'ora del comando non è leggibile, quindi la sua scadenza non è '
+                     'verificabile'),
+        'merge_budget_granted': ('fino a {until} (UTC) i merge delegati al supervisore possono '
+                                 'essere {n} in più al giorno: il tetto passa a {cap} '
+                                 '(`[delegations] max_merges_per_day` in vigore = {max}, più le '
+                                 'estensioni in vigore, al massimo {ceiling}). Alla scadenza '
+                                 'scende di {n}, senza riavvio.'),
         'retry_applied': ('il passo `{step}` viene ripetuto (tentativo {attempt} di {max}), senza '
                           'contare un round di review.'),
         'manual': ('rimuovere `{label}` e impostare la label del passo da eseguire '
@@ -2445,15 +2478,19 @@ class SupervisionMixin:
                               comment=ident, **figures)
 
     def _merge_budget_command(self, issue, comment, text, by):
-        """Answer ``/devloop merge-budget <N> <reason>`` of ``by`` in ``comment`` of ``[report]
-        issue`` (#486): ``N`` more delegated merges for the UTC day the command was written.
-        Only a user of ``trusted_users`` extends the cap, never the supervisor's identity nor an
-        app: their command is refused and does not count. It applies with ``[delegations]
-        merge`` on, ``N`` from 1 to ``MAX_MERGE_BUDGET`` and a reason, on a day not over yet;
-        the commands of a day add up, and the next day the cap is the configured one again.
-        Each answer is a ``supervision`` record on the issue: ``granted``, with ``value`` (N),
-        ``day`` and the cap of that day with it (``cap``), is what the delegated merges of the
-        day count (``_merge_budget_extensions``); ``refused`` changes nothing."""
+        """Answer ``/devloop merge-budget <N> <until> <reason>`` of ``by`` in ``comment`` of
+        ``[report] issue`` (#486, #941): ``N`` more delegated merges per UTC day, from when the
+        command was written until its expiry ``until``. Only a user of ``trusted_users``
+        extends the cap, never the supervisor's identity nor an app: their command is refused
+        and does not count. It applies with ``[delegations] merge`` on, ``N`` from 1 to
+        ``MAX_MERGE_BUDGET``, a reason, and under the rule of the caps of ADR 0013 (point 1):
+        an expiry is required, not past and at most ``RAISE_MAX_DAYS`` days after the command,
+        and the cap in force now with ``N`` more stays within ``MAX_RAISED_MERGES``. The
+        extensions in force add up; at the expiry of each the cap goes back by its ``N``, with
+        no restart. Each answer is a ``supervision`` record on the issue: ``granted``, with
+        ``value`` (N), ``day`` and ``since`` (when the command was written), ``until`` and the
+        cap with it (``cap``), is what the delegated merges count
+        (``_merge_budget_extensions``); ``refused`` changes nothing."""
         cfg, rules = self.cfg, self.cfg.delegations
         ident = comment.get('id')
         args = merge_budget_arguments(text)
@@ -2461,7 +2498,7 @@ class SupervisionMixin:
 
         def trace(outcome, what, **extra):
             record = dict(command=MERGE_BUDGET, by=by, comment=ident, outcome=outcome,
-                          reason=args[1] if args else text or '', **extra)
+                          reason=args[2] if args else text or '', **extra)
             self.gh.comment(issue, render_supervision(record, t('trace', name=MERGE_BUDGET,
                                                                 by=by, text=what.strip()),
                                                       t('merge_budget_title')))
@@ -2477,22 +2514,32 @@ class SupervisionMixin:
             return refuse(t('merge_off'))
         if args is None:
             return refuse(t('merge_budget_malformed', max=MAX_MERGE_BUDGET))
+        n, until, reason = args
+        if until is None:
+            return refuse(t('merge_budget_no_until', days=RAISE_MAX_DAYS))
         written = _epoch(comment.get('created_at'))
         if written is None:
             return refuse(t('time_day'))
-        day, today = iso(written)[:10], iso(self.clock())[:10]
-        if day < today:
-            return refuse(t('day_over', day=day))
-        n, _ = args
-        before = sum(e['n'] for e in self._merge_budget_extensions(day))
-        cap = rules.max_merges_per_day + before + n
-        trace('granted', t('merge_budget_granted', day=day, n=n, cap=cap,
-                           max=rules.max_merges_per_day)
-              + f'\n\n{t("reason_title")}\n\n' + quoted(args[1]),
-              value=n, day=day, cap=cap)
+        now = self.clock()
+        if until <= now:
+            return refuse(t('merge_budget_past', until=until_text(until)))
+        if until > written + RAISE_MAX_DAYS * 86400:
+            return refuse(t('merge_budget_far', until=until_text(until), days=RAISE_MAX_DAYS,
+                            written=until_text(written)))
+        before, base = self._delegated_merges_cap(now)
+        cap = before + n
+        if cap > MAX_RAISED_MERGES:
+            return refuse(t('merge_budget_ceiling', cap=cap, max=MAX_RAISED_MERGES,
+                            factor=RAISE_MAX_FACTOR, default=MAX_DELEGATED_MERGES, now=before,
+                            base=base))
+        figures = {'value': n, 'day': iso(written)[:10], 'since': iso(written),
+                   'until': until_text(until), 'cap': cap}
+        trace('granted', t('merge_budget_granted', until=until_text(until), n=n, cap=cap,
+                           max=base, ceiling=MAX_RAISED_MERGES)
+              + f'\n\n{t("reason_title")}\n\n' + quoted(reason), **figures)
         if self.ledger is not None:
             self.ledger.event(issue, 'delegation_grant', delegation='merge_budget', by=by,
-                              comment=ident, value=n, day=day, cap=cap)
+                              comment=ident, **figures)
 
     def _apply_retry(self, number, is_pr, comments, escalation, remove, trace, limit,
                      cls=None):

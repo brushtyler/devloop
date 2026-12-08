@@ -117,6 +117,7 @@ TEXTS = Catalog(
         'left_day': 'day: {daily}',
         'trace_only': ' (trace completed)',
         'merge_budget': '+{value} on {day}: cap {cap}',
+        'merge_budget_until': '+{value} per day until {until}: cap {cap}',
         'empty': 'No activity recorded by devloop.',
         'actions': '### Actions',
         'actions_columns': '| Time (UTC) | Number | Kind | Agent | Outcome | Duration |',
@@ -176,6 +177,7 @@ TEXTS = Catalog(
         'left_day': 'giorno: {daily}',
         'trace_only': ' (traccia completata)',
         'merge_budget': '+{value} il {day}: tetto {cap}',
+        'merge_budget_until': '+{value} al giorno fino a {until}: tetto {cap}',
         'empty': 'Nessuna attività registrata da devloop.',
         'actions': '### Azioni',
         'actions_columns': '| Ora (UTC) | Numero | Tipo | Agent | Esito | Durata |',
@@ -551,8 +553,13 @@ def _delegated_row(t, at, number, record):
     dispatcher's ``supervision`` record: the cap of the day as it stood, or the extension."""
     outcome = _outcome(t, 'merge', record['outcome'])
     if record['command'] == MERGE_BUDGET and record['outcome'] == 'granted':
-        cap = t('merge_budget', value=record.get('value'),
-                day=record.get('day') or t('not_reported'), cap=record.get('cap'))
+        if record.get('until'):
+            # #941: an extension with its expiry.
+            cap = t('merge_budget_until', value=record.get('value'), until=record['until'],
+                    cap=record.get('cap'))
+        else:
+            cap = t('merge_budget', value=record.get('value'),
+                    day=record.get('day') or t('not_reported'), cap=record.get('cap'))
     else:
         cap = _count(t, record, 'daily', 'daily_cap')
         cap = t('left_day', daily=cap) if cap else '—'
@@ -912,7 +919,7 @@ def build(cfg, gh, trust, state_dir, *, log):
         except Exception as exc:  # those of the state_dir are shown all the same
             log(f'report: the measures on GitHub are not shown ({type(exc).__name__}: {exc})')
             observed = None
-        found = measures.active(cfg, state_dir, observed=observed)
+        found = measures.active(cfg, state_dir, observed=observed, now=now)
         # #846: the ends devloop verifies, the merge of a PR and the step on the host released.
         measures.verify(found, measures.pending_in(state_dir),
                         github_measures.pr_states(gh, log=log))

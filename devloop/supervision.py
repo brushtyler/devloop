@@ -47,10 +47,12 @@ the attribution header:
   ``docs/adr/`` and the step on the host, an operator's ``/devloop approve`` on the issue when
   the trust policy or ``docs/adr/`` is touched, and a daily cap of its own
   (``MAX_COORDINATOR_MERGES``);
-- ``/devloop merge-budget <N> <reason>``: only from a trusted user, on the issue of the daily
-  summary (``[report] issue``): ``N`` more delegated merges for the UTC day the command is
-  written, from 1 to ``MAX_MERGE_BUDGET``. The command of the supervisor or of an app does not
-  count;
+- ``/devloop merge-budget <N> <until> <reason>``: only from a trusted user, on the issue of the
+  daily summary (``[report] issue``): ``N`` more delegated merges per UTC day, from 1 to
+  ``MAX_MERGE_BUDGET``, from when the command is written until ``until`` (``until_epoch``), at
+  most ``RAISE_MAX_DAYS`` days later, within the rule of the caps (#941, ADR 0013, point 1): the
+  cap with every extension in force never goes beyond ``RAISE_MAX_FACTOR`` times the default.
+  The command of the supervisor or of an app does not count;
 - ``/devloop rereview <reason>``: a new review round of a PR whose review failed (#491, a
   decision of the operator recorded in ADR 0005): only on a ``tool_failure`` escalation of a
   review, and only while a reviewer of the quorum of the latest round has no verdict. The new
@@ -78,6 +80,8 @@ finding while a reviewer of the latest round asks for changes on the head. When 
 left open the PR goes back to ``agent:review``, where the recorded approval is applied again.
 """
 
+import calendar
+import datetime
 import re
 
 from .i18n import ENGLISH, ITALIAN, Catalog, language_code
@@ -210,13 +214,23 @@ BUDGET_TOLERANCE_PERCENT = 25
 MAX_CAPACITY = {'max_open_prs': 6, 'max_parked_prs': 6}
 MAX_CAPACITY_HOURS = 24
 CAPACITY_REFUSED = ('max_parallel_actions',)
-# The delegated merges (#486, ADR 0005, precision of 2026-11-21): at most so many per UTC day, a
-# cap of their own that does not take the common one of ``MAX_DAILY_GRANTS`` (a deliberate
-# exception to it, decided by the operator). A constant of the code, like the caps above: the
-# configuration may only lower it. A trusted user extends the cap of one day with ``/devloop
-# merge-budget <N>``, ``N`` from 1 to ``MAX_MERGE_BUDGET``; the commands of a day add up.
-MAX_DELEGATED_MERGES = 5
-MAX_MERGE_BUDGET = 20
+# The rule of the caps of ADR 0013 (point 1, #941): a cap is a constant of the code, the overlay
+# may lower it with no expiry, and only the operator raises it, in the overlay, with an expiry
+# at most ``RAISE_MAX_DAYS`` days ahead and up to ``RAISE_MAX_FACTOR`` times the default; at its
+# expiry the cap is the default again, with no restart.
+RAISE_MAX_DAYS = 7
+RAISE_MAX_FACTOR = 3
+# The delegated merges (#486, ADR 0005, precision of 2026-11-21; ADR 0013, point 1b): at most so
+# many per UTC day, one cap for every merge of the supervisor, that does not take the common one
+# of ``MAX_DAILY_GRANTS`` (a deliberate exception to it, decided by the operator). Under the rule
+# of the caps above: ``[delegations] max_merges_per_day`` lowers it, or raises it with
+# ``max_merges_per_day_until``. A trusted user extends it with ``/devloop merge-budget <N>
+# <until>``, ``N`` from 1 to ``MAX_MERGE_BUDGET``, until an expiry within ``RAISE_MAX_DAYS``;
+# the extensions in force add up, and the cap with them never goes beyond ``RAISE_MAX_FACTOR``
+# times the default (#941).
+MAX_DELEGATED_MERGES = 10
+MAX_RAISED_MERGES = RAISE_MAX_FACTOR * MAX_DELEGATED_MERGES
+MAX_MERGE_BUDGET = MAX_RAISED_MERGES - MAX_DELEGATED_MERGES
 # The reserved merges of the coordinator (#529, ADR 0002, precision of 2026-11-22): at most so
 # many per UTC day, a cap of their own, apart from the delegated merges of the supervisor. A
 # constant of the code: ``[roles.coordinator] max_merges_per_day`` may only lower it, and no
@@ -558,17 +572,81 @@ def merge_arguments(text):
     return parts[0], parts[1].strip()
 
 
+# The expiry of a raise of a cap (#941): a day (``YYYY-MM-DD``, the last day, in UTC) or an
+# instant in UTC (``YYYY-MM-DDTHH:MM[:SS]Z``), as the end of a temporary measure (#838).
+_DAY = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})')
+_INSTANT = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?Z')
+
+
+def until_epoch(value):
+    """The seconds since the epoch at which the expiry ``value`` is past (#941), or None when
+    it is not one: a day ``YYYY-MM-DD`` (a string, or a TOML date) is the last day, past at the
+    start of the next UTC day; an instant ``YYYY-MM-DDTHH:MM[:SS]Z`` (a string, or a TOML date
+    and time with its offset) that instant. A time without its offset is none: it would depend
+    on the time zone of the host."""
+    if isinstance(value, datetime.datetime):
+        return value.timestamp() if value.tzinfo is not None else None
+    if isinstance(value, datetime.date):
+        return float(calendar.timegm((value + datetime.timedelta(days=1)).timetuple()))
+    if not isinstance(value, str):
+        return None
+    day, instant = _DAY.fullmatch(value), _INSTANT.fullmatch(value)
+    try:
+        if day:
+            return until_epoch(datetime.date(*map(int, day.groups())))
+        if instant:
+            parts = [int(p) if p else 0 for p in instant.groups()]
+            return float(calendar.timegm(datetime.datetime(*parts).timetuple()))
+    except ValueError:
+        return None
+    return None
+
+
+def until_text(seconds):
+    """The expiry ``seconds`` (since the epoch) as devloop writes it: ``YYYY-MM-DDTHH:MMZ``."""
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime(
+        '%Y-%m-%dT%H:%MZ')
+
+
+def raise_problem(default, value, until, now):
+    """Why the raise of a cap whose default is ``default`` to ``value`` until ``until`` (the
+    seconds of ``until_epoch``, None without an expiry) breaks the rule of the caps (#941, ADR
+    0013, point 1), as judged at ``now``; None when it does not. An expiry already past is no
+    problem: the cap is the default again."""
+    if value > RAISE_MAX_FACTOR * default:
+        return (f'{value} is above {RAISE_MAX_FACTOR} times the default of the code '
+                f'({RAISE_MAX_FACTOR * default})')
+    if until is None:
+        return f'{value} is above the default of the code ({default}) and has no expiry'
+    if until > now + RAISE_MAX_DAYS * 86400:
+        return f'its expiry, {until_text(until)}, is more than {RAISE_MAX_DAYS} days ahead'
+    return None
+
+
+def raised_cap(default, value, until, now):
+    """The cap in force at ``now`` (#941): ``value`` (the configured one, the default when not
+    set), or the default once the expiry ``until`` of a raise is past."""
+    return default if until is not None and now >= until else value
+
+
 def merge_budget_arguments(text):
-    """``(n, reason)`` of the text of ``/devloop merge-budget <N> <reason>`` (#486): ``n`` a
-    whole number in ASCII digits from 1 to ``MAX_MERGE_BUDGET``, the reason the rest of the
-    text. None when a part is missing or out of bounds."""
-    parts = (text or '').split(None, 1)
-    if len(parts) < 2 or not parts[1].strip():
+    """``(n, until, reason)`` of the text of ``/devloop merge-budget <N> <until> <reason>``
+    (#486, #941): ``n`` a whole number in ASCII digits from 1 to ``MAX_MERGE_BUDGET``, ``until``
+    the seconds of ``until_epoch`` of the second word, or None when that word is not an expiry
+    (the reason is then the text after ``n``), the reason the rest of the text. None when ``n``
+    or the reason is missing, or ``n`` is out of bounds."""
+    parts = (text or '').split(None, 2)
+    if len(parts) < 2:
         return None
     value = _whole(parts[0])
     if value is None or not 1 <= value <= MAX_MERGE_BUDGET:
         return None
-    return value, parts[1].strip()
+    until = until_epoch(parts[1])
+    if until is None:
+        return value, None, text.split(None, 1)[1].strip()
+    if len(parts) < 3 or not parts[2].strip():
+        return None
+    return value, until, parts[2].strip()
 
 
 def _under(path, entry):
