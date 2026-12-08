@@ -10561,7 +10561,11 @@ exec "$@"''')
                 f'{self.home}/supervisor/.ghapps/x and dl-widget, not dl-widget-2\n'
                 f'{self.tmp}/systemd/loop-widget.service: loop-widget, not loop-widget-2\n'
                 f'{self.tmp}/lib/devloop-role-watchdog/role-watchdog.sh as {FAKE_WATCHDOG}, '
-                'role-watchdog\n')
+                'role-watchdog\n'
+                # #929: the units of the turns and of the project.
+                'Transaction for devloop-turn-widget-0a1b2c3d4e5f.service/start is destructive, '
+                f'{self.tmp}/systemd/devloop-role-watchdog@widget.timer, '
+                'devloop-role-watchdog@_default.timer\n')
         lib = shlex.quote(str(OPS / 'lib.sh'))
         done = subprocess.run([BASH, '-c', f'. {lib}; ops_redact_filter "$1"', '_', data],
                               input=text, capture_output=True, text=True, timeout=60)
@@ -10574,7 +10578,10 @@ exec "$@"''')
             f'sudo -u <AGENT_USER> ls $AGENT_HOME {self.home}/agent-x devloop',
             '$SUPERVISOR_KEY_DIR/x and <DEVLOOP_USER>, not dl-widget-2',
             '$SYSTEMD_DIR/$SERVICE_NAME.service: $SERVICE_NAME, not loop-widget-2',
-            '$WATCHDOG_OPS_DIR/role-watchdog.sh as <WATCHDOG_USER>, role-watchdog'])
+            '$WATCHDOG_OPS_DIR/role-watchdog.sh as <WATCHDOG_USER>, role-watchdog',
+            'Transaction for <unità del turno>.service/start is destructive, '
+            '$SYSTEMD_DIR/devloop-role-watchdog@$PROJECT.timer, '
+            'devloop-role-watchdog@_default.timer'])
 
     def test_the_coordinator_is_checked_when_it_is_installed(self):
         # #530: absent, a line; present, its sudoers and the root copy, equal to this checkout.

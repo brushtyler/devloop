@@ -307,6 +307,74 @@ class RedactorTests(unittest.TestCase):
         default = redact.Redactor(names=[('SERVICE_NAME', 'devloop')])
         self.assertEqual(default.redact('devloop.service'), 'devloop.service')
 
+    def test_the_units_of_the_turns_and_of_the_project(self):
+        # #929: the output of systemd-run in an escalation names the unit of a turn, with the
+        # project and the id of the turn, and the other units of the project by their instance.
+        r = redact.Redactor.from_map(dict(MAP, paths=dict(MAP['paths'],
+                                                          SYSTEMD_DIR='/etc/systemd/system'),
+                                          names={'SERVICE_NAME': 'devloop@widget'}))
+        turn = ('Failed to start transient service unit: Transaction for '
+                'devloop-turn-widget-0a1b2c3d4e5f.service/start is destructive '
+                "(shutdown.target has 'start' job queued, but 'stop' is included in "
+                'transaction).\n'
+                'rm: /srv/u-dl/clone/.state/turn-tmp/'
+                'devloop-turn-widget-0a1b2c3d4e5f.service/tmp\n'
+                '/sys/fs/cgroup/devloop.slice/devloop-turns.slice/'
+                'devloop-turn-_default-0123456789ab.service/cgroup.procs\n'
+                'devloop-turn-unit: unit=devloop-turn-my-app-2-ffffffffffff.service '
+                'result=success')
+        self.assertEqual(r.redact(turn), (
+            'Failed to start transient service unit: Transaction for '
+            '<unità del turno>.service/start is destructive '
+            "(shutdown.target has 'start' job queued, but 'stop' is included in "
+            'transaction).\n'
+            'rm: $STATE_DIR/turn-tmp/<unità del turno>.service/tmp\n'
+            '/sys/fs/cgroup/devloop.slice/devloop-turns.slice/<unità del turno>.service'
+            '/cgroup.procs\n'
+            'devloop-turn-unit: unit=<unità del turno>.service result=success'))
+        units = ('Failed to start devloop-role-watchdog@widget.timer: Transaction for '
+                 'devloop-role-watchdog@widget.service/start is destructive.\n'
+                 'Job for devloop-role-sentinel@widget.service failed. '
+                 '/etc/systemd/system/devloop-role-boot@widget.service.d/project.conf, '
+                 'devloop-maintenance@widget.timer, devloop-mailbox-prune@widget.service, '
+                 'devloop-role-watchdog-notify@widget.service, devloop-failed@widget.service, '
+                 'devloop@widget.service')
+        self.assertEqual(r.redact(units), (
+            'Failed to start devloop-role-watchdog@$PROJECT.timer: Transaction for '
+            'devloop-role-watchdog@$PROJECT.service/start is destructive.\n'
+            'Job for devloop-role-sentinel@$PROJECT.service failed. '
+            '$SYSTEMD_DIR/devloop-role-boot@$PROJECT.service.d/project.conf, '
+            'devloop-maintenance@$PROJECT.timer, devloop-mailbox-prune@$PROJECT.service, '
+            'devloop-role-watchdog-notify@$PROJECT.service, devloop-failed@$PROJECT.service, '
+            '$SERVICE_NAME.service'))
+        self.assertNotIn('widget', r.redact(turn + units))
+        self.assertNotIn('0a1b2c3d4e5f', r.redact(turn + units))
+        # Without a map too: the schema of the names is ops'.
+        self.assertEqual(redact.Redactor().redact('devloop-turn-widget-0a1b2c3d4e5f.service '
+                                                  'devloop-role-watchdog@widget.timer'),
+                         '<unità del turno>.service devloop-role-watchdog@$PROJECT.timer')
+        # The templates, the defaults, the placeholders of the documentation and the other
+        # names of the turns stay.
+        same = ('devloop-role-watchdog@.timer devloop-role-watchdog@_default.timer '
+                'devloop-turn-<progetto>-<id>.service devloop-turns.slice devloop-turn-unit: '
+                '/usr/local/sbin/devloop-turn-unit devloop-turn-widget-0a1b2c3d4e5 '
+                'x-devloop-turn-widget-0a1b2c3d4e5f devloop-turn-widget-0a1b2c3d4e5f0 '
+                'my-devloop-maintenance@widget devloop-other@widget')
+        self.assertEqual(r.redact(same), same)
+        # The free texts of a record too.
+        record = {'type': 'event', 'event': 'prepare_failed', 'at': '2026-12-07T00:00:00Z',
+                  'error': turn.splitlines()[0], 'sha': 'a' * 40}
+        published = r.redact(ledger.render(record))
+        self.assertNotIn('widget', published)
+        self.assertEqual(markdown.read_marker(published, 'ledger'),
+                         dict(record, error=r.redact(turn.splitlines()[0])))
+
+    def test_the_units_of_the_project_are_the_templates_of_ops(self):
+        # #929: every template of ops/host with the project as its instance, but the service's.
+        templates = {path.name.split('@')[0]
+                     for path in (ROOT / 'ops/host').glob('devloop-*@.*')}
+        self.assertEqual(templates, set(redact.PROJECT_UNITS))
+
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
