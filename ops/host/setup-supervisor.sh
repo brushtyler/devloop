@@ -172,8 +172,11 @@ ensure_dir "$SUPERVISOR_KEY_DIR" 700 "$SUPERVISOR_USER"
 ensure_dir "$SUPERVISOR_HOME/.local" 755 "$SUPERVISOR_USER"
 ensure_dir "$SUPERVISOR_HOME/.local/bin" 755 "$SUPERVISOR_USER"
 
-step 'Claude Code senza aggiornamenti automatici'
+step 'Claude Code senza aggiornamenti automatici, con la fiducia nel clone (#925)'
 ensure_claude_no_autoupdate "$SUPERVISOR_USER" "$SUPERVISOR_HOME"
+# La fiducia nella sola directory di lavoro della sessione, il clone, una volta qui: una sessione
+# riaperta all'avvio dell'host non si ferma sulla domanda di fiducia della cartella (#925).
+ensure_claude_folder_trust "$SUPERVISOR_USER" "$SUPERVISOR_HOME" "$SUPERVISOR_CLONE"
 if [ -x "$SUPERVISOR_HOME/.local/bin/claude" ]; then
     ok "$SUPERVISOR_HOME/.local/bin/claude presente"
 else

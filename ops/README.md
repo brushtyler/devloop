@@ -113,9 +113,10 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   e ricorda che l'opzione preselezionata è «No, exit»: un Invio senza scegliere l'altra chiude la
   sessione. Se la sessione si chiude prima del battito (la CLI è uscita), lo script si ferma
   subito e lo dice. Nei messaggi il battito si nomina con il parametro, non con il percorso
-  dell'host. La fiducia nella directory di lavoro non si registra prima dell'avvio nella
-  configurazione della CLI dell'utente del ruolo: la conferma resta all'operatore, la prima volta,
-  nella sessione. Per `host` lo script dichiara solo la creazione della sessione tmux: l'agent
+  dell'host. La fiducia di Claude Code nella directory di lavoro la registra, una volta,
+  `setup-supervisor.sh` o `setup-coordinator.sh` (#925): `start-role.sh` non la scrive, e se manca
+  (per esempio in un `~/.claude.json` che il setup non ha potuto aggiornare) la conferma resta
+  all'operatore, nella sessione. Per `host` lo script dichiara solo la creazione della sessione tmux: l'agent
   dell'host non scrive battiti, e il suo avvio non si verifica (`--startup-timeout` non vale).
   `check-host.sh` segnala con un avviso un ruolo con la sessione tmux aperta ma senza battito
   recente (più vecchio di due periodi, come per il watchdog) né un riposo vivo: come per il
@@ -259,8 +260,10 @@ utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso co
    `codex login`. Il comando ne verifica solo la presenza (`~/.claude/.credentials.json`,
    `~/.codex/auth.json`), senza leggerne né stamparne i valori.
 3. **La fiducia nella directory di lavoro** del ruolo, il suo clone (`SUPERVISOR_CLONE`,
-   `COORDINATOR_CLONE`): per Claude Code la domanda di fiducia della cartella, confermata una
-   volta nella sessione (#745; `~/.claude.json`, `hasTrustDialogAccepted`); per Codex
+   `COORDINATOR_CLONE`): per Claude Code la risposta alla domanda di fiducia della cartella
+   (#745; `~/.claude.json`, `hasTrustDialogAccepted`), che `setup-supervisor.sh` e
+   `setup-coordinator.sh` registrano una volta per il solo clone del ruolo (#925), o che
+   l'operatore conferma nella sessione; per Codex
    `[projects."<clone>"] trust_level = "trusted"` in `~/.codex/config.toml`.
 4. **Un modo di approvazione ammesso**: la sessione approva da sola i comandi solo entro il
    perimetro del ruolo (il suo clone, la casella fra i ruoli, dove scrive anche in `to-operator/`
@@ -1132,7 +1135,9 @@ installa la **copia di root del risveglio** `role-wait.sh` con `lib.sh` e i para
 sorvegliare, la sua istanza con la sentinella: il supervisore acceso, anche da solo, senza app né
 utente del coordinatore (#751), o il coordinatore dichiarato con il suo utente, o un'istanza già
 installata, che si aggiorna; passo 10, "Watchdog dei ruoli", #602), clona il repository e
-prepara `key_dir` e `~/.claude` (700). Un repository gestito che non si legge senza credenziali
+prepara `key_dir` e `~/.claude` (700), e registra una volta la fiducia di Claude Code nella sola
+directory di lavoro del supervisore, il clone (`~/.claude.json`, come la risposta alla domanda di
+fiducia della cartella; #925, passo 10, "La fiducia nel clone"). Un repository gestito che non si legge senza credenziali
 (privato, #717) lo clona, e se il clone c'è già lo aggiorna, con un token dell'app `supervisor`
 limitato a `contents=read` (`scripts/supervisor-token.py --perm contents=read`, che esegue
 `scripts/role-git.py`): il token passa solo nell'ambiente di `git`, come nei fetch di devloop
@@ -1751,7 +1756,9 @@ il servizio del progetto, ed esegue `devloop --project <progetto> role boot`. Il
   cartella nuova, o un login scaduto), **non riprova**: dice cosa fare (entrare nella sessione
   rimasta aperta, o chiuderla e `devloop --project <progetto> role start <ruolo>`) ed esce con 2,
   l'unità resta `failed` (`journalctl -u devloop-role-boot@<progetto>`), e il watchdog dei ruoli
-  segnala il ruolo fermo come sempre.
+  segnala il ruolo fermo come sempre. La domanda di fiducia di Claude Code nella directory di
+  lavoro del ruolo non ferma il riavvio: la registrano, una volta al setup, `setup-supervisor.sh`
+  e `setup-coordinator.sh` (#925).
 
 `check-host.sh` verifica l'unità, la drop-in e che l'istanza sia abilitata. Su un host già attivo:
 [host/migrate.md](host/migrate.md#le-sessioni-dei-ruoli-allavvio-dellhost-926).
@@ -1902,6 +1909,19 @@ coordinatore lavora nel clone del suo progetto, e conia i token dal clone della 
 e `DISABLE_AUTOUPDATER=1` in `~/.claude/settings.json`), come per il supervisore;
 `check-host.sh` avvisa se mancano, per il supervisore e per il coordinatore, e dà errore se manca
 il clone del coordinatore.
+
+**La fiducia nel clone** (#925). Come per il supervisore, lo script registra una volta la fiducia
+di Claude Code nella sola directory di lavoro del ruolo, il clone: in `~/.claude.json` dell'utente
+del ruolo, `projects["<clone>"].hasTrustDialogAccepted = true`, la stessa risposta della domanda
+di fiducia della cartella, con il percorso reale del clone. Nessun'altra cartella e nessun altro
+permesso (decisione dell'operatore su
+[#925](https://github.com/brushtyler/devloop/issues/925#issuecomment-7511571906)): le altre chiavi
+del file restano com'erano. Scrive come l'utente del ruolo, mai come root nella sua home, in un
+temporaneo accanto che sostituisce il file con il suo modo (600 per un file nuovo). Un
+`~/.claude.json` che non è un file regolare (un link) o non è un JSON con un oggetto non si tocca:
+è un passo a mano, confermare la fiducia nella sessione. Così una sessione riaperta all'avvio
+dell'host (#926) non si ferma su quella domanda; `start-role.sh --check` e `check-host.sh`
+(`ops_cli_readiness`) continuano a verificarla.
 
 Poi, a mano: la CLI dell'agent del coordinatore e il suo login, come utente `coordinator`.
 Nessun token personale per `gh`: il coordinatore legge e scrive GitHub con la sua app

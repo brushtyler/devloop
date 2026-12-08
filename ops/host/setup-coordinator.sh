@@ -194,10 +194,13 @@ fi
 step "Pulizia di done/ delle caselle ($MAILBOX_UNIT, #707)"
 ensure_mailbox_prune "$COORDINATOR_OPS_DIR"
 
-step 'Claude Code senza aggiornamenti automatici'
+step 'Claude Code senza aggiornamenti automatici, con la fiducia nel clone (#925)'
 ensure_dir "$COORDINATOR_HOME/.local" 755 "$COORDINATOR_USER"
 ensure_dir "$COORDINATOR_HOME/.local/bin" 755 "$COORDINATOR_USER"
 ensure_claude_no_autoupdate "$COORDINATOR_USER" "$COORDINATOR_HOME"
+# La fiducia nella sola directory di lavoro della sessione, il clone, una volta qui: una sessione
+# riaperta all'avvio dell'host non si ferma sulla domanda di fiducia della cartella (#925).
+ensure_claude_folder_trust "$COORDINATOR_USER" "$COORDINATOR_HOME" "$COORDINATOR_CLONE"
 
 # Il coordinatore legge e scrive GitHub con i token della sua app (#549): nessun token personale
 # di gh (#643).
