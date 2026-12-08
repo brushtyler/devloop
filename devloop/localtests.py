@@ -178,8 +178,9 @@ _ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
 # The lines that tell which tests failed and why (#930), shown before the tail when the tail
 # alone leaves them out: Jest's ``FAIL <file>`` and its ``● <suite> › <test>`` blocks (not
-# ``● Console``), each with at most FAILURE_BLOCK_LINES lines that are not blank after it, and the
-# error lines of the other runners; together at most FAILURE_SHARE of each limit.
+# ``● Console``), each with at most FAILURE_BLOCK_LINES lines that are not blank after it and are
+# indented more than it, and the error lines of the other runners; together at most
+# FAILURE_SHARE of each limit.
 _JEST_FILE = re.compile(r'\s*FAIL\s+\S')
 _JEST_PASS = re.compile(r'\s*PASS\s+\S')
 _JEST_BLOCK = re.compile(r'\s*●\s')
@@ -198,10 +199,13 @@ def _failure_blocks(lines):
     while i < len(lines):
         line = lines[i]
         if _JEST_BLOCK.match(line) and not _JEST_CONSOLE.match(line):
+            indent = len(line) - len(line.lstrip())
             block, i = [i], i + 1
             while i < len(lines) and len(block) <= FAILURE_BLOCK_LINES:
                 if (_JEST_BLOCK.match(lines[i]) or _JEST_FILE.match(lines[i])
                         or _JEST_PASS.match(lines[i])):
+                    break
+                if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= indent:
                     break
                 if lines[i].strip():
                     block.append(i)
@@ -217,17 +221,23 @@ def _failure_blocks(lines):
 def _failure_lines(lines, blocks, max_lines, max_chars):
     """The indices of ``lines`` shown for ``blocks`` (#930), in order, within ``max_lines`` and
     ``max_chars`` (each line counting its line break): first the first line of as many blocks as
-    fit, a block whose first line comes again (Jest's summary) only once, then their other
-    lines, block by block."""
+    fit, then their other lines, block by block. A block that comes again with the same lines
+    under the same ``FAIL <file>`` (Jest's summary of the failing tests) is shown once; tests
+    with the same name in other files, or with other lines, are other failures."""
     chosen, seen, lines_left, chars_left = [], set(), max_lines, max_chars
+    current_file = None
     for block in blocks:
-        text = lines[block[0]]
-        if text in seen:
+        if len(block) == 1 and _JEST_FILE.match(lines[block[0]]):
+            current_file = lines[block[0]]
+            key = (current_file,)
+        else:
+            key = (current_file, *(lines[i] for i in block))
+        if key in seen:
             continue
         cost = len(lines[block[0]]) + 1
         if lines_left < 1 or cost > chars_left:
             break
-        seen.add(text)
+        seen.add(key)
         chosen.append(block)
         lines_left, chars_left = lines_left - 1, chars_left - cost
     shown = set()
@@ -251,8 +261,8 @@ def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CH
     They are its last lines, the oldest left out first; a single line longer than that keeps its
     end. When the log has lines that tell which tests failed and why before those (#930,
     ``_failure_blocks``), they come first, within ``FAILURE_SHARE`` of each limit, then
-    ``FAILURES_GAP`` when lines are left out between them and the rest, then the last lines
-    after them within what is left."""
+    ``FAILURES_GAP`` when lines are left out between them and the rest, then the last lines of
+    the log within what is left, where the failure lines they reach count only once."""
     lines = [_ANSI.sub('', _GH_LOG_PREFIX.sub('', line, count=1)).rstrip()
              for line in (log or '').splitlines()]
     while lines and not lines[-1]:
@@ -266,13 +276,24 @@ def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CH
                            int(max_chars * FAILURE_SHARE))
     if not shown:
         return tail
-    head = [lines[i] for i in shown]
-    rest = lines[shown[-1] + 1:]
-    used = sum(len(line) + 1 for line in head)
-    tail = _last_lines(rest, max_lines - len(head) - 1, max_chars - used - len(FAILURES_GAP) - 1)
-    if not tail:
+    # The tail is taken from the end of the whole log, within what the failures and the gap
+    # leave: a failure line it reaches is already counted, and the lines before it stay.
+    picked = set(shown)
+    lines_left = max_lines - len(shown) - 1
+    chars_left = max_chars - sum(len(lines[i]) + 1 for i in shown) - len(FAILURES_GAP) - 1
+    start = len(lines)
+    while start > 0:
+        if start - 1 not in picked:
+            cost = len(lines[start - 1]) + 1
+            if lines_left < 1 or cost > chars_left:
+                break
+            lines_left, chars_left = lines_left - 1, chars_left - cost
+        start -= 1
+    head = [lines[i] for i in shown if i < start]
+    if start == len(lines):
         return head
-    return head + ([FAILURES_GAP] if len(tail) < len(rest) else []) + tail
+    gap = [FAILURES_GAP] if start > 0 and start - 1 not in picked else []
+    return head + gap + lines[start:]
 
 
 def _last_lines(lines, max_lines, max_chars):

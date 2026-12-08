@@ -156,6 +156,44 @@ class FailureLinesFirstTests(unittest.TestCase):
                          + [f'more {i}' for i in range(100)])
         self.assertEqual(failed_step_lines(twice).count('  ● A › b'), 1)
 
+    def test_same_test_name_in_two_files_shows_both_assertions(self):
+        # Two tests with the same full name in different files are two failures, not the
+        # summary repeating one.
+        log = gh_lines('Tests', 'Run jest', [
+            'FAIL src/orders.test.js', '  ● API › returns success', '',
+            '    Expected: 200', '    Received: 500', '',
+            'FAIL src/users.test.js', '  ● API › returns success', '',
+            '    Expected: 201', '    Received: 403', '']
+            + [f'noise {i}' for i in range(120)] + ['Tests:       2 failed, 2 total'])
+        lines = failed_step_lines(log)
+        for wanted in ('    Expected: 200', '    Received: 500', '    Expected: 201',
+                       '    Received: 403'):
+            self.assertIn(wanted, lines)
+        self.assertEqual(lines.count('  ● API › returns success'), 2)
+
+    def test_a_failure_line_near_the_end_keeps_the_tail_before_it(self):
+        # unittest's final FAILED line is a failure line among the last ones: the lines before
+        # it (the frame of the test, the duration) stay in the tail.
+        log = gh_lines('Tests', 'Run unittest', [
+            'FAIL: test_total (tests.test_orders.T)', 'Traceback (most recent call last):']
+            + [f'  stack {i}' for i in range(70)]
+            + ['  File "tests/test_orders.py", line 18, in test_total',
+               '    self.assertEqual(total, 42)', 'AssertionError: 41 != 42', '',
+               'Ran 1 test in 0.010s', '', 'FAILED (failures=1)',
+               '##[error]Process completed with exit code 1.'])
+        lines = failed_step_lines(log)
+        self.assertLessEqual(len(lines), FAILED_STEP_LINES)
+        self.assertLessEqual(len('\n'.join(lines)), FAILED_STEP_CHARS)
+        self.assertEqual(lines[:3], ['FAIL: test_total (tests.test_orders.T)',
+                                     'Traceback (most recent call last):', '…'])
+        for wanted in ('  File "tests/test_orders.py", line 18, in test_total',
+                       '    self.assertEqual(total, 42)', 'Ran 1 test in 0.010s',
+                       'FAILED (failures=1)'):
+            self.assertIn(wanted, lines)
+        self.assertEqual(lines.count('FAILED (failures=1)'), 1)
+        self.assertEqual(lines[-1], '##[error]Process completed with exit code 1.')
+        self.assertGreater(len(lines), 30)
+
 
 class HostDetailsTests(unittest.TestCase):
     def test_paths_and_key_files_leave_the_text(self):

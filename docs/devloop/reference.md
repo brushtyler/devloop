@@ -1293,12 +1293,14 @@ the colour codes:
 - **The failures first (#930).** When the last lines leave out lines that tell which tests
   failed and why, those come first, in the order of the log, within two thirds of each limit:
   Jest's `FAIL <file>` lines and its `● <suite> › <test>` blocks (not `● Console`), each with at
-  most 6 lines that are not blank after its first, and the lines of the other runners with
-  `FAILED`, `Error:`, `AssertionError` or `Traceback`, or that start with unittest's `FAIL: ` or
-  `ERROR: `. The first lines of the blocks come before their other lines, and a block whose
-  first line comes again (Jest's summary of the failing tests) is shown once. Then a `…` line
-  when lines are left out, and the last lines after them within what is left. A log without
-  such lines before its last ones gives its last lines, as before.
+  most 6 lines that are not blank after its first and are indented more than it, and the lines
+  of the other runners with `FAILED`, `Error:`, `AssertionError` or `Traceback`, or that start
+  with unittest's `FAIL: ` or `ERROR: `. The first lines of the blocks come before their other lines, and a block that
+  comes again with the same lines under the same `FAIL <file>` (Jest's summary of the failing
+  tests) is shown once: tests with the same name in other files are other failures. Then a `…`
+  line when lines are left out, and the last lines of the log within what is left, where a
+  failure line among them counts once. A log without such lines before its last ones gives its
+  last lines, as before.
 - **Limit of the finding:** the comment holds the finding twice, in its text and in its marker,
   where a character that is not ASCII takes up to twelve characters before Base64. So the lines
   of all the failed jobs share a budget measured as the marker serializes them: 20000
