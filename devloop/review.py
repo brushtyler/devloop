@@ -85,7 +85,7 @@ TEXTS = Catalog(
         'ci_title': 'CI failed: {names}',
         'ci_no_log': 'Log not available.',
         # The detail of a CI finding (#873, ``ci_failure_detail``, ``ActionsMixin._failed_log``).
-        'ci_job_lines': 'Job `{job}`, the last lines of its failed step:',
+        'ci_job_lines': 'Job `{job}`, the lines of its failed step:',
         'ci_job_no_lines': 'Job `{job}`: the log of its failed step has no lines.',
         'ci_job_unreadable': 'Job `{job}`: the log of its failed step cannot be read: {reason}',
         'ci_jobs_more': 'Other failed jobs, not shown: {jobs}.',
@@ -140,7 +140,7 @@ TEXTS = Catalog(
                           'reviewer del quorum.'),
         'ci_title': 'CI fallita: {names}',
         'ci_no_log': 'Log non disponibile.',
-        'ci_job_lines': 'Job `{job}`, le ultime righe del passo fallito:',
+        'ci_job_lines': 'Job `{job}`, le righe del passo fallito:',
         'ci_job_no_lines': 'Job `{job}`: il log del passo fallito non ha righe.',
         'ci_job_unreadable': 'Job `{job}`: il log del passo fallito non si legge: {reason}',
         'ci_jobs_more': 'Altri job falliti, non riportati: {jobs}.',

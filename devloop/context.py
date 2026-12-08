@@ -421,8 +421,9 @@ def format_ci_summary(head, state, jobs, conflict_base=None):
              'with the duration of each one and, for a job that runs `scripts/run-tests.py`, '
              'the final lines of the suite read from the job log. The dispatcher read them for '
              'you: use them when the issue asks for a measure of the suite. For a failed job, '
-             'the last lines of its failed step: use them to judge whether the failure concerns '
-             'the change.', '']
+             'the lines of its failed step (those that tell which tests failed and why first, '
+             'then the last ones): use them to judge whether the failure concerns the change.',
+             '']
     for job in jobs:
         lines.append(f'- `{_plain(job.get("name"))}`: {_plain(job.get("outcome"))}, '
                      f'{_duration(job)}')
@@ -439,14 +440,15 @@ def format_ci_summary(head, state, jobs, conflict_base=None):
 
 def _failed_step(step):
     """The lines of the summary of the CI for the failed step of a job (#873,
-    ``ActionsMixin._failed_step``): its last lines in a code block, or why there are none."""
+    ``ActionsMixin._failed_step``): its lines (``failed_step_lines``: the failures first, #930,
+    then the last ones) in a code block, or why there are none."""
     if not isinstance(step, dict):
         return []
     if 'unreadable' in step:
         return [f'  - the log of its failed step could not be read: {_plain(step["unreadable"])}']
     if not step.get('lines'):
         return ['  - the log of its failed step has no lines']
-    return (['  - the last lines of its failed step:', '', '    ```text']
+    return (['  - the lines of its failed step:', '', '    ```text']
             + ['    ' + line.replace('```', "'''") for line in step['lines']] + ['    ```'])
 
 
