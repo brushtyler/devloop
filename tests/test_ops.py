@@ -3286,6 +3286,10 @@ class DryRunTests(OpsTestCase):
         # #643 (S2): no personal token of gh, the reads too go through the app.
         self.assertNotIn('token fine-grained', out)
         self.assertIn('nessun token personale di gh (#643)', out)
+        # #925: the trust of Claude Code in the clone alone, written as the supervisor.
+        self.assertIn(f'[dry-run] registrerebbe in {self.home}/supervisor/.claude.json, come '
+                      'opsdry-nosup, la fiducia di Claude Code nella sola directory '
+                      f'{self.home}/supervisor/devloop\n', out)
         self.assertNotRegex(out, r'@[A-Z_]+@')
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(self.tree(), before)
@@ -3337,6 +3341,10 @@ class DryRunTests(OpsTestCase):
                               f'(mode 600, proprietario {FAKE_COORDINATOR})', out)
                 self.assertIn('    |   "autoUpdates": false,\n', out)
                 self.assertIn('    |     "DISABLE_AUTOUPDATER": "1"\n', out)
+                # #925: the trust of Claude Code in the clone alone, written as the coordinator.
+                self.assertIn(f'[dry-run] registrerebbe in {self.home}/coordinator/.claude.json, '
+                              f'come {FAKE_COORDINATOR}, la fiducia di Claude Code nella sola '
+                              f'directory {self.home}/coordinator/devloop\n', out)
                 # #549: the key_dir of its app, 700 and its own, and its key a manual step.
                 self.assertIn(f'[dry-run] install -d -m 700 -o {FAKE_COORDINATOR} -g '
                               f'{FAKE_COORDINATOR} {self.home}/coordinator/.ghapps\n', out)
@@ -16547,6 +16555,93 @@ class CliReadinessTests(unittest.TestCase):
         done = self.ready('codex')
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn('  da fare: installare codex per opsdry-supervisor', done.stdout)
+
+    def trust(self, workdir=None, user=ME):
+        """ensure_claude_folder_trust of ops/lib.sh (#925), as the setup scripts call it, for the
+        user of the tests (no sudo)."""
+        return subprocess.run(
+            [BASH, '-c', 'set -euo pipefail; . "$1"; shift; DRY_RUN=0; '
+             'ensure_claude_folder_trust "$@"; echo dopo', '_', str(OPS / 'lib.sh'), user,
+             str(self.home), str(workdir or self.workdir)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
+            env=dict(os.environ, LC_ALL='C.UTF-8'))
+
+    def test_the_setup_trusts_the_working_directory_alone_once(self):
+        # #925, point 5: the setup records the trust of Claude Code in the working directory of the
+        # role, and ops_cli_readiness, which goes on checking it, finds it there.
+        state = self.home / '.claude.json'
+        done = self.trust()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'  + fiducia di Claude Code nella directory {self.workdir} registrata in '
+                      f'{state}\n', done.stdout)
+        self.assertTrue(done.stdout.endswith('dopo\n'), done.stdout)
+        self.assertEqual(json.loads(state.read_text()),
+                         {'projects': {str(self.workdir): {'hasTrustDialogAccepted': True}}})
+        self.assertEqual(oct(state.stat().st_mode & 0o777), oct(0o600))
+        self.assertIn(f'  ok: fiducia nella directory di lavoro {self.workdir}\n',
+                      self.ready('claude').stdout)
+        # A rerun finds it and writes nothing.
+        before = state.stat().st_mtime_ns, state.stat().st_ino
+        done = self.trust()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'  ok: {state}: fiducia di Claude Code nella directory {self.workdir}\n',
+                      done.stdout)
+        self.assertEqual((state.stat().st_mtime_ns, state.stat().st_ino), before)
+
+    def test_the_trust_changes_nothing_else_of_the_state_of_claude(self):
+        # Another directory of the user stays not trusted, the other keys of the file and of the
+        # entry stay as they were, and the mode of the file too: no other folder, no other
+        # permission.
+        other = str(self.home / 'other')
+        state = self.write('.claude.json', {
+            'numStartups': 7, 'hasCompletedOnboarding': True,
+            'projects': {other: {'hasTrustDialogAccepted': False, 'allowedTools': []},
+                         str(self.workdir): {'allowedTools': [], 'lastCost': 0.5}}})
+        state.chmod(0o640)
+        done = self.trust()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(state.read_text()), {
+            'numStartups': 7, 'hasCompletedOnboarding': True,
+            'projects': {other: {'hasTrustDialogAccepted': False, 'allowedTools': []},
+                         str(self.workdir): {'allowedTools': [], 'lastCost': 0.5,
+                                             'hasTrustDialogAccepted': True}}})
+        self.assertEqual(oct(state.stat().st_mode & 0o777), oct(0o640))
+        self.assertEqual([p.name for p in self.home.iterdir() if p.name.startswith('.claude.json')],
+                         ['.claude.json'])
+
+    def test_the_key_is_the_real_path_the_cli_sees(self):
+        link = self.tmp / 'link'
+        link.symlink_to(self.workdir)
+        done = self.trust(workdir=link)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads((self.home / '.claude.json').read_text()),
+                         {'projects': {str(self.workdir): {'hasTrustDialogAccepted': True}}})
+
+    def test_a_state_not_safe_to_write_is_a_manual_step(self):
+        state = self.home / '.claude.json'
+        target = self.tmp / 'elsewhere.json'
+        target.write_text('{}')
+        for setup, why in (
+                (lambda: state.write_text('{"projects": '), 'non è un JSON valido'),
+                (lambda: state.write_text('[]'), 'non è un oggetto JSON'),
+                (lambda: state.write_text('{"projects": []}'), 'projects non è un oggetto'),
+                (lambda: state.write_text(json.dumps({'projects': {str(self.workdir): True}})),
+                 f'projects["{self.workdir}"] non è un oggetto'),
+                (lambda: state.symlink_to(target), 'non è un file regolare')):
+            with self.subTest(why=why):
+                if state.exists() or state.is_symlink():
+                    state.unlink()
+                setup()
+                before = state.read_text()
+                done = self.trust()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f'  da fare a mano: {state}', done.stdout)
+                self.assertIn(why, done.stdout)
+                self.assertIn(f'confermare la fiducia nella cartella come {ME}, con cd '
+                              f'{self.workdir} e claude (#745)', done.stdout)
+                self.assertTrue(done.stdout.endswith('dopo\n'), done.stdout)
+                self.assertEqual(state.read_text(), before)
+        self.assertEqual(target.read_text(), '{}')
 
 
 class RoleRunbookTests(unittest.TestCase):

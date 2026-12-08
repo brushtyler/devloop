@@ -1638,6 +1638,108 @@ ensure_claude_no_autoupdate() {
     fi
 }
 
+# claude_folder_trust FILE DIRECTORY [USER] (#925): la fiducia di Claude Code nella sola DIRECTORY,
+# projects[DIRECTORY].hasTrustDialogAccepted = true nello stato di Claude Code FILE
+# (~/.claude.json), come la registra la domanda di fiducia della cartella (#745). La chiave è il
+# percorso reale della DIRECTORY, quello che la CLI vede come directory di lavoro; una voce già
+# fidata con il percorso dato vale come ops_cli_readiness. Non tocca nient'altro: le altre chiavi
+# del file e della voce restano com'erano, nessun'altra directory e nessun altro permesso. Torna 0
+# se la fiducia c'era già, 3 se l'ha scritta (un file nuovo, 600, se FILE non c'era), 1 con il
+# motivo su stdout se FILE non si scrive senza rischio (un link, non un file regolare, non un JSON
+# con un oggetto, projects o la voce non oggetti): allora non lo cambia. Scrive in un temporaneo
+# accanto, con il modo di FILE, e lo sostituisce. Python isolato; con USER, se lo script non gira
+# già come USER, si esegue come USER (sudo -u USER -H), con i soli permessi del proprietario di FILE.
+claude_folder_trust() {
+    local runner=()
+    [ -z "${3:-}" ] || [ "$(id -un)" = "$3" ] || runner=(sudo -u "$3" -H --)
+    "${runner[@]}" python3 -I -B - "$1" "$2" <<'EOF'
+import json, os, stat, sys, tempfile
+path, workdir = sys.argv[1:]
+LIMIT = 1 << 24
+real = os.path.realpath(workdir)
+try:
+    info = os.lstat(path)
+except FileNotFoundError:
+    info = None
+except OSError as exc:
+    print(f'{path} non si legge ({exc.strerror})')
+    sys.exit(1)
+data, mode = {}, 0o600
+if info is not None:
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        print(f'{path} non è un file regolare')
+        sys.exit(1)
+    mode = stat.S_IMODE(info.st_mode)
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(LIMIT + 1)
+    except OSError as exc:
+        print(f'{path} non si legge ({exc.strerror})')
+        sys.exit(1)
+    if len(raw) > LIMIT:
+        print(f'{path} supera {LIMIT} byte')
+        sys.exit(1)
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as exc:
+        print(f'{path} non è un JSON valido ({type(exc).__name__})')
+        sys.exit(1)
+    if not isinstance(data, dict):
+        print(f'{path} non è un oggetto JSON')
+        sys.exit(1)
+projects = data.setdefault('projects', {})
+if not isinstance(projects, dict):
+    print(f'{path}: projects non è un oggetto')
+    sys.exit(1)
+for key in (workdir, real):
+    entry = projects.get(key)
+    if isinstance(entry, dict) and entry.get('hasTrustDialogAccepted') is True:
+        sys.exit(0)
+entry = projects.setdefault(real, {})
+if not isinstance(entry, dict):
+    print(f'{path}: projects["{real}"] non è un oggetto')
+    sys.exit(1)
+entry['hasTrustDialogAccepted'] = True
+folder = os.path.dirname(os.path.abspath(path))
+fd, tmp = tempfile.mkstemp(prefix='.claude.json.', dir=folder)
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+        fh.write(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+except OSError as exc:
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    print(f'{path} non si scrive ({exc.strerror})')
+    sys.exit(1)
+sys.exit(3)
+EOF
+}
+
+# ensure_claude_folder_trust USER HOME DIRECTORY (#925): la fiducia di Claude Code di USER nella
+# sola directory di lavoro del ruolo, una volta al setup, così una sessione riaperta all'avvio
+# dell'host (role boot, #926) non si ferma sulla domanda di fiducia della cartella. Decisione
+# dell'operatore su #925, punto 5: nessun'altra cartella e nessun altro permesso. Scrive
+# HOME/.claude.json come USER (claude_folder_trust), mai come root nella sua home; ops_cli_readiness
+# continua a verificarla. Un file che non si scrive senza rischio è un passo a mano.
+ensure_claude_folder_trust() {
+    local user=$1 file=$2/.claude.json dir=$3 why code=0
+    if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] registrerebbe in $file, come $user, la fiducia di Claude Code nella sola directory $dir"
+        return 0
+    fi
+    why=$(claude_folder_trust "$file" "$dir" "$user") || code=$?
+    case $code in
+        0) ok "$file: fiducia di Claude Code nella directory $dir" ;;
+        3) say "  + fiducia di Claude Code nella directory $dir registrata in $file" ;;
+        *) todo "${why:-$file non si aggiorna}: confermare la fiducia nella cartella come $user, con cd $dir e claude (#745)" ;;
+    esac
+}
+
 # overlay_app_id FILE ROLE: l'app_id di [apps.ROLE] dell'overlay FILE, o nulla se l'overlay manca,
 # non si legge o non dichiara quell'app.
 overlay_app_id() {
