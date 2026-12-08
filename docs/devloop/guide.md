@@ -1305,7 +1305,8 @@ someone who may admit the issue, needs less (#468): the block need only be still
 **latest**. The latest check set it (class `operator_decision` or `preflight_default`), no
 escalation of another class came after it, and the label was not added again by anyone else.
 Any other comment after the check, with the header or not, does not stop the request. When the
-check runs, the block is the check's again: a pass removes it, a failure keeps it. A request
+check runs, the block is the check's again: a pass removes it, a failure keeps it, unless it is
+routed again to the supervisor (below). A request
 that runs no check, because the latest block is another one (an escalation of another class, for
 example), leaves the block in place: devloop logs why and answers once on the issue with a
 "Readiness check not run again" comment ("Controllo di prontezza non ripetuto" in Italian) that
@@ -1314,6 +1315,19 @@ gives the reason. The answer spends a
 An issue in `agent:needs-supervisor` (a recheck that failed and went to the supervisor as
 `tool_failure`, for example) runs no check either: a request there gets the same answer, naming
 the escalation the issue waits on, and every block stays.
+
+Each new outcome of a check on a block the check owns is routed again from its own class, as a
+new escalation would be (#928). When an earlier check of class `operator_decision` (a
+`tool_unavailable` gap, for example) set `agent:needs-operator`, and the new check, once its
+cause is solved, leaves only `default_available` gaps (`preflight_default`), the escalation goes
+to the supervisor in merge mode `auto` (or with `[merge] supervisor_escalations`), under the same
+conditions as a new one: the dispatcher writes the escalation record with `to: supervisor`,
+adds `agent:needs-supervisor` and removes `agent:needs-operator`, and the supervisor's
+`/devloop accept-defaults` or `/devloop decide` applies. A new outcome that still has a gap the
+operator must decide keeps the block with the operator, where a command of the supervisor is
+answered as not applicable. A command of a trusted user applies on the escalation passed to the
+supervisor too. A block someone else set, or that the check no longer owns, stays with the
+operator whatever the new outcome.
 
 Each check is an agent action: it takes a slot of `max_actions_per_tick`, and a check of an
 issue that may start also takes one of the free PR slots of the tick. It runs under
