@@ -34,6 +34,16 @@ ACTOR = CoordinatorActor(name='claude-coordinator', kind='claude', provider='ant
 COORDINATED = dataclasses.replace(
     CCFG, coordinator=ACTOR, apps=dict(CCFG.apps, coordinator=AppConfig(app_id=7777777,
                                                                         slug=SLUG)))
+# The supervisor as a role app (ADR 0005, P5-4) and the operator, a trusted user in person: the
+# substitute vote is the operator's, never the supervisor's (#945, ADR 0013, point 1).
+SUPERVISOR_ACTOR = config.SupervisorActor('claude-supervisor', 'claude', 'anthropic',
+                                          'claude-opus-5-5')
+SUPERVISED = dataclasses.replace(COORDINATED, supervisor=SUPERVISOR_ACTOR.name,
+                                 supervisor_actor=SUPERVISOR_ACTOR)
+# The same without ``[roles.coordinator]``: the operator's vote needs no coordinator (#945).
+SUPERVISED_ONLY = dataclasses.replace(SUPERVISED, coordinator=None)
+SUPERVISOR_APP = 'brushtyler-devloop-supervisor[bot]'
+OPERATOR = 'brushtyler'
 NOW = 1_800_000_000
 TIMEOUT = COORDINATED.conclave_substitute_timeout_seconds
 HEADER = '> [!NOTE]\n> **Agent:** Claude Code (CLI v9.9)\n> **Model:** m\n\n'
@@ -105,11 +115,21 @@ class WaitTests(SubstituteBase):
         self.assertEqual(record['votes'][0]['state'], conclave.MISSING)
         self.assertFalse(self.due())
 
-    def test_without_a_coordinator_a_failed_voter_is_missing_as_today(self):
+    def test_without_a_coordinator_a_failed_voter_waits_for_the_operator(self):
+        # The substitute vote is the operator's (#945, ADR 0013, point 1): the wait needs no
+        # coordinator, and without a vote by the deadline it closes as before.
         self.cfg = CCFG
         record = self.start(proposal(), UNAVAILABLE, vote())
+        self.assertEqual(record['outcome'], '')
+        self.assertEqual(record['votes'][0]['state'], conclave.WAITING)
+        self.assertEqual((record['substitute']['state'], record['substitute']['deadline']),
+                         ('waiting', iso(NOW + TIMEOUT)))
+        self.assertFalse(self.due())
+        self.now = NOW + TIMEOUT
+        self.run_conclave(times=1)
+        record = self.record()
         self.assertEqual(record['outcome'], conclave.BLOCKED)
-        self.assertNotIn('substitute', record)
+        self.assertEqual(record['votes'][0]['state'], conclave.MISSING)
 
     def test_the_proposer_is_never_substituted(self):
         record = self.start(agents.AgentError('claude crashed'))
@@ -252,9 +272,11 @@ class VoteTests(SubstituteBase):
 
     def test_a_command_from_another_identity_is_refused(self):
         self.start(proposal(), UNAVAILABLE, vote())
-        for login in ('brushtyler', LOGINS['codex'], 'someone-else'):
+        # The operator's counts since #945 (``OperatorTests``): an agent's or an untrusted
+        # user's never does.
+        for login in (LOGINS['codex'], 'someone-else'):
             self.vote_cmd(login=login)
-        # Not the coordinator's: nothing due, and nothing recorded for them.
+        # Neither the coordinator's nor the operator's: nothing due, nothing recorded for them.
         self.assertFalse(self.due())
         self.run_conclave(times=1)
         record = self.record()
@@ -268,13 +290,107 @@ class VoteTests(SubstituteBase):
         self.assertEqual(record['outcome'], conclave.BLOCKED)
         self.assertEqual(record['substitute']['state'], 'expired')
         self.assertEqual(record['substitute']['refused'], [])
-        self.assertEqual(sum('only the coordinator' in line for line in self.logs), 3)
+        self.assertEqual(sum('only the operator or the coordinator' in line
+                             for line in self.logs), 2)
 
     def test_a_command_without_roles_coordinator_is_not_a_vote(self):
         self.cfg = CCFG
         record = self.start(proposal(), vote(), vote())
         self.assertEqual(record['outcome'], conclave.UNANIMOUS)
         self.assertIsNone(self.d._coordinator_login())
+
+
+class OperatorTests(SubstituteBase):
+    """ADR 0013, point 1 (#945): the substitute vote is the operator's, never the supervisor's."""
+
+    cfg = SUPERVISED
+
+    def body(self):
+        return [c['body'] for c in self.gh.thread[100]
+                if markdown.read_marker(c['body'], 'conclave')][0]
+
+    def test_the_operators_substitute_vote_counts(self):
+        self.start(proposal(), UNAVAILABLE, vote())
+        ident = self.vote_cmd(login=OPERATOR)
+        self.assertTrue(self.due())
+        self.now += 60
+        self.run_conclave(times=1)
+        record = self.record()
+        self.assertEqual(record['outcome'], conclave.UNANIMOUS)
+        substitute, substituted = record['substitute'], record['votes'][0]
+        self.assertEqual((substitute['state'], substitute['by'], substitute['comment'],
+                          substitute['verdict'], substitute['role']),
+                         ('voted', OPERATOR, ident, 'APPROVE', conclave.OPERATOR_ROLE))
+        self.assertEqual((substituted['state'], substituted['vote']), ('done', 'APPROVA'))
+        # A person votes: its identity, no agent nor model.
+        self.assertEqual((substituted['profile']['identity'], substituted['profile']['kind'],
+                          substituted['profile']['model']),
+                         (OPERATOR, conclave.OPERATOR_KIND, ''))
+        self.assertTrue(conclave.valid_record(record))
+        self.assertEqual(conclave.consistent(record), (True, ''))
+        self.assertIn(f'voto sostitutivo `APPROVE` dell\'operatore `{OPERATOR}`', self.body())
+        # The unanimous decision restarts the work, as with the coordinator's vote.
+        view = self.d._conclave_view(100, self.gh.pr_comments(100), self.target())
+        self.assertTrue(view['resume'])
+        self.assertEqual(len(self.runner.calls), 3)
+
+    def test_the_supervisors_substitute_vote_is_refused_with_the_reason(self):
+        self.start(proposal(), UNAVAILABLE, vote())
+        ident = self.vote_cmd(login=SUPERVISOR_APP)
+        # Due, to record the refusal at once.
+        self.assertTrue(self.due())
+        self.run_conclave(times=1)
+        record = self.record()
+        self.assertEqual(record['outcome'], '')
+        self.assertEqual(record['substitute']['state'], 'waiting')
+        self.assertEqual(record['votes'][0]['state'], conclave.WAITING)
+        (refused,) = record['substitute']['refused']
+        self.assertEqual(refused['comment'], ident)
+        self.assertEqual(refused['why'], 'il voto sostitutivo è dell\'operatore (ADR 0013, '
+                                         'punto 1), mai del supervisore')
+        # The reason is in the conclave's comment.
+        self.assertIn(f'Comando `/devloop vote` del commento {ident} rifiutato: il voto '
+                      'sostitutivo è dell\'operatore', ' '.join(self.body().split()))
+        # Spent: nothing more to do until another command.
+        self.assertFalse(self.due())
+        # The operator's vote afterwards still counts.
+        self.vote_cmd(login=OPERATOR)
+        self.run_conclave(times=1)
+        record = self.record()
+        self.assertEqual(record['outcome'], conclave.UNANIMOUS)
+        self.assertEqual(record['substitute']['by'], OPERATOR)
+
+    def test_the_awaiting_text_names_the_operator(self):
+        self.start(proposal(), UNAVAILABLE, vote())
+        self.assertIn('L\'operatore di persona (o il coordinatore, con `[roles.coordinator]`) '
+                      'vota con', ' '.join(self.body().split()))
+
+    def test_the_daily_summary_lists_the_operators_vote(self):
+        record = RecordTests().waiting()
+        conclave.apply_substitute(record, {'verdict': 'BLOCK', 'reason': 'no'}, 950, OPERATOR,
+                                  {'identity': OPERATOR, 'kind': conclave.OPERATOR_KIND,
+                                   'model': '', 'effort': '', 'args': []},
+                                  '2026-11-16T10:30:00Z', role=conclave.OPERATOR_ROLE)
+        gh = ReportGH()
+        gh.add(12, REPORT_DISPATCHER, conclave.render(record), '2026-11-16T10:30:00Z')
+        day = report.parse_day('2026-11-16')
+        summary = report.Records(gh, TRUST, day, day, REPORT_CFG.agents,
+                                 'Italian').summary(day)
+        self.assertEqual(summary.substitutes,
+                         [('10:30', 12, 'agy', OPERATOR, 'operatore, di persona', 'BLOCK')])
+
+
+class OperatorWithoutCoordinatorTests(OperatorTests):
+    """The same, without ``[roles.coordinator]``: the operator's vote needs no coordinator, and
+    the supervisor's is refused all the same (#945, ADR 0013, point 1)."""
+
+    cfg = SUPERVISED_ONLY
+
+    def test_the_configuration_has_no_coordinator(self):
+        self.make()
+        self.assertIsNone(self.d.cfg.coordinator)
+        self.assertIsNone(self.d._coordinator_login())
+        self.assertEqual(self.d._supervisor_login(), SUPERVISOR_APP)
 
 
 class TwoMissingTests(SubstituteBase):
@@ -378,6 +494,15 @@ class RecordTests(unittest.TestCase):
         self.assertFalse(conclave.valid_record(broken))
         self.assertFalse(conclave.valid_record(dict(record, substitute=None)))
 
+    def test_the_role_of_the_operators_vote_round_trips(self):
+        record = conclave.apply_substitute(
+            self.waiting(), {'verdict': 'APPROVE', 'reason': 'ok'}, 950, 'brushtyler',
+            {'identity': 'brushtyler', 'kind': conclave.OPERATOR_KIND, 'model': '',
+             'effort': '', 'args': []}, '2026-11-24T11:00:00Z', role=conclave.OPERATOR_ROLE)
+        self.assertEqual(markdown.read_marker(conclave.render(record), 'conclave'), record)
+        broken = dict(record, substitute=dict(record['substitute'], role='supervisor'))
+        self.assertFalse(conclave.valid_record(broken))
+
     def test_the_command_is_parsed_with_english_verdicts(self):
         digest = 'a' * 64
         command = conclave.vote_command(f'{HEADER}/devloop vote 900 {digest} approve Ok.\nAltro.')
@@ -430,7 +555,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(summary.substitutes,
                          [('10:30', 12, 'agy', COORDINATOR, 'claude claude-opus-5-5', 'APPROVE')])
         text = report.render(summary)
-        self.assertIn('Voti sostitutivi del coordinatore nel conclave', text)
+        self.assertIn('Voti sostitutivi nel conclave', text)
         self.assertIn('| 10:30 | #12 | `agy` |', text)
         before = report.Records(gh, TRUST, day, day, REPORT_CFG.agents).summary(
             report.parse_day('2026-11-15'))

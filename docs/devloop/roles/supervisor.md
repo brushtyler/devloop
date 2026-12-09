@@ -502,9 +502,12 @@ coordinator in the mailbox.
   (capacity, priorities). On your escalations the coordinator acts only as a reserve, when you do
   not answer within 15 minutes. `capacity` and `grant-budget` follow one rule, in merge mode
   `auto` only ([Limits and resources: who decides](../guide.md#limits-and-resources-who-decides)):
-  yours within the switches and the caps of `[delegations]`, the coordinator's beyond them
-  within the caps of the code, the rest the operator's. For a limit or an extension beyond your
-  delegation, write to the coordinator in the mailbox (Channel with the coordinator).
+  yours within the switches and the caps of `[delegations]` (D3 and D4 of ADR 0005), the
+  coordinator's beyond them within the caps of the code while `[roles.coordinator]` is on, the
+  rest the operator's. Without the coordinator ([ADR 0013](../../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+  point 1, #945) they are yours within `[delegations]` and the operator's beyond: for a limit or
+  an extension beyond your delegation, write to the coordinator in the mailbox (Channel with the
+  coordinator), or, without one, to the operator (Without the coordinator).
 - **Put the work in the queue** (`agent:ready`, with the labels of [Labels from the
   supervisor](../guide.md#labels-from-the-supervisor)) only for the authorized issues: those
   the coordinator authorized with `/devloop authorize` (#607; [Authorization by the
@@ -669,6 +672,14 @@ coordinator in the mailbox.
   are the operator's too while their delegation is off, or when one of its conditions does not
   hold; `grant-budget` stays the operator's on the pull requests of your own agent. (The
   coordinator uses them within the caps from #595: [coordinator runbook](coordinator.md).)
+- Never close the findings of an `open_findings` escalation, and never vote in place of a member
+  of a conclave: both touch the outcome of the review and are the operator's
+  ([ADR 0013](../../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md), point 1,
+  #945). devloop refuses your `/devloop finding` on an escalation and your `/devloop vote`, with
+  the reason; you only withdraw an integrity finding, with its citation (An intended finding of
+  the integrity check). Which findings you judge resolved, or that a conclave waits for a
+  substitute vote, goes to the coordinator in the mailbox or, without one, to the operator
+  (Without the coordinator).
 - Never set the priorities of the work, never authorize it, and never put in the queue an issue
   that is not authorized, your own included: those are the coordinator's. Without the
   coordinator the queue and the priorities are yours, and your own issues wait for the operator

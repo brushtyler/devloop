@@ -1456,9 +1456,19 @@ it records it as a **substitute** vote (`APPROVE` and `BLOCK` are `APPROVA` and 
 conclave with the rules above. A malformed command, one for another conclave or another hash,
 or one written or last edited after the deadline (a comment written in time and turned into a
 vote later included) is refused, and listed in the comment; the coordinator may
-write a new one while the wait lasts. A `/devloop vote` of anyone else, trusted users included,
-is ignored and only logged. Past the deadline without a vote the vote is missing, and the
-conclave closes as without a coordinator.
+write a new one while the wait lasts. Past the deadline without a vote the vote is missing, and
+the conclave closes as without a coordinator.
+
+**The substitute vote is the operator's** ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+point 1, #945): it touches the outcome of the review. While the conclave waits, a user of
+`trusted_users` in person (never an app, nor the supervisor's or the coordinator's identity)
+votes with the same command, under the same checks; the vote is recorded as the operator's
+(`role: operator` in the record), with the operator's login and no agent nor model. The
+supervisor never votes in place of a member: a `/devloop vote` of its identity is refused, with
+the reason ("the substitute vote is the operator's"), and listed in the comment. A
+`/devloop vote` of anyone else, an agent's app included, is ignored and only logged. The wait
+opens with or without `[roles.coordinator]`: the operator's vote needs no coordinator, and
+without one only the operator votes.
 
 - **The proposer is never substituted**: when the agent that stopped fails, the conclave ends
   `BLOCKED` as before.
@@ -1467,13 +1477,15 @@ conclave closes as without a coordinator.
   output over the limits, or a call started without a result alike, and in either order (a
   voter that fails after the other is already missing opens no wait).
 - **It is visible**: the vote is shown as the coordinator's in place of the member, with the
-  coordinator's identity and the agent and model of `[roles.coordinator]`; the three distinct
+  coordinator's identity and the agent and model of `[roles.coordinator]`, or as the
+  operator's, with the operator's login; the three distinct
   profiles rule does not apply to it, and the [daily summary](#daily-summary) lists it, so that
   the operator sees when the diversity of the voters was reduced (for example two Claude
   models).
 - **The operator's [veto](#veto)** annuls a decision taken with a substitute vote as any other.
 
-Without `[roles.coordinator]` a failed voter is missing at once, as before.
+Without `[roles.coordinator]` a failed voter waits all the same, for the operator's vote (#945);
+past the deadline it is missing, as before.
 
 **Record.** The dispatcher publishes one comment with its own identity on the issue or PR of the
 block, with the proposal, the votes with their reasons and the outcome, and a `conclave` marker
@@ -2392,6 +2404,12 @@ Every grant of the supervisor and of the coordinator counts against the daily ca
 delegations (`max_grants_per_day`). A command of either outside these conditions is refused,
 with why, and changes nothing.
 
+Without the coordinator ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+point 1, #945) both commands are the supervisor's, within `[delegations]` and the caps of D3
+and D4 of [ADR 0005](../adr/0005-deleghe-e-ruoli-degli-agent.md#4-decisioni-riservate-alloperatore)
+(the first row of the table); beyond them they are the operator's. The coordinator's row holds
+only while `[roles.coordinator]` is on, until its removal.
+
 #### Extending the budget envelope
 
 A delegation of the operator to the supervisor (#411, [ADR 0005](../adr/0005-deleghe-e-ruoli-degli-agent.md#budget-dopo-365),
@@ -3072,10 +3090,15 @@ operator, when:
 - a finding is not open on the PR, or the escalation is not `open_findings` (on an escalation
   to the supervisor it is refused, never run as another command).
 
-Only the coordinator's identity writes it as a command: the same line from the supervisor or
-anyone else is ignored there, and a trusted user's stays the
+Only the coordinator's identity writes it as a command: the same line from anyone else is
+ignored there, and a trusted user's stays the
 [operator's closure](protocol.md#closing-a-finding-as-the-operator), read once the PR is back in
-`agent:review`.
+`agent:review`. The closure of these findings is the operator's, never the supervisor's
+([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md), point 1, #945): a
+`/devloop finding` of the supervisor's identity on an escalation, to the operator or to the
+supervisor, is refused, answered and spent, with the reason, unless its lines are all
+withdrawals of integrity findings, which stay the supervisor's
+([Intended integrity findings](#intended-integrity-findings), #820).
 
 The closures are a `finding` record of the dispatcher with `by: coordinator`, the author, the
 reason and the head, in the same comment as the `supervision` record of the command (outcome
@@ -4147,12 +4170,13 @@ and writes nothing without `--publish`. The summary lists:
   closed by the coordinator" ("Finding chiusi dal coordinatore" in Italian): one row per finding
   of each `/devloop finding` applied that day, with the UTC time, the PR, the key, `resolved` or
   `withdrawn` (`risolto`, `ritirato`), the author and the first line of the reason;
-- the substitute votes of the coordinator in a conclave (#605, [Conclave on a
-  block](#conclave-on-a-block)), under "Substitute votes of the coordinator in the conclave"
-  ("Voti sostitutivi del coordinatore nel conclave"): from
+- the substitute votes in a conclave (#605, #945, [Conclave on a
+  block](#conclave-on-a-block)), under "Substitute votes in the conclave"
+  ("Voti sostitutivi nel conclave"): from
   the dispatcher's `conclave` records, each vote recorded that day, with its UTC time, the issue
-  or PR, the member it replaced, the coordinator's identity, its agent and model, and the vote,
-  so that the operator sees when the diversity of the voters was reduced;
+  or PR, the member it replaced, its author (the coordinator's identity, or the operator's
+  login), the coordinator's agent and model or "operator, in person" ("operatore, di persona"),
+  and the vote, so that the operator sees when the diversity of the voters was reduced;
 - the auto-pins that did not move `current` (#453): from the `pin` record of the alert on
   `[run].alert_issue`, one per commit, the UTC time, the commit of `origin/main` the running copy
   stays behind and the reason (the step of the smoke test, or the first line of the failed check;

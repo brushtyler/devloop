@@ -501,8 +501,8 @@ while the receipt of the round still waits for other reviewers.
 | `commit`, `head` | the commit of the block, which every call checks out; on a PR its head when the conclave opened (null on an issue) |
 | `diff_hash` | SHA-256 of the uncommitted changes of the agent that stopped, attached to the prompts: the tracked files as `git diff`, the new untracked files with their content (split at LF only, every other separator kept as it is) and the SHA-256 of their bytes |
 | `proposal` | the proposer (`agent`), `state` (`pending`, `started`, `done`, `missing`), `missing` (the reason, when missing), the `resolution` and its `hash`, the reserved fields (`reserved`, `reserved_reason`, `operator_question`, `options`) and `profile`, the profile the contribution was given with (identity, kind, model, effort and arguments, a fallback model included; null until it is done) |
-| `votes` | the two voters, each with `state` (also `waiting`, #605: unavailable, waiting for the coordinator's substitute vote), `missing` (also the reason of a `waiting` vote), `vote` (`APPROVA`, `BLOCCA`), `reason`, the reserved fields, `profile` and `proposal_hash`, the hash of the text it voted on |
-| `substitute` | since #605, absent or null without a substitute vote; else the wait for the coordinator's: `index` and `member` of the vote it replaces, `why` the member is missing, `deadline` (UTC, from the first unavailability plus `conclave_substitute_timeout_seconds`), `conclave` (the comment id the command names), `state` (`waiting`, `voted`, `expired`, `void`: a second member failed or the context changed), `last` (the latest comment id already read: only later commands count), `refused` (the latest five refused commands, `{comment, why}`) and, once voted, `comment`, `by` (the coordinator's login), `verdict` (`APPROVE`, `BLOCK`, `RESERVED`) and `at`. The substituted vote records the coordinator's profile: its identity and the kind, provider and model of `[roles.coordinator]` |
+| `votes` | the two voters, each with `state` (also `waiting`, #605: unavailable, waiting for the substitute vote, with or without `[roles.coordinator]` since #945), `missing` (also the reason of a `waiting` vote), `vote` (`APPROVA`, `BLOCCA`), `reason`, the reserved fields, `profile` and `proposal_hash`, the hash of the text it voted on |
+| `substitute` | since #605, absent or null without a substitute vote; else the wait for it, the operator's or the coordinator's: `index` and `member` of the vote it replaces, `why` the member is missing, `deadline` (UTC, from the first unavailability plus `conclave_substitute_timeout_seconds`), `conclave` (the comment id the command names), `state` (`waiting`, `voted`, `expired`, `void`: a second member failed or the context changed), `last` (the latest comment id already read: only later commands count), `refused` (the latest five refused commands, `{comment, why}`, the supervisor's identity's among them, #945) and, once voted, `comment`, `by` (the login of the coordinator, or of the operator), `verdict` (`APPROVE`, `BLOCK`, `RESERVED`) and `at`; `role` `operator` only for the vote of a trusted user in person (#945, ADR 0013, point 1), absent for the coordinator's. The substituted vote records the coordinator's profile: its identity and the kind, provider and model of `[roles.coordinator]`; the operator's records the operator's login, with `kind` `operator` and an empty model |
 | `hash` | SHA-256 of the proposal's text: the content evaluated. The text is the proposer's with the names of the parameters in place of the host's values, redacted before the hash (#620, [Host details in the published texts](reference.md#host-details-in-the-published-texts)) |
 | `stale` | why the frozen context stopped holding, `""` otherwise |
 | `outcome` | `UNANIMOUS`, `BLOCKED` or `RESERVED`; `""` while the conclave is open |
@@ -1077,8 +1077,9 @@ of a configured reviewer written with its identity (a CI round with the dispatch
 records the dispatcher signed (#453: the alert on `[run].alert_issue` of an auto-pin that did not
 move `current`, with `sha`, `ref`, `at` and the `reason` the alert shows, never a path of the
 host), the `conclave` records the dispatcher signed whose `substitute` is `voted` (#605: the
-substitute votes of the coordinator, on the day of their `at`, with the member replaced, `by`,
-the kind and model of the vote's profile and the `verdict`), and the `pr` marker of a PR opened by the implementer it names. It reads the comments of the repository,
+substitute votes of the coordinator, and of the operator since #945, on the day of their `at`,
+with the member replaced, `by`, the kind and model of the vote's profile, or "operator, in
+person" with `role` `operator`, and the `verdict`), and the `pr` marker of a PR opened by the implementer it names. It reads the comments of the repository,
 not the native reviews: a round whose reviews are native reviews is counted from its
 [round register](#round-register), once a review turn of it succeeded or its CI was recorded. The
 records of a [fix register](#fix-register) are read one by one, and open no round. The
@@ -1553,7 +1554,11 @@ recognises it, as it recognises `/devloop rereview`, and records the closure wit
 and the reason; from then on the finding is closed. The reason is required. The supervisor's
 identity may write the same line, as the first line after the attribution header, for an
 integrity finding only, with `withdrawn` and a reason that holds a citation the dispatcher
-finds (#820): the closure is by `integrity`, with its citation. A command from
+finds (#820): the closure is by `integrity`, with its citation. Any other closure is the
+operator's, never the supervisor's (ADR 0013, point 1, #945): on an escalation (an
+`open_findings` one included) a `/devloop finding` of the supervisor's identity whose lines are
+not all withdrawals of integrity findings is refused, with a `supervision` record `refused`
+(`command: finding`) that spends it and says why. A command from
 anyone outside `trusted_users`, malformed, or naming a finding that does not exist is ignored
 and written to the dispatcher log; one naming a finding already closed has no effect. Text
 devloop publishes is never a command. devloop reads the comments of a PR only while it is in
