@@ -51,6 +51,14 @@ IMPLEMENTER = 'implementer'
 # coordinator, only with ``[roles.coordinator]``. devloop reads no key of it and never writes
 # with it.
 COORDINATOR = 'coordinator'
+# The app of the control plane (ADR 0013, point 2, #937): one app for every project, outside
+# devloop, which a table ``[apps.control-plane]`` of the overlay of each project declares, off by
+# default. devloop reads no key of it and never writes with it: its issues, PRs and comments are
+# a trusted provenance for ``devloop watch``, never a request of the operator, and none of its
+# commands counts. Its tokens come from ``scripts/control-plane-token.py``.
+CONTROL_PLANE = 'control-plane'
+# The apps devloop never acts with: their keys are with the users of their roles.
+FOREIGN_APPS = (SUPERVISOR, COORDINATOR, CONTROL_PLANE)
 
 # Permissions of the token minted for each kind of action (metadata: read is always implied).
 IMPLEMENT = {'contents': 'write', 'pull_requests': 'write'}
@@ -160,9 +168,9 @@ def find_key(key_dir, slug):
 
 def used(cfg, actor):
     """Whether devloop acts with the app of ``[apps.<actor>]`` of ``cfg``: never the
-    supervisor's (#408) nor the coordinator's (#528); the implementer's (#407) only when an agent
-    declares it."""
-    if actor in (SUPERVISOR, COORDINATOR):
+    supervisor's (#408), the coordinator's (#528) nor the control plane's (#937); the
+    implementer's (#407) only when an agent declares it."""
+    if actor in FOREIGN_APPS:
         return False
     return actor != IMPLEMENTER or any(cfg.app_of(key) == IMPLEMENTER for key in cfg.agents)
 
@@ -315,6 +323,17 @@ def compare_permissions(manifest, installed, public):
     return errors, warnings
 
 
+def manifest_shown(manifest_path):
+    """The path of a manifest of the role apps as ``--check`` writes it: relative to the clone
+    of devloop it is in (``ops/github/apps/<role>.json``, or ``ops/github/control-plane.json``
+    for the app of the control plane, #937), never a path of the host."""
+    path = Path(manifest_path)
+    try:
+        return path.resolve().relative_to(Path(__file__).resolve().parent.parent).as_posix()
+    except ValueError:
+        return f'ops/github/apps/{path.name}'
+
+
 def check_role_app(role, app, manifest_path, out=None, public=None):
     """``--check`` of the scripts of the role apps' tokens (#726): the permissions of the
     installation of ``app`` on its repository against those of ``manifest_path``
@@ -334,8 +353,7 @@ def check_role_app(role, app, manifest_path, out=None, public=None):
         return ', '.join(f'{k}={v}' for k, v in sorted(perms.items())) or 'none'
     out.write(f'{role}: {app.login}, installation {installation} on {app.repo}: '
               f'{show(installed)}\n')
-    out.write(f'{role}: manifest ops/github/apps/{Path(manifest_path).name}: '
-              f'{show(manifest)}\n')
+    out.write(f'{role}: manifest {manifest_shown(manifest_path)}: {show(manifest)}\n')
     lacking = _rank(installed.get(PRIVATE_ONLY)) < _rank(manifest.get(PRIVATE_ONLY))
     errors, warnings = compare_permissions(
         manifest, installed, lacking and public(app.repo, app._http))
@@ -440,7 +458,7 @@ class Identities:
 
     def agent_logins(self):
         return {app.login for actor, app in self.apps.items()
-                if actor not in (DISPATCHER, MERGER, SUPERVISOR, COORDINATOR)}
+                if actor not in (DISPATCHER, MERGER, *FOREIGN_APPS)}
 
     def merger(self) -> Backend:
         """The client merges run with (#201): the ``merger`` app, with a token limited to

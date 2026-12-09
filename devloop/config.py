@@ -634,8 +634,10 @@ class AgentConfig:
 # with ``[roles.supervisor]`` as a table and whose key devloop never reads, the
 # implementer's role app (ADR 0005, P5-3, #407), which the implementers declare, and the
 # coordinator's role app (#528), which counts only with ``[roles.coordinator]`` and whose key
-# devloop never reads either.
-APP_ONLY_ACTORS = ('dispatcher', 'merger', 'supervisor', 'implementer', 'coordinator')
+# devloop never reads either, and the app of the control plane (ADR 0013, point 2, #937), only a
+# trusted provenance for ``devloop watch``, whose key devloop never reads.
+APP_ONLY_ACTORS = ('dispatcher', 'merger', 'supervisor', 'implementer', 'coordinator',
+                   'control-plane')
 # The role app of the implementers (#407): commits, pushes, PRs and the records of fixes and
 # syncs, whichever agent does the work. Only a ``<kind>-implementer`` key may declare it.
 IMPLEMENTER_APP = 'implementer'

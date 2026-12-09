@@ -2838,6 +2838,71 @@ prima e `--replace-newer` ([Le versioni dei file condivisi
 dell'host](#le-versioni-dei-file-condivisi-dellhost-916)), e il pin della versione di prima. Le
 sessioni dei ruoli restano come sono; dopo un riavvio si riaprono di nuovo a mano.
 
+## L'app del piano di controllo (#937)
+
+Con #937 devloop riconosce l'app del piano di controllo ([ADR
+0013](../../docs/adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#2-lapp-del-piano-di-controllo),
+punto 2) quando l'overlay del progetto la dichiara con `[apps.control-plane]` (`app_id` e
+`slug`), spenta per default: `devloop run` e `devloop watch` ne riportano issue, PR e commenti
+come provenienza fidata (`control-plane comment`), mai come richieste dell'operatore, e nessun
+suo comando vale ([reference](../../docs/devloop/reference.md#the-control-plane-app)). Il piano di
+controllo ne conia i token con `scripts/control-plane-token.py`, dal clone di devloop da cui lo
+esegue, con la sua chiave, e ne verifica i permessi con `--check` contro
+`ops/github/control-plane.json`.
+
+Nessun parametro, sudoers, ACL, unità né copia di root nuovi: `check-host.sh` e gli script di
+setup non cambiano, e senza la tabella il codice si comporta come prima. Serve solo la copia
+fissata nuova: devloop mergia la PR di #937 come le altre, ma non fa il pin automatico di quel
+commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 2.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #937), **per ogni progetto dell'host**,
+con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "L'app del piano di
+   controllo (#937)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+3. **la verifica**: nessun `ERRORE` di `check-host.sh`, e l'overlay senza `[apps.control-plane]`,
+   finché l'operatore non decide di accenderla. L'agent dell'host non aggiunge la tabella: è
+   l'attivazione, che resta all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   grep -c '^\[apps\.control-plane\]' <STATE_DIR>/config.local.toml
+   ```
+
+   Il `grep` dà `0`;
+
+4. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`.
+
+**L'attivazione, dell'operatore e dopo questa sezione.** Quando la decide, per un progetto:
+aggiunge all'overlay la tabella `[apps.control-plane]` con `app_id` e `slug` dell'app, già creata
+e installata sul repository del progetto, con la manutenzione aperta, e la registra come una
+chiave cambiata a mano ([Le misure temporanee (#838)](#le-misure-temporanee-838)), poi chiude la
+manutenzione. Il piano di controllo verifica l'installazione con la sua chiave, senza coniare
+token, dal proprio clone di devloop aggiornato a `main`, come l'utente che ha la chiave e che
+legge l'overlay:
+
+```bash
+DEVLOOP_APP_KEY_DIR=<la sua key_dir> python3 scripts/control-plane-token.py --state-dir <STATE_DIR> --check
+```
+
+L'uscita 0 con la riga `control-plane: the installation has the permissions the role needs` vuol
+dire che l'installazione ha i permessi del manifest. Un `error` è un permesso che manca o che il
+proprietario non ha accettato: si corregge nelle impostazioni dell'app e nell'installazione, non
+sull'host. L'agent dell'host non usa la chiave dell'app.
+
+**Rollback**: il pin della versione di prima rimette il codice di prima; una tabella
+`[apps.control-plane]` già aggiunta si toglie dall'overlay, con la manutenzione aperta, e la
+misura si chiude con `measure close`.
+
 ## L'utente lettore di to-operator/ (#955)
 
 Il passo sull'host di #955 (ADR 0013, punto 8): oltre all'operatore, come root, legge e archivia i
