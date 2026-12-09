@@ -19,6 +19,7 @@ from devloop import measures, notify, pin, report, rest
 from devloop.config import DelegationPolicy, NotifyPolicy, ReportPolicy, RunPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.measures import MeasureError, Registry
+from devloop.supervision import until_text
 
 from helpers import devloop_project
 from test_devloop import FakeGH, FakeRunner, FakeWS
@@ -672,7 +673,8 @@ class RaiseTest(Case):
         (line,) = [line for line in lines if line.startswith('measure ')]
         self.assertIn('measure raise:max_merges_per_day: the cap max_merges_per_day raised to 20',
                       line)
-        self.assertIn(f'until: {measures.stamp(until)};', line)
+        # Its end to the second, as the cap goes back (#941).
+        self.assertIn(f'until: {until_text(until)};', line)
         gh = ReportGH(self.clock)
         simulated_day(gh)
         publisher = report.build(cfg, gh, TRUST, self.state, log=lambda line: None)
@@ -680,7 +682,7 @@ class RaiseTest(Case):
         publisher.publish()
         self.assertIn('### Misure temporanee attive', gh.body)
         self.assertIn(f"alzato a 20 (default 10) nell'overlay locale | — | *da completare* | "
-                      f'{measures.stamp(until)} |', gh.body)
+                      f'{until_text(until)} |', gh.body)
         # Expired: neither shows it.
         expired = dataclasses.replace(cfg, delegations=dataclasses.replace(
             cfg.delegations, max_merges_per_day_until=time.time() - 1))

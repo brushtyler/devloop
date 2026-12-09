@@ -23,8 +23,7 @@ from types import SimpleNamespace
 from .acceptance import acceptance_criteria, acceptance_findings, latest_map
 from .apps import COORDINATOR, DISPATCHER, MERGER, RERUN
 from .context import _describe_bases, _open_findings_reason, comment_link
-from .activity import iso
-from .dispatch_supervision import RELEASE_COMMAND, _epoch, merge_command
+from .dispatch_supervision import RELEASE_COMMAND, merge_budget_extensions, merge_command
 from . import receipt as pr_receipt
 from .github import GitHubError, GitHubNotFound, GitHubPlanUnavailable, workflow_run_state
 from .hoststep import TEXTS as HOST_STEP_TEXTS
@@ -52,9 +51,9 @@ from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
                      owner_of, round_verdict, trust_policy, trust_policy_parts)
-from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
-                          MERGE, MERGE_BUDGET, MERGE_OPINIONS, MERGED_ISSUE, RAISE_MAX_DAYS,
-                          adr_paths, adr_problems, merge_arguments, rule_paths, until_epoch)
+from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_RAISED_MERGES, MERGE,
+                          MERGE_OPINIONS, MERGED_ISSUE, adr_paths, adr_problems, merge_arguments,
+                          rule_paths)
 from .workspace import WorkspaceError, cli_config_path
 
 # The texts of promotions, merges and their refusals (#634), in the project's ``language``
@@ -2126,12 +2125,9 @@ class MergeMixin:
     def _merge_budget_extensions(self, now):
         """The extensions of the cap of the delegated merges in force at ``now`` (#486, #941):
         the dispatcher's ``supervision`` records of a ``merge-budget`` it granted on ``[report]
-        issue``, as ``[{n, by, reason, comment, until}]``. An extension with its expiry
-        (``until``) is in force from when its command was written (``since``) until then, at
-        most ``RAISE_MAX_DAYS`` days later; one recorded before #941, with no expiry, only on
-        its UTC ``day``, as when it was granted (the operator's decision on #941), and never
-        again. None without the issue; when it cannot be read, none (logged): the cap of the
-        configuration applies, never more."""
+        issue``, as ``merge_budget_extensions`` gives them (the rules of its expiry, shared with
+        the measures in force). None without the issue; when it cannot be read, none (logged):
+        the cap of the configuration applies, never more."""
         issue = self.cfg.report.issue
         if not issue:
             return []
@@ -2141,25 +2137,9 @@ class MergeMixin:
             self.log(f'  the extensions of the delegated merges on #{issue} cannot be read: '
                      f'{exc}')
             return []
-        today = iso(now)[:10]
-        found = []
-        for _, record in self._dispatcher_records(comments, 'supervision'):
-            n, day, until = record.get('value'), record.get('day'), record.get('until')
-            if (record.get('command') != MERGE_BUDGET or record.get('outcome') != 'granted'
-                    or not isinstance(n, int) or isinstance(n, bool)
-                    or not 1 <= n <= MAX_MERGE_BUDGET or not isinstance(day, str)):
-                continue
-            if until is None:
-                if day != today:
-                    continue
-            else:
-                start, end = _epoch(record.get('since')), until_epoch(until)
-                if (start is None or end is None or not start <= now < end
-                        or end > start + RAISE_MAX_DAYS * 86400):
-                    continue
-            found.append({'n': n, 'by': record.get('by'), 'reason': record.get('reason'),
-                          'comment': record.get('comment'), 'until': until})
-        return found
+        return merge_budget_extensions(
+            [(record, comments[position].get('created_at'))
+             for position, record in self._dispatcher_records(comments, 'supervision')], now)
 
     def _delegated_merges_cap(self, now=None):
         """``(cap, base)`` of the delegated merges at ``now`` (default: the dispatcher's clock,

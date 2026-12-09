@@ -27,7 +27,9 @@ With #845 ``active`` also joins the holds, the capacity limits and the rounds gr
 own record, the registry completes them, and their state is known only when GitHub was read.
 With #941 it also joins the raises of a cap in the overlay in force (``raise:<key>``, ADR 0013,
 point 1): their value and their end come from the configuration, and they leave the list at
-their expiry, when the cap is the default again.
+their expiry, when the cap is the default again. The extensions of the cap of the delegated
+merges granted with ``/devloop merge-budget`` are a family of ``OBSERVED``
+(``merge-budget:<comment>``), in force with the rules of the cap of a tick.
 
 The end is a date (``YYYY-MM-DD``, the last day, in UTC, or ``YYYY-MM-DDTHH:MMZ``), a condition
 devloop verifies (#846, ``CONDITION``), or a condition written in words ("until the merge of #N").
@@ -64,6 +66,7 @@ from pathlib import Path
 from .i18n import ENGLISH, Catalog
 from .pin import held, merge_known
 from .rest import _root_file, operator_pause
+from .supervision import until_text
 
 REGISTRY = 'measures.json'
 LOCK_FILE = 'measures.lock'
@@ -98,13 +101,17 @@ BUILTIN = {
 }
 # The measures devloop reads on GitHub (#845, ``github_measures.read``), one key per measure: a
 # PR in ``agent:merge-hold`` (``merge-hold:<PR>``), a temporary capacity limit in force
-# (``capacity:<key>``), the n-th review round granted to an open PR (``grant-round:<PR>.<n>``).
+# (``capacity:<key>``), the n-th review round granted to an open PR (``grant-round:<PR>.<n>``),
+# an extension of the cap of the delegated merges in force (``merge-budget:<comment>``, #941).
 # Their what and how they are removed are known, as for ``BUILTIN``; their why and their end
 # come from the record each already writes, or from the registry.
 OBSERVED = {
     'merge-hold': re.compile(r'merge-hold:([0-9]{1,9})'),
     'capacity': re.compile(r'capacity:([a-z][a-z0-9_]{0,30})'),
     'grant-round': re.compile(r'grant-round:([0-9]{1,9})\.([0-9]{1,4})'),
+    # #941: an extension of the cap of the delegated merges in force, granted with ``/devloop
+    # merge-budget``, by the id of the comment of its command, with its value and its end.
+    'merge-budget': re.compile(r'merge-budget:([0-9]{1,20})'),
 }
 # The raises of a cap in the overlay (#941, ADR 0013, point 1): ``raise:<key>`` while the cap
 # ``<key>`` of ``[delegations]`` is above the default of the code, until its expiry. devloop reads
@@ -133,6 +140,9 @@ TEXTS = Catalog(
                           'key replaces it, turning its delegation off revokes it'),
         'what_grant-round': 'one more review round granted to PR #{number} (grant-round {n})',
         'undo_grant-round': 'it leaves the list when PR #{number} is closed',
+        'what_merge-budget': ('an extension of the daily cap of the delegated merges{value} '
+                              '(`/devloop merge-budget`)'),
+        'undo_merge-budget': 'it ends by itself at its expiry, with no restart',
         'what_raise': ('the cap `{setting}` raised to {value} (default {default}) in the local '
                        'overlay'),
         'undo_raise': ('it ends by itself at its expiry, with no restart; removing the raise and '
@@ -180,6 +190,9 @@ TEXTS = Catalog(
         'what_grant-round': ('un round di review in più concesso alla PR #{number} '
                              '(grant-round {n})'),
         'undo_grant-round': "esce dall'elenco alla chiusura della PR #{number}",
+        'what_merge-budget': ('un\'estensione del tetto giornaliero dei merge delegati{value} '
+                              '(`/devloop merge-budget`)'),
+        'undo_merge-budget': 'finisce da sé alla sua scadenza, senza riavvio',
         'what_raise': ("il tetto `{setting}` alzato a {value} (default {default}) nell'overlay "
                        'locale'),
         'undo_raise': ('finisce da sé alla sua scadenza, senza riavvio; togliere dall\'overlay '
@@ -275,7 +288,8 @@ def family(key):
     if not OBSERVED[name].fullmatch(key):
         raise MeasureError(f'{key}: a measure of {name} has the key '
                            + {'merge-hold': 'merge-hold:<PR>', 'capacity': 'capacity:<key>',
-                              'grant-round': 'grant-round:<PR>.<n>'}[name])
+                              'grant-round': 'grant-round:<PR>.<n>',
+                              'merge-budget': 'merge-budget:<comment>'}[name])
     return name
 
 
@@ -471,7 +485,9 @@ class Measure:
         fields = {'merge-hold': lambda: {'number': match.group(1)},
                   'capacity': lambda: {'setting': match.group(1),
                                        'value': '' if self.value is None else f' = {self.value}'},
-                  'grant-round': lambda: {'number': match.group(1), 'n': match.group(2)}}[name]()
+                  'grant-round': lambda: {'number': match.group(1), 'n': match.group(2)},
+                  'merge-budget': lambda: {
+                      'value': '' if self.value is None else f' +{self.value}'}}[name]()
         return TEXTS.texts(language)(f'{kind}_{name}', **fields)
 
     def what_text(self, language=ENGLISH, markdown=False):
@@ -554,7 +570,7 @@ def active(cfg, state_dir, entries=None, observed=None, now=None):
     in_force = getattr(getattr(cfg, 'delegations', None), 'raises', None)
     raises = {f'{RAISE}:{key}': raise_ for key, raise_
               in (in_force(now) if in_force is not None else {}).items()}
-    seen = {**seen, **{key: {'until': stamp(until), 'value': value}
+    seen = {**seen, **{key: {'until': until_text(until), 'value': value}
                        for key, (value, _, until) in raises.items()}}
     families = families | {RAISE}
     measures = []

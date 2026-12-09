@@ -736,7 +736,7 @@ remains (`daily_left`), after a `delegated_merge` event in the turn journal; a r
 `refused`, with why. An extension of their cap (`/devloop merge-budget <N> <until> <reason>`,
 #941) has its record on `[report] issue`: `granted` with `N` in `value`, the UTC `day` and the
 time (`since`, `YYYY-MM-DDTHH:MM:SSZ`) of the command, its expiry (`until`,
-`YYYY-MM-DDTHH:MMZ`) and the `cap` with it, or `refused`; a `granted` record raises the cap from
+`YYYY-MM-DDTHH:MMZ`, or `YYYY-MM-DDTHH:MM:SSZ` when its seconds are not zero) and the `cap` with it, or `refused`; a `granted` record raises the cap from
 `since` until `until`, when `until` is at most 7 days after `since`, and the cap with every
 extension never goes beyond 3 times the default. A `granted` record written before #941, with no
 `until`, counted only on its `day`. The same figures go in a ledger `event` `delegation_grant`

@@ -12,6 +12,11 @@ measures in force, with what, since when, why, until when and how each is remove
 - ``grant-round:<PR>.<n>``: the n-th review round granted with ``/devloop grant-round`` to an
   open PR (#405, #553), while the PR is open, also once used: its author, its why and its start
   are those of the ``supervision`` record of the grant.
+- ``merge-budget:<comment>``: an extension of the cap of the delegated merges granted with
+  ``/devloop merge-budget`` in the comment ``<comment>`` of ``[report] issue`` (#941), while it
+  is in force, with the same rules as the cap of a tick (``dispatch_supervision.
+  merge_budget_extensions``): its author, its why, its start, its value and its end (its expiry,
+  or the UTC day of an extension recorded before #941) are those of the grant.
 
 Only the records the dispatcher signed count. The registry may complete their why and their
 end; an end these records do not give stays "to complete". Reading them grants and revokes
@@ -21,7 +26,7 @@ nothing: a hold, a capacity limit and a round keep their own rules.
 """
 
 from .apps import DISPATCHER
-from .dispatch_supervision import _epoch, capacity_limits
+from .dispatch_supervision import _epoch, capacity_limits, merge_budget_extensions
 from .github import GitHubError
 from .markdown import read_marker
 from .measures import TEXT_MAX
@@ -30,6 +35,7 @@ from .supervision import GRANT_ROUND
 HOLD = 'merge-hold'
 CAPACITY = 'capacity'
 ROUND = 'grant-round'
+BUDGET = 'merge-budget'
 
 
 def read(cfg, gh, trust, now, log=lambda line: None):
@@ -67,10 +73,13 @@ def read(cfg, gh, trust, now, log=lambda line: None):
     except GitHubError as exc:
         log(f'measures: the holds and the rounds granted on the open PRs cannot be read: {exc}')
     try:
-        seen.update(_capacity(cfg, gh, signed, now))
-        families.add(CAPACITY)
+        records = _report_records(cfg, gh, signed)
+        seen.update(_capacity(cfg, records, now))
+        seen.update(_merge_budget(records, now))
+        families |= {CAPACITY, BUDGET}
     except GitHubError as exc:
-        log(f'measures: the temporary capacity limits cannot be read: {exc}')
+        log('measures: the temporary capacity limits and the extensions of the delegated merges '
+            f'cannot be read: {exc}')
     return seen, families
 
 
@@ -105,20 +114,44 @@ def _hold(comments, signed):
     return _measure(*latest)
 
 
-def _capacity(cfg, gh, signed, now):
-    """The temporary capacity limits in force, as a tick plans with them
-    (``Dispatcher._capacity``): none without ``[report] issue`` or with the delegation off."""
+def _report_records(cfg, gh, signed):
+    """The dispatcher's ``supervision`` records of ``[report] issue``, oldest first, each with
+    the time of its comment: none without the issue."""
     issue = cfg.report.issue
-    if not issue or not (cfg.delegations.capacity or cfg.coordinator is not None):
-        return {}
+    if not issue:
+        return []
     records = []
     for comment in gh.issue_comments(issue):
         record = signed(comment, 'supervision')
         if record is not None:
             records.append((record, comment.get('created_at')))
+    return records
+
+
+def _capacity(cfg, records, now):
+    """The temporary capacity limits in force, as a tick plans with them
+    (``Dispatcher._capacity``): none with the delegation off."""
+    if not (cfg.delegations.capacity or cfg.coordinator is not None):
+        return {}
     return {f'{CAPACITY}:{key}': dict(_measure(limit, {'created_at': limit.get('at')}),
                                       until=limit['until'], value=limit['value'])
             for key, limit in capacity_limits(cfg, records, now, lambda line: None).items()}
+
+
+def _merge_budget(records, now):
+    """The extensions of the cap of the delegated merges in force, as the cap of a tick counts
+    them (``MergeMixin._merge_budget_extensions``), by the id of the comment of their command:
+    their end is their expiry, or the UTC day of one recorded before #941. The dispatcher's
+    records always carry that id; one without it has no key, and is not shown."""
+    found = {}
+    for extension in merge_budget_extensions(records, now):
+        ident = extension['comment']
+        if not isinstance(ident, int) or isinstance(ident, bool) or ident < 0:
+            continue
+        found[f'{BUDGET}:{ident}'] = dict(_measure(extension, {'created_at': extension['at']}),
+                                          until=extension['until'] or extension['day'],
+                                          value=extension['n'])
+    return found
 
 
 def _measure(record, comment):

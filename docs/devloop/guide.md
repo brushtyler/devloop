@@ -2700,7 +2700,9 @@ recorded before #941, with no expiry, counted only on its UTC day, and never cou
 The command of an app other than the supervisor's is ignored and only logged. When `[report]
 issue` cannot be read, the cap of the configuration applies, never more. The
 [daily summary](#daily-summary) lists every delegated merge with its reason, and every extension
-with its author, its reason and its expiry.
+with its author, its reason and its expiry. Every extension in force, also on the days after its
+command, is among the [temporary measures](#temporary-measures) of `devloop status` and of the
+summary, `merge-budget:<comment>`, with the merges it adds and its end, until its expiry.
 
 **Revocation.** `merge = false` revokes the delegation from the next tick: a command waiting is
 refused as not applicable.
@@ -3967,7 +3969,7 @@ All the measures of this registry are the operator's, and their notices go to th
 step on the host is in [ops/host/migrate.md, "Le misure temporanee
 (#838)"](../../ops/host/migrate.md#le-misure-temporanee-838).
 
-**The measures read on GitHub (#845).** Three more measures keep their own state and records, and
+**The measures read on GitHub (#845).** Four more measures keep their own state and records, and
 `devloop status` and today's summary read them on GitHub, with the dispatcher's client, beside
 those of the registry; only the records the dispatcher signed count:
 
@@ -3976,6 +3978,7 @@ those of the registry; only the records the dispatcher signed count:
 | A PR held with `/devloop hold`: its merge, its new reviews and its fixes (#877) | `merge-hold:<PR>` | the open PR has `agent:merge-hold`: `/devloop release` or removing the label takes it out | the latest `hold` record of the PR, when it is a hold; a label added by hand has none |
 | A temporary capacity limit | `capacity:<key>` | a tick plans with it: the latest grant of the key, until its end, with its delegation on and within the caps, the rules of the tick | the `supervision` record of the grant on `[report] issue`, its end included |
 | A review round granted with `/devloop grant-round` | `grant-round:<PR>.<n>` | the PR is open, also once the round is used: closing the PR takes it out | the `supervision` record of the grant |
+| An extension of the cap of the delegated merges granted with `/devloop merge-budget` (#941) | `merge-budget:<comment>`, the id of the comment of the command | the cap of a tick counts it: from its command until its expiry, or only on its UTC day for one recorded before #941, the rules of the tick | the `supervision` record of the grant on `[report] issue`: the merges it adds per day and its expiry |
 
 What their records do not give, the end of a hold or of a round for one, shows *to complete*:
 `devloop measure add <key> --reason "<why>" --until "<end>"` completes it, without `--what` and
@@ -3983,7 +3986,7 @@ What their records do not give, the end of a hold or of a round for one, shows *
 one whose measure is no longer on GitHub shows *no longer in force* until `devloop measure close
 <key>`. They are informative only: the registry grants and revokes nothing, and a hold, a capacity
 limit and a round keep their own rules, expiries, caps and grants. `devloop measure list` and
-`devloop measure check` do not read these three on GitHub: they show and tell only the records of
+`devloop measure check` do not read these four on GitHub: they show and tell only the records of
 the registry, with their state not known (`measure check` reads only the PRs of the ends
 `pr-merged:<PR>`).
 

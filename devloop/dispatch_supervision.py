@@ -51,7 +51,7 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_
                           capacity_arguments, changed_input, command_line, coordinator_command,
                           coordinator_refusal, critical,
                           merge_budget_arguments, operator_rounds_text, preflight_class,
-                          retries_done, supervisor_command, until_text)
+                          retries_done, supervisor_command, until_epoch, until_text)
 from .turnunit import TurnNotClosed
 from .workspace import WorkspaceError
 
@@ -966,6 +966,38 @@ def capacity_limits(cfg, records, now, log):
             continue
         limits[key] = limit
     return limits
+
+
+def merge_budget_extensions(records, now):
+    """The extensions of the cap of the delegated merges in force at ``now`` (#486, #941), from
+    ``records``, the dispatcher's ``supervision`` records of ``[report] issue``, oldest first,
+    each with the time of its comment (``(record, created_at)``), as ``[{n, by, reason,
+    comment, until, day, at}]``. Each comes from the record of a ``merge-budget`` it
+    ``granted``. One with its expiry (``until``) is in force from when its command was written
+    (``since``) until then, at most ``RAISE_MAX_DAYS`` days later; one recorded before #941,
+    with no expiry, only on its UTC ``day``, as when it was granted (the operator's decision on
+    #941), and never again. The cap of a tick (``MergeMixin._delegated_merges_cap``) and the
+    measures in force (``github_measures``, ``merge-budget:<comment>``) read them here, with
+    the same rules."""
+    today = iso(now)[:10]
+    found = []
+    for record, at in records:
+        n, day, until = record.get('value'), record.get('day'), record.get('until')
+        if (record.get('command') != MERGE_BUDGET or record.get('outcome') != 'granted'
+                or not isinstance(n, int) or isinstance(n, bool)
+                or not 1 <= n <= MAX_MERGE_BUDGET or not isinstance(day, str)):
+            continue
+        if until is None:
+            if day != today:
+                continue
+        else:
+            start, end = _epoch(record.get('since')), until_epoch(until)
+            if (start is None or end is None or not start <= now < end
+                    or end > start + RAISE_MAX_DAYS * 86400):
+                continue
+        found.append({'n': n, 'by': record.get('by'), 'reason': record.get('reason'),
+                      'comment': record.get('comment'), 'until': until, 'day': day, 'at': at})
+    return found
 
 
 def merge_command(body):

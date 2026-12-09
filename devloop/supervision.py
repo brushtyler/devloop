@@ -603,9 +603,11 @@ def until_epoch(value):
 
 
 def until_text(seconds):
-    """The expiry ``seconds`` (since the epoch) as devloop writes it: ``YYYY-MM-DDTHH:MMZ``."""
-    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime(
-        '%Y-%m-%dT%H:%MZ')
+    """The expiry ``seconds`` (since the epoch) as devloop writes it: ``YYYY-MM-DDTHH:MMZ``, or
+    ``YYYY-MM-DDTHH:MM:SSZ`` when its seconds are not zero, so that ``until_epoch`` reads back
+    the same instant: an expiry written with its seconds never ends earlier than asked."""
+    moment = datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
+    return moment.strftime('%Y-%m-%dT%H:%M:%SZ' if moment.second else '%Y-%m-%dT%H:%MZ')
 
 
 def raise_problem(default, value, until, now):

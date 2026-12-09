@@ -12,12 +12,15 @@ expiry, within the same limits.
 """
 
 import dataclasses
+import shutil
 import tempfile
 import tomllib
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
+import devloop.__main__ as cli
 from devloop import config, markdown, report, supervision
 from devloop.config import ConfigError, DelegationPolicy, ReportPolicy, parse_delegations
 from devloop.dispatch_advisory import advisory_record
@@ -25,6 +28,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
 from devloop.planning import Action
 from devloop.review import ci_failure_review
+from devloop.watch import Trust
 from devloop.workspace import Workspace
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
@@ -616,6 +620,58 @@ class CapTests(Case):
         self.now += 2 * DAY
         self.assertEqual(d._merge_budget_extensions(self.now), [])
         self.assertEqual(d._delegated_merges_cap(), (10, 10))
+
+    def test_status_shows_an_extension_in_force_on_the_next_days_until_its_expiry(self):
+        # #941, acceptance 4: an extension of merge-budget in force is a measure with its value
+        # and its end, also on the days after the grant, as long as the cap of a tick counts it.
+        state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state)
+        # The fakes sign the dispatcher's records with the ambient (trusted) login.
+        trust = mock.patch.object(cli.watch.Trust, 'from_config',
+                                  return_value=Trust(ON.trusted_users, {}, ON.labels.ready))
+        trust.start()
+        self.addCleanup(trust.stop)
+        d = self.make()
+        self.budget('/devloop merge-budget 2 2026-11-23 Molte PR.')
+        d.tick()
+        ident = self.gh.others[REPORT][0]['id']
+        self.now += DAY
+        self.assertEqual(d._delegated_merges_cap(), (12, 10))
+        (line,) = cli.measure_lines(ON, state, now=self.now, gh=self.gh)
+        self.assertEqual(
+            line, f'measure merge-budget:{ident}: an extension of the daily cap of the delegated '
+                  'merges +2 (/devloop merge-budget), since 2026-11-21T10:00Z by brushtyler; '
+                  'why: Molte PR.; until: 2026-11-24T00:00Z; removed with: it ends by itself at '
+                  'its expiry, with no restart')
+        # At its expiry it leaves the list, as the cap of a tick no longer counts it.
+        self.now = datetime(2026, 11, 24, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(d._delegated_merges_cap(), (10, 10))
+        self.assertEqual(cli.measure_lines(ON, state, now=self.now, gh=self.gh), [])
+        # One recorded before #941, with no expiry: only on its UTC day, its end that day.
+        self.gh.comment(REPORT, markdown.render_supervision(
+            {'command': 'merge-budget', 'by': 'brushtyler', 'comment': 7, 'outcome': 'granted',
+             'reason': 'Prima di #941.', 'value': 3, 'day': '2026-11-24', 'cap': 13}, 'testo'))
+        (line,) = cli.measure_lines(ON, state, now=self.now, gh=self.gh)
+        self.assertIn('measure merge-budget:7: an extension of the daily cap of the delegated '
+                      'merges +3', line)
+        self.assertIn('until: 2026-11-24;', line)
+        self.assertEqual(cli.measure_lines(ON, state, now=self.now + DAY, gh=self.gh), [])
+
+    def test_an_expiry_with_its_seconds_is_kept_to_the_second(self):
+        # The expiry is recorded with its seconds, and read back the same: the extension ends at
+        # the instant asked, never earlier.
+        d = self.make()
+        self.now = NOW + 30
+        self.budget('/devloop merge-budget 2 2026-11-21T10:00:59Z Fino al secondo indicato.')
+        d.tick()
+        (granted,) = self.decisions(REPORT)
+        self.assertEqual((granted['outcome'], granted['cap'], granted['until']),
+                         ('granted', 12, '2026-11-21T10:00:59Z'))
+        self.assertEqual(d._delegated_merges_cap(), (12, 10))
+        self.assertEqual(d._delegated_merges_cap(NOW + 58), (12, 10))
+        self.assertEqual(d._delegated_merges_cap(NOW + 59), (10, 10))
+        self.assertEqual(supervision.until_text(NOW + 59), '2026-11-21T10:00:59Z')
+        self.assertEqual(supervision.until_text(NOW + 60), '2026-11-21T10:01Z')
 
     def test_an_extension_never_takes_the_cap_beyond_3_times_the_default(self):
         cfg = dataclasses.replace(ON, delegations=DelegationPolicy(
