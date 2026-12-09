@@ -626,11 +626,13 @@ class CapTests(Case):
             with self.subTest(cap=cap), self.assertRaisesRegex(ConfigError,
                                                                'max_merges_per_day'):
                 parsed(cap)
-        overlay = config.apply_overlay(devloop_project.data(), {
-            'roles': {'coordinator': dict(TABLE, max_merges_per_day=2)},
-            'apps': {'coordinator': {'app_id': 7777777,
-                                     'slug': 'brushtyler-devloop-coordinator'}}})
-        self.assertEqual(config.parse_config(overlay).coordinator.max_merges_per_day, 2)
+        # Since #938 (ADR 0013, step 5) the overlay can no longer turn the coordinator on: its
+        # table is refused, naming the section of migrate.md.
+        with self.assertRaisesRegex(ConfigError, r'\[roles.coordinator\] was removed'):
+            config.apply_overlay(devloop_project.data(), {
+                'roles': {'coordinator': dict(TABLE, max_merges_per_day=2)},
+                'apps': {'coordinator': {'app_id': 7777777,
+                                         'slug': 'brushtyler-devloop-coordinator'}}})
 
 
 class ReportTests(unittest.TestCase):

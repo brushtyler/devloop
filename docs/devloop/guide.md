@@ -2999,6 +2999,13 @@ operator's. Its record carries `role: coordinator`, the cap and what remains.
 
 ### The coordinator
 
+**Retired** ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione),
+step 5, #938): its functions are the supervisor's or the operator's, and a local overlay that
+still has `[roles.coordinator]` or `[apps.coordinator]` stops devloop at startup, with a message
+that names the section of `ops/host/migrate.md` that removes them ([Il coordinatore tolto (ADR
+0013, passo 5, #938)](../../ops/host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938)).
+What follows describes the role as it was, until the issues that follow #938 remove it.
+
 The coordinator is an agent, run periodically and on the alarms, that verifies the work of the
 supervisor, writes the problems of the system as issues and prepares the operator's decisions
 (the [four roles of ADR 0002](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-22-modello-a-quattro-ruoli-524-527),
