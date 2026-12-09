@@ -51,9 +51,10 @@ from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
                      owner_of, round_verdict, trust_policy, trust_policy_parts)
-from .supervision import (ADR_DIR, MAX_COORDINATOR_MERGES, MAX_RAISED_MERGES, MERGE,
-                          MERGE_OPINIONS, MERGED_ISSUE, adr_paths, adr_problems, merge_arguments,
-                          rule_paths)
+from .supervision import (ADR_DIR, FAITHFUL_OPINION, MAX_COORDINATOR_MERGES, MAX_RAISED_MERGES,
+                          MERGE, MERGE_OPINIONS, MERGED_ISSUE, TRUST_POLICY_HEADING,
+                          TRUST_POLICY_PROMPTS, adr_paths, adr_problems, delegation_paths,
+                          merge_arguments, trust_policy_section, trust_rule_paths)
 from .workspace import WorkspaceError, cli_config_path
 
 # The texts of promotions, merges and their refusals (#634), in the project's ``language``
@@ -291,7 +292,16 @@ TEXTS = Catalog(
         'acceptance': 'the coverage map of the acceptance criteria does not hold for the approval',
         'receipt_unavailable': 'the policy receipt cannot be recomputed ({error})',
         'pushed_head': 'the pushed head is `{head}`',
-        'trust_paths': 'the PR touches the trust rule or the delegations: {paths}',
+        'trust_paths': 'the PR touches the delegations: {paths}',
+        # #944, ADR 0013, point 1b: the trust rule only for a faithful PR.
+        'trust_not_faithful': ('the PR touches the trust rule ({paths}), which a delegated merge '
+                               'admits only for a PR faithful to a decision of the operator: '
+                               'the advisory review of `{sha}` has the opinion `{opinion}`, '
+                               '`{faithful}` is needed'),
+        'trust_section': ('the PR changes the section "{heading}" of {paths}, the rule itself: '
+                          'its merge stays the operator\'s'),
+        'trust_section_unreadable': ('whether the PR changes the section "{heading}" of '
+                                     '{paths} cannot be verified ({error})'),
         'cli_config_paths': ('the PR touches the configuration of the agent CLIs, which the '
                              'operator merges (advisory GHSA-3xpr-v9h8-27jh): {paths}'),
         'conclave_restart': ('the work of the PR restarted after the decision of the conclave '
@@ -588,7 +598,15 @@ TEXTS = Catalog(
                        'l\'approvazione'),
         'receipt_unavailable': 'la ricevuta di policy non è ricalcolabile ({error})',
         'pushed_head': 'l\'head pubblicato è `{head}`',
-        'trust_paths': 'la PR tocca la regola di fiducia o le deleghe: {paths}',
+        'trust_paths': 'la PR tocca le deleghe: {paths}',
+        'trust_not_faithful': ('la PR tocca la regola di fiducia ({paths}), che il merge '
+                               'delegato ammette solo per una PR fedele a una decisione '
+                               'dell\'operatore: la review consultiva di `{sha}` ha parere '
+                               '`{opinion}`, serve `{faithful}`'),
+        'trust_section': ('la PR modifica la sezione «{heading}» di {paths}, la regola stessa: '
+                          'il suo merge resta all\'operatore'),
+        'trust_section_unreadable': ('non si può verificare se la PR modifica la sezione '
+                                     '«{heading}» di {paths} ({error})'),
         'cli_config_paths': ('la PR tocca la configurazione delle CLI degli agent, che mergia '
                              'l\'operatore (advisory GHSA-3xpr-v9h8-27jh): {paths}'),
         'conclave_restart': ('il lavoro della PR è ripartito dopo la decisione del conclave '
@@ -2201,10 +2219,14 @@ class MergeMixin:
         - no ``host_step``;
         - no ``operator_step`` without a valid ``/devloop operator-step done`` of a trusted user
           (#762), from the coordinator too;
-        - no path of the trust rule nor of the delegations (``supervision.rule_paths``), no work
-          restarted after a conclave, and the merge mode of the PR without its paths under
-          ``docs/adr/`` ``auto``: every other operator-only path, or a level ``off``, stays the
-          operator's;
+        - no path of the delegations (``supervision.delegation_paths``: ``DELEGATION_PATHS``
+          and ``devloop/supervision.py``), no work restarted after a conclave, and the merge
+          mode of the PR without its paths under ``docs/adr/`` ``auto``: every other
+          operator-only path, or a level ``off``, stays the operator's;
+        - a path of the trust rule (``supervision.trust_rule_paths``) only for a PR faithful to
+          a decision of the operator (#944, ADR 0013, point 1b, I (a)): the quorum as above,
+          the advisory review ``ok``, never ``dubbi``, and no change of the "Trust policy"
+          section of the prompts that hold it (``_trust_section_problem``);
         - under ``docs/adr/`` no new file, since approving an ADR stays the operator's (#886,
           ADR 0013, point 1b), and only added lines, each block of them with the link to a
           comment of this repository by a trusted user, read with the API (``_adr_problem``);
@@ -2328,10 +2350,12 @@ class MergeMixin:
             return refuse(t('receipt_unavailable', error=exc))
         if current['head'] != head:
             return refuse(t('pushed_head', head=current['head'][:12]))
-        touched = [] if coordinator else rule_paths(paths, rules.merge_trust_paths)
+        touched = [] if coordinator else delegation_paths(paths)
         if touched:
             return refuse(t('trust_paths', paths=', '.join(
                 f'`{p}`' for p in touched[:MAX_LISTED_PATHS])))
+        # The paths of the trust rule: only for a faithful PR, checked below (#944).
+        trust = [] if coordinator else trust_rule_paths(paths, rules.merge_trust_paths)
         # Not even the coordinator's merge (advisory GHSA-3xpr-v9h8-27jh): a PR opened before
         # the pin may still change them.
         reserved = [p for p in paths if cli_config_path(p)]
@@ -2371,6 +2395,16 @@ class MergeMixin:
             return refuse(t('advisory_missing', sha=sha[:12]) if advisory is None
                           else t('advisory_opinion', sha=sha[:12], opinion=opinion) if opinion
                           else t('advisory_none', sha=sha[:12]))
+        if trust:
+            # ADR 0013, point 1b, I (a): the quorum without ``trust_policy`` is checked above;
+            # the advisory review must be ``ok``, and the rule itself stays the operator's.
+            listed = ', '.join(f'`{p}`' for p in trust[:MAX_LISTED_PATHS])
+            if opinion != FAITHFUL_OPINION:
+                return refuse(t('trust_not_faithful', paths=listed, sha=sha[:12],
+                                opinion=opinion, faithful=FAITHFUL_OPINION))
+            problem = self._trust_section_problem(current, trust)
+            if problem:
+                return refuse(problem)
         approval = None
         if coordinator:
             # The operator's decision, for the trust policy and the ADRs (#529).
@@ -2465,6 +2499,28 @@ class MergeMixin:
         if not decisions:
             return t('approval_none', what=what, issue=issue), None
         return '', decisions[-1]
+
+    def _trust_section_problem(self, current, trust):
+        """Why a delegated merge of the paths ``trust`` of the trust rule changes the rule
+        itself (#944, ADR 0013, point 1b), or '': the section ``TRUST_POLICY_HEADING`` of a
+        prompt of ``TRUST_POLICY_PROMPTS`` among them, compared between the merge base and the
+        head. A file the diff adds or removes, or that cannot be read, counts as changed."""
+        t = self._merge_texts()
+        prompts = [p for p in trust if p in TRUST_POLICY_PROMPTS]
+        changed = []
+        for path in prompts:
+            try:
+                old, new = self.ws.diff_texts(current['base'], current['head'], path)
+            except WorkspaceError as exc:
+                return t('trust_section_unreadable', heading=TRUST_POLICY_HEADING[3:],
+                         paths=f'`{path}`', error=exc)
+            if (old is None or new is None
+                    or trust_policy_section(old) != trust_policy_section(new)):
+                changed.append(path)
+        if changed:
+            return t('trust_section', heading=TRUST_POLICY_HEADING[3:],
+                     paths=', '.join(f'`{p}`' for p in changed))
+        return ''
 
     def _adr_problem(self, current, adr):
         """Why the changes of ``adr``, the paths of the PR under ``docs/adr/``, do not only
