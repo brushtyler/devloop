@@ -10,23 +10,17 @@ the role (ADR 0013, step 5, #965): its command is ignored, as anyone else's, and
 recorded before is still read and listed."""
 
 import dataclasses
-import sys
 import unittest
-from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
-from devloop import agents, conclave, config, markdown, report  # noqa: E402
-from devloop.activity import iso  # noqa: E402
-from devloop.config import AppConfig, ConfigError, CoordinatorActor  # noqa: E402
-from helpers import devloop_project  # noqa: E402
-from test_devloop_conclave import (CCFG, LOGINS, RESOLUTION, STARTED_WITHOUT_RESULT,  # noqa: E402
+from devloop import agents, conclave, config, markdown, report
+from devloop.activity import iso
+from devloop.config import AppConfig, ConfigError, CoordinatorActor
+from helpers import devloop_project
+from test_devloop_conclave import (CCFG, LOGINS, RESOLUTION, STARTED_WITHOUT_RESULT,
                                    Base, proposal, vote)
-from test_devloop_report import DISPATCHER as REPORT_DISPATCHER  # noqa: E402
-from test_devloop_report import TRUST, ReportGH  # noqa: E402
-from test_devloop_report import CFG as REPORT_CFG  # noqa: E402
+from test_devloop_report import DISPATCHER as REPORT_DISPATCHER
+from test_devloop_report import TRUST, ReportGH
+from test_devloop_report import CFG as REPORT_CFG
 
 # The supervisor as a role app (ADR 0005, P5-4) and the operator, a trusted user in person: the
 # substitute vote is the operator's, never the supervisor's (#945, ADR 0013, point 1).

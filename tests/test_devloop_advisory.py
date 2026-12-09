@@ -5,35 +5,30 @@ is published and that it changes nothing devloop decides on."""
 
 import dataclasses
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
-from devloop import config, markdown, receipt  # noqa: E402
-from devloop.agents import AgentError, AgentRunner, WorktreeConfigRefused  # noqa: E402
-from devloop.dispatch_advisory import (MAX_ATTEMPTS, RETRY_SECONDS,  # noqa: E402
+from devloop import config, markdown, receipt
+from devloop.agents import AgentError, AgentRunner, WorktreeConfigRefused
+from devloop.dispatch_advisory import (MAX_ATTEMPTS, RETRY_SECONDS,
                                        TEXTS, AdvisoryFailures, AdvisoryResults,
                                        normalize_advisory)
-from devloop.dispatcher import Dispatcher  # noqa: E402
-from devloop.github import GitHubError  # noqa: E402
-from devloop.ledger import Ledger  # noqa: E402
-from devloop.planning import counted_rounds, plan  # noqa: E402
-from devloop.workspace import Workspace  # noqa: E402
-from helpers import devloop_project  # noqa: E402
-from helpers.devloop_fakes import SHA1, FakeIdentities  # noqa: E402
-from test_devloop import CFG, IMPL, META, REV, FakeRunner, FakeWS, raw_review  # noqa: E402
+from devloop.dispatcher import Dispatcher
+from devloop.github import GitHubError
+from devloop.ledger import Ledger
+from devloop.planning import counted_rounds, plan
+from devloop.workspace import Workspace
+from helpers import devloop_project
+from helpers.devloop_fakes import SHA1, FakeIdentities
+from test_devloop import CFG, IMPL, META, REV, FakeRunner, FakeWS, raw_review
+from test_devloop import receipt as policy_receipt
+from test_devloop_conclave import ThreadGH
+from test_devloop_receipt import ReceiptGH, receipts
 
 # The title of the advisory review in the language of the test project (#632).
 ADVISORY_TITLE = TEXTS.texts(CFG.language)('title')
-from test_devloop import receipt as policy_receipt  # noqa: E402
-from test_devloop_conclave import ThreadGH  # noqa: E402
-from test_devloop_receipt import ReceiptGH, receipts  # noqa: E402
 
 NEEDS_OPERATOR = 'agent:needs-operator'
 READY = 'agent:ready-to-merge'
