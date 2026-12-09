@@ -265,7 +265,15 @@ expiry the cap is 10 again, with no restart; an expiry already past still loads.
 operator's, in the local overlay only: `max_merges_per_day_until` in the installation's
 `config.toml` is refused, and the project file has no `[delegations]`. `/devloop merge-budget
 <N> <until> <reason>` of a trusted user on `[report] issue` adds `N` until its expiry, at most 7
-days after the command, and never takes the cap in force beyond 30. `merge_trust_paths` (a list of paths, files or directories ending in `/`,
+days after the command, and never takes the cap in force beyond 30.
+`max_authorizations_per_day` (default 10, `MAX_SUPERVISOR_AUTHORIZATIONS` in
+`devloop/supervision.py`, #943, ADR 0013, point 1) is the daily cap of the authorizations of the
+supervisor: without `[roles.coordinator]`, the issues it opened that its own `agent:ready`, with
+its reason in a comment, starts in a UTC day
+([guide](guide.md#authorization-by-the-supervisor)). It has no switch, and follows the same
+rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
+`max_authorizations_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
+`merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
 `devloop/supervision.py`, whose paths a delegated merge touches only for a PR faithful to a
 decision of the operator (#944, ADR 0013, point 1b), and never in the files of the delegations
@@ -273,8 +281,8 @@ decision of the operator (#944, ADR 0013, point 1b), and never in the files of t
 whole number from 0 (from 1 for the `capacity_` keys) to its cap, a `rounds`, `retry_own_prs`,
 `budget`, `capacity` or `merge` that is not a boolean, a `merge_trust_paths` that is not a list
 of paths, `capacity` on without `[report] issue`, `merge` on without
-`review_policy.advisory_reviewer`, a raise of `max_merges_per_day` that breaks the rule of the
-caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
+`review_policy.advisory_reviewer`, a raise of `max_merges_per_day` or of
+`max_authorizations_per_day` that breaks the rule of the caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
 configuration stays.
 `[review_policy]` sets the
 [review level](#review-level-and-policy-receipt): `default_level` (1 or 2, default 1), the level
@@ -1031,10 +1039,13 @@ of the unit comes with one, and is alerted. A `SIGTERM` of another process of th
 treated in the same way, with one more condition (#911): the tests send it too, through the
 `timeout` of coreutils that stops a `gh` at its own time limit (`test_devloop_outbox`), so it is
 alerted only with a sign of memory pressure or when the command failed; with a command that
-passed and no sign it stays in the measures, and alerts nothing. Every other signal is alerted as
+passed and no sign it stays in the measures, and alerts nothing. A `SIGPIPE` of another process
+of the tests follows the same rule as the `SIGTERM` (#934): it is what a pipeline of the tests
+gets when its reader closes before the writer ends (`... | head`, `... | grep -q`); the `SIGPIPE`
+of the shell of the command and its hint are alerted as before. Every other signal is alerted as
 before, and when the same run saw another process of the tests terminated by one, that signal is
-recorded and alerted in place of the `SIGTERM` or the `SIGKILL`, and a `SIGTERM` in place of a
-`SIGKILL`. With the [turn units](#turn-units) the `oom` alert is
+recorded and alerted in place of the `SIGTERM`, the `SIGPIPE` or the `SIGKILL`, and a `SIGTERM`
+or a `SIGPIPE` in place of a `SIGKILL`. With the [turn units](#turn-units) the `oom` alert is
 only for an OOM kill that stopped the unit of the command (#847): one elsewhere on the host,
 during the run, stays in the count of the host and alerts nothing. Without the units it is any
 OOM kill on the host during the run, as the count gives it, whose it does not say.

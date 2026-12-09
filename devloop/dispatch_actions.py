@@ -741,6 +741,10 @@ class ActionsMixin:
             # The text changed, or a new check was asked, after the snapshot.
             self.log('  the readiness check does not cover the current text; next tick')
             return
+        # The supervisor's agent:ready on an issue it opened, without the coordinator, is its
+        # authorization (#943): counted here, after the readiness check, within its daily cap.
+        if not self._supervisor_authorization(number):
+            return
         # The choices of the implementer not answered yet, answered first (ADR 0012, P12-2):
         # the record in effect is the only data the takeover reads for it.
         records, _ = self._settle_choice(number)

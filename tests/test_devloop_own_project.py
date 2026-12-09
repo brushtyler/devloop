@@ -35,7 +35,9 @@ to the built-in rules by default; the ``reuse_local_tests`` of #863, on by defau
 ``ci.final_workflow`` of #882, none by default; the ``refusal_patterns`` of the agents, #777,
 the message of codex's safety filter by default; the ``max_merges_per_day`` of #941, 10 by
 default instead of 5, and its ``max_merges_per_day_until``, none by default; the
-``mailbox.operator_reader`` of #955, none by default, a key of the overlay only). A change of the
+``max_authorizations_per_day`` of #943, 10 by default, and its
+``max_authorizations_per_day_until``, none by default; the ``mailbox.operator_reader`` of #955,
+none by default, a key of the overlay only). A change of the
 project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),

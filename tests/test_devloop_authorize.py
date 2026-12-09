@@ -12,7 +12,9 @@ With ``[roles.coordinator]``:
 - ``/devloop authorize`` from any other identity is refused, and recorded;
 - a trusted user's and the coordinator's ``agent:ready`` admit the issue as before.
 
-Without ``[roles.coordinator]`` nothing changes: the supervisor's labels count as with #178.
+Without ``[roles.coordinator]`` ``/devloop authorize`` is not read: the supervisor's labels count
+as with #178, and on its own issues as its own authorization (#943,
+``test_devloop_supervisor_authorization``).
 """
 
 import dataclasses
@@ -393,8 +395,11 @@ class AuthorizeTests(Case):
                 d = self.make(cfg)
                 self.gh.say(7, COORDINATOR, header() + '\n/devloop authorize')
                 self.assertEqual(self.planned(d), [])
-                # The supervisor's agent:ready on its own issue counts as with #178.
+                # The supervisor's agent:ready on its own issue is its own authorization
+                # (#943): with its reason in a comment, it queues the issue.
                 self.gh.ready()
+                self.assertEqual(self.planned(d), [])
+                self.gh.say(7, SUPERVISOR_LOGIN, header() + '\nRientra nel tema attivo.')
                 self.assertEqual(self.planned(d), [('preflight', 7)])
                 self.assertEqual(self.records(), [])
 
