@@ -221,14 +221,15 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict, is_dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 from . import agentlabels
 from .agentchoice import (in_effect, mismatch_lines, pr_changes, pr_implementer,
                           pr_implementers, replaced_profiles)
-from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
+from .agents import (TAIL_LINES, AgentError, AgentRunner, ModelsUnavailable, ModelUnavailable,
+                     NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
 from .apps import CONTROL_PLANE, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
@@ -242,7 +243,7 @@ from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
 from .reviewerchoice import effect_set as reviewer_effect_set
 from .reviewerchoice import status_lines as reviewer_status_lines
 from .reviewerchoice import valid_set as valid_reviewer_set
-from .config import INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
+from .config import ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
 from .context import (_cli_state_refused, _content_refused, _describe_bases, _failure_text,
                       label_styles,
                       _open_findings_reason, _worktree_config_refused, _worktree_refusal,
@@ -1259,11 +1260,35 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     ``gh``. ``activity`` (``activity.Activity``) records the running action for ``devloop
     status``. ``ledger`` (``ledger.Ledger``) records evidence and telemetry of each step (#133)."""
 
+    @property
+    def cfg(self):
+        """The configuration: ``devloop run`` gives a new one before each tick (#278, #980). In
+        the threads of an action of the continuous mode, the current one with the operating
+        limits the action started with (``config.ACTION_KEYS``): the action keeps them to its
+        end, while the delegations and the other keys of #278 are those of the tick."""
+        cfg = self.__dict__['_cfg']
+        held = self.__dict__.get('_held')
+        values = getattr(held, 'values', None)
+        if not values or not is_dataclass(cfg):
+            return cfg
+        if getattr(held, 'base', None) is not cfg:  # a new current one: merged again
+            changed = {k: v for k, v in values.items() if getattr(cfg, k, v) != v}
+            held.merged = replace(cfg, **changed) if changed else cfg
+            held.base = cfg
+        return held.merged
+
+    @cfg.setter
+    def cfg(self, value):
+        self.__dict__['_cfg'] = value
+
     def __init__(self, cfg, gh: Backend, ws, runner, log=print, identities=None, activity=None,
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None):
+        # The operating limits an action of the continuous mode started with, in its threads
+        # (#980).
+        self._held = threading.local()
         self.cfg = cfg
         # The runtime defaults of the implementer and of the reviewers of the project (ADR
         # 0012, P12-5, ``agentdefault.Store``): in ``state_dir`` from ``devloop``, in memory
@@ -2971,8 +2996,41 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  + (', '.join(f'{a.kind} #{a.number}' for a, _ in running) or 'none'))
         for action in started:
             workers.start(action, numbers_of(action.number, issue_of),
-                          lambda action=action: self._run_started(action, prs))
+                          self._held_job(action, prs))
         return started
+
+    def _held_job(self, action, prs):
+        """The job of ``action`` in its worker thread (#980): it runs with the operating limits
+        and the limits of the turns of now, also after ``devloop run`` reads new ones for the
+        next ticks."""
+        holding = self._holding_now()
+
+        def job():
+            with holding():
+                self._run_started(action, prs)
+        return job
+
+    def _holding_now(self):
+        """A block that gives a thread the limits this thread has now (#980): the operating
+        limits of the configuration (``config.ACTION_KEYS``) and those of the turns of the
+        runner. For the worker of an action, and for the threads an action starts (the parallel
+        reviews of ``_together``), which hold those of their action."""
+        cfg = self.cfg
+        values = {key: getattr(cfg, key) for key in ACTION_KEYS if hasattr(cfg, key)}
+        runner = self.runner if isinstance(self.runner, AgentRunner) else None
+        limits = runner.limits() if runner is not None else None
+
+        @contextmanager
+        def holding():
+            held = self._held
+            previous = tuple(getattr(held, name, None) for name in ('values', 'base', 'merged'))
+            held.values, held.base, held.merged = values, None, None
+            try:
+                with runner.holding(limits) if runner is not None else nullcontext():
+                    yield
+            finally:
+                held.values, held.base, held.merged = previous
+        return holding
 
     def _restart_wait_over(self, running):
         """Whether the pending restart waited ``[pin] restart_max_wait_minutes`` or more for the

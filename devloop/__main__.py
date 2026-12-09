@@ -3,6 +3,7 @@
 fetch,notify,measure}."""
 
 import argparse
+import dataclasses
 import fcntl
 import json
 import os
@@ -467,9 +468,41 @@ def agent_environment(cfg, gh_config, agent_user=None):
     # Python writes no bytecode (#660), whatever the operator's value: the tests an agent runs in
     # its turn leave a tracked __pycache__/ of the project as it is, out of the commit.
     env.update(NO_BYTECODE)
-    env.setdefault('BASH_DEFAULT_TIMEOUT_MS', str(cfg.agent_command_timeout_seconds * 1000))
-    env.setdefault('BASH_MAX_TIMEOUT_MS', str(cfg.test_timeout_seconds * 1000))
+    for key, value in bash_limits(cfg).items():
+        env.setdefault(key, value)
     return env
+
+
+def bash_limits(cfg):
+    """The Bash time limits of the agents' environment (#96), from ``cfg``."""
+    return {'BASH_DEFAULT_TIMEOUT_MS': str(cfg.agent_command_timeout_seconds * 1000),
+            'BASH_MAX_TIMEOUT_MS': str(cfg.test_timeout_seconds * 1000)}
+
+
+def live_limits(dispatcher, cfg, daily=None, environ=None):
+    """``devloop run`` (#980): the limits read again before a tick (``config.LIVE_KEYS`` and
+    ``LIVE_TABLE_KEYS``) to the parts ``build`` made with those of the start, for what starts
+    from now: the time, the stall check and the Bash limits of the turns (``AgentRunner.
+    configure``; the operator's own values of ``environ``, default the process's, are kept), the
+    limit of the journal, the copies a pin keeps, the interval of the notices and, with
+    ``daily``, that of the summary. The dispatcher reads the others from its ``cfg``."""
+    environ = os.environ if environ is None else environ
+    runner = getattr(dispatcher, 'runner', None)
+    if isinstance(runner, AgentRunner):
+        runner.configure(cfg.agent_timeout_seconds, cfg.agent_stall_seconds,
+                         cfg.agent_stall_action,
+                         {k: v for k, v in bash_limits(cfg).items() if k not in environ})
+    journal = getattr(getattr(dispatcher, 'ledger', None), 'journal', None)
+    if isinstance(journal, TurnJournal):
+        journal.max_bytes = cfg.journal_max_mib * MIB
+    pinner = getattr(dispatcher, 'pinner', None)
+    if isinstance(pinner, pin.AutoPin):
+        pinner.keep = keep_pins(cfg)
+    notifier = getattr(dispatcher, 'notifier', None)
+    if isinstance(notifier, notify.Notifier) and notifier.policy.interval != cfg.notify.interval:
+        notifier.policy = dataclasses.replace(notifier.policy, interval=cfg.notify.interval)
+    if daily is not None:
+        daily.interval = cfg.report.interval * 60
 
 
 def build(args):
@@ -1276,9 +1309,10 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
     loop runs in continuous mode (#227): the dispatcher's ticks start their actions in
     ``Workers`` and do not wait for them. Before each tick ``reloader`` (``config.Reloader``,
     #278), when given, gives the dispatcher the limits of the configuration files as they are
-    now; the actions already running go on. With ``[report] issue`` (#256) the daily summary is
-    published at the end of a tick, at most every ``[report] interval`` minutes; a failure is
-    logged and does not fail the tick. After a signal, ``stopextend.StopExtender`` asks the
+    now, and ``live_limits`` the parts built with those of the start (#980); the actions
+    already running go on with the limits they started with. With ``[report] issue`` (#256)
+    the daily summary is published at the end of a tick, at most every ``[report] interval``
+    minutes; a failure is logged and does not fail the tick. After a signal, ``stopextend.StopExtender`` asks the
     service for more time to stop while the runner's turns are within their limits (#978).
     Returns the exit code."""
     trust = watch.Trust.from_config(cfg)
@@ -1321,7 +1355,9 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
 
     def tick():
         if reloader is not None:
-            dispatcher.cfg = reloader.refresh()
+            before, dispatcher.cfg = getattr(dispatcher, 'cfg', cfg), reloader.refresh()
+            if dispatcher.cfg is not before:  # the limits of what starts from this tick (#980)
+                live_limits(dispatcher, dispatcher.cfg, daily)
         actions = dispatcher.tick()
         if daily is not None:
             daily.after_tick()
