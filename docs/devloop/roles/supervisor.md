@@ -416,7 +416,8 @@ the rest holds.
   [Project direction](../guide.md#project-direction)), with `devloop-pinned direction`: the
   latest comment of a user of `trusted_users` that starts with the line `## Direzione`, as it
   is. It is the coordinator's to translate into priorities; you read it to understand the order
-  it dictates.
+  it dictates. The issue may be closed: a tracking issue in use, never an anomaly to report
+  (Tasks; [Tracking issues in use](../guide.md#tracking-issues-in-use)).
 - The logs of the turns and of the loop: `run.log` of the `state_dir`, `devloop status`,
   the stream of the events through your wake-up ([Waking the supervising
   agent](../guide.md#waking-the-supervising-agent)), `devloop report` ([Daily
@@ -523,6 +524,12 @@ coordinator in the mailbox.
   is useful; the paused themes and the proposals off theme stay out of the queue. A priority
   label the operator put on an issue wins: never replace it. Without `[direction]` the
   priorities are those of the operator's labels.
+- **The tracking issues in use may stay closed** (#690; [Tracking issues in
+  use](../guide.md#tracking-issues-in-use)). The issues of `[direction] issue`, `[report] issue`
+  and `[run].alert_issue` work closed too: devloop uses them by number. When you read them, at
+  startup or at the periodic check, a closed one is no anomaly: never report its closing, to the
+  coordinator or to the operator. Report only one that is locked or without `tracking:attiva`,
+  as the line `tracking: …` of `devloop status` does; the labels are the operator's.
 - **A prerequisite written in the text becomes a native block** (#670). Before you queue an
   authorized issue whose text names a prerequisite ("to open after #N is closed", "needs
   #N"), add the native block towards the issue of the prerequisite with your app, then queue

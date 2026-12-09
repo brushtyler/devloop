@@ -302,6 +302,23 @@ class DocumentationTests(unittest.TestCase):
                                ['(#labels-from-the-supervisor)'])
 
 
+class RunbookTests(unittest.TestCase):
+    def test_the_supervisor_does_not_report_a_closed_tracking_issue(self):
+        # #948: a closed tracking issue in use is no anomaly for the supervisor; only a locked
+        # one, or one without tracking:attiva, is reported, with a link to the guide.
+        tasks = docs.plan_section('docs/devloop/roles/supervisor.md', 'Tasks')
+        docs.assert_documented(self, tasks, issues=(690,), phrases=(
+            '**The tracking issues in use may stay closed**',
+            '`[direction] issue`, `[report] issue` and `[run].alert_issue`',
+            'a closed one is no anomaly: never report its closing',
+            'Report only one that is locked or without `tracking:attiva`',
+            'the line `tracking: …` of `devloop status`',
+            '../guide.md#tracking-issues-in-use'))
+        inputs = docs.plan_section('docs/devloop/roles/supervisor.md', 'Inputs')
+        docs.assert_documented(self, inputs, phrases=(
+            'The issue may be closed', '../guide.md#tracking-issues-in-use'))
+
+
 class LabelAdmittersTests(unittest.TestCase):
     def test_label_admitters(self):
         trusted, devloop = ('brushtyler',), {DEVLOOP_AUTHOR}
