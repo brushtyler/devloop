@@ -25,7 +25,7 @@ from .testcost import KEYS as TEST_COST_KEYS
 from .testcost import Thresholds
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_MERGES,
                           MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS,
-                          RAISE_MAX_DAYS, RAISE_MAX_FACTOR, raise_problem, raised_cap,
+                          MAX_SUPERVISOR_AUTHORIZATIONS, RAISE_MAX_DAYS, RAISE_MAX_FACTOR, raise_problem, raised_cap,
                           until_epoch)
 from .unavailability import delimited
 from .workspace import CLI_CONFIG, INSTRUCTION_FILES, instruction_file
@@ -366,7 +366,14 @@ class DelegationPolicy:
       a cap of its own, outside ``max_grants_per_day``, or raises it with an expiry,
       ``max_merges_per_day_until`` (the seconds since the epoch), under the rule of the caps
       of ADR 0013 (#941, ``merges_cap``); ``merge_trust_paths`` adds paths to the trust rule of
-      the code (``supervision.TRUST_RULE_PATHS``), which it may only lengthen."""
+      the code (``supervision.TRUST_RULE_PATHS``), which it may only lengthen.
+    - ``max_authorizations_per_day`` (#943, ADR 0013, point 1): the daily cap of the
+      authorizations of the supervisor, its ``agent:ready`` with its reason on an issue it
+      opened, without ``[roles.coordinator]``. It lowers the cap of the code
+      (``supervision.MAX_SUPERVISOR_AUTHORIZATIONS``), or raises it with an expiry,
+      ``max_authorizations_per_day_until``, under the same rule of the caps
+      (``authorizations_cap``). No switch turns it on: it holds whenever the supervisor has an
+      identity and the coordinator does not."""
     retry_own_prs: bool = False
     rounds: bool = False
     budget: bool = False
@@ -380,6 +387,8 @@ class DelegationPolicy:
     max_merges_per_day: int = MAX_DELEGATED_MERGES
     max_merges_per_day_until: float | None = None
     merge_trust_paths: tuple = ()
+    max_authorizations_per_day: int = MAX_SUPERVISOR_AUTHORIZATIONS
+    max_authorizations_per_day_until: float | None = None
 
     def merges_cap(self, now):
         """The daily cap of the delegated merges at ``now`` (#941): ``max_merges_per_day``, or
@@ -387,13 +396,23 @@ class DelegationPolicy:
         return raised_cap(MAX_DELEGATED_MERGES, self.max_merges_per_day,
                           self.max_merges_per_day_until, now)
 
+    def authorizations_cap(self, now):
+        """The daily cap of the supervisor's authorizations at ``now`` (#943):
+        ``max_authorizations_per_day``, or the default of the code once the expiry of its raise
+        is past, with no restart."""
+        return raised_cap(MAX_SUPERVISOR_AUTHORIZATIONS, self.max_authorizations_per_day,
+                          self.max_authorizations_per_day_until, now)
+
     def raises(self, now):
-        """The raises of the caps in force at ``now`` (#941), as ``{key: (value, default,
-        until)}``: ``until`` the seconds since the epoch of their expiry."""
-        until = self.max_merges_per_day_until
-        if until is None or now >= until:
-            return {}
-        return {'max_merges_per_day': (self.max_merges_per_day, MAX_DELEGATED_MERGES, until)}
+        """The raises of the caps in force at ``now`` (#941, #943), as ``{key: (value,
+        default, until)}``: ``until`` the seconds since the epoch of their expiry."""
+        found = {}
+        for key, default in (('max_merges_per_day', MAX_DELEGATED_MERGES),
+                             ('max_authorizations_per_day', MAX_SUPERVISOR_AUTHORIZATIONS)):
+            until = getattr(self, key + '_until')
+            if until is not None and now < until:
+                found[key] = (getattr(self, key), default, until)
+        return found
 
     def capacity_cap(self, key):
         """The cap of the temporary value of ``key`` (#412), None for a key the delegation does
@@ -1678,8 +1697,9 @@ def parse_delegations(table, now=None):
     value above a cap is refused: the configuration and the overlay may only lower the caps
     (D4), and only lengthen the trust rule.
 
-    The one exception is the rule of the caps of ADR 0013 (#941), for ``max_merges_per_day``:
-    a value above the cap of the code needs its expiry, ``max_merges_per_day_until`` (a day or
+    The one exception is the rule of the caps of ADR 0013 (#941), for ``max_merges_per_day``
+    and ``max_authorizations_per_day`` (#943): a value above the cap of the code needs its
+    expiry, ``max_merges_per_day_until`` or ``max_authorizations_per_day_until`` (a day or
     an instant in UTC, ``supervision.until_epoch``), at most ``RAISE_MAX_DAYS`` days after
     ``now`` (default: the current time), and is at most ``RAISE_MAX_FACTOR`` times the cap of
     the code. An expiry already past is accepted, and the cap is the code's again
@@ -1708,8 +1728,10 @@ def parse_delegations(table, now=None):
                                   f'{cap}, the cap of the code, which the configuration may only '
                                   'lower')
             values[key] = value
-    values.update(_raised_cap(table, 'max_merges_per_day', MAX_DELEGATED_MERGES,
-                              time.time() if now is None else now))
+    now = time.time() if now is None else now
+    values.update(_raised_cap(table, 'max_merges_per_day', MAX_DELEGATED_MERGES, now))
+    values.update(_raised_cap(table, 'max_authorizations_per_day',
+                              MAX_SUPERVISOR_AUTHORIZATIONS, now))
     if 'merge_trust_paths' in table:
         paths = table['merge_trust_paths']
         if (not isinstance(paths, list)
@@ -2650,7 +2672,8 @@ OVERLAY_KEYS = {
                                   'max_grants_per_day', 'capacity', 'capacity_max_open_prs',
                                   'capacity_max_parked_prs', 'capacity_max_hours', 'merge',
                                   'max_merges_per_day', 'max_merges_per_day_until',
-                                  'merge_trust_paths')),
+                                  'merge_trust_paths', 'max_authorizations_per_day',
+                                  'max_authorizations_per_day_until')),
     # Every key of [budget] (#365) is checked by ``parse_budget``, a token cap with its message.
     'budget': {'*': None},
 }

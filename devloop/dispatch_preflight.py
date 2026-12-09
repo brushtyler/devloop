@@ -41,7 +41,9 @@ PREFLIGHT_CLASSES = ('operator_decision', PREFLIGHT_DEFAULT)
 # ``authorized_gap``: the same gap on any other issue not opened by a trusted user, such as the
 # supervisor's, with ``[roles.coordinator]`` (#607): the coordinator's authorization does not
 # queue it. Both say that the operator admits it with ``agent:ready`` or with ``/devloop
-# approve`` (#644). ``criteria_gap`` and ``criteria_default``: the gap, with its default, of a
+# approve`` (#644). ``supervisor_gap``: the same gap on an issue the supervisor opened and
+# queued without ``[roles.coordinator]`` (#943): its own authorization does not queue it either.
+# ``criteria_gap`` and ``criteria_default``: the gap, with its default, of a
 # section of acceptance criteria from which no criterion is recognised (#878, ``criteria_gate``).
 GAP_TEXTS = Catalog(
     en={
@@ -58,6 +60,12 @@ GAP_TEXTS = Catalog(
                            'if the coordinator authorized it, only the operator admits it, by '
                            'adding `agent:ready` again in person or by approving the change on '
                            'the issue with `/devloop approve`.'),
+        'supervisor_gap': ('The issue was opened by the supervisor and the readiness check '
+                           'declares the trust policy or the powers of a role touched '
+                           '(`trust_policy` other than `none`), but the latest `agent:ready` is '
+                           'not a trusted user\'s: the supervisor does not authorize it, and '
+                           'only the operator admits it, by adding `agent:ready` again in person '
+                           'or by approving the change on the issue with `/devloop approve`.'),
         'criteria_gap': ('The issue has a section "Acceptance criteria" (or "Criteri di '
                          'accettazione"), but devloop recognises no criterion in it: the '
                          'criteria are the items of a checkbox list (`- [ ]`), of a numbered '
@@ -81,6 +89,12 @@ GAP_TEXTS = Catalog(
                            'fidato: anche se il coordinatore l\'ha autorizzata, la ammette solo '
                            'l\'operatore, rimettendo `agent:ready` di persona oppure approvando '
                            'la modifica sull\'issue con `/devloop approve`.'),
+        'supervisor_gap': ('L\'issue è stata aperta dal supervisore e il controllo di prontezza '
+                           'dichiara toccati la policy di fiducia o i poteri di un ruolo '
+                           '(`trust_policy` diverso da `none`), ma l\'ultimo `agent:ready` non è '
+                           'di un utente fidato: il supervisore non la autorizza, e la ammette '
+                           'solo l\'operatore, rimettendo `agent:ready` di persona oppure '
+                           'approvando la modifica sull\'issue con `/devloop approve`.'),
         'criteria_gap': ('L\'issue ha una sezione «Criteri di accettazione» (o «Acceptance '
                          'criteria»), ma devloop non vi riconosce nessun criterio: i criteri '
                          'sono le voci di una checklist (`- [ ]`), di un elenco numerato (`1.`) '
@@ -732,7 +746,9 @@ class PreflightMixin:
         With ``[roles.coordinator]`` the gate holds on every issue not opened by a trusted user
         (#607), such as the supervisor's: its authorization by the coordinator
         (``/devloop authorize``) does not queue a change of the trust policy, which stays the
-        operator's (``authorized_gap``).
+        operator's (``authorized_gap``). Without it the gate holds on the issues the supervisor
+        opened (#943, ``_supervisor_authorizes``): its own ``agent:ready`` does not queue a
+        change of the trust policy or of the powers of a role either (``supervisor_gap``).
 
         The operator's ``/devloop approve`` admits it too (#644, ``_approved_admission``): with
         ``trust_policy`` ``covered`` and a command of the issue's ``comments`` that counts
@@ -741,14 +757,17 @@ class PreflightMixin:
         (``_ready_admitters``) and, on an issue the coordinator did not open, an authorization
         of the coordinator holds for the current text, whoever added the label (#607)."""
         author = history['author']
-        if (self._coordinator_login() is None or author in self.cfg.trusted_users
-                or outcome.get('trust_policy') == 'none'):
+        if author in self.cfg.trusted_users or outcome.get('trust_policy') == 'none':
+            return outcome
+        own = self._supervisor_authorizes(author)
+        if self._coordinator_login() is None and not own:
             return outcome
         if ready_approval(history['labeled'], self.cfg.labels.ready, self.cfg.trusted_users):
             return outcome
         if self._approved_admission(history, outcome, comments):
             return outcome
         text = GAP_TEXTS.texts(self.cfg.language)(
+            'supervisor_gap' if own else
             'coordinator_gap' if self._is_coordinator(author) else 'authorized_gap')
         gap = {'kind': 'operator_decision', 'description': text,
                'code_refs': [], 'proposed_default': '', 'repository_dependent': False}

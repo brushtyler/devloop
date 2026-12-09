@@ -390,7 +390,10 @@ enabled = false
 # 7 days ahead; at the expiry the cap is 10 again, with no restart. `/devloop merge-budget <N>
 # <until> <reason>` of a trusted user on [report] issue adds N per day until that expiry, at most
 # 7 days ahead, and never takes the cap beyond 30. merge_trust_paths may only add paths to the
-# trust rule of the code.
+# trust rule of the code. The authorizations of the supervisor (issue #943, ADR 0013, point 1):
+# without [roles.coordinator], its agent:ready on an issue it opened, with its reason in a
+# comment, admits at most 10 issues per UTC day; max_authorizations_per_day lowers that cap, or
+# raises it with max_authorizations_per_day_until under the same rule of the caps.
 [delegations]
 rounds = false
 retry_own_prs = false

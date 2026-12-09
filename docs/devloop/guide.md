@@ -17,7 +17,7 @@ plans the next steps and runs them. A crashed tick is resumed by the next one.
 
 | Step | Trigger | Result |
 |---|---|---|
-| Start | A trusted user adds `agent:ready` to an issue (or the [supervisor](#labels-from-the-supervisor), on an issue of a trusted user or of a devloop app; with `[roles.coordinator]` only on an issue the coordinator authorized with `/devloop authorize` for its current text, [#607](#authorization-by-the-coordinator)) | `agent:working`; the implementer works in a fresh worktree |
+| Start | A trusted user adds `agent:ready` to an issue (or the [supervisor](#labels-from-the-supervisor), on an issue of a trusted user or of a devloop app; with `[roles.coordinator]` only on an issue the coordinator authorized with `/devloop authorize` for its current text, [#607](#authorization-by-the-coordinator); without it, on an issue the supervisor opened, only with its reason in a comment and within 10 a day, [#943](#authorization-by-the-supervisor)) | `agent:working`; the implementer works in a fresh worktree |
 | Implement | Changes made and [local tests](reference.md#local-tests) pass | Dispatcher commits, pushes `agent/issue-<n>`, opens a PR labelled `agent:review`; the PR points out the [generated files](reference.md#generated-files-in-the-commits) of the commit, such as `__pycache__/`, without leaving them out; the local tests and the turns run with `PYTHONDONTWRITEBYTECODE=1`, so a tracked bytecode is not rewritten (#660) |
 | CI | Checks pending | The review does not wait for them (#271); failing checks become a review round sent back as `agent:changes`, unless no failed test module is pertinent to the PR: then the failed jobs are re-run once, without a round (see [CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr)), or every failed job never ran: then a `ci_infrastructure` escalation, without a round (see [CI failures of the infrastructure](#ci-failures-of-the-infrastructure)) |
 | Review | CI pending, passed or absent, not failed (absent CI with `local_tests` other than `full`: the full suite first runs locally, except within the [window of a new head](reference.md#ci-of-a-new-head) or with a [CI expected](reference.md#ci-of-a-new-head), see [Local tests](reference.md#local-tests)) | The dispatcher computes the PR's [review level](reference.md#review-level-and-policy-receipt); at level 1 a **different** agent posts a structured verdict (see [Structured review](protocol.md#structured-review)), at level 2 two [independent reviewers](reference.md#level-2-two-independent-reviewers) do, one per action, and their verdicts are applied together |
@@ -834,8 +834,10 @@ the check runs again and admits the issue. Without
 a readiness check (`preflight` not set) nothing would say whether such an issue touches the trust
 policy, so on the coordinator's issues only the trusted users' labels count.
 
-The issues the supervisor proposes wait for the operator without `agent:ready`
-([runbook](roles/supervisor.md)), and their body often says so. The operator's `agent:ready` on
+The issues the supervisor proposes wait without `agent:ready` for the coordinator's
+authorization or for the operator ([runbook](roles/supervisor.md)), and their body often says
+so; without `[roles.coordinator]` the supervisor queues them itself, within the limits of
+[Authorization by the supervisor](#authorization-by-the-supervisor) (#943). The operator's `agent:ready` on
 such a proposal is the operator's decision to queue it, on its title and body of that moment, as
 for any issue opened by others ([AGENTS.md](../../AGENTS.md)) (#883). The prompt of the
 [readiness check](#readiness-check-before-implementation) says, under "Who queued the issue", who
@@ -922,8 +924,56 @@ only the comments written or edited since the previous one. An issue found stays
 its command is recorded: one that cannot be recorded at once, because the issue is busy, is
 recorded at the first tick it is free. A command another identity writes on such an issue is
 recorded, and refused, together with the coordinator's. Who may authorize and
-what an authorization is worth do not change. Without `[roles.coordinator]` nothing changes:
-`/devloop authorize` is not read, and the supervisor's labels count as above.
+what an authorization is worth do not change. Without `[roles.coordinator]` `/devloop
+authorize` is not read, and the supervisor's labels count as above, except its `agent:ready` on
+the issues it opened ([Authorization by the supervisor](#authorization-by-the-supervisor)).
+
+#### Authorization by the supervisor
+
+Without `[roles.coordinator]` the authorization of the issues the supervisor opens is the
+supervisor's (#943, point 1 of
+[ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione)).
+Its `agent:ready` on such an issue is its authorization, and devloop holds it to four limits:
+
+1. **The reason in a comment.** The label admits the issue only while a comment of the
+   supervisor's identity, written after the latest change of the title or the body, holds its
+   reason: the first line after the attribution header is text, neither a `/devloop` command nor
+   a record of devloop. Without one the label is ignored, and the tick log says so (`issue #<n>:
+   ignored agent:ready by <login>: no reason of the supervisor, in a comment written after the
+   latest change of the title or of the body, holds for its current text`). A change of the
+   text, by anyone, voids the reason, as it voids an authorization of the coordinator: a new
+   comment is needed. An implementation that waited for the base branch and whose text changed
+   meanwhile does not start again: it leaves `agent:working`, and the supervisor queues it again
+   with a new reason. Whether the issue is coherent with the direction of the project is the
+   supervisor's judgement ([runbook](roles/supervisor.md)); devloop checks only that the reason
+   is there.
+2. **A readiness check.** Without `preflight` nothing says whether the issue touches the trust
+   policy, so the supervisor's `agent:ready` does not admit its own issues: only a trusted user's
+   does.
+3. **The trust policy and the powers of a role stay the operator's** (#595). When the readiness
+   check declares `trust_policy` other than `none` and the latest `agent:ready` is not a trusted
+   user's, the check fails with a gap of kind `operator_decision` and the issue goes to
+   `agent:needs-operator` without starting, as for the coordinator's issues
+   ([Labels from the supervisor](#labels-from-the-supervisor)). The operator admits it with
+   `agent:ready` in person, or with a `/devloop approve` that counts on a check that declares
+   `trust_policy: covered` (#644): then the supervisor's `agent:ready` starts it, while its
+   reason holds.
+4. **10 authorizations per UTC day.** The start of the implementation counts the authorization
+   in the [turn journal](protocol.md#turn-journal), once per issue and text: a start again, even
+   on another day, counts nothing. `[delegations] max_authorizations_per_day` lowers the cap, and
+   only the operator raises it, with `max_authorizations_per_day_until`, under the
+   [rule of the caps](#delegated-merge) of ADR 0013. Past the cap the issue does not start: the
+   dispatcher answers on the issue with the reason ("Autorizzazione del supervisore rifiutata",
+   with the day and the cap) and removes `agent:ready`, or `agent:working` on an implementation
+   that waited for the base branch and starts again. The next UTC day the count starts again,
+   and the supervisor queues the issue again. Without a journal that can be written the cap
+   cannot be verified, and the issue does not start (the label stays, for the next tick).
+
+A trusted user's `agent:ready` needs none of this, nor counts. On the issues of trusted users and
+of the other devloop apps the supervisor's labels count as above, with no reason and no cap. With
+`[roles.coordinator]` nothing of this section applies: the coordinator authorizes, as above, and
+`/devloop authorize` and `agent:needs-coordinator` stay until the coordinator leaves the code
+(step 5 of ADR 0013).
 
 ### Project direction
 
@@ -3249,8 +3299,11 @@ coordinator](#authorization-by-the-coordinator)). Three setups, with the criteri
   agents' proposals adds little.
 - **No role**: merge mode `strict` or `off`, or a project for trials.
 
-With **the supervisor alone** the supervisor decides the queue and the priorities, the issues
-it proposes wait for the operator's `agent:ready`, and it sends the operator a daily summary in
+With **the supervisor alone** the supervisor decides the queue and the priorities, queues the
+issues it proposes only when coherent with the direction, with its reason in a comment and
+within 10 a day, while the others and those on the trust policy or the powers of a role wait for
+the operator's `agent:ready` ([Authorization by the
+supervisor](#authorization-by-the-supervisor), #943), and it sends the operator a daily summary in
 `to-operator/` of the mailbox (its runbook, [Without the
 coordinator](roles/supervisor.md#without-the-coordinator-751)). The host follows the roles turned
 on:
@@ -4034,7 +4087,8 @@ the registry, with their state not known (`measure check` reads only the PRs of 
 
 **The raises of a cap (#941).** A cap the operator raised in the overlay under the
 [rule of the caps](#delegated-merge) (`[delegations] max_merges_per_day` with
-`max_merges_per_day_until`) is a measure too, `raise:<key>` (`raise:max_merges_per_day`), that
+`max_merges_per_day_until`, or `max_authorizations_per_day` with
+`max_authorizations_per_day_until`, #943) is a measure too, `raise:<key>` (`raise:max_merges_per_day`), that
 `devloop status`, `devloop measure list` and today's summary read from the configuration: the cap
 raised, its default, and its end, the expiry. It leaves the list at the expiry, when the cap is
 the default again, with nothing to remove. Its why is only in the registry: `devloop measure add

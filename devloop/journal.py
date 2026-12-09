@@ -171,6 +171,8 @@ OPERATOR_ROUNDS = 'operator_rounds'
 LAPSED = 'grant_lapsed'  # an extension no turn used, its first turn refused all the same (#466)
 DELEGATED_MERGE = 'delegated_merge'  # a merge delegated to the supervisor (#486), for its cap
 COORDINATOR_MERGE = 'coordinator_merge'  # a reserved merge of the coordinator (#529), for its cap
+# An issue of the supervisor admitted by its own agent:ready (#943, ADR 0013), for its cap.
+AUTHORIZATION = 'supervisor_authorization'
 CONFIG = 'config'  # the configuration read at a start or a reload (ADR 0006, T1)
 AGENT_DEFAULT = 'agent_default'  # a change of a runtime default of the project (ADR 0012, P12-5)
 FINAL_CI = 'final_ci'  # the intent of a dispatch of the final part of the CI (#882)
@@ -1079,6 +1081,42 @@ class TurnJournal:
         with self._lock:
             self._load()
             return list(self._delegated_merges(day or self._now()[:10], event).values())
+
+    def authorizations(self, day=None):
+        """The authorizations of the supervisor recorded on the UTC ``day`` (``YYYY-MM-DD``,
+        today by default), one per issue and text, oldest first (#943)."""
+        with self._lock:
+            self._load()
+            day = day or self._now()[:10]
+            return [e['data'] for e in self._events
+                    if e['event'] == AUTHORIZATION and str(e['data'].get('at', ''))[:10] == day]
+
+    def authorization(self, number, digest, by, cap):
+        """Record the authorization of the supervisor (``by``) of issue ``number`` for the text
+        whose ``authorization.text_hash`` is ``digest`` (#943, ADR 0013, point 1), before the
+        implementation starts, within the daily cap ``cap``: checked and recorded in one step
+        under the journal's lock, as ``delegated_merge``.
+
+        Returns ``(count, new)``: the authorizations of the UTC day with this one and whether it
+        was recorded now; or None when those of the day already reached ``cap``, and nothing is
+        recorded. The same issue and text recorded already, on any day (a start again after a
+        wait for the base branch), is neither recorded nor counted again: ``(count, False)``,
+        ``count`` those of today. Raises ``JournalError`` if it cannot be written, and then the
+        issue does not start."""
+        if self.read_only:
+            raise JournalError(f'{self.path}: read-only journal: no authorization is recorded '
+                               'in it')
+        with self._lock:
+            self._load()
+            today = self._now()[:10]
+            mine = [e['data'] for e in self._events if e['event'] == AUTHORIZATION]
+            done = sum(1 for d in mine if str(d.get('at', ''))[:10] == today)
+            if any(d.get('number') == number and d.get('hash') == digest for d in mine):
+                return done, False
+            if done >= cap:
+                return None
+            self._append(AUTHORIZATION, {'number': number, 'hash': digest, 'by': by})
+            return done + 1, True
 
     def _delegated_merges(self, day, event=DELEGATED_MERGE):
         found = {}
