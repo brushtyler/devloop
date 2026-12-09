@@ -805,12 +805,6 @@ class EscalationLanguageTests(unittest.TestCase):
         for language in ('English', 'French'):
             self.assertIn('`/devloop grant-round <reason>`',
                           supervision.operator_rounds_text(language))
-        self.assertEqual(supervision.coordinator_refusal('reconcile', 'Italian')[1],
-                         '`/devloop reconcile` è riservato all\'operatore di persona, mai al '
-                         'coordinatore')
-        self.assertEqual(supervision.coordinator_refusal('veto', 'French')[1],
-                         '`/devloop veto` is not among the commands delegated to the coordinator')
-        self.assertIsNone(supervision.coordinator_refusal('retry', 'Italian'))
 
     def test_the_catalogues_have_every_text_in_italian(self):
         from devloop import budget, dispatch_supervision, journal
@@ -956,10 +950,9 @@ class MergeLanguageTests(unittest.TestCase):
     before a change of ``language`` is still recognised by its title."""
 
     def test_the_catalogues_have_every_text_in_italian(self):
-        from devloop import context, dispatch_conclave, dispatch_merge, policy, receipt
+        from devloop import context, dispatch_merge, policy, receipt
         for catalog in (dispatch_merge.TEXTS, policy.TEXTS, receipt.TEXTS,
-                        context.BASES_TEXTS, supervision.ADR_TEXTS,
-                        dispatch_conclave.MERGE_TEXTS):
+                        context.BASES_TEXTS, supervision.ADR_TEXTS):
             self.assertEqual(set(catalog.tables[ITALIAN]), set(catalog.tables[ENGLISH]))
 
     def test_the_description_of_a_policy_receipt(self):
@@ -1152,28 +1145,6 @@ class MergeLanguageTests(unittest.TestCase):
                     self.assertEqual(case.decisions()[-1]['outcome'], 'refused')
                     self.assertIn(phrases[0], case.text())
                     self.assertIn(phrase, case.text())
-
-    def test_the_refusal_of_the_coordinators_merge_after_a_conclave(self):
-        from test_devloop_coordinator_merge import COORD, ConclaveTests
-        expected = {
-            'Italian': 'rifiutato: nessun round di review completo dopo la ripartenza del '
-                       'lavoro (decisione del conclave {cid}) ha approvato l\'head con il quorum '
-                       'del livello.',
-            'English': 'refused: no complete review round after the work restarted (conclave '
-                       'decision {cid}) approved the head with the quorum of the level.',
-        }
-        for language in ('Italian', 'English', 'French'):
-            with self.subTest(language=language):
-                case = ConclaveTests()
-                d = case.reviewed(cfg=dataclasses.replace(COORD, language=language))
-                (cid,) = [c['id'] for c in case.gh.thread
-                          if markdown.read_marker(c['body'], 'conclave')]
-                case.merge()
-                case.apply(d)
-                self.assertEqual(case.gh.merged, [])
-                self.assertEqual(case.decisions()[-1]['outcome'], 'refused')
-                self.assertIn(expected.get(language, expected['English']).format(cid=cid),
-                              case.text())
 
 
 class RemainingTextsLanguageTests(unittest.TestCase):

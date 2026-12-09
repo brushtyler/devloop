@@ -254,11 +254,11 @@ class IdentitiesTests(ProjectCase):
         strict = config.parse_config(config._merge(devloop_project.data(), {'merge': {'mode':
                                                                                      'strict'}}))
         self.assertNotIn('[merge] mode is off', self.apps_lines(strict))
-        # With the coordinator on, its reserved merge (#529) runs with the merger app in mode
-        # off too: no note.
+        # The coordinator's reserved merge (#529), which needed the merger app in mode off too,
+        # is removed (#964): the note stays with the coordinator on.
         coordinated = dataclasses.replace(cfg, coordinator=config.CoordinatorActor(
             name='codex-coordinator', kind='codex', provider='openai', model='m'))
-        self.assertNotIn('[merge] mode is off', self.apps_lines(coordinated))
+        self.assertIn('[merge] mode is off', self.apps_lines(coordinated))
 
 
 class WrapperTests(unittest.TestCase):

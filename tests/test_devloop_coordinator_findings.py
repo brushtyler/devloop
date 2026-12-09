@@ -8,9 +8,9 @@ An approval that leaves open findings no agent can close any more sends the PR t
 ``agent:review``, where the recorded approval is applied again. The supervisor's closure is
 refused with the reason, but for the withdrawal of an integrity finding (#820, #945). The
 coordinator's identity, even when a configuration still names it, closes nothing: its
-``/devloop finding`` is no longer a delegated command and is refused as such. The closures of
-the coordinator the dispatcher recorded before still count, as history; the daily summary no
-longer lists them.
+``/devloop finding`` is anyone else's, ignored, as every command of its identity since #964.
+The closures of the coordinator the dispatcher recorded before still count, as history; the
+daily summary no longer lists them.
 """
 
 import dataclasses
@@ -102,12 +102,10 @@ class FindingCase(Case):
 
 
 class PerimeterTests(unittest.TestCase):
-    def test_the_closure_and_the_vote_are_no_longer_delegated_to_the_coordinator(self):
-        for command in ('finding', 'vote'):
-            with self.subTest(command=command):
-                self.assertNotIn(command, supervision.COORDINATOR_DELEGATED)
-                self.assertEqual(supervision.coordinator_refusal(command)[0],
-                                 'not delegated to the coordinator')
+    def test_the_closure_is_no_longer_a_command_of_the_coordinator(self):
+        # Its perimeter is gone (#964): nothing of its identity is delegated, the closure
+        # included (#965).
+        self.assertFalse(hasattr(supervision, 'COORDINATOR_DELEGATED'))
         # Not a supervisor's command: a trusted user's line stays the operator's closure.
         self.assertNotIn('finding', supervision.COMMANDS)
 
@@ -131,15 +129,16 @@ class CoordinatorTests(FindingCase):
     """The coordinator's ``/devloop finding`` closes nothing since #965, even with a
     configuration that still names its identity."""
 
-    def test_its_closure_on_the_escalation_is_refused_and_closes_nothing(self):
+    def test_its_closure_on_the_escalation_is_ignored_and_closes_nothing(self):
+        # Anyone else's since its perimeter was removed (#964): no answer, no record, and the PR
+        # stays with the operator.
         d = self.make(CO, raw_review('approve'))
         self.escalated(*approval())
-        self.refused(d, f'/devloop finding {KEY} withdrawn {REASON}',
-                     '`/devloop finding` non è tra i comandi delegati al coordinatore',
-                     login=COORDINATOR)
-        # Spent: answered once, and the PR stays with the operator.
-        self.assertEqual(self.tick(d), [])
-        self.assertEqual(len(self.decisions(100)), 1)
+        self.assertEqual(self.close(d, f'/devloop finding {KEY} withdrawn {REASON}',
+                                    login=COORDINATOR), [])
+        self.assertEqual(self.decisions(100), [])
+        self.assertEqual(self.closures(), [])
+        self.assertEqual(self.gh.labels[100], {HUMAN})
         self.assertEqual(self.runner.calls, [])
 
     def test_back_in_review_its_line_is_no_operator_closure(self):
