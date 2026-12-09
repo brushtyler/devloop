@@ -717,11 +717,11 @@ class ConclaveReasonLanguageTests(SubstituteBase):
     def test_a_substitute_vote_refused_then_not_given(self):
         for language, (other, malformed, expired) in zip(self.LANGUAGES, (
                 ('il comando nomina il conclave', 'comando non ben formato',
-                 'nessun voto sostitutivo del coordinatore entro la scadenza'),
+                 'nessun voto sostitutivo entro la scadenza'),
                 ('the command names conclave', 'malformed command',
-                 'no substitute vote of the coordinator by the deadline'),
+                 'no substitute vote by the deadline'),
                 ('the command names conclave', 'malformed command',
-                 'no substitute vote of the coordinator by the deadline'))):
+                 'no substitute vote by the deadline'))):
             with self.subTest(language=language):
                 self.run_in(language)
                 record = self.start(proposal(), UNAVAILABLE, vote())

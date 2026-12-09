@@ -1505,9 +1505,19 @@ it records it as a **substitute** vote (`APPROVE` and `BLOCK` are `APPROVA` and 
 conclave with the rules above. A malformed command, one for another conclave or another hash,
 or one written or last edited after the deadline (a comment written in time and turned into a
 vote later included) is refused, and listed in the comment; the coordinator may
-write a new one while the wait lasts. A `/devloop vote` of anyone else, trusted users included,
-is ignored and only logged. Past the deadline without a vote the vote is missing, and the
-conclave closes as without a coordinator.
+write a new one while the wait lasts. Past the deadline without a vote the vote is missing, and
+the conclave closes as without a coordinator.
+
+**The substitute vote is the operator's** ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+point 1, #945): it touches the outcome of the review. While the conclave waits, a user of
+`trusted_users` in person (never an app, nor the supervisor's or the coordinator's identity)
+votes with the same command, under the same checks; the vote is recorded as the operator's
+(`role: operator` in the record), with the operator's login and no agent nor model. The
+supervisor never votes in place of a member: a `/devloop vote` of its identity is refused, with
+the reason ("the substitute vote is the operator's"), and listed in the comment. A
+`/devloop vote` of anyone else, an agent's app included, is ignored and only logged. The wait
+opens with or without `[roles.coordinator]`: the operator's vote needs no coordinator, and
+without one only the operator votes.
 
 - **The proposer is never substituted**: when the agent that stopped fails, the conclave ends
   `BLOCKED` as before.
@@ -1516,13 +1526,15 @@ conclave closes as without a coordinator.
   output over the limits, or a call started without a result alike, and in either order (a
   voter that fails after the other is already missing opens no wait).
 - **It is visible**: the vote is shown as the coordinator's in place of the member, with the
-  coordinator's identity and the agent and model of `[roles.coordinator]`; the three distinct
+  coordinator's identity and the agent and model of `[roles.coordinator]`, or as the
+  operator's, with the operator's login; the three distinct
   profiles rule does not apply to it, and the [daily summary](#daily-summary) lists it, so that
   the operator sees when the diversity of the voters was reduced (for example two Claude
   models).
 - **The operator's [veto](#veto)** annuls a decision taken with a substitute vote as any other.
 
-Without `[roles.coordinator]` a failed voter is missing at once, as before.
+Without `[roles.coordinator]` a failed voter waits all the same, for the operator's vote (#945);
+past the deadline it is missing, as before.
 
 **Record.** The dispatcher publishes one comment with its own identity on the issue or PR of the
 block, with the proposal, the votes with their reasons and the outcome, and a `conclave` marker
@@ -2441,6 +2453,12 @@ Every grant of the supervisor and of the coordinator counts against the daily ca
 delegations (`max_grants_per_day`). A command of either outside these conditions is refused,
 with why, and changes nothing.
 
+Without the coordinator ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+point 1, #945) both commands are the supervisor's, within `[delegations]` and the caps of D3
+and D4 of [ADR 0005](../adr/0005-deleghe-e-ruoli-degli-agent.md#4-decisioni-riservate-alloperatore)
+(the first row of the table); beyond them they are the operator's. The coordinator's row holds
+only while `[roles.coordinator]` is on, until its removal.
+
 #### Extending the budget envelope
 
 A delegation of the operator to the supervisor (#411, [ADR 0005](../adr/0005-deleghe-e-ruoli-degli-agent.md#budget-dopo-365),
@@ -2666,15 +2684,30 @@ read), the command is refused, the answer says why, and the PR stays with the op
   root stays the operator's;
 - the PR declares no [actions of the operator](#operator-steps) (`operator_step`) that a trusted
   user has not confirmed;
-- the diff touches no file of the trust rule: `AGENTS.md`, `CLAUDE.md`,
+- the diff touches no file where the delegations, their caps, `operator_only_paths` and the
+  merge conditions are set and applied: `devloop/config.py`, `devloop/config.toml`,
+  `devloop/dispatch_merge.py`, `devloop/dispatch_supervision.py` (`DELEGATION_PATHS`), and
+  `devloop/supervision.py`, which holds these lists and the caps. devloop cannot tell from the
+  diff whether a change there touches them, so it refuses every one, even from a faithful PR
+  (ADR 0013, point 1b, limit 2);
+- the diff touches a file of the trust rule only when the PR is **faithful** to a decision of
+  the operator (#944, [ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+  point 1b, I (a)). The files of the trust rule are `AGENTS.md`, `CLAUDE.md`,
   `devloop/prompts/review.md`, `devloop/prompts/advisory.md`, `devloop/prompts/preflight.md`,
-  `devloop/policy.py`, `devloop/supervision.py` (which holds this list), `devloop/context.py`,
+  `devloop/policy.py`, `devloop/supervision.py` (excluded above), `devloop/context.py`,
   `ops/host/devloop/project.toml` (`TRUST_RULE_PATHS`, a constant of the code that
-  `[delegations] merge_trust_paths` may only lengthen), nor a file where the delegations, their
-  caps, `operator_only_paths` and the merge conditions are set and applied: `devloop/config.py`,
-  `devloop/config.toml`, `devloop/dispatch_merge.py`, `devloop/dispatch_supervision.py`
-  (`DELEGATION_PATHS`). devloop cannot tell from the diff whether a change there touches them,
-  so it refuses every one;
+  `[delegations] merge_trust_paths` may only lengthen: a path it adds is one of the rule, and
+  follows the same condition). A PR is faithful when each reviewer of the quorum has
+  `operator_reason` `none` or `decision`, never `trust_policy` (the condition above), and the
+  advisory review of `<sha>` has the opinion `ok`: `dubbi` is enough for any other PR, not for
+  one on the trust rule. Even a faithful PR may not change the "Trust policy" section of
+  `devloop/prompts/review.md`, `devloop/prompts/advisory.md` or `devloop/prompts/preflight.md`,
+  the rule itself: devloop compares that section between the merge base and `<sha>`, and a
+  change of it, a prompt removed or one that cannot be read refuses the merge. The other limits
+  of point 1b are the conditions of this list that hold for every PR: the files of the
+  delegations stay excluded, the paths of `operator_only_paths` (`AGENTS.md` and `CLAUDE.md`
+  always, as instruction files of the agent CLIs) stay the operator's, after a conclave the
+  merge stays human, and one daily cap of 10 counts every merge of the supervisor;
 - the work of the PR did not restart after a [conclave](#after-a-unanimous-decision), and the
   [merge mode](#merge-modes) of the PR without its paths under `docs/adr/` is `"auto"`: any other
   operator-only path, or a level overridden to `"off"` or `"strict"`, stays the operator's;
@@ -2695,6 +2728,10 @@ read), the command is refused, the answer says why, and the PR stays with the op
 - no `/devloop hold` of the supervisor or of a trusted user was written after the command: a
   trusted user cancels a command still waiting this way;
 - the daily cap of the delegated merges is not reached.
+
+So two cases stay the operator's whatever the PR touches (ADR 0013, point 1b): a PR that
+approves an ADR (a new file under `docs/adr/`), and a merge against a negative verdict, a latest
+round that does not approve `<sha>` or an advisory review `contrario`.
 
 With every condition true devloop merges the PR with the merger's app, as an automatic merge:
 the same `merged` record, with the command, its author, its comment and its reason in
@@ -3121,10 +3158,15 @@ operator, when:
 - a finding is not open on the PR, or the escalation is not `open_findings` (on an escalation
   to the supervisor it is refused, never run as another command).
 
-Only the coordinator's identity writes it as a command: the same line from the supervisor or
-anyone else is ignored there, and a trusted user's stays the
+Only the coordinator's identity writes it as a command: the same line from anyone else is
+ignored there, and a trusted user's stays the
 [operator's closure](protocol.md#closing-a-finding-as-the-operator), read once the PR is back in
-`agent:review`.
+`agent:review`. The closure of these findings is the operator's, never the supervisor's
+([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md), point 1, #945): a
+`/devloop finding` of the supervisor's identity on an escalation, to the operator or to the
+supervisor, is refused, answered and spent, with the reason, unless its lines are all
+withdrawals of integrity findings, which stay the supervisor's
+([Intended integrity findings](#intended-integrity-findings), #820).
 
 The closures are a `finding` record of the dispatcher with `by: coordinator`, the author, the
 reason and the head, in the same comment as the `supervision` record of the command (outcome
@@ -4200,12 +4242,13 @@ and writes nothing without `--publish`. The summary lists:
   closed by the coordinator" ("Finding chiusi dal coordinatore" in Italian): one row per finding
   of each `/devloop finding` applied that day, with the UTC time, the PR, the key, `resolved` or
   `withdrawn` (`risolto`, `ritirato`), the author and the first line of the reason;
-- the substitute votes of the coordinator in a conclave (#605, [Conclave on a
-  block](#conclave-on-a-block)), under "Substitute votes of the coordinator in the conclave"
-  ("Voti sostitutivi del coordinatore nel conclave"): from
+- the substitute votes in a conclave (#605, #945, [Conclave on a
+  block](#conclave-on-a-block)), under "Substitute votes in the conclave"
+  ("Voti sostitutivi nel conclave"): from
   the dispatcher's `conclave` records, each vote recorded that day, with its UTC time, the issue
-  or PR, the member it replaced, the coordinator's identity, its agent and model, and the vote,
-  so that the operator sees when the diversity of the voters was reduced;
+  or PR, the member it replaced, its author (the coordinator's identity, or the operator's
+  login), the coordinator's agent and model or "operator, in person" ("operatore, di persona"),
+  and the vote, so that the operator sees when the diversity of the voters was reduced;
 - the auto-pins that did not move `current` (#453): from the `pin` record of the alert on
   `[run].alert_issue`, one per commit, the UTC time, the commit of `origin/main` the running copy
   stays behind and the reason (the step of the smoke test, or the first line of the failed check;

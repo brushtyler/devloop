@@ -1637,6 +1637,18 @@ class Workspace:
         return self._git('diff', '--unified=0', '--no-renames', '--no-ext-diff', '--no-color',
                          '--no-textconv', f'{base}...{head}')
 
+    def diff_texts(self, base, head, path):
+        """``(old, new)``: the text of ``path`` at the merge base of ``base`` and ``head`` (the
+        side ``diff_blocks`` compares from) and at ``head``, each None when it has no such file
+        or git cannot read it, for a delegated merge (#944). Raises WorkspaceError when the
+        merge base cannot be found."""
+        fork = self._git('merge-base', base, head).strip()
+
+        def text(commit):
+            out = self._git_run('cat-file', 'blob', f'{commit}:{path}', check=False)
+            return out.stdout if out.returncode == 0 else None
+        return text(fork), text(head)
+
     def base_text(self, path):
         """The text of ``path`` on the base branch as last fetched, or None when it has no such
         file: the ADRs a citation of the integrity check names (#820)."""

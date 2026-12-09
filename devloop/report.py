@@ -28,10 +28,10 @@ Days are UTC days:
   finding of each ``finding`` command it applied that day (``outcome: closed``), from the
   ``finding`` record in the comment of its ``supervision`` record, with the time, the PR, the
   key, the status, the author and the first line of the reason;
-- the substitute votes of the coordinator in a conclave (#605): every ``conclave`` record of the
-  dispatcher whose substitute vote was recorded that day, with the time, the issue or PR, the
-  member it replaced, the coordinator's identity and model and its vote, so that the operator
-  sees when the diversity of the voters was reduced;
+- the substitute votes in a conclave (#605): every ``conclave`` record of the dispatcher whose
+  substitute vote was recorded that day, with the time, the issue or PR, the member it
+  replaced, the identity and model of the coordinator, or the operator who voted in person
+  (#945), and its vote, so that the operator sees when the diversity of the voters was reduced;
 - the auto-pins that did not move ``current`` (#453): the ``pin`` record of the dispatcher's alert
   on ``[run].alert_issue``, one per commit, with the time, the commit of ``origin/<base_branch>``
   left behind and the reason the alert shows (the step of the smoke test, or the first line of
@@ -70,6 +70,7 @@ from pathlib import Path
 
 from . import github_measures, measures
 from .apps import COORDINATOR, DISPATCHER
+from .conclave import OPERATOR_ROLE
 from .i18n import ENGLISH, Catalog
 from .markdown import dispatcher_header, publishable, read_marker
 from .supervision import CAPACITY, FINDING, GRANT_BUDGET, GRANT_ROUND, MERGE, MERGE_BUDGET
@@ -133,11 +134,12 @@ TEXTS = Catalog(
         'merge_columns': '| Time (UTC) | Number | Command | Author | Reason | Outcome | Cap |',
         'closures': '### Findings closed by the coordinator',
         'closures_columns': '| Time (UTC) | Number | Finding | Outcome | Author | Reason |',
-        'substitutes': '### Substitute votes of the coordinator in the conclave',
+        'substitutes': '### Substitute votes in the conclave',
         'substitutes_note': ('A member of the conclave was unavailable: the diversity of the '
                              'voters is reduced.'),
-        'substitutes_columns': ('| Time (UTC) | Number | In place of | Coordinator | Model '
+        'substitutes_columns': ('| Time (UTC) | Number | In place of | Author | Model '
                                 '| Vote |'),
+        'operator_in_person': 'operator, in person',
         'pins': '### Failed auto-pin',
         'pin_line': ('- {at} #{number}: `{ref}` at commit `{sha}` is not pinned, the running '
                      'copy stays behind. Reason: `{reason}`'),
@@ -193,11 +195,12 @@ TEXTS = Catalog(
         'merge_columns': '| Ora (UTC) | Numero | Comando | Autore | Motivo | Esito | Tetto |',
         'closures': '### Finding chiusi dal coordinatore',
         'closures_columns': '| Ora (UTC) | Numero | Finding | Esito | Autore | Motivo |',
-        'substitutes': '### Voti sostitutivi del coordinatore nel conclave',
+        'substitutes': '### Voti sostitutivi nel conclave',
         'substitutes_note': ('Un membro del conclave era indisponibile: la diversità dei votanti '
                              'è ridotta.'),
-        'substitutes_columns': ('| Ora (UTC) | Numero | Al posto di | Coordinatore | Modello '
+        'substitutes_columns': ('| Ora (UTC) | Numero | Al posto di | Autore | Modello '
                                 '| Voto |'),
+        'operator_in_person': 'operatore, di persona',
         'pins': '### Pin automatico non riuscito',
         'pin_line': ('- {at} #{number}: `{ref}` al commit `{sha}` non è fissato, la copia in '
                      'esecuzione resta indietro. Motivo: `{reason}`'),
@@ -568,14 +571,16 @@ def _delegated_row(t, at, number, record):
 
 
 def _substitute_row(t, number, record):
-    """``(at, number, member, by, model, verdict)`` of the coordinator's substitute vote in the
-    ``conclave`` record ``record`` (#605), ``at`` the time it was recorded; None without one."""
+    """``(at, number, member, by, model, verdict)`` of the substitute vote in the ``conclave``
+    record ``record`` (#605), the coordinator's or the operator's in person (#945), ``at`` the
+    time it was recorded; None without one."""
     substitute = record.get('substitute')
     if not substitute or substitute['state'] != 'voted' or not substitute['at']:
         return None
     profile = record['votes'][substitute['index']].get('profile') or {}
     unknown = t('not_reported')
-    model = f'{profile.get("kind") or unknown} {profile.get("model") or unknown}'
+    model = (t('operator_in_person') if substitute.get('role') == OPERATOR_ROLE
+             else f'{profile.get("kind") or unknown} {profile.get("model") or unknown}')
     return (substitute['at'], number, substitute['member'], substitute['by'] or unknown,
             model, substitute['verdict'])
 

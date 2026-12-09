@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -171,6 +172,13 @@ class Base(unittest.TestCase):
     def run_conclave(self, times=3, target=None):
         for _ in range(times):
             self.d._do_conclave(target or self.target())
+
+    def run_past_the_wait(self):
+        """One more tick once the wait for the substitute vote is over: a failed voter waits for
+        it with or without a coordinator, the operator's in person needs none (#605, #945)."""
+        later = time.time() + self.d.cfg.conclave_substitute_timeout_seconds
+        self.d.clock = lambda: later
+        self.run_conclave(times=1)
 
     def record(self, number=100):
         (found,) = self.gh.conclaves(number)
@@ -369,6 +377,9 @@ class OutcomeTests(Base):
         self.make(proposal(), vote(), agents.AgentError('agy timed out after 3600s'))
         self.block_pr()
         self.run_conclave()
+        self.assertEqual(self.record()['votes'][1]['state'], conclave.WAITING)
+        # Without a substitute vote by the deadline the vote is missing, never an abstention.
+        self.run_past_the_wait()
         record = self.record()
         self.assertEqual(record['outcome'], conclave.BLOCKED)
         self.assertEqual(record['votes'][1]['state'], 'missing')
@@ -731,6 +742,7 @@ class FallbackTests(Base):
         self.make(proposal(), self.unavailable(), vote(), cfg=self.config('other-model'))
         self.block_pr()
         self.run_conclave()
+        self.run_past_the_wait()
         record = self.record()
         # codex's model is unavailable and its fallback is agy's tuple: refused, so its vote is
         # missing (a BLOCCA), never a second contribution of the same tuple.

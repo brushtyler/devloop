@@ -22,6 +22,9 @@ Since #605, with ``[roles.coordinator]`` a voter that fails leaves its vote wait
 coordinator's substitute vote (``_conclave_substitute``), until
 ``conclave_substitute_timeout_seconds`` from the failure: meanwhile the conclave is due only for
 a command of the coordinator's identity, or once the deadline passed (``_substitute_due``).
+Since #945 (ADR 0013, point 1: the substitute vote is the operator's) a trusted user in person
+votes in the same way, and the supervisor's identity never does: its command is refused and
+recorded, with the reason. The wait opens with or without ``[roles.coordinator]``.
 
 Pure logic, the record and its rendering are in :mod:`devloop.conclave`.
 """
@@ -32,7 +35,8 @@ from .activity import iso
 from .agents import AgentError
 from .conclave import TEXTS as CONCLAVE_TEXTS
 from .conclave import (DONE, MAX_DIFF, MAX_OPTION, MAX_OPTIONS, MAX_RESOLUTION, MAX_TEXT,
-                       PENDING, STARTED, UNANIMOUS, VETO_COMMAND, VOTE_COMMAND, apply_proposal,
+                       OPERATOR_KIND, OPERATOR_ROLE, PENDING, STARTED, UNANIMOUS, VETO_COMMAND,
+                       VOTE_COMMAND, apply_proposal,
                        apply_substitute, apply_vote, await_substitute, calls_left, consistent,
                        describe_block, expire_substitute, make_stale, missing, new_record,
                        next_call, outcome, refuse_substitute, render, resolution_section,
@@ -320,9 +324,10 @@ class ConclaveMixin:
                     and all(item['state'] != STARTED
                             for item in [record['proposal'], *record['votes']])
                     and not self._substitute_due(record, comments)):
-                # Waiting for the coordinator's substitute vote (#605): nothing to do until a
-                # command of the coordinator, or the deadline. A call started without a result
-                # is still settled (``settle_started``): a second member missing ends the wait.
+                # Waiting for the substitute vote (#605): nothing to do until a command of the
+                # coordinator, of the operator or of the supervisor (#945), or the deadline. A
+                # call started without a result is still settled (``settle_started``): a second
+                # member missing ends the wait.
                 return None
             members = [record['proposal']['agent'], *(v['agent'] for v in record['votes'])]
         else:
@@ -447,9 +452,9 @@ class ConclaveMixin:
     def _conclave_call(self, number, pr, record, comment, which, context, details, after=0):
         """Run call ``which`` (``'proposal'`` or a voter's index) of ``record``: a read-only
         turn in a disposable checkout of the block's commit, recorded as started before it
-        runs. A failure or a timeout of the agent is a missing contribution; with
-        ``[roles.coordinator]`` a voter's waits for the coordinator's substitute vote instead
-        (#605), until ``conclave_substitute_timeout_seconds`` from now, and only a command
+        runs. A failure or a timeout of the agent is a missing contribution; a voter's waits
+        for the substitute vote instead (#605), the operator's or, with ``[roles.coordinator]``,
+        the coordinator's (#945), until ``conclave_substitute_timeout_seconds`` from now, and only a command
         written after comment ``after`` counts. Returns the
         comment id of the record. A call refused by the block on uncertain turns
         (``TurnBlocked``, #362), on a PR whose attempt does not hold (``JournalError``,
@@ -509,16 +514,17 @@ class ConclaveMixin:
                 keep = _worktree_left(exc)
                 why = t('why_failed', error=_short(exc))
                 self.log(f'  conclave: {member["agent"]} failed: {_short(exc)}')
-                if proposal or cfg.coordinator is None:
-                    # The proposer is never substituted (#605), nor any member without a
-                    # coordinator.
+                if proposal:
+                    # The proposer is never substituted (#605).
                     missing(record, which, why, language)
                 else:
+                    # A voter waits for the substitute vote with or without a coordinator: the
+                    # operator's in person needs none (#945, ADR 0013, point 1).
                     deadline = iso(self.clock() + cfg.conclave_substitute_timeout_seconds)
                     await_substitute(record, which, why, deadline, comment, after, language)
                     if waiting_substitute(record) is not None:
-                        self.log(f'  conclave: waiting for the coordinator\'s substitute vote '
-                                 f'until {deadline}')
+                        self.log(f'  conclave: waiting for the substitute vote until '
+                                 f'{deadline}')
             else:
                 # The profile it actually ran with, a fallback model included: the later calls,
                 # on this tick or the next ones, stay distinct from it.
@@ -611,13 +617,28 @@ class ConclaveMixin:
         deadline = _epoch(substitute['deadline'])
         return deadline is None or self.clock() >= deadline
 
+    def _substitute_voter(self, login):
+        """Who ``login`` is for a substitute vote: ``'coordinator'`` for the coordinator's
+        identity (#605), ``'operator'`` for a trusted user in person (#945, ADR 0013, point 1),
+        ``'supervisor'`` for the supervisor's identity, whose command is refused with the
+        reason, or None for anyone else, whose command is ignored."""
+        if self._coordinator_may(login, 'vote'):
+            return 'coordinator'
+        supervisor = self._supervisor_login()
+        if supervisor and login == supervisor:
+            return 'supervisor'
+        if self._confirms_operator_step(login):
+            return 'operator'
+        return None
+
     def _substitute_due(self, record, comments):
-        """Whether the conclave of ``record``, waiting for the coordinator's substitute vote,
-        has something to do: a command of the coordinator's identity not spent yet, or the
-        deadline passed. A command of anyone else is never one."""
+        """Whether the conclave of ``record``, waiting for the substitute vote, has something
+        to do: a command not spent yet of the coordinator's identity, of a trusted user in
+        person or of the supervisor's identity (to refuse), or the deadline passed. A command
+        of anyone else is never one."""
         substitute = waiting_substitute(record)
         return (self._substitute_expired(substitute)
-                or any(self._coordinator_may((c.get('author') or {}).get('login'), 'vote')
+                or any(self._substitute_voter((c.get('author') or {}).get('login'))
                        for c, _ in self._vote_commands(comments, substitute['last'])))
 
     def _coordinator_profile(self, login):
@@ -629,13 +650,22 @@ class ConclaveMixin:
         return {'identity': login, 'kind': actor.kind, 'model': model, 'effort': level or '',
                 'args': [], 'provider': actor.provider}
 
+    def _operator_profile(self, login):
+        """The profile of the operator's substitute vote (#945): its identity; no agent nor
+        model, a person votes."""
+        return {'identity': login, 'kind': OPERATOR_KIND, 'model': '', 'effort': '',
+                'args': []}
+
     def _conclave_substitute(self, number, record, comments):
-        """The coordinator's substitute vote in the conclave of ``record`` (#605), from the
-        thread ``comments``, while it waits for one. The commands of the coordinator's identity
-        not spent yet, oldest first: the first that names this conclave and the hash of its
-        proposal, written and last changed before the deadline, is the vote; each one before it
-        is refused, and recorded as such. A command of anyone else is ignored and logged. Past the deadline
-        without a vote, the vote is missing and the conclave closes as before."""
+        """The substitute vote in the conclave of ``record`` (#605), from the thread
+        ``comments``, while it waits for one: the coordinator's identity's, or a trusted user's
+        in person (#945, ADR 0013, point 1). Their commands not spent yet, oldest first: the
+        first that names this conclave and the hash of its proposal, written and last changed
+        before the deadline, is the vote; each one before it is refused, and recorded as such.
+        A command of the supervisor's identity is refused and recorded too, with the reason: the
+        substitute vote is never the supervisor's. A command of anyone else is ignored and
+        logged. Past the deadline without a vote, the vote is missing and the conclave closes as
+        before."""
         substitute = waiting_substitute(record)
         if substitute is None:
             return
@@ -644,9 +674,15 @@ class ConclaveMixin:
         t = CONCLAVE_TEXTS.texts(language)
         for comment, command in self._vote_commands(comments, substitute['last']):
             ident, login = comment['id'], (comment.get('author') or {}).get('login')
-            if not self._coordinator_may(login, 'vote'):
+            voter = self._substitute_voter(login)
+            if voter is None:
                 self.log(f'  #{number}: ignored `{VOTE_COMMAND}` by {login}: only the '
-                         'coordinator\'s identity votes in place of a member')
+                         'operator or the coordinator\'s identity votes in place of a member')
+                continue
+            if voter == 'supervisor':
+                why = t('why_supervisor')
+                refuse_substitute(record, ident, why)
+                self.log(f'  #{number}: refused `{VOTE_COMMAND}` of comment {ident}: {why}')
                 continue
             why = substitute_problem(record, command, language)
             # The comment is read as it is now: its latest change (``updated_at``), not only
@@ -662,9 +698,12 @@ class ConclaveMixin:
                 refuse_substitute(record, ident, why)
                 self.log(f'  #{number}: refused `{VOTE_COMMAND}` of comment {ident}: {why}')
                 continue
-            apply_substitute(record, command, ident, login, self._coordinator_profile(login),
-                             iso(self.clock()))
-            self.log(f'  #{number}: substitute vote {command["verdict"]} of the coordinator in '
+            operator = voter == 'operator'
+            apply_substitute(record, command, ident, login,
+                             self._operator_profile(login) if operator
+                             else self._coordinator_profile(login),
+                             iso(self.clock()), role=OPERATOR_ROLE if operator else None)
+            self.log(f'  #{number}: substitute vote {command["verdict"]} of the {voter} in '
                      f'place of `{substitute["member"]}`')
             return
         if self._substitute_expired(substitute):

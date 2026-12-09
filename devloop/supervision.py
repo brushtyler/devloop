@@ -241,20 +241,34 @@ MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # constant of the code: ``[roles.coordinator] max_merges_per_day`` may only lower it, and no
 # command extends it.
 MAX_COORDINATOR_MERGES = 10
-# The trust rule itself (#486, the operator's decision of 2026-11-21): a delegated merge is
-# refused when the diff touches one of these files, this one included, since it holds the list.
-# A constant of the code: the configuration may only add to it (``[delegations]
-# merge_trust_paths``), and changing it is itself a change of the rule.
+# The trust rule itself (#486, the operator's decision of 2026-11-21): this file included, since
+# it holds the list. A delegated merge admits a diff that touches one of these files only for a
+# PR faithful to a decision of the operator (#944, ADR 0013, point 1b, I (a)): each reviewer of
+# the quorum with ``operator_reason`` ``none`` or ``decision``, never ``trust_policy``, and the
+# advisory review of the head ``FAITHFUL_OPINION``. A constant of the code: the configuration
+# may only add to it (``[delegations] merge_trust_paths``), and changing it is itself a change
+# of the rule.
 TRUST_RULE_PATHS = ('AGENTS.md', 'CLAUDE.md', 'devloop/prompts/review.md',
                     'devloop/prompts/advisory.md', 'devloop/prompts/preflight.md',
                     'devloop/policy.py', 'devloop/supervision.py', 'devloop/context.py',
                     'ops/host/devloop/project.toml')
 # Where the delegations, their caps, ``operator_only_paths`` and the conditions of the merge are
-# set and applied: a delegated merge never changes them either (the same decision). devloop
-# cannot tell from the diff alone whether a change of these files touches them, so it refuses
-# every change of theirs (it fails closed).
+# set and applied: a delegated merge never changes them, faithful or not (the same decision, and
+# ADR 0013, point 1b, limit 2). devloop cannot tell from the diff alone whether a change of these
+# files touches them, so it refuses every change of theirs (it fails closed).
 DELEGATION_PATHS = ('devloop/config.py', 'devloop/config.toml', 'devloop/dispatch_merge.py',
                     'devloop/dispatch_supervision.py')
+# The file of the trust rule that also holds the delegations and their caps: excluded with
+# ``DELEGATION_PATHS`` (ADR 0013, point 1b, limit 2), even from a faithful PR.
+SUPERVISION_PATH = 'devloop/supervision.py'
+# The opinion of the advisory review of the head that makes a PR on the paths of the trust rule
+# faithful (ADR 0013, point 1b, I (a)): ``dubbi`` is not enough there.
+FAITHFUL_OPINION = 'ok'
+# The prompts that hold the "Trust policy" section, the rule itself: a change of that section
+# stays the operator's to merge, even in a faithful PR (#944).
+TRUST_POLICY_PROMPTS = ('devloop/prompts/review.md', 'devloop/prompts/advisory.md',
+                        'devloop/prompts/preflight.md')
+TRUST_POLICY_HEADING = '## Trust policy'
 # The directory of the ADRs: a delegated merge admits there only added lines, each block of them
 # with the link to a comment of the repository by a trusted user (#486).
 ADR_DIR = 'docs/adr/'
@@ -663,13 +677,37 @@ def _under(path, entry):
     return bool(entry) and (path == entry or path.startswith(entry + '/'))
 
 
-def rule_paths(paths, extra=()):
-    """The paths of ``paths`` a delegated merge never touches (#486): the trust rule
-    (``TRUST_RULE_PATHS``, with ``extra``, the configuration's additions), and where the
-    delegations, their caps, ``operator_only_paths`` and the merge conditions are set and
-    applied (``DELEGATION_PATHS``)."""
-    entries = (*TRUST_RULE_PATHS, *DELEGATION_PATHS, *extra)
+def delegation_paths(paths):
+    """The paths of ``paths`` a delegated merge never touches, faithful or not (#486, ADR 0013,
+    point 1b, limit 2): where the delegations, their caps, ``operator_only_paths`` and the merge
+    conditions are set and applied (``DELEGATION_PATHS``), and ``SUPERVISION_PATH``."""
+    entries = (*DELEGATION_PATHS, SUPERVISION_PATH)
     return sorted(p for p in paths if any(_under(p, entry) for entry in entries))
+
+
+def trust_rule_paths(paths, extra=()):
+    """The paths of ``paths`` of the trust rule (``TRUST_RULE_PATHS``, with ``extra``, the
+    configuration's additions) that ``delegation_paths`` does not exclude: a delegated merge
+    admits them only for a faithful PR (#944, ADR 0013, point 1b, limit 1)."""
+    excluded = set(delegation_paths(paths))
+    entries = (*TRUST_RULE_PATHS, *extra)
+    return sorted(p for p in paths
+                  if p not in excluded and any(_under(p, entry) for entry in entries))
+
+
+def trust_policy_section(text):
+    """The "Trust policy" section of the prompt ``text`` (``TRUST_POLICY_HEADING`` up to the
+    next heading of the same level, or the end), or None without one or without ``text``."""
+    if text is None:
+        return None
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == TRUST_POLICY_HEADING),
+                 None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('## ')),
+               len(lines))
+    return ''.join(lines[start:end])
 
 
 def adr_paths(paths):

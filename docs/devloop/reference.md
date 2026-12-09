@@ -49,7 +49,8 @@ without a role, never an implementer key (#499); anything else stops devloop
 at startup. Their fallback models are checked when each call runs: one whose tuple coincides with
 another member's is not used. `conclave_substitute_timeout_seconds` (an integer of at least 1,
 default 7200, in the local overlay) is how long a conclave waits, from the first unavailability
-of a voter, for the coordinator's substitute vote; it counts only with `[roles.coordinator]`
+of a voter, for the substitute vote of the operator in person or, with `[roles.coordinator]`,
+of the coordinator (#945): the wait opens with or without a coordinator
 ([Substitute vote of the coordinator](guide.md#conclave-on-a-block), #605). The prompts of
 `implement`, `fix` and `review`
 (`devloop/prompts/`) end with `$conclave`: the verified resolution of the latest `UNANIMOUS`
@@ -266,7 +267,9 @@ rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
 `max_authorizations_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
 `merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
-`devloop/supervision.py`, whose paths a delegated merge never touches. A value that is not a
+`devloop/supervision.py`, whose paths a delegated merge touches only for a PR faithful to a
+decision of the operator (#944, ADR 0013, point 1b), and never in the files of the delegations
+(`DELEGATION_PATHS` and `devloop/supervision.py`). A value that is not a
 whole number from 0 (from 1 for the `capacity_` keys) to its cap, a `rounds`, `retry_own_prs`,
 `budget`, `capacity` or `merge` that is not a boolean, a `merge_trust_paths` that is not a list
 of paths, `capacity` on without `[report] issue`, `merge` on without
@@ -637,7 +640,8 @@ Today these texts follow it:
 - the comment of a [conclave](guide.md#conclave-on-a-block) (#632), and the reasons devloop
   writes in a new conclave record: a contribution missing (an agent failed or timed out, an
   output beyond the limits, a call started without a result, no proposal to vote on), a
-  context changed, a substitute vote of the coordinator refused or not given by its deadline.
+  context changed, a substitute vote refused (the supervisor's always, #945) or not given by
+  its deadline.
   The checks of a record read back (`consistent`) are only logged, in Italian;
 - the frame of every [escalation](guide.md#escalations-to-the-supervisor) (#633): its title
   ("The operator is needed", "Serve un intervento dell'operatore" in Italian; "Escalation to

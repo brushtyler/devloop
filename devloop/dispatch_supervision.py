@@ -429,6 +429,11 @@ TEXTS = Catalog(
                                      'the same line and then puts the PR back in `{review}`'),
         'finding_open_only': ('the coordinator\'s `/devloop {finding}` applies only to a `{cls}` '
                               'escalation of a PR'),
+        'finding_supervisor': ('closing findings on an escalation is the operator\'s, never the '
+                               'supervisor\'s (ADR 0013, point 1): the supervisor only '
+                               'withdraws an integrity finding, with the citation of its source '
+                               '(#820); a trusted user closes the others with `/devloop '
+                               '{finding}` and then puts the PR back in `{review}`'),
         'finding_form': ('each line is written as `{form} <round/reviewer/ID> '
                          'resolved|withdrawn <reason>`, and the reason is required'),
         'finding_owners': 'some findings of the PR have no owner that can be rebuilt',
@@ -835,6 +840,11 @@ TEXTS = Catalog(
                                      'la stessa riga e poi riporta la PR in `{review}`'),
         'finding_open_only': ('`/devloop {finding}` del coordinatore vale solo su un\'escalation '
                               '`{cls}` di una PR'),
+        'finding_supervisor': ('chiudere i finding su un\'escalation spetta all\'operatore, mai '
+                               'al supervisore (ADR 0013, punto 1): il supervisore ritira solo '
+                               'un finding di integrità, con la citazione della sua fonte '
+                               '(#820); un utente fidato chiude gli altri con `/devloop '
+                               '{finding}` e poi riporta la PR in `{review}`'),
         'finding_form': ('ogni riga va scritta come `{form} <round/reviewer/ID> '
                          'resolved|withdrawn <motivo>`, e il motivo è obbligatorio'),
         'finding_owners': 'alcuni finding della PR non hanno un proprietario ricostruibile',
@@ -1339,6 +1349,26 @@ class SupervisionMixin:
                     'refusal': self._texts()('relabeled_closed', command=command)}
         return None
 
+    def _supervisor_closure(self, login, body):
+        """Whether ``body`` by ``login`` is the supervisor's ``/devloop finding`` that the
+        escalation reader refuses (#945, ADR 0013, point 1: the closure of findings on an
+        ``open_findings`` escalation is the operator's): its first line after the attribution
+        header is the command in the form the supervisor writes (``withdrawn``,
+        ``commandform``), and its lines are not all withdrawals of integrity findings. Those
+        alone stay the supervisor's (#820, ``_finding_commands``), and a first line not in its
+        form is a near miss (``_malformed_commands``), answered there."""
+        supervisor = self._supervisor_login()
+        first = command_line(body)
+        if (not supervisor or login != supervisor or self._is_coordinator(login)
+                or not first.startswith(FINDING_COMMAND)):
+            return False
+        head = finding_commands(first)
+        if not head or any(parsed is None or parsed[1] != 'withdrawn' for _, parsed in head):
+            return False  # a near miss
+        return not all(parsed is not None and parsed[1] == 'withdrawn'
+                       and parsed[0].split('/')[1] == INTEGRITY
+                       for _, parsed in finding_commands(body))
+
     def _supervisor_view(self, number, comments, operator=False):
         """The command still to apply on issue or PR ``number``, from its ``comments``:
         ``{command, reason, by, comment, step, anchor}`` or None. ``anchor`` is the record the
@@ -1382,7 +1412,7 @@ class SupervisionMixin:
             else:
                 start = max(start, position)  # a record without the id spends what precedes it
         found = refused = supervised = None
-        t = self._texts()
+        t, lb = self._texts(), self.cfg.labels
         for comment in comments[start + 1:]:
             body = comment.get('body') or ''
             login = (comment.get('author') or {}).get('login')
@@ -1397,6 +1427,11 @@ class SupervisionMixin:
                 if (parsed is not None and coordinator_refusal(parsed[0]) is None
                         and parsed[0] != FINDING):
                     continue
+            elif parsed is None and not carries_record(body) and self._supervisor_closure(
+                    login, body):
+                # The supervisor's closure of findings on an escalation (#945, ADR 0013, point
+                # 1): the operator's, never the supervisor's; refused below, with the reason.
+                parsed = (FINDING, command_line(body)[len(FINDING_COMMAND):].strip())
             if parsed is None:
                 continue
             ident = comment.get('id')
@@ -1424,6 +1459,12 @@ class SupervisionMixin:
                         and login == self._supervisor_login())
             if outside:
                 why, refusal = outside
+            elif command == FINDING and not self._is_coordinator(login):
+                # Only the supervisor's reaches here (``_supervisor_closure``), on an escalation
+                # to the operator or to the supervisor alike.
+                why, refusal = ('closing findings on an escalation is the operator\'s, never '
+                                'the supervisor\'s (ADR 0013)',
+                                t('finding_supervisor', finding=FINDING, review=lb.review))
             elif operator and command == MERGE:
                 # A delegation of the operator to the supervisor (#486): the supervisor's
                 # identity writes it on an operator merge, and ``_operator_command`` answers a
