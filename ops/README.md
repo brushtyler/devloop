@@ -55,14 +55,13 @@ sudo -u supervisor-widget -H tmux attach -t devloop-supervisor-widget   # con PR
 sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # con l'insieme acme-devloop (#643)
 ```
 
-- **Supervisore e coordinatore:** CLI e modello sono `kind` e `model` della tabella
-  `[roles.supervisor]` o `[roles.coordinator]`, letta da `devloop/config.toml` del checkout con
-  sopra l'overlay (`<state_dir>/config.local.toml`), come li compone devloop. Senza la tabella,
-  o con `roles.supervisor` come chiave di un agent, lo script si ferma. La sessione gira con
-  `SUPERVISOR_USER` nel suo clone (`SUPERVISOR_CLONE`) o con `COORDINATOR_USER` nel suo clone
-  (`COORDINATOR_CLONE`, #643): la directory fidata della CLI, mai la home (#621). Il primo
-  messaggio dà a entrambi la `key_dir` della loro app e il clone da cui coniano i token (con la
-  sorgente a parte, quello della sorgente, con un `cd`).
+- **Supervisore:** CLI e modello sono `kind` e `model` della tabella `[roles.supervisor]`, letta
+  da `devloop/config.toml` del checkout con sopra l'overlay (`<state_dir>/config.local.toml`),
+  come li compone devloop. Senza la tabella, o con `roles.supervisor` come chiave di un agent, lo
+  script si ferma. La sessione gira con `SUPERVISOR_USER` nel suo clone (`SUPERVISOR_CLONE`): la
+  directory fidata della CLI, mai la home (#621). Il primo messaggio gli dà la `key_dir` della
+  sua app e il clone da cui conia i token (con la sorgente a parte, quello della sorgente, con un
+  `cd`). Il coordinatore è ritirato (ADR 0013, passo 5): `start-role.sh coordinator` si ferma.
 - **Agent dell'host:** CLI e modello li sceglie l'operatore al lancio (`--cli`, `--model`). La
   sessione gira con l'utente dell'operatore che lancia lo script con `sudo` (`SUDO_USER`, quello
   che ha `sudo`), mai come root né come l'utente di un altro ruolo, nel checkout da cui parte lo
