@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Clone, update or check the clone of a role of the managed repository with the token of the
-role's app (#717): the clone of a private managed repository, for the supervisor and the
-coordinator.
+role's app (#717): the clone of a private managed repository, for the supervisor.
 
 Usage, through the token script of the role, with contents=read asked explicitly:
     python3 scripts/supervisor-token.py --state-dir <state_dir> --perm contents=read -- \\
-        python3 scripts/role-git.py {clone|fetch|check} <clone>
-    python3 scripts/coordinator-token.py --state-dir <state_dir> --perm contents=read -- \\
         python3 scripts/role-git.py {clone|fetch|check} <clone>
 
 - ``clone DEST``: the first clone, into DEST (absent or empty), with ``origin`` at
@@ -51,8 +48,7 @@ def main(argv, actions=ACTIONS):
         repo = repo[len('github.com/'):]
     if not token or not REPO.match(repo):
         raise SystemExit('role-git: no GH_TOKEN or GH_REPO: run it through '
-                         'scripts/supervisor-token.py or scripts/coordinator-token.py with '
-                         '--perm contents=read')
+                         'scripts/supervisor-token.py with --perm contents=read')
     try:
         actions[action](f'https://github.com/{repo}.git', token, path)
     except WorkspaceError as exc:

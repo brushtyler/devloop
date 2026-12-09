@@ -7,12 +7,8 @@
 # solo sul repository (ops/README.md).
 #
 # Le app sono quelle di APPS (params.env): per default dispatcher, merger, claude-agent,
-# codex-agent, agy-agent, implementer, supervisor e coordinator. Quella del coordinatore (#549;
-# ADR 0002, precisazione del 2026-11-22) ha issues e pull_requests in scrittura e actions, checks
-# e statuses in sola lettura, per la diagnosi della CI, e contents in sola lettura, per il clone
-# di un repository gestito privato (#717), come quella del supervisore; la sua chiave va nella
-# key_dir dell'utente coordinator (COORDINATOR_KEY_DIR), e il coordinatore ne conia i token con
-# scripts/coordinator-token.py.
+# codex-agent, agy-agent, implementer e supervisor. L'app del coordinatore non c'è più: il ruolo
+# è ritirato (ADR 0013, passo 5), e la sua app la cancella l'operatore.
 #
 # Con un insieme di app condiviso fra repository dello stesso proprietario sullo stesso host
 # (ADR 0006, precisazione di D3, #570): APP_PREFIX è il prefisso dell'insieme, e APPS elenca solo

@@ -6,8 +6,8 @@
 #
 # Lo esegue il timer devloop-role-watchdog@<progetto>.timer, ogni 5 minuti, con l'unità
 # devloop-role-watchdog@<progetto>.service: come WATCHDOG_USER, un utente di sistema del solo
-# progetto, che non è nel gruppo dei ruoli ma ha, con le ACL che mettono setup-supervisor.sh e
-# setup-coordinator.sh, solo l'attraversamento di COORDINATION_DIR e di heartbeat/ e la scrittura
+# progetto, che non è nel gruppo dei ruoli ma ha, con le ACL che mette setup-supervisor.sh,
+# solo l'attraversamento di COORDINATION_DIR e di heartbeat/ e la scrittura
 # in to-supervisor/ e to-coordinator/ della casella del suo progetto. Dalla copia di root in
 # WATCHDOG_OPS_DIR, con i parametri del progetto copiati lì (params.env).
 #
@@ -60,7 +60,7 @@
 # Controlla solo i ruoli accesi (#751): il supervisore con [roles.supervisor] come tabella, il
 # coordinatore con [roles.coordinator]. Non legge l'overlay: i due flag li legge dal file roles del
 # flusso degli eventi (ops_enabled_roles), che scrivono devloop run al suo avvio e
-# setup-supervisor.sh o setup-coordinator.sh; un file che manca o non si legge è un errore
+# setup-supervisor.sh; un file che manca o non si legge è un errore
 # dell'installazione (esce con 1), mai dei ruoli spenti. Un ruolo spento non lo valuta e non gli
 # scrive: lo dice nel journal, una volta, come informazione («il coordinatore è spento»). Il suo
 # stato di riposo, i battiti e la casella restano dove sono.
@@ -146,7 +146,7 @@ BEATS=$COORDINATION_DIR/$COORDINATION_HEARTBEAT
 send() {
     local dir=$COORDINATION_DIR/$1 text=$2 tmp
     tmp=$(mktemp "$dir/.tmp-XXXXXX" 2>/dev/null) \
-        || { say "errore: non scrivo in $dir (ACL di $WATCHDOG_USER: setup-supervisor.sh, setup-coordinator.sh)" >&2; return 1; }
+        || { say "errore: non scrivo in $dir (ACL di $WATCHDOG_USER: setup-supervisor.sh)" >&2; return 1; }
     if chmod 640 "$tmp" && printf '%s\n' "$text" >"$tmp" \
         && mv "$tmp" "$dir/$(date -u +%Y%m%dT%H%M%SZ)-watchdog-${tmp##*.tmp-}.txt"; then
         say "messaggio in $1/: $text"
@@ -409,7 +409,7 @@ stopped() {
 
 # I ruoli accesi (#751), dal flusso degli eventi: senza, un errore dell'installazione.
 if ! ENABLED=$(ops_enabled_roles); then
-    say "errore: non leggo i ruoli accesi del progetto in $STATE_PATH/$EVENTS_DIR/$EVENTS_ROLES (#751): è un errore dell'installazione, non dei ruoli spenti. Li scrivono devloop run al suo avvio e setup-supervisor.sh o setup-coordinator.sh, che danno a $WATCHDOG_USER la lettura del flusso degli eventi" >&2
+    say "errore: non leggo i ruoli accesi del progetto in $STATE_PATH/$EVENTS_DIR/$EVENTS_ROLES (#751): è un errore dell'installazione, non dei ruoli spenti. Li scrivono devloop run al suo avvio e setup-supervisor.sh, che dà a $WATCHDOG_USER la lettura del flusso degli eventi" >&2
     exit 1
 fi
 # Per il fallimento del watchdog, la cui unità non legge le home.

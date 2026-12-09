@@ -1,21 +1,20 @@
 # Token
 
-Nessun ruolo di devloop ha un token personale di GitHub da creare a mano: devloop, il supervisore
-e il coordinatore agiscono con le loro GitHub App, con token d'installazione coniati per ogni
-azione o comando dalle chiavi nelle loro `key_dir`, con i soli permessi che servono.
+Nessun ruolo di devloop ha un token personale di GitHub da creare a mano: devloop e il
+supervisore agiscono con le loro GitHub App, con token d'installazione coniati per ogni azione o
+comando dalle chiavi nelle loro `key_dir`, con i soli permessi che servono.
 
-## Supervisore e coordinatore
+## Supervisore
 
-Dal #643 (scelta S2 dell'operatore) il supervisore **legge** GitHub con la sua app, come il
-coordinatore: `scripts/supervisor-token.py` con i soli permessi di lettura che servono
+Dal #643 (scelta S2 dell'operatore) il supervisore **legge** GitHub con la sua app:
+`scripts/supervisor-token.py` con i soli permessi di lettura che servono
 (`--perm issues=read`, `--perm pull_requests=read`, e `--perm actions=read`, `checks=read` o
-`statuses=read` per la CI), e senza `--perm` per le scritture (commenti, review, label). Il
-coordinatore fa lo stesso con `scripts/coordinator-token.py`
-([runbook del supervisore](../../docs/devloop/roles/supervisor.md#github),
-[runbook del coordinatore](../../docs/devloop/roles/coordinator.md#github)).
+`statuses=read` per la CI), e senza `--perm` per le scritture (commenti, review, label)
+([runbook del supervisore](../../docs/devloop/roles/supervisor.md#github)). Il coordinatore, che
+faceva lo stesso con la sua app, è ritirato (ADR 0013, passo 5).
 
-Nessuno dei due ha un login `gh` né un token fine-grained: nessun passo sul sito per ogni utente
-di ruolo, nessuna scadenza da rinnovare. La chiave dell'app è l'unica credenziale del ruolo, e
+Il supervisore non ha un login `gh` né un token fine-grained: nessun passo sul sito per l'utente
+del ruolo, nessuna scadenza da rinnovare. La chiave dell'app è l'unica credenziale del ruolo, e
 sta solo nella `key_dir` del suo utente (700, la chiave 600). Un host che aveva il token di sola
 lettura del supervisore o del coordinatore lo toglie con
 [migrate.md, "Letture del supervisore con la sua app"](../host/migrate.md#letture-del-supervisore-con-la-sua-app-643).

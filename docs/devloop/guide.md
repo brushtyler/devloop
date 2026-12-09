@@ -365,7 +365,8 @@ Add the fakes that came with the merge to the conformance test.
 - It counts from a user in `trusted_users` and, only when `[roles].supervisor` is configured,
   from the supervisor's GitHub App (the app of that agent, or with `[roles.supervisor]` as a
   table the role app of [The supervisor app](reference.md#the-supervisor-app)), in any merge
-  mode. A command from anyone else is ignored and
+  mode, and from the app of the control plane only once admitted on an escalation
+  ([Retry of the control plane](#retry-of-the-control-plane), #976). A command from anyone else is ignored and
   logged, and so is text devloop publishes with a record.
 - It applies to a PR in `agent:review` or `agent:changes`. On a PR in `agent:needs-operator`,
   `agent:needs-supervisor` or `agent:ready-to-merge` nothing runs.
@@ -2756,7 +2757,7 @@ in `agent:review`, `agent:changes` or `agent:ready-to-merge`, an issue in `agent
 #### Retry of the control plane
 
 The [app of the control plane](reference.md#the-control-plane-app) (ADR 0013, point 3, #953,
-#954) is not a trusted user: with `[apps.control-plane]` alone its commands are ignored, as an
+#954, #976) is not a trusted user: with `[apps.control-plane]` alone its commands are ignored, as an
 untrusted author's. With `[delegations] control_plane = true` in the overlay as well (off by
 default) three of its commands apply on an escalation to the operator, each with its reason,
 the evidences of the technical cause, on the same line (`grant-round` may go on in the
@@ -2788,9 +2789,9 @@ following lines):
 dispatcher or the environment of the host, such as a full disk) or `inconsistent`. Never on a
 failed readiness check, a reviewer's `needs_operator`, the trust policy, a text changed by an
 untrusted author, an operator merge, or an escalation the supervisor handed to the operator.
-None of the three applies on an escalation whose labels were changed by hand, and all three
-stay within the caps common to every unblock of the app, the three commands together: **3 per
-issue or PR**, then the item is the operator's alone, and **10 per project per UTC day**.
+None of them applies on an escalation whose labels were changed by hand, and all of them, with
+the `fix` and `recheck` below, stay within the caps common to every unblock of the app, every
+command together: **3 per issue or PR**, then the item is the operator's alone, and **10 per project per UTC day**.
 `[delegations] max_unblocks_per_pr` and `max_unblocks_per_day` lower them; only the operator
 raises them, with `max_unblocks_per_pr_until` or `max_unblocks_per_day_until`, under the rule
 of the caps of [Delegated merge](#delegated-merge). devloop counts them in the journal of the
@@ -2801,12 +2802,32 @@ A reason that says the step is red on the base too («rosso anche sulla base», 
 too") counts only with the link to the red run, `https://github.com/<repo>/actions/runs/<run>`
 of the project (ADR 0013, point 3.3); without it the command is refused.
 
+With the same key, the same classes, the same reason rule and on the same counters, the app has
+two more unblocks (#976):
+
+- `/devloop fix <request>`, the request on the same line and the lines below, only on a PR:
+  the PR goes back to `agent:review` or `agent:changes`, where its step was, and the next tick
+  runs a fix of its head with the request, before any review, as for a
+  [fix requested by the operator](#fix-requested-by-the-operator-or-the-supervisor). The review
+  that follows counts as a round. It is refused on a head where a fix asked with `/devloop fix`
+  already ran. Written anywhere else, on a PR in review for example, it is ignored as an
+  untrusted author's: it counts only once admitted on an escalation, and only with the text
+  the admission verified, so that the comment edited afterwards runs no fix;
+- `/devloop recheck <reason>`, only on an issue, and only on an escalation of its readiness
+  check (a tool that failed, for example): the check runs again as with a retry, and the
+  recheck counts as one of its at most two retries. A failed readiness check itself
+  (`operator_decision`, `preflight_default`) stays the operator's.
+
+So a PR retried twice and fixed once by the app is at its cap of 3, and so is a day of 10
+unblocks of any kind.
+
 Anything else of the app that reads as a command of an escalation (`accept-defaults`, `decide`,
-`escalate`, `merge`, `grant-budget`, `rereview`, one of the three without the reason, on an
-escalation to the supervisor, of another class or beyond a cap), and its `/devloop push`,
+`escalate`, `merge`, `grant-budget`, `rereview`, a retry, resume, grant-round, fix or recheck
+without the reason, on an escalation to the supervisor, of another class or beyond a cap, a fix
+on an issue, a recheck on a PR or on another step), and its `/devloop push`,
 `/devloop workflow` and `/devloop commit`, gets a dispatcher comment with the reason, and the
 escalation stays with the operator (or the supervisor). Push, merge, workflows and commits are
-outside its perimeter; its `fix` and `recheck` stay ignored until #976. A trusted user's
+outside its perimeter. A trusted user's
 command waiting on the same item wins over the app's.
 
 A turn left without an outcome, because devloop stopped while it ran, becomes `uncertain` in the
@@ -3088,41 +3109,46 @@ them, and this guide does not repeat them: it describes how devloop applies them
 in `[roles]` of the configuration ([reference](reference.md#configuration)).
 
 The agents of the roles that devloop does not run have a runbook each, valid for any CLI, with
-their inputs, privileges, tasks and prohibitions: the [supervisor](roles/supervisor.md), the
-[coordinator](roles/coordinator.md) and the [agent of the host](roles/host.md).
-`ops/host/start-role.sh`, with the role (`supervisor`, `coordinator` or `host`), starts its
+their inputs, privileges, tasks and prohibitions: the [supervisor](roles/supervisor.md) and the
+[agent of the host](roles/host.md); the coordinator's, with its token script, its manifest and
+its setup, is retired with the role (ADR 0013, step 5, #966).
+`ops/host/start-role.sh`, with the role (`supervisor` or `host`), starts its
 session in tmux, as
-the role's user, with the CLI and the model of `[roles.supervisor]` or `[roles.coordinator]`
+the role's user, with the CLI and the model of `[roles.supervisor]`
 (for `host`, those the operator chooses at launch) and the runbook as its first message
-([ops/README.md](../../ops/README.md#i-quattro-ruoli)). For supervisor and coordinator it says
+([ops/README.md](../../ops/README.md#i-quattro-ruoli)); it refuses `coordinator`, a role
+retired (ADR 0013, step 5, #966). For the supervisor it says
 that the session started only after the first heartbeat of the role, within
 `--startup-timeout` seconds (300 by default); otherwise it exits with an error, the last lines of
 the pane (naming the question of the trust of the folder, when the CLI stopped there) and the
 command to enter the session; for `host` it checks only that the tmux session started (#745).
-Supervisor and coordinator serve one
-project only, with no channel with the roles of other projects; with `PROJECT` their session is
+The supervisor serves one
+project only, with no channel with the roles of other projects; with `PROJECT` its session is
 `devloop-<role>-<project>`
 ([ADR 0002](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-24-ruoli-per-progetto-629),
-#629). Their system user is per role and per set of apps, shared by the projects of the set, and
-they read and write GitHub with their apps, with no personal token
+#629). Its system user is per role and per set of apps, shared by the projects of the set, and
+it reads and writes GitHub with its app, with no personal token
 ([ADR 0002](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-24-utenti-dei-ruoli-per-insieme-di-app-643),
 #643).
 
 ### Role setups of a project
 
-Each project chooses which of the two roles that devloop does not run it has (#751). A role is
-**turned on** by its table in the overlay of the host: the supervisor by `[roles.supervisor]` as
-a table, the coordinator by `[roles.coordinator]`. The coordinator is optional, and its
-`/devloop authorize` is gone (#962): the supervisor's labels count directly, and on the issues
-it opens within the limits of [Authorization by the
-supervisor](#authorization-by-the-supervisor). Three setups, with the criteria to choose one:
+Each project chooses whether it has the supervisor, the only role that devloop does not run
+since the coordinator is retired (#751; ADR 0013, step 5, #938, #966). The supervisor is
+**turned on** by `[roles.supervisor]` as a table in the overlay of the host. The coordinator can
+no longer be turned on: an overlay with `[roles.coordinator]` or `[apps.coordinator]` stops
+devloop at startup, with the section of
+[ops/host/migrate.md](../../ops/host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938)
+that removes them. Its `/devloop authorize` is gone (#962): the supervisor's labels count
+directly, and on the issues it opens within the limits of [Authorization by the
+supervisor](#authorization-by-the-supervisor). Two setups, with the criteria to choose one (the
+third, with both roles, is retired with the coordinator, as its reserved merge, [The reserved
+merge of the coordinator](#the-reserved-merge-of-the-coordinator), #964):
 
-- **Both roles**: the repository is public, the code changes devloop itself, the agents propose
-  much work, or merges are reserved to the operator. Its reserved merge is removed ([The
-  reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator), #964).
 - **The supervisor alone**: the operator decides the backlog and the merge is automatic
-  (`auto`). The supervisor handles the non-critical escalations, and a role that authorizes the
-  agents' proposals adds little.
+  (`auto`), or the repository is public, the code changes devloop itself, the agents propose
+  much work, or merges are reserved to the operator. The supervisor handles the non-critical
+  escalations.
 - **No role**: merge mode `strict` or `off`, or a project for trials.
 
 With **the supervisor alone** the supervisor decides the queue and the priorities, queues the
@@ -3140,33 +3166,33 @@ on:
   `to-operator/`, in its journal and with `devloop notify`, as for a stopped coordinator). They
   do not read the overlay, which holds the secrets of the project: they read the two flags in
   `events/roles` of the `state_dir` (such as `supervisor=on coordinator=off`), which `devloop run`
-  writes at its start and `setup-supervisor.sh` or `setup-coordinator.sh` write when they
-  install them. A file missing or that cannot be read is an error of the installation, never
+  writes at its start and `setup-supervisor.sh` writes when it installs them. A file missing or that cannot be read is an error of the installation, never
   roles turned off: the watchdog fails (and says so in the mailboxes of the roles turned on at
   its last check, or in `to-operator/`), and the sentinel stops. `setup-supervisor.sh` installs
-  them, and updates their copies, also for the supervisor alone, without the coordinator's app
-  nor its user; `check-host.sh` checks them whenever the supervisor is turned on, the project
-  has the coordinator, or their instance is installed;
+  them, and updates their copies, for the supervisor alone; `check-host.sh` checks them whenever
+  the supervisor is turned on or their instance is installed;
 - the **rest** of a role turned off holds no work in `devloop run`, and stays where it is: its
   file is not removed;
-- `ops/host/start-role.sh coordinator` starts nothing without `[roles.coordinator]`, even with
-  `[apps.coordinator]`; the first message of the supervisor's session says that the coordinator
-  is off;
-- `ops/host/check-host.sh` skips the checks of a coordinator turned off whose app stays
-  configured (its user, key, clone, sudoers, ACLs, the permissions of its app and its session),
-  and says only that the app stays configured; a coordinator turned on without its session open
-  is an error. The files of the role stay, to turn it on again.
+- the coordinator is retired (ADR 0013, step 5, #938, #966): `ops/host/start-role.sh` does not
+  start it, its setup, wrapper, sudoers, token script, manifest and runbook are gone, and
+  `ops/host/check-host.sh` only checks that the overlay declares neither `[apps.coordinator]`
+  nor `[roles.coordinator]`, which stop devloop; the first message of the supervisor's session
+  says that the coordinator is off.
 
-To change the setup, stop the service, change the overlay, run `setup-supervisor.sh` (or
-`setup-coordinator.sh`, to turn the coordinator on) so that the flags follow it, then start the
+To change the setup, stop the service, change the overlay, run `setup-supervisor.sh` so that
+the flags follow it, then start the
 service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md#ruoli-accesi-per-progetto-751)).
 A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
 next start of `devloop run` or the next setup.
 
-The operator does it with one command of the host (#753): `devloop --project <project> role
-disable coordinator` and `role enable coordinator` change the overlay with a copy of it, restart
-the service, close or start the session and tell the supervisor. The same command moves the
-supervisor or the coordinator to another CLI (`role switch`, after checking that the CLI is
+The operator does it with one command of the host (#753). `devloop --project <project> role
+disable coordinator` changes the overlay with a copy of it, restarts the service, closes the
+session and tells the supervisor: it is the first step of the removal of a coordinator still
+turned on ([ops/host/migrate.md](../../ops/host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938)).
+`role enable coordinator`, which put `[roles.coordinator]` back, is not to be used any more: the
+table stops devloop. Both stay in the command until the retirement of the services shared with
+the coordinator. The same command moves the
+supervisor to another CLI (`role switch`, after checking that the CLI is
 ready for the user of the role: installed, logged in, trusted in the working directory, with an
 approval mode the operator admitted), and stops or starts a role without touching the
 configuration (`role stop`, `role start`: a role stopped so is still expected, and the watchdog
@@ -3501,7 +3527,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of a trusted user or of a devloop app; one a trusted user wrote in person (no attribution header) is an `operator comment` | `issue #N operator comment by brushtyler: first line` |
 | An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The roles' wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
 | Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments). The `coordinator comment` left with the coordinator role (#963) | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line` |
-| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume and grant-round](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954) | `issue #N control-plane comment by <slug>[bot]: first line` |
+| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume, grant-round, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954, #976) | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
 
@@ -4000,10 +4026,8 @@ the operator open and close it (#706; [ADR 0002, precision of
 step zero and last step of each section that stops the service or touches what the roles use
 ([ops/host/migrate.md, "Ogni cambio con un passo
 sull'host"](../../ops/host/migrate.md#ogni-cambio-con-un-passo-sullhost)). While it is on, the
-supervisor neither starts, stops or restarts the service nor pins; the coordinator does not
-diagnose the stopped service, and at the end, or at the expiry, checks the outcome and tells
-the operator ([supervisor](roles/supervisor.md#maintenance-of-the-host),
-[coordinator](roles/coordinator.md#maintenance-of-the-host)).
+supervisor neither starts, stops or restarts the service nor pins
+([supervisor](roles/supervisor.md#maintenance-of-the-host)).
 
 ### Continuous mode
 

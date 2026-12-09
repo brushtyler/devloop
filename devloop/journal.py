@@ -55,10 +55,11 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   condition holds, and the delegated merges of a UTC day count against their own daily cap,
   never against the one of the ``grant`` events.
 - ``control_plane_unblock``: an unblock of the app of the control plane (#953, ADR 0013, point
-  3), its ``/devloop retry <reason>`` or ``/devloop resume <reason>`` on a technical escalation
-  to the operator, or its ``/devloop grant-round <reason>`` on a ``round_limit`` one (#954):
-  the ``command``, the issue or PR ``number``, the ``comment`` of the command and its author
-  (``by``). It is written before the command applies, once every other condition holds, and
+  3), its ``/devloop retry <reason>``, ``resume <reason>``, ``fix <request>`` or ``recheck
+  <reason>`` (#954, #976) on a technical escalation to the operator, or its ``/devloop
+  grant-round <reason>`` on a ``round_limit`` one (#954): the ``command``, the issue or PR
+  ``number``, the ``comment`` of the command and its author (``by``). It is written before the
+  command applies, once every other condition holds, and
   the unblocks count against two caps common to every unblock of the app: per issue or PR, on
   every day, and per project per UTC day.
 - ``coordinator_merge``: a reserved merge of the coordinator (#529), written before its
@@ -1143,8 +1144,9 @@ class TurnJournal:
         return found
 
     def unblock(self, command, number, comment, by, per_pr, per_day):
-        """Record the unblock ``command`` (``retry``, ``resume`` or ``grant-round``, #954), every
-        one against the same caps, of the app of the control plane, ``by``, on
+        """Record the unblock ``command`` (``retry``, ``resume``, ``grant-round``, #954, ``fix``
+        or ``recheck``, #976), every one against the same caps, of the app of the control plane,
+        ``by``, on
         issue or PR ``number`` by the command of comment ``comment`` (#953, ADR 0013, point 3),
         before it applies, within its two caps: ``per_pr`` unblocks of the same issue or PR on
         every day, ``per_day`` of the project on the UTC day. Both are checked and the unblock

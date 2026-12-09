@@ -42,8 +42,8 @@ from .review import (FINDING_COMMAND, current_round, current_verdict, finding_co
                      finding_state, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED,
                           CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS, DECIDE, DESIGN_LABEL,
-                          control_plane_command, linked_runs, red_on_base_unproven,
-                          run_linked,
+                          FIX_UNBLOCK, RECHECK, control_plane_command, linked_runs,
+                          red_on_base_unproven, run_linked,
                           ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
                           MAX_CAPACITY,
                           MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
@@ -413,26 +413,46 @@ TEXTS = Catalog(
                                      'unblocks of the app of the control plane apply only to an '
                                      'escalation to the operator'),
         'control_plane_perimeter': ('`/devloop {command}` is out of the perimeter of the app of '
-                                    'the control plane, which only runs again, with `/devloop '
-                                    '{retry} <reason>`, the step of an escalation to the '
-                                    'operator of a technical class, resumes it from the state '
-                                    'it recorded with `/devloop {resume} <reason>`, and grants '
-                                    'one more round on a `round_limit` one with `/devloop '
-                                    '{grant} <reason>`; push, merge, workflows, the decisions of '
-                                    'the readiness check and commits stay the operator\'s (ADR '
-                                    '0013, point 3)'),
+                                    'the control plane, which, on an escalation to the operator '
+                                    'of a technical class, only runs its step again with '
+                                    '`/devloop {retry} <reason>`, resumes it from the state it '
+                                    'recorded with `/devloop {resume} <reason>`, asks for a fix '
+                                    'of a PR with `/devloop {fix} <request>` or runs the '
+                                    'readiness check of an issue again with `/devloop {recheck} '
+                                    '<reason>`, and grants one more round on a `round_limit` one '
+                                    'with `/devloop {grant} <reason>`; push, merge, workflows, '
+                                    'the decisions of the readiness check and commits stay the '
+                                    'operator\'s (ADR 0013, point 3)'),
         'control_plane_relabeled': ('the labels of the escalation were changed by hand: the '
                                     'item is already the operator\'s'),
         'control_plane_none': 'no escalation of the dispatcher',
-        'control_plane_class': ('the app of the control plane runs a step again or resumes it '
-                                'only on an escalation of a technical class ({classes}), and '
-                                'what brought the item here is {cls}: the operator decides'),
+        'control_plane_class': ('the app of the control plane unblocks only an escalation of a '
+                                'technical class ({classes}), and what brought the item here is '
+                                '{cls}: the operator decides'),
         # The resume of the app of the control plane (#954, ADR 0013, point 3.2).
         'control_plane_resumed': ('{where} resumes from `{label}`, the state its escalation '
                                   'recorded: devloop chose it, not the command'),
         'control_plane_no_ready': ('the issue no longer has `{ready}`, which only a trusted user '
                                    'gives back: devloop resumes an issue only from the readiness '
                                    'check its escalation kept, and never adds `{ready}` itself'),
+        # Its fix and recheck (#976).
+        'request_arg': '<request>',
+        'control_plane_recheck_pr': ('`/devloop {recheck}` runs the readiness check of an issue '
+                                     'again, never a step of a PR: on a PR the app uses '
+                                     '`/devloop {retry} <reason>` or `/devloop {fix} '
+                                     '<request>`'),
+        'control_plane_recheck_step': ('`/devloop {recheck}` runs only the readiness check '
+                                       'again, and this escalation is not of the readiness '
+                                       'check: the app runs its step again with `/devloop '
+                                       '{retry} <reason>`'),
+        'control_plane_fix_issue': ('`/devloop {fix}` asks for a fix of a PR: on an issue the '
+                                    'app uses `/devloop {retry} <reason>`, or `/devloop '
+                                    '{recheck} <reason>` for the readiness check'),
+        'control_plane_fix_ran': ('a fix asked with `/devloop {fix}` already ran on the head '
+                                  '`{head}`, and another one would not run before a new commit'),
+        'control_plane_fix_applied': ('{where} goes back to `{label}`, and the next tick runs a '
+                                      'fix of the head `{head}` with the request, before any '
+                                      'review.'),
         'control_plane_red_base': ('"red on the base too" is a reason of the app of the '
                                    'control plane only with the link to the red run on the base '
                                    '(`https://github.com/{repo}/actions/runs/<run>`, ADR 0013, '
@@ -827,19 +847,22 @@ TEXTS = Catalog(
                                      'dell\'app del piano di controllo valgono solo su '
                                      'un\'escalation all\'operatore'),
         'control_plane_perimeter': ('`/devloop {command}` è fuori dal perimetro dell\'app del '
-                                    'piano di controllo, che ripete solo, con `/devloop {retry} '
-                                    '<motivo>`, il passo di un\'escalation all\'operatore di '
-                                    'una classe tecnica, lo riprende dallo stato registrato con '
-                                    '`/devloop {resume} <motivo>`, e concede un round in più su '
-                                    'una `round_limit` con `/devloop {grant} <motivo>`; push, '
-                                    'merge, workflow, le decisioni del controllo di prontezza e '
-                                    'i commit restano dell\'operatore (ADR 0013, punto 3)'),
+                                    'piano di controllo, che su un\'escalation all\'operatore di '
+                                    'una classe tecnica ripete solo il passo con `/devloop '
+                                    '{retry} <motivo>`, lo riprende dallo stato registrato con '
+                                    '`/devloop {resume} <motivo>`, chiede un fix di una PR con '
+                                    '`/devloop {fix} <richiesta>` o ripete il controllo di '
+                                    'prontezza di un\'issue con `/devloop {recheck} <motivo>`, e '
+                                    'concede un round in più su una `round_limit` con `/devloop '
+                                    '{grant} <motivo>`; push, merge, workflow, le decisioni del '
+                                    'controllo di prontezza e i commit restano dell\'operatore '
+                                    '(ADR 0013, punto 3)'),
         'control_plane_relabeled': ('le label dell\'escalation sono state cambiate a mano: '
                                     'l\'elemento è già dell\'operatore'),
         'control_plane_none': 'nessuna escalation del dispatcher',
-        'control_plane_class': ('l\'app del piano di controllo ripete o riprende un passo solo '
-                                'su un\'escalation di una classe tecnica ({classes}), e quello '
-                                'che ha portato qui l\'elemento è {cls}: decide l\'operatore'),
+        'control_plane_class': ('l\'app del piano di controllo sblocca solo un\'escalation di '
+                                'una classe tecnica ({classes}), e quello che ha portato qui '
+                                'l\'elemento è {cls}: decide l\'operatore'),
         'control_plane_resumed': ('{where} riprende da `{label}`, lo stato che la sua '
                                   'escalation ha registrato: l\'ha scelto devloop, non il '
                                   'comando'),
@@ -847,6 +870,23 @@ TEXTS = Catalog(
                                    'rimette: devloop riprende un\'issue solo dal controllo di '
                                    'prontezza che la sua escalation ha conservato, e non '
                                    'aggiunge mai `{ready}` da sé'),
+        'request_arg': '<richiesta>',
+        'control_plane_recheck_pr': ('`/devloop {recheck}` ripete il controllo di prontezza di '
+                                     'un\'issue, mai un passo di una PR: su una PR l\'app usa '
+                                     '`/devloop {retry} <motivo>` o `/devloop {fix} '
+                                     '<richiesta>`'),
+        'control_plane_recheck_step': ('`/devloop {recheck}` ripete solo il controllo di '
+                                       'prontezza, e questa escalation non è del controllo di '
+                                       'prontezza: l\'app ne ripete il passo con `/devloop '
+                                       '{retry} <motivo>`'),
+        'control_plane_fix_issue': ('`/devloop {fix}` chiede un fix di una PR: su un\'issue '
+                                    'l\'app usa `/devloop {retry} <motivo>`, o `/devloop '
+                                    '{recheck} <motivo>` per il controllo di prontezza'),
+        'control_plane_fix_ran': ('un fix chiesto con `/devloop {fix}` è già girato sull\'head '
+                                  '`{head}`, e un altro non girerebbe prima di un nuovo commit'),
+        'control_plane_fix_applied': ('{where} torna in `{label}`, e il prossimo tick esegue un '
+                                      'fix dell\'head `{head}` con la richiesta, prima di ogni '
+                                      'review.'),
         'control_plane_red_base': ('«rosso anche sulla base» vale come motivo dell\'app del '
                                    'piano di controllo solo con il link alla run rossa sulla '
                                    'base (`https://github.com/{repo}/actions/runs/<run>`, '
@@ -1394,11 +1434,12 @@ class SupervisionMixin:
         The app of the control plane (#953, ADR 0013, point 3) counts only with
         ``[apps.control-plane]`` and ``[delegations] control_plane`` (``_control_plane_login``),
         otherwise it is anyone else's: its ``/devloop retry <reason>``, ``/devloop grant-round
-        <reason>`` and ``/devloop resume <reason>`` (#954, its own, ``control_plane_command``)
-        on an escalation to the operator are commands to apply (``_control_plane_unblock``),
-        after a trusted user's still waiting; on an escalation to the supervisor, without the
-        reason, or any other of its commands, its ``/devloop push``, ``workflow`` and ``commit``
-        included (``control_plane_command``), is only answered with the reason."""
+        <reason>``, ``/devloop resume <reason>`` (#954, its own), ``/devloop fix <request>`` and
+        ``/devloop recheck <reason>`` (#976; these three read by ``control_plane_command``) on an
+        escalation to the operator are commands to apply (``_control_plane_unblock``), after a
+        trusted user's still waiting; on an escalation to the supervisor, without the reason, or
+        any other of its commands, its ``/devloop push``, ``workflow`` and ``commit`` included
+        (``control_plane_command``), is only answered with the reason."""
         if operator:
             start, anchor = self._operator_anchor(comments)
             latest = anchor['record']
@@ -1428,9 +1469,9 @@ class SupervisionMixin:
                 # 1): the operator's, never the supervisor's; refused below, with the reason.
                 parsed = (FINDING, command_line(body)[len(FINDING_COMMAND):].strip())
             if parsed is None and plane and login == plane and not carries_record(body):
-                # The app's own ``/devloop resume`` (#954, ADR 0013, point 3.2), or a command out
-                # of the perimeter of the app that is none of the escalations' (#953, point
-                # 3.4): this one answered with the reason below, never applied.
+                # A command of the app that is none of the escalations': its own ``/devloop
+                # resume`` (#954, ADR 0013, point 3.2), its fix and recheck (#976), or one out of
+                # its perimeter (#953, point 3.4), answered with the reason below, never applied.
                 parsed = control_plane_command(body)
             if parsed is None:
                 continue
@@ -1452,19 +1493,20 @@ class SupervisionMixin:
                         and login == self._supervisor_login())
             if plane and login == plane and command != FINDING:
                 # The app of the control plane (#953, ADR 0013, point 3), with
-                # ``[delegations] control_plane``: only its retry, grant-round and resume (#954)
-                # with a reason, only on an escalation to the operator
+                # ``[delegations] control_plane``: only its retry, grant-round, resume (#954), fix
+                # and recheck (#976) with a reason, only on an escalation to the operator
                 # (``_control_plane_unblock`` checks the class and the caps); any other command
                 # of it is answered with the reason.
+                argument = t('request_arg' if command == FIX_UNBLOCK else 'reason_arg')
                 why, refusal = (
                     (f'`/devloop {command}` is out of the perimeter of the control plane',
                      t('control_plane_perimeter', command=command, retry=RETRY, resume=RESUME,
-                       grant=GRANT_ROUND))
+                       grant=GRANT_ROUND, fix=FIX_UNBLOCK, recheck=RECHECK))
                     if command not in CONTROL_PLANE_COMMANDS
                     else ('the escalation is the supervisor\'s, not the operator\'s',
                           t('control_plane_supervisor')) if not operator
-                    else (f'malformed, expected `/devloop {command} <reason>`',
-                          t('missing_text', command=command, arguments=t('reason_arg')))
+                    else (f'malformed, expected `/devloop {command} {argument}`',
+                          t('missing_text', command=command, arguments=argument))
                     if not reason
                     else (None, None))
                 if why:
@@ -1695,7 +1737,8 @@ class SupervisionMixin:
                                                              label=label))
                                       + f'\n\n{resume}'))
         if operator and by is not None and by == self._control_plane_login():
-            # The unblocks of the app of the control plane (#953, #954), within its perimeter
+            # The unblocks of the app of the control plane (#953, #954, #976), within its
+            # perimeter
             # and caps.
             return self._control_plane_unblock(target, number, labels, comments, command, trace,
                                                fresh if is_pr else None)
@@ -2619,10 +2662,12 @@ class SupervisionMixin:
                 self.log('  the retry waits, blocked by ' + ', '.join(blocked_by))
                 return
         # Counted per reviewer: a review whose reviewers failed together, then one by one, keeps
-        # the retries each one already had.
+        # the retries each one already had. A recheck of the app of the control plane (#976)
+        # runs the readiness check again as a retry does, and counts as one.
         done = retries_done(key, [r.get('key') for _, r in
                                   self._dispatcher_records(comments, 'supervision')
-                                  if r['command'] == RETRY and r['outcome'] == 'applied'],
+                                  if r['command'] in (RETRY, RECHECK)
+                                  and r['outcome'] == 'applied'],
                             cls or escalation.get('class'))
         if done >= MAX_RETRIES:
             return limit(done)
@@ -2839,18 +2884,28 @@ class SupervisionMixin:
         ``agent:needs-operator`` (ADR 0013, point 3), with ``[delegations] control_plane`` on,
         or answer why it does not apply; the escalation then stays the operator's. The
         unblocks are ``/devloop retry <reason>`` (#953), ``/devloop resume <reason>`` and
-        ``/devloop grant-round <reason>`` (#954).
+        ``/devloop grant-round <reason>`` (#954), ``/devloop fix <request>`` and ``/devloop
+        recheck <reason>`` (#976).
 
         None applies on an escalation whose labels were changed by hand (#915), and each needs
         a reason that, when it says the step is red on the base too, links the red run
-        (``red_on_base_unproven``, ADR 0013, point 3.3). ``retry`` and ``resume`` apply only on
+        (``red_on_base_unproven``, ADR 0013, point 3.3). All but ``grant-round`` apply only on
         an escalation of the dispatcher of a technical class (``CONTROL_PLANE_CLASSES``), never
         on a failed readiness check, a policy record or an escalation the supervisor handed to
-        the operator: ``retry`` as a trusted user's (``_operator_command``), with every check
-        of it, ``resume`` from the state the escalation recorded (``_control_plane_resume``).
-        ``grant-round`` applies as a trusted user's (``_operator_grant_round``): only on a
-        ``round_limit`` escalation of a PR, on the head it recorded, and only of a technical
-        cause that devloop verifies, its evidence linked in the reason (``_round_cause``).
+        the operator.
+
+        - ``retry``: as a trusted user's retry (``_operator_command``), with every check of it.
+        - ``resume``: from the state the escalation recorded (``_control_plane_resume``).
+        - ``recheck``: only on an issue, and only on an escalation of its readiness check
+          (step ``preflight``): as a trusted user's retry of that step, which it counts as.
+        - ``fix``: only on a PR, and not on a head where a fix asked with ``FIX_COMMAND``
+          already ran: the PR goes back to the label of its step (``agent:review`` or
+          ``agent:changes``) and, the unblock recorded, the command counts as a trusted user's
+          ``FIX_COMMAND`` (``_fix_requests``): the next tick runs that fix before any
+          review.
+        - ``grant-round``: as a trusted user's (``_operator_grant_round``): only on a
+          ``round_limit`` escalation of a PR, on the head it recorded, and only of a technical
+          cause that devloop verifies, its evidence linked in the reason (``_round_cause``).
 
         Each one, right before it applies, stays within the caps common to every unblock of the
         app (``DelegationPolicy.unblocks_caps``, read at that moment, so that a raise expired
@@ -2885,6 +2940,14 @@ class SupervisionMixin:
             why = self._round_cause(target, labels, fresh, comments, command['reason'])
             if why:
                 return refuse(t('control_plane_round_cause', why=why))
+        if name == RECHECK and is_pr:
+            return refuse(t('control_plane_recheck_pr', recheck=RECHECK, retry=RETRY,
+                            fix=FIX_UNBLOCK))
+        if name == RECHECK and record.get('step') != 'preflight':
+            return refuse(t('control_plane_recheck_step', recheck=RECHECK, retry=RETRY))
+        if name == FIX_UNBLOCK and not is_pr:
+            return refuse(t('control_plane_fix_issue', fix=FIX_UNBLOCK, retry=RETRY,
+                            recheck=RECHECK))
         where = self._where(is_pr)
 
         def admit():
@@ -2908,15 +2971,56 @@ class SupervisionMixin:
             if over == 'day':
                 return refuse(t('control_plane_day_cap', done=today, cap=per_day,
                                 day=iso(self.clock())[:10]))
-            self.log(f'  unblock of the control plane: {on_item} of {per_pr} on #{number}, '
-                     f'{today} of {per_day} today (UTC)')
+            self.log(f'  unblock of the control plane ({name}): {on_item} of {per_pr} on '
+                     f'#{number}, {today} of {per_day} today (UTC)')
             return True
 
         if name == RESUME:
             return self._control_plane_resume(number, is_pr, labels, record, trace, refuse,
                                               admit)
-        return self._operator_command(target, number, labels, comments, command, trace, fresh,
-                                      admit=admit)
+        if name != FIX_UNBLOCK:
+            return self._operator_command(target, number, labels, comments, command, trace,
+                                          fresh, admit=admit)
+        # The fix (#976): one fix asked with FIX_COMMAND per head, as for a trusted user's.
+        head = (fresh or {}).get('headRefOid') or target.head_sha
+        if any(r.get('requests') and r.get('from') == head
+               for _, r in self._marker_entries(target, comments, 'fix')):
+            return refuse(t('control_plane_fix_ran', fix=FIX_UNBLOCK, head=head[:12]))
+        if not admit():
+            return False
+        lb = self.cfg.labels
+        resume = record.get('resume')
+        resume = resume if resume in (lb.review, lb.changes) else lb.review
+        trace('applied', t('control_plane_fix_applied', where=self._where(True, capital=True),
+                           label=resume, head=head[:12]))
+        self.gh.edit_labels(number, add=[resume],
+                            remove=sorted(labels & (lb.operator() | {lb.needs_supervisor})))
+        return True
+
+    def _control_plane_fix(self, number, comment, login, comments):
+        """The requests with which the ``FIX_COMMAND`` of ``comment`` by ``login`` on PR
+        ``number`` was admitted as a fix of the app of the control plane on an escalation
+        (#976), a set empty when it was not: the app still counts (``_control_plane_login``),
+        the journal of the turns recorded the unblock of that comment, and the ``supervision``
+        records the dispatcher signed among ``comments`` that applied it carry the request it
+        verified (``reason``). Only that text runs: the comment edited after its admission is
+        not the command admitted (``_fix_requests``). Without a journal, or one that cannot be
+        read, it is not admitted."""
+        plane = self._control_plane_login()
+        journal = getattr(self.ledger, 'journal', None)
+        if not plane or login != plane or journal is None:
+            return set()
+        try:
+            if not any(u.get('command') == FIX_UNBLOCK and u.get('comment') == comment
+                       for u in journal.unblocks(number=number)):
+                return set()
+        except JournalError as exc:
+            self.log(f'  the unblocks of the control plane cannot be read: {exc}')
+            return set()
+        return {r.get('reason') for _, r in self._dispatcher_records(comments, 'supervision')
+                if r.get('command') == FIX_UNBLOCK and r.get('outcome') == 'applied'
+                and r.get('comment') == comment and r.get('by') == login
+                and isinstance(r.get('reason'), str)}
 
     def _round_cause(self, target, labels, fresh, comments, reason):
         """Why the ``round_limit`` escalation of PR ``target`` is no technical cause that devloop
@@ -3492,9 +3596,12 @@ class SupervisionMixin:
         request}``, oldest first. A fix record that answers commands spends them, whose comment
         ids it carries, and every command before them (GitHub's comment ids grow with time), as
         a hold record does (``_hold_command``); one without the ids spends what precedes it. A
-        command counts from a trusted user or the supervisor's identity (``_may_hold``), with a
-        request; a command on a head where a requested fix already ran is ignored until a new
-        commit, so that commands cannot loop on the same head. Every ignored command is logged.
+        command counts from a trusted user or the supervisor's identity (``_may_hold``), or from
+        the app of the control plane once admitted on an escalation (``_control_plane_fix``,
+        #976) and only with the request the admission verified, never its comment edited
+        afterwards, with a request; a command on a head where a requested fix already ran is ignored
+        until a new commit, so that commands cannot loop on the same head. Every ignored
+        command is logged.
         devloop's own records are never commands.
 
         Returns ``(found, unanswered)``: ``unanswered``, ``{comment, by}`` oldest first, are the
@@ -3523,8 +3630,19 @@ class SupervisionMixin:
             if spent is not None and (not isinstance(ident, int) or ident <= spent):
                 continue
             login = (comment.get('author') or {}).get('login')
+            # The app of the control plane's, only once admitted on an escalation (#976), and
+            # only with the text the admission verified.
+            trusted = self._may_hold(login)
+            admitted = (set() if trusted
+                        else self._control_plane_fix(pr.number, ident, login, comments))
+            allowed = trusted or bool(admitted)
+            edited = (not trusted and allowed
+                      and (control_plane_command(body) or (None, None))[1] not in admitted)
             why = ('the author is neither the supervisor nor a trusted user'
-                   if not self._may_hold(login)
+                   if not allowed
+                   else 'the comment of the app of the control plane changed after its '
+                        'admission on the escalation: only the request it was admitted with runs'
+                   if edited
                    else f'malformed, expected `{FIX_COMMAND}` followed by the request'
                    if not request
                    else f'a fix asked with `{FIX_COMMAND}` already ran on head '
@@ -3534,7 +3652,7 @@ class SupervisionMixin:
                 self.log(f'  PR #{pr.number}: ignored `{FIX_COMMAND}` by {login}: {why}')
                 if (request and pr.head_sha in ran and isinstance(ident, int)
                         and not isinstance(ident, bool) and ident not in answered
-                        and self._may_hold(login)):
+                        and allowed and not edited):
                     unanswered.append({'comment': ident, 'by': login})
                 continue
             # ``url``: the permalink of the command for the fix prompt (#506), not recorded.

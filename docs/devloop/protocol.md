@@ -674,7 +674,10 @@ plane leaves the record of a trusted user's retry, its login in `by` and its rea
 [turn journal](#turn-journal); so does its `/devloop grant-round <reason>` (#954), the record of
 a trusted user's grant, `granted`, and its `/devloop resume <reason>` (#954), a record whose
 command is `resume`, outside the commands of the supervisor, `applied` when the item went back
-to the state its escalation recorded; any other command of the app on an escalation is `refused`, with
+to the state its escalation recorded; so do its `/devloop recheck <reason>`, as the command
+`recheck` (`applied`, `limit` or `refused`, counted with the retries of the readiness check),
+and its `/devloop fix <request>`, as the command `fix` with the request in `reason` (#976); any
+other command of the app on an escalation is `refused`, with
 the reason in the text, its `push`, `workflow` and `commit` too, recorded under those names. A new round asked by the supervisor with `/devloop rereview
 <reason>` (#491) records the round without a verdict it replaces (`round`) and the reviewers of
 its quorum that gave none (`reviewers`); `applied` and written after the latest review record of
@@ -1929,15 +1932,18 @@ their format does not change. The journal is append-only, one JSON event per lin
   ([Authorization by the supervisor](guide.md#authorization-by-the-supervisor)). The same issue
   and text is written once, whatever the day: a start again counts nothing. The events of the
   [publication outbox](#publication-outbox) start with `publication`.
-- `control_plane_unblock` (#953, #954, ADR 0013, point 3): an unblock of the app of the control
-  plane, its `/devloop retry <reason>` or `/devloop resume <reason>` on a technical escalation
-  to the operator, or its `/devloop grant-round <reason>` on a `round_limit` one of a technical
-  cause that devloop verifies, with the
-  `command` (`retry`, `resume` or `grant-round`), the issue or PR `number`, the id of the
-  command's `comment` and the app's login (`by`). Written once every other condition of the
-  command holds and before it applies, under the journal's lock in the same step as the check of
-  the two caps common to every unblock of the app, whatever its command, per issue or PR on
-  every day (`max_unblocks_per_pr`) and per UTC day
+- `control_plane_unblock` (#953, #954, #976, ADR 0013, point 3): an unblock of the app of the
+  control plane, its `/devloop retry <reason>`, `/devloop resume <reason>`, `/devloop fix
+  <request>` or `/devloop recheck <reason>` on a technical escalation to the operator, or its
+  `/devloop grant-round <reason>` on a `round_limit` one of a technical cause that devloop
+  verifies, with the `command` (`retry`, `resume`, `grant-round`, `fix` or `recheck`), the issue
+  or PR `number`, the id of the command's `comment` and the app's login (`by`). A `/devloop fix`
+  of the app counts as a fix request only with this event of its comment, and only with the
+  request of the `supervision` record of the dispatcher that applied it (its `reason`): the
+  comment edited after its admission is no fix request. Written once every other condition of
+  the command holds and before it applies, under the journal's lock in the same step as the
+  check of the two caps common to every unblock of the app, whatever its command, per issue or
+  PR on every day (`max_unblocks_per_pr`) and per UTC day
   (`max_unblocks_per_day`): past either nothing is written, the command does not apply, and the
   dispatcher answers with the reason in a `supervision` record
   ([Retry of the control plane](guide.md#retry-of-the-control-plane)). The same comment is

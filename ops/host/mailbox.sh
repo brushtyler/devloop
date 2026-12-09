@@ -412,7 +412,7 @@ def send(box, path, first_line, group):
     try:
         gid = grp.getgrnam(group).gr_gid
     except KeyError:
-        fail(f'il gruppo {group} non esiste (setup-supervisor.sh, setup-coordinator.sh)')
+        fail(f'il gruppo {group} non esiste (setup-supervisor.sh)')
     fd = box_fd(box)
     for _ in range(20):
         suffix = ''.join(secrets.choice(ALPHABET) for _ in range(6))

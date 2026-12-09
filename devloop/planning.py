@@ -17,7 +17,7 @@ from .i18n import ENGLISH, Catalog
 from .policy import PARALLEL_CANCEL, SEQUENTIAL, receipt_of
 from .review import (CI, INTEGRITY, UNPROVEN, current_round, findings_only, flow_verdict,
                      open_findings, owner_of, round_verdict)
-from .supervision import BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RETRY
+from .supervision import BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RECHECK, RETRY
 
 # The texts of the choice of the implementer and of the reasons of the review rounds, in the
 # project's ``language`` (#635); English for a language without translation. ``why_*``: how the
@@ -441,6 +441,9 @@ def runs_issue_step(item):
     if item['command'] == GRANT_BUDGET:
         grade = (item.get('anchor') or {}).get('record', {}).get('class')
         return grade == BUDGET_GRANTABLE
+    if item['command'] == RECHECK:
+        # The recheck of the app of the control plane (#976) runs the readiness check again.
+        return item.get('step') == 'preflight'
     return item['command'] == RETRY
 
 

@@ -19,7 +19,7 @@
 | `ops/README.md` | 074b4fe (2026-11-18) | 2.318 | 19.879 | ×8,6 | 146.696 |
 | `ops/host/migrate.md` | 074b4fe (2026-11-18) | 701 | 39.535 | ×56 | 296.011 |
 | `docs/devloop/quickstart.md` | a3e34c0 (2026-11-21) | 2.020 | 4.961 | ×2,5 | 35.586 |
-| `docs/devloop/roles/coordinator.md` | 567bda1 (2026-11-22) | 499 | 9.153 | ×18 | 59.493 |
+| [docs/devloop/roles/coordinator.md](https://github.com/brushtyler/devloop/blob/567bda1/docs/devloop/roles/coordinator.md) | 567bda1 (2026-11-22) | 499 | 9.153 | ×18 | 59.493 |
 | `docs/devloop/roles/supervisor.md` | 567bda1 (2026-11-22) | 548 | 6.004 | ×11 | 39.466 |
 | `docs/devloop/roles/host.md` | 567bda1 (2026-11-22) | 607 | 1.573 | ×2,6 | 10.021 |
 
@@ -51,7 +51,7 @@ Questo ADR contiene analisi, struttura e piano: **non sposta e non riscrive ness
 | `docs/devloop/reference.md` | 3.041 | 36.302 | O, T, S | Chiavi di configurazione, test locali, mappa, budget, agent e modelli, livelli di review, identità e app | `[docs.map]`: 21 chiavi, da `devloop/config.py` ai moduli `dispatch_*` e agli script dei token (project.toml:104-126, :135-136) |
 | `docs/devloop/protocol.md` | 2.050 | 27.177 | T, S, R (che leggono i record) | Sync, round, marker e record, review strutturata, attribuzione, journal, evidenze | `[docs.map]`: 15 chiavi (project.toml:106, :113-127). Un'ancora citata dagli ADR |
 | `docs/devloop/quickstart.md` | 609 | 4.961 | O, H | Un progetto nuovo dall'inizio al servizio attivo (ADR 0006, R9) | È fra gli input dell'agent dell'host (host.md:20-21); `tests/test_devloop_quickstart.py` ne carica gli esempi |
-| `docs/devloop/roles/coordinator.md` | 815 | 9.153 | R | Runbook del coordinatore | Primo messaggio intero di ogni sessione (start-role.sh:207-254), con il limite del kernel (start-role.sh:256-264). I titoli "At startup", "Channel", "Watching" e "GitHub" sono chiavi del messaggio di avvio (start-role.sh:241-243), "Stopped roles" dei messaggi del watchdog (ops/host/role-watchdog.sh:489-493). `[tests.dir_modules]` lo lega a `test_ops` (project.toml:53). Quattro ancore citate dagli ADR |
+| docs/devloop/roles/coordinator.md | 815 | 9.153 | R | Runbook del coordinatore | Primo messaggio intero di ogni sessione (start-role.sh:207-254), con il limite del kernel (start-role.sh:256-264). I titoli "At startup", "Channel", "Watching" e "GitHub" sono chiavi del messaggio di avvio (start-role.sh:241-243), "Stopped roles" dei messaggi del watchdog (ops/host/role-watchdog.sh:489-493). `[tests.dir_modules]` lo lega a `test_ops` (project.toml:53). Quattro ancore citate dagli ADR |
 | `docs/devloop/roles/supervisor.md` | 560 | 6.004 | R | Runbook del supervisore | Come il coordinatore. Quattro ancore citate dagli ADR |
 | `docs/devloop/roles/host.md` | 156 | 1.573 | H | Runbook dell'agent dell'host | Primo messaggio della sessione `host` (start-role.sh:207). Un'ancora citata dagli ADR |
 | `ops/README.md` | 1.966 | 19.879 | O, H | Installazione da una VM vuota, ruoli, migrazione, altro progetto, più progetti | Input dell'agent dell'host (host.md:20-21); i messaggi degli script ne citano i passi (start-role.sh:211, :219). Nessuna voce di `[docs.map]`: `ops/` ha solo `[tests.dir_modules]` (project.toml:52). Due ancore citate dagli ADR, in cinque link |

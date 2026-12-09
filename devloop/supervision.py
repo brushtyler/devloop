@@ -65,17 +65,19 @@ The perimeter of the commands of the coordinator's identity (#528), its reserved
 and their caps are removed (ADR 0013, step 5, #964): no command of its identity counts any
 more.
 
-The app of the control plane (ADR 0013, point 3, #953, #954), with ``[apps.control-plane]``
-and ``[delegations] control_plane``, both off by default, may write ``/devloop retry <reason>``
-and ``/devloop resume <reason>`` on an escalation to the operator of a technical class
-(``CONTROL_PLANE_CLASSES``), and ``/devloop grant-round <reason>`` on a ``round_limit`` one of a
-technical cause devloop verifies (the latest round counted a failed CI, no finding open of
-security or of unknown owner, a run of the project linked in the reason as its evidence),
-within the caps common to its unblocks (``MAX_UNBLOCKS_PER_PR``,
-``MAX_UNBLOCKS_PER_DAY``); any other command of it, or one outside those classes or caps, is
-refused with the reason and the escalation stays the operator's. ``resume`` is the app's alone:
-it gives the item back the state its escalation recorded, chosen by devloop, never by the
-command. Without either key its commands are an untrusted author's, ignored.
+The app of the control plane (ADR 0013, point 3, #953, #954, #976), with
+``[apps.control-plane]`` and ``[delegations] control_plane``, both off by default, may write
+``/devloop retry <reason>`` and ``/devloop resume <reason>`` on an escalation to the operator of
+a technical class (``CONTROL_PLANE_CLASSES``), and there ``/devloop fix <request>`` on a PR and
+``/devloop recheck <reason>`` on the readiness check of an issue (#976), and ``/devloop
+grant-round <reason>`` on a ``round_limit`` one of a technical cause devloop verifies (the
+latest round counted a failed CI, no finding open of security or of unknown owner, a run of the
+project linked in the reason as its evidence), within the caps common to its unblocks
+(``MAX_UNBLOCKS_PER_PR``, ``MAX_UNBLOCKS_PER_DAY``); any other command of it, or one outside
+those classes or caps, is refused with the reason and the escalation stays the operator's.
+``resume`` is the app's alone: it gives the item back the state its escalation recorded, chosen
+by devloop, never by the command. Without either key its commands are an untrusted author's,
+ignored.
 
 The closure of findings on an ``open_findings`` escalation to the operator is the operator's
 (ADR 0013, point 1): ``/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`` of a
@@ -256,8 +258,15 @@ MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # questions of the readiness check, commits.
 CONTROL_PLANE_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, CI_INFRASTRUCTURE, 'failure',
                          'inconsistent')
-# ``RETRY``, ``GRANT_ROUND`` and ``RESUME``, below.
-CONTROL_PLANE_COMMANDS = ('retry', 'grant-round', 'resume')
+# ``RETRY``, ``GRANT_ROUND`` and ``RESUME``, below, and ``CONTROL_PLANE_UNBLOCKS``.
+# Its ``/devloop fix <request>`` on such an escalation of a PR and its ``/devloop recheck
+# <reason>`` on such an escalation of the readiness check of an issue (#976) are unblocks too,
+# with the same checks and on the same counters. Neither is one of ``COMMANDS``: read from the
+# app alone (``control_plane_command``); a trusted user's ``/devloop fix`` and ``/devloop
+# recheck`` stay what they always were.
+FIX_UNBLOCK, RECHECK = 'fix', 'recheck'
+CONTROL_PLANE_UNBLOCKS = (FIX_UNBLOCK, RECHECK)
+CONTROL_PLANE_COMMANDS = ('retry', 'grant-round', 'resume', *CONTROL_PLANE_UNBLOCKS)
 # The command of the app of the control plane alone (#954, ADR 0013, point 3.2): none of
 # ``COMMANDS``, read only from the app (``control_plane_command``).
 RESUME = 'resume'
@@ -349,8 +358,10 @@ def recorded_command(command, outcome):
     supervisor's refused, #945), the ``resume`` of the app of the control plane (#954), or,
     refused, any other name (``COMMAND_NAME``) of a record written before the perimeter of the
     coordinator was removed (#528, #964), or of a command out of the perimeter of the app
-    (#953), so that its refusal still spends its command."""
-    return command in (*COMMANDS, FINDING, RESUME) or (
+    (#953), so that its refusal still spends its command. The ``fix`` and ``recheck`` of the
+    app of the control plane (``CONTROL_PLANE_UNBLOCKS``, #976) are recorded with every
+    outcome."""
+    return command in (*COMMANDS, FINDING, RESUME, *CONTROL_PLANE_UNBLOCKS) or (
         outcome == 'refused' and isinstance(command, str)
         and COMMAND_NAME.fullmatch(command) is not None)
 
@@ -518,14 +529,22 @@ def supervisor_command(body):
 def control_plane_command(body):
     """The command of the app of the control plane that a comment of the app writes and that is
     none of ``COMMANDS``: ``(command, text)`` when the first line after the attribution header
-    is ``/devloop resume``, the app's own (#954, ADR 0013, point 3.2), or ``/devloop push``,
-    ``/devloop workflow`` or ``/devloop commit``, out of its perimeter (#953, point 3.4), with
-    the rest of the line as text; None otherwise."""
-    tokens = command_line(body).split(None, 2)
+    is ``/devloop resume``, the app's own (#954, ADR 0013, point 3.2), ``/devloop recheck``
+    (#976), or ``/devloop push``, ``/devloop workflow`` or ``/devloop commit``, out of its
+    perimeter (#953, point 3.4), with the rest of the line as text, or ``/devloop fix`` (#976),
+    with the rest of the comment from the rest of its first line on, as the request of a
+    trusted user's fix; None otherwise."""
+    lines = (body or '').strip().splitlines()
+    while lines and (not lines[0].strip() or lines[0].strip().startswith('>')):
+        lines.pop(0)
+    tokens = lines[0].strip().split(None, 2) if lines else []
     if (len(tokens) < 2 or tokens[0] != '/devloop'
-            or tokens[1] not in (RESUME, *CONTROL_PLANE_REFUSED)):
+            or tokens[1] not in (RESUME, *CONTROL_PLANE_REFUSED, *CONTROL_PLANE_UNBLOCKS)):
         return None
-    return tokens[1], tokens[2].strip() if len(tokens) > 2 else ''
+    text = tokens[2].strip() if len(tokens) > 2 else ''
+    if tokens[1] == FIX_UNBLOCK:
+        text = '\n'.join([text, *lines[1:]]).strip()
+    return tokens[1], text
 
 
 def red_on_base_unproven(reason, repos):

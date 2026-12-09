@@ -122,7 +122,7 @@ class ProjectTestsConfigTests(unittest.TestCase):
         # #615: local tests after implement and fix, and the pertinence of a CI failure.
         modules = ['test_devloop_watch.py', 'test_doc_links.py', 'test_ops.py']
         for path in ('ops/host/setup-supervisor.sh', 'ops/README.md',
-                     'docs/devloop/roles/coordinator.md'):
+                     'docs/devloop/roles/supervisor.md'):
             with self.subTest(path=path):
                 self.assertEqual(select_modules([path], modules, CFG.tests), ['test_ops.py'])
         for path in ('docs/devloop/guide.md', 'docs/devloop/roles.md', 'scripts/run-tests.py'):

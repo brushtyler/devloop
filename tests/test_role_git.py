@@ -1,7 +1,7 @@
 """The clone of a role of a private managed repository with the token of the role's app (#717).
 
-``scripts/role-git.py``, run by ``scripts/supervisor-token.py`` or
-``scripts/coordinator-token.py`` with ``--perm contents=read``, clones, fetches or checks the
+``scripts/role-git.py``, run by ``scripts/supervisor-token.py`` with ``--perm contents=read``,
+clones, fetches or checks the
 role's clone with the token of ``GH_TOKEN`` only (``workspace.clone``, ``fetch_clone``,
 ``reach``), with the defences of the fetches of devloop (#716).
 """
