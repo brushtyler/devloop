@@ -16887,7 +16887,6 @@ class CliReadinessTests(unittest.TestCase):
         self.assertEqual(target.read_text(), '{}')
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleInstructionsTests(unittest.TestCase):
     """The persistent instructions of the roles (#949): the setup of the role writes, as the user
     of the role, the block of the role and of the project in the file of instructions that each
