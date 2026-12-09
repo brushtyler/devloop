@@ -289,6 +289,53 @@ utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso co
    - agy non è ammessa per supervisore e coordinatore finché non è provata: `role switch --cli agy`
      rifiuta. Per l'agent dell'host se ne verifica solo l'installazione.
 
+### Le istruzioni persistenti dei ruoli (#949)
+
+Le sessioni di supervisore e coordinatore durano a lungo, e la CLI compatta il loro contesto
+quando si riempie: il runbook, letto una volta all'avvio come primo messaggio, resta solo come
+riassunto. `setup-supervisor.sh` e `setup-coordinator.sh` installano, per ciascuna CLI ammessa per
+i ruoli, anche quella che il ruolo non usa ancora (l'operatore può spostarlo dall'una all'altra):
+
+- nella copia di root del ruolo (`SUPERVISOR_OPS_DIR`, `COORDINATOR_OPS_DIR`), di root e in sola
+  lettura per il ruolo, la **copia stabile del runbook**, `roles/<ruolo>.md`, dal checkout da cui
+  gira il setup, e il **blocco delle istruzioni persistenti**, `roles/<ruolo>-instructions.md`,
+  dal modello `ops/host/role-instructions.md`: le regole essenziali del ruolo, il percorso della
+  copia e la regola «dopo una compattazione, o se non ricordi il runbook, rileggilo»;
+- quel blocco, per ruolo e progetto, nel file di istruzioni che la CLI ricarica sempre, e, dove
+  la CLI lo permette, un hook che lo rimette nel contesto dopo una compattazione:
+
+| CLI | Istruzioni persistenti | Dopo la compattazione |
+|---|---|---|
+| Claude Code | `CLAUDE.local.md` del clone del ruolo, escluso da git con `.git/info/exclude` | hook `SessionStart` con `matcher` `compact` in `~/.claude/settings.json`: stampa il blocco e la copia del runbook, che la CLI rimette nel contesto |
+| Codex | `~/.codex/AGENTS.md`, le istruzioni globali, che Codex aggiunge a quelle del progetto | nessun hook: basta il blocco |
+| agy | non ammessa per i ruoli | — |
+
+Il blocco si aggiunge in fondo al file o sostituisce quello dello stesso ruolo e progetto, fra le
+righe
+`<!-- devloop-role-instructions begin <ruolo> <repository> … -->` e
+`<!-- devloop-role-instructions end <ruolo> <repository> -->`:
+il resto del file resta com'è, e `CLAUDE.md` e `AGENTS.md` versionati del clone non cambiano.
+Claude Code legge da sé `AGENTS.md` e `.claude/AGENTS.md` del clone e delle directory superiori
+solo se non trova `CLAUDE.md` né `CLAUDE.local.md`: il blocco di `CLAUDE.local.md` importa quelli
+di ogni livello, dal clone alla radice, che non ha `CLAUDE.md` né `.claude/CLAUDE.md` (né, sopra il
+clone, `CLAUDE.local.md`), con un percorso relativo (`@AGENTS.md`, `@.claude/AGENTS.md`,
+`@../AGENTS.md`, …), perché le istruzioni che la CLI caricava prima del setup restino nel
+contesto; se poi un livello aggiunge `CLAUDE.md`, o toglie `AGENTS.md`, rieseguire il setup
+aggiorna gli import.
+Codex legge dal clone un solo file per directory, `AGENTS.md`, versionato: per questo il suo
+blocco sta nelle istruzioni globali. Un utente di ruolo che serve più progetti ha un blocco e un
+hook per progetto; l'hook stampa solo nella sessione che lavora nel clone del suo progetto
+(`CLAUDE_PROJECT_DIR`), e il blocco dice a quale sessione si applica. L'hook di devloop si
+riconosce dal comando, che comincia con
+`: devloop-role-compact <ruolo> <repository>;`:
+il setup lo sostituisce, e gli altri hook restano.
+I file dell'utente del ruolo si scrivono come quell'utente, mai come root nella sua home; un file
+che non si scrive senza rischio (un link, un JSON non valido, un blocco a metà) o un
+`~/.codex/AGENTS.override.md`, che Codex legge al posto di `AGENTS.md`, è un passo a mano, che lo
+script dice. La copia del runbook si aggiorna rieseguendo il setup del ruolo, come le altre copie
+di root ([host/migrate.md](host/migrate.md#le-istruzioni-persistenti-dei-ruoli-949)). Cosa fa il
+ruolo dopo una compattazione lo dice il suo runbook, nella sezione *After a compaction*.
+
 ### Il cambio
 
 `role switch <ruolo> --cli <claude|codex> --model <modello> [--provider <fornitore>]`:

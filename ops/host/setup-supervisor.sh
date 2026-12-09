@@ -8,7 +8,9 @@
 # dei ruoli (#602), il timer della pulizia di done/ delle caselle se il progetto non ha il
 # coordinatore (#707), clone (per un repository privato, con un token della sua app limitato a
 # contents=read, e aggiornato se c'è già, #717),
-# key_dir 700, impostazioni di Claude Code senza aggiornamenti automatici; con SOURCE_REPO anche un
+# key_dir 700, impostazioni di Claude Code senza aggiornamenti automatici, le istruzioni
+# persistenti del ruolo per Claude Code e Codex con l'hook di Claude Code dopo una compattazione
+# (#949); con SOURCE_REPO anche un
 # clone della sorgente al tag SOURCE_REF, da cui lanciare scripts/supervisor-token.py (#571).
 # Idempotente: si può rieseguire, fa solo ciò che manca. Non scrive segreti. Claude Code, il suo
 # login e la chiave dell'app restano passi manuali (ops/README.md); nessun token personale di gh:
@@ -188,6 +190,13 @@ if [ -x "$SUPERVISOR_HOME/.local/bin/claude" ]; then
 else
     todo "installare Claude Code come $SUPERVISOR_USER in $SUPERVISOR_HOME/.local/bin/claude e fare il login"
 fi
+
+# Le istruzioni persistenti del ruolo (#949): la copia stabile del runbook e il blocco del ruolo e
+# del progetto nei file di istruzioni che Claude Code e Codex ricaricano sempre, più l'hook di
+# Claude Code che li rimette nel contesto dopo una compattazione.
+step 'Istruzioni persistenti del supervisore e hook dopo la compattazione (#949)'
+ensure_role_instructions supervisor "$SUPERVISOR_USER" "$SUPERVISOR_HOME" "$SUPERVISOR_CLONE" \
+    "$SUPERVISOR_OPS_DIR"
 
 # Il supervisore legge e scrive GitHub con i token della sua app (#643, scelta S2): nessun token
 # personale di gh. Con un insieme di app condiviso, la key_dir è dell'utente dell'insieme, una per
