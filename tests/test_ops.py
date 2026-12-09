@@ -16779,15 +16779,21 @@ class RoleRunbookTests(unittest.TestCase):
     def test_the_guide_says_when_each_setup_of_the_roles_fits(self):
         # #751: the setups of the roles of a project, with the criteria to choose one, and what
         # the host does with a role turned off.
+        # #966: the coordinator is retired, so the setups are two and none turns it on.
         section = docs.plan_section('docs/devloop/guide.md', 'Role setups of a project')
-        docs.assert_documented(self, section, issues=(751,), phrases=(
-            'the supervisor by `[roles.supervisor]` as a table, the coordinator by '
-            '`[roles.coordinator]`',
-            '**Both roles**: the repository is public, the code changes devloop itself, the '
-            'agents propose much work, or merges are reserved to the operator',
+        docs.assert_documented(self, section, issues=(751, 966), phrases=(
+            'The supervisor is **turned on** by `[roles.supervisor]` as a table',
+            'The coordinator can no longer be turned on: an overlay with `[roles.coordinator]` '
+            'or `[apps.coordinator]` stops devloop at startup',
+            'migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938',
+            'Two setups, with the criteria to choose one (the third, with both roles, is '
+            'retired with the coordinator',
             '**The supervisor alone**: the operator decides the backlog and the merge is '
-            'automatic (`auto`)',
+            'automatic (`auto`), or the repository is public, the code changes devloop itself, '
+            'the agents propose much work, or merges are reserved to the operator',
             '**No role**: merge mode `strict` or `off`, or a project for trials.',
+            '`role enable coordinator`, which put `[roles.coordinator]` back, is not to be used '
+            'any more: the table stops devloop',
             'queues the issues it proposes only when coherent with the direction, with its '
             'reason in a comment and within 10 a day',
             'wait for the operator\'s `agent:ready`',
@@ -16802,8 +16808,22 @@ class RoleRunbookTests(unittest.TestCase):
             'only checks that the overlay declares neither `[apps.coordinator]` nor '
             '`[roles.coordinator]`',
             'To change the setup, stop the service'))
-        self.assertIn('roles/supervisor.md#without-the-coordinator-751',
-                      ' '.join(section.text.split()))
+        flat = ' '.join(section.text.split())
+        self.assertIn('roles/supervisor.md#without-the-coordinator-751', flat)
+        # The text of a section is normalised: lower case, without backticks and asterisks.
+        for retired in ('both roles: the repository', 'the coordinator by [roles.coordinator]',
+                        'role enable coordinator change the overlay'):
+            self.assertNotIn(retired, flat)
+        # The clone of a role in the reference: the supervisor's only, and no manifest of the
+        # coordinator.
+        clone = docs.plan_section('docs/devloop/reference.md', 'The clone of a role')
+        docs.assert_documented(self, clone, issues=(966,), phrases=(
+            'The supervisor works in a clone of the managed repository',
+            'the coordinator, and its clone (`COORDINATOR_CLONE`), are retired',
+            '(`ops/github/apps/supervisor.json`; the coordinator\'s is retired with the role'))
+        flat = ' '.join(clone.text.split())
+        self.assertNotIn('the supervisor and the coordinator work', flat)
+        self.assertNotIn('coordinator.json', flat)
 
     def test_the_change_of_cli_of_the_roles_is_documented(self):
         # #753: the procedure of the operator in ops/README.md, with the preparation of a CLI,
@@ -16868,7 +16888,8 @@ class RoleRunbookTests(unittest.TestCase):
             'agy non è ammessa per i ruoli finché non è provata'))
         section = docs.plan_section('docs/devloop/guide.md', 'Role setups of a project')
         docs.assert_documented(self, section, issues=(753,), phrases=(
-            '`role disable coordinator` and `role enable coordinator`', '`role switch`',
+            '`role disable coordinator` changes the overlay with a copy of it',
+            '`role enable coordinator`', '`role switch`',
             'ops/README.md#il-cambio-di-cli-dei-ruoli-753'))
         help_text = (OPS / 'host/devloop-command').read_text()
         for line in ('devloop [--project NOME] role status',

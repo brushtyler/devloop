@@ -2737,9 +2737,10 @@ for a private repository (#718): the first, or the second with `--read-only`.
 
 #### The clone of a role
 
-The supervisor and the coordinator work in a clone of the managed repository
-(`SUPERVISOR_CLONE`, `COORDINATOR_CLONE` of `ops/params.env`), where `ops/host/start-role.sh`
-starts their session. A public repository is cloned without credentials, as before. A private one
+The supervisor works in a clone of the managed repository (`SUPERVISOR_CLONE` of
+`ops/params.env`), where `ops/host/start-role.sh` starts its session; the coordinator, and its
+clone (`COORDINATOR_CLONE`), are retired (ADR 0013, step 5, #966). A public repository is
+cloned without credentials, as before. A private one
 (#717) is read with the role's own app, limited to `contents: read`: `ops/host/setup-supervisor.sh`,
 when `https://github.com/<repo>.git` does not read without
 credentials, clone it, or fetch it when the clone is already there, as the role's system user,
@@ -2766,7 +2767,8 @@ check`, which reads the repository with the token (`git ls-remote`); not with
 managed repository. For a public one, devloop's included, it is not: the clones read without
 credentials. A set of apps used only for public repositories may lack it; a set that serves a
 private repository must have it. The manifest is one, the same for every set, and declares it
-(`ops/github/apps/supervisor.json`, `coordinator.json`). The token scripts grant it only with an
+(`ops/github/apps/supervisor.json`; the coordinator's is retired with the role, #966). The token
+script grants it only with an
 explicit `--perm contents=read`, never by default and never to write. With a shared set it holds
 on every repository of the set, read only; on a public repository the roles already read the
 code.
