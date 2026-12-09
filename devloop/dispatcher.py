@@ -231,7 +231,7 @@ from .agentchoice import (in_effect, mismatch_lines, pr_changes, pr_implementer,
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
-from .apps import DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
+from .apps import CONTROL_PLANE, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
 from .authorization import changed_since, text_hash
 from .budget import BUDGET, OUTSIDE, BudgetRefused, extension_text
 from .budget import of_issue as budget_of_issue
@@ -1584,6 +1584,18 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if cfg.supervisor_actor is not None:
             return app_login(cfg.apps[SUPERVISOR].slug)
         return self._app_login(cfg.supervisor) if cfg.supervisor else None
+
+    def _control_plane_login(self):
+        """The login of the app of the control plane whose unblocks count (#953, ADR 0013,
+        point 3): the app of ``[apps.control-plane]``, known by its slug, only with
+        ``[delegations] control_plane`` on; None otherwise, and its commands are an untrusted
+        author's. A user of ``trusted_users`` is never it."""
+        cfg = self.cfg
+        app = cfg.apps.get(CONTROL_PLANE)
+        if app is None or not cfg.delegations.control_plane:
+            return None
+        login = app_login(app.slug)
+        return None if login in cfg.trusted_users else login
 
     def _devloop_logins(self):
         """The logins of devloop's apps whose issues count as devloop's (#178, #182): the
