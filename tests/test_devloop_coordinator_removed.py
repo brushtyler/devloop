@@ -16,7 +16,7 @@ from pathlib import Path
 
 import test_devloop_preflight_recheck as recheck_tests
 import test_devloop_supervisor_authorization as authorization_tests
-from devloop import authorization, config, context, markdown, supervision
+from devloop import authorization, config, context, markdown
 from helpers import devloop_project
 from test_devloop_coordinator import COORDINATOR, coordinated, header
 
@@ -137,7 +137,6 @@ class AuthorizeRemovedTest(authorization_tests.Case):
         self.assertNotIn(NEEDS_COORDINATOR, config.Labels().all())
         self.assertFalse(hasattr(config.Labels(), 'needs_coordinator'))
         self.assertNotIn('needs_coordinator', context.LABEL_STYLE)
-        self.assertNotIn('authorize', supervision.COORDINATOR_DELEGATED)
         self.assertNotIn('authorize', markdown._VALID)
         self.assertFalse(hasattr(markdown, 'render_authorize'))
         for name in ('AUTHORIZE_COMMAND', 'authorize_arguments', 'valid_authorization'):

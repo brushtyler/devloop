@@ -27,26 +27,18 @@ the attribution header:
   refused, only on a ``budget_grantable`` escalation (#411, ADR 0005, P5-7): its turn caps and
   its time, by ``BUDGET_TOLERANCE_PERCENT`` of their values, never its dollars nor tokens. The
   reason carries the analysis of the causes, as for ``grant-round``. A delegation of the
-  operator, off by default (``[delegations] budget``), within the daily cap below. The
-  coordinator's identity grants it too (#595), also on a ``budget`` escalation to the operator,
-  under the same conditions and caps;
+  operator, off by default (``[delegations] budget``), within the daily cap below;
 - ``/devloop capacity <key> <value> <duration> <reason>``: a temporary capacity limit (#412, ADR
   0005, P5-8), only on the issue of the daily summary (``[report] issue``), never on an
   escalation: ``max_open_prs`` or ``max_parked_prs`` set to ``value`` for ``duration`` (``<N>h``
   or ``<N>m``), within the caps below, then the configured value again. The reason carries the
   analysis of the causes, as for ``grant-round``. A delegation of the operator, off by default
-  (``[delegations] capacity``); for the coordinator's identity (#595) it is on with
-  ``[roles.coordinator]``, under the same caps;
+  (``[delegations] capacity``);
 - ``/devloop merge <sha> <reason>``: merge a ready PR whose merge is the operator's (an
   ``operator_merge``, #248), only from the supervisor's identity and only when every condition
   of the delegation holds on ``sha``, its head (#486, ADR 0005, precision of 2026-11-21). A
   delegation of the operator, off by default (``[delegations] merge``), within its own daily cap
-  (``MAX_DELEGATED_MERGES``), separate from the common one. From the coordinator's identity
-  (``[roles.coordinator]``, #529, ADR 0002, precision of 2026-11-22) it is the coordinator's
-  reserved merge: the conditions of the delegation without its exclusions for the trust rule,
-  ``docs/adr/`` and the step on the host, an operator's ``/devloop approve`` on the issue when
-  the trust policy or ``docs/adr/`` is touched, and a daily cap of its own
-  (``MAX_COORDINATOR_MERGES``);
+  (``MAX_DELEGATED_MERGES``), separate from the common one;
 - ``/devloop merge-budget <N> <until> <reason>``: only from a trusted user, on the issue of the
   daily summary (``[report] issue``): ``N`` more delegated merges per UTC day, from 1 to
   ``MAX_MERGE_BUDGET``, from when the command is written until ``until`` (``until_epoch``), at
@@ -66,10 +58,12 @@ A trusted user may use the same commands on an escalation to the operator (#321)
 mode: ``retry`` of a step it records, critical classes included, and ``accept-defaults`` or
 ``decide`` on a ``preflight_default`` readiness check. Since #553 also ``grant-round <reason>`` on
 a ``round_limit`` escalation of a PR, on the head it recorded: one more round for that PR only,
-outside the caps of the delegation and without changing ``max_review_rounds``. The coordinator's
-identity may do the same at most ``MAX_COORDINATOR_OPERATOR_ROUNDS`` times per PR (the
-operator's decision on #553); any further round on that PR stays the operator's. A command that
+outside the caps of the delegation and without changing ``max_review_rounds``. A command that
 does not apply is always answered, with how to resume.
+
+The perimeter of the commands of the coordinator's identity (#528), its reserved merge (#529)
+and their caps are removed (ADR 0013, step 5, #964): no command of its identity counts any
+more.
 
 The closure of findings on an ``open_findings`` escalation to the operator is the operator's
 (ADR 0013, point 1): ``/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`` of a
@@ -179,10 +173,7 @@ MAX_RETRIES = 2
 MAX_GRANTED_ROUNDS = 2
 MAX_DAILY_GRANTS = 3
 # The rounds granted on an escalation to the operator (``round_limit``, #553) are outside those
-# caps: a trusted user grants them one at a time, each with its reason. The coordinator's identity
-# may grant at most this many of them on one PR, whoever granted the others (the operator's
-# decision on #553): any further one stays the operator's.
-MAX_COORDINATOR_OPERATOR_ROUNDS = 1
+# caps: a trusted user grants them one at a time, each with its reason.
 # What the escalation of a round limit to the operator says of how to grant more rounds (#553),
 # by language (#633): ``operator_rounds_text``.
 _OPERATOR_ROUNDS = {
@@ -233,11 +224,6 @@ MAX_MERGE_BUDGET = MAX_RAISED_MERGES - MAX_DELEGATED_MERGES
 # issue it opened, with its reason in a comment, admits at most so many issues per UTC day. Under the rule of the caps above: ``[delegations]
 # max_authorizations_per_day`` lowers it, or raises it with ``max_authorizations_per_day_until``.
 MAX_SUPERVISOR_AUTHORIZATIONS = 10
-# The reserved merges of the coordinator (#529, ADR 0002, precision of 2026-11-22): at most so
-# many per UTC day, a cap of their own, apart from the delegated merges of the supervisor. A
-# constant of the code: ``[roles.coordinator] max_merges_per_day`` may only lower it, and no
-# command extends it.
-MAX_COORDINATOR_MERGES = 10
 # The trust rule itself (#486, the operator's decision of 2026-11-21): this file included, since
 # it holds the list. A delegated merge admits a diff that touches one of these files only for a
 # PR faithful to a decision of the operator (#944, ADR 0013, point 1b, I (a)): each reviewer of
@@ -294,29 +280,10 @@ NEEDS_TEXT = (DECIDE, ESCALATE, GRANT_ROUND, GRANT_BUDGET, CAPACITY, MERGE, MERG
               REREVIEW)
 # The commands whose text is the rest of the comment, not only the rest of its first line.
 LONG_TEXT = (DECIDE, GRANT_ROUND, GRANT_BUDGET, CAPACITY, MERGE, MERGE_BUDGET, REREVIEW)
-# The closed perimeter of the coordinator's commands (#528, the operator's decision recorded in
-# ADR 0002, precision of 2026-11-22): from the identity of ``[roles.coordinator]`` only the
-# delegated commands count, each as a trusted user's, under the same conditions and caps; the
-# reserved ones are the operator's in person, and any other command, ``escalate`` included, is
-# refused (it fails closed). A constant of the code, like the trust rule: the configuration
-# cannot widen it. ``merge`` is the coordinator's reserved merge (#529, point 3b of #524), under
-# conditions of its own (``MergeMixin._delegated_merge``). The resume with the labels
-# (``agent:ready`` added again) and its priority labels (#595) are in ``Dispatcher._admitters``.
-# ``capacity`` and ``grant-budget`` are delegated since #595 (ADR 0002, precision of 2026-11-23):
-# ``capacity`` within the caps of the supervisor's delegation, on with ``[roles.coordinator]``
-# whatever ``[delegations] capacity`` says (``_capacity_command``); ``grant-budget`` the one
-# extension of a story, on a ``budget_grantable`` escalation as the supervisor's and on a
-# ``budget`` escalation to the operator (``_operator_grant_budget``).
-# ``finding`` (#606) and ``vote`` (#605), the closure of findings on an ``open_findings``
-# escalation and the substitute vote in a conclave, are the operator's (ADR 0013, point 1): no
-# longer delegated since #965. ``authorize`` (#607) left with the coordinator role (ADR 0013,
-# step 5, #962).
-COORDINATOR_DELEGATED = (RETRY, REREVIEW, 'recheck', 'fix', 'hold', 'release', GRANT_ROUND,
-                         GRANT_BUDGET, CAPACITY, ACCEPT_DEFAULTS, DECIDE, MERGE)
-COORDINATOR_RESERVED = ('approve', MERGE_BUDGET, 'reconcile')
-# The name of a command of the coordinator's identity outside ``COMMANDS`` (#528), such as
-# ``reconcile`` or ``veto``: refused on an escalation, with its name in the record of the
-# refusal, so it is kept to a plain word that fits a code span.
+# The name of a command a ``supervision`` record carries outside ``COMMANDS``: those of the
+# coordinator's identity refused on an escalation (#528), such as ``reconcile`` or ``veto``,
+# recorded before its perimeter was removed (ADR 0013, step 5, #964), a plain word that fits a
+# code span.
 COMMAND_NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 # What a supervision record says happened to a command.
 # ``closed``: the coordinator's closure of findings (#606), removed by #965; the records written
@@ -325,29 +292,12 @@ OUTCOMES = ('applied', 'accepted', 'decided', 'escalated', 'refused', 'limit', '
             'merged', 'closed')
 
 
-def coordinator_refusal(command, language=ENGLISH):
-    """``(log, text)`` of why ``command`` of the coordinator's identity does not count (#528),
-    or None for a delegated command (``COORDINATOR_DELEGATED``). ``text``, the answer, in
-    ``language`` (#633); ``log`` in English."""
-    if command in COORDINATOR_DELEGATED:
-        return None
-    italian = language_code(language) == ITALIAN
-    if command in COORDINATOR_RESERVED:
-        return ('reserved to the operator, never the coordinator\'s',
-                f'`/devloop {command}` è riservato all\'operatore di persona, mai al coordinatore'
-                if italian else
-                f'`/devloop {command}` is reserved to the operator in person, never to the '
-                'coordinator')
-    return ('not delegated to the coordinator',
-            f'`/devloop {command}` non è tra i comandi delegati al coordinatore' if italian
-            else f'`/devloop {command}` is not among the commands delegated to the coordinator')
-
-
 def recorded_command(command, outcome):
     """Whether a ``supervision`` record may carry ``command`` with ``outcome``: a command of
     ``COMMANDS``, ``finding`` (the coordinator's closures recorded before #965, and the
-    supervisor's refused, #945), or, refused, any other of the coordinator's identity
-    (``coordinator_command``, #528), so that its refusal spends it."""
+    supervisor's refused, #945), or, refused, any other name (``COMMAND_NAME``) of a record
+    written before the perimeter of the coordinator was removed (#528, #964), so that its
+    refusal still spends its command."""
     return command in (*COMMANDS, FINDING) or (outcome == 'refused' and isinstance(command, str)
                                                and COMMAND_NAME.fullmatch(command) is not None)
 
@@ -510,19 +460,6 @@ def supervisor_command(body):
     if tokens[1] in NEEDS_TEXT:
         return tokens[1], reason or None
     return tokens[1], reason
-
-
-def coordinator_command(body):
-    """``(command, text)`` of a ``/devloop <command>`` on the first line after the attribution
-    header (``command_line``), whatever ``command`` is, when its name is a plain word
-    (``COMMAND_NAME``); None otherwise. What the escalation reader reads of the coordinator's
-    identity (#528) when ``supervisor_command`` reads nothing: the reserved commands, such as
-    ``reconcile`` or ``approve``, and those not listed, such as ``veto``, refused there. The
-    text is the rest of the first line."""
-    tokens = command_line(body).split(None, 2)
-    if len(tokens) < 2 or tokens[0] != '/devloop' or not COMMAND_NAME.fullmatch(tokens[1]):
-        return None
-    return tokens[1], tokens[2].strip() if len(tokens) > 2 else ''
 
 
 # Far more than any cap or duration of a capacity command needs (#412).

@@ -21,8 +21,8 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from .acceptance import acceptance_criteria, acceptance_findings, latest_map
-from .apps import COORDINATOR, DISPATCHER, MERGER, RERUN
-from .context import _describe_bases, _open_findings_reason, comment_link
+from .apps import DISPATCHER, MERGER, RERUN
+from .context import _describe_bases, _open_findings_reason
 from .dispatch_supervision import RELEASE_COMMAND, merge_budget_extensions, merge_command
 from . import receipt as pr_receipt
 from .github import GitHubError, GitHubNotFound, GitHubPlanUnavailable, workflow_run_state
@@ -31,7 +31,7 @@ from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
 from .ciworkflows import pull_request_workflows
 from .i18n import ENGLISH, Catalog
-from .journal import COORDINATOR_MERGE, DELEGATED_MERGE, JournalError
+from .journal import JournalError
 from .ledger import collect as ledger_collect
 from .ledger import timestamp as ledger_timestamp
 from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable, read_marker,
@@ -50,8 +50,8 @@ from .reviewerchoice import RECEIPT_FIELD, valid_set
 from .config import LEGACY_NEEDS_OPERATOR, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
-                     owner_of, round_verdict, trust_policy, trust_policy_parts)
-from .supervision import (ADR_DIR, FAITHFUL_OPINION, MAX_COORDINATOR_MERGES, MAX_RAISED_MERGES,
+                     owner_of, round_verdict, trust_policy_parts)
+from .supervision import (ADR_DIR, FAITHFUL_OPINION, MAX_RAISED_MERGES,
                           MERGE, MERGE_OPINIONS, MERGED_ISSUE, TRUST_POLICY_HEADING,
                           TRUST_POLICY_PROMPTS, adr_paths, adr_problems, delegation_paths,
                           merge_arguments, trust_policy_section, trust_rule_paths)
@@ -201,15 +201,6 @@ TEXTS = Catalog(
             'and the conditions of the promotion with the recomputed policy receipt. It read '
             'the labels of the PR again right before the merge call, at {at} (UTC). The branch '
             'stays.'),
-        'merged_coordinator_title': 'Merged by devloop on the command of the coordinator',
-        'merged_coordinator_text': (
-            'The merge was up to the operator. The coordinator `{by}` asked for it with '
-            '`/devloop {command}` (comment {comment}, reserved merge of the coordinator, ADR '
-            '0002, #529); right before, devloop verified every condition of the reserved merge '
-            'and executed it {executor}: commit `{head}` with a merge commit, bound to that head '
-            '(`--match-head-commit`), at level {level}. It read the labels of the PR again '
-            'right before the merge call, at {at} (UTC), without `{hold}`. The branch stays.'
-            '\n\n**Reason of the coordinator:**\n\n{reason}'),
         'merged_delegated_title': 'Merged by devloop on delegation of the supervisor',
         'merged_delegated_text': (
             'The merge was up to the operator. The supervisor `{by}` asked for it with '
@@ -244,14 +235,10 @@ TEXTS = Catalog(
             'merged: {listed}. devloop neither checks nor implements it again, so as not to '
             'duplicate the work. If it is resolved it should be closed; if more work is needed, '
             'a new issue should be opened.'),
-        # The delegated merge and the reserved merge of the coordinator (``_delegated_merge``).
+        # The delegated merge (``_delegated_merge``).
         'merge_stays': ('The command is spent; the PR stays in `{label}`, and the merge is up '
                         'to the operator.'),
         'merge_refused': 'refused: {why}. {stays}',
-        'coordinator_off': ('the merge of the coordinator is off (`[roles.coordinator] '
-                            'max_merges_per_day` = 0)'),
-        'no_merger': ('the merge of the coordinator runs only with the merger app, and devloop '
-                      'does not have it (`[apps.merger]`)'),
         'delegation_off': 'the delegation of the merge is off (`[delegations] merge`)',
         'mode_not_auto': 'the merge mode is `{mode}`, not `auto` with a supervisor',
         'syntax': ('the command is written as `/devloop merge <sha> <reason>`, with the full '
@@ -325,9 +312,6 @@ TEXTS = Catalog(
                           'needed'),
         'approvals_stale': ('refused: the approvals no longer match the recomputed policy '
                             'receipt, and the PR goes back to review.'),
-        'what_coordinator': 'merges of the coordinator',
-        'limit_coordinator': ('`[roles.coordinator] max_merges_per_day` = {cap}, at most '
-                              '{max}'),
         'what_delegated': 'delegated merges',
         'limit_delegated': ('`[delegations] max_merges_per_day` = {cap}, plus the extensions in '
                             'force (`/devloop merge-budget`), at most {max}'),
@@ -338,30 +322,10 @@ TEXTS = Catalog(
                        '(UTC), are no longer those of a merge of the operator: {labels}'),
         'merge_failed': 'the merge did not succeed ({error})',
         'merge_not_run': 'the merge was not executed',
-        'approval_comment': '(comment {id})',
-        'with_approval': ('; decision of the operator: the `/devloop approve` {link} on issue '
-                          '#{issue}'),
-        'after_conclave': ('; work restarted after the unanimous decision of the conclave '
-                           '{decision}, approved after the restart'),
-        'merged_by_coordinator': (
-            'PR merged by the coordinator, commit `{head}`, with the conditions of the reserved '
-            'merge verified on that sha; opinion of the advisory review: `{opinion}`{approval}'
-            '{conclave}. Merges of the coordinator today: {daily} of {cap}.\n\n**Reason:**\n\n'
-            '{reason}'),
         'merged_by_delegation': (
             'PR merged on delegation, commit `{head}`, with the conditions of the delegation '
             'verified on that sha; opinion of the advisory review: `{opinion}`. Delegated '
             'merges today: {daily} of {cap}.\n\n**Reason:**\n\n{reason}'),
-        # The operator's decision a reserved merge needs (``_operator_approval``).
-        'approval_trust': 'a reviewer declared the trust policy touched',
-        'approval_adr': 'the diff touches `{adr}`',
-        'approval_and': ' and ',
-        'approval_no_issue': '{what}, and the PR does not name the issue it closes',
-        'approval_unreadable': '{what}, and issue #{issue} is not readable ({error})',
-        'approval_none': (
-            '{what}, and issue #{issue} that the PR closes has no valid `/devloop approve` of '
-            'the operator, written in person after the latest change of the text and before '
-            'devloop took it over'),
         # The changes under docs/adr/ of a delegated merge (``_adr_problem``).
         'adr_unreadable': 'the changes under `{adr}` are not readable ({error})',
         'adr_not_text': 'the changes under `{adr}` are not all readable as text',
@@ -508,15 +472,6 @@ TEXTS = Catalog(
             '`{hold}`, e le condizioni della promozione con la ricevuta di policy ricalcolata. '
             'Le label della PR le ha rilette subito prima della chiamata di merge, alle {at} '
             '(UTC). Il branch resta.'),
-        'merged_coordinator_title': 'Mergiata da devloop su comando del coordinatore',
-        'merged_coordinator_text': (
-            'Il merge spettava all\'operatore. Il coordinatore `{by}` l\'ha chiesto con '
-            '`/devloop {command}` (commento {comment}, merge riservato del coordinatore, ADR '
-            '0002, #529); devloop ha verificato subito prima tutte le condizioni del merge '
-            'riservato e l\'ha eseguito {executor}: commit `{head}` con un merge commit, legato '
-            'a quel head (`--match-head-commit`), al livello {level}. Le label della PR le ha '
-            'rilette subito prima della chiamata di merge, alle {at} (UTC), senza `{hold}`. Il '
-            'branch resta.\n\n**Motivo del coordinatore:**\n\n{reason}'),
         'merged_delegated_title': 'Mergiata da devloop su delega del supervisore',
         'merged_delegated_text': (
             'Il merge spettava all\'operatore. Il supervisore `{by}` l\'ha chiesto con '
@@ -553,10 +508,6 @@ TEXTS = Catalog(
         'merge_stays': ('Il comando è speso; la PR resta in `{label}`, e il merge spetta '
                         'all\'operatore.'),
         'merge_refused': 'rifiutato: {why}. {stays}',
-        'coordinator_off': ('il merge del coordinatore è spento (`[roles.coordinator] '
-                            'max_merges_per_day` = 0)'),
-        'no_merger': ('il merge del coordinatore si esegue solo con l\'app merger, e devloop '
-                      'non ce l\'ha (`[apps.merger]`)'),
         'delegation_off': 'la delega del merge è spenta (`[delegations] merge`)',
         'mode_not_auto': 'la modalità di merge è `{mode}`, non `auto` con un supervisore',
         'syntax': ('il comando va scritto come `/devloop merge <sha> <motivo>`, con lo sha '
@@ -629,9 +580,6 @@ TEXTS = Catalog(
         'advisory_none': 'la review consultiva di `{sha}` non ha un parere: serve `ok` o `dubbi`',
         'approvals_stale': ('rifiutato: le approvazioni non corrispondono più alla ricevuta di '
                             'policy ricalcolata, e la PR torna in review.'),
-        'what_coordinator': 'i merge del coordinatore',
-        'limit_coordinator': ('`[roles.coordinator] max_merges_per_day` = {cap}, al massimo '
-                              '{max}'),
         'what_delegated': 'i merge delegati',
         'limit_delegated': ('`[delegations] max_merges_per_day` = {cap}, più le estensioni in '
                             'vigore (`/devloop merge-budget`), al massimo {max}'),
@@ -642,29 +590,10 @@ TEXTS = Catalog(
                        '{at} (UTC), non sono più quelle di un merge dell\'operatore: {labels}'),
         'merge_failed': 'il merge non è riuscito ({error})',
         'merge_not_run': 'il merge non è stato eseguito',
-        'approval_comment': '(commento {id})',
-        'with_approval': ('; decisione dell\'operatore: il `/devloop approve` {link} sulla issue '
-                          '#{issue}'),
-        'after_conclave': ('; lavoro ripartito dopo la decisione unanime del conclave '
-                           '{decision}, approvato dopo la ripartenza'),
-        'merged_by_coordinator': (
-            'PR mergiata dal coordinatore, commit `{head}`, con le condizioni del merge '
-            'riservato verificate su quello sha; parere della review consultiva: `{opinion}`'
-            '{approval}{conclave}. Merge del coordinatore di oggi: {daily} di {cap}.\n\n'
-            '**Motivo:**\n\n{reason}'),
         'merged_by_delegation': (
             'PR mergiata su delega, commit `{head}`, con le condizioni della delega verificate '
             'su quello sha; parere della review consultiva: `{opinion}`. Merge delegati di oggi: '
             '{daily} di {cap}.\n\n**Motivo:**\n\n{reason}'),
-        'approval_trust': 'un reviewer ha dichiarato toccata la policy di fiducia',
-        'approval_adr': 'il diff tocca `{adr}`',
-        'approval_and': ' e ',
-        'approval_no_issue': '{what}, e la PR non nomina la issue che chiude',
-        'approval_unreadable': '{what}, e la issue #{issue} non è leggibile ({error})',
-        'approval_none': (
-            '{what}, e la issue #{issue} che la PR chiude non ha un `/devloop approve` valido '
-            'dell\'operatore, scritto di persona dopo l\'ultima modifica del testo e prima che '
-            'devloop la prendesse in carico'),
         'adr_unreadable': 'le modifiche sotto `{adr}` non sono leggibili ({error})',
         'adr_not_text': 'le modifiche sotto `{adr}` non sono tutte leggibili come testo',
         'adr_new': ('la PR aggiunge un ADR ({paths}): approvarlo resta all\'operatore '
@@ -1769,8 +1698,7 @@ class MergeMixin:
         ``_delegated_merge``, #486), with the merger's app, then record it: the ``merged``
         record in the comment of the promotion, the issue closed, the auto-pin requested or
         held. ``delegation``: the command of a delegated merge, ``{command, by, comment,
-        reason}``, with ``role`` ``coordinator`` for the coordinator's reserved merge (#529),
-        recorded in the ``merged`` record and in its text. Returns whether it
+        reason}``, recorded in the ``merged`` record and in its text. Returns whether it
         merged: False when the hold of the auto-pin of a step on the host cannot be recorded.
 
         Just before the merge call, before the hold of the auto-pin too, the labels of the PR
@@ -1837,9 +1765,8 @@ class MergeMixin:
             section = (f'## {t("merged_title")}\n\n'
                        + t('merged_text', mode=mode, needs_operator=lb.needs_operator, **common))
         else:
-            kind = 'coordinator' if delegation.get('role') == COORDINATOR else 'delegated'
-            section = (f'## {t(f"merged_{kind}_title")}\n\n'
-                       + t(f'merged_{kind}_text', by=delegation['by'],
+            section = (f'## {t("merged_delegated_title")}\n\n'
+                       + t('merged_delegated_text', by=delegation['by'],
                            command=delegation['command'], comment=delegation['comment'],
                            reason=_quoted(delegation['reason']), **common))
         try:
@@ -2218,7 +2145,7 @@ class MergeMixin:
         - an advisory review of ``sha`` (#369) with the opinion ``ok`` or ``dubbi``;
         - no ``host_step``;
         - no ``operator_step`` without a valid ``/devloop operator-step done`` of a trusted user
-          (#762), from the coordinator too;
+          (#762);
         - no path of the delegations (``supervision.delegation_paths``: ``DELEGATION_PATHS``
           and ``devloop/supervision.py``), no work restarted after a conclave, and the merge
           mode of the PR without its paths under ``docs/adr/`` ``auto``: every other
@@ -2238,51 +2165,16 @@ class MergeMixin:
 
         Then the merge, as an automatic one (``_execute_merge``), whose ``merged`` record
         carries the command and its reason, and last the ``supervision`` record ``merged``,
-        which spends the command.
-
-        From the coordinator's identity (``[roles.coordinator]``) the command is the
-        coordinator's reserved merge (#529, ADR 0002, precision of 2026-11-22), under the same
-        conditions but these:
-
-        - neither ``[delegations] merge`` nor the merge mode, of the configuration or of the
-          PR, counts: the PR waits for the operator's merge for whatever reason;
-        - the merger's app (``[apps.merger]``) is required: without it the command is refused
-          before the cap is touched, and nothing merges with the ambient ``gh`` login;
-        - the paths of the trust rule and of the delegations, ``docs/adr/`` (with any change,
-          not only added lines) and a ``host_step`` refuse nothing: those are the coordinator's
-          cases. A step on the host holds the auto-pin, as for every merge;
-        - a ``trust_policy`` of the reviewers refuses nothing by itself; but when a reviewer of
-          the PR declared the trust policy touched (``trust_policy``, in any round) or the diff
-          touches ``docs/adr/``, the issue the PR closes needs a valid ``/devloop approve`` of
-          the operator (``_operator_approval``), and each reviewer of the quorum keeps
-          ``operator_reason`` ``none`` or ``decision`` on ``sha``, as above;
-        - the daily cap is its own, ``[roles.coordinator] max_merges_per_day`` (at most
-          ``MAX_COORDINATOR_MERGES``), with no extension, recorded in the turn journal as a
-          ``coordinator_merge`` (``TurnJournal.delegated_merge``);
-        - work restarted after a conclave refuses nothing by itself (#624, ADR 0002, precision
-          of 2026-11-24): the decision that restarted it must be ``UNANIMOUS`` and still
-          valid, not vetoed nor lapsed, and a complete round after the restart must have
-          approved ``sha`` with the quorum (``_conclave_merge_problem``). devloop's own merge
-          of such a PR stays excluded (``_do_merge``).
-
-        No decision of the operator on the PR itself is needed (#624): the coordinator merges
-        the reserved PRs that meet every condition."""
+        which spends the command."""
         cfg, lb, rules = self.cfg, self.cfg.labels, self.cfg.delegations
         t = self._merge_texts()
         by = command['by']
-        coordinator = self._is_coordinator(by)
         stays = t('merge_stays', label=lb.needs_operator)
 
         def refuse(why):
             return trace('refused', t('merge_refused', why=why, stays=stays))
 
-        if coordinator:
-            if cfg.coordinator.max_merges_per_day < 1:
-                return refuse(t('coordinator_off'))
-            if not self._app_login(MERGER):
-                # Executed by the merger's app (ADR 0002), never with the ambient gh login.
-                return refuse(t('no_merger'))
-        elif not rules.merge:
+        if not rules.merge:
             return refuse(t('delegation_off'))
         elif cfg.merge.mode != 'auto' or not cfg.supervisor:
             return refuse(t('mode_not_auto', mode=cfg.merge.mode))
@@ -2313,8 +2205,7 @@ class MergeMixin:
         held = [c for c in comments[position + 1:]
                 if not carries_record(c.get('body') or '')
                 and (merge_command(c.get('body')) or ('',))[0] == 'hold'
-                and (self._may_hold((c.get('author') or {}).get('login'))
-                     or self._coordinator_may((c.get('author') or {}).get('login'), 'hold'))]
+                and self._may_hold((c.get('author') or {}).get('login'))]
         if held:
             return refuse(t('held_after'))
         if pr.finding_problems:
@@ -2350,29 +2241,28 @@ class MergeMixin:
             return refuse(t('receipt_unavailable', error=exc))
         if current['head'] != head:
             return refuse(t('pushed_head', head=current['head'][:12]))
-        touched = [] if coordinator else delegation_paths(paths)
+        touched = delegation_paths(paths)
         if touched:
             return refuse(t('trust_paths', paths=', '.join(
                 f'`{p}`' for p in touched[:MAX_LISTED_PATHS])))
         # The paths of the trust rule: only for a faithful PR, checked below (#944).
-        trust = [] if coordinator else trust_rule_paths(paths, rules.merge_trust_paths)
-        # Not even the coordinator's merge (advisory GHSA-3xpr-v9h8-27jh): a PR opened before
-        # the pin may still change them.
+        trust = trust_rule_paths(paths, rules.merge_trust_paths)
+        # Advisory GHSA-3xpr-v9h8-27jh: a PR opened before the pin may still change them.
         reserved = [p for p in paths if cli_config_path(p)]
         if reserved:
             return refuse(t('cli_config_paths', paths=', '.join(
                 f'`{p}`' for p in reserved[:MAX_LISTED_PATHS])))
         unblocked = self._human_merge(pr)
-        if unblocked is not None and not coordinator:
+        if unblocked is not None:
             return refuse(t('conclave_restart', decision=unblocked))
         adr = adr_paths(paths)
         mode = cfg.merge.mode_for(current['level'], [p for p in paths if p not in adr])
-        if mode != 'auto' and not coordinator:
+        if mode != 'auto':
             return refuse(t('mode_outside_adr', adr=ADR_DIR, mode=mode))
-        if latest_host_step(pr.meta, pr.fixes) and not coordinator:
+        if latest_host_step(pr.meta, pr.fixes):
             return refuse(t('host_step'))
         if pr.operator_step_pending:
-            # Not even the coordinator's merge (#762): only a trusted user confirms them.
+            # Only a trusted user confirms them (#762).
             return refuse(t('operator_step', command=OPERATOR_STEP_DONE))
         if current['level'] == ZERO_LEVEL or len(current['reviewers']) < current['level']:
             return refuse(t('no_quorum'))
@@ -2380,15 +2270,10 @@ class MergeMixin:
         missing = [k for k in current['reviewers'] if k not in quorum]
         uncovered = [k for k, r in quorum.items()
                      if r.get('operator_reason') not in (None, 'none', DECISION)]
-        if missing or uncovered or (trust_policy_parts(pr.reviews) and not coordinator):
+        if missing or uncovered or trust_policy_parts(pr.reviews):
             return refuse(t('uncovered', what=t(
                 'missing_review', keys=', '.join(f'`{k}`' for k in missing), sha=sha[:12])
                 if missing else t('trust_declared')))
-        if unblocked is not None:
-            # The coordinator's merge after a unanimous conclave decision (#624).
-            problem = self._conclave_merge_problem(pr, comments, latest, quorum)
-            if problem:
-                return refuse(problem)
         advisory = self._advisory_record(comments, sha)
         opinion = (advisory or {}).get('opinion')
         if opinion not in MERGE_OPINIONS:
@@ -2405,15 +2290,7 @@ class MergeMixin:
             problem = self._trust_section_problem(current, trust)
             if problem:
                 return refuse(problem)
-        approval = None
-        if coordinator:
-            # The operator's decision, for the trust policy and the ADRs (#529).
-            trust = any(trust_policy(r) for r in pr.reviews)
-            if trust or adr:
-                problem, approval = self._operator_approval(pr, trust, adr)
-                if problem:
-                    return refuse(problem)
-        elif adr:
+        if adr:
             problem = self._adr_problem(current, adr)
             if problem:
                 return refuse(problem)
@@ -2421,20 +2298,14 @@ class MergeMixin:
         if bases is None:
             return trace('refused', t('approvals_stale'))
         journal = getattr(self.ledger, 'journal', None)
-        if coordinator:
-            # A cap of its own, with no extension (#529).
-            cap, event, what = (cfg.coordinator.max_merges_per_day, COORDINATOR_MERGE,
-                                t('what_coordinator'))
-            limit = t('limit_coordinator', cap=cap, max=MAX_COORDINATOR_MERGES)
-        else:
-            cap, base = self._delegated_merges_cap()
-            event, what = DELEGATED_MERGE, t('what_delegated')
-            limit = t('limit_delegated', cap=base, max=MAX_RAISED_MERGES)
+        cap, base = self._delegated_merges_cap()
+        what = t('what_delegated')
+        limit = t('limit_delegated', cap=base, max=MAX_RAISED_MERGES)
         try:
             daily = (None if journal is None else
-                     journal.delegated_merge(number, command['comment'], by, head, cap, event))
+                     journal.delegated_merge(number, command['comment'], by, head, cap))
         except JournalError as exc:
-            self.log(f'  the {event.replace("_", " ")} cannot be recorded: {exc}')
+            self.log(f'  the delegated merge cannot be recorded: {exc}')
             journal = None
         if journal is None:
             return refuse(t('journal_unavailable', what=what))
@@ -2442,8 +2313,6 @@ class MergeMixin:
             return refuse(t('daily_cap', what=what, cap=cap, limit=limit))
         delegation = {'command': MERGE, 'by': by, 'comment': command['comment'],
                       'reason': reason}
-        if coordinator:
-            delegation['role'] = COORDINATOR
         try:
             merged = self._execute_merge(pr, comments, head, current, 'auto', paths, bases,
                                          delegation)
@@ -2458,47 +2327,9 @@ class MergeMixin:
         figures = {'head': head, 'daily': daily, 'daily_cap': cap,
                    'daily_left': cap - daily, 'opinion': opinion}
         quoted = _quoted(reason)
-        if coordinator:
-            if approval is not None:
-                figures['approval'] = approval.get('id')
-            if unblocked is not None:
-                figures['conclave'] = unblocked
-            decided = t('with_approval', issue=pr.meta['issue'], link=(
-                comment_link(approval) or t('approval_comment', id=approval.get('id')))
-                ) if approval is not None else ''
-            restarted = (t('after_conclave', decision=unblocked) if unblocked is not None
-                         else '')
-            trace('merged', t('merged_by_coordinator', head=head[:12], opinion=opinion,
-                              approval=decided, conclave=restarted, daily=daily, cap=cap,
-                              reason=quoted), **figures)
-            return None
         trace('merged', t('merged_by_delegation', head=head[:12], opinion=opinion, daily=daily,
                           cap=cap, reason=quoted), **figures)
         return None
-
-    def _operator_approval(self, pr, trust, adr):
-        """``(problem, approval)`` of the coordinator's reserved merge of ``pr`` (#529), whose
-        reviewers declared the trust policy touched (``trust``) or whose diff touches the paths
-        ``adr`` under ``docs/adr/``: the latest valid ``/devloop approve`` of the operator on
-        the issue the PR closes (``_issue_decisions``, read now with the API, as a review reads
-        it), and '' for ``problem``; or why there is none, and None. What cannot be read
-        refuses it."""
-        t = self._merge_texts()
-        what = t('approval_and').join(part for part in (
-            t('approval_trust') if trust else '',
-            t('approval_adr', adr=ADR_DIR) if adr else '') if part)
-        issue = pr.meta.get('issue') if pr.meta else None
-        if not isinstance(issue, int) or isinstance(issue, bool):
-            return t('approval_no_issue', what=what), None
-        try:
-            history = self.gh.issue_history(issue)
-            comments = self.gh.issue_comments(issue)
-        except GitHubError as exc:
-            return t('approval_unreadable', what=what, issue=issue, error=exc), None
-        decisions = self._issue_decisions(comments, history, taken=True)
-        if not decisions:
-            return t('approval_none', what=what, issue=issue), None
-        return '', decisions[-1]
 
     def _trust_section_problem(self, current, trust):
         """Why a delegated merge of the paths ``trust`` of the trust rule changes the rule

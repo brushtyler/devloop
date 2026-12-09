@@ -66,15 +66,13 @@ TEXTS = Catalog(
         # fixes that were not needed (#481).
         'unfounded': 'Findings without evidence or fixed without need',
         # What the advisory review decides, in the texts devloop publishes (#486): only whether
-        # the supervisor may merge the head, when the operator delegated the merge, or the
-        # coordinator (#529), when the operator turned it on.
+        # the supervisor may merge the head, when the operator delegated the merge.
         'no_effect': ('It counts neither for the quorum nor for the round limit, opens no '
                       'finding and changes neither labels nor promotion. The opinion counts '
                       'only for the merge delegated to the supervisor, when the operator turned '
-                      'it on (`[delegations] merge`), and for the reserved merge of the '
-                      'coordinator (`[roles.coordinator]`): with `contrario`, or without an '
-                      'advisory review, devloop refuses the `/devloop merge` of this head, and '
-                      'the merge stays the operator\'s.'),
+                      'it on (`[delegations] merge`): with `contrario`, or without an advisory '
+                      'review, devloop refuses the `/devloop merge` of this head, and the merge '
+                      'stays the operator\'s.'),
         'none': '_None indicated._',
         'not_indicated': '_Not indicated._',
         'head': ('**Commit:** `{sha}` · **Agent:** `{reviewer}` · **Non-binding opinion:** '
@@ -98,8 +96,7 @@ TEXTS = Catalog(
         'no_effect': ('Non conta per il quorum né per il limite dei round, non apre finding e '
                       'non cambia label né promozione. Il parere conta solo per il merge '
                       'delegato al supervisore, quando l\'operatore lo ha attivato '
-                      '(`[delegations] merge`), e per il merge riservato del coordinatore '
-                      '(`[roles.coordinator]`): con `contrario`, o senza review consultiva, '
+                      '(`[delegations] merge`): con `contrario`, o senza review consultiva, '
                       'devloop rifiuta il `/devloop merge` di questo head, e il merge resta '
                       'all\'operatore.'),
         'none': '_Nessuno indicato._',

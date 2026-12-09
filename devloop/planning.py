@@ -10,7 +10,6 @@ these names: import them from here.
 
 from dataclasses import dataclass, field, replace
 
-from .budget import BUDGET
 from .choice import (AREA, COMMAND, CONFIGURED, DEFAULT, IMPLEMENTER, LABEL, PREFLIGHT, RUNTIME,
                      check)
 from .config import IMPLEMENTER_LABEL
@@ -153,8 +152,8 @@ class PullRequest:
     operator_comments: list = field(default_factory=list)
     # The ``/devloop grant-round`` the dispatcher granted after the latest review record (#881),
     # as its ``supervision`` records say (the record with the ``url`` of its comment), but those
-    # whose command is among ``operator_comments``: the reasons of the supervisor's and the
-    # coordinator's grants, which reach the fix prompt as delegated indications.
+    # whose command is among ``operator_comments``: the reasons of the supervisor's grants,
+    # which reach the fix prompt as delegated indications.
     round_grants: list = field(default_factory=list)
     rereview: bool = False
     # The same, written after the latest review of an earlier round: what a reviewer joining the
@@ -344,8 +343,8 @@ class Snapshot:
     working_issues: list  # issue numbers
     # Issues and PRs in agent:needs-supervisor with a supervisor command to apply (#182), or in
     # agent:needs-operator with a trusted user's command (#321): dicts ``{number, command, by,
-    # step, pr, anchor, coordinator}`` (``_supervisor_view``; ``coordinator``, whether the
-    # coordinator wrote it, #595), with ``refusal`` for a command only to answer; a command that
+    # step, pr, anchor}`` (``_supervisor_view``), with ``refusal`` for a command only to answer;
+    # a command that
     # runs an issue's step (``runs_issue_step``) has ``blocked_by`` too, its open blocks (#277),
     # and waits while it is not empty; and ``dropped`` (#671), its blocks closed without being
     # completed, with which it does not run and the issue escalates ``prerequisite_dropped``.
@@ -425,18 +424,17 @@ def _lanes(batch, issue_of):
 def runs_issue_step(item):
     """Whether the supervisor command ``item`` (``_supervisor_view``, with ``pr``) runs an
     issue's step when it applies, as the step itself would: a retry of an issue's step (#182),
-    or a ``grant-budget`` on an issue's ``budget_grantable`` escalation (#411), or the
-    coordinator's (``coordinator``) on an issue's ``budget`` escalation to the operator (#595),
-    which runs the step the envelope refused. It then waits while the issue is blocked (#277)
-    and takes a free PR slot. A command only to answer (#321), a trusted user's ``grant-budget``
-    on a ``budget`` escalation, which is only answered, or the records of an extension that only
-    complete its trace (``trace_only``), run nothing."""
+    or a ``grant-budget`` on an issue's ``budget_grantable`` escalation (#411), which runs the
+    step the envelope refused. It then waits while the issue is blocked (#277) and takes a free
+    PR slot. A command only to answer (#321), a ``grant-budget`` on a ``budget`` escalation to
+    the operator, which is only answered, or the records of an extension that only complete its
+    trace (``trace_only``), run nothing."""
     if item['pr'] or item.get('refusal') or item.get('trace_only') \
             or item.get('step') not in ISSUE_STEPS:
         return False
     if item['command'] == GRANT_BUDGET:
         grade = (item.get('anchor') or {}).get('record', {}).get('class')
-        return grade == BUDGET_GRANTABLE or grade == BUDGET and bool(item.get('coordinator'))
+        return grade == BUDGET_GRANTABLE
     return item['command'] == RETRY
 
 
@@ -1423,8 +1421,7 @@ def _requesters(reviews, fixes, number, trusted, closures=()):
     command, while the round was still under review, does not count), and no blocking
     finding left open, with the ``closures`` recorded by then (``_closures_before``). Every fix
     that answers the round is one asked with the command, and every request of them comes from
-    ``trusted``: a fix of the reviewers' findings, or one the supervisor or the coordinator
-    asked, gives none. Two fixes that answer one round give none either: the second ran on the
+    ``trusted``: a fix of the reviewers' findings, or one the supervisor asked, gives none. Two fixes that answer one round give none either: the second ran on the
     head of the first, which no review approved. ``()`` otherwise."""
     answering = [f for f in fixes if f.get('round') == number]
     if not answering or not all(isinstance(f.get('requests'), list) and f['requests']
