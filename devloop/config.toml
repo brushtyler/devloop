@@ -286,6 +286,14 @@ interval = 15
 # [direction]
 # issue = 123
 
+# The reader user of to-operator/ of the mailbox between the roles (issue #955, ADR 0013, point
+# 8): besides root, this system user reads and archives its messages with ops/host/mailbox.sh
+# (list, show, done), and nothing else. setup-supervisor.sh publishes it in the mailbox and gives
+# it its ACLs. Without it to-operator/ stays root's. Which user is the operator's choice (local
+# overlay only).
+# [mailbox]
+# operator_reader = "control-plane"
+
 # The CI of a new head (issue #263). With local_tests other than "full", a PR in agent:review
 # whose head has no CI yet is not reviewed for grace_minutes after its push (the dispatcher's own
 # push, else the commit date): GitHub may not have registered the CI yet. After that the full

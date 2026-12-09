@@ -2838,6 +2838,107 @@ prima e `--replace-newer` ([Le versioni dei file condivisi
 dell'host](#le-versioni-dei-file-condivisi-dellhost-916)), e il pin della versione di prima. Le
 sessioni dei ruoli restano come sono; dopo un riavvio si riaprono di nuovo a mano.
 
+## L'utente lettore di to-operator/ (#955)
+
+Il passo sull'host di #955 (ADR 0013, punto 8): oltre all'operatore, come root, legge e archivia i
+messaggi di `to-operator/` della casella un **utente lettore**, quello che l'operatore indica
+nell'overlay del progetto con `[mailbox] operator_reader` (l'utente del piano di controllo). Con
+`ops/host/mailbox.sh` quell'utente usa `list`, `show` e `done` di `to-operator/`, e nient'altro: non
+scrive nelle caselle, non usa `read` né `prune` e non entra in `to-supervisor/` né in
+`to-coordinator/`; ogni altro utente resta rifiutato. Senza la chiave nulla cambia:
+`to-operator/` resta di root.
+
+L'utente lettore non legge l'overlay, che ha i segreti del progetto: `setup-supervisor.sh`, come
+root, scrive il suo nome in `$COORDINATION_DIR/operator-reader` (di root, 644), che `mailbox.sh`
+legge al posto dell'overlay, e gli dà le ACL sulla casella: l'attraversamento di
+`$COORDINATION_DIR` (`--x`), `rwx` su `to-operator/`, `-wx` su `to-operator/done/` e la lettura
+dei messaggi, anche futuri (`d:u:<utente>:r--`, e `r--` su quelli già presenti). Niente gruppo
+della casella, niente sudoers. Un utente lettore tolto dall'overlay, o cambiato, perde il file e
+le sue ACL alla prossima esecuzione dello script.
+
+Servono quindi le copie di root di `ops/` del supervisore con `mailbox.sh` e `lib.sh` nuovi, per
+ogni progetto, e, solo dove l'operatore lo vuole, la chiave nell'overlay. La chiave si scrive
+dopo il pin: devloop la valida all'avvio, e una copia di prima la rifiuta come chiave sconosciuta.
+L'utente lettore è dell'operatore (o del piano di controllo): lo crea lui, e l'agent dell'host non
+lo sceglie né lo crea. devloop mergia la PR di #955 come le altre, ma non fa il pin automatico di
+quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #955), **per ogni progetto
+dell'host** con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF`
+al tag successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **il loop fermo**: `systemctl stop <SERVICE_NAME>`. Le sessioni dei ruoli restano;
+
+2. **le copie di root di `ops/`**, prima con `--dry-run`: le azioni nuove sono la copia di
+   `lib.sh` e di `host/mailbox.sh` in `SUPERVISOR_OPS_DIR` (e nelle altre copie di root che li
+   hanno), e nel passo *Utente lettore di to-operator/* la riga `ok: nessun utente lettore di
+   to-operator/ …`. Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde
+   ai parametri, o che l'overlay ha già la chiave: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+   Con il coordinatore, anche `setup-coordinator.sh`, che aggiorna la sua copia:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+3. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop pin origin/main` (con più progetti
+   `devloop --project <progetto> pin origin/main`). Il pin a mano fa riprendere il pin automatico;
+
+4. **l'utente lettore, solo se l'operatore lo ha indicato** per questo progetto, con il nome
+   dell'utente, che esiste già sull'host (`id <utente>`). Senza un'indicazione dell'operatore si
+   salta al passo 5: l'agent dell'host non aggiunge la chiave da sé. Nell'overlay dello
+   `state_dir` (`config.local.toml`), una copia di sicurezza in `<lavoro>`, poi la tabella:
+
+   ```toml
+   [mailbox]
+   operator_reader = "<utente>"
+   ```
+
+   e di nuovo lo script del supervisore, prima con `--dry-run`: le azioni nuove, nel passo
+   *Utente lettore di to-operator/*, sono la scrittura di `$COORDINATION_DIR/operator-reader` con
+   il nome, `setfacl -m u:<utente>:--x` su `$COORDINATION_DIR`, `u:<utente>:rwx` e
+   `d:u:<utente>:r--` su `to-operator/`, `u:<utente>:-wx` su `to-operator/done/` e
+   `u:<utente>:r--` sui messaggi già in `to-operator/`. Una riga `ATTENZIONE` (l'overlay non si
+   legge, l'utente non esiste o è di devloop o di un ruolo) vuol dire che nulla è cambiato: ci si
+   ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+5. **l'avvio e la verifica**: `systemctl start <SERVICE_NAME>`; `systemctl is-active
+   <SERVICE_NAME>` deve dire `active` (con la chiave sbagliata devloop non parte, e `run.log` dice
+   perché). Poi nessun `ERRORE`, e nelle copie di root le righe `ok: …/host/mailbox.sh coincide con
+   …` e `ok: …/lib.sh coincide con …`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+**La prova**, con l'utente lettore: `sudo -u <utente> bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh
+list` elenca i messaggi di `to-operator/` (o dice `nessun messaggio da leggere in to-operator/`), e
+`sudo -u <utente> bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh list --box supervisor` è rifiutato
+(`l'utente lettore legge e archivia solo to-operator/`); un altro utente, per esempio `sudo -u
+nobody bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh list`, è rifiutato (`va eseguito come …`).
+L'archiviazione si prova solo su un messaggio che l'operatore ha già letto: `sudo -u <utente> bash
+<SUPERVISOR_OPS_DIR>/host/mailbox.sh done <id>` lo sposta in `to-operator/done/`.
+
+**Rollback**: senza la chiave nell'overlay, `setup-supervisor.sh` toglie il file e le ACL
+dell'utente lettore di prima (`setfacl -x`); poi il passo 2 dal checkout della versione di prima
+rimette le copie di prima, e il pin della versione di prima il codice di prima. La chiave va tolta
+prima di quel pin: una copia di prima non la conosce, e devloop non partirebbe.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

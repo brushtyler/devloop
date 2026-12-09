@@ -10,7 +10,10 @@
 #   mailbox.sh [--params FILE] prune         (solo root: le done/ delle tre caselle)
 #
 # Chi lo esegue si riconosce dall'utente: SUPERVISOR_USER è il supervisore, COORDINATOR_USER il
-# coordinatore, root l'operatore o l'agent dell'host; nessun altro.
+# coordinatore, root l'operatore o l'agent dell'host, e l'utente lettore di to-operator/ (#955,
+# ADR 0013, punto 8) quello che nomina COORDINATION_DIR/operator-reader, che setup-supervisor.sh
+# scrive da [mailbox] operator_reader dell'overlay (un file di root, non un link); nessun altro.
+# Senza quel file non c'è utente lettore, e to-operator/ resta di root.
 #
 # - send: il testo da stdin o da --file, pubblicato come lo pubblicavano i runbook a mano: un file
 #   temporaneo che comincia con "." nella casella, 640 del gruppo COORDINATION_GROUP, poi una
@@ -29,7 +32,10 @@
 #   ciascuno solo dopo averlo scritto per intero sullo stdout: se lo stdout non si scrive, o il
 #   file supera il limite di un messaggio (256 KiB, riga di testa compresa: send non ne pubblica
 #   di più grandi), il messaggio resta da leggere e read esce con 1. Un ruolo non legge
-#   to-operator/ (#663): list, show e read di quella casella sono rifiutati a chi non è root.
+#   to-operator/ (#663): list, show, done e read di quella casella sono rifiutati a chi non è root.
+# - L'utente lettore di to-operator/ (#955): list, show e done, solo su to-operator/ (la casella
+#   di default per lui), come un ruolo sulla propria: legge, agisce, poi archivia con done. Non
+#   scrive nelle caselle, non usa read né prune, e non entra nelle caselle dei ruoli.
 # - La provenienza: list, show e read dicono il proprietario del file (stat), cioè chi l'ha
 #   scritto davvero; la riga di testa è solo testo, e non se ne fidano.
 # - prune: solo root, toglie dalle done/ delle tre caselle i messaggi più vecchi di
@@ -59,7 +65,7 @@ usage() {
     say "  prune             solo root: toglie dalle done/ i messaggi più vecchi di MAILBOX_DONE_DAYS giorni"
     say
     say '  --params FILE     i parametri (default: params.env accanto a questa copia)'
-    say '  --box RUOLO       la casella (default: la propria; per root, operator)'
+    say '  --box RUOLO       la casella (default: la propria; per root e per il lettore, operator)'
 }
 
 bad_usage() {
@@ -125,15 +131,37 @@ done
 
 ops_load_params
 
+# operator_reader: l'utente lettore di to-operator/ (#955), il nome nella prima riga di
+# COORDINATION_DIR/COORDINATION_OPERATOR_READER, se il file è regolare, non un link, di root (o di
+# chi lo esegue, come le directory della casella) e il nome è di un utente diverso da root. Nulla,
+# e 1, altrimenti: senza il file non c'è utente lettore.
+operator_reader() {
+    local file=$COORDINATION_DIR/$COORDINATION_OPERATOR_READER owner name=''
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    owner=$(stat -c %u -- "$file" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] || [ "$owner" = "$EUID" ] || return 1
+    IFS= read -r name <"$file" 2>/dev/null || [ -n "$name" ] || return 1
+    [[ $name =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$name" != root ] || return 1
+    printf '%s\n' "$name"
+}
+
 # Chi lo esegue, dall'utente: il ruolo, la sua casella e il nome nella riga di testa.
 if [ "$(id -u)" = 0 ]; then
     ME=root
     ME_NAME="root (l'operatore o l'agent dell'host)"
 else
-    case $(id -un) in
+    me=$(id -un)
+    case $me in
         "$SUPERVISOR_USER") ME=supervisor ME_NAME=supervisore ;;
         "$COORDINATOR_USER") ME=coordinator ME_NAME=coordinatore ;;
-        *) die "va eseguito come $SUPERVISOR_USER (il supervisore), $COORDINATOR_USER (il coordinatore) o root" ;;
+        *)
+            if reader=$(operator_reader) && [ "$reader" = "$me" ]; then
+                ME=reader
+                ME_NAME="l'utente lettore di to-operator/"
+            else
+                die "va eseguito come $SUPERVISOR_USER (il supervisore), $COORDINATOR_USER (il coordinatore), root o l'utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955)"
+            fi
+            ;;
     esac
 fi
 
@@ -146,13 +174,21 @@ fi
 # Le regole di chi scrive e legge quale casella (i runbook dei ruoli; #663 per to-operator/).
 case $COMMAND in
     send)
+        [ "$ME" != reader ] \
+            || die "l'utente lettore di to-operator/ non scrive nelle caselle: legge e archivia to-operator/ (#955)"
         [ "$TO" != "$ME" ] || die "un ruolo non scrive nella propria casella: to-$TO/ è la tua"
         ;;
     list | show | done)
         if [ -z "$BOX" ]; then
-            [ "$ME" = root ] && BOX=operator || BOX=$ME
+            case $ME in
+                root | reader) BOX=operator ;;
+                *) BOX=$ME ;;
+            esac
         fi
-        if [ "$ME" != root ]; then
+        if [ "$ME" = reader ]; then
+            [ "$BOX" = operator ] \
+                || die "l'utente lettore legge e archivia solo to-operator/: to-$BOX/ è di un ruolo (#955)"
+        elif [ "$ME" != root ]; then
             [ "$BOX" != operator ] \
                 || die "to-operator/ la legge solo l'operatore, come root: un ruolo non la legge (#663)"
             [ "$COMMAND" = list ] || [ "$BOX" = "$ME" ] \
@@ -219,17 +255,24 @@ def fail(message):
     raise Refused(message)
 
 
-def opendir(name, parent=None, label=None):
-    """La directory NAME (in PARENT), senza seguire un link, di root o di chi esegue."""
+def opendir(name, parent=None, label=None, path=False):
+    """La directory NAME (in PARENT), senza seguire un link, di root o di chi esegue. Con PATH
+    un descrittore O_PATH, per una directory che si attraversa o in cui si sposta un file per
+    nome, senza elencarla: basta il permesso x, come all'utente lettore di to-operator/ (#955)
+    su COORDINATION_DIR (--x) e su to-operator/done/ (-wx)."""
     label = label or name
+    mode = os.O_PATH if path else os.O_RDONLY
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW, dir_fd=parent)
+        fd = os.open(name, mode | os.O_DIRECTORY | NOFOLLOW, dir_fd=parent)
     except OSError as exc:
         fail(f'{label} non si apre come directory ({exc.strerror})')
-    owner = os.fstat(fd).st_uid
-    if owner not in (0, os.geteuid()):
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
         os.close(fd)
-        fail(f'{label} è di {user(owner)}, non di root: niente fatto')
+        fail(f'{label} non si apre come directory (non è una directory)')
+    if st.st_uid not in (0, os.geteuid()):
+        os.close(fd)
+        fail(f'{label} è di {user(st.st_uid)}, non di root: niente fatto')
     return fd
 
 
@@ -246,7 +289,7 @@ def when(st):
 
 
 def box_fd(box):
-    root = opendir(ROOT, label=ROOT)
+    root = opendir(ROOT, label=ROOT, path=True)
     fd = opendir(box, root, f'{ROOT}/{box}')
     os.close(root)
     return fd
@@ -292,7 +335,7 @@ def read_message(fd, name, box):
 
 
 def move_done(fd, name, box):
-    done = opendir('done', fd, f'{box}/done')
+    done = opendir('done', fd, f'{box}/done', path=True)
     try:
         os.stat(name, dir_fd=done, follow_symlinks=False)
     except FileNotFoundError:

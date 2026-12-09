@@ -88,6 +88,11 @@ COORDINATION_BOXES='to-coordinator to-supervisor'
 # Non è fra COORDINATION_BOXES: il watchdog dei ruoli ci scrive solo l'avviso all'operatore
 # (#744), senza elencarla (watchdog_acls).
 COORDINATION_OPERATOR_BOX=to-operator
+# L'utente lettore di to-operator/ (#955, ADR 0013, punto 8): COORDINATION_DIR/operator-reader, di
+# root, il nome dell'utente di [mailbox] operator_reader dell'overlay, che setup-supervisor.sh vi
+# pubblica (ensure_operator_reader) e mailbox.sh legge al posto dell'overlay. Senza il file,
+# to-operator/ resta di root.
+COORDINATION_OPERATOR_READER=operator-reader
 # I battiti dei ruoli (#602): COORDINATION_DIR/heartbeat/<ruolo>, che role-wait.sh scrive a ogni
 # avvio e il watchdog dei ruoli legge; la directory è come le caselle, senza done/.
 COORDINATION_HEARTBEAT=heartbeat
@@ -2429,6 +2434,133 @@ ensure_dir_acl() {
     else
         [ -z "$entry" ] || warn "ACL attuale $entry su $dir: la riporto a $perms"
         run setfacl -m "u:$user:$perms" "$dir"
+    fi
+}
+
+# overlay_operator_reader FILE: [mailbox] operator_reader dell'overlay FILE (#955), o una riga
+# vuota senza la chiave. Nulla, e 1, se FILE manca o non si legge, o il valore non è il nome di
+# un utente diverso da root (lo stesso controllo di parse_mailbox di devloop/config.py).
+overlay_operator_reader() {
+    [ -f "$1" ] && python3 -I -B - "$1" <<'EOF'
+import re, sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        data = tomllib.load(fh)
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(1)
+table = data.get('mailbox', {})
+if not isinstance(table, dict):
+    sys.exit(1)
+if 'operator_reader' not in table:
+    print('')
+    sys.exit(0)
+value = table['operator_reader']
+if (not isinstance(value, str) or value == 'root'
+        or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', value, re.ASCII)):
+    sys.exit(1)
+print(value)
+EOF
+}
+
+# operator_reader_acls USER: le ACL dell'utente lettore USER di to-operator/ (#955), una
+# "<directory> <permessi>" per riga, come watchdog_acls: l'attraversamento di COORDINATION_DIR,
+# rwx su to-operator/ (elenca i messaggi, li legge per nome e li sposta) e -wx su
+# to-operator/done/ (vi sposta i messaggi, senza elencarla).
+operator_reader_acls() {
+    local box=$COORDINATION_DIR/$COORDINATION_OPERATOR_BOX
+    printf '%s --x\n' "$COORDINATION_DIR"
+    printf '%s rwx\n' "$box"
+    printf '%s -wx\n' "$box/done"
+}
+
+# ensure_operator_reader: l'utente lettore di to-operator/ (#955, ADR 0013, punto 8), da
+# [mailbox] operator_reader dell'overlay dello state_dir. Con la chiave: il suo nome in
+# COORDINATION_DIR/COORDINATION_OPERATOR_READER, di root, 644, che mailbox.sh legge al posto
+# dell'overlay (l'utente lettore non legge l'overlay, che ha i segreti del progetto), le ACL di
+# operator_reader_acls e la lettura dei messaggi di to-operator/, anche futuri (d:u:UTENTE:r--).
+# Senza la chiave nulla cambia: niente file e niente ACL. Un utente lettore di prima, diverso da
+# quello dell'overlay o tolto, perde il file e le sue ACL. Un overlay che non si legge, o un
+# utente che non esiste o che è di devloop o di un ruolo, è un avviso, e nulla cambia.
+ensure_operator_reader() {
+    local overlay=$STATE_PATH/config.local.toml box=$COORDINATION_DIR/$COORDINATION_OPERATOR_BOX
+    local file=$COORDINATION_DIR/$COORDINATION_OPERATOR_READER reader old='' dir perms msg tmp
+    local entries
+    if ! reader=$(overlay_operator_reader "$overlay"); then
+        warn "non leggo [mailbox] operator_reader dell'overlay $overlay, o non è il nome di un utente: l'utente lettore di to-operator/ resta com'è (#955)"
+        return 0
+    fi
+    case $reader in
+        '') ;;
+        "$DEVLOOP_USER" | "$SUPERVISOR_USER" | "$COORDINATOR_USER" | "$WATCHDOG_USER")
+            warn "[mailbox] operator_reader dell'overlay è $reader, un utente di devloop o di un ruolo: l'utente lettore di to-operator/ è un altro (#955); niente cambiato"
+            return 0
+            ;;
+        *)
+            if ! user_exists "$reader"; then
+                warn "l'utente lettore di to-operator/ $reader ([mailbox] operator_reader dell'overlay) non esiste: crearlo, poi rieseguire questo script (#955); niente cambiato"
+                return 0
+            fi
+            ;;
+    esac
+    if [ -L "$file" ] || { [ -e "$file" ] && ! [ -f "$file" ]; }; then
+        die "$file non è un file: rimuoverlo, poi rieseguire questo script (#955)"
+    fi
+    if [ -f "$file" ]; then
+        IFS= read -r old <"$file" || true
+    fi
+    # L'utente lettore di prima, se non è più quello dell'overlay: il file, poi le sue ACL.
+    if [ -n "$old" ] && [ "$old" != "$reader" ]; then
+        run rm -f "$file"
+        if user_exists "$old"; then
+            while read -r dir perms; do
+                [ -d "$dir" ] && ! [ -L "$dir" ] || continue
+                run setfacl -x "u:$old" "$dir" || warn "non tolgo l'ACL di $old da $dir"
+            done < <(operator_reader_acls)
+            if [ -d "$box" ] && ! [ -L "$box" ]; then
+                run setfacl -x "d:u:$old" "$box" || warn "non tolgo l'ACL di default di $old da $box"
+                for msg in "$box"/*; do
+                    [ -f "$msg" ] && ! [ -L "$msg" ] || continue
+                    run setfacl -x "u:$old" "$msg" || warn "non tolgo l'ACL di $old da $msg"
+                done
+            fi
+        fi
+        say "  + l'utente lettore di to-operator/ non è più $old (#955)"
+        old=''
+    fi
+    if [ -z "$reader" ]; then
+        ok "nessun utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay): la legge solo root"
+        return 0
+    fi
+    if [ "$old" = "$reader" ]; then
+        ok "$file nomina già l'utente lettore $reader"
+    elif [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] scriverebbe $file (mode 644, di root): $reader"
+    else
+        tmp=$(mktemp "$COORDINATION_DIR/.$COORDINATION_OPERATOR_READER.XXXXXX") \
+            || die "non scrivo $file: mktemp non riesce"
+        if printf '%s\n' "$reader" >"$tmp" && chown root:root "$tmp" && chmod 644 "$tmp" \
+            && mv -f "$tmp" "$file"; then
+            say "  + l'utente lettore di to-operator/ in $file: $reader"
+        else
+            rm -f "$tmp"
+            die "non scrivo $file: setup interrotto"
+        fi
+    fi
+    while read -r dir perms; do
+        ensure_dir_acl "$reader" "$dir" "$perms"
+    done < <(operator_reader_acls)
+    if [ -d "$box" ] && ! [ -L "$box" ]; then
+        # getfacl può aggiungere alle righe un commento #effective.
+        entries=$(getfacl -p --omit-header "$box" 2>/dev/null | sed 's/[[:space:]].*//' || true)
+        if grep -qx "default:user:$reader:r--" <<<"$entries"; then
+            ok "ACL presente: default:user:$reader:r-- su $box"
+        else
+            run setfacl -m "d:u:$reader:r--" "$box"
+        fi
+        for msg in "$box"/*; do
+            [ -f "$msg" ] && ! [ -L "$msg" ] || continue
+            ensure_read_acl "$reader" "$msg"
+        done
     fi
 }
 
