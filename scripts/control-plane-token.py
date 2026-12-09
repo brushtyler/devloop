@@ -54,15 +54,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The root of this clone on the import path before the imports of devloop, in a statement that
+# keeps them at the top of the module (pycodestyle E402 counts no ``if`` block as code).
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from devloop.apps import CONTROL_PLANE, AppAuth, check_role_app, find_key
+from devloop.config import DEFAULT_CONFIG, ConfigError, apply_overlay, parse_config, read_toml
+from devloop.redact import allow_option, publication_check
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from devloop.apps import CONTROL_PLANE, AppAuth, check_role_app, find_key  # noqa: E402
-from devloop.config import (DEFAULT_CONFIG, ConfigError, apply_overlay, parse_config,  # noqa: E402
-                            read_toml)
-from devloop.redact import allow_option, publication_check  # noqa: E402
-
 NAME = 'control-plane-token'
 DEFAULT = {'issues': 'write', 'pull_requests': 'write'}
 # The permissions of ops/github/control-plane.json, none above its level (ADR 0013, point 2):
