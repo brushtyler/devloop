@@ -258,7 +258,9 @@ operator's, in the local overlay only: `max_merges_per_day_until` in the install
 <N> <until> <reason>` of a trusted user on `[report] issue` adds `N` until its expiry, at most 7
 days after the command, and never takes the cap in force beyond 30. `merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
-`devloop/supervision.py`, whose paths a delegated merge never touches. A value that is not a
+`devloop/supervision.py`, whose paths a delegated merge touches only for a PR faithful to a
+decision of the operator (#944, ADR 0013, point 1b), and never in the files of the delegations
+(`DELEGATION_PATHS` and `devloop/supervision.py`). A value that is not a
 whole number from 0 (from 1 for the `capacity_` keys) to its cap, a `rounds`, `retry_own_prs`,
 `budget`, `capacity` or `merge` that is not a boolean, a `merge_trust_paths` that is not a list
 of paths, `capacity` on without `[report] issue`, `merge` on without

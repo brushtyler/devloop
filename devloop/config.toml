@@ -380,7 +380,8 @@ enabled = false
 # the supervisor on a ready PR whose merge is the operator's (operator_merge) merges it with the
 # merger's app, only when every condition holds on sha (its head, approved by the quorum with no
 # trust_policy, no open finding, CI green, an advisory review ok or dubbi, no host_step, no path of
-# the trust rule nor of the delegations, under docs/adr/ only added lines that link a comment of
+# the delegations, a path of the trust rule only with the advisory review ok and no change of the
+# "Trust policy" section of the prompts, under docs/adr/ only added lines that link a comment of
 # a trusted user); it needs review_policy.advisory_reviewer. The cap of the code is 10 per UTC
 # day, one for every merge of the supervisor, outside max_grants_per_day. Under the rule of the
 # caps of ADR 0013 (issue #941) max_merges_per_day lowers it with no expiry; only the operator

@@ -2617,15 +2617,30 @@ read), the command is refused, the answer says why, and the PR stays with the op
   root stays the operator's;
 - the PR declares no [actions of the operator](#operator-steps) (`operator_step`) that a trusted
   user has not confirmed;
-- the diff touches no file of the trust rule: `AGENTS.md`, `CLAUDE.md`,
+- the diff touches no file where the delegations, their caps, `operator_only_paths` and the
+  merge conditions are set and applied: `devloop/config.py`, `devloop/config.toml`,
+  `devloop/dispatch_merge.py`, `devloop/dispatch_supervision.py` (`DELEGATION_PATHS`), and
+  `devloop/supervision.py`, which holds these lists and the caps. devloop cannot tell from the
+  diff whether a change there touches them, so it refuses every one, even from a faithful PR
+  (ADR 0013, point 1b, limit 2);
+- the diff touches a file of the trust rule only when the PR is **faithful** to a decision of
+  the operator (#944, [ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
+  point 1b, I (a)). The files of the trust rule are `AGENTS.md`, `CLAUDE.md`,
   `devloop/prompts/review.md`, `devloop/prompts/advisory.md`, `devloop/prompts/preflight.md`,
-  `devloop/policy.py`, `devloop/supervision.py` (which holds this list), `devloop/context.py`,
+  `devloop/policy.py`, `devloop/supervision.py` (excluded above), `devloop/context.py`,
   `ops/host/devloop/project.toml` (`TRUST_RULE_PATHS`, a constant of the code that
-  `[delegations] merge_trust_paths` may only lengthen), nor a file where the delegations, their
-  caps, `operator_only_paths` and the merge conditions are set and applied: `devloop/config.py`,
-  `devloop/config.toml`, `devloop/dispatch_merge.py`, `devloop/dispatch_supervision.py`
-  (`DELEGATION_PATHS`). devloop cannot tell from the diff whether a change there touches them,
-  so it refuses every one;
+  `[delegations] merge_trust_paths` may only lengthen: a path it adds is one of the rule, and
+  follows the same condition). A PR is faithful when each reviewer of the quorum has
+  `operator_reason` `none` or `decision`, never `trust_policy` (the condition above), and the
+  advisory review of `<sha>` has the opinion `ok`: `dubbi` is enough for any other PR, not for
+  one on the trust rule. Even a faithful PR may not change the "Trust policy" section of
+  `devloop/prompts/review.md`, `devloop/prompts/advisory.md` or `devloop/prompts/preflight.md`,
+  the rule itself: devloop compares that section between the merge base and `<sha>`, and a
+  change of it, a prompt removed or one that cannot be read refuses the merge. The other limits
+  of point 1b are the conditions of this list that hold for every PR: the files of the
+  delegations stay excluded, the paths of `operator_only_paths` (`AGENTS.md` and `CLAUDE.md`
+  always, as instruction files of the agent CLIs) stay the operator's, after a conclave the
+  merge stays human, and one daily cap of 10 counts every merge of the supervisor;
 - the work of the PR did not restart after a [conclave](#after-a-unanimous-decision), and the
   [merge mode](#merge-modes) of the PR without its paths under `docs/adr/` is `"auto"`: any other
   operator-only path, or a level overridden to `"off"` or `"strict"`, stays the operator's;
@@ -2646,6 +2661,10 @@ read), the command is refused, the answer says why, and the PR stays with the op
 - no `/devloop hold` of the supervisor or of a trusted user was written after the command: a
   trusted user cancels a command still waiting this way;
 - the daily cap of the delegated merges is not reached.
+
+So two cases stay the operator's whatever the PR touches (ADR 0013, point 1b): a PR that
+approves an ADR (a new file under `docs/adr/`), and a merge against a negative verdict, a latest
+round that does not approve `<sha>` or an advisory review `contrario`.
 
 With every condition true devloop merges the PR with the merger's app, as an automatic merge:
 the same `merged` record, with the command, its author, its comment and its reason in
