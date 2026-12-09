@@ -1467,7 +1467,8 @@ votes with the same command, under the same checks; the vote is recorded as the 
 supervisor never votes in place of a member: a `/devloop vote` of its identity is refused, with
 the reason ("the substitute vote is the operator's"), and listed in the comment. A
 `/devloop vote` of anyone else, an agent's app included, is ignored and only logged. The wait
-itself still opens only with `[roles.coordinator]`.
+opens with or without `[roles.coordinator]`: the operator's vote needs no coordinator, and
+without one only the operator votes.
 
 - **The proposer is never substituted**: when the agent that stopped fails, the conclave ends
   `BLOCKED` as before.
@@ -1483,7 +1484,8 @@ itself still opens only with `[roles.coordinator]`.
   models).
 - **The operator's [veto](#veto)** annuls a decision taken with a substitute vote as any other.
 
-Without `[roles.coordinator]` a failed voter is missing at once, as before.
+Without `[roles.coordinator]` a failed voter waits all the same, for the operator's vote (#945);
+past the deadline it is missing, as before.
 
 **Record.** The dispatcher publishes one comment with its own identity on the issue or PR of the
 block, with the proposal, the votes with their reasons and the outcome, and a `conclave` marker

@@ -31,7 +31,8 @@ that fails leaves it to the operator. Past the deadline the vote is missing
 
 Since #945 (ADR 0013, point 1) the substitute vote is the operator's: a trusted user in person
 votes with the same command, recorded with ``role: operator`` in ``substitute`` and the profile
-``OPERATOR_KIND``; the supervisor's identity never votes in place of a member.
+``OPERATOR_KIND``; the supervisor's identity never votes in place of a member. The wait opens
+with or without ``[roles.coordinator]``: the operator's vote needs no coordinator.
 """
 
 import hashlib
@@ -207,8 +208,8 @@ def substitute_vote(record):
 
 
 def await_substitute(record, index, reason, deadline, conclave, after, language=ENGLISH):
-    """``record`` whose voter ``index`` failed for ``reason``, with a coordinator: the vote
-    waits for the coordinator's substitute vote until ``deadline`` (ISO 8601, UTC), on the
+    """``record`` whose voter ``index`` failed for ``reason``: the vote waits for the
+    substitute vote, the operator's or the coordinator's (#945), until ``deadline`` (ISO 8601, UTC), on the
     conclave of comment ``conclave``; ``after`` is the latest comment id read before the wait,
     so that only a command written later counts. One substitute vote per conclave: when a
     member is already substituted, or waits, this vote is missing, and so is the waiting one;
@@ -594,7 +595,8 @@ TEXTS = Catalog(
                                  'place of `{agent}`, unavailable: {why})'),
         'outcome': '### Outcome',
         'awaiting': ('Conclave waiting for the substitute vote in place of `{member}`, until '
-                     '{deadline} (UTC). The operator in person, or the coordinator, votes with '
+                     '{deadline} (UTC). The operator in person (or the coordinator, with '
+                     '`[roles.coordinator]`) votes with '
                      '`{command} {conclave} {hash} APPROVE|BLOCK|RESERVED <reason>` as the first '
                      'line of a comment; without a vote by the deadline the block stays with '
                      'the operator.'),
@@ -689,7 +691,8 @@ TEXTS = Catalog(
                                  'posto di `{agent}`, indisponibile: {why})'),
         'outcome': '### Esito',
         'awaiting': ('Conclave in attesa del voto sostitutivo al posto di `{member}`, fino a '
-                     '{deadline} (UTC). L\'operatore di persona, o il coordinatore, vota con '
+                     '{deadline} (UTC). L\'operatore di persona (o il coordinatore, con '
+                     '`[roles.coordinator]`) vota con '
                      '`{command} {conclave} {hash} APPROVE|BLOCK|RESERVED <motivo>` come prima '
                      'riga di un commento; senza un voto entro la scadenza il blocco resta '
                      'all\'operatore.'),

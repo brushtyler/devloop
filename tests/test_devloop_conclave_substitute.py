@@ -40,6 +40,8 @@ SUPERVISOR_ACTOR = config.SupervisorActor('claude-supervisor', 'claude', 'anthro
                                           'claude-opus-5-5')
 SUPERVISED = dataclasses.replace(COORDINATED, supervisor=SUPERVISOR_ACTOR.name,
                                  supervisor_actor=SUPERVISOR_ACTOR)
+# The same without ``[roles.coordinator]``: the operator's vote needs no coordinator (#945).
+SUPERVISED_ONLY = dataclasses.replace(SUPERVISED, coordinator=None)
 SUPERVISOR_APP = 'brushtyler-devloop-supervisor[bot]'
 OPERATOR = 'brushtyler'
 NOW = 1_800_000_000
@@ -113,11 +115,21 @@ class WaitTests(SubstituteBase):
         self.assertEqual(record['votes'][0]['state'], conclave.MISSING)
         self.assertFalse(self.due())
 
-    def test_without_a_coordinator_a_failed_voter_is_missing_as_today(self):
+    def test_without_a_coordinator_a_failed_voter_waits_for_the_operator(self):
+        # The substitute vote is the operator's (#945, ADR 0013, point 1): the wait needs no
+        # coordinator, and without a vote by the deadline it closes as before.
         self.cfg = CCFG
         record = self.start(proposal(), UNAVAILABLE, vote())
+        self.assertEqual(record['outcome'], '')
+        self.assertEqual(record['votes'][0]['state'], conclave.WAITING)
+        self.assertEqual((record['substitute']['state'], record['substitute']['deadline']),
+                         ('waiting', iso(NOW + TIMEOUT)))
+        self.assertFalse(self.due())
+        self.now = NOW + TIMEOUT
+        self.run_conclave(times=1)
+        record = self.record()
         self.assertEqual(record['outcome'], conclave.BLOCKED)
-        self.assertNotIn('substitute', record)
+        self.assertEqual(record['votes'][0]['state'], conclave.MISSING)
 
     def test_the_proposer_is_never_substituted(self):
         record = self.start(agents.AgentError('claude crashed'))
@@ -350,8 +362,8 @@ class OperatorTests(SubstituteBase):
 
     def test_the_awaiting_text_names_the_operator(self):
         self.start(proposal(), UNAVAILABLE, vote())
-        self.assertIn('L\'operatore di persona, o il coordinatore, vota con',
-                      ' '.join(self.body().split()))
+        self.assertIn('L\'operatore di persona (o il coordinatore, con `[roles.coordinator]`) '
+                      'vota con', ' '.join(self.body().split()))
 
     def test_the_daily_summary_lists_the_operators_vote(self):
         record = RecordTests().waiting()
@@ -366,6 +378,19 @@ class OperatorTests(SubstituteBase):
                                  'Italian').summary(day)
         self.assertEqual(summary.substitutes,
                          [('10:30', 12, 'agy', OPERATOR, 'operatore, di persona', 'BLOCK')])
+
+
+class OperatorWithoutCoordinatorTests(OperatorTests):
+    """The same, without ``[roles.coordinator]``: the operator's vote needs no coordinator, and
+    the supervisor's is refused all the same (#945, ADR 0013, point 1)."""
+
+    cfg = SUPERVISED_ONLY
+
+    def test_the_configuration_has_no_coordinator(self):
+        self.make()
+        self.assertIsNone(self.d.cfg.coordinator)
+        self.assertIsNone(self.d._coordinator_login())
+        self.assertEqual(self.d._supervisor_login(), SUPERVISOR_APP)
 
 
 class TwoMissingTests(SubstituteBase):

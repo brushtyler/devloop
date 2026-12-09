@@ -49,8 +49,8 @@ without a role, never an implementer key (#499); anything else stops devloop
 at startup. Their fallback models are checked when each call runs: one whose tuple coincides with
 another member's is not used. `conclave_substitute_timeout_seconds` (an integer of at least 1,
 default 7200, in the local overlay) is how long a conclave waits, from the first unavailability
-of a voter, for the substitute vote of the coordinator or of the operator in person (#945); it
-counts only with `[roles.coordinator]`
+of a voter, for the substitute vote of the operator in person or, with `[roles.coordinator]`,
+of the coordinator (#945): the wait opens with or without a coordinator
 ([Substitute vote of the coordinator](guide.md#conclave-on-a-block), #605). The prompts of
 `implement`, `fix` and `review`
 (`devloop/prompts/`) end with `$conclave`: the verified resolution of the latest `UNANIMOUS`

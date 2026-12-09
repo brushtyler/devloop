@@ -24,7 +24,7 @@ coordinator's substitute vote (``_conclave_substitute``), until
 a command of the coordinator's identity, or once the deadline passed (``_substitute_due``).
 Since #945 (ADR 0013, point 1: the substitute vote is the operator's) a trusted user in person
 votes in the same way, and the supervisor's identity never does: its command is refused and
-recorded, with the reason.
+recorded, with the reason. The wait opens with or without ``[roles.coordinator]``.
 
 Pure logic, the record and its rendering are in :mod:`devloop.conclave`.
 """
@@ -452,9 +452,9 @@ class ConclaveMixin:
     def _conclave_call(self, number, pr, record, comment, which, context, details, after=0):
         """Run call ``which`` (``'proposal'`` or a voter's index) of ``record``: a read-only
         turn in a disposable checkout of the block's commit, recorded as started before it
-        runs. A failure or a timeout of the agent is a missing contribution; with
-        ``[roles.coordinator]`` a voter's waits for the coordinator's substitute vote instead
-        (#605), until ``conclave_substitute_timeout_seconds`` from now, and only a command
+        runs. A failure or a timeout of the agent is a missing contribution; a voter's waits
+        for the substitute vote instead (#605), the operator's or, with ``[roles.coordinator]``,
+        the coordinator's (#945), until ``conclave_substitute_timeout_seconds`` from now, and only a command
         written after comment ``after`` counts. Returns the
         comment id of the record. A call refused by the block on uncertain turns
         (``TurnBlocked``, #362), on a PR whose attempt does not hold (``JournalError``,
@@ -514,16 +514,17 @@ class ConclaveMixin:
                 keep = _worktree_left(exc)
                 why = t('why_failed', error=_short(exc))
                 self.log(f'  conclave: {member["agent"]} failed: {_short(exc)}')
-                if proposal or cfg.coordinator is None:
-                    # The proposer is never substituted (#605), nor any member without a
-                    # coordinator.
+                if proposal:
+                    # The proposer is never substituted (#605).
                     missing(record, which, why, language)
                 else:
+                    # A voter waits for the substitute vote with or without a coordinator: the
+                    # operator's in person needs none (#945, ADR 0013, point 1).
                     deadline = iso(self.clock() + cfg.conclave_substitute_timeout_seconds)
                     await_substitute(record, which, why, deadline, comment, after, language)
                     if waiting_substitute(record) is not None:
-                        self.log(f'  conclave: waiting for the coordinator\'s substitute vote '
-                                 f'until {deadline}')
+                        self.log(f'  conclave: waiting for the substitute vote until '
+                                 f'{deadline}')
             else:
                 # The profile it actually ran with, a fallback model included: the later calls,
                 # on this tick or the next ones, stay distinct from it.
