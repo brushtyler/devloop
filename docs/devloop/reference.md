@@ -2795,7 +2795,7 @@ body published. It covers every visible text: the output of the tests in a `host
 | a role's user, standing alone | `<DEVLOOP_USER>`, `<AGENT_USER>`, ... |
 | the name of the service, alone or in a path or a unit | `$SERVICE_NAME`, e.g. `$SYSTEMD_DIR/$SERVICE_NAME.service` |
 | the unit of a turn, `devloop-turn-<project>-<id>`, alone or in a path | `<unità del turno>`, e.g. `<unità del turno>.service` |
-| the project in the other units of a project (watchdog, sentinel, role boot, maintenance, mailbox prune, failure notices) | `$PROJECT`, e.g. `devloop-role-watchdog@$PROJECT.timer` |
+| the project in the other units of a project (watchdog, sentinel, role boot, role restart, maintenance, mailbox prune, failure notices) | `$PROJECT`, e.g. `devloop-role-watchdog@$PROJECT.timer` |
 | a key file, `<slug>.<date>.private-key.pem` | the role of its app: `<chiave dell'app implementer>` |
 
 - The longest path is replaced first: the `state_dir` lies in devloop's home, and becomes

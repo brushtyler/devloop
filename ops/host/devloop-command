@@ -1,5 +1,5 @@
 #!/bin/bash
-# devloop-shared-version: 2
+# devloop-shared-version: 3
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
@@ -81,6 +81,19 @@
 # non si riprova: il comando dice cosa fare ed esce con 2, l'unità fallisce, e il watchdog dei
 # ruoli lo segnala come prima.
 #
+# role restart (#950): il riavvio periodico delle sessioni dei ruoli, spento per default. Lo
+# esegue, come root, l'unità devloop-role-restart@<progetto>, che il suo timer avvia una volta al
+# giorno all'ora UTC ROLE_RESTART_HOUR (setup-supervisor.sh e setup-coordinator.sh la installano
+# solo con il parametro). Con lo stesso lock dell'host di role boot, salvo la manutenzione, la
+# pausa (anche con i ruoli spenti), un ruolo spento nell'overlay o fermato con role stop, riavvia
+# solo le sessioni aperte dei ruoli a riposo (lo stato rest/<ruolo> con il lock della sua sveglia
+# tenuto, ricontrollato con i processi della sessione fermati, SIGSTOP, fino alla chiusura):
+# chiude la sessione, termina i soli processi attribuibili e la riapre con start-role.sh, che
+# aspetta il primo battito. Un ruolo occupato o con uno stato incerto si rinvia al giorno dopo,
+# senza chiudere la sessione; uno che non riparte non si riprova: esce con 2. Tiene il lock del
+# riavvio del progetto (/run/devloop-role-restart-<progetto>.lock), che pause, maintenance start,
+# role stop e role disable aspettano prima di scrivere il loro blocco.
+#
 # I progetti sono i file params-<progetto>.env della directory dei progetti (params-_default.env
 # per l'installazione senza PROJECT), che setup-devloop.sh scrive da ops/host/devloop-command-project:
 # questo script li legge riga per riga, non li esegue. Senza --project usa il solo progetto
@@ -156,6 +169,10 @@ I ruoli esterni al servizio e la loro CLI (#753), come root:
   devloop [--project NOME] role boot [--operator-uid UID]
                                    le sessioni dei ruoli accesi all'avvio dell'host (#926):
                                    la esegue l'unità devloop-role-boot@<progetto>
+  devloop [--project NOME] role restart [--operator-uid UID]
+                                   il riavvio periodico delle sessioni dei ruoli a riposo
+                                   (#950, spento per default): la esegue l'unità
+                                   devloop-role-restart@<progetto>, una volta al giorno
 
 Le misure temporanee (#838): pause, role stop e role disable registrano la misura nello
 state_dir, con --reason e --until (una data AAAA-MM-GG, l'ultimo giorno, o una condizione
@@ -459,6 +476,37 @@ role_waits() {
     ! flock -n -s "$lock" true 2>/dev/null
 }
 
+# Il lock del riavvio periodico del progetto (#950), di root in ROLE_RESTART_LOCK_DIR: role restart
+# lo tiene dalla lettura dei blocchi dell'operatore alla riapertura delle sessioni; pause,
+# maintenance start, role stop e role disable lo prendono prima di scrivere il loro blocco, e lo
+# tengono fino alla fine. Un blocco non si scrive quindi a metà di un riavvio: o il riavvio lo
+# legge prima di chiudere, o il comando aspetta che il riavvio finisca, e il blocco vale per le
+# sessioni riaperte come per ogni sessione aperta.
+ROLE_RESTART_LOCK_DIR=/run
+# Quanto un comando aspetta, al più, il lock del riavvio: due ruoli, ciascuno con la chiusura e il
+# primo battito della sessione nuova (start-role.sh, 300 secondi per default).
+ROLE_RESTART_WAIT=900
+
+# restart_lock CHI: il lock del riavvio periodico del progetto sul descrittore 8, 600 di root,
+# aspettato al più ROLE_RESTART_WAIT secondi. 1, con il motivo in lock_why, se non lo prende. Il
+# descrittore va chiuso (8>&-) nei processi che sopravvivono al comando, come il server tmux delle
+# sessioni avviate.
+restart_lock() {
+    local lock=$ROLE_RESTART_LOCK_DIR/devloop-role-restart-$project.lock
+    lock_why=''
+    [ -e "$lock" ] || [ -L "$lock" ] || (umask 077 && : >>"$lock") 2>/dev/null
+    if ! [ -f "$lock" ] || [ -L "$lock" ] || ! exec 8>>"$lock"; then
+        lock_why="non apro il lock del riavvio periodico $lock"
+        return 1
+    fi
+    flock -n 8 && return 0
+    printf "devloop: %s: aspetto al più %ss la fine del riavvio periodico delle sessioni dei ruoli del progetto %s, o del comando dell'operatore che le ferma (il lock %s)\n" \
+        "$1" "$ROLE_RESTART_WAIT" "$project" "$lock"
+    flock -w "$ROLE_RESTART_WAIT" 8 && return 0
+    lock_why="il lock del riavvio periodico $lock è ancora tenuto dopo ${ROLE_RESTART_WAIT}s"
+    return 1
+}
+
 # La manutenzione dell'host (#705), come root.
 if [ "$1" = maintenance ]; then
     box_ready maintenance "La manutenzione dell'host (#705)"
@@ -475,6 +523,9 @@ if [ "$1" = maintenance ]; then
             sections=$(printf '%s' "$sections" | tr -s ' ')
             sections=${sections# }
             rest_ready 'la manutenzione' "La manutenzione dell'host (#705)"
+            # Mai a metà di un riavvio periodico delle sessioni dei ruoli (#950).
+            restart_lock 'maintenance start' \
+                || die "maintenance start: $lock_why: la manutenzione non si apre; ripetere devloop --project $project maintenance start"
             # Lo state_dir del progetto, con il lock dei pin che start aspetta.
             [[ $STATE_PATH =~ ^/[A-Za-z0-9._/-]+$ ]] \
                 || die "$file: manca STATE_PATH, o non è valido, che maintenance start usa: rieseguire setup-devloop.sh (ops/host/migrate.md, \"La manutenzione dell'host (#705)\")"
@@ -1039,6 +1090,9 @@ case $1 in
             fi
         fi
         rest_ready 'la pausa' "La pausa dell'operatore (#685)"
+        # Mai a metà di un riavvio periodico delle sessioni dei ruoli (#950).
+        restart_lock pause \
+            || die "pause: $lock_why: la pausa non si scrive, il servizio resta com'è; ripetere devloop --project $project pause"
         # Una directory al posto della pausa (non l'ha scritta root): mv la prenderebbe come
         # destinazione e la pausa non ci sarebbe. Si toglie a mano.
         if [ -d "$pause_file" ] && ! [ -L "$pause_file" ]; then
@@ -1450,22 +1504,80 @@ cleanup_check() {
     fi
 }
 
+# tree_pids UTENTE PID...: i PID che sono processi di UTENTE e i loro discendenti, in ordine,
+# separati da spazi.
+tree_pids() {
+    local user=$1
+    shift
+    [ $# -gt 0 ] || return 0
+    { ps -u "$user" -o pid=,ppid= 2>/dev/null || true; } | awk -v roots="$*" '
+        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) keep[r[i]] = 1 }
+        { parent[$1] = $2; seen[$1] = 1 }
+        END {
+            changed = 1
+            while (changed) {
+                changed = 0
+                for (c in parent) if (!(c in keep) && (parent[c] in keep)) { keep[c] = 1; changed = 1 }
+            }
+            for (k in keep) if (k in seen) print k
+        }' | sort -n | paste -sd ' ' -
+}
+
+# freeze_role UTENTE SESSIONE CLI: role restart (#950) tiene il ruolo nel punto sicuro fino alla
+# chiusura. Ferma con SIGSTOP i processi attribuibili alla sessione: quelli della sessione, quelli
+# della CLI venuti da lei (classify_procs, come i demoni) e i loro discendenti, fra cui la sveglia
+# che tiene il lock del riposo; ripete finché non ne compaiono di nuovi, al più FREEZE_ROUNDS
+# volte. Fermi, nessuno di loro esce dal riposo né tocca il suo stato: il riposo ricontrollato
+# dopo vale fino alla chiusura. In frozen i processi fermati, che thaw fa ripartire; 1 se ne
+# compaiono ancora di nuovi.
+FREEZE_ROUNDS=5
+freeze_role() {
+    local user=$1 session=$2 cli=$3 round pid pids new
+    frozen=''
+    for ((round = 0; round < FREEZE_ROUNDS; round++)); do
+        in_session=$(session_pids "$user" "$session")
+        classify_procs "$user" "$session" "$cli"
+        # shellcheck disable=SC2086  # i pid, separati da spazi
+        pids=$(tree_pids "$user" $in_session $mine)
+        new=''
+        for pid in $pids; do
+            [[ " $frozen " == *" $pid "* ]] || new="$new $pid"
+        done
+        [ -n "$new" ] || return 0
+        # shellcheck disable=SC2086
+        env kill -STOP $new 2>/dev/null || true
+        frozen="${frozen:+$frozen }${new# }"
+    done
+    return 1
+}
+
+# thaw: fa ripartire (SIGCONT) i processi che freeze_role ha fermato, se ce ne sono.
+thaw() {
+    [ -n "${frozen:-}" ] || return 0
+    # shellcheck disable=SC2086
+    env kill -CONT $frozen 2>/dev/null || true
+    frozen=''
+}
+
 # close_role UTENTE SESSIONE CLI: chiude la sessione (tmux kill-session) e termina i processi
 # residui attribuibili: quelli della sessione rimasti, e quelli della CLI di prima venuti dalla
 # sessione (classify_procs), mai quelli di un'altra (SIGTERM, poi SIGKILL dopo ROLE_KILL_WAIT
-# secondi). 1, con il motivo in close_why, se la sessione non si chiude, se un processo ha
+# secondi). I processi fermati da freeze_role ripartono subito dopo la chiusura della sessione,
+# per uscire da sé. 1, con il motivo in close_why, se la sessione non si chiude, se un processo ha
 # un'appartenenza incerta o se restano processi.
 close_role() {
     local user=$1 session=$2 cli=$3 pids='' left='' deadline
     close_why=''
     if has_session "$user" "$session"; then
         sudo -u "$user" -H -- tmux kill-session -t "=$session" >/dev/null 2>&1 || true
+        thaw
         if has_session "$user" "$session"; then
             close_why="la sessione $session di $user non si è chiusa (tmux kill-session)"
             return 1
         fi
         rnote "sessione $session di $user chiusa"
     else
+        thaw
         printf 'devloop: nessuna sessione %s di %s: già chiusa\n' "$session" "$user"
     fi
     # shellcheck disable=SC2086  # i pid, separati da spazi
@@ -1677,6 +1789,141 @@ role_boot() {
     exit 0
 }
 
+# role_restart: il riavvio periodico delle sessioni dei ruoli (#950), dall'unità
+# devloop-role-restart@<progetto>, che il suo timer avvia una volta al giorno solo con
+# ROLE_RESTART_HOUR (spento per default). Prende il lock dell'host di role boot (ROLE_BOOT_LOCK):
+# gli avvii dei ruoli restano uno per volta. Poi il lock del riavvio del progetto (restart_lock),
+# fino alla fine: pause, maintenance start, role stop e role disable aspettano che finisca. Non
+# riavvia nulla durante la manutenzione o la pausa (anche con i ruoli spenti), né un ruolo spento
+# nell'overlay o fermato con role stop. Riavvia solo una sessione aperta in un punto sicuro: il
+# ruolo a riposo, cioè lo stato rest/<ruolo> "<ora> riposo" con il lock della sua sveglia tenuto
+# (role_waits), ricontrollato dopo aver fermato i processi attribuibili alla sessione
+# (freeze_role), che restano fermi fino alla chiusura: la sveglia non esce dal riposo fra il
+# controllo e la chiusura. Un ruolo occupato, o con uno stato incerto (un processo della sua CLI
+# fuori dalla sessione senza la sessione da cui viene), si rinvia al tentativo del giorno dopo,
+# senza chiudere la sessione (i processi fermati ripartono). Chiude la sessione e termina i soli
+# processi attribuibili (close_role), poi la
+# riapre con start_roles, che aspetta il primo battito (start-role.sh, --startup-timeout). Un
+# ruolo che non riparte non si riprova: esce con 2, con cosa fare, e il watchdog dei ruoli lo
+# segnala.
+role_restart() {
+    local role user session line rc kind deferred='' restarted='' failures='' retry_restart=''
+    exec 9>>"$ROLE_BOOT_LOCK" \
+        || rdie "role restart: non apro il lock dell'host $ROLE_BOOT_LOCK: nessuna sessione dei ruoli del progetto $project riavviata"
+    if ! flock -n 9; then
+        printf "devloop: role restart: aspetto gli avvii dei ruoli di un altro progetto dell'host (uno per volta)\n"
+        flock 9 \
+            || rdie "role restart: il lock dell'host $ROLE_BOOT_LOCK non si prende: nessuna sessione dei ruoli del progetto $project riavviata"
+    fi
+    # Il lock del riavvio del progetto, fino alla fine: i blocchi dell'operatore letti qui sotto
+    # (manutenzione, pausa, stop, spegnimento) non cambiano finché le sessioni non sono riaperte.
+    restart_lock 'role restart' \
+        || rdie "role restart: $lock_why: nessuna sessione dei ruoli del progetto $project riavviata"
+    # I processi fermati da freeze_role ripartono anche se il comando esce a metà.
+    trap thaw EXIT
+    if maintenance_valid; then
+        rnote "role restart: il progetto $project è in manutenzione ($(maintenance_text)): nessuna sessione dei ruoli si riavvia"
+        exit 0
+    fi
+    if roles_off_valid; then
+        rnote "role restart: i ruoli del progetto $project sono spenti per la pausa (pause --roles-off, dal $(utc "$r_start")): nessuna sessione si riavvia"
+        exit 0
+    fi
+    if pause_valid; then
+        rnote "role restart: il progetto $project è in pausa dal $(utc "$start"): nessuna sessione dei ruoli si riavvia"
+        exit 0
+    fi
+    checkout_why
+    for role in supervisor coordinator; do
+        line=$(overlay_tool get "$overlay" "$role") && rc=0 || rc=$?
+        kind=''
+        case $rc in
+            0) read -r kind _ <<<"$line" ;;
+            # La tabella c'è, ma senza la CLI leggibile: i processi della sessione non si
+            # attribuiscono, e il riavvio si rinvia, più sotto.
+            6) ;;
+            4 | 5)
+                printf "devloop: role restart: il %s è spento (l'overlay non ha [roles.%s] come tabella)\n" \
+                    "$role" "$role"
+                continue
+                ;;
+            *) rdie "role restart: l'overlay $overlay: $line; nessuna sessione dei ruoli del progetto $project riavviata" ;;
+        esac
+        if stopped_valid "$role"; then
+            printf "devloop: role restart: il %s è fermato dall'operatore dalle %s (%s): la sua sessione non si riavvia\n" \
+                "$role" "$(utc "$s_at")" "$s_who"
+            continue
+        fi
+        user=$(role_user "$role")
+        session=$(role_session "$role")
+        if ! session_open "$role"; then
+            printf "devloop: role restart: nessuna sessione %s di %s: il riavvio periodico riavvia solo una sessione aperta (il watchdog dei ruoli segnala quella chiusa)\n" \
+                "$session" "$user"
+            continue
+        fi
+        if [ -n "$why" ]; then
+            rnote "role restart: il $role non si riavvia: $why; la sessione resta aperta"
+            failures="$failures $role"
+            continue
+        fi
+        if ! role_waits "$role" 0 riposo; then
+            rnote "role restart: il $role non è a riposo (occupato, o il suo stato non prova un punto sicuro): la sessione $session resta com'è, il riavvio si rinvia al tentativo di domani"
+            deferred="$deferred $role"
+            continue
+        fi
+        if [ -z "$kind" ]; then
+            rnote "role restart: [roles.$role] dell'overlay non dice la CLI del $role ($line): i suoi processi non si attribuiscono, la sessione resta com'è e il riavvio si rinvia al tentativo di domani"
+            deferred="$deferred $role"
+            continue
+        fi
+        in_session=$(session_pids "$user" "$session")
+        classify_procs "$user" "$session" "$kind"
+        if [ -n "$unknown" ]; then
+            rnote "role restart: processi di $kind di $user fuori dalla sessione $session senza la sessione dei ruoli da cui vengono ($unknown): appartenenza incerta, la sessione resta com'è e il riavvio si rinvia al tentativo di domani"
+            deferred="$deferred $role"
+            continue
+        fi
+        # Il punto sicuro tenuto fino alla chiusura: i processi attribuibili fermati, poi il
+        # riposo ricontrollato. Un risveglio di prima ha già tolto lo stato o lasciato il lock; da
+        # qui la sveglia, ferma, non esce più dal riposo.
+        if ! freeze_role "$user" "$session" "$kind"; then
+            thaw
+            rnote "role restart: processi nuovi della sessione $session continuano a comparire: la sessione resta com'è, il riavvio si rinvia al tentativo di domani"
+            deferred="$deferred $role"
+            continue
+        fi
+        if ! role_waits "$role" 0 riposo; then
+            thaw
+            rnote "role restart: il $role si è svegliato: la sessione $session resta com'è, il riavvio si rinvia al tentativo di domani"
+            deferred="$deferred $role"
+            continue
+        fi
+        if ! close_role "$user" "$session" "$kind"; then
+            thaw
+            rnote "role restart: il $role non è chiuso del tutto: $close_why"
+            failures="$failures $role"
+            continue
+        fi
+        # Lo stesso avvio di role boot: il primo battito, senza nuovi tentativi. I lock restano di
+        # questo comando, non del server tmux che sopravvive.
+        start_roles "$role" 9>&- 8>&-
+        if [ -n "$failed" ]; then
+            failures="$failures $role"
+            continue
+        fi
+        restarted="$restarted $role"
+    done
+    if [ -n "$failures" ]; then
+        for role in $failures; do
+            retry_restart="$retry_restart
+  devloop --project $project role start $role"
+        done
+        rdie "role restart: le sessioni di$failures del progetto $project non sono state riavviate, e non si riprovano da sole: il watchdog dei ruoli segnala un ruolo fermo. Il motivo è sopra (start-role.sh dice dove si è fermata la CLI, per esempio un login scaduto). Togliere la causa: entrare nella sessione, se è aperta, e rispondere alla CLI, oppure chiuderla e riavviare il ruolo:$retry_restart"
+    fi
+    rnote "role restart: progetto $project, sessioni riavviate:${restarted:- nessuna}; rinviate a domani:${deferred:- nessuna}"
+    exit 0
+}
+
 if [ "$1" = role ]; then
     action=${2:-}
     [ $# -lt 2 ] || shift 2
@@ -1738,15 +1985,16 @@ if [ "$1" = role ]; then
                     || die 'role enable vuole --cli e --model insieme, o nessuno dei due (la tabella dell'"'"'ultima copia dell'"'"'overlay)'
             fi
             ;;
-        boot)
+        boot | restart)
             [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] \
-                || die 'role boot vuole solo --operator-uid'
+                || die "role $action vuole solo --operator-uid"
             ROLES_OPERATOR_UID=$operator_uid
             ;;
-        '') die 'role vuole status, start, stop, switch, disable, enable o boot (devloop --help)' ;;
-        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, disable, enable o boot)" ;;
+        '') die 'role vuole status, start, stop, switch, disable, enable, boot o restart (devloop --help)' ;;
+        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, disable, enable, boot o restart)" ;;
     esac
-    [ -z "$operator_uid" ] || [ "$action" = boot ] || die '--operator-uid vale solo per role boot'
+    [ -z "$operator_uid" ] || [ "$action" = boot ] || [ "$action" = restart ] \
+        || die '--operator-uid vale solo per role boot e role restart'
     if [ -n "$measure_why$measure_until" ] && [ "$action" != stop ] && [ "$action" != disable ]; then
         die "role $action non vuole --reason né --until: valgono per role stop e role disable, le misure temporanee (#838)"
     fi
@@ -1801,6 +2049,7 @@ if [ "$1" = role ]; then
     overlay=$STATE_PATH/config.local.toml
 
     [ "$action" != boot ] || role_boot
+    [ "$action" != restart ] || role_restart
 
     if [ "$action" = status ]; then
         for role in supervisor coordinator; do
@@ -1827,6 +2076,10 @@ if [ "$1" = role ]; then
     fi
 
     rest_ready 'lo stop dei ruoli' "$ROLE_SECTION"
+    # Lo stop e lo spegnimento, mai a metà di un riavvio periodico delle sessioni (#950).
+    if [ "$dry" = 0 ] && { [ "$action" = stop ] || [ "$action" = disable ]; }; then
+        restart_lock "role $action" || die "role $action: $lock_why: nessuna modifica; ripetere"
+    fi
     if maintenance_valid; then
         die "il progetto $project è in manutenzione ($(maintenance_text)): i ruoli aspettano in manutenzione e non si cambiano; dopo devloop --project $project maintenance end, ripetere"
     fi
