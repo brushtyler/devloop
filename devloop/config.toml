@@ -402,12 +402,20 @@ enabled = false
 # its agent:ready on an issue it opened, with its reason in a comment, admits at most 10 issues
 # per UTC day; max_authorizations_per_day lowers that cap, or
 # raises it with max_authorizations_per_day_until under the same rule of the caps.
+# control_plane (issue #953, ADR 0013, point 3): with [apps.control-plane], which it needs, the
+# `/devloop retry <reason>` of the app of the control plane runs again the step of an escalation
+# to the operator of a technical class (tool_failure, sync_failed, push_failed,
+# ci_infrastructure, failure, inconsistent); its other commands are refused with the reason. The
+# caps common to every unblock of the app are 3 per issue or PR and 10 per UTC day:
+# max_unblocks_per_pr and max_unblocks_per_day lower them, or raise them with
+# max_unblocks_per_pr_until and max_unblocks_per_day_until under the same rule of the caps.
 [delegations]
 rounds = false
 retry_own_prs = false
 budget = false
 capacity = false
 merge = false
+control_plane = false
 # max_rounds_per_pr = 2
 # max_grants_per_day = 3
 # capacity_max_open_prs = 6
@@ -637,7 +645,8 @@ review_args = ["--allowedTools", "Bash(git diff *)", "Bash(git log *)", "Bash(gi
 # [apps.control-plane]: the app of the control plane (ADR 0013, point 2, issue #937), one for
 #   every project, off by default. With the table devloop watch reports its issues, PRs and
 #   comments as a trusted provenance, never as requests of the operator; none of its commands
-#   counts. devloop never reads its key; the control plane mints its tokens with
+#   counts, but its `/devloop retry <reason>` with [delegations] control_plane (issue #953).
+#   devloop never reads its key; the control plane mints its tokens with
 #   scripts/control-plane-token.py, and `devloop token` does not expose it.
 # [apps.implementer]: the implementer's role app (ADR 0005, P5-3, issue #407), with contents:
 #   write, pull_requests: write and issues: write, without workflows. It signs commits, pushes,

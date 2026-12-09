@@ -270,16 +270,25 @@ starts in a UTC day
 ([guide](guide.md#authorization-by-the-supervisor)). It has no switch, and follows the same
 rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
 `max_authorizations_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
+`control_plane` (true or false, default false, #953, ADR 0013, point 3) admits the
+`/devloop retry <reason>` of the [app of the control plane](#the-control-plane-app) on an
+escalation to the operator of a technical class; it needs `[apps.control-plane]`.
+`max_unblocks_per_pr` (default 3, `MAX_UNBLOCKS_PER_PR`) and `max_unblocks_per_day` (default 10,
+`MAX_UNBLOCKS_PER_DAY`, in `devloop/supervision.py`) are the caps common to every unblock of the
+app, per issue or PR and per project per UTC day, under the same rule of the caps: from 0 to the
+default lowers them, up to 3 times the default raises them with `max_unblocks_per_pr_until` or
+`max_unblocks_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
 `merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
 `devloop/supervision.py`, whose paths a delegated merge touches only for a PR faithful to a
 decision of the operator (#944, ADR 0013, point 1b), and never in the files of the delegations
 (`DELEGATION_PATHS` and `devloop/supervision.py`). A value that is not a
 whole number from 0 (from 1 for the `capacity_` keys) to its cap, a `rounds`, `retry_own_prs`,
-`budget`, `capacity` or `merge` that is not a boolean, a `merge_trust_paths` that is not a list
-of paths, `capacity` on without `[report] issue`, `merge` on without
-`review_policy.advisory_reviewer`, a raise of `max_merges_per_day` or of
-`max_authorizations_per_day` that breaks the rule of the caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
+`budget`, `capacity`, `merge` or `control_plane` that is not a boolean, a `merge_trust_paths`
+that is not a list of paths, `capacity` on without `[report] issue`, `merge` on without
+`review_policy.advisory_reviewer`, `control_plane` on without `[apps.control-plane]`, a raise of
+`max_merges_per_day`, `max_authorizations_per_day`, `max_unblocks_per_pr` or
+`max_unblocks_per_day` that breaks the rule of the caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
 configuration stays.
 `[review_policy]` sets the
 [review level](#review-level-and-policy-receipt): `default_level` (1 or 2, default 1), the level
@@ -3613,10 +3622,47 @@ slug = "<slug of the app of the control plane>"
   ([guide](guide.md#waking-the-supervising-agent)). It is never one of devloop's apps: on an issue it opens only
   a trusted user's `agent:ready` counts, and no label of its counts anywhere. It never writes a
   record of devloop's.
-- **No command of it counts**, with the table or without: its `/devloop grant-round`, `fix`,
+- **No command of it counts with the table alone**: its `/devloop grant-round`, `fix`,
   `retry`, `recheck` and `resume` are ignored as an untrusted author's. The technical unblocks
-  of point 3 of the ADR come with their perimeter and caps (#953, #954); until then they stay
-  the operator's.
+  of point 3 of the ADR are off by default, and come with their perimeter and caps: `retry`
+  with `[delegations] control_plane` (#953, below); `fix` and `recheck` (#976) and
+  `grant-round` and `resume` (#954) stay the operator's until then.
+- **`/devloop retry <reason>`** (#953, ADR 0013, point 3), with the table and `[delegations]
+  control_plane = true` in the overlay, both off by default: the app runs again the step of an
+  escalation to the operator (`agent:needs-operator`) as a trusted user's retry does, with every
+  check of it (the input that failed, at most 2 retries per input, an issue a merged PR resolved,
+  an issue blocked), and only when
+  - the escalation is the dispatcher's and of a technical class, `CONTROL_PLANE_CLASSES` in
+    `devloop/supervision.py`: `tool_failure`, `sync_failed`, `push_failed`,
+    `ci_infrastructure`, `failure` and `inconsistent`; never a failed readiness check, a policy
+    record, a reviewer's `needs_operator`, an escalation the supervisor handed to the operator,
+    nor one whose labels were changed by hand;
+  - the command has its reason, on the same line; a reason that says the step is red on the
+    base too («rosso anche sulla base», "red on the base too", `RED_ON_BASE` in
+    `devloop/supervision.py`) counts only with the link to the red run,
+    `https://github.com/<repo>/actions/runs/<run>` of the project or of one of its
+    `repo_aliases` (ADR 0013, point 3.3);
+  - the unblocks of the app stay within their caps, common to every unblock of it (#954 and #976
+    reuse them): 3 per issue or PR (`max_unblocks_per_pr`), on every day, then the item is the
+    operator's alone, and 10 per project per UTC day (`max_unblocks_per_day`, both in
+    `[delegations]`, [configuration](#configuration)), under the
+    [rule of the caps](guide.md#delegated-merge) of ADR 0013: the overlay lowers them, and only the operator
+    raises them, with an expiry at most 7 days ahead, up to 3 times the default; `devloop
+    status` shows the raise in force as `raise:<key>`. The caps are read right before the
+    unblock is recorded, so that a raise that expires while the retry is checked no longer
+    holds. Each unblock is a
+    `control_plane_unblock` event of the journal of the turns, written before the step runs
+    again, the caps checked in the same step under its lock: the count survives a restart, and
+    two commands together never pass it. Without a journal, or one that cannot be written,
+    nothing runs.
+
+  Outside these, and for every other `/devloop` command of the app that the escalations read
+  (`accept-defaults`, `decide`, `escalate`, `merge`, `grant-round`, `grant-budget`,
+  `rereview`), and for its `/devloop push`, `/devloop workflow` and `/devloop commit`
+  (`CONTROL_PLANE_REFUSED`, read from the app alone), devloop answers with the reason in a
+  `supervision` record and the escalation stays the operator's; on an escalation to the
+  supervisor too. Push, merge, workflows and commits are outside its perimeter: its manifest
+  grants neither `contents` nor `actions` in writing.
 - devloop never reads the app's key and never writes with it: `python3 -m devloop apps` does not
   list it, and `devloop token` and `scripts/agent-token.py` refuse it (`unknown actor`). The
   control plane mints its tokens with `scripts/control-plane-token.py`, as the supervisor does

@@ -668,7 +668,12 @@ and the attempt for a retry, the defaults for an acceptance and, for a decision,
 the coordinator's identity outside its perimeter was answered as not applicable and spent by a
 record whose command may be none of the supervisor's, such as `reconcile` or `veto`: a plain
 lower-case word, and only with the outcome `refused`. Such a record is still read, and still
-spends its command; devloop no longer writes it, since the perimeter is removed. A new round asked by the supervisor with `/devloop rereview
+spends its command; devloop no longer writes it, since the perimeter is removed. With
+`[delegations] control_plane` (#953), the `/devloop retry <reason>` of the app of the control
+plane leaves the record of a trusted user's retry, its login in `by` and its reason in
+`reason`, `applied` only after its `control_plane_unblock` event in the
+[turn journal](#turn-journal); any other command of the app on an escalation is `refused`, with
+the reason in the text, its `push`, `workflow` and `commit` too, recorded under those names. A new round asked by the supervisor with `/devloop rereview
 <reason>` (#491) records the round without a verdict it replaces (`round`) and the reviewers of
 its quorum that gave none (`reviewers`); `applied` and written after the latest review record of
 the PR, it voids that round as the `/devloop rereview` of a trusted user does: the next review
@@ -1924,6 +1929,16 @@ their format does not change. The journal is append-only, one JSON event per lin
   ([Authorization by the supervisor](guide.md#authorization-by-the-supervisor)). The same issue
   and text is written once, whatever the day: a start again counts nothing. The events of the
   [publication outbox](#publication-outbox) start with `publication`.
+- `control_plane_unblock` (#953, ADR 0013, point 3): an unblock of the app of the control plane,
+  its `/devloop retry <reason>` on a technical escalation to the operator, with the `command`
+  (`retry`), the issue or PR `number`, the id of the command's `comment` and the app's login
+  (`by`). Written once every other condition of the retry holds and before the step runs again,
+  under the journal's lock in the same step as the check of the two caps common to every unblock
+  of the app, per issue or PR on every day (`max_unblocks_per_pr`) and per UTC day
+  (`max_unblocks_per_day`): past either nothing is written, the step does not run, and the
+  dispatcher answers with the reason in a `supervision` record
+  ([Retry of the control plane](guide.md#retry-of-the-control-plane)). The same comment is
+  written once.
 - `agent_default` (ADR 0012, P12-5): a change of the runtime default of the implementer or of
   the reviewers of the project ([Agent default records](#agent-default-records)), recorded as a
   change of a trust key: the `role`, the keys before and after (`old`, `new`; null for the
