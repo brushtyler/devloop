@@ -271,8 +271,9 @@ starts in a UTC day
 rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
 `max_authorizations_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
 `control_plane` (true or false, default false, #953, ADR 0013, point 3) admits the
-`/devloop retry <reason>` of the [app of the control plane](#the-control-plane-app) on an
-escalation to the operator of a technical class; it needs `[apps.control-plane]`.
+`/devloop retry <reason>`, `/devloop fix <request>` and `/devloop recheck <reason>` (#976) of the
+[app of the control plane](#the-control-plane-app) on an escalation to the operator of a
+technical class; it needs `[apps.control-plane]`.
 `max_unblocks_per_pr` (default 3, `MAX_UNBLOCKS_PER_PR`) and `max_unblocks_per_day` (default 10,
 `MAX_UNBLOCKS_PER_DAY`, in `devloop/supervision.py`) are the caps common to every unblock of the
 app, per issue or PR and per project per UTC day, under the same rule of the caps: from 0 to the
@@ -3609,7 +3610,7 @@ slug = "<slug of the app of the control plane>"
 - **No command of it counts with the table alone**: its `/devloop grant-round`, `fix`,
   `retry`, `recheck` and `resume` are ignored as an untrusted author's. The technical unblocks
   of point 3 of the ADR are off by default, and come with their perimeter and caps: `retry`
-  with `[delegations] control_plane` (#953, below); `fix` and `recheck` (#976) and
+  (#953), `fix` and `recheck` (#976) with `[delegations] control_plane` (below);
   `grant-round` and `resume` (#954) stay the operator's until then.
 - **`/devloop retry <reason>`** (#953, ADR 0013, point 3), with the table and `[delegations]
   control_plane = true` in the overlay, both off by default: the app runs again the step of an
@@ -3626,8 +3627,9 @@ slug = "<slug of the app of the control plane>"
     `devloop/supervision.py`) counts only with the link to the red run,
     `https://github.com/<repo>/actions/runs/<run>` of the project or of one of its
     `repo_aliases` (ADR 0013, point 3.3);
-  - the unblocks of the app stay within their caps, common to every unblock of it (#954 and #976
-    reuse them): 3 per issue or PR (`max_unblocks_per_pr`), on every day, then the item is the
+  - the unblocks of the app stay within their caps, common to every unblock of it, its `fix`
+    and `recheck` included (#976; #954 reuses them too): 3 per issue or PR
+    (`max_unblocks_per_pr`), on every day, then the item is the
     operator's alone, and 10 per project per UTC day (`max_unblocks_per_day`, both in
     `[delegations]`, [configuration](#configuration)), under the
     [rule of the caps](guide.md#delegated-merge) of ADR 0013: the overlay lowers them, and only the operator
@@ -3639,6 +3641,19 @@ slug = "<slug of the app of the control plane>"
     again, the caps checked in the same step under its lock: the count survives a restart, and
     two commands together never pass it. Without a journal, or one that cannot be written,
     nothing runs.
+- **`/devloop fix <request>`** and **`/devloop recheck <reason>`** (#976), under the same
+  conditions as its retry, its class, reason and caps, on the same counters:
+  - `fix` only on a PR, and not on a head where a fix asked with `/devloop fix` already ran: the
+    PR goes back to the label of its step (`agent:review` or `agent:changes`), and the next tick
+    runs a fix of its head with the request, before any review, as for a trusted user's
+    `/devloop fix`. The app's command counts as a fix request only once its
+    `control_plane_unblock` is in the journal, and only with the request of the dispatcher's
+    `supervision` record that applied it: the comment edited after its admission is ignored,
+    with the reason in the log. Elsewhere, on a PR in review for example, it is ignored as an
+    untrusted author's;
+  - `recheck` only on an issue, and only on an escalation of its readiness check (step
+    `preflight`): it runs the check again as a retry of that step does, and counts as one of
+    its at most 2 retries.
 
   Outside these, and for every other `/devloop` command of the app that the escalations read
   (`accept-defaults`, `decide`, `escalate`, `merge`, `grant-round`, `grant-budget`,
