@@ -260,6 +260,16 @@ class DirectionPolicy:
 
 
 @dataclass(frozen=True)
+class MailboxPolicy:
+    """``[mailbox]`` (#955, ADR 0013, point 8): ``operator_reader``, the system user that, besides
+    root, reads and archives (``done``) the messages of ``to-operator/`` of the mailbox between
+    the roles, or '' when none is configured (``to-operator/`` stays root's alone). devloop only
+    checks it: ``setup-supervisor.sh`` publishes it in the mailbox and gives that user its ACLs,
+    and ``ops/host/mailbox.sh`` admits it."""
+    operator_reader: str = ''
+
+
+@dataclass(frozen=True)
 class CIPolicy:
     """``[ci]`` (#263): a head without CI, with ``local_tests`` other than ``full``, is not
     reviewed for ``grace_minutes`` after its push (the dispatcher's push, else the commit date):
@@ -904,6 +914,8 @@ class Config:
     report: ReportPolicy = field(default_factory=ReportPolicy)
     # The operator's direction (#604).
     direction: DirectionPolicy = field(default_factory=DirectionPolicy)
+    # The reader user of to-operator/ of the mailbox (#955), of the overlay.
+    mailbox: MailboxPolicy = field(default_factory=MailboxPolicy)
     # The channel of the notices to the operator outside GitHub (#593), of the overlay.
     notify: NotifyPolicy = field(default_factory=NotifyPolicy)
     # The logins mentioned in the comments that ask the operator for a decision (#593).
@@ -1444,6 +1456,27 @@ def parse_direction(table):
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ConfigError('direction.issue: expected the number of an issue')
     return DirectionPolicy(issue=value)
+
+
+# The name of a system user, as useradd accepts it by default (NAME_REGEX of adduser.conf).
+_SYSTEM_USER = re.compile(r'[a-z_][a-z0-9_-]{0,31}', re.ASCII)
+
+
+def parse_mailbox(table):
+    """``[mailbox]`` (#955): ``operator_reader``, optional, the name of a system user other than
+    root, who besides root reads and archives the messages of ``to-operator/``."""
+    if not isinstance(table, dict):
+        raise ConfigError('mailbox: expected a table')
+    unknown = set(table) - {'operator_reader'}
+    if unknown:
+        raise ConfigError(f'mailbox: unknown keys {sorted(unknown)}')
+    if 'operator_reader' not in table:
+        return MailboxPolicy()
+    value = table['operator_reader']
+    if not isinstance(value, str) or not _SYSTEM_USER.fullmatch(value) or value == 'root':
+        raise ConfigError('mailbox.operator_reader: expected the name of a system user other '
+                          'than root')
+    return MailboxPolicy(operator_reader=value)
 
 
 # The file name of a workflow, as ``[ci] final_workflow`` names it (#882): what GitHub accepts
@@ -2536,6 +2569,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         run=parse_run(data.get('run', {})),
         report=report,
         direction=parse_direction(data.get('direction', {})),
+        mailbox=parse_mailbox(data.get('mailbox', {})),
         notify=parse_notify(data.get('notify', {})),
         operator_mentions=parse_operator_mentions(data),
         ci=parse_ci(data.get('ci', {})),
@@ -2658,6 +2692,7 @@ OVERLAY_KEYS = {
     'run': dict.fromkeys(('alert_issue', 'rest_dir', 'rest_wake_timeout')),
     'report': dict.fromkeys(('issue', 'interval')),
     'direction': {'issue': None},
+    'mailbox': {'operator_reader': None},
     'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval')),
     'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes', 'final_workflow')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
