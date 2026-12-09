@@ -8,8 +8,10 @@
   in writing; ``--check`` of the permissions against ``ops/github/control-plane.json``.
 - With the table, ``devloop watch`` reports its issues, PRs and comments as a trusted provenance
   (``control-plane comment``), never as one of devloop's apps nor as a writer of its records.
-- Its ``/devloop`` commands count for nothing, with the table or without: the technical unblocks
-  of point 3 are #953 and #954.
+- Its ``/devloop`` commands count for nothing, with the table alone or without it: its retry
+  counts only with ``[delegations] control_plane`` too (#953,
+  ``test_devloop_control_plane_retry``); the other technical unblocks of point 3 are #954 and
+  #976.
 """
 
 import contextlib

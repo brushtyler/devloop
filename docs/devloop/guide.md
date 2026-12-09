@@ -2763,6 +2763,39 @@ devloop answers why; the item keeps the labels set by hand and goes on from them
 only for the escalations to the operator, and only on the items devloop is about to run: a PR
 in `agent:review`, `agent:changes` or `agent:ready-to-merge`, an issue in `agent:ready`.
 
+#### Retry of the control plane
+
+The [app of the control plane](reference.md#the-control-plane-app) (ADR 0013, point 3, #953) is
+not a trusted user: with `[apps.control-plane]` alone its commands are ignored, as an untrusted
+author's. With `[delegations] control_plane = true` in the overlay as well (off by default) its
+`/devloop retry <reason>`, the reason on the same line, applies on an escalation to the
+operator as a trusted user's retry, with every condition above, and only:
+
+- on an escalation of the dispatcher of a technical class: `tool_failure`, `sync_failed`,
+  `push_failed`, `ci_infrastructure`, `failure` (`gh`, git or the dispatcher) or `inconsistent`.
+  Never on a failed readiness check, a reviewer's `needs_operator`, the trust policy, an
+  operator merge, an escalation the supervisor handed to the operator, or one whose labels were
+  changed by hand;
+- within the caps common to every unblock of the app: **3 per issue or PR**, then the item is
+  the operator's alone, and **10 per project per UTC day**. `[delegations]
+  max_unblocks_per_pr` and `max_unblocks_per_day` lower them; only the operator raises them,
+  with `max_unblocks_per_pr_until` or `max_unblocks_per_day_until`, under the rule of the caps
+  of [Delegated merge](#delegated-merge). devloop counts them in the journal of the turns,
+  and reads the caps right before it records the unblock: a raise that expires while the retry
+  is checked no longer holds.
+
+A reason that says the step is red on the base too («rosso anche sulla base», "red on the base
+too") counts only with the link to the red run, `https://github.com/<repo>/actions/runs/<run>`
+of the project (ADR 0013, point 3.3); without it the retry is refused.
+
+Anything else of the app that reads as a command of an escalation (`accept-defaults`, `decide`,
+`escalate`, `merge`, `grant-round`, `grant-budget`, `rereview`, a retry without the reason, on
+an escalation to the supervisor, of another class or beyond a cap), and its `/devloop push`,
+`/devloop workflow` and `/devloop commit`, gets a dispatcher comment with the reason, and the
+escalation stays with the operator (or the supervisor). Push, merge, workflows and commits are
+outside its perimeter. A trusted user's command waiting on the same item wins over the app's
+retry.
+
 A turn left without an outcome, because devloop stopped while it ran, becomes `uncertain` in the
 [turn journal](protocol.md#turn-journal) and is never run again automatically. With
 `block_uncertain_turns = true` (off by default) it also refuses every new turn of the same issue
@@ -3455,7 +3488,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of a trusted user or of a devloop app; one a trusted user wrote in person (no attribution header) is an `operator comment` | `issue #N operator comment by brushtyler: first line` |
 | An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The coordinator's wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
 | Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments), or the coordinator's, with `[roles.coordinator]` | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line`, `issue #N coordinator comment by brushtyler-devloop-coordinator[bot]: first line` |
-| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts | `issue #N control-plane comment by <slug>[bot]: first line` |
+| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry](#retry-of-the-control-plane) with `[delegations] control_plane` (#953) | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
 
@@ -3909,7 +3942,8 @@ the registry, with their state not known (`measure check` reads only the PRs of 
 **The raises of a cap (#941).** A cap the operator raised in the overlay under the
 [rule of the caps](#delegated-merge) (`[delegations] max_merges_per_day` with
 `max_merges_per_day_until`, or `max_authorizations_per_day` with
-`max_authorizations_per_day_until`, #943) is a measure too, `raise:<key>` (`raise:max_merges_per_day`), that
+`max_authorizations_per_day_until`, #943, or `max_unblocks_per_pr` and `max_unblocks_per_day`
+of the [control plane](#retry-of-the-control-plane) with their `_until`, #953) is a measure too, `raise:<key>` (`raise:max_merges_per_day`), that
 `devloop status`, `devloop measure list` and today's summary read from the configuration: the cap
 raised, its default, and its end, the expiry. It leaves the list at the expiry, when the cap is
 the default again, with nothing to remove. Its why is only in the registry: `devloop measure add

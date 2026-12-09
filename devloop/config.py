@@ -24,9 +24,9 @@ from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZE
 from .testcost import KEYS as TEST_COST_KEYS
 from .testcost import Thresholds
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_DAILY_GRANTS,
-                          MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS,
-                          MAX_SUPERVISOR_AUTHORIZATIONS, RAISE_MAX_DAYS, RAISE_MAX_FACTOR, raise_problem, raised_cap,
-                          until_epoch)
+                          MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS, MAX_UNBLOCKS_PER_DAY,
+                          MAX_UNBLOCKS_PER_PR, MAX_SUPERVISOR_AUTHORIZATIONS, RAISE_MAX_DAYS,
+                          RAISE_MAX_FACTOR, raise_problem, raised_cap, until_epoch)
 from .unavailability import delimited
 from .workspace import CLI_CONFIG, INSTRUCTION_FILES, instruction_file
 
@@ -348,6 +348,14 @@ class AgentUserPolicy:
     turn_helper: str = ''
 
 
+# The caps of ``[delegations]`` under the rule of the caps of ADR 0013 (#941), with their
+# defaults in the code: a raise above the default needs ``<key>_until``.
+RAISABLE_CAPS = (('max_merges_per_day', MAX_DELEGATED_MERGES),
+                 ('max_authorizations_per_day', MAX_SUPERVISOR_AUTHORIZATIONS),
+                 ('max_unblocks_per_pr', MAX_UNBLOCKS_PER_PR),
+                 ('max_unblocks_per_day', MAX_UNBLOCKS_PER_DAY))
+
+
 @dataclass(frozen=True)
 class DelegationPolicy:
     """``[delegations]`` (ADR 0005): the delegations of the operator to the supervisor, each
@@ -383,7 +391,15 @@ class DelegationPolicy:
       (``supervision.MAX_SUPERVISOR_AUTHORIZATIONS``), or raises it with an expiry,
       ``max_authorizations_per_day_until``, under the same rule of the caps
       (``authorizations_cap``). No switch turns it on: it holds whenever the supervisor has an
-      identity."""
+      identity.
+    - ``control_plane`` (#953, ADR 0013, point 3): the app of the control plane, which
+      ``[apps.control-plane]`` declares, may run again the step of an escalation to the
+      operator of a technical class with ``/devloop retry <reason>``
+      (``supervision.CONTROL_PLANE_CLASSES``). ``max_unblocks_per_pr`` and
+      ``max_unblocks_per_day`` are the caps common to every unblock of the app, per issue or PR
+      and per UTC day: they lower the caps of the code (``supervision.MAX_UNBLOCKS_PER_PR`` and
+      ``MAX_UNBLOCKS_PER_DAY``), or raise them with an expiry, ``max_unblocks_per_pr_until`` and
+      ``max_unblocks_per_day_until``, under the rule of the caps (``unblocks_caps``)."""
     retry_own_prs: bool = False
     rounds: bool = False
     budget: bool = False
@@ -399,6 +415,11 @@ class DelegationPolicy:
     merge_trust_paths: tuple = ()
     max_authorizations_per_day: int = MAX_SUPERVISOR_AUTHORIZATIONS
     max_authorizations_per_day_until: float | None = None
+    control_plane: bool = False
+    max_unblocks_per_pr: int = MAX_UNBLOCKS_PER_PR
+    max_unblocks_per_pr_until: float | None = None
+    max_unblocks_per_day: int = MAX_UNBLOCKS_PER_DAY
+    max_unblocks_per_day_until: float | None = None
 
     def merges_cap(self, now):
         """The daily cap of the delegated merges at ``now`` (#941): ``max_merges_per_day``, or
@@ -413,12 +434,20 @@ class DelegationPolicy:
         return raised_cap(MAX_SUPERVISOR_AUTHORIZATIONS, self.max_authorizations_per_day,
                           self.max_authorizations_per_day_until, now)
 
+    def unblocks_caps(self, now):
+        """``(per_pr, per_day)``, the caps of the unblocks of the app of the control plane at
+        ``now`` (#953): each its configured value, or the default of the code once the expiry
+        of its raise is past, with no restart."""
+        return (raised_cap(MAX_UNBLOCKS_PER_PR, self.max_unblocks_per_pr,
+                           self.max_unblocks_per_pr_until, now),
+                raised_cap(MAX_UNBLOCKS_PER_DAY, self.max_unblocks_per_day,
+                           self.max_unblocks_per_day_until, now))
+
     def raises(self, now):
-        """The raises of the caps in force at ``now`` (#941, #943), as ``{key: (value,
+        """The raises of the caps in force at ``now`` (#941, #943, #953), as ``{key: (value,
         default, until)}``: ``until`` the seconds since the epoch of their expiry."""
         found = {}
-        for key, default in (('max_merges_per_day', MAX_DELEGATED_MERGES),
-                             ('max_authorizations_per_day', MAX_SUPERVISOR_AUTHORIZATIONS)):
+        for key, default in RAISABLE_CAPS:
             until = getattr(self, key + '_until')
             if until is not None and now < until:
                 found[key] = (getattr(self, key), default, until)
@@ -1726,9 +1755,13 @@ def parse_delegations(table, now=None):
     value above a cap is refused: the configuration and the overlay may only lower the caps
     (D4), and only lengthen the trust rule.
 
-    The one exception is the rule of the caps of ADR 0013 (#941), for ``max_merges_per_day``
-    and ``max_authorizations_per_day`` (#943): a value above the cap of the code needs its
-    expiry, ``max_merges_per_day_until`` or ``max_authorizations_per_day_until`` (a day or
+    ``control_plane`` (#953) is true or false too (default false); it needs
+    ``[apps.control-plane]``.
+
+    The one exception is the rule of the caps of ADR 0013 (#941), for ``max_merges_per_day``,
+    ``max_authorizations_per_day`` (#943), ``max_unblocks_per_pr`` and ``max_unblocks_per_day``
+    (#953, ``RAISABLE_CAPS``): a value above the cap of the code needs its expiry,
+    ``<key>_until``, such as ``max_merges_per_day_until`` (a day or
     an instant in UTC, ``supervision.until_epoch``), at most ``RAISE_MAX_DAYS`` days after
     ``now`` (default: the current time), and is at most ``RAISE_MAX_FACTOR`` times the cap of
     the code. An expiry already past is accepted, and the cap is the code's again
@@ -1740,7 +1773,7 @@ def parse_delegations(table, now=None):
     if unknown:
         raise ConfigError(f'delegations: unknown keys {sorted(unknown)}')
     values = {}
-    for key in ('retry_own_prs', 'rounds', 'budget', 'capacity', 'merge'):
+    for key in ('retry_own_prs', 'rounds', 'budget', 'capacity', 'merge', 'control_plane'):
         if key in table:
             if not isinstance(table[key], bool):
                 raise ConfigError(f'delegations.{key}: expected true or false')
@@ -1758,9 +1791,8 @@ def parse_delegations(table, now=None):
                                   'lower')
             values[key] = value
     now = time.time() if now is None else now
-    values.update(_raised_cap(table, 'max_merges_per_day', MAX_DELEGATED_MERGES, now))
-    values.update(_raised_cap(table, 'max_authorizations_per_day',
-                              MAX_SUPERVISOR_AUTHORIZATIONS, now))
+    for key, default in RAISABLE_CAPS:
+        values.update(_raised_cap(table, key, default, now))
     if 'merge_trust_paths' in table:
         paths = table['merge_trust_paths']
         if (not isinstance(paths, list)
@@ -2526,6 +2558,10 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         # A delegated merge needs the advisory review of the head it merges (#486).
         raise ConfigError('delegations.merge: needs review_policy.advisory_reviewer: a delegated '
                           'merge needs an advisory review of the head, `ok` or `dubbi`')
+    if delegations.control_plane and 'control-plane' not in apps:
+        # The unblocks of the app of the control plane (#953) need the app itself.
+        raise ConfigError('delegations.control_plane: needs [apps.control-plane], the app of '
+                          'the control plane whose `/devloop retry` it admits')
     merge = parse_merge(data.get('merge', {}), supervisor)
     return Config(
         repo=_require(data, 'repo', str, 'config'),
@@ -2697,7 +2733,9 @@ OVERLAY_KEYS = {
                                   'capacity_max_parked_prs', 'capacity_max_hours', 'merge',
                                   'max_merges_per_day', 'max_merges_per_day_until',
                                   'merge_trust_paths', 'max_authorizations_per_day',
-                                  'max_authorizations_per_day_until')),
+                                  'max_authorizations_per_day_until', 'control_plane',
+                                  'max_unblocks_per_pr', 'max_unblocks_per_pr_until',
+                                  'max_unblocks_per_day', 'max_unblocks_per_day_until')),
     # Every key of [budget] (#365) is checked by ``parse_budget``, a token cap with its message.
     'budget': {'*': None},
 }
