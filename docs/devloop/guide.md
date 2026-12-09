@@ -2756,28 +2756,51 @@ in `agent:review`, `agent:changes` or `agent:ready-to-merge`, an issue in `agent
 
 #### Retry of the control plane
 
-The [app of the control plane](reference.md#the-control-plane-app) (ADR 0013, point 3, #953) is
-not a trusted user: with `[apps.control-plane]` alone its commands are ignored, as an untrusted
-author's. With `[delegations] control_plane = true` in the overlay as well (off by default) its
-`/devloop retry <reason>`, the reason on the same line, applies on an escalation to the
-operator as a trusted user's retry, with every condition above, and only:
+The [app of the control plane](reference.md#the-control-plane-app) (ADR 0013, point 3, #953,
+#954, #976) is not a trusted user: with `[apps.control-plane]` alone its commands are ignored, as an
+untrusted author's. With `[delegations] control_plane = true` in the overlay as well (off by
+default) three of its commands apply on an escalation to the operator, each with its reason,
+the evidences of the technical cause, on the same line (`grant-round` may go on in the
+following lines):
 
-- on an escalation of the dispatcher of a technical class: `tool_failure`, `sync_failed`,
-  `push_failed`, `ci_infrastructure`, `failure` (`gh`, git or the dispatcher) or `inconsistent`.
-  Never on a failed readiness check, a reviewer's `needs_operator`, the trust policy, an
-  operator merge, an escalation the supervisor handed to the operator, or one whose labels were
-  changed by hand;
-- within the caps common to every unblock of the app: **3 per issue or PR**, then the item is
-  the operator's alone, and **10 per project per UTC day**. `[delegations]
-  max_unblocks_per_pr` and `max_unblocks_per_day` lower them; only the operator raises them,
-  with `max_unblocks_per_pr_until` or `max_unblocks_per_day_until`, under the rule of the caps
-  of [Delegated merge](#delegated-merge). devloop counts them in the journal of the turns,
-  and reads the caps right before it records the unblock: a raise that expires while the retry
-  is checked no longer holds.
+- `/devloop retry <reason>` applies as a trusted user's retry, with every condition above;
+- `/devloop resume <reason>`, a command of the app alone (a trusted user resumes with the
+  labels, as the escalation says), gives the item back the state its escalation recorded:
+  devloop chooses it, never the command. A PR goes back to the label of the step that failed,
+  `agent:review` or `agent:changes`, or to `agent:review` when the escalation records none, and
+  the next tick runs that step with every check of it. Unlike a retry it is bound neither to the
+  input that failed nor to the 2 retries per input: the caps below hold instead. An issue
+  resumes only from the readiness check its escalation kept, with `agent:ready`: devloop never
+  adds `agent:ready` itself, since only a trusted user's label approves an issue, and an issue
+  without it is refused, as one a merged devloop PR resolved;
+- `/devloop grant-round <reason>` grants one more review round as a trusted user's does, only
+  on a `round_limit` escalation of a PR and on the head it recorded, and only of a technical
+  cause that devloop verifies: no finding open of security or of unknown owner, the latest
+  round counted a failure of the CI and not a review, and the reason linking a run of GitHub
+  Actions of the project (`https://github.com/<repo>/actions/runs/<run>`), its evidence, that
+  shows the CI red on the base too: devloop reads the runs linked (the first 3) and needs one
+  completed and failed on the base branch, started by no pull request, whose commit fails every
+  check that fails on the head of the PR, of which there is at least one. A limit reached on
+  the findings of the reviewers, or a failed CI that may be a regression of the PR, stays the
+  operator's; a run or checks that cannot be read do not count.
+
+`retry` and `resume` apply only on an escalation of the dispatcher of a technical class:
+`tool_failure`, `sync_failed`, `push_failed`, `ci_infrastructure`, `failure` (`gh`, git, the
+dispatcher or the environment of the host, such as a full disk) or `inconsistent`. Never on a
+failed readiness check, a reviewer's `needs_operator`, the trust policy, a text changed by an
+untrusted author, an operator merge, or an escalation the supervisor handed to the operator.
+None of them applies on an escalation whose labels were changed by hand, and all of them, with
+the `fix` and `recheck` below, stay within the caps common to every unblock of the app, every
+command together: **3 per issue or PR**, then the item is the operator's alone, and **10 per project per UTC day**.
+`[delegations] max_unblocks_per_pr` and `max_unblocks_per_day` lower them; only the operator
+raises them, with `max_unblocks_per_pr_until` or `max_unblocks_per_day_until`, under the rule
+of the caps of [Delegated merge](#delegated-merge). devloop counts them in the journal of the
+turns, and reads the caps right before it records the unblock: a raise that expires while the
+command is checked no longer holds.
 
 A reason that says the step is red on the base too («rosso anche sulla base», "red on the base
 too") counts only with the link to the red run, `https://github.com/<repo>/actions/runs/<run>`
-of the project (ADR 0013, point 3.3); without it the retry is refused.
+of the project (ADR 0013, point 3.3); without it the command is refused.
 
 With the same key, the same classes, the same reason rule and on the same counters, the app has
 two more unblocks (#976):
@@ -2799,13 +2822,13 @@ So a PR retried twice and fixed once by the app is at its cap of 3, and so is a 
 unblocks of any kind.
 
 Anything else of the app that reads as a command of an escalation (`accept-defaults`, `decide`,
-`escalate`, `merge`, `grant-round`, `grant-budget`, `rereview`, a retry, fix or recheck without
-the reason, on an escalation to the supervisor, of another class or beyond a cap, a fix on an
-issue, a recheck on a PR or on another step), and its `/devloop push`,
+`escalate`, `merge`, `grant-budget`, `rereview`, a retry, resume, grant-round, fix or recheck
+without the reason, on an escalation to the supervisor, of another class or beyond a cap, a fix
+on an issue, a recheck on a PR or on another step), and its `/devloop push`,
 `/devloop workflow` and `/devloop commit`, gets a dispatcher comment with the reason, and the
 escalation stays with the operator (or the supervisor). Push, merge, workflows and commits are
-outside its perimeter. A trusted user's command waiting on the same item wins over the app's
-retry.
+outside its perimeter. A trusted user's
+command waiting on the same item wins over the app's.
 
 A turn left without an outcome, because devloop stopped while it ran, becomes `uncertain` in the
 [turn journal](protocol.md#turn-journal) and is never run again automatically. With
@@ -3504,7 +3527,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of a trusted user or of a devloop app; one a trusted user wrote in person (no attribution header) is an `operator comment` | `issue #N operator comment by brushtyler: first line` |
 | An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The roles' wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
 | Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments). The `coordinator comment` left with the coordinator role (#963) | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line` |
-| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #976) | `issue #N control-plane comment by <slug>[bot]: first line` |
+| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume, grant-round, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954, #976) | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
 

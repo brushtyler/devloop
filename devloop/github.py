@@ -727,6 +727,14 @@ class GitHub:
                                 '--jq', '.workflow_runs[] | {id, name, status, conclusion, '
                                         'run_attempt}')
 
+    def workflow_run(self, run_id):
+        """GitHub Actions run ``run_id`` as ``{id, head_branch, head_sha, event, status,
+        conclusion}`` (#954): a run that the reason of a grant-round of the app of the control
+        plane links as the evidence of a technical cause. Raises ``GitHubError`` when it cannot
+        be read."""
+        return self._json('api', f'repos/{self.repo}/actions/runs/{int(run_id)}',
+                          '--jq', '{id, head_branch, head_sha, event, status, conclusion}')
+
     def pr_reviews(self, number):
         """The native reviews of PR ``number``, oldest first, as ``{id, login, state, body,
         submitted_at}`` (state: APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, PENDING;
