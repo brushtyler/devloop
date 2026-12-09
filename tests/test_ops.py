@@ -6123,8 +6123,12 @@ class DevloopCommandTests(OpsTestCase):
         self.projects.mkdir()
         self.projects.chmod(0o755)
         self.command = self.tmp / 'devloop'
-        self.command.write_text(render('host/devloop-command',
-                                       {'DEVLOOP_PROJECTS_DIR': str(self.projects)}))
+        # The lock of the periodic restart of a project (#950) in self.tmp, not in /run.
+        text = render('host/devloop-command', {'DEVLOOP_PROJECTS_DIR': str(self.projects)})
+        old = '\nROLE_RESTART_LOCK_DIR=/run\n'
+        self.assertIn(old, text)
+        self.command.write_text(text.replace(
+            old, f'\nROLE_RESTART_LOCK_DIR={shlex.quote(str(self.tmp))}\n'))
         self.sudo = self.tmp / 'sudo-args'
         self.shim('id', '[ "$1" = -u ] && echo "${OPS_TEST_UID:-0}"')
         projects = shlex.quote(str(self.projects))
@@ -6593,7 +6597,8 @@ fi
 exec {shlex.quote(STAT)} "$@"''')
 
     def hold_lock(self, role):
-        """The lock of ``role``'s wait held, as role-wait.sh holds it."""
+        """The lock of ``role``'s wait held, as role-wait.sh holds it: flock, which ends, and
+        releases the lock, when its child ends. The flock process."""
         lock = self.rest / f'{role}.lock'
         lock.touch()
         proc = subprocess.Popen(['flock', '-x', str(lock), 'sleep', '60'])
@@ -6603,6 +6608,7 @@ exec {shlex.quote(STAT)} "$@"''')
         while subprocess.run(['flock', '-n', '-s', str(lock), 'true']).returncode == 0:
             self.assertLess(time.time(), deadline, 'the lock is not held')
             time.sleep(0.05)
+        return proc
 
     def test_maintenance_start_creates_the_state_stops_the_service_and_counts_from_the_stop(self):
         maintenance = self.maintained_project(stop_seconds=2)
@@ -7616,7 +7622,9 @@ fi
         - ``mailbox.sh`` of the checkout: list, done and send on the boxes;
         - ``sudo … tmux`` on ``self.sessions/<user>/<session>``, whose content is the pids of its
           panes; ``ps`` on ``self.procs/<user>`` ("pid ppid args"), ``kill`` removes the pids it
-          signals; ``logger`` writes to ``self.journal``;
+          signals, but with SIGSTOP and SIGCONT, and with SIGSTOP runs ``self.tmp/on-stop`` if
+          it is there (what happens just before the processes stop); ``logger`` writes to
+          ``self.journal``;
         - ``systemctl stop`` waits for the simulated action (``self.action``, "running") to end
           and says how it found it; ``is-active`` fails with ``self.tmp/inactive``."""
         self.roles_project(name)
@@ -7699,8 +7707,13 @@ case "$4" in
     pid=,ppid=) awk '{{ print $1, $2 }}' "$f" ;;
     pid=) awk '{{ print $1 }}' "$f" ;;
 esac''')
+        on_stop = q(str(self.tmp / 'on-stop'))
         self.shim('kill', f'''sig=$1; shift
 echo "kill $sig $*" >> "$OPS_TEST_CALLS"
+case $sig in
+    -STOP) [ ! -x {on_stop} ] || {on_stop}; exit 0 ;;
+    -CONT) exit 0 ;;
+esac
 for pid; do
     for f in {q(str(self.procs))}/*; do
         grep -v "^$pid " "$f" > "$f.new"; mv "$f.new" "$f"
@@ -8480,14 +8493,19 @@ esac''')
         self.came_from('devloop-coordinator-widget', c_pane + 1)
         done = self.restart()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # Each role in turn, the supervisor first: its session closed, its processes ended
-        # (those of the session and the daemon that came from it), then started again by
-        # start-role.sh, which waits for its first beat.
+        # Each role in turn, the supervisor first: its processes stopped (those of the session
+        # and the daemon that came from it) and held at rest until its session is closed, then
+        # continued and ended, and the session started again by start-role.sh, which waits for
+        # its first beat.
         self.assertEqual(self.mutating_calls(), [
+            f'kill -STOP {s_pane}',
             'kill-session supervisor-set =devloop-supervisor-widget',
+            f'kill -CONT {s_pane}',
             f'kill -TERM {s_pane}',
             f'start-role --params {self.copy}/params.env supervisor',
+            f'kill -STOP {c_pane} {c_pane + 1}',
             'kill-session coordinator-set =devloop-coordinator-widget',
+            f'kill -CONT {c_pane} {c_pane + 1}',
             f'kill -TERM {c_pane} {c_pane + 1}',
             f'start-role --params {self.copy}/params.env coordinator'])
         self.assertTrue(supervisor.exists())
@@ -8585,6 +8603,143 @@ esac''')
         self.assertEqual(self.mutating_calls(), [])
         self.assertIn('nessuna sessione devloop-supervisor-widget di supervisor-set: il riavvio '
                       'periodico riavvia solo una sessione aperta', done.stdout)
+
+    def test_role_restart_holds_the_role_at_rest_until_its_session_is_closed(self):
+        # The wake-up can end the rest after the first check. The rest is checked again with
+        # the processes of the session stopped (its CLI, and the wake-up below it, which holds
+        # the lock): from there they cannot leave the rest until the session is closed. A
+        # wake-up just before they stop, the last moment it can come, defers the restart: the
+        # processes continue, and the session stays as it is.
+        self.boot_project()
+        self.overlay.write_text(self.ROLE_OVERLAY.split('[roles.coordinator]')[0])
+        on_stop = self.tmp / 'on-stop'
+        q = shlex.quote
+        for case in ('the state removed', 'the lock released'):
+            with self.subTest(case=case):
+                self.calls.unlink(missing_ok=True)
+                session = self.open_session('supervisor')
+                session.write_text('300\n')
+                self.processes('supervisor-set', '300 1 claude', '301 300 bash role-wait.sh --rest')
+                (self.rest / 'supervisor').write_text(f'{int(time.time()) - 60} riposo\n')
+                holder = self.hold_lock('supervisor')
+                if case == 'the state removed':
+                    # The wake-up takes the role out of the rest (end_rest), then reads its box.
+                    wake = f'rm -f {q(str(self.rest / "supervisor"))}'
+                else:
+                    # The wake-up ends on a signal of the sentinel: the state stays, the lock
+                    # goes with it.
+                    wake = (f'pkill -P {holder.pid} sleep\n'
+                            f'while ! flock -n -s {q(str(self.rest / "supervisor.lock"))} true; '
+                            'do sleep 0.05; done')
+                on_stop.write_text(f'#!/bin/sh\n{wake}\n')
+                on_stop.chmod(0o755)
+                done = self.restart()
+                on_stop.unlink()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(self.mutating_calls(), ['kill -STOP 300 301', 'kill -CONT 300 301'])
+                self.assertTrue(session.exists())
+                self.assertIn("devloop: role restart: il supervisor si è svegliato: la sessione "
+                              "devloop-supervisor-widget resta com'è, il riavvio si rinvia al "
+                              'tentativo di domani\n', done.stdout)
+                self.assertIn('sessioni riavviate: nessuna; rinviate a domani: supervisor\n',
+                              done.stdout)
+                subprocess.run(['pkill', '-P', str(holder.pid), 'sleep'])
+                holder.wait()
+        # Without a wake-up the role stays at rest, stopped, until its session is closed.
+        self.hold_lock('supervisor')
+        self.calls.unlink()
+        done = self.restart()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), [
+            'kill -STOP 300 301', 'kill-session supervisor-set =devloop-supervisor-widget',
+            'kill -CONT 300 301', 'kill -TERM 300 301',
+            f'start-role --params {self.copy}/params.env supervisor'])
+
+    def test_role_restart_and_the_blocks_of_the_operator_are_one_at_a_time(self):
+        # #950, point 3: a pause, a maintenance, a stop or a disable is never written halfway
+        # through a restart. The restart holds the lock of the project from the reading of the
+        # blocks to the reopening of the sessions; the commands of the operator take it before
+        # writing theirs.
+        self.boot_project()
+        lock = self.tmp / 'devloop-role-restart-widget.lock'
+        q = shlex.quote
+        self.at_rest('supervisor')
+        self.overlay.write_text(self.ROLE_OVERLAY.split('[roles.coordinator]')[0])
+        # While start-role.sh waits for the first beat the lock is still held, by the restart
+        # only: start-role.sh, and the tmux server it leaves, do not have it.
+        marks = self.tmp / 'marks'
+        script = self.checkout / 'ops/host/start-role.sh'
+        script.write_text(script.read_text() + (
+            f'flock -n {q(str(lock))} true && echo free >> {q(str(marks))} '
+            f'|| echo held >> {q(str(marks))}\n'
+            f'[ -e /proc/$$/fd/8 ] && echo fd8 >> {q(str(marks))}\n'
+            f'[ -e /proc/$$/fd/9 ] && echo fd9 >> {q(str(marks))}\n'
+            'exit 0\n'))
+        done = self.restart()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(marks.read_text(), 'held\n')
+        self.assertEqual(subprocess.run(['flock', '-n', str(lock), 'true']).returncode, 0)
+
+        def hold(seconds, then=''):
+            """The lock held for ``seconds``, as a restart (or a command) in progress holds it;
+            ``then`` runs before it is released. Only flock holds it (-o): ending flock
+            releases it."""
+            holder = subprocess.Popen(['flock', '-o', '-x', str(lock), 'sh', '-c',
+                                       f'sleep {seconds}; {then}'])
+            self.addCleanup(holder.wait)
+            self.addCleanup(holder.kill)
+            deadline = time.time() + 10
+            while subprocess.run(['flock', '-n', str(lock), 'true']).returncode == 0:
+                self.assertLess(time.time(), deadline, 'the lock is not held')
+                time.sleep(0.05)
+            return holder
+
+        # A restart in progress that does not end: each block is refused after
+        # ROLE_RESTART_WAIT, with nothing written.
+        text = self.command.read_text()
+        self.assertIn('\nROLE_RESTART_WAIT=900\n', text)
+        self.command.write_text(text.replace('\nROLE_RESTART_WAIT=900\n',
+                                             '\nROLE_RESTART_WAIT=1\n'))
+        holder = hold(60)
+        self.calls.unlink(missing_ok=True)
+        for args in (('pause',), ('pause', '--roles-off'),
+                     ('maintenance', 'start', 'Una sezione'),
+                     ('role', 'stop', 'supervisor'), ('role', 'disable', 'coordinator')):
+            with self.subTest(args=args):
+                done = self.devloop('--project', 'widget', *args, SUDO_UID=str(os.getuid()),
+                                    SUDO_USER='operatore')
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn('aspetto al più 1s la fine del riavvio periodico delle sessioni '
+                              'dei ruoli del progetto widget', done.stdout)
+                self.assertIn(f'il lock del riavvio periodico {lock} è ancora tenuto dopo 1s',
+                              done.stderr)
+                self.assertEqual(self.mutating_calls(), [])
+                self.assertEqual(sorted(p.name for p in self.rest.iterdir()
+                                        if not p.name.startswith('supervisor')), [])
+        holder.kill()
+        holder.wait()
+        # A restart that ends while the operator's pause waits: the pause comes after it.
+        self.command.write_text(text.replace('\nROLE_RESTART_WAIT=900\n',
+                                             '\nROLE_RESTART_WAIT=30\n'))
+        hold(1.5, then=f'echo restarted >> {q(str(self.calls))}')
+        done = self.devloop('--project', 'widget', 'pause', SUDO_UID=str(os.getuid()),
+                            SUDO_USER='operatore')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('devloop: pause: aspetto al più 30s la fine del riavvio periodico',
+                      done.stdout)
+        self.assertEqual(self.mutating_calls()[0], 'restarted')
+        self.assertTrue((self.rest / 'pause').exists())
+        (self.rest / 'pause').unlink()
+        # A command of the operator in progress, which writes its block (here the pause) while
+        # the restart waits for it: the restart reads it, and closes nothing.
+        pause = self.rest / 'pause'
+        self.as_root(pause)
+        self.calls.unlink(missing_ok=True)
+        hold(1.5, then=f'echo "$(date +%s) pausa" > {q(str(pause))}')
+        done = self.restart()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('role restart: il progetto widget è in pausa dal ', done.stdout)
+        self.assertEqual(self.mutating_calls(), [])
 
     def test_role_restart_does_not_retry_a_role_without_its_first_beat(self):
         self.boot_project()
@@ -8886,7 +9041,7 @@ class SharedFileVersionTests(OpsTestCase):
     # ops/host/<file>: its version and the sha256 of its content at that version.
     VERSIONS = {
         'devloop-command':
-            (3, 'ee2ab543a7135e1c5d81fcc08bd55c1b834d1c600ecc3d9236f68f81928766f5'),
+            (3, '5f7ea75e2b6325b8f549fb16cf5f81fa422cea64036fb33304451c70f5d7198d'),
         'devloop-maintenance@.service':
             (1, '018d9777dd1e2b0c0819c3117090d52aff52a9c5a504394358a1bc43836acd3b'),
         'devloop-maintenance@.timer':

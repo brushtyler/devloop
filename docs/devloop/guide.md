@@ -4004,13 +4004,16 @@ A long session of a role compacts its context many times (#949). The operator ca
 sessions restarted once a day (#950), **off by default**: `ROLE_RESTART_HOUR` of the parameters,
 an hour UTC from 0 to 23, turns on, with `setup-supervisor.sh`, the timer `devloop-role-restart@<project>.timer`, which runs `devloop --project <project> role
 restart` at that hour. The command, as root and with the lock of the host of `role boot` (one
-start at a time), restarts nothing during the maintenance or the pause (also with the roles off),
+start at a time), then with a lock of the project held until the sessions are open again, which
+`pause`, `maintenance start`, `role stop` and `role disable` wait for before writing their block,
+restarts nothing during the maintenance or the pause (also with the roles off),
 nor a role turned off in the overlay or stopped with `role stop`, nor a closed session. It
 restarts an open session only at a safe point: the role at rest, its state `riposo` in
-`$COORDINATION_DIR/rest/<role>` with the lock of its wake-up held, checked again just before the
-close. A busy role, or one whose state is uncertain (a process of its CLI outside the session
-without the session it came from), is put off to the next day's attempt, with the session left as
-it is. Otherwise it closes the session, ends only the processes that came from it, and opens it
+`$COORDINATION_DIR/rest/<role>` with the lock of its wake-up held, checked again with the
+processes of the session stopped (`SIGSTOP`) until the close, so the wake-up cannot end the rest
+in between. A busy role, one whose state is uncertain (a process of its CLI outside the session
+without the session it came from), or one that woke up before it was stopped, is put off to the
+next day's attempt, with the session left open. Otherwise it closes the session, ends only the processes that came from it, and opens it
 again with `ops/host/start-role.sh` from `ROLES_CHECKOUT`, which waits for the first heartbeat; a
 role that does not start is not retried: the unit fails with what to do, and the watchdog of the
 roles reports the role stopped. The new session starts from "At startup" of its runbook, from the

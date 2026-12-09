@@ -1843,15 +1843,21 @@ per il servizio (`ops/host/role-restart-project.conf`, il comando) e per il time
 (`systemctl disable --now`). Il timer esegue, a quell'ora, `devloop --project <progetto> role
 restart`, che:
 
-- prende il lock dell'host di `role boot` (gli avvii restano uno per volta) e non riavvia nulla
-  durante la manutenzione o la pausa (anche con i ruoli spenti), né un ruolo spento nell'overlay
-  (`role disable`) o fermato con `role stop`, né una sessione chiusa: riavvia solo una sessione
-  esistente;
+- prende il lock dell'host di `role boot` (gli avvii restano uno per volta), poi il lock del
+  riavvio del progetto (`/run/devloop-role-restart-<progetto>.lock`), che tiene fino alla
+  riapertura delle sessioni: `pause`, `maintenance start`, `role stop` e `role disable` lo
+  prendono prima di scrivere il loro blocco, e se un riavvio è in corso aspettano che finisca (al
+  più 900 secondi, poi si rifiutano senza modifiche). Non riavvia nulla durante la manutenzione o
+  la pausa (anche con i ruoli spenti), né un ruolo spento nell'overlay (`role disable`) o fermato
+  con `role stop`, né una sessione chiusa: riavvia solo una sessione esistente;
 - riavvia una sessione solo **a riposo**, il punto sicuro provato da uno stato verificabile: lo
-  stato `riposo` in `rest/<ruolo>` con il lock della sua sveglia tenuto, ricontrollato subito prima
-  della chiusura. Un ruolo occupato, o con uno stato incerto (un altro stato, il lock non tenuto,
-  `[roles.<ruolo>]` senza la CLI leggibile, un processo della sua CLI fuori dalla sessione senza la
-  sessione da cui viene), **si rinvia al tentativo del giorno dopo**, senza toccare la sessione;
+  stato `riposo` in `rest/<ruolo>` con il lock della sua sveglia tenuto. Lo ricontrolla dopo aver
+  fermato (`SIGSTOP`) i processi attribuibili alla sessione, fra cui la sveglia: fermi fino alla
+  chiusura, non escono dal riposo fra il controllo e la chiusura. Un ruolo occupato, o con uno
+  stato incerto (un altro stato, il lock non tenuto, `[roles.<ruolo>]` senza la CLI leggibile, un
+  processo della sua CLI fuori dalla sessione senza la sessione da cui viene), o che si è svegliato
+  prima di essere fermato, **si rinvia al tentativo del giorno dopo**, senza chiudere la sessione
+  (i processi fermati ripartono);
 - chiude la sessione e termina i soli processi attribuibili (quelli della sessione e quelli della
   sua CLI venuti da lei, come `role switch`), poi la riapre con `ops/host/start-role.sh` di
   `ROLES_CHECKOUT` e i parametri della copia di root, come `role boot`, aspettando il primo battito;
