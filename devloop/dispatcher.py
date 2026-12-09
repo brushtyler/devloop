@@ -240,7 +240,7 @@ from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
 from .apps import COORDINATOR, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
-from .authorization import (AUTHORIZE, AUTHORIZE_COMMAND, authorize_arguments, changed_since,
+from .authorization import (AUTHORIZE_COMMAND, authorize_arguments, changed_since,
                             text_hash, valid_authorization)
 from .budget import BUDGET, OUTSIDE, BudgetRefused, extension_text
 from .budget import of_issue as budget_of_issue
@@ -269,7 +269,7 @@ from .dispatch_integrity import IntegrityMixin
 from .dispatch_merge import MergeMixin
 from .dispatch_preflight import PreflightMixin
 from .dispatch_supervision import TEXTS as SUPERVISION_TEXTS
-from .dispatch_supervision import SupervisionMixin, UntrustedChange, budget_fields
+from .dispatch_supervision import SupervisionMixin, UntrustedChange
 from .generated import changed_by_tests, generated_files
 from .github import (GitHubError, GitHubNotFound, GitHubDuplicate, GitHubUncertain, author_login,
                      dropped_block)
@@ -311,8 +311,7 @@ from .review import (CI, FINDING_COMMAND, INTEGRITY, OPERATOR, UNPROVEN, current
                      finding_commands,
                      finding_key, flow_verdict, open_findings, owner_of, round_verdict,
                      trust_policy_parts)
-from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CI_RESUME, COORDINATOR_DELEGATED,
-                          DECIDE,
+from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CI_RESUME, DECIDE,
                           PREPARE_FAILED, PREREQUISITE_DROPPED, PUSH_FAILED, RETRY,
                           ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN, command_line,
                           operator_rounds_text, supervisor_command)
@@ -570,10 +569,7 @@ TEXTS = Catalog(
         'level_off': '- `[merge.levels]` sets `off` for the review level {level} of this PR.',
         'conclave_unblocked': ('- the work of this PR started again after the decision of the '
                                'conclave recorded in comment {comment}: after each unblock '
-                               'devloop does not merge it alone. The operator merges it, or the '
-                               'coordinator with its reserved merge if the decision was unanimous '
-                               'and still holds and a complete review round after the restart '
-                               'approved the head.'),
+                               'devloop does not merge it alone. The operator merges it.'),
         'operator_step_pending': ('- the PR declares actions of the operator (`operator_step`, '
                                   '{source}) not confirmed yet: devloop does not merge it until '
                                   'a trusted user confirms that they are done, or no longer '
@@ -849,10 +845,7 @@ TEXTS = Catalog(
                       'questa PR.'),
         'conclave_unblocked': ('- il lavoro di questa PR è ripartito dopo la decisione del '
                                'conclave registrata nel commento {comment}: dopo ogni sblocco '
-                               'devloop non la mergia da solo. La mergia l\'operatore, o il '
-                               'coordinatore con il suo merge riservato se la decisione era '
-                               'unanime e resta valida e un round di review completo dopo la '
-                               'ripartenza ha approvato l\'head.'),
+                               'devloop non la mergia da solo. La mergia l\'operatore.'),
         'operator_step_pending': ('- la PR dichiara azioni dell\'operatore (`operator_step`, '
                                   '{source}) non ancora confermate: devloop non la mergia '
                                   'finché un utente fidato non conferma che sono fatte, o '
@@ -1660,12 +1653,6 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         coordinator = self._coordinator_login()
         return bool(coordinator) and login == coordinator
 
-    def _coordinator_may(self, login, command):
-        """Whether ``login`` is the coordinator's identity and ``command`` one of the commands
-        delegated to it (``COORDINATOR_DELEGATED``, #528), which then counts as a trusted
-        user's."""
-        return self._is_coordinator(login) and command in COORDINATOR_DELEGATED
-
     def _admitters(self, author, coordinator=False):
         """The logins whose labels count on an issue opened by ``author`` (#178,
         ``label_admitters``): the supervisor's identity counts only when it has one, and only
@@ -1831,7 +1818,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         that no record answers yet (#607), then remove ``agent:needs-coordinator`` when an
         authorization holds for the current text.
 
-        A command authorizes only from the coordinator's identity (``COORDINATOR_DELEGATED``),
+        A command authorizes only from the coordinator's identity (``_is_coordinator``),
         with well-formed arguments, on an issue of a trusted user or of one of devloop's apps,
         and only when neither the title nor the body changed at or after it
         (``changed_since``): the record binds the SHA-256 of the text the coordinator read
@@ -1851,7 +1838,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             priority, problem = authorize_arguments(comment.get('body'), self.cfg.language)
             t = TEXTS.texts(self.cfg.language)
             reason = (
-                t('authorize_not_coordinator') if not self._coordinator_may(login, AUTHORIZE)
+                t('authorize_not_coordinator') if not self._is_coordinator(login)
                 else problem if problem
                 else t('authorize_untrusted') if not self._devloop_author(history.get('author'))
                 else t('authorize_changed', command=AUTHORIZE_COMMAND)
@@ -2704,10 +2691,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 view = {'command': CI_RESUME, 'reason': '', 'by': 'devloop', 'comment': None,
                         'step': 'review', 'anchor': {'kind': 'notice', 'record': {}}}
             if view is not None:
-                # ``coordinator``: the command is the coordinator's, whose grant-budget on a
-                # budget escalation to the operator runs the step (#595, ``runs_issue_step``).
-                found.append(dict(view, number=number, pr=is_pr,
-                                  coordinator=self._is_coordinator(view.get('by'))))
+                found.append(dict(view, number=number, pr=is_pr))
         # A command whose escalation to the operator lost its labels by hand (#915).
         relabeled = [(number, True, view) for number, view in (relabeled or {}).items()]
         skip = set(self.cfg.blocked_labels) | lb.operator() | {lb.working, lb.needs_supervisor}
@@ -2719,10 +2703,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 if view is not None:
                     relabeled.append((number, False, view))
         for number, is_pr, view in relabeled:
-            found.append(dict(view, number=number, pr=is_pr,
-                              coordinator=self._is_coordinator(view.get('by'))))
+            found.append(dict(view, number=number, pr=is_pr))
         # A retry of an issue's step, or an extension of the budget envelope that runs it
-        # (#411, #595), waits while the issue is blocked (#277), as a ready issue does:
+        # (#411), waits while the issue is blocked (#277), as a ready issue does:
         # ``blocked_by`` holds its open blocks. With a block closed without being completed
         # (#671, ``dropped``) it does not run: the issue escalates ``prerequisite_dropped``.
         retries = [item for item in found if runs_issue_step(item)]
@@ -3613,12 +3596,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 # retry resumes it.
                 remove = [label for label in remove if label != lb.working]
             # A budget refusal on a PR records its head (#396): an advisory review waits only
-            # on the refusal of the head it would review (``_advisory_held``). To the operator
-            # it records the story, the kind and the agent of the refused turn too, for the
-            # coordinator's extension of its envelope (#595, ``_operator_grant_budget``).
+            # on the refusal of the head it would review (``_advisory_held``).
             extra = ({'category': exc.category,
-                      **({'head': pr.head_sha} if pr is not None else {}),
-                      **({} if supervised else budget_fields(exc))}
+                      **({'head': pr.head_sha} if pr is not None else {})}
                      if isinstance(exc, BudgetRefused)
                      else {'turns': [t['turn'] for t in exc.turns]}
                      if isinstance(exc, TurnBlocked) else None)

@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import test_devloop_preflight_recheck as recheck_tests
-from devloop import authorization, markdown, supervision
+from devloop import authorization, markdown
 from devloop.dispatch_base import BaseBroken
 from devloop.dispatch_preflight import GAP_TEXTS
 from devloop.dispatcher import Dispatcher
@@ -123,10 +123,6 @@ class Case(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
-    def test_authorize_is_delegated_to_the_coordinator(self):
-        self.assertIn('authorize', supervision.COORDINATOR_DELEGATED)
-        self.assertIsNone(supervision.coordinator_refusal('authorize'))
-
     def test_arguments(self):
         body = header() + '\n/devloop authorize priority:low\n\nperché'
         self.assertEqual(authorization.authorize_arguments(body), ('low', ''))

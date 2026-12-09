@@ -63,44 +63,6 @@ BLOCKED_STEPS = ('implement', 'fix')
 # What moves an item on after its escalation, as ``_operator_anchor`` reads it (#321): the
 # escalation is no longer the latest word on it.
 _MOVING = ('review', 'fix', 'sync')
-# Why the coordinator's reserved merge after a conclave may not go ahead
-# (``_conclave_merge_problem``), in the project's ``language`` (#634); English for a language
-# without translation.
-MERGE_TEXTS = Catalog(
-    en={
-        'untrusted': 'the text of issue #{issue} is no longer trusted ({error})',
-        'unreadable': 'the conclave decisions of issue #{issue} are not readable ({error})',
-        'gone': 'the conclave decision that restarted the work can no longer be read',
-        'invalid': ('the conclave decision {decision}, which restarted the work, is not a valid '
-                    '`UNANIMOUS` decision of this issue'),
-        'lapsed': ('the conclave decision {decision} lapsed: the request of issue #{issue} '
-                   'changed after the decision'),
-        'not_latest': ('the conclave decision {decision}, which restarted the work, is no '
-                       'longer the latest unanimous decision on the issue and on the PR'),
-        'vetoed': ('`{login}` vetoed with `{command}` (comment {comment}) a conclave decision '
-                   'that restarted the work'),
-        'no_time': ('the time of a conclave decision of issue #{issue}, which restarted the '
-                    'work, is not readable'),
-        'no_round': ('no complete review round after the work restarted (conclave decision '
-                     '{decision}) approved the head with the quorum of the level'),
-    },
-    it={
-        'untrusted': 'il testo della issue #{issue} non è più fidato ({error})',
-        'unreadable': 'le decisioni del conclave della issue #{issue} non sono leggibili ({error})',
-        'gone': 'la decisione del conclave che ha fatto ripartire il lavoro non si legge più',
-        'invalid': ('la decisione del conclave {decision}, che ha fatto ripartire il lavoro, non '
-                    'è una decisione `UNANIMOUS` valida di questa issue'),
-        'lapsed': ('la decisione del conclave {decision} è decaduta: la richiesta della issue '
-                   '#{issue} è cambiata dopo la decisione'),
-        'not_latest': ('la decisione del conclave {decision}, che ha fatto ripartire il lavoro, '
-                       'non è più l\'ultima decisione unanime sulla issue e sulla PR'),
-        'vetoed': ('`{login}` ha annullato con `{command}` (commento {comment}) una decisione '
-                   'del conclave che ha fatto ripartire il lavoro'),
-        'no_time': ('l\'ora di una decisione del conclave della issue #{issue}, che ha fatto '
-                    'ripartire il lavoro, non è leggibile'),
-        'no_round': ('nessun round di review completo dopo la ripartenza del lavoro (decisione '
-                     'del conclave {decision}) ha approvato l\'head con il quorum del livello'),
-    })
 # The escalation of a veto (``_veto_suspend``), in the project's ``language`` (#635).
 VETO_TEXTS = Catalog(
     en={
@@ -622,7 +584,7 @@ class ConclaveMixin:
         identity (#605), ``'operator'`` for a trusted user in person (#945, ADR 0013, point 1),
         ``'supervisor'`` for the supervisor's identity, whose command is refused with the
         reason, or None for anyone else, whose command is ignored."""
-        if self._coordinator_may(login, 'vote'):
+        if self._is_coordinator(login):
             return 'coordinator'
         supervisor = self._supervisor_login()
         if supervisor and login == supervisor:
@@ -910,95 +872,12 @@ class ConclaveMixin:
         the record stays ``resumed`` even when its resolution later lapses (a new text, a new
         head) or a trusted user vetoes it, so that devloop never merges the PR itself, whatever
         ``[merge]`` says: the snapshot plans it as mode ``off``, ``_operator_merge_reasons``
-        tells why, and ``_do_merge`` checks it again just before a merge. The coordinator's
-        reserved merge is the only merge of such a PR that does not need the operator's hand
-        (#624, ``_conclave_merge_problem``)."""
+        tells why, and ``_do_merge`` checks it again just before a merge."""
         threads = (self.gh.issue_comments(pr.issue), self.gh.pr_comments(pr.number))
         found = [cid for comments in threads for cid, record in self._conclave_records(comments)
                  if record.get('resumed') is not None
                  and isinstance(cid, int) and not isinstance(cid, bool)]
         return max(found) if found else None
-
-    def _conclave_merge_problem(self, pr, thread, latest, quorum):
-        """Why the coordinator's reserved merge of ``pr``, whose work restarted after a conclave
-        (``_human_merge``), may not go ahead (#624, ADR 0002, precision of 2026-11-24), in
-        the project's ``language`` (``MERGE_TEXTS``, #634), or ''. ``thread``: the PR's conversation read now (``_pr_thread``);
-        ``latest``: the latest review round, complete and approving the head to merge;
-        ``quorum``: the latest review of that head of each reviewer of the quorum. Every
-        condition is read now, and what cannot be read refuses it:
-
-        - every decision that restarted work of the PR or of its issue is a ``UNANIMOUS``
-          record that holds together (``consistent``), of this issue, and the latest of them
-          is the latest unanimous decision (``_conclave_decision``);
-        - no trusted user vetoed one of them (``/devloop veto`` written after it, on either
-          thread);
-        - none of them lapsed: the issue's request is still the one each was taken on, and the
-          text of the issue is still trusted (``_issue_context``);
-        - the latest round and each review of the quorum come after the restart: their round
-          is greater than every round recorded on the PR before the latest of those decisions
-          on its thread, and than every round written, or without a readable time, by the
-          latest time of a decision on the issue (its creation or its latest change, the
-          restart), so that a PR closed before the restart and reopened does not count the
-          approvals written before it.
-
-        The check of the direction, that the resolution stays within the authorized request of
-        the issue, is the coordinator's, written in the reason of its command."""
-        issue_number = pr.issue
-        t = MERGE_TEXTS.texts(self.cfg.language)
-        try:
-            issue, _ = self._issue_context(issue_number)
-            pr_comments = self.gh.pr_comments(pr.number)
-        except UntrustedChange as exc:
-            return t('untrusted', issue=issue_number, error=_short(exc))
-        except GitHubError as exc:
-            return t('unreadable', issue=issue_number, error=_short(exc))
-        resumed = [(cid, record) for comments in (issue['thread'], pr_comments)
-                   for cid, record in self._conclave_records(comments)
-                   if record.get('resumed') is not None
-                   and isinstance(cid, int) and not isinstance(cid, bool)]
-        if not resumed:
-            return t('gone')
-        last = max(cid for cid, _ in resumed)
-        for cid, record in resumed:
-            if not (record['outcome'] == UNANIMOUS and consistent(record)[0]
-                    and record['issue'] == issue_number):
-                return t('invalid', decision=cid)
-            if record['issue_hash'] != issue['request']:
-                return t('lapsed', decision=cid, issue=issue_number)
-        decision = self._conclave_decision(issue_number, issue['thread'], pr_comments)
-        if decision is None or decision['comment'] != last:
-            return t('not_latest', decision=last)
-        first = min(cid for cid, _ in resumed)
-        vetoes = sorted(v for comments in (issue['thread'], pr_comments)
-                        for v in self._veto_commands(comments, issue_number) if v[0] > first)
-        if vetoes:
-            ident, login, _ = vetoes[0]
-            return t('vetoed', login=login, command=VETO_COMMAND, comment=ident)
-        cids = {cid for cid, _ in resumed}
-        positions = [p for p, c in enumerate(thread) if comment_ref(c) in cids]
-        # A decision on the issue is not in the PR's conversation: its restart is the latest
-        # time of its comment (the dispatcher writes ``resumed`` in it as the work restarts),
-        # and a review written by then comes before it (a PR closed and reopened, #624).
-        times = [[_epoch(c.get(key)) for key in ('created_at', 'updated_at')
-                  if c.get(key) is not None]
-                 for c in issue['thread'] if comment_ref(c) in cids]
-        if any(not stamps or None in stamps for stamps in times):
-            return t('no_time', issue=issue_number)
-        since = max((max(stamps) for stamps in times), default=None)
-
-        def earlier(position):
-            if positions and position < max(positions):
-                return True
-            if since is None:
-                return False
-            at = _epoch(thread[position].get('created_at'))
-            return at is None or at <= since
-        before = max([r['round'] for p, r in self._marker_entries(pr, thread, 'review')
-                      if earlier(p)], default=0)
-        if (not latest or latest[0]['round'] <= before
-                or any(r['round'] <= before for r in quorum.values())):
-            return t('no_round', decision=last)
-        return ''
 
     def _conclave_pr_state(self, pr, comments):
         """What the conclave decisions of a PR devloop works on change in the snapshot (#142),

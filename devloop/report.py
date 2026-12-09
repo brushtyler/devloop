@@ -17,13 +17,11 @@ Days are UTC days:
   ``grant-budget`` and ``capacity`` the dispatcher answered that day, from its ``supervision``
   records, with the time, the issue or PR, the first line of the reason, the outcome and the
   caps left (per PR, or per story for the one extension of its budget, and per day), so that
-  the coordinator verifies them without reading each thread (rule 5);
+  they are verified without reading each thread (rule 5);
 - the delegated merges (#486): every ``merge`` and ``merge-budget`` the dispatcher answered
   that day, from its ``supervision`` records, with the time, the PR or the summary issue, the
-  author, the first line of the reason, the outcome and the cap of the day;
-- the reserved merges of the coordinator (#529): every ``merge`` of the coordinator's identity
-  the dispatcher answered that day (its ``supervision`` record with ``role: coordinator``),
-  apart from the delegated merges, with the same columns and the coordinator's own cap;
+  author, the first line of the reason, the outcome and the cap of the day; a reserved merge of
+  the retired coordinator (#529, its record with ``role: coordinator``) is not listed (#964);
 - the findings the coordinator closed on an ``open_findings`` escalation (#606): one row per
   finding of each ``finding`` command it applied that day (``outcome: closed``), from the
   ``finding`` record in the comment of its ``supervision`` record, with the time, the PR, the
@@ -130,7 +128,6 @@ TEXTS = Catalog(
         'grants': '### Grants of the supervisor',
         'grants_columns': '| Time (UTC) | Number | Command | Reason | Outcome | Caps left |',
         'delegated': '### Merges delegated to the supervisor',
-        'coordinator': '### Reserved merges of the coordinator',
         'merge_columns': '| Time (UTC) | Number | Command | Author | Reason | Outcome | Cap |',
         'closures': '### Findings closed by the coordinator',
         'closures_columns': '| Time (UTC) | Number | Finding | Outcome | Author | Reason |',
@@ -191,7 +188,6 @@ TEXTS = Catalog(
         'grants': '### Concessioni del supervisore',
         'grants_columns': '| Ora (UTC) | Numero | Comando | Motivo | Esito | Tetti residui |',
         'delegated': '### Merge delegati al supervisore',
-        'coordinator': '### Merge riservati del coordinatore',
         'merge_columns': '| Ora (UTC) | Numero | Comando | Autore | Motivo | Esito | Tetto |',
         'closures': '### Finding chiusi dal coordinatore',
         'closures_columns': '| Ora (UTC) | Numero | Finding | Esito | Autore | Motivo |',
@@ -271,8 +267,6 @@ class Summary:
     # (time, number, command, author, reason, outcome, cap): the delegated merges and the
     # extensions of their daily cap (#486)
     delegated: list = field(default_factory=list)
-    # The same rows for the reserved merges of the coordinator (#529)
-    coordinator: list = field(default_factory=list)
     # (time, number, key, status, author, reason): the findings the coordinator closed (#606)
     closures: list = field(default_factory=list)
     # (time, number, ref, commit, reason): the auto-pins that did not move ``current`` (#453)
@@ -290,7 +284,7 @@ class Summary:
 
     def empty(self):
         return not (self.actions or self.merges or self.escalations or self.ci or self.grants
-                    or self.delegated or self.coordinator or self.closures or self.pins
+                    or self.delegated or self.closures or self.pins
                     or self.substitutes
                     or self.opened
                     or self.merged or self.rounds)
@@ -431,9 +425,11 @@ class Records:
                 if supervision['command'] in GRANT_COMMANDS and _day_of(created) == day:
                     out.grants.append(_grant_row(t, _hour(created), number, supervision))
                 elif supervision['command'] in MERGE_COMMANDS and _day_of(created) == day:
-                    rows = (out.coordinator if supervision.get('role') == COORDINATOR
-                            else out.delegated)
-                    rows.append(_delegated_row(t, _hour(created), number, supervision))
+                    # A reserved merge of the retired coordinator (#529), recorded with
+                    # ``role: coordinator`` before #964, is not a delegated one: not listed.
+                    if supervision.get('role') != COORDINATOR:
+                        out.delegated.append(_delegated_row(t, _hour(created), number,
+                                                            supervision))
                 elif (supervision['command'] == FINDING and supervision['outcome'] == 'closed'
                       and _day_of(created) == day):
                     # The coordinator's closures (#606): the record in the same comment.
@@ -456,7 +452,7 @@ class Records:
                 out.merges.append((_hour(merged), number, None, None))
         out.merged = sorted(merged_numbers | by_devloop)
         for rows in (out.actions, out.merges, out.escalations, out.ci, out.grants, out.delegated,
-                     out.coordinator, out.closures, out.pins, out.substitutes):
+                     out.closures, out.pins, out.substitutes):
             rows.sort(key=lambda row: (row[0], row[1]))
         return out
 
@@ -631,12 +627,9 @@ def render(summary):
             parts.append(f'| {at} | #{number} | `{command}` | {_cell(reason)} '
                          f'| {_cell(outcome)} | {_cell(left)} |')
         parts.append('')
-    for title, rows in ((t('delegated'), summary.delegated),
-                        (t('coordinator'), summary.coordinator)):
-        if not rows:
-            continue
-        parts += [title, '', t('merge_columns'), '|---|---|---|---|---|---|---|']
-        for at, number, command, by, reason, outcome, cap in rows:
+    if summary.delegated:
+        parts += [t('delegated'), '', t('merge_columns'), '|---|---|---|---|---|---|---|']
+        for at, number, command, by, reason, outcome, cap in summary.delegated:
             parts.append(f'| {at} | #{number} | `{command}` | `{_code(by)}` | {_cell(reason)} '
                          f'| {_cell(outcome)} | {_cell(cap)} |')
         parts.append('')

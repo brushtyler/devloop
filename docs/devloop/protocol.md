@@ -287,9 +287,9 @@ A `round_grantable` escalation (#405) has the same lists and says instead that t
 may grant one more round with `/devloop grant-round <reason>`. A `budget_grantable` escalation
 (#411) of a turn the budget refused records, besides the step and its key, the `story`, the
 `extension` the supervisor may grant with `/devloop grant-budget <reason>`, and the `kind` and
-`agent` of the refused turn. A `budget` escalation to the operator records, besides the
-`category` and the step a retry runs with its key, the `story`, `kind` and `agent` of the refused
-turn too (#595), for the extension the coordinator may grant on it.
+`agent` of the refused turn. A `budget` escalation to the operator records the `category` and
+the step a retry runs with its key; from #595 to #964 it recorded the `story`, `kind` and `agent`
+of the refused turn too, for the extension the coordinator could grant on it.
 `devloop status` shows the counted rounds of each PR on the limit, as `rounds=<counted>/<max>`,
 with the rounds granted in `<max>` and `(+<n> granted)` after it when the supervisor granted some,
 followed by `(+<n> not counted)` when some rounds did not count. It reads them from the thread
@@ -457,8 +457,9 @@ dispatcher writes a `notice` escalation with `to: supervisor` after it, adds
 
 On a request of a person (#468), `/devloop recheck` from a trusted user or `agent:ready` added
 again by one of the issue's admitters, the check runs; with `[roles.coordinator]` (#528) the
-coordinator's identity counts for both as a trusted user, its `agent:ready` only on an issue
-opened by a trusted user or by a devloop app ([The coordinator](guide.md#the-coordinator)). The check runs, and owns the block it then records, if the
+coordinator's `agent:ready` counts too, only on an issue opened by a trusted user or by a devloop
+app, while its `/devloop recheck` counts no more since #964
+([The coordinator](guide.md#the-coordinator)). The check runs, and owns the block it then records, if the
 block is still the issue's latest: the label has one name only, the latest record is `blocked`
 with `class` `operator_decision` or `preflight_default`, no `notice` of another class (or
 without one) from an identity allowed to write devloop records came after it, and the label
@@ -626,8 +627,7 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   the head is still the approved one. It runs with the [merger app](reference.md#the-merger-app) when
   `[apps.merger]` is configured, with a token minted at that moment and limited to
   `contents=write` and `pull_requests=write`; without it, with the local `gh` login devloop runs
-  with, except a [reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)
-  (#529), which without the merger app is refused. No other GitHub App, the dispatcher's included, gets `contents=write`. The branch is
+  with. No other GitHub App, the dispatcher's included, gets `contents=write`. The branch is
   kept. A merge that GitHub refuses goes to `agent:needs-operator` like any `gh` failure.
 - **Slot.** A merge takes a slot of `max_actions_per_tick`. In `devloop tick` it runs alone,
   after the actions planned before it and before those planned after it
@@ -653,9 +653,8 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   `delegation`: the command (`merge`), its author (`by`), the id of its comment (`comment`) and
   its `reason`; its section, "Merged by devloop on delegation of the supervisor" ("Mergiata da
   devloop su delega del supervisore"), quotes the reason. A [reserved merge of the
-  coordinator](guide.md#the-reserved-merge-of-the-coordinator) (#529) has the same record, whose
-  `delegation` also carries `role: coordinator`; its section is "Merged by devloop on the command
-  of the coordinator" ("Mergiata da devloop su comando del coordinatore").
+  coordinator](guide.md#the-reserved-merge-of-the-coordinator) (#529), removed by #964, had the
+  same record, whose `delegation` also carried `role: coordinator`.
 
 ## Supervision trace
 
@@ -666,10 +665,11 @@ and of the [escalations to the operator](guide.md#commands-on-escalations-to-the
 command, its author, its reason, the id of the comment that carried it, the class and the outcome
 (`applied`, `accepted`, `decided`, `escalated`, `refused`, `limit`, `granted` or `merged`), with the key
 and the attempt for a retry, the defaults for an acceptance and, for a decision, its text (in
-`reason`) and the gaps it answers. With `[roles.coordinator]` (#528) a command of the
-coordinator's identity outside its perimeter, reserved to the operator or not listed, is answered
-as not applicable and spent by a record whose command may be none of the supervisor's, such as
-`reconcile` or `veto`: a plain lower-case word, and only with the outcome `refused`. A new round asked by the supervisor with `/devloop rereview
+`reason`) and the gaps it answers. Until #964, with `[roles.coordinator]` (#528), a command of
+the coordinator's identity outside its perimeter was answered as not applicable and spent by a
+record whose command may be none of the supervisor's, such as `reconcile` or `veto`: a plain
+lower-case word, and only with the outcome `refused`. Such a record is still read, and still
+spends its command; devloop no longer writes it, since the perimeter is removed. A new round asked by the supervisor with `/devloop rereview
 <reason>` (#491) records the round without a verdict it replaces (`round`) and the reviewers of
 its quorum that gave none (`reviewers`); `applied` and written after the latest review record of
 the PR, it voids that round as the `/devloop rereview` of a trusted user does: the next review
@@ -687,8 +687,8 @@ never passes the cap; `granted`, `cap` and `left` count the rounds of the delega
 round a trusted user grants with the same command on a `round_limit` escalation to the operator
 (#553) has the class `round_limit`, `operator: true`, the `head` it was granted on and the rounds
 granted this way to the PR with this one (`granted`), with no daily figures: it counts against no
-cap of the delegation. From the coordinator's identity it also carries `role: coordinator`, its
-cap per PR (`cap`, 1) and what remains (`left`). Its ledger `event` `delegation_grant` has the
+cap of the delegation. Until #964 one from the coordinator's identity also carried `role:
+coordinator`, its cap per PR (`cap`, 1) and what remains (`left`). Its ledger `event` `delegation_grant` has the
 `delegation` `operator_rounds` and the same figures, and its `grant` event in the turn journal,
 written first, the same delegation. An extension of the budget envelope granted with `/devloop grant-budget`
 (#411) carries the analysis of the causes in `reason`, the `story`, the `extension` (`percent`,
@@ -698,8 +698,7 @@ event in the turn journal, written first, also records the story, the extension 
 the command (`reason`), which from then on are part of the envelope of the story. Here the
 ledger event comes before the `supervision` record, which spends the command: a dispatcher
 stopped after the journal and before the record, or whose write failed there, finds, for the
-story of any `budget_grantable` escalation of the thread, or of a `budget` escalation that records
-one (#595), the `grant` of the item in the
+story of any `budget_grantable` escalation of the thread, the `grant` of the item in the
 journal that no `supervision` record of the thread carries. It completes that grant before any
 other command, the latest one included, rebuilding the command from the journal (comment,
 author, text): the ledger event only if absent and the record `granted`, without checking nor
@@ -710,9 +709,8 @@ without running its step, and an issue blocked by an open issue waits, with noth
 Anywhere else, for instance on an item that the `failure` escalation of a `GitHubError` while
 the records were written handed to the operator, or behind a later escalation, only the records
 are written, with `trace_only: true`, and the item stays where it is: such a record does not end
-the operator's block. An extension the coordinator's identity granted (#595), on a
-`budget_grantable` escalation or on a `budget` escalation to the operator, has the same record
-and ledger `event`, with `role: coordinator`. A temporary capacity limit
+the operator's block. An extension the coordinator's identity granted before #964 (#595) has the
+same record and ledger `event`, with `role: coordinator`. A temporary capacity limit
 set with `/devloop capacity` (#412,
 [Temporary capacity limits](guide.md#temporary-capacity-limits)) has its record on
 `[report] issue`, with no class: the analysis of the causes in `reason`, the key (`setting`), the
@@ -722,10 +720,10 @@ set with `/devloop capacity` (#412,
 the dispatcher plans with; the same figures go in a ledger `event` `delegation_grant` with the
 `delegation` `capacity`, after a `grant` event in the turn journal. With the delegation off the
 command gets a `refused` record all the same, which spends it. The records of the coordinator's
-identity (#595) carry `role: coordinator` and, as `cap`, the cap of the code (`MAX_CAPACITY`,
-#611), never the lower one of `[delegations]`: its limits are in force only with
-`[roles.coordinator]` on, the others only with `[delegations] capacity` on; the latest grant of a
-key replaces the earlier ones whatever its switch, so one switched off restores none of them. A
+identity, written before #964 (#595, #611), carry `role: coordinator`: their limits are no
+longer in force; the others only with `[delegations] capacity` on. The latest grant of a key
+replaces the earlier ones whatever its switch or role, so one not in force restores none of
+them. A
 [delegated merge](guide.md#delegated-merge) (#486, `/devloop merge <sha> <reason>`) has its
 record on the PR, under the title "Merge delegated to the supervisor" ("Merge delegato al
 supervisore" in Italian, the project's [language](reference.md#language-of-the-texts) choosing,
@@ -741,14 +739,11 @@ time (`since`, `YYYY-MM-DDTHH:MM:SSZ`) of the command, its expiry (`until`,
 extension never goes beyond 3 times the default. A `granted` record written before #941, with no
 `until`, counted only on its `day`. The same figures go in a ledger `event` `delegation_grant`
 with the `delegation` `merge_budget`. A `/devloop merge` of the coordinator's identity (#529,
-[The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)) has
-the same records, with `role: coordinator`, under the title "Reserved merge of the coordinator"
-("Merge riservato del coordinatore" in Italian):
-`merged` carries the coordinator's own daily figures (`daily`, `daily_cap`, `daily_left`), after
-a `coordinator_merge` event in the turn journal, and, when the trust policy or `docs/adr/` asked
-for one, the id of the operator's `/devloop approve` that covered it (`approval`), and, for a PR
-whose work restarted after a unanimous conclave decision (#624), the id of the comment of that
-decision (`conclave`). The record is
+[The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)) had,
+until #964, the same records with `role: coordinator`, its own daily figures, a
+`coordinator_merge` event in the turn journal and, when needed, the operator's `/devloop
+approve` (`approval`) or the conclave decision (`conclave`); devloop writes none of them any
+more. The record is
 written before the labels change, so a
 lost label change never runs a retry twice. A command that does not apply (#321) gets the same
 record, `refused`, with the reason and how to resume in the comment: it spends the command, which
@@ -1249,7 +1244,7 @@ evidence in its `note` (#481). Since #786 the fix prompt also carries the decisi
 operator on the issue and the comments of trusted users since the latest verdict, with the
 selection of the review prompt (`operator_comments`, the reason of a `/devloop grant-round`
 included; the comments of the `/devloop fix` it answers only among its requests) and, apart,
-the reasons of the `/devloop grant-round` of the supervisor and of the coordinator granted after
+the reasons of the `/devloop grant-round` of the supervisor granted after
 the latest verdict, read from the dispatcher's `supervision` records (#881, delegated
 indications, never a decision of the operator; `PullRequest.round_grants`). A fix asked
 with `/devloop fix` also gets the requests of the fixes asked with it that already ran since the
@@ -1949,11 +1944,10 @@ their format does not change. The journal is append-only, one JSON event per lin
   step as the check of the daily cap of the delegated merges, a cap of its own: past it nothing
   is written and the merge does not run ([Delegated merge](guide.md#delegated-merge)). It never
   counts against the cap of the `grant` events.
-- `coordinator_merge` (#529): a reserved merge of the coordinator, `/devloop merge` from the
-  coordinator's identity, with the data of a `delegated_merge`, written in the same way within
-  the coordinator's own daily cap
-  ([The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)). It
-  never counts against the cap of the delegated merges nor of the `grant` events.
+- `coordinator_merge` (#529): a reserved merge of the coordinator, with the data of a
+  `delegated_merge`, written until #964, which removed the reserved merge
+  ([The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)).
+  devloop no longer writes it, and an event still in the journal counts against no cap.
 - `supervisor_authorization` (#943): an issue the supervisor opened and started with its own
   `agent:ready`, without `[roles.coordinator]`, with the issue `number`, the `hash` of its title
   and body (`authorization.text_hash`) and the supervisor's login (`by`). Written at the start

@@ -778,8 +778,7 @@ class DocsTests(unittest.TestCase):
         reference = ' '.join((root / 'docs' / 'devloop' / 'reference.md').read_text(
             encoding='utf-8').split())
         self.assertIn('`round_limit` escalation (#553', reference)
-        self.assertIn('`MAX_COORDINATOR_OPERATOR_ROUNDS` (1) per PR', reference)
-        self.assertEqual(supervision.MAX_COORDINATOR_OPERATOR_ROUNDS, 1)
+        self.assertNotIn('MAX_COORDINATOR_OPERATOR_ROUNDS', reference)
 
 
 if __name__ == '__main__':

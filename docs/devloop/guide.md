@@ -447,7 +447,7 @@ header):
 | Role | Reads |
 |---|---|
 | Implementer, first turn | The issue and its comments, the decisions of the operator (`/devloop approve`) among them |
-| Implementer, fix | The open findings, the requests of `/devloop fix`, the decisions of the operator on the issue, and the comments on the PR written after the latest verdict, the reason of a trusted user's `grant-round` included; apart, the reasons of the `grant-round` of the supervisor and of the coordinator the dispatcher granted after the latest verdict, as delegated indications (#881); before the first review, of the comments on the PR only the requests |
+| Implementer, fix | The open findings, the requests of `/devloop fix`, the decisions of the operator on the issue, and the comments on the PR written after the latest verdict, the reason of a trusted user's `grant-round` included; apart, the reasons of the `grant-round` of the supervisor the dispatcher granted after the latest verdict, as delegated indications (#881); before the first review, of the comments on the PR only the requests |
 | Reviewer | The issue, the decisions of the operator on it, the description of the PR, the previous rounds (requests of `/devloop fix` included, each with the answer of the implementer, #876), and the comments on the PR written after the previous verdict; apart, the notes of the supervisor's identity written after the previous verdict, as delegated indications, without its commands and devloop's records (#876) |
 
 The comments reach the fix with the same selection as the review, each with its permalink. A
@@ -457,7 +457,8 @@ that contradicts it: the fix disputes that finding citing the decision and says 
 neither the fix nor the next review: repeat it, or write it as `/devloop fix <request>`.
 
 The supervisor and the coordinator are no trusted users, so their comments never reach the fix.
-Since #881 the reason of their `/devloop grant-round` does, when the dispatcher granted it after
+Since #881 the reason of the supervisor's `/devloop grant-round` does (the coordinator's counts
+no more since #964), when the dispatcher granted it after
 the latest verdict: the fix reads it from the dispatcher's `supervision` record of the grant,
 with its author and the permalink of the record, never from the comment of the command, under
 "Reasons of the review rounds granted by delegation since the latest verdict", a section apart
@@ -1600,11 +1601,9 @@ stay mandatory after every restart: the decision only settles the gap the step s
 a record of the issue or of its PR is `resumed`, devloop **never merges** that PR by itself, whatever `[merge]` says
 (`strict` or `auto`), also after the resolution lapses or is vetoed: the PR counts as one in
 mode `off`, ready PRs get the [operator merge](#ready-prs-whose-merge-is-the-operators) notice with the comment of the decision,
-and the final check before a merge refuses it as well. The only merge of such a PR that is not
-made by a person is the [reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator)
-(#624), when the decision was unanimous and still holds and a complete review round after the
-restart approved the head: the coordinator checks the direction, and devloop never merges by
-itself.
+and the final check before a merge refuses it as well: such a PR is merged by a person. The
+[reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) that could take it
+(#624) is removed (#964).
 
 **What reaches the prompts.** The trust in bots' comments does not widen, and `trusted_users`
 stays as it is. The prompts of the implementation, of the fixes and of the reviews of that issue
@@ -1778,18 +1777,11 @@ Which modes exist, and that choosing one is the operator's decision, is set by
   (`instruction_files`), who changes them by hand on the branch, as a sync conflict on them
   does (`sync_sensitive`). So the instruction files are published like any other
   file and need no entry in `protected_paths`, which would keep their change out of the PR: the
-  reserved merge is enough ([reference](reference.md#agent-user)).
-- **The coordinator's exception.** With `[roles.coordinator]`, a PR whose merge is the
-  operator's for any of these reasons (mode `"off"`, a level `"off"`, an operator-only path) may
-  also be merged by devloop with the merger app on a `/devloop merge` of the coordinator, under
-  the conditions and the daily cap of
-  [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) (#529),
-  without a decision of the operator on the PR itself (#624). The coordinator's merge is
-  allowed, under the same conditions, also for a PR whose work restarted after a unanimous
-  [conclave](#after-a-unanimous-decision) decision, which devloop never merges by itself. In
-  both cases a PR that touches the configuration of the agent CLIs is the exception: not even
-  the coordinator's merge takes it (advisory GHSA-3xpr-v9h8-27jh). The merge mode decides only
-  what devloop merges by itself; without the coordinator, or without its command, the PR stays a
+  operator's merge is enough ([reference](reference.md#agent-user)).
+- **The coordinator's exception, removed.** Until #964 a PR whose merge was the operator's for
+  any of these reasons could also be merged on a `/devloop merge` of the coordinator
+  ([The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator), #529). No
+  more: the merge mode decides only what devloop merges by itself, and the PR stays a
   person's.
 - **The merge mode of a PR** is therefore `mode`, made more restrictive by the override of the
   PR's review level, and `"off"` when its diff touches an operator-only path. Elsewhere in this
@@ -1878,9 +1870,8 @@ adding a section ("The merge passed to devloop", "Il merge passa a devloop") wit
 that now lets it merge; the comment's record gets `released`. Then the merge is the normal one,
 on a later tick, with every merge directive checked again. While a reason is left (merge off, a
 level `off`, operator-only paths, the restart after a conclave, a reviewer's `trust_policy`,
-actions of the operator not confirmed), the label stays, and with it the operator's queue, the
-coordinator's reserved merge and the supervisor's delegated merge, which actions of the operator
-not confirmed refuse too. A label that is not the dispatcher's (an escalation, an agent, a
+actions of the operator not confirmed), the label stays, and with it the operator's queue and
+the supervisor's delegated merge, which actions of the operator not confirmed refuse too. A label that is not the dispatcher's (an escalation, an agent, a
 person) is never removed. If a reason comes back later on the same head, the dispatcher edits
 the comment again and adds the label back.
 
@@ -1950,8 +1941,7 @@ declaration does not change: a later fix that declares another text needs a new 
 fix that declares the same text again keeps it. Until then the merge mode of the PR is `"off"`:
 once ready, the PR gets the dispatcher's `agent:needs-operator` and the comment "The merge is the
 operator's" ([Ready PRs whose merge is the operator's](#ready-prs-whose-merge-is-the-operators)),
-and neither the supervisor's [delegated merge](#delegated-merge) nor the coordinator's
-[reserved merge](#the-reserved-merge-of-the-coordinator) takes it. After the confirmation the
+and the supervisor's [delegated merge](#delegated-merge) does not take it. After the confirmation the
 next tick removes that label, and the merge is the normal one of a later tick. The operator may
 also merge the PR by hand, after the actions.
 
@@ -2120,8 +2110,8 @@ When the second attempt fails too for a transient error, the escalation is `push
 non-critical: to the supervisor in `"auto"` or with `[merge] supervisor_escalations` (under
 the conditions of the routing below), to the
 operator otherwise, with the step and the key of its input recorded as for any retry. Its
-comment names the commit kept. `/devloop retry`, of the supervisor, of the coordinator or of a
-trusted user, then pushes the same commits again, without a new turn of the agent: an issue's
+comment names the commit kept. `/devloop retry`, of the supervisor or of a trusted user, then
+pushes the same commits again, without a new turn of the agent: an issue's
 implementation pushes its branch at once and opens the PR; a PR goes back to the label of its
 step and the next tick pushes the fix, or the sync, and records it. A veto of a conclave written
 in the meantime is checked again before that push. What the step publishes after the push (the
@@ -2438,27 +2428,25 @@ raising `max_review_rounds` still grants more rounds to every PR.
 
 The delegated commands that change limits or resources, `/devloop capacity` and
 `/devloop grant-budget`, follow one rule (#611, decided by the operator on the issue): the
-supervisor decides within the delegation, the coordinator beyond it, within the caps of the
-code, and both only in merge mode `"auto"`; the rest is the operator's. The one exception is the
-supervisor's `grant-budget` on a `budget_grantable` escalation, which follows the routing of the
-escalations: in `"auto"`, or in `"off"` and `"strict"` with `[merge] supervisor_escalations`
+supervisor decides within the delegation, only in merge mode `"auto"`; the rest is the
+operator's. The coordinator, which decided beyond the delegation, no longer does (#964). The
+one exception is the supervisor's `grant-budget` on a `budget_grantable` escalation, which
+follows the routing of the escalations: in `"auto"`, or in `"off"` and `"strict"` with `[merge] supervisor_escalations`
 (#917).
 
 | Who | `capacity` ([Temporary capacity limits](#temporary-capacity-limits)) | `grant-budget` ([Extending the budget envelope](#extending-the-budget-envelope)) |
 |---|---|---|
 | Supervisor (and a trusted user's `capacity`) | Only with `[delegations] capacity` on, within the caps of the delegation (`capacity_max_open_prs`, `capacity_max_parked_prs`, `capacity_max_hours`), in merge mode `"auto"` | Only with `[delegations] budget` on, on a `budget_grantable` escalation, the one extension of the story within the tolerance of the code, in merge mode `"auto"` or with `[merge] supervisor_escalations` |
-| Coordinator (with `[roles.coordinator]`) | Also with the switch off or beyond the caps of the delegation, within the caps of the code only (`MAX_CAPACITY`, `MAX_CAPACITY_HOURS`), in merge mode `"auto"` | Also with the switch off, on a `budget` escalation to the operator too, the one extension of the story within the tolerance of the code, in merge mode `"auto"` |
 | Operator | The configured values and the caps themselves; everything in merge mode `"strict"` and `"off"` | The values of the envelope, a second extension of a story; everything in merge mode `"strict"` and `"off"`, except the supervisor's grant on a `budget_grantable` escalation with `[merge] supervisor_escalations` |
 
-Every grant of the supervisor and of the coordinator counts against the daily cap of the
-delegations (`max_grants_per_day`). A command of either outside these conditions is refused,
-with why, and changes nothing.
+Every grant of the supervisor counts against the daily cap of the delegations
+(`max_grants_per_day`). A command outside these conditions is refused, with why, and changes
+nothing.
 
 Without the coordinator ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
 point 1, #945) both commands are the supervisor's, within `[delegations]` and the caps of D3
 and D4 of [ADR 0005](../adr/0005-deleghe-e-ruoli-degli-agent.md#4-decisioni-riservate-alloperatore)
-(the first row of the table); beyond them they are the operator's. The coordinator's row holds
-only while `[roles.coordinator]` is on, until its removal.
+(the first row of the table); beyond them they are the operator's.
 
 #### Extending the budget envelope
 
@@ -2538,31 +2526,15 @@ refusal of a booking makes it lapse: the read-only check of the envelope before 
 or an advisory review, and `devloop tick --dry-run`, refuse the turn and leave the extension
 booked.
 
-**The coordinator** (#595, [ADR 0002, precision of 2026-11-23](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-23-compiti-del-coordinatore-594)).
-With `[roles.coordinator]` the coordinator's identity writes the same command, with the same
-reason. On a `budget_grantable` escalation it counts as the supervisor's. On a `budget`
-escalation to the operator, the coordinator grants the same one extension whatever
-`[delegations] budget` says, only in merge mode `"auto"` (#611; in `"strict"` and `"off"` the
-command is refused, as its `capacity`), when the latest record that put the item in
-`agent:needs-operator` is that escalation and every condition holds, each verified then: the
-input of the refused turn unchanged (the PR's head, the issue's base and request), an issue no
-merged devloop PR resolved, the story never extended, an extension that covers the turn and the
-daily cap of the grants (`max_grants_per_day`) not reached. The escalation records the story,
-the kind and the agent of the refused turn for this; one written before #595 does not, and the
-command is refused. Granted, the extension is recorded as above, with `role: coordinator` in its
-`supervision` record, and the item resumes as after a retry, leaving `agent:needs-operator`; on
-an issue, as above, the command takes a free PR slot (`max_open_prs`, and none while
-`max_parked_prs` is reached) and waits, unspent, while the issue is blocked by an open issue. A
-refusal is answered, spent, and leaves the item with the operator. A second extension of a story
-stays the operator's. If the dispatcher stops after the journal recorded the coordinator's
-extension, the next tick completes the records only, and the item stays in
-`agent:needs-operator`: a `/devloop retry` resumes it, in the extended envelope.
+**The coordinator.** Its `grant-budget` (#595, #611), on a `budget_grantable` escalation and on
+a `budget` escalation to the operator, is removed with the perimeter of its commands (#964):
+its identity's command is anyone else's, ignored, and a `budget` escalation to the operator no
+longer records the story, the kind and the agent of the refused turn for it.
 
 **Revocation.** `budget = false` revokes the delegation from the next tick, as for `rounds`: a
 refused turn goes to the operator, and a `grant-budget` on an escalation already with the
 supervisor is refused and hands the item to the operator. A trusted user's `grant-budget` on an
-escalation to the operator does not apply; the coordinator's applies as described above, until
-`[roles.coordinator]` is removed.
+escalation to the operator does not apply.
 
 **Trace.** Every command applied leaves a dispatcher record, described in
 [Supervision trace](protocol.md#supervision-trace).
@@ -2609,8 +2581,8 @@ expires the next tick plans with the configured value again, and the log says
 `capacity: <key> back to the configured <value>`. A later command on the same key replaces the
 earlier one, even when it ends sooner. A grant whose value is above a cap the operator lowered
 afterwards stops applying. When the issue cannot be read, the configured values apply. A command
-from anyone but the supervisor's identity, a trusted user or (for `capacity` only) the
-coordinator's identity is ignored and only logged;
+from anyone but the supervisor's identity or a trusted user, the coordinator's identity included
+(#964), is ignored and only logged;
 `/devloop merge-budget` is answered as in [Delegated merge](#delegated-merge), any other
 `/devloop` command on the issue as not applicable.
 
@@ -2630,24 +2602,15 @@ more than 9 digits, makes the command malformed: it is refused, and the tick goe
 `devloop status` reads the issue like a dry run, without answering any command, and shows the
 counters and the `next:` lines with the limits in force, the same a tick plans with.
 
-**The coordinator** (#595, [ADR 0002, precision of 2026-11-23](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-23-compiti-del-coordinatore-594)).
-With `[roles.coordinator]` the coordinator's identity writes the same command, on the same issue,
-under the same rules, except the caps: the value and the duration are checked against the caps of
-the code only (`MAX_CAPACITY`, `MAX_CAPACITY_HOURS`), not against the lower ones of
-`[delegations]`, which bind the supervisor (#611, [who decides](#limits-and-resources-who-decides)).
-Every grant counts against `max_grants_per_day`, in merge mode `"auto"` only.
-For the coordinator the delegation is on with `[roles.coordinator]`, whatever `[delegations]
-capacity` says: that key stays the switch of the supervisor's. A grant of the coordinator stops
-applying only above a cap of the code, never above a lower cap of `[delegations]`. Its records carry
-`role: coordinator`, and its limits are in force only while `[roles.coordinator]` is on; the
-supervisor's and the trusted users' only while `capacity = true`. The latest grant of a key
-is the one checked: when its switch is off, the configured value applies, never an earlier grant
-it replaced. Its `/devloop merge-budget`
-stays the operator's: it is ignored and logged.
+**The coordinator.** Its `capacity` (#595, #611), beyond the caps of `[delegations]` and on
+with `[roles.coordinator]` whatever `capacity` says, is removed with the perimeter of its
+commands (#964): its identity's command is ignored and logged. A grant it got before, a record
+with `role: coordinator`, applies no more: when it is the latest grant of its key, the
+configured value applies, never an earlier grant it replaced. The supervisor's and the trusted
+users' grants are in force only while `capacity = true`.
 
 **Revocation.** `capacity = false` revokes the delegation from the next tick: the limits in force
-stop applying, and the commands written from then on are refused as not applicable. Removing
-`[roles.coordinator]` does the same for the coordinator's limits.
+stop applying, and the commands written from then on are refused as not applicable.
 
 #### Delegated merge
 
@@ -2991,11 +2954,7 @@ a ledger `event` `delegation_grant` with the same figures (see
 at the next round limit.
 
 The supervisor's identity cannot use the command there, as any command on an escalation to the
-operator. The coordinator's identity may, as a trusted user, at most **one** round per PR
-(`MAX_COORDINATOR_OPERATOR_ROUNDS` in `devloop/supervision.py`), beyond the caps of its
-delegations: once the PR has a round granted on an escalation to the operator, by the coordinator
-or by a trusted user, the coordinator's command there is refused and a further round is the
-operator's. Its record carries `role: coordinator`, the cap and what remains.
+operator, and neither can the coordinator's since its perimeter was removed (#964).
 
 ### The coordinator
 
@@ -3014,115 +2973,34 @@ which counts with `[roles.coordinator]` in the local overlay, **off by default**
 [The coordinator app](reference.md#the-coordinator-app)). Without that table nothing changes:
 the coordinator's app is anyone else's.
 
-With the table, the commands of the coordinator's identity have a **closed perimeter**, fixed in
-the code. `capacity`, `grant-budget` and the priority labels joined it with #595, as the operator
-decided in the [precision of 2026-11-23](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-23-compiti-del-coordinatore-594)
-of ADR 0002:
+**The perimeter of its commands is removed** (ADR 0013, step 5, #964). Until then, with the
+table, the coordinator's identity had a closed perimeter of commands that counted as a trusted
+user's (#528, #595, #611): `retry`, `rereview`, `recheck`, `fix`, `hold`, `release`,
+`grant-round` (with at most one round per PR on a `round_limit` escalation to the operator),
+`capacity` and `grant-budget` beyond the caps of the supervisor's delegations, `accept-defaults`,
+`decide` and its reserved `merge`. Now, with the table on too, these commands of its identity
+count as anyone else's: on an escalation they are ignored and logged, never answered nor
+recorded, and so are the commands reserved to the operator (`approve`, `merge-budget`,
+`reconcile`) and any other. The `capacity` limits it granted before stop applying. What the other parts of step 5 remove
+still reads its identity: its labels ([Labels from the supervisor](#labels-from-the-supervisor)),
+its `authorize` ([Authorization by the coordinator](#authorization-by-the-coordinator)), its
+`finding` ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) and its
+substitute `vote` ([Conclave on a block](#conclave-on-a-block)).
 
-| Command | From the coordinator |
-|---|---|
-| `retry`, `accept-defaults`, `decide` | Delegated: as a trusted user's, on the escalations to the supervisor (in merge mode `auto`) and on those to the operator ([Commands on escalations to the operator](#commands-on-escalations-to-the-operator)), under the same conditions. `decide` is refused, and the issue stays or goes to the operator, when the readiness check declares the trust policy touched (`trust_policy` other than `none`, or not declared); the gaps of credentials and budget are never `default_available`, so neither `decide` nor `accept-defaults` reaches them |
-| `rereview` | Delegated: as a trusted user's, the request of a new review of the head after the latest verdict ([Resuming after a `needs_operator` verdict](#resuming-after-a-needs_operator-verdict-without-code-changes)), with or without a reason; its text never reaches the reviewers' prompt |
-| `recheck` | Delegated: a new [readiness check](#readiness-check-before-implementation), as a trusted user's |
-| `fix` | Delegated: as a trusted user's ([Fix requested by the operator or the supervisor](#fix-requested-by-the-operator-or-the-supervisor)) |
-| `hold`, `release` | Delegated: as a trusted user's, in merge mode `auto` ([Holding a merge](#holding-a-merge)) |
-| `grant-round` | Delegated: as a trusted user's, on a `round_grantable` escalation to the supervisor within the caps of the delegation ([Granting a review round](#granting-a-review-round)), and on a `round_limit` escalation to the operator at most **one** round per PR, beyond those caps; a further round on the same PR is the operator's ([Granting a review round on an escalation to the operator](#granting-a-review-round-on-an-escalation-to-the-operator), #553) |
-| `capacity` | Delegated (#595, #611): a temporary capacity limit on `[report] issue`, beyond the delegation: on with `[roles.coordinator]`, whatever `[delegations] capacity` says, within the caps of the code only (`MAX_CAPACITY`, `MAX_CAPACITY_HOURS`), counted in `max_grants_per_day`, in merge mode `auto` only ([Limits and resources: who decides](#limits-and-resources-who-decides), [Temporary capacity limits](#temporary-capacity-limits)) |
-| `grant-budget` | Delegated (#595, #611): the one extension of a story's budget envelope, within the tolerance of the code, on a `budget_grantable` escalation to the supervisor and on a `budget` escalation to the operator, whatever `[delegations] budget` says, in merge mode `auto` only; a second extension stays the operator's ([Limits and resources: who decides](#limits-and-resources-who-decides), [Extending the budget envelope](#extending-the-budget-envelope)) |
-| labels | Delegated: its `agent:ready` added again and (#595) its priority labels count, as the supervisor's, only on issues opened by a trusted user or by a devloop app; its dependency, implementer and reviewer labels never count, nor its `/devloop agent` commands, ignored and logged ([Labels from the supervisor](#labels-from-the-supervisor)) |
-| `approve`, `merge-budget`, `reconcile`, `trusted_users` and the keys of trust | Reserved to the operator in person: never the coordinator's. On an escalation they are answered as not applicable and spent; elsewhere they are ignored and logged, as anyone else's; `trusted_users` and the overlay are the operator's |
-| `merge` | The coordinator's reserved merge (#529): [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) |
-| `finding` | Delegated (#606): the closure of findings on an `open_findings` escalation to the operator, never of a finding a reviewer marked `trust_policy`, nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) |
-| `authorize` | Delegated (#607): `/devloop authorize [priority:<p>]`, the authorization of an issue of a trusted user or of a devloop app, bound to its title and body, without which the supervisor's `agent:ready` does not start it; only the coordinator's counts, any other identity's is refused and recorded ([Authorization by the coordinator](#authorization-by-the-coordinator)); never a command of an escalation |
-| `vote` | Delegated (#605): the substitute vote in place of an unavailable member, only on a conclave waiting for it, bound to its comment and to the SHA-256 of its proposal, before its deadline ([Conclave on a block](#conclave-on-a-block)); elsewhere ignored, and never a command of an escalation |
-| any other (`escalate`, `veto`, ...) | Refused: on an escalation answered as not applicable and spent, elsewhere ignored and logged |
-
-The coordinator writes as an agent, with the attribution header of AGENTS.md: its commands are
+The coordinator writes as an agent, with the attribution header of AGENTS.md: those commands are
 read on the first line after the header. Like the supervisor's, its comments never reach a
-prompt as the operator's: only the dispatcher's records of what it applied do, and the request of
-a `/devloop fix`, as the supervisor's.
+prompt as the operator's: only the dispatcher's records of what it applied do.
 
 #### The reserved merge of the coordinator
 
-The coordinator merges the ready PRs whose merge is the operator's that the
-[delegated merge](#delegated-merge) of the supervisor does not cover, after the quorum
-([ADR 0002](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-22-modello-a-quattro-ruoli-524-527),
-"Merge riservato del coordinatore", #529). No decision of the operator on the PR itself is
-needed (#624, [precision of 2026-11-24](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-24-merge-riservato-del-coordinatore-624)):
-at its periodic check the coordinator merges the reserved PRs that are ready and meet every
-condition below, and the operator stops one with [`/devloop hold`](#holding-a-merge). Where a
-case needs a decision of the operator, it is the one given on the issue before the
-implementation (the `/devloop approve` below). With `[roles.coordinator]`, its identity writes, as
-the first line after the attribution header of a comment on a PR in `agent:ready-to-merge` with
-the dispatcher's own `agent:needs-operator` and its comment "The merge is the operator's"
-([an operator merge](#ready-prs-whose-merge-is-the-operators)):
-
-```text
-/devloop merge <sha> <reason>
-```
-
-The dispatcher plans it in the [merge lane](#the-merge-lane), as the supervisor's, and verifies on
-`<sha>`, just before merging, the conditions of the delegated merge with these differences:
-
-- neither `[delegations] merge` nor the merge mode counts, of `[merge]` or of the PR: the PR waits
-  for the operator's merge for whatever reason (`[merge] mode = "off"`, a level `"off"`, a path
-  reserved to the operator, a `trust_policy` of the reviewers);
-- the files of the trust rule and of the delegations, `docs/adr/` (with any change, not only
-  added lines with a link) and a [step on the host](#step-on-the-host) refuse nothing: those are
-  the coordinator's cases. A PR with a step on the host is merged, and the step holds the
-  auto-pin until the agent of the host does it, as for every merge. [Actions of the
-  operator](#operator-steps) not confirmed refuse the coordinator's merge as the supervisor's:
-  only a trusted user confirms them;
-- when a reviewer of the PR declared the trust policy touched (`operator_reason`
-  `trust_policy`, in any round), or the diff touches `docs/adr/`, the issue the PR closes must
-  have a valid `/devloop approve` of the operator: written in person by a trusted user after the
-  latest change of the issue's text and before devloop took it on, with the text of the decision
-  ("Approval with `/devloop approve`" in
-  [Changes to the trust policy](#changes-to-the-trust-policy)), read now
-  with the API. A decision recorded only in an ADR does not count;
-- each reviewer of the quorum, on its latest review of `<sha>`, has `operator_reason` `none` or
-  `decision`, never `trust_policy`, as for the delegated merge;
-- work restarted after a [conclave](#after-a-unanimous-decision) refuses nothing by itself
-  (#624), under three more conditions, read now: each decision that restarted work of the PR or
-  of its issue is `UNANIMOUS`, and the latest of them is still the latest unanimous decision;
-  none of them was annulled with `/devloop veto` or has lapsed (the request of the issue, its
-  text with the operator's decisions on it, is still the one each was taken on); and the latest
-  review round, complete and approving `<sha>`, and the quorum's reviews of `<sha>` come after
-  the restart (a round greater than every round recorded on the PR before the decision; when
-  the decision is on the issue, as for a restarted implementation, greater than every round
-  written by the latest time of its comment, when the dispatcher recorded the restart, so that
-  a PR closed before it and reopened does not count the approvals written before; a decision
-  whose time cannot be read refuses the merge). The coordinator
-  also verifies that the resolution of the conclave stays within the authorized request of the
-  issue, with the operator's decisions on it, and says so in the reason of its command; when it
-  does not, or the doubt remains, it does not merge and brings the PR to the operator. The
-  `supervision` record `merged` then names the decision (`conclave`).
-
-What stays as for the delegated merge: `<sha>` the PR's head and the approved one, the quorum, no
-open finding, the acceptance map, `MERGEABLE` and `CLEAN`, the CI `pass` (or `none` without a
-CI expected), the advisory review of
-`<sha>` with the opinion `ok` or `dubbi` (without `review_policy.advisory_reviewer` every
-coordinator's merge is refused), no `/devloop hold` written
-after the command, and the labels read again just before the merge call. When a condition does
-not hold, or cannot be verified, the command is refused with why, spent, and the PR stays with the
-operator.
-
-With every condition true devloop merges the PR with the merger's app: the `merged` record
-carries the command, its author, its comment, its reason and `role: coordinator` in
-`delegation`, and its text says that the coordinator asked for it; the `supervision` record
-`merged`, with `role: coordinator`, names the `/devloop approve` that covered it (`approval`)
-when one was needed. The reserved merge needs the [merger app](reference.md#the-merger-app)
-(`[apps.merger]`) whatever the merge mode, `off` included: without it the command is refused
-before the daily cap is touched, and devloop never runs it with the local `gh` login.
-
-**Daily cap.** At most **10** reserved merges of the coordinator per UTC day
-(`MAX_COORDINATOR_MERGES` in `devloop/supervision.py`), a cap of their own, apart from the
-delegated merges of the supervisor and from the grants. `[roles.coordinator] max_merges_per_day`
-may only lower it (0 turns the merge off); no command extends it. The cap is checked and the
-merge recorded in the [turn journal](protocol.md#turn-journal) (`coordinator_merge`) in one step,
-before the merge: without a journal that can be read no reserved merge runs. The
-[daily summary](#daily-summary) lists them, merged or refused, under "Merge riservati del
-coordinatore".
+**Removed** (ADR 0013, step 5, #964), with its daily cap and `[roles.coordinator]
+max_merges_per_day`. Until then the coordinator's `/devloop merge <sha> <reason>` merged a ready
+PR whose merge was the operator's that the [delegated merge](#delegated-merge) of the supervisor
+did not cover (#529, #624). Now its `/devloop merge` is anyone else's, ignored: a PR whose merge
+is the operator's waits for the operator, or for the supervisor's delegated merge when its
+conditions hold. A key `max_merges_per_day` in the table is an unknown key. The records written
+before keep `role: coordinator`; the [daily summary](#daily-summary) no longer lists them, and the
+`coordinator_merge` events of the [turn journal](protocol.md#turn-journal) count no more.
 
 #### Closing findings as the coordinator
 
@@ -3243,9 +3121,7 @@ the operator gets the opinion `dubbi` or `contrario` and a first residual risk t
   has one and to show its opinion, and for one decision only: with the
   [delegated merge](#delegated-merge) on (`[delegations] merge`), a `/devloop merge` of the
   supervisor on a head is refused unless the advisory review of that head has the opinion `ok`
-  or `dubbi`, and so is the coordinator's
-  ([The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator), #529); with
-  `contrario`, or none, the merge stays the operator's. It still stays out of
+  or `dubbi`; with `contrario`, or none, the merge stays the operator's. It still stays out of
   the quorum. The prompt and the texts devloop publishes say so. A failed action is never escalated:
   the PR is already the operator's. The exception is a turn refused by the
   block on [uncertain turns](protocol.md#turn-journal) (`block_uncertain_turns`): it
@@ -3299,8 +3175,8 @@ supervisor's labels count directly ([Authorization by the
 coordinator](#authorization-by-the-coordinator)). Three setups, with the criteria to choose one:
 
 - **Both roles**: the repository is public, the code changes devloop itself, the agents propose
-  much work, or merges are reserved to the operator ([The reserved merge of the
-  coordinator](#the-reserved-merge-of-the-coordinator)).
+  much work, or merges are reserved to the operator. Its reserved merge is removed ([The
+  reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator), #964).
 - **The supervisor alone**: the operator decides the backlog and the merge is automatic
   (`auto`). The supervisor handles the non-critical escalations, and a role that authorizes the
   agents' proposals adds little.
@@ -4228,8 +4104,8 @@ and writes nothing without `--publish`. The summary lists:
 - the merges: devloop's with their mode and level, a person's as such;
 - the escalations, with their class and whether they went to the operator or the supervisor;
 - the CI blocks (a failed CI round) and the re-runs of failed jobs;
-- the grants of the supervisor (#466, ADR 0005, section 3.1, rule 4), so that the coordinator
-  verifies them without reading each thread: every `grant-round`, `grant-budget` and `capacity`
+- the grants of the supervisor (#466, ADR 0005, section 3.1, rule 4), so that they are
+  verified without reading each thread: every `grant-round`, `grant-budget` and `capacity`
   the dispatcher answered that day, granted or refused, from its `supervision` records, with the
   UTC time, the issue or PR, the first line of the reason, the outcome and the caps left: the
   rounds still grantable to the PR, the story's one budget extension (booked until the turn
@@ -4240,11 +4116,8 @@ and writes nothing without `--publish`. The summary lists:
   the first line of its reason (which starts with the sha) and, once merged, how many of the
   day's cap it took; and every `/devloop merge-budget`, with its author, its reason and, once
   granted, the delegated merges it adds per day, its expiry and the cap with it;
-- the reserved merges of the coordinator (#529,
-  [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator)), in a table
-  of their own with the same columns: every `/devloop merge` of the coordinator's identity the
-  dispatcher answered that day, merged or refused, and, once merged, how many of the
-  coordinator's daily cap it took;
+  The reserved merges of the coordinator (#529), listed apart until #964, are no longer listed
+  ([The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator));
 - the findings the coordinator closed (#606,
   [Closing findings as the coordinator](#closing-findings-as-the-coordinator)), under "Findings
   closed by the coordinator" ("Finding chiusi dal coordinatore" in Italian): one row per finding
@@ -4397,8 +4270,7 @@ manifests, a host check and the migration steps.
 - the GitHub App keys in `~/.ghapps` of that user (each key mode `600`), and no `gh` login:
   devloop acts with its apps. A [merge mode](#merge-modes) other than `off` merges with the
   [merger app](reference.md#the-merger-app), whose key is there too; without that app it would
-  need a local `gh` login. The [reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator)
-  needs the merger app in any mode, and never uses a local `gh` login;
+  need a local `gh` login;
 - a second system user, `devloop-agent`, that runs the agent CLIs and the tests: devloop starts
   them as that user through `sudo`, so that they cannot read the keys, `state_dir` nor the local
   overlay ([Agent user](#agent-user), #415);
@@ -5445,9 +5317,8 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
 ## Limits
 
 - **Merge off by default.** A human merges every PR unless the operator chooses another
-  [merge mode](#merge-modes), or turns on the coordinator (`[roles.coordinator]`), whose
-  [reserved merge](#the-reserved-merge-of-the-coordinator) merges, on its command, also in mode
-  `off` and on operator-only paths.
+  [merge mode](#merge-modes), or delegates the merge to the supervisor
+  ([Delegated merge](#delegated-merge)).
 - **Identities need apps.** An agent without a GitHub App publishes through the operator's `gh`
   login, and then cannot submit a native review of a PR opened with that same login.
 - **Trust comes from labels and identities.** Only issues whose `agent:ready` label was added by

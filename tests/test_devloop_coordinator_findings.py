@@ -93,9 +93,7 @@ class FindingCase(Case):
 
 
 class PerimeterTests(unittest.TestCase):
-    def test_the_closure_is_delegated_to_the_coordinator(self):
-        self.assertIn('finding', supervision.COORDINATOR_DELEGATED)
-        self.assertIsNone(supervision.coordinator_refusal('finding'))
+    def test_the_closure_is_a_command_of_the_coordinator(self):
         # Not a supervisor's command: a trusted user's line stays the operator's closure.
         self.assertNotIn('finding', supervision.COMMANDS)
         self.assertTrue(supervision.recorded_command('finding', 'closed'))

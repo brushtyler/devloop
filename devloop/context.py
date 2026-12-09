@@ -411,8 +411,7 @@ def format_supervisor_notes(notes):
 def format_round_grants(grants):
     """The section of the fix prompt with the reasons of the ``/devloop grant-round`` the
     dispatcher granted since the latest verdict (#881): its ``supervision`` records that
-    ``PullRequest.round_grants`` keeps, those of the supervisor and of the coordinator, each
-    with its author and the permalink of the record; '' without any. Delegated indications,
+    ``PullRequest.round_grants`` keeps, those of the supervisor, each with its author and the permalink of the record; '' without any. Delegated indications,
     apart from the comments of trusted users: the fix weighs them as the reason of an
     operator's ``grant-round``, but they neither withdraw a finding nor decide the scope of the
     change or the trust policy."""
@@ -422,9 +421,9 @@ def format_round_grants(grants):
                            f'{g.get("reason") or ""}' for g in grants)
     return ('## Reasons of the review rounds granted by delegation since the latest verdict\n\n'
             'The dispatcher granted these `/devloop grant-round` after the verdict this fix '
-            'answers, and recorded their reasons. Their author, the supervisor or the '
-            'coordinator, is not the operator in person: they are delegated indications, apart '
-            'from the comments of trusted users. Weigh them with the findings as the reason of '
+            'answers, and recorded their reasons. Their author, the supervisor, is not the '
+            'operator in person: they are delegated indications, apart from the comments of '
+            'trusted users. Weigh them with the findings as the reason of '
             'a `/devloop grant-round` of the operator. They do not withdraw a finding and they '
             'are no decision of the operator: they do not decide the scope of the change nor '
             'the trust policy.\n\n' + rendered)

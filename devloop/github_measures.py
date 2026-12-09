@@ -131,7 +131,7 @@ def _report_records(cfg, gh, signed):
 def _capacity(cfg, records, now):
     """The temporary capacity limits in force, as a tick plans with them
     (``Dispatcher._capacity``): none with the delegation off."""
-    if not (cfg.delegations.capacity or cfg.coordinator is not None):
+    if not cfg.delegations.capacity:
         return {}
     return {f'{CAPACITY}:{key}': dict(_measure(limit, {'created_at': limit.get('at')}),
                                       until=limit['until'], value=limit['value'])
