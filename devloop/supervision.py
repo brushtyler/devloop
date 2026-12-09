@@ -68,8 +68,10 @@ more.
 The app of the control plane (ADR 0013, point 3, #953, #954), with ``[apps.control-plane]``
 and ``[delegations] control_plane``, both off by default, may write ``/devloop retry <reason>``
 and ``/devloop resume <reason>`` on an escalation to the operator of a technical class
-(``CONTROL_PLANE_CLASSES``), and ``/devloop grant-round <reason>`` on a ``round_limit`` one, the
-evidences in the reason, within the caps common to its unblocks (``MAX_UNBLOCKS_PER_PR``,
+(``CONTROL_PLANE_CLASSES``), and ``/devloop grant-round <reason>`` on a ``round_limit`` one of a
+technical cause devloop verifies (the latest round counted a failed CI, no finding open of
+security or of unknown owner, a run of the project linked in the reason as its evidence),
+within the caps common to its unblocks (``MAX_UNBLOCKS_PER_PR``,
 ``MAX_UNBLOCKS_PER_DAY``); any other command of it, or one outside those classes or caps, is
 refused with the reason and the escalation stays the operator's. ``resume`` is the app's alone:
 it gives the item back the state its escalation recorded, chosen by devloop, never by the
@@ -240,8 +242,10 @@ MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # resume <reason>`` gives the item back the state the escalation recorded, only when the class
 # of the escalation is one of these, its technical causes (a tool, ``gh`` or git, a sync, an
 # inconsistent state, the infrastructure of the CI, the environment of the host), never
-# another; its ``/devloop grant-round <reason>``, the evidences of the technical cause in the
-# reason, grants one more round only on a ``round_limit`` escalation, as a trusted user's; and
+# another; its ``/devloop grant-round <reason>`` grants one more round only on a ``round_limit``
+# escalation of a technical cause that devloop verifies, as a trusted user's: the latest round
+# counted a failure of the CI, no finding open of security or of unknown owner, and the reason
+# linking a run of GitHub Actions of the project, its evidence (``run_linked``); and
 # only within two caps
 # common to every unblock of the app, recorded in the journal of the turns: so many per issue or
 # PR, ever, then the item is the operator's alone, and so many per project per UTC day. Under
@@ -530,8 +534,15 @@ def red_on_base_unproven(reason, repos):
     project, under one of the names ``repos`` (ADR 0013, point 3.3): then it is no reason."""
     if not RED_ON_BASE.search(reason or ''):
         return False
+    return not run_linked(reason, repos)
+
+
+def run_linked(reason, repos):
+    """Whether ``reason`` links a run of GitHub Actions of the project, under one of the names
+    ``repos`` (``RUN_LINK``): the evidence of a technical cause that the reason of an unblock
+    of the app of the control plane carries (ADR 0013, point 3)."""
     names = {name.lower() for name in repos}
-    return not any(m.group(1).lower() in names for m in RUN_LINK.finditer(reason))
+    return any(m.group(1).lower() in names for m in RUN_LINK.finditer(reason or ''))
 
 
 # Far more than any cap or duration of a capacity command needs (#412).

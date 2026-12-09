@@ -42,7 +42,7 @@ from .review import (FINDING_COMMAND, current_round, current_verdict, finding_co
                      finding_state, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED,
                           CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS, DECIDE, DESIGN_LABEL,
-                          control_plane_command, red_on_base_unproven,
+                          control_plane_command, red_on_base_unproven, run_linked,
                           ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
                           MAX_CAPACITY,
                           MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
@@ -432,6 +432,15 @@ TEXTS = Catalog(
                                    'control plane only with the link to the red run on the base '
                                    '(`https://github.com/{repo}/actions/runs/<run>`, ADR 0013, '
                                    'point 3.3)'),
+        # The technical cause of a round_limit, for the grant-round of the app (#954).
+        'control_plane_round_cause': ('the app of the control plane grants a round only on a '
+                                      '`round_limit` escalation of a technical cause that devloop '
+                                      'verifies, and here {why}: the operator decides'),
+        'control_plane_round_review': ('the latest round counted is a review, not a failure of '
+                                       'the CI'),
+        'control_plane_round_link': ('the reason links no run of the project, the evidence of the '
+                                     'technical cause (`https://github.com/{repo}/actions/runs/'
+                                     '<run>`)'),
         'control_plane_no_journal': ('the caps of the unblocks of the control plane cannot be '
                                      'verified: the journal of the turns is not available or '
                                      'cannot be written'),
@@ -832,6 +841,14 @@ TEXTS = Catalog(
                                    'piano di controllo solo con il link alla run rossa sulla '
                                    'base (`https://github.com/{repo}/actions/runs/<run>`, '
                                    'ADR 0013, punto 3.3)'),
+        'control_plane_round_cause': ('l\'app del piano di controllo concede un round solo su '
+                                      'un\'escalation `round_limit` di causa tecnica che devloop '
+                                      'verifica, e qui {why}: decide l\'operatore'),
+        'control_plane_round_review': ('l\'ultimo round contato è una review, non una CI '
+                                       'fallita'),
+        'control_plane_round_link': ('il motivo non ha il link a una run del progetto, '
+                                     'l\'evidenza della causa tecnica (`https://github.com/{repo}/'
+                                     'actions/runs/<run>`)'),
         'control_plane_no_journal': ('i tetti degli sblocchi del piano di controllo non sono '
                                      'verificabili: il journal dei turni non è disponibile o '
                                      'non si può scrivere'),
@@ -2815,9 +2832,9 @@ class SupervisionMixin:
         on a failed readiness check, a policy record or an escalation the supervisor handed to
         the operator: ``retry`` as a trusted user's (``_operator_command``), with every check
         of it, ``resume`` from the state the escalation recorded (``_control_plane_resume``).
-        ``grant-round``, the evidences of the technical cause in its reason, applies as a
-        trusted user's (``_operator_grant_round``): only on a ``round_limit`` escalation of a
-        PR, on the head it recorded.
+        ``grant-round`` applies as a trusted user's (``_operator_grant_round``): only on a
+        ``round_limit`` escalation of a PR, on the head it recorded, and only of a technical
+        cause that devloop verifies, its evidence linked in the reason (``_round_cause``).
 
         Each one, right before it applies, stays within the caps common to every unblock of the
         app (``DelegationPolicy.unblocks_caps``, read at that moment, so that a raise expired
@@ -2846,6 +2863,12 @@ class SupervisionMixin:
                             classes=', '.join(f'`{c}`' for c in CONTROL_PLANE_CLASSES)))
         if red_on_base_unproven(command['reason'], (self.cfg.repo, *self.cfg.repo_aliases)):
             return refuse(t('control_plane_red_base', repo=self.cfg.repo))
+        if name == GRANT_ROUND and is_pr and cls == 'round_limit':
+            # A round_limit is a technical cause only as devloop verifies it (ADR 0013, point
+            # 3): any other class is refused by ``_operator_grant_round``.
+            why = self._round_cause(target, labels, fresh, comments, command['reason'])
+            if why:
+                return refuse(t('control_plane_round_cause', why=why))
         where = self._where(is_pr)
 
         def admit():
@@ -2878,6 +2901,28 @@ class SupervisionMixin:
                                               admit)
         return self._operator_command(target, number, labels, comments, command, trace, fresh,
                                       admit=admit)
+
+    def _round_cause(self, target, labels, fresh, comments, reason):
+        """Why the ``round_limit`` escalation of PR ``target`` is no technical cause that devloop
+        verifies, for the ``/devloop grant-round <reason>`` of the app of the control plane
+        (#954, ADR 0013, point 3: only on an escalation of a verified technical cause), or ''
+        when it is one: the thread read now (``_fresh_pr``) has the owner of every finding, no
+        finding open with ``security`` other than false (one that does not say counts as one),
+        and the latest round counted against the limit is a failure of the CI, not a review;
+        and the ``reason`` links a run of GitHub Actions of the project, the evidence of the
+        cause (``run_linked``). A limit reached on the findings of the reviewers, whatever the
+        reason says, stays the operator's."""
+        t = self._texts()
+        pr = self._fresh_pr(target, labels, fresh or {}, comments)
+        state = finding_state(pr.reviews, pr.closures)
+        security = [f['key'] for f in state.open if f.get('security') is not False]
+        return (t('owners') if pr.finding_problems or state.problems
+                else t('security', keys=', '.join(f'`{k}`' for k in security)) if security
+                else t('control_plane_round_review')
+                if not last_counted_ci(pr.reviews, **waiver(self.cfg, pr.fixes, pr.closures))
+                else t('control_plane_round_link', repo=self.cfg.repo)
+                if not run_linked(reason, (self.cfg.repo, *self.cfg.repo_aliases))
+                else '')
 
     def _control_plane_resume(self, number, is_pr, labels, escalation, trace, refuse, admit):
         """Resume issue or PR ``number`` from the state its technical ``escalation`` recorded,

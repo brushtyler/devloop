@@ -1936,7 +1936,8 @@ their format does not change. The journal is append-only, one JSON event per lin
   [publication outbox](#publication-outbox) start with `publication`.
 - `control_plane_unblock` (#953, #954, ADR 0013, point 3): an unblock of the app of the control
   plane, its `/devloop retry <reason>` or `/devloop resume <reason>` on a technical escalation
-  to the operator, or its `/devloop grant-round <reason>` on a `round_limit` one, with the
+  to the operator, or its `/devloop grant-round <reason>` on a `round_limit` one of a technical
+  cause that devloop verifies, with the
   `command` (`retry`, `resume` or `grant-round`), the issue or PR `number`, the id of the
   command's `comment` and the app's login (`by`). Written once every other condition of the
   command holds and before it applies, under the journal's lock in the same step as the check of

@@ -5,8 +5,10 @@
   (``supervision.CONTROL_PLANE_CLASSES``) the item resumes from the state the escalation
   recorded, chosen by devloop and never by the command; on any other class it is refused with
   the reason. «Rosso anche sulla base» counts only with the link to the red run.
-- ``/devloop grant-round <reason>`` of the app, the evidences in the reason, grants one more
-  round on a ``round_limit`` escalation to the operator, as a trusted user's.
+- ``/devloop grant-round <reason>`` of the app grants one more round on a ``round_limit``
+  escalation to the operator, as a trusted user's, only of a technical cause that devloop
+  verifies: the latest round counted a failed CI, no finding of security open, and the reason
+  linking a run of the project, its evidence.
 - Both count against the caps common to every unblock of the app (#953), shared with its
   ``/devloop retry``: 3 per issue or PR, 10 per project per UTC day.
 """
@@ -16,7 +18,7 @@ import unittest
 
 from devloop import markdown, supervision
 from devloop.config import DelegationPolicy
-from test_devloop import SHA1, raw_review
+from test_devloop import SHA1, finding, norm, raw_review
 from test_devloop_control_plane_app import LOGIN, with_app
 from test_devloop_control_plane_retry import ON, UnblockCase, escalation
 from test_devloop_grant_round import OFF, GrantCase, ci_round
@@ -25,10 +27,11 @@ from test_devloop_supervision import AUTO, HUMAN, READY, REVIEW, SUPER
 CHANGES = 'agent:changes'
 REASON = 'il disco del runner era pieno: liberato, `df` al 40%'
 RESUME = '/devloop resume ' + REASON
-GRANT = ('/devloop grant-round i round sono andati persi per errori 529 del provider: '
-         'https://github.com/brushtyler/devloop/actions/runs/1')
 # The round limit at 1 round, its escalation to the operator, with the app's unblocks on.
 ROUNDS = with_app(dataclasses.replace(OFF, delegations=DelegationPolicy(control_plane=True)))
+# The evidence of the technical cause in the reason: the link to a run of the project.
+GRANT = ('/devloop grant-round i round sono andati persi per errori 529 del provider: '
+         f'https://github.com/{ROUNDS.repo}/actions/runs/1')
 
 
 def pr_escalation(cls, **fields):
@@ -309,6 +312,46 @@ class GrantRoundTests(GrantCase):
                          ['outcome'], 'refused')
         self.assertIn('solo con il link alla run rossa', self.body())
         self.assertEqual(d.ledger.journal.unblocks(), [])
+
+    def assert_not_granted(self, d, decision, *texts):
+        self.assertEqual((decision['outcome'], decision['by']), ('refused', LOGIN))
+        body = self.body()
+        for text in ('di causa tecnica che devloop verifica', 'decide l\'operatore', *texts):
+            self.assertIn(text, body)
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        self.assertEqual(d.ledger.journal.unblocks(), [])
+        self.assertEqual(d.ledger.journal.operator_grants(), [])
+        self.assertEqual(self.snapshot_pr(d).granted_rounds, 0)
+
+    def test_a_limit_reached_on_security_findings_is_refused(self):
+        # A round_limit is no technical cause when findings of security stay open, whatever the
+        # reason says, the link to a run included (ADR 0013, point 3: a verified technical cause).
+        for text in ('/devloop grant-round restano finding di sicurezza da correggere', GRANT):
+            with self.subTest(text=text):
+                d = self.make(ROUNDS)
+                record = self.at_limit(d, norm(raw_review('request_changes',
+                                                          [finding(security=True)])))
+                self.assertEqual((record['class'], record['to']), ('round_limit', 'operator'))
+                self.assert_not_granted(d, self.grant(d, text), 'finding di sicurezza')
+
+    def test_a_limit_reached_on_a_review_is_refused(self):
+        # The findings of the reviewers, none of security, used up the rounds: a disagreement
+        # of the review, not a technical cause, so the operator decides.
+        d = self.make(ROUNDS)
+        self.at_limit(d, norm(raw_review('request_changes', [finding()])))
+        self.assert_not_granted(d, self.grant(d),
+                                'l\'ultimo round contato è una review, non una CI fallita')
+
+    def test_a_generic_reason_is_refused(self):
+        # A failed CI used up the rounds, but the reason carries no evidence: no link to a run
+        # of the project.
+        for reason in ('i round sono andati persi per un problema tecnico',
+                       'errori 529: https://github.com/someone/else/actions/runs/7'):
+            with self.subTest(reason=reason):
+                d = self.make(ROUNDS)
+                self.escalate(d)
+                self.assert_not_granted(d, self.grant(d, '/devloop grant-round ' + reason),
+                                        'il motivo non ha il link a una run del progetto')
 
     def test_on_another_class_it_is_refused(self):
         d = self.make(ROUNDS)

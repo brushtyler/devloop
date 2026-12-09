@@ -273,7 +273,8 @@ rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
 `control_plane` (true or false, default false, #953, #954, ADR 0013, point 3) admits the
 `/devloop retry <reason>` and `/devloop resume <reason>` of the
 [app of the control plane](#the-control-plane-app) on an escalation to the operator of a
-technical class, and its `/devloop grant-round <reason>` on a `round_limit` one; it needs
+technical class, and its `/devloop grant-round <reason>` on a `round_limit` one of a technical
+cause that devloop verifies; it needs
 `[apps.control-plane]`.
 `max_unblocks_per_pr` (default 3, `MAX_UNBLOCKS_PER_PR`) and `max_unblocks_per_day` (default 10,
 `MAX_UNBLOCKS_PER_DAY`, in `devloop/supervision.py`) are the caps common to every unblock of the
@@ -3676,7 +3677,13 @@ slug = "<slug of the app of the control plane>"
   cause in the reason, which may go on in the following lines: as a trusted user's (#553),
   one more round to that PR only, only on a `round_limit` escalation to the operator and on the
   head it recorded, with «rosso anche sulla base» only with its link and within the same caps,
-  checked and recorded right before the grant.
+  checked and recorded right before the grant. Only of a technical cause that devloop verifies
+  on the thread read then (`_round_cause`): the owner of every finding known, no finding open
+  with `security` other than false, the latest round counted against the limit a failure of the
+  CI, not a review, and the reason linking a run of GitHub Actions of the project
+  (`https://github.com/<repo>/actions/runs/<run>`, `run_linked`), the evidence of the cause.
+  A limit reached on the findings of the reviewers, or a reason without the link, is refused
+  whatever the reason says, and the PR stays the operator's.
 
   Outside these, and for every other `/devloop` command of the app that the escalations read
   (`accept-defaults`, `decide`, `escalate`, `merge`, `grant-budget`, `rereview`), and for its
