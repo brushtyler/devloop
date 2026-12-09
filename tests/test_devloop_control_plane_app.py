@@ -10,8 +10,9 @@
   (``control-plane comment``), never as one of devloop's apps nor as a writer of its records.
 - Its ``/devloop`` commands count for nothing, with the table alone or without it: its retry
   counts only with ``[delegations] control_plane`` too (#953,
-  ``test_devloop_control_plane_retry``); the other technical unblocks of point 3 are #954 and
-  #976.
+  ``test_devloop_control_plane_retry``), and so do its fix and recheck (#976,
+  ``test_devloop_control_plane_fix_recheck``); the other technical unblocks of point 3 are
+  #954.
 """
 
 import contextlib

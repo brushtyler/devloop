@@ -365,7 +365,8 @@ Add the fakes that came with the merge to the conformance test.
 - It counts from a user in `trusted_users` and, only when `[roles].supervisor` is configured,
   from the supervisor's GitHub App (the app of that agent, or with `[roles.supervisor]` as a
   table the role app of [The supervisor app](reference.md#the-supervisor-app)), in any merge
-  mode. A command from anyone else is ignored and
+  mode, and from the app of the control plane only once admitted on an escalation
+  ([Retry of the control plane](#retry-of-the-control-plane), #976). A command from anyone else is ignored and
   logged, and so is text devloop publishes with a record.
 - It applies to a PR in `agent:review` or `agent:changes`. On a PR in `agent:needs-operator`,
   `agent:needs-supervisor` or `agent:ready-to-merge` nothing runs.
@@ -2788,9 +2789,28 @@ A reason that says the step is red on the base too («rosso anche sulla base», 
 too") counts only with the link to the red run, `https://github.com/<repo>/actions/runs/<run>`
 of the project (ADR 0013, point 3.3); without it the retry is refused.
 
+With the same key, the same classes, the same reason rule and on the same counters, the app has
+two more unblocks (#976):
+
+- `/devloop fix <request>`, the request on the same line and the lines below, only on a PR:
+  the PR goes back to `agent:review` or `agent:changes`, where its step was, and the next tick
+  runs a fix of its head with the request, before any review, as for a
+  [fix requested by the operator](#fix-requested-by-the-operator-or-the-supervisor). The review
+  that follows counts as a round. It is refused on a head where a fix asked with `/devloop fix`
+  already ran. Written anywhere else, on a PR in review for example, it is ignored as an
+  untrusted author's: it counts only once admitted on an escalation;
+- `/devloop recheck <reason>`, only on an issue, and only on an escalation of its readiness
+  check (a tool that failed, for example): the check runs again as with a retry, and the
+  recheck counts as one of its at most two retries. A failed readiness check itself
+  (`operator_decision`, `preflight_default`) stays the operator's.
+
+So a PR retried twice and fixed once by the app is at its cap of 3, and so is a day of 10
+unblocks of any kind.
+
 Anything else of the app that reads as a command of an escalation (`accept-defaults`, `decide`,
-`escalate`, `merge`, `grant-round`, `grant-budget`, `rereview`, a retry without the reason, on
-an escalation to the supervisor, of another class or beyond a cap), and its `/devloop push`,
+`escalate`, `merge`, `grant-round`, `grant-budget`, `rereview`, a retry, fix or recheck without
+the reason, on an escalation to the supervisor, of another class or beyond a cap, a fix on an
+issue, a recheck on a PR or on another step), and its `/devloop push`,
 `/devloop workflow` and `/devloop commit`, gets a dispatcher comment with the reason, and the
 escalation stays with the operator (or the supervisor). Push, merge, workflows and commits are
 outside its perimeter. A trusted user's command waiting on the same item wins over the app's
@@ -3488,7 +3508,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of a trusted user or of a devloop app; one a trusted user wrote in person (no attribution header) is an `operator comment` | `issue #N operator comment by brushtyler: first line` |
 | An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The coordinator's wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
 | Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments), or the coordinator's, with `[roles.coordinator]` | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line`, `issue #N coordinator comment by brushtyler-devloop-coordinator[bot]: first line` |
-| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry](#retry-of-the-control-plane) with `[delegations] control_plane` (#953) | `issue #N control-plane comment by <slug>[bot]: first line` |
+| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #976) | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
 

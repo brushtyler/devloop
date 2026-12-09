@@ -67,7 +67,9 @@ more.
 
 The app of the control plane (ADR 0013, point 3, #953), with ``[apps.control-plane]`` and
 ``[delegations] control_plane``, both off by default, may write ``/devloop retry <reason>`` on an
-escalation to the operator of a technical class (``CONTROL_PLANE_CLASSES``), within the caps of
+escalation to the operator of a technical class (``CONTROL_PLANE_CLASSES``), and there
+``/devloop fix <request>`` on a PR and ``/devloop recheck <reason>`` on the readiness check of an
+issue (#976), within the caps of
 its unblocks (``MAX_UNBLOCKS_PER_PR``, ``MAX_UNBLOCKS_PER_DAY``); any other command of it, or one
 outside those classes or caps, is refused with the reason and the escalation stays the
 operator's. Without either key its commands are an untrusted author's, ignored.
@@ -245,7 +247,14 @@ MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # questions of the readiness check, commits.
 CONTROL_PLANE_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, CI_INFRASTRUCTURE, 'failure',
                          'inconsistent')
-CONTROL_PLANE_COMMANDS = ('retry',)
+# Its ``/devloop fix <request>`` on such an escalation of a PR and its ``/devloop recheck
+# <reason>`` on such an escalation of the readiness check of an issue (#976) are unblocks too,
+# with the same checks and on the same counters. Neither is one of ``COMMANDS``: read from the
+# app alone (``control_plane_command``); a trusted user's ``/devloop fix`` and ``/devloop
+# recheck`` stay what they always were.
+FIX_UNBLOCK, RECHECK = 'fix', 'recheck'
+CONTROL_PLANE_UNBLOCKS = (FIX_UNBLOCK, RECHECK)
+CONTROL_PLANE_COMMANDS = ('retry', *CONTROL_PLANE_UNBLOCKS)
 # The commands out of the perimeter of the app that are none of ``COMMANDS``
 # (``control_plane_refused``): read only from the app, so that they too are answered with the
 # reason (ADR 0013, point 3.4), never applied.
@@ -332,8 +341,10 @@ def recorded_command(command, outcome):
     ``COMMANDS``, ``finding`` (the coordinator's closures recorded before #965, and the
     supervisor's refused, #945), or, refused, any other name (``COMMAND_NAME``) of a record
     written before the perimeter of the coordinator was removed (#528, #964), so that its
-    refusal still spends its command."""
-    return command in (*COMMANDS, FINDING) or (outcome == 'refused' and isinstance(command, str)
+    refusal still spends its command. The ``fix`` and ``recheck`` of the app of the control
+    plane (``CONTROL_PLANE_UNBLOCKS``, #976) are recorded with every outcome."""
+    return command in (*COMMANDS, FINDING, *CONTROL_PLANE_UNBLOCKS) or (
+        outcome == 'refused' and isinstance(command, str)
                                                and COMMAND_NAME.fullmatch(command) is not None)
 
 
@@ -497,15 +508,24 @@ def supervisor_command(body):
     return tokens[1], reason
 
 
-def control_plane_refused(body):
-    """The command out of the perimeter of the app of the control plane that a comment of the
-    app writes and that is none of ``COMMANDS`` (#953, ADR 0013, point 3.4): ``(command,
-    text)`` when the first line after the attribution header is ``/devloop push``, ``/devloop
-    workflow`` or ``/devloop commit``, with the rest of the line as text; None otherwise."""
-    tokens = command_line(body).split(None, 2)
-    if len(tokens) < 2 or tokens[0] != '/devloop' or tokens[1] not in CONTROL_PLANE_REFUSED:
+def control_plane_command(body):
+    """The command of the app of the control plane that a comment of the app writes and that
+    is none of ``COMMANDS``: ``(command, text)`` when the first line after the attribution
+    header is ``/devloop push``, ``/devloop workflow`` or ``/devloop commit``, out of its
+    perimeter (#953, ADR 0013, point 3.4), or ``/devloop recheck``, with the rest of the line as
+    text, or ``/devloop fix`` (#976), with the rest of the comment from the rest of its first
+    line on, as the request of a trusted user's fix; None otherwise."""
+    lines = (body or '').strip().splitlines()
+    while lines and (not lines[0].strip() or lines[0].strip().startswith('>')):
+        lines.pop(0)
+    tokens = lines[0].strip().split(None, 2) if lines else []
+    if (len(tokens) < 2 or tokens[0] != '/devloop'
+            or tokens[1] not in (*CONTROL_PLANE_REFUSED, *CONTROL_PLANE_UNBLOCKS)):
         return None
-    return tokens[1], tokens[2].strip() if len(tokens) > 2 else ''
+    text = tokens[2].strip() if len(tokens) > 2 else ''
+    if tokens[1] == FIX_UNBLOCK:
+        text = '\n'.join([text, *lines[1:]]).strip()
+    return tokens[1], text
 
 
 def red_on_base_unproven(reason, repos):
