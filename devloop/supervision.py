@@ -231,9 +231,8 @@ RAISE_MAX_FACTOR = 3
 MAX_DELEGATED_MERGES = 10
 MAX_RAISED_MERGES = RAISE_MAX_FACTOR * MAX_DELEGATED_MERGES
 MAX_MERGE_BUDGET = MAX_RAISED_MERGES - MAX_DELEGATED_MERGES
-# The authorizations of the supervisor (#943, ADR 0013, point 1): without ``[roles.coordinator]``
-# its ``agent:ready`` on an issue it opened, with its reason in a comment, admits at most so many
-# issues per UTC day. Under the rule of the caps above: ``[delegations]
+# The authorizations of the supervisor (#943, ADR 0013, point 1): its ``agent:ready`` on an
+# issue it opened, with its reason in a comment, admits at most so many issues per UTC day. Under the rule of the caps above: ``[delegations]
 # max_authorizations_per_day`` lowers it, or raises it with ``max_authorizations_per_day_until``.
 MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # The reserved merges of the coordinator (#529, ADR 0002, precision of 2026-11-22): at most so
@@ -314,13 +313,10 @@ LONG_TEXT = (DECIDE, GRANT_ROUND, GRANT_BUDGET, CAPACITY, MERGE, MERGE_BUDGET, R
 # escalation, never of one the trust policy holds, nor while a reviewer asks for changes on the
 # head (``_coordinator_findings``). ``vote`` is the substitute vote in a conclave waiting for it
 # (#605, ADR 0002, second precision of 2026-11-23, point 3), read only there
-# (``ConclaveMixin._conclave_substitute``), never on an escalation.
-# ``authorize`` is the authorization of an issue (#607, same precision, point 1), read only by
-# ``Dispatcher._do_authorize`` (``authorization``), never on an escalation; from any other
-# identity it is refused and recorded.
+# (``ConclaveMixin._conclave_substitute``), never on an escalation. ``authorize`` (#607) left
+# with the coordinator role (ADR 0013, step 5, #962).
 COORDINATOR_DELEGATED = (RETRY, REREVIEW, 'recheck', 'fix', 'hold', 'release', GRANT_ROUND,
-                         GRANT_BUDGET, CAPACITY, ACCEPT_DEFAULTS, DECIDE, MERGE, FINDING, 'vote',
-                         'authorize')
+                         GRANT_BUDGET, CAPACITY, ACCEPT_DEFAULTS, DECIDE, MERGE, FINDING, 'vote')
 COORDINATOR_RESERVED = ('approve', MERGE_BUDGET, 'reconcile')
 # The name of a command of the coordinator's identity outside ``COMMANDS`` (#528), such as
 # ``reconcile`` or ``veto``: refused on an escalation, with its name in the record of the

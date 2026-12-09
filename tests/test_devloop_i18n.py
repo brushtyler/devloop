@@ -23,12 +23,11 @@ from test_devloop_preflight import PCFG, IssueGH
 from test_devloop_preflight import gap as recheck_gap
 from test_devloop_preflight_recheck import CFG as RECHECK_CFG
 from test_devloop_preflight_recheck import Case as RecheckCase
-from test_devloop_authorize import CFG as AUTHORIZE_CFG
-from test_devloop_authorize import TextGH
+from test_devloop_supervisor_authorization import TextGH
 from test_devloop_conclave import SHA2, proposal, vote
 from test_devloop_conclave_substitute import (CCFG, COORDINATED, NOW, TIMEOUT, UNAVAILABLE,
                                               SubstituteBase)
-from test_devloop_coordinator import COORDINATOR
+from test_devloop_coordinator import COORDINATOR, coordinated
 from test_devloop_preflight import checked
 from test_devloop_supervision import AUTO as SUPERVISION_AUTO
 from test_devloop_supervision import Case as SupervisionCase
@@ -616,17 +615,18 @@ class TrustLanguageTests(unittest.TestCase):
     def test_the_gaps_of_the_coordinators_gate(self):
         expected = {
             'Italian': ('L\'issue è stata aperta dal coordinatore',
-                        'L\'issue non è stata aperta da un utente fidato'),
+                        'L\'issue è stata aperta dal supervisore'),
             'English': ('The issue was opened by the coordinator',
-                        'The issue was not opened by a trusted user'),
+                        'The issue was opened by the supervisor'),
         }
         expected['French'] = expected['English']
         outcome = {'ready': True, 'gaps': [], 'split': '', 'trust_policy': 'covered',
                    'trust_policy_reason': 'Decided.'}
+        cfg = coordinated(RECHECK_CFG)
         for language, (opened, authorized) in expected.items():
             with self.subTest(language=language):
                 gh = TextGH()
-                d = Dispatcher(dataclasses.replace(AUTHORIZE_CFG, language=language), gh,
+                d = Dispatcher(dataclasses.replace(cfg, language=language), gh,
                                FakeWS(), FakeRunner(), log=lambda m: None,
                                identities=Identities(gh))
                 for author, says in ((COORDINATOR, opened), (SUPERVISOR_LOGIN, authorized)):
@@ -1185,14 +1185,14 @@ class RemainingTextsLanguageTests(unittest.TestCase):
 
     def test_the_catalogues_have_every_text_in_italian(self):
         import devloop.__main__ as cli
-        from devloop import (acceptance, authorization, context, dispatch_actions, dispatch_base,
+        from devloop import (acceptance, context, dispatch_actions, dispatch_base,
                              dispatch_conclave, dispatcher, generated, hoststep, operatorstep,
                              planning, report, runloop)
         for catalog in (report.TEXTS, runloop.TEXTS, dispatch_base.TEXTS, dispatcher.TEXTS,
                         dispatch_actions.TEXTS, planning.TEXTS, generated.TEXTS, hoststep.TEXTS,
                         operatorstep.TEXTS,
                         markdown.NOTICE_TEXTS, context.LABEL_TEXTS, context.OPEN_FINDINGS_TEXTS,
-                        authorization.TEXTS, dispatch_conclave.VETO_TEXTS, cli.WARNING_TEXTS,
+                        dispatch_conclave.VETO_TEXTS, cli.WARNING_TEXTS,
                         acceptance.TEXTS, review.TEXTS):
             self.assertEqual(set(catalog.tables[ITALIAN]), set(catalog.tables[ENGLISH]))
 
@@ -1372,14 +1372,7 @@ class RemainingTextsLanguageTests(unittest.TestCase):
         self.assertEqual(hoststep.latest({'host_step': 3}, []), hoststep.UNREADABLE)
 
     def test_the_notices_of_markdown_keep_their_records(self):
-        record = {'comment': 3, 'by': 'c', 'at': 't', 'priority': '', 'outcome': 'refused',
-                  'reason': 'why'}
-        for language, title in (('Italian', '## `/devloop authorize` rifiutato'),
-                                ('English', '## `/devloop authorize` refused'),
-                                ('French', '## `/devloop authorize` refused')):
-            body = markdown.render_authorize(record, language=language)
-            self.assertIn(title, body)
-            self.assertEqual(markdown.read_marker(body, 'authorize'), record)
+        for language in ('Italian', 'English', 'French'):
             cycle = markdown.render_cycle({'cycle': ['#1', '#2']}, language)
             self.assertEqual(markdown.read_marker(cycle, 'cycle'), {'cycle': ['#1', '#2']})
         self.assertIn('## Ciclo di dipendenze',

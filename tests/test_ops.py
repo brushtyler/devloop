@@ -16915,7 +16915,7 @@ class RoleRunbookTests(unittest.TestCase):
             '**A daily summary to the operator**, once a day',
             'the merges of the day', 'the work stopped, each with its reason',
             'the decisions waiting for the operator',
-            'never authorize beyond your own issues as above, never write `/devloop authorize`',
+            'never authorize beyond your own issues as above, never take a decision reserved',
             'Role setups of a project'))
         # The runbook points there from the parts that send something to the coordinator.
         runbook = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
@@ -17400,7 +17400,8 @@ class RoleRunbookTests(unittest.TestCase):
                        'in the order the coordinator dictates', '**You do not decide**: the '
                        'priorities and the authorization of the work',
                        'nothing that is reserved to the operator',
-                       'you do not put your own issues in the queue',
+                       'you put your own issues in the queue only as the section Without the '
+                       'coordinator says',
                        '**You talk with** the coordinator, not with the operator'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, who)
@@ -17415,14 +17416,20 @@ class RoleRunbookTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, channel)
         tasks = self.part(text, 'Tasks')
-        # Since #607 the command and the label exist: the runbook describes them as they are.
-        for phrase in ('only for the authorized issues', 'with `/devloop authorize` (#607',
+        # The coordinator's /devloop authorize and its label left with the role (#962): the
+        # runbook says so, and asks for neither.
+        for phrase in ('only for the authorized issues',
+                       'your own within the limits of the section Without the coordinator (#943)',
                        'Follow the order and the priorities the coordinator dictates',
                        '**Every stop of the queue on purpose** goes in the journal at once, with '
-                       'its reason', '`agent:needs-coordinator` (#607), never `agent:ready`',
-                       'Never write `/devloop authorize` yourself'):
+                       'its reason', 'were removed (#962',
+                       'which you queue only as the section Without the coordinator says'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, tasks)
+        for phrase in ('Never write `/devloop authorize` yourself',
+                       '`agent:needs-coordinator` (#607), never `agent:ready`'):
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase, tasks)
         prohibitions = self.part(text, 'Prohibitions')
         for phrase in ('Never set the priorities of the work, never authorize it',
                        'Never ask the operator for a decision and never give them a command'):

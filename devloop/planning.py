@@ -363,14 +363,9 @@ class Snapshot:
     # (a set), with ``preflight`` configured, the view of its readiness check
     # (``preflight_state``) once the wait no longer holds, else None (``base_restart``), and
     # while it holds, the link to the CI of that commit once all its checks succeeded, else ''
-    # (#497): the issue escalates ``host_tests``. ``unauthorized`` (#607), only once the wait
-    # no longer holds and no authorization of the coordinator admits its restart: why.
+    # (#497): the issue escalates ``host_tests``. ``unauthorized`` (#943), only once the wait
+    # no longer holds and no authorization admits its restart: why.
     base_waits: dict = field(default_factory=dict)
-    # With ``[roles.coordinator]`` (#607), the numbers of the issues with a ``/devloop
-    # authorize`` the dispatcher has not recorded yet: those in agent:needs-coordinator, the
-    # ready ones whose agent:ready is the supervisor's and (#656) any other open one where the
-    # coordinator wrote one. One ``authorize`` action each.
-    authorizations: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -599,8 +594,8 @@ def queue_lines(snapshot):
     ordered = sorted(snapshot.ready_issues, key=start_order)
     # The prerequisites nobody is doing (#671), one line per pair, after the queue.
     orphans = [f'orphan prerequisite: #{issue["number"]} waits for #{n}, open, which has '
-               'neither agent:ready nor agent:working, nor an open PR, nor an authorization of '
-               'the coordinator' for issue in ordered for n in issue.get('orphans') or ()]
+               'neither agent:ready nor agent:working, nor an open PR'
+               for issue in ordered for n in issue.get('orphans') or ()]
     return [f'ready {position}. #{issue["number"]} priority={issue.get("priority", "normal")} '
             f'agent:ready={issue.get("ready_at") or "?"} labelled by {issue["labeler"]}'
             f'{dependencies(issue)}: {issue["title"]}'
@@ -691,8 +686,7 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             conclaves=[c for c in snapshot.conclaves
                        if not numbers_of(c['number'], issue_of) & busy],
             advisories=[a for a in snapshot.advisories
-                        if not numbers_of(a['number'], issue_of) & busy],
-            authorizations=[n for n in snapshot.authorizations if n not in busy])
+                        if not numbers_of(a['number'], issue_of) & busy])
     pr_issues = {pr.issue for pr in snapshot.prs}
     # Only the PRs devloop works on take the slots of max_open_prs; those waiting for a person
     # have their own limit, and once it is reached no new issue starts (#199), except a
@@ -701,10 +695,6 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
     slots = cfg.max_open_prs - working - reserved
     parked_full = held >= cfg.max_parked_prs
     free = 0 if parked_full else slots
-    # The coordinator's /devloop authorize to record (#607): no slot, no turn. The issue it
-    # admits starts on a later tick, from the record.
-    for number in snapshot.authorizations:
-        actions.append(Action('authorize', number, '/devloop authorize to record'))
     for item in snapshot.supervised:
         # A supervisor command (#182). A retry of an issue's step, or the extension of the
         # budget envelope of an issue's refused step (#411), runs that step, and takes a free PR
@@ -1194,10 +1184,9 @@ def base_restart(number, wait, cfg, free, implement=True):
     changed during the wait, a new check was asked) is checked first, one whose check failed
     is blocked again (``preflight_block``); under a block that the check owns, only a check
     asked by a change of the text runs. An implementation or a check takes a ``free`` slot;
-    without ``implement`` (#342) no implementation is planned. With ``[roles.coordinator]``
-    (#607), a restart that no authorization of the coordinator admits (``unauthorized``, why)
-    is the ``unauthorized`` action instead, with no slot: the issue goes back to the
-    coordinator.
+    without ``implement`` (#342) no implementation is planned. A restart that no authorization
+    admits (``unauthorized``, why: the supervisor's reason on its own issue, #943) is the
+    ``unauthorized`` action instead, with no slot: the issue leaves the queue.
 
     While the wait holds, once the CI of the base commit passed (#497) the issue escalates
     ``host_tests`` (``host_tests``), unless the same blocks hold it: no slot is taken.
@@ -1214,8 +1203,8 @@ def base_restart(number, wait, cfg, free, implement=True):
     if blocked:
         return None
     if wait.get('unauthorized'):
-        # No authorization of the coordinator holds for its current text (#607): it does not
-        # start again, and goes back to the coordinator, with no slot and no check.
+        # No authorization holds for its current text (#943): it does not start again, with no
+        # slot and no check.
         return Action('unauthorized', number, wait['unauthorized'])
     view = wait.get('preflight') if cfg.preflight else None
     if cfg.preflight and view is None:

@@ -27,8 +27,6 @@ from .agentchoice import valid_pr as valid_pr_implementer
 from .agentdefault import KIND as AGENT_DEFAULT
 from .agentdefault import response as agent_default_response
 from .agentdefault import valid as valid_agent_default
-from .authorization import AUTHORIZE_COMMAND, PRIORITIES
-from .authorization import OUTCOMES as AUTHORIZE_OUTCOMES
 from .config import INSTALL_ROOT
 from .generated import generated_record, render_generated
 from .github import GitHubError
@@ -985,19 +983,6 @@ def _valid_command_malformed(r):
     return _comment_ids(r.get('comments'))
 
 
-def _valid_authorize(a):
-    """The dispatcher's record of a ``/devloop authorize`` (#607): the comment of the command,
-    its author and time, the outcome, the priority ('' without one) and, for an authorization,
-    the SHA-256 of the title and the body it is bound to; for a refusal, why."""
-    authorized = a.get('outcome') == 'authorized'
-    return (a.get('outcome') in AUTHORIZE_OUTCOMES and _is_int(a.get('comment'), 1)
-            and isinstance(a.get('by'), str) and isinstance(a.get('at'), str)
-            and a.get('priority') in ('', *PRIORITIES)
-            and isinstance(a.get('reason', ''), str)
-            and (isinstance(a.get('hash'), str) and _SHA256.fullmatch(a['hash']) is not None
-                 if authorized else 'hash' not in a))
-
-
 RECEIPT_STATES = ('current', 'superseded')
 
 
@@ -1098,7 +1083,7 @@ _VALID = {'review': _valid_review, 'fix': _valid_fix, 'pr': _valid_pr, 'policy':
           'receipt': _valid_pr_receipt, 'conclave': _valid_conclave,
           'advisory': _valid_advisory, 'story': _valid_story, 'pin': _valid_pin,
           'basebroken': _valid_basebroken, 'approve': _valid_approve,
-          'authorize': _valid_authorize, 'prerequisite': _valid_prerequisite,
+          'prerequisite': _valid_prerequisite,
           FIX_IGNORED: _valid_fix_ignored, COMMAND_MALFORMED: _valid_command_malformed,
           # The implementer of an issue (P12-2) and of a PR (P12-6) and the reviewers (P12-3)
           # of ADR 0012.
@@ -1660,7 +1645,7 @@ def render_escalation(reason, detail='', cls='failure', supervised=None, retry=N
     return publishable(body, 'notice', payload)
 
 
-# The dependency cycles, the coordinator's authorizations and the operator's merges, in the
+# The dependency cycles, the prerequisites and the operator's merges, in the
 # project's ``language`` (#635); English for a language without translation.
 NOTICE_TEXTS = Catalog(
     en={
@@ -1681,17 +1666,6 @@ NOTICE_TEXTS = Catalog(
                                   'them again as its own, so that they count.'),
         'step_preflight': 'readiness check',
         'step_implement': 'implementer',
-        'priority': 'priority `{priority}`',
-        'no_priority': 'no priority given',
-        'authorized_title': 'Work authorized by the coordinator',
-        'authorized_text': ('`{by}` authorized the issue with `{command}` of {at} ({priority}). '
-                            'The authorization holds for the title and the body of this moment '
-                            '(SHA-256 `{hash}`): if they change, it lapses and a new `{command}` '
-                            'is needed. Now `{ready}` of the supervisor starts the issue; if the '
-                            'readiness check declares that it touches the trust policy, only the '
-                            'operator queues it.'),
-        'refused_title': '`{command}` refused',
-        'refused_text': 'The command of `{by}` of {at} does not authorize the issue: {reason}.',
         'operator_merge_title': 'The merge is the operator\'s',
         'operator_merge_text': ('Commit `{head}` is ready for the merge, but devloop does not '
                                 'merge it:\n\n{reasons}\n\n'
@@ -1723,17 +1697,6 @@ NOTICE_TEXTS = Catalog(
                                   'aggiunge di nuovo come propri, così contano.'),
         'step_preflight': 'controllo di prontezza',
         'step_implement': 'implementer',
-        'priority': 'priorità `{priority}`',
-        'no_priority': 'nessuna priorità indicata',
-        'authorized_title': 'Lavoro autorizzato dal coordinatore',
-        'authorized_text': ('`{by}` ha autorizzato l\'issue con `{command}` del {at} '
-                            '({priority}). L\'autorizzazione vale per il titolo e il corpo di '
-                            'questo momento (SHA-256 `{hash}`): se cambiano, decade e serve un '
-                            'nuovo `{command}`. Ora `{ready}` del supervisore fa partire '
-                            'l\'issue; se il controllo di prontezza la dichiara toccare la policy '
-                            'di fiducia, la mette in coda solo l\'operatore.'),
-        'refused_title': '`{command}` rifiutato',
-        'refused_text': ('Il comando di `{by}` del {at} non autorizza l\'issue: {reason}.'),
         'operator_merge_title': 'Il merge spetta all\'operatore',
         'operator_merge_text': ('Il commit `{head}` è pronto per il merge, ma devloop non lo '
                                 'mergia:\n\n{reasons}\n\n'
@@ -1784,24 +1747,6 @@ def render_recheck(record, language=ENGLISH):
         dispatcher_header() + f'\n{t("recheck_title")}\n\n'
         + t('recheck_text', what=what, by=record['by'], reason=record['reason']) + '\n',
         'recheck', record)
-
-
-def render_authorize(record, ready_label='agent:ready', language=ENGLISH):
-    """The dispatcher's record of a ``/devloop authorize`` (#607), with an ``authorize`` marker:
-    each command is recorded once. In ``language`` (#635)."""
-    t = NOTICE_TEXTS.texts(language)
-    if record['outcome'] == 'authorized':
-        priority = (t('priority', priority=record['priority']) if record['priority']
-                    else t('no_priority'))
-        text = (f'## {t("authorized_title")}\n\n'
-                + t('authorized_text', by=record['by'], command=AUTHORIZE_COMMAND,
-                    at=record['at'], priority=priority, hash=record['hash'][:12],
-                    ready=ready_label) + '\n')
-    else:
-        text = (f'## {t("refused_title", command=AUTHORIZE_COMMAND)}\n\n'
-                + t('refused_text', by=record['by'], at=record['at'], reason=record['reason'])
-                + '\n')
-    return publishable(dispatcher_header() + '\n' + text, 'authorize', record)
 
 
 def render_agent_choice(record, current, removed=(), language=ENGLISH):

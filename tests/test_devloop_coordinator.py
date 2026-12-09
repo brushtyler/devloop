@@ -131,7 +131,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(set(supervision.COORDINATOR_DELEGATED),
                          {'retry', 'rereview', 'recheck', 'fix', 'hold', 'release',
                           'grant-round', 'grant-budget', 'capacity', 'accept-defaults',
-                          'decide', 'merge', 'finding', 'vote', 'authorize'})
+                          'decide', 'merge', 'finding', 'vote'})
         self.assertEqual(set(supervision.COORDINATOR_RESERVED),
                          {'approve', 'merge-budget', 'reconcile'})
         self.assertFalse(set(supervision.COORDINATOR_DELEGATED)
@@ -206,13 +206,9 @@ class IdentityTests(unittest.TestCase):
                                d._supervisor_login(), *sorted(d._devloop_logins())):
                     self.assertEqual(trust.ready_admitters(author),
                                      d._admitters(author, coordinator=True), author)
-                for login in ('brushtyler', COORDINATOR, d._supervisor_login(), 'stranger'):
-                    self.assertEqual(trust.needs_authorization(login),
-                                     d._needs_authorization(login), login)
                 if name in ('coordinated', 'supervisor role app'):
-                    # The case of #620: the supervisor queues a coordinator's issue, authorized.
+                    # The case of #620: the supervisor queues a coordinator's issue.
                     self.assertIn(trust.supervisor, trust.ready_admitters(COORDINATOR))
-                    self.assertTrue(trust.needs_authorization(trust.supervisor))
 
 
 class OffByDefaultTests(Case):

@@ -731,9 +731,9 @@ class ActionsMixin:
 
     def _do_implement(self, number):
         cfg, lb = self.cfg, self.cfg.labels
-        # The supervisor's agent:ready admits only work the coordinator authorized for its
-        # current text (#607), at every start: a text changed after the snapshot voids it, and
-        # so does one changed while the implementation waited for the base branch (#459).
+        # The supervisor's agent:ready on an issue it opened admits it only with its reason for
+        # the current text (#943), at every start: a text changed after the snapshot voids it,
+        # and so does one changed while the implementation waited for the base branch (#459).
         unauthorized = self._unauthorized_ready(number)
         if unauthorized:
             return self._stop_unauthorized(number, unauthorized)
@@ -741,8 +741,8 @@ class ActionsMixin:
             # The text changed, or a new check was asked, after the snapshot.
             self.log('  the readiness check does not cover the current text; next tick')
             return
-        # The supervisor's agent:ready on an issue it opened, without the coordinator, is its
-        # authorization (#943): counted here, after the readiness check, within its daily cap.
+        # The supervisor's agent:ready on an issue it opened is its authorization (#943):
+        # counted here, after the readiness check, within its daily cap.
         if not self._supervisor_authorization(number):
             return
         # The choices of the implementer not answered yet, answered first (ADR 0012, P12-2):

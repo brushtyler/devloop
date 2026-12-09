@@ -35,7 +35,7 @@ APPROVE_COMMAND = '/devloop approve'
 LABEL_COLORS = {
     'ready': '0e8a16', 'working': 'fbca04', 'review': '1d76db', 'changes': 'd93f0b',
     'ready_to_merge': '0e8a16', 'needs_operator': 'b60205', 'merge_hold': '5319e7',
-    'needs_supervisor': 'd876e3', 'needs_coordinator': 'c2e0c6',
+    'needs_supervisor': 'd876e3',
 }
 LABEL_TEXTS = Catalog(
     en={
@@ -47,7 +47,6 @@ LABEL_TEXTS = Catalog(
         'needs_operator': 'devloop: a decision of the operator is needed',
         'merge_hold': 'devloop: merge held by the supervisor or the operator',
         'needs_supervisor': 'devloop: non-critical escalation, the supervisor decides',
-        'needs_coordinator': 'devloop: waiting for the authorization of the coordinator',
     },
     it={
         'ready': 'devloop: pronta per essere implementata da un agent',
@@ -58,7 +57,6 @@ LABEL_TEXTS = Catalog(
         'needs_operator': 'devloop: serve una decisione dell\'operatore',
         'merge_hold': 'devloop: merge trattenuto dal supervisore o dall\'operatore',
         'needs_supervisor': 'devloop: escalation non critica, decide il supervisore',
-        'needs_coordinator': 'devloop: in attesa dell\'autorizzazione del coordinatore',
     })
 
 
