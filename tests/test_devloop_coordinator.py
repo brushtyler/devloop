@@ -1,18 +1,16 @@
-"""devloop: ``[roles.coordinator]``, its app and the closed perimeter of its commands (#528).
+"""devloop: ``[roles.coordinator]``, its app, and the perimeter of its commands removed (#528,
+#964).
 
-The operator's decision recorded in ADR 0002 (precision of 2026-11-22, #524 and #527): the
-coordinator is an agent with a role app of its own, ``[apps.coordinator]``, turned on with
-``[roles.coordinator]`` in the local overlay, off by default (D10). From its identity:
-
-- the delegated commands (``retry``, ``rereview``, ``recheck``, ``fix``, ``hold``, ``release``,
-  ``grant-round`` within the caps, ``accept-defaults``, ``decide`` outside the trust policy, the
-  credentials and the budget, the resume with the labels) count as a trusted user's;
-  ``capacity``, ``grant-budget`` and the priority labels too since #595
-  (``test_devloop_coordinator_perimeter``);
-- the commands reserved to the operator (``approve``, ``merge-budget``, ``reconcile``,
-  ``trusted_users`` and the keys of trust) never count;
-- any other command is refused; ``merge`` is the coordinator's reserved merge (#529,
-  ``test_devloop_coordinator_merge``).
+The operator's decision recorded in ADR 0002 (precision of 2026-11-22, #524 and #527) gave the
+coordinator a role app of its own, ``[apps.coordinator]``, turned on with
+``[roles.coordinator]``, off by default (D10), and a closed perimeter of commands that counted
+as a trusted user's. ADR 0013 retires the role; its step 5 (#938, part 4 #964) removes the
+perimeter of its commands and its reserved merges with their cap: even with the table on, the
+coordinator's ``retry``, ``rereview``, ``recheck``, ``fix``, ``hold``, ``release``,
+``grant-round``, ``grant-budget``, ``capacity``, ``accept-defaults``, ``decide`` and ``merge``
+are anyone else's, ignored, and so are the commands reserved to the operator. What the other
+parts of step 5 remove (its labels, its ``authorize``, its ``finding``, its substitute ``vote``)
+is tested where it is.
 """
 
 import dataclasses
@@ -26,13 +24,17 @@ import test_devloop_merge as merge_tests
 import test_devloop_preflight_recheck as recheck_tests
 import test_devloop_supervisor_app as supervisor_tests
 from devloop import apps, config, markdown, supervision, token
-from devloop.config import AppConfig, ConfigError, CoordinatorActor, DelegationPolicy
+from devloop.config import AppConfig, ConfigError, CoordinatorActor
+from devloop.dispatch_supervision import capacity_limits
 from devloop.dispatcher import Dispatcher
-from devloop.planning import Action, plan
+from devloop.planning import plan
 from devloop.review import finding_state
 from devloop.watch import Trust
 from helpers import devloop_project
 from test_devloop import CFG, REV_NAME, FakeRunner, SnapshotGH, norm, pr, raw_review
+from test_devloop_capacity import NOW, WRITTEN, CapacityCase
+from test_devloop_capacity import ON as CAPACITY_ON
+from test_devloop_capacity import REASON as CAPACITY_REASON
 from test_devloop_grant_round import ON, REASON, GrantCase, ci_round, granted_record
 from test_devloop_preflight import checked, gap
 from test_devloop_supervision import (AUTO, HUMAN, PREFLIGHT_AUTO, READY, REVIEW, STRICT, SUPER,
@@ -45,6 +47,7 @@ TABLE = {'name': 'codex-coordinator', 'kind': 'codex', 'provider': 'openai',
          'model': 'gpt-6.1-sol'}
 ACTOR = CoordinatorActor(**TABLE)
 APP = {'app_id': 7777777, 'slug': SLUG}
+SHA = 'a' * 40
 
 
 def coordinated(cfg):
@@ -97,7 +100,9 @@ class ConfigTests(unittest.TestCase):
                 ({'provider': ' '}, 'provider: must not be empty'),
                 ({'model': ''}, 'model: must not be empty'),
                 ({'model': 5}, 'model: expected str'),
-                ({'effort': 'high'}, "unknown key 'effort'")):
+                ({'effort': 'high'}, "unknown key 'effort'"),
+                # The cap of its reserved merges (#529) went with them (#964).
+                ({'max_merges_per_day': 3}, "unknown key 'max_merges_per_day'")):
             with self.subTest(change=change), self.assertRaisesRegex(ConfigError, error):
                 config.parse_config(with_coordinator(dict(TABLE, **change)))
         for key in TABLE:
@@ -127,20 +132,18 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, 'each actor needs its own app'):
             config.parse_config(dict(with_coordinator(), apps=apps_table))
 
-    def test_the_perimeter_is_closed(self):
-        self.assertEqual(set(supervision.COORDINATOR_DELEGATED),
-                         {'retry', 'rereview', 'recheck', 'fix', 'hold', 'release',
-                          'grant-round', 'grant-budget', 'capacity', 'accept-defaults',
-                          'decide', 'merge', 'finding', 'vote', 'authorize'})
-        self.assertEqual(set(supervision.COORDINATOR_RESERVED),
-                         {'approve', 'merge-budget', 'reconcile'})
-        self.assertFalse(set(supervision.COORDINATOR_DELEGATED)
-                         & set(supervision.COORDINATOR_RESERVED))
-        for command in supervision.COORDINATOR_DELEGATED:
-            self.assertIsNone(supervision.coordinator_refusal(command))
-        for command in (*supervision.COORDINATOR_RESERVED, 'escalate', 'veto', 'nuovo'):
-            with self.subTest(command=command):
-                self.assertIsNotNone(supervision.coordinator_refusal(command))
+    def test_the_perimeter_and_the_reserved_merges_are_gone(self):
+        for name in ('COORDINATOR_DELEGATED', 'COORDINATOR_RESERVED', 'coordinator_refusal',
+                     'coordinator_command', 'MAX_COORDINATOR_MERGES',
+                     'MAX_COORDINATOR_OPERATOR_ROUNDS'):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(supervision, name))
+        self.assertFalse(hasattr(Dispatcher, '_coordinator_may'))
+        self.assertNotIn('max_merges_per_day', {f.name for f in dataclasses.fields(ACTOR)})
+        # A refused command recorded before #964 still spends its comment.
+        self.assertTrue(supervision.recorded_command('veto', 'refused'))
+        self.assertFalse(supervision.recorded_command('veto', 'applied'))
+        self.assertFalse(supervision.recorded_command('`x`', 'refused'))
 
 
 class IdentityTests(unittest.TestCase):
@@ -167,9 +170,8 @@ class IdentityTests(unittest.TestCase):
     def test_the_identity_is_the_role_app(self):
         d = self.make(coordinated(CFG))
         self.assertEqual(d._coordinator_login(), COORDINATOR)
-        self.assertTrue(d._coordinator_may(COORDINATOR, 'retry'))
-        self.assertFalse(d._coordinator_may(COORDINATOR, 'approve'))
-        self.assertFalse(d._coordinator_may('stranger', 'retry'))
+        self.assertTrue(d._is_coordinator(COORDINATOR))
+        self.assertFalse(d._is_coordinator('stranger'))
         # Never a trusted user nor the supervisor; one of devloop's apps since #595.
         self.assertFalse(d._may_hold(COORDINATOR))
         self.assertNotIn(COORDINATOR, d.cfg.trusted_users)
@@ -216,319 +218,145 @@ class IdentityTests(unittest.TestCase):
 
 
 class OffByDefaultTests(Case):
-    """Criterion 1: with ``[roles.coordinator]`` off nothing changes, even with its app
-    declared."""
+    """With ``[roles.coordinator]`` off nothing changes, even with its app declared."""
 
     def test_the_app_alone_has_no_power(self):
         for cfg in (AUTO, declared(AUTO)):
             with self.subTest(declared='coordinator' in cfg.apps):
                 d = self.make(cfg)
                 self.assertIsNone(d._coordinator_login())
-                self.assertFalse(d._coordinator_may(COORDINATOR, 'retry'))
+                self.assertFalse(d._is_coordinator(COORDINATOR))
                 for author in ('brushtyler', 'stranger'):
                     self.assertEqual(d._admitters(author, coordinator=True),
                                      d._admitters(author))
                     self.assertNotIn(COORDINATOR, d._admitters(author, coordinator=True))
 
-    def test_its_commands_are_ignored_as_anyone_elses(self):
-        d = self.make(declared(AUTO), crash(), raw_review())
-        self.assertEqual(self.tick(d), [('review', 100)])
-        self.assertEqual(self.gh.labels[100], {SUPER})
-        for text in ('/devloop retry', '/devloop grant-budget motivo', '/devloop merge x y'):
-            self.gh.command(100, text, login=COORDINATOR)
-        self.assertEqual(self.tick(d), [])
-        self.assertEqual(self.decisions(100), [])
-        self.assertEqual(self.gh.labels[100], {SUPER})
-        self.assertTrue(any(f'ignored `/devloop retry` by {COORDINATOR}' in line
-                            for line in self.logs))
 
+class EscalationTests(Case):
+    """The coordinator's commands on an escalation: with the table on too, no answer, no record,
+    the item where it is (#964); before, the delegated ones counted as a trusted user's and the
+    others were answered as refused (#528)."""
 
-class EscalationCase(Case):
-    def fail_review(self, d, label):
-        self.assertEqual(self.tick(d), [('review', 100)])
-        self.assertEqual(self.gh.labels[100], {label})
+    COMMANDS = ('/devloop retry', '/devloop grant-budget motivo', f'/devloop merge {SHA} motivo',
+                '/devloop escalate motivo', '/devloop rereview motivo',
+                '/devloop merge-budget 2 motivo', '/devloop capacity max_open_prs 3 2h motivo',
+                '/devloop approve Approvo.', '/devloop reconcile t1 failed\nNota.',
+                '/devloop veto motivo', '/devloop nuovo motivo',
+                # No longer the coordinator's since #965: the closure is the operator's (ADR
+                # 0013, point 1, test_devloop_coordinator_findings).
+                '/devloop finding 1/codex/F1 resolved corretto')
 
-    def answer(self, command=None):
-        decision = self.decisions(100)[-1]
-        self.assertEqual((decision['by'], decision['outcome']), (COORDINATOR, 'refused'))
-        if command is not None:
-            self.assertEqual(decision['command'], command)
-        return self.gh.threads[100][-1]['body']
-
-
-class DelegatedEscalationTests(EscalationCase):
-    """``retry`` on the escalations to the supervisor and to the operator, as a trusted
-    user's."""
-
-    def test_retry_on_an_escalation_to_the_supervisor(self):
-        d = self.make(coordinated(AUTO), crash(), raw_review())
-        self.fail_review(d, SUPER)
-        self.gh.command(100, '/devloop retry', login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 100)])
-        self.assertEqual(self.gh.labels[100], {REVIEW})
-        (decision,) = self.decisions(100)
-        self.assertEqual((decision['command'], decision['by'], decision['outcome']),
-                         ('retry', COORDINATOR, 'applied'))
-
-    def test_retry_on_an_escalation_to_the_operator(self):
-        d = self.make(coordinated(STRICT), crash(), raw_review())
-        self.fail_review(d, HUMAN)
-        self.gh.command(100, '/devloop retry', login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 100)])
-        self.assertEqual(self.gh.labels[100], {REVIEW})
-        (decision,) = self.decisions(100)
-        self.assertEqual((decision['command'], decision['by'], decision['outcome']),
-                         ('retry', COORDINATOR, 'applied'))
-        self.assertEqual(self.tick(d), [('review', 100)])
-
-
-class RefusedEscalationTests(EscalationCase):
-    """The reserved commands and those not listed, on an escalation: answered as refused,
-    spent, and the item stays where it is."""
-
-    COMMANDS = {
-        # Delegated since #595, but not on this escalation: a capacity only on the summary
-        # issue, a grant-budget only on a budget escalation.
-        'capacity': ('/devloop capacity max_open_prs 3 2h motivo',
-                     'vale solo sulla issue del riepilogo'),
-        # Delegated since #606, only on an open_findings escalation to the operator
-        # (test_devloop_coordinator_findings).
-        'finding': ('/devloop finding 1/codex/F1 resolved corretto',
-                    'escalation `open_findings`'),
-        # Reserved to the operator in person.
-        'merge-budget': ('/devloop merge-budget 2 motivo', 'riservato all\'operatore'),
-        # Reserved too, and no supervisor command (#528): read for the coordinator alone.
-        'reconcile': ('/devloop reconcile t1 failed\nNota.', 'riservato all\'operatore'),
-        'approve': ('/devloop approve Approvo.', 'riservato all\'operatore'),
-        # Not listed: refused. ``merge`` is the coordinator's reserved merge (#529,
-        # test_devloop_coordinator_merge).
-        'escalate': ('/devloop escalate motivo', 'non è tra i comandi delegati'),
-        'veto': ('/devloop veto motivo', 'non è tra i comandi delegati'),
-        'nuovo': ('/devloop nuovo motivo', 'non è tra i comandi delegati'),
-    }
+    def ignored(self, cfg, label):
+        for text in self.COMMANDS:
+            with self.subTest(command=text):
+                d = self.make(coordinated(cfg), crash(), raw_review())
+                self.assertEqual(self.tick(d), [('review', 100)])
+                self.assertEqual(self.gh.labels[100], {label})
+                self.gh.command(100, header() + text, login=COORDINATOR)
+                self.assertIsNone(d._supervisor_view(100, self.gh.pr_comments(100),
+                                                     operator=label == HUMAN))
+                self.assertEqual(self.tick(d), [])
+                self.assertEqual(self.decisions(100), [])
+                self.assertEqual(self.gh.labels[100], {label})
+                if text == '/devloop retry':
+                    self.assertTrue(any(f'ignored `/devloop retry` by {COORDINATOR}' in line
+                                        for line in self.logs))
 
     def test_on_an_escalation_to_the_supervisor(self):
-        for name, (text, why) in self.COMMANDS.items():
-            with self.subTest(command=name):
-                d = self.make(coordinated(AUTO), crash(), raw_review())
-                self.fail_review(d, SUPER)
-                self.gh.command(100, text, login=COORDINATOR)
-                self.assertEqual(self.tick(d), [('supervise', 100)])
-                body = self.answer(name)
-                self.assertIn('non applicabile', body)
-                self.assertIn(why, body)
-                self.assertEqual(self.gh.labels[100], {SUPER})
-                self.assertEqual(self.tick(d), [])  # spent
+        self.ignored(AUTO, SUPER)
 
     def test_on_an_escalation_to_the_operator(self):
-        for name, (text, why) in self.COMMANDS.items():
-            with self.subTest(command=name):
-                d = self.make(coordinated(STRICT), crash(), raw_review())
-                self.fail_review(d, HUMAN)
-                self.gh.command(100, text, login=COORDINATOR)
-                self.assertEqual(self.tick(d), [('supervise', 100)])
-                body = self.answer(name)
-                self.assertIn(why, body)
-                self.assertEqual(self.gh.labels[100], {HUMAN})
-                self.assertEqual(self.tick(d), [])
+        self.ignored(STRICT, HUMAN)
 
-    def test_grant_budget_only_on_a_budget_escalation(self):
-        # Delegated since #595 (test_devloop_coordinator_perimeter): on a tool_failure it is
-        # refused as a trusted user's would be, not as reserved.
-        for cfg, label, why in ((AUTO, SUPER, 'vale solo per un\'escalation `budget_grantable`'),
-                                (STRICT, HUMAN, 'solo su un\'escalation `budget`')):
-            with self.subTest(label=label):
-                d = self.make(coordinated(cfg), crash(), raw_review())
-                self.fail_review(d, label)
-                self.gh.command(100, '/devloop grant-budget motivo', login=COORDINATOR)
-                self.assertEqual(self.tick(d), [('supervise', 100)])
-                body = self.answer('grant-budget')
-                self.assertIn(why, body)
-                self.assertNotIn('riservato', body)
-                self.assertEqual(self.gh.labels[100], {label})
-
-    def test_the_delegated_commands_of_other_readers_are_not_refused(self):
-        # recheck, fix, hold and release are read elsewhere: on an escalation nothing answers
-        # them as refused, as for a trusted user's.
-        for text in ('/devloop recheck', '/devloop fix motivo', '/devloop hold motivo',
-                     '/devloop release motivo'):
-            with self.subTest(command=text):
-                d = self.make(coordinated(AUTO), crash(), raw_review())
-                self.fail_review(d, SUPER)
-                self.gh.command(100, text, login=COORDINATOR)
-                self.assertIsNone(d._supervisor_view(100, self.gh.pr_comments(100)))
-                self.assertEqual(self.decisions(100), [])
-
-    def test_off_the_reserved_and_unlisted_ones_are_ignored(self):
-        # With the table off the coordinator's app is anyone else's: no answer, no record.
-        for text in ('/devloop reconcile t1 failed\nNota.', '/devloop veto motivo',
-                     '/devloop nuovo motivo'):
-            with self.subTest(command=text):
-                d = self.make(declared(AUTO), crash(), raw_review())
-                self.fail_review(d, SUPER)
-                self.gh.command(100, text, login=COORDINATOR)
-                self.assertEqual(self.tick(d), [])
-                self.assertEqual(self.decisions(100), [])
-
-    def test_only_a_plain_name_is_a_command(self):
-        self.assertEqual(supervision.coordinator_command(header() + '/devloop veto motivo'),
-                         ('veto', 'motivo'))
-        for body in ('/devloop', '/devloop `x`', '/devloop Veto', 'veto', '/devloop ' + 'a' * 33):
-            with self.subTest(body=body):
-                self.assertIsNone(supervision.coordinator_command(body))
-        self.assertTrue(supervision.recorded_command('veto', 'refused'))
-        self.assertFalse(supervision.recorded_command('veto', 'applied'))
-        self.assertFalse(supervision.recorded_command('`x`', 'refused'))
-
-    def test_a_trusted_users_command_waiting_wins(self):
+    def test_a_trusted_users_command_applies(self):
         d = self.make(coordinated(STRICT), crash(), raw_review())
-        self.fail_review(d, HUMAN)
+        self.assertEqual(self.tick(d), [('review', 100)])
+        self.gh.command(100, '/devloop retry', login=COORDINATOR)
         self.gh.command(100, '/devloop retry', login='brushtyler')
-        self.gh.command(100, '/devloop merge-budget 2 motivo', login=COORDINATOR)
         self.assertEqual(self.tick(d), [('supervise', 100)])
-        self.assertEqual(self.decisions(100)[-1]['by'], 'brushtyler')
+        (decision,) = self.decisions(100)
+        self.assertEqual((decision['by'], decision['outcome']), ('brushtyler', 'applied'))
         self.assertEqual(self.gh.labels[100], {REVIEW})
 
 
 class GrantRoundTests(GrantCase):
-    """``grant-round`` within the caps of the delegation, as a trusted user's."""
+    """``grant-round``: neither within the caps of the delegation nor on a ``round_limit`` to
+    the operator, where its one round per PR (``MAX_COORDINATOR_OPERATOR_ROUNDS``) is gone."""
 
-    def test_a_grant_within_the_caps(self):
+    def test_within_the_caps_it_is_ignored(self):
         d = self.make(coordinated(ON))
         self.assertEqual(self.at_limit(d, ci_round())['class'], 'round_grantable')
         self.gh.command(100, '/devloop grant-round ' + REASON, login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 100)])
-        self.assertEqual(self.gh.labels[100], {REVIEW})
-        (decision,) = self.decisions(100)
-        self.assertEqual({k: decision[k] for k in ('by', 'outcome', 'granted', 'cap', 'daily',
-                                                   'daily_cap')},
-                         {'by': COORDINATOR, 'outcome': 'granted', 'granted': 1, 'cap': 2,
-                          'daily': 1, 'daily_cap': 3})
+        self.assertEqual(self.tick(d), [])
+        self.assertEqual(self.decisions(100), [])
+        self.assertEqual(self.gh.labels[100], {SUPER})
 
-    def test_beyond_the_cap_of_the_pr_one_round_then_the_operators(self):
-        # On a round_limit to the operator the coordinator grants at most one round per PR,
-        # beyond the caps of its delegations (the operator's decision on #553); a second one on
-        # the same PR stays the operator's.
+    def test_on_an_escalation_to_the_operator_only_the_operators_counts(self):
         d = self.make(coordinated(ON))
         self.gh.say(100, 'brushtyler', granted_record(1))
         self.gh.say(100, 'brushtyler', granted_record(2))
         record = self.at_limit(d, ci_round(1), ci_round(2), ci_round(3))
         self.assertEqual((record['class'], record['to']), ('round_limit', 'operator'))
         self.gh.command(100, '/devloop grant-round ' + REASON, login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 100)])
-        decision = self.decisions(100)[-1]
-        self.assertEqual({k: decision.get(k) for k in ('by', 'outcome', 'class', 'operator',
-                                                       'role', 'granted', 'cap', 'left')},
-                         {'by': COORDINATOR, 'outcome': 'granted', 'class': 'round_limit',
-                          'operator': True, 'role': 'coordinator', 'granted': 1, 'cap': 1,
-                          'left': 0})
-        self.assertEqual(self.gh.labels[100], {REVIEW})
-        self.assertEqual(self.snapshot_pr(d).granted_rounds, 3)
-        # The next limit: the delegation's caps are spent, the coordinator's round too.
-        record = self.at_limit(d, ci_round(4))
-        self.assertEqual((record['class'], record['to']), ('round_limit', 'operator'))
-        self.gh.command(100, '/devloop grant-round ' + REASON, login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 100)])
-        decision = self.decisions(100)[-1]
-        self.assertEqual((decision['by'], decision['outcome']), (COORDINATOR, 'refused'))
-        self.assertIn('il coordinatore ne concede al massimo 1 per PR', self.gh.threads[100][-1]
-                      ['body'])
+        self.assertEqual(self.tick(d), [])
         self.assertEqual(self.gh.labels[100], {HUMAN})
-        # The operator's own grant still applies.
         self.gh.command(100, '/devloop grant-round ' + REASON, login='brushtyler')
         self.assertEqual(self.tick(d), [('supervise', 100)])
         decision = self.decisions(100)[-1]
         self.assertEqual((decision['by'], decision['outcome'], decision['granted']),
-                         ('brushtyler', 'granted', 2))
+                         ('brushtyler', 'granted', 1))
         self.assertNotIn('role', decision)
         self.assertEqual(self.gh.labels[100], {REVIEW})
 
-    def test_off_the_delegation_nothing_is_granted(self):
-        off = dataclasses.replace(ON, delegations=DelegationPolicy())
-        d = self.make(coordinated(off))
-        self.assertEqual(self.at_limit(d, ci_round())['class'], 'round_limit')
-
-
-DECISION = '/devloop decide Formato: YAML invece di JSON.'
-
 
 class PreflightDecisionTests(Case):
-    """``accept-defaults`` and ``decide`` on the gaps of a readiness check."""
+    """``accept-defaults`` and ``decide`` on the gaps of a readiness check: ignored."""
 
-    def blocked(self, trust='none', cfg=PREFLIGHT_AUTO):
-        d = self.make(coordinated(cfg),
-                      checked(False, [gap('default_available', 'JSON')], trust=trust,
-                              reason='punto 1' if trust != 'none' else ''),
-                      has_pr=False)
-        self.assertEqual(self.tick(d), [('preflight', 7)])
-        return d
+    def test_they_are_ignored(self):
+        for cfg, label in ((PREFLIGHT_AUTO, SUPER),
+                           (dataclasses.replace(STRICT, preflight=PREFLIGHT_AUTO.preflight),
+                            HUMAN)):
+            for text in ('/devloop accept-defaults', '/devloop decide Formato: YAML.'):
+                with self.subTest(label=label, command=text):
+                    d = self.make(coordinated(cfg),
+                                  checked(False, [gap('default_available', 'JSON')]),
+                                  has_pr=False)
+                    self.assertEqual(self.tick(d), [('preflight', 7)])
+                    self.assertEqual(self.gh.labels[7], {READY, label})
+                    self.gh.command(7, text, login=COORDINATOR)
+                    self.assertEqual(self.tick(d), [])
+                    self.assertEqual(self.decisions(7), [])
+                    self.assertEqual(self.gh.labels[7], {READY, label})
 
-    def test_accept_defaults(self):
-        d = self.blocked()
-        self.assertEqual(self.gh.labels[7], {READY, SUPER})
-        self.gh.command(7, '/devloop accept-defaults', login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 7)])
-        decision = self.decisions(7)[-1]
-        self.assertEqual((decision['by'], decision['outcome']), (COORDINATOR, 'accepted'))
-        self.assertEqual(self.gh.labels[7], {READY})
 
-    def test_decide_outside_the_trust_policy(self):
-        d = self.blocked()
-        self.gh.command(7, DECISION, login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 7)])
-        decision = self.decisions(7)[-1]
-        self.assertEqual((decision['by'], decision['outcome']), (COORDINATOR, 'decided'))
-        self.assertEqual(self.gh.labels[7], {READY})
+class CapacityTests(CapacityCase):
+    """``/devloop capacity`` on ``[report] issue``: ignored, and a grant it got before #964 is
+    no longer applied."""
 
-    def test_decide_on_the_operators_escalation(self):
-        d = self.blocked(cfg=dataclasses.replace(STRICT, preflight=PREFLIGHT_AUTO.preflight))
-        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
-        self.gh.command(7, DECISION, login=COORDINATOR)
-        self.assertEqual(self.tick(d), [('supervise', 7)])
-        decision = self.decisions(7)[-1]
-        self.assertEqual((decision['by'], decision['outcome']), (COORDINATOR, 'decided'))
-        self.assertNotIn(HUMAN, self.gh.labels[7])
+    def test_its_command_is_ignored(self):
+        d = self.make(coordinated(CAPACITY_ON))
+        self.command('/devloop capacity max_open_prs 4 6h ' + CAPACITY_REASON, login=COORDINATOR)
+        self.assertEqual(self.planned(d).max_open_prs, 2)
+        self.assertEqual(self.decisions(), [])
+        self.assertEqual(d.ledger.journal.grants(), [])
 
-    def test_decide_is_refused_on_the_trust_policy(self):
-        # A check that declares the trust policy touched, covered by a decision of the operator.
-        for login, outcome in ((COORDINATOR, 'refused'), ('brushtyler', 'decided')):
-            with self.subTest(login=login):
-                d = self.blocked('covered')
-                self.gh.command(7, DECISION, login=login)
-                self.assertEqual(self.tick(d), [('supervise', 7)])
-                decision = self.decisions(7)[-1]
-                self.assertEqual((decision['by'], decision['outcome']), (login, outcome))
-                if login == COORDINATOR:
-                    self.assertTrue(any('policy di fiducia' in c['body']
-                                        for c in self.gh.threads[7][-2:]))
-                    self.assertIn(HUMAN, self.gh.labels[7])
-                else:
-                    # A trusted user decides it: the trust policy binds only the coordinator.
-                    self.assertNotIn(HUMAN, self.gh.labels[7])
-                self.assertEqual(len(self.runner.calls), 1)  # nothing ran after the check
-
-    def test_decide_without_a_declaration_of_the_check_is_refused(self):
-        d = self.make(coordinated(PREFLIGHT_AUTO), has_pr=False)
-        record = {'ready': False, 'gaps': [gap('default_available', 'JSON')], 'split': ''}
-        problem = []
-        d._untrusted_change = lambda history: None
-        with mock.patch.object(d, '_preflight_records', return_value=[(0, dict(record))]), \
-                mock.patch.object(d, '_request_hash', return_value='h'):
-            result = d._decidable_check(7, {READY, SUPER}, [], lambda *a, **k: problem.append(a),
-                                        'x', 'y', operator=True, coordinator=True)
-        self.assertIsNone(result)
-        self.assertIn('policy di fiducia', problem[0][1])
-        # The supervisor's decide is not bound by it: the check's other conditions hold.
-        with mock.patch.object(d, '_preflight_records',
-                               return_value=[(0, dict(record, hash='h'))]), \
-                mock.patch.object(d, '_request_hash', return_value='h'):
-            self.assertIsNotNone(d._decidable_check(7, {READY, SUPER}, [], lambda *a, **k: None,
-                                                    'x', 'y', operator=True))
+    def test_an_earlier_grant_of_the_coordinator_is_not_applied(self):
+        grant = {'command': 'capacity', 'outcome': 'granted', 'setting': 'max_open_prs',
+                 'value': 4, 'until': '2026-11-19T15:30:00Z', 'by': COORDINATOR,
+                 'reason': 'x'}
+        logs = []
+        for cfg in (CAPACITY_ON, coordinated(CAPACITY_ON)):
+            with self.subTest(coordinated=cfg.coordinator is not None):
+                self.assertEqual(capacity_limits(cfg, [(dict(grant, role='coordinator'),
+                                                        WRITTEN)], NOW, logs.append), {})
+        self.assertIn('not applied', logs[-1])
+        # The same grant without the role is the supervisor's: in force.
+        self.assertEqual(capacity_limits(CAPACITY_ON, [(grant, WRITTEN)], NOW,
+                                         logs.append)['max_open_prs']['value'], 4)
 
 
 class RereviewTests(unittest.TestCase):
-    """``rereview`` after a verdict, as a trusted user's: a new round, without its text in the
-    prompt."""
+    """``rereview`` after a verdict: never a new round."""
 
     def thread(self, login, body):
         reviewer = markdown.header(REV_NAME, '9.9', 'm', 'high')
@@ -544,38 +372,27 @@ class RereviewTests(unittest.TestCase):
         self.runner = FakeRunner(raw_review())
         return Dispatcher(cfg, self.gh, fix_tests.FakeWS(), self.runner, log=lambda m: None)
 
-    def test_the_coordinators_rereview_runs_a_new_round(self):
-        cfg = coordinated(CFG)
-        for body in ('/devloop rereview', header() + '/devloop rereview Aperta la #999.'):
-            with self.subTest(body=body):
-                d = self.make(cfg, self.thread(COORDINATOR, body))
-                snap = d.snapshot()
-                self.assertTrue(snap.prs[0].rereview)
-                self.assertEqual(snap.prs[0].operator_comments, [])
-                self.assertEqual([a.kind for a in plan(snap, cfg)], ['review'])
-                d.tick()
-                self.assertNotIn('Aperta la #999', self.runner.calls[0][3])
-
-    def test_off_it_is_ignored(self):
-        for cfg in (CFG, declared(CFG)):
-            d = self.make(cfg, self.thread(COORDINATOR, header() + '/devloop rereview x'))
-            snap = d.snapshot()
-            self.assertFalse(snap.prs[0].rereview)
-            self.assertEqual([a.kind for a in plan(snap, cfg)], ['apply_review'])
+    def test_it_is_ignored(self):
+        for cfg in (CFG, declared(CFG), coordinated(CFG)):
+            for body in ('/devloop rereview', header() + '/devloop rereview Aperta la #999.'):
+                with self.subTest(coordinated=cfg.coordinator is not None, body=body):
+                    d = self.make(cfg, self.thread(COORDINATOR, body))
+                    snap = d.snapshot()
+                    self.assertFalse(snap.prs[0].rereview)
+                    self.assertEqual([a.kind for a in plan(snap, cfg)], ['apply_review'])
 
 
 class RecheckTests(recheck_tests.Case):
-    """``recheck`` and the resume with ``agent:ready`` added again."""
+    """``recheck`` is ignored; the resume with ``agent:ready`` added again is a label (#528),
+    outside the perimeter of the commands."""
 
-    def test_the_coordinators_recheck_repeats_the_check(self):
-        cfg = coordinated(recheck_tests.CFG)
-        d = self.make(cfg=cfg)
-        self.blocked(d, gap())
-        self.gh.say(7, COORDINATOR, header() + '/devloop recheck')
-        self.assertEqual(self.planned(d, cfg), [('preflight', 7)])
-        self.runner.outputs.append(checked(True))
-        self.assertEqual([a.kind for a in d.tick()], ['preflight'])
-        self.assertEqual(self.gh.labels[7], {READY})
+    def test_the_coordinators_recheck_is_ignored(self):
+        for cfg in (coordinated(recheck_tests.CFG), declared(recheck_tests.CFG)):
+            with self.subTest(coordinated=cfg.coordinator is not None):
+                d = self.make(cfg=cfg)
+                self.blocked(d, gap())
+                self.gh.say(7, COORDINATOR, header() + '/devloop recheck')
+                self.assertEqual(self.planned(d, cfg), [])
 
     def test_the_coordinators_agent_ready_resumes_the_issue(self):
         cfg = coordinated(recheck_tests.CFG)
@@ -587,11 +404,10 @@ class RecheckTests(recheck_tests.Case):
         self.assertEqual([a.kind for a in d.tick()], ['preflight'])
         self.assertEqual(self.planned(d, cfg), [('implement', 7)])
 
-    def test_off_both_are_ignored(self):
+    def test_off_its_agent_ready_is_ignored(self):
         cfg = declared(recheck_tests.CFG)
         d = self.make(cfg=cfg)
         self.blocked(d, gap())
-        self.gh.say(7, COORDINATOR, header() + '/devloop recheck')
         self.gh.relabel(COORDINATOR)
         self.assertEqual(self.planned(d, cfg), [])
 
@@ -606,42 +422,22 @@ class RecheckTests(recheck_tests.Case):
 
 
 class FixTests(fix_tests.Case):
-    def test_the_coordinators_fix_runs(self):
-        cfg = coordinated(CFG)
-        d = self.make(cfg=cfg, runner=FakeRunner(dict(fix_tests.fixed(), responses=[])))
-        self.approve()
-        command = self.gh.say(COORDINATOR, header() + f'\n/devloop fix\n{fix_tests.REQUEST}')
-        self.assertEqual(self.planned(d, cfg),
-                         [Action('fix', 100, f'/devloop fix by {COORDINATOR}')])
-        d.tick()
-        (fix,) = fix_tests.records(self.gh, 'fix')
-        self.assertEqual((fix['requests'][0]['comment'], fix['requests'][0]['by']),
-                         (command, COORDINATOR))
-
-    def test_off_it_is_ignored(self):
-        d = self.make(cfg=declared(CFG))
-        self.gh.say(COORDINATOR, header() + f'\n/devloop fix {fix_tests.REQUEST}')
-        self.assertEqual([a.kind for a in self.planned(d)], ['review'])
-        self.assertTrue(self.ignored('neither the supervisor nor a trusted user'))
+    def test_the_coordinators_fix_is_ignored(self):
+        for cfg in (coordinated(CFG), declared(CFG)):
+            with self.subTest(coordinated=cfg.coordinator is not None):
+                d = self.make(cfg=cfg)
+                self.gh.say(COORDINATOR, header() + f'\n/devloop fix {fix_tests.REQUEST}')
+                self.assertEqual([a.kind for a in self.planned(d)], ['review'])
+                self.assertTrue(self.ignored('neither the supervisor nor a trusted user'))
 
 
 class HoldTests(merge_tests.Case):
-    def test_the_coordinator_holds_and_releases(self):
-        cfg = coordinated(merge_tests.AUTO)
-        d = self.make(cfg)
-        self.gh.say(COORDINATOR, header() + '/devloop hold aspetto la decisione')
-        self.assertEqual(d.tick(), [Action('hold', 100, f'hold by {COORDINATOR}')])
-        self.assertEqual(self.gh.labels[100], {merge_tests.READY, merge_tests.HOLD})
-        self.assertEqual(d.tick(), [])
-        self.assert_not_merged()
-        self.gh.say(COORDINATOR, header() + '/devloop release')
-        self.assertEqual(d.tick(), [Action('hold', 100, f'release by {COORDINATOR}')])
-        self.assertEqual(d.tick(), [Action('merge', 100, 'merge mode auto')])
-
-    def test_off_it_is_ignored(self):
-        d = self.make(declared(merge_tests.AUTO))
-        self.gh.say(COORDINATOR, header() + '/devloop hold fermo tutto')
-        self.assertEqual(d.tick(), [Action('merge', 100, 'merge mode auto')])
+    def test_the_coordinators_hold_is_ignored(self):
+        for cfg in (coordinated(merge_tests.AUTO), declared(merge_tests.AUTO)):
+            with self.subTest(coordinated=cfg.coordinator is not None):
+                d = self.make(cfg)
+                self.gh.say(COORDINATOR, header() + '/devloop hold fermo tutto')
+                self.assertEqual([a.kind for a in d.tick()], ['merge'])
 
 
 class ReservedTests(unittest.TestCase):
@@ -671,12 +467,13 @@ class ReservedTests(unittest.TestCase):
         self.assertEqual(refused['id'], 5001)
         self.assertIn('un\'app', why)
 
-    def test_merge_budget_on_the_summary_issue(self):
-        # ``capacity`` is delegated since #595 (test_devloop_coordinator_perimeter).
+    def test_capacity_and_merge_budget_on_the_summary_issue(self):
         d = self.make()
-        comments = [self.comment(header() + '/devloop merge-budget 3 motivo', ident=5002)]
+        comments = [self.comment(header() + '/devloop capacity max_open_prs 3 2h motivo'),
+                    self.comment(header() + '/devloop merge-budget 3 motivo', ident=5002)]
         self.assertEqual(d._capacity_commands(316, comments), 0)
         self.assertEqual(self.gh.comments, [])
+        self.assertTrue(self.logged('ignored `/devloop capacity`'))
         self.assertTrue(self.logged('ignored `/devloop merge-budget`'))
 
     def test_reconcile(self):
@@ -705,27 +502,72 @@ class ReservedTests(unittest.TestCase):
 
     def test_finding_no_operator_closure_and_veto_not_listed(self):
         d = self.make()
-        # Its finding is a command of an open_findings escalation (#606), never an operator's
-        # closure read in review.
+        # Its finding is never an operator's closure read in review: since #965 (its closure
+        # removed, ADR 0013, point 1) it is anyone else's, ignored and logged.
         body = '/devloop finding 1/codex/F1 resolved corretto'
         self.assertEqual(d._finding_commands(pr(), [self.comment(body)],
                                              finding_state([], [])), [])
+        self.assertTrue(self.logged('the author is not a trusted user'))
         self.assertEqual(d._veto_commands([self.comment('/devloop veto motivo')], 7), [])
         self.assertTrue(self.logged('ignored `/devloop veto`'))
 
 
+class ReportTests(unittest.TestCase):
+    """The daily summary (#316) no longer lists the reserved merges of the coordinator (#529):
+    its records written before #964, with ``role: coordinator``, are not delegated merges
+    either, while those of the supervisor stay."""
+
+    def test_the_old_merges_of_the_coordinator_are_not_listed(self):
+        from devloop import report
+        from test_devloop_report import CFG as RCFG, DISPATCHER, ReportGH, TRUST
+        gh = ReportGH()
+        day = '2026-11-22'
+        merged, refused, delegated = '1' * 40, '2' * 40, '3' * 40
+        supervisor = 'agy-agent[bot]'
+
+        def record(number, at, **fields):
+            gh.add(number, DISPATCHER, markdown.render_supervision(
+                dict({'comment': 1}, **fields), 'testo'), at)
+
+        record(100, f'{day}T09:00:00Z', command='merge', by=COORDINATOR, role='coordinator',
+               outcome='merged', reason=f'{merged} La regola di fiducia, approvata.',
+               head=merged, daily=1, daily_cap=10, daily_left=9)
+        record(101, f'{day}T10:00:00Z', command='merge', by=COORDINATOR, role='coordinator',
+               outcome='refused', reason=f'{refused} altro')
+        record(102, f'{day}T11:00:00Z', command='merge', by=supervisor, outcome='merged',
+               reason=f'{delegated} delega', head=delegated, daily=1, daily_cap=5,
+               daily_left=4)
+        when = report.parse_day(day)
+        s = report.Records(gh, TRUST, when, when, RCFG.agents, 'Italian').summary(when)
+        self.assertFalse(hasattr(s, 'coordinator'))
+        self.assertEqual(s.delegated, [
+            ('11:00', 102, 'merge', supervisor, f'{delegated} delega', 'mergiata',
+             'giorno: 1 di 5')])
+        text = report.render_text(s)
+        self.assertIn('### Merge delegati al supervisore', text)
+        self.assertIn(f'| 11:00 | #102 | `merge` | `{supervisor}` | {delegated} delega '
+                      '| mergiata | giorno: 1 di 5 |', text)
+        self.assertNotIn('Merge riservati del coordinatore', text)
+        for sha in (merged, refused):
+            self.assertNotIn(sha, text)
+        self.assertNotIn(COORDINATOR, text)
+        # In English as well.
+        english = report.Records(gh, TRUST, when, when, RCFG.agents).summary(when)
+        self.assertNotIn('Reserved merges of the coordinator', report.render_text(english))
+        self.assertEqual([row[1] for row in english.delegated], [102])
+
+
 class DocsTests(unittest.TestCase):
-    def test_the_guide_and_the_reference_describe_the_role(self):
+    def test_the_docs_describe_the_perimeter_removed(self):
         base = Path(__file__).resolve().parents[1] / 'docs' / 'devloop'
-        guide = (base / 'guide.md').read_text(encoding='utf-8')
-        reference = (base / 'reference.md').read_text(encoding='utf-8')
-        self.assertIn('### The coordinator', guide)
-        self.assertIn('### The coordinator app', reference)
-        for command in (*supervision.COORDINATOR_DELEGATED, *supervision.COORDINATOR_RESERVED):
-            with self.subTest(command=command):
-                self.assertIn(f'`{command}`', guide)
-        self.assertIn('[roles.coordinator]', reference)
-        self.assertIn('[apps.coordinator]', reference)
+        guide = ' '.join((base / 'guide.md').read_text(encoding='utf-8').split())
+        reference = ' '.join((base / 'reference.md').read_text(encoding='utf-8').split())
+        for text in (guide, reference):
+            with self.subTest(text=text[:20]):
+                self.assertIn('#964', text)
+                self.assertNotIn('MAX_COORDINATOR_MERGES', text)
+                self.assertNotIn('MAX_COORDINATOR_OPERATOR_ROUNDS', text)
+                self.assertNotIn('max_merges_per_day` of the coordinator', text)
 
 
 if __name__ == '__main__':

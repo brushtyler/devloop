@@ -49,9 +49,9 @@ without a role, never an implementer key (#499); anything else stops devloop
 at startup. Their fallback models are checked when each call runs: one whose tuple coincides with
 another member's is not used. `conclave_substitute_timeout_seconds` (an integer of at least 1,
 default 7200, in the local overlay) is how long a conclave waits, from the first unavailability
-of a voter, for the substitute vote of the operator in person or, with `[roles.coordinator]`,
-of the coordinator (#945): the wait opens with or without a coordinator
-([Substitute vote of the coordinator](guide.md#conclave-on-a-block), #605). The prompts of
+of a voter, for the substitute vote of the operator in person (#945; the coordinator's was
+removed with #965) ([Substitute vote of the operator](guide.md#conclave-on-a-block), #605). The
+prompts of
 `implement`, `fix` and `review`
 (`devloop/prompts/`) end with `$conclave`: the verified resolution of the latest `UNANIMOUS`
 decision on the issue or its PR, or nothing ([After a unanimous
@@ -228,8 +228,7 @@ the code, `MAX_GRANTED_ROUNDS` and `MAX_DAILY_GRANTS` in `devloop/supervision.py
 delegation on or off, `max_review_rounds` stays the default of every PR: a trusted user grants
 one more round to a single PR at its round limit with `/devloop grant-round <reason>` on its
 `round_limit` escalation (#553, [Granting a review round on an escalation to the operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)),
-outside these caps and with no key of its own; the coordinator at most
-`MAX_COORDINATOR_OPERATOR_ROUNDS` (1) per PR;
+outside these caps and with no key of its own (the coordinator's grant there is removed, #964);
 `retry_own_prs` (true or false, default false, #406) has no effect since #527, and is still
 accepted so that an overlay that sets it keeps loading: the supervisor decides the escalations
 of process on the PRs of its own agent too, whatever its value
@@ -245,12 +244,8 @@ false, default false, #412) lets the supervisor set a
 `capacity_max_open_prs` (default 6), `capacity_max_parked_prs` (default 6) and
 `capacity_max_hours` (default 24) may only lower the caps of the code, `MAX_CAPACITY` and
 `MAX_CAPACITY_HOURS` in `devloop/supervision.py`. `max_parallel_actions` is not delegated: it
-applies only at a restart. With `[roles.coordinator]` the coordinator sets the same limits and
-grants the same one extension of a budget envelope, also on a `budget` escalation to the
-operator (#595), within `max_grants_per_day` and only in merge mode `"auto"`, whatever
-`capacity` and `budget` say: those keys stay the switches of the supervisor's delegations, and
-`capacity_max_open_prs`, `capacity_max_parked_prs` and `capacity_max_hours` bind the supervisor
-only, while the coordinator's limits stay within the caps of the code (#611,
+applies only at a restart. The coordinator's limits and extensions beyond these keys (#595,
+#611) are removed with the perimeter of its commands (#964,
 [who decides](guide.md#limits-and-resources-who-decides)). `merge` (true or false, default false, #486) lets the supervisor
 [merge a PR whose merge is the operator's](guide.md#delegated-merge) with `/devloop merge <sha>
 <reason>`, when every condition of the delegation holds; it needs
@@ -662,7 +657,7 @@ Today these texts follow it:
   operator, of a `/devloop capacity` and of a `/devloop merge-budget` on the issue of the
   summary, with their titles ("Decision of the supervisor", "Decisione del supervisore"), why a
   command does not apply and how to resume, the grants of a round or of the budget, the
-  coordinator's closure of findings, the defaults accepted or decided, and the escalations to
+  supervisor's closure of findings refused, the defaults accepted or decided, and the escalations to
   the operator they write; the note on why a non-critical escalation stays with the operator, and
   the readiness check's escalation of its defaults to the supervisor; since #672 also the
   `prerequisite` escalations and why a missing prerequisite is not added as "blocked by"
@@ -684,11 +679,10 @@ Today these texts follow it:
   an earlier base, the escalation of a level without enough reviewers and of a receipt that
   contradicts the markers, level 0 refused or suspended, a readiness revoked or suspended, the
   hold and the release, the merge and its section ("Merged by devloop", "Mergiata da devloop",
-  and those of the delegated merge and of the coordinator's reserved merge), a merge held by the
+  and those of the delegated merge), a merge held by the
   labels, the alarm of a step on the host, the issue a merge closed and the escalation of an
   issue a merged PR already resolved, and the refusals and the traces of a `/devloop merge` of
-  the supervisor or of the coordinator, with their reasons: the problems of the changes under
-  `docs/adr/` and the conditions of the coordinator's merge after a conclave;
+  the supervisor, with their reasons: the problems of the changes under `docs/adr/`;
 - the other warnings and summaries (#635): the escalations `devloop/dispatcher.py`,
   `devloop/dispatch_actions.py` and `devloop/dispatch_base.py` compose (a failed step with the
   work a timeout kept, the round limit with the reasons of each round, the tests that keep
@@ -1564,8 +1558,7 @@ path = "pyproject.toml"                # the glob of the files that hold the thr
 pattern = 'fail_under\s*=\s*([0-9.]+)' # its first group captures the number to guard
 ```
 
-**Who closes an integrity finding.** Never another reviewer's assessment alone, and never the
-coordinator (its `/devloop finding` on an `open_findings` escalation is refused for one):
+**Who closes an integrity finding.** Never another reviewer's assessment alone:
 
 - the dispatcher, `resolved`, when a later head no longer has the hit;
 - a reviewer, `withdrawn`, in its assessment of the finding, when its `note` holds a citation
@@ -2620,9 +2613,9 @@ Each agent and the dispatcher can act on GitHub with its own GitHub App (#65), c
 | implementer | commits (author and committer are its bot), push, opens the PR, fix and blocked comments |
 | reviewer | one native GitHub review (`APPROVE` or `REQUEST_CHANGES`; for `needs_operator`, `REQUEST_CHANGES` while blocking findings of its own stay open, else `APPROVE`, #418) on the reviewed commit, whose body is the review and its record (#325, see [Where a review is published](protocol.md#where-a-review-is-published)); an agent without an app publishes the review comment instead |
 | advisory reviewer (`advisory_reviewer`) | the [advisory review](guide.md#advisory-review-for-the-operator) of a head of a PR in `agent:needs-operator`: always a native review of type `COMMENT`, also from an agent without an app (with the ambient login) and also when it is the PR's implementer; the dispatcher writes its summary and edits the receipt |
-| merger | only the merges of the `strict` and `auto` [merge modes](guide.md#merge-modes) and the [reserved merges of the coordinator](guide.md#the-reserved-merge-of-the-coordinator) (see [The merger app](#the-merger-app)) |
+| merger | only the merges of the `strict` and `auto` [merge modes](guide.md#merge-modes) and the supervisor's [delegated merges](guide.md#delegated-merge) (see [The merger app](#the-merger-app)) |
 | supervisor | not devloop: the supervisor's commands, labels, issues, diary and fix or hold requests, with `[roles.supervisor]` as a table (see [The supervisor app](#the-supervisor-app)) |
-| coordinator | not devloop: the coordinator's commands inside its closed perimeter, and its `agent:ready` and priority labels, with `[roles.coordinator]` (see [The coordinator app](#the-coordinator-app)) |
+| coordinator | not devloop: with `[roles.coordinator]`, its `agent:ready` and priority labels, its `authorize`, `finding` and substitute `vote`; the perimeter of its other commands is removed (#964) (see [The coordinator app](#the-coordinator-app)) |
 
 Apps are per agent, not per role: GitHub keeps one review state per identity, and it already
 refuses an approval from the author of a PR. Least privilege per role comes from the tokens:
@@ -2686,8 +2679,8 @@ and is applied by a person: the notice lists the paths it touches and, when the 
 the fixer declared them, the actions of the operator (`operator_step`,
 [Operator steps](guide.md#operator-steps), #762). The instruction files (`AGENTS.md`, `CLAUDE.md`, ...,
 in any directory) are pushed like any other file and do not belong in `protected_paths`: a PR
-that changes them is operator-only, in the delegation of the coordinator's reserved merge, and
-the turns that judge or fix it read them as the base has them ([Agent user](#agent-user)).
+that changes them is operator-only, and the turns that judge or fix it read them as the base
+has them ([Agent user](#agent-user)).
 
 Agent CLIs and the test command run without GitHub credentials in reach: `GH_TOKEN` and
 `GITHUB_TOKEN` are removed, `gh` gets an empty config directory, and git may only use local
@@ -2920,9 +2913,9 @@ The limits of a shared set, to weigh before choosing it:
   from; "one repository, one host" holds too.
 
 The merger app is created and installed only for a repository where devloop merges (`[merge]
-mode` `"strict"` or `"auto"`, or `[roles.coordinator]` on, whose reserved merge needs it in mode
-`"off"` too, #529); with a shared set, choose per app which repositories to install it on. With
-it configured, the mode `"off"` and no coordinator, `devloop apps` says so. Creating and
+mode` `"strict"` or `"auto"`); with a shared set, choose per app which repositories to install
+it on. With it configured and the mode `"off"`, `devloop apps` says so, with or without
+`[roles.coordinator]`, whose reserved merge is removed (#964). Creating and
 installing the apps stay operator actions, since they are credentials.
 
 #### Rename of the repository
@@ -3142,7 +3135,7 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     candidate commit. As for `protected_paths`, a change added and then removed inside the
     range is absent from the endpoint diff. A PR that changes these paths is
     merged by the operator, whatever `operator_only_paths` says (`MergePolicy.operator_only`),
-    never by the coordinator's merge. A sync whose conflicts touch them, a conflict of a file
+    never by a delegated merge. A sync whose conflicts touch them, a conflict of a file
     with a directory too, goes to the operator without a turn. A conflict name such as
     `.agents~HEAD` counts when Git generated it and the name is absent from both merge sides.
     A tracked path such as `.agents~examples` is an ordinary path in both diffs and conflicts.
@@ -3178,10 +3171,9 @@ is in the [guide](guide.md#agent-user) and in the [ops guide](../../ops/README.m
     (`sync_sensitive`).
     devloop pushes changes to them like any other file, and a PR that changes them is
     operator-only, whatever `operator_only_paths` says (`MergePolicy.operator_only`, at any
-    depth as level 0): devloop never merges it by itself, and it stays in the delegation of the
-    coordinator's reserved merge, unlike the configuration of the CLIs. They need no entry in
+    depth as level 0): devloop never merges it by itself. They need no entry in
     `protected_paths`, which would keep their change out of the PR, for the operator to apply
-    by hand without a diff to read: the reserved merge is enough.
+    by hand without a diff to read: the operator's merge is enough.
 - **Directories of the CLIs** (#517). `~/.claude`, `~/.codex`, `~/.gemini`, `~/.gemini/config`
   and `~/.gemini/antigravity-cli` of the agent user are root's, of its group, mode `1770`: the
   probe above wants each a sticky directory it can write but does not own (problem "finds no
@@ -3357,17 +3349,16 @@ the key everything runs as before.
 
 ### The merger app
 
-The `strict` and `auto` [merge modes](guide.md#merge-modes), and the
-[reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator) in any mode
-(#529), merge with an app of their own, `merger` (#201), so that devloop needs neither a `gh` login nor the operator's broader permissions. It is
+The `strict` and `auto` [merge modes](guide.md#merge-modes), the supervisor's
+[delegated merge](guide.md#delegated-merge) among them, merge with an app of their own, `merger` (#201), so that devloop needs neither a `gh` login nor the operator's broader permissions. It is
 the only app with `contents=write`, and it does nothing else: comments, labels and pushes stay
 with the dispatcher's and the agents' apps, its comments and labels count for no role (the
 dispatcher accepts reviews only from configured agents, so a review naming `merger` as
 reviewer is ignored even when its app wrote it), and
 `scripts/agent-token.py` refuses it, as it refuses the dispatcher's app. Without `[apps.merger]`
-the merges use the local `gh` login, as before; the
+the merges use the local `gh` login, as before. The
 [reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator) (#529),
-which also runs in mode `off`, is refused instead.
+which needed it in mode `off` too, is removed (#964).
 
 Creating it (once, by the operator, in the account that owns the repository: *Settings →
 Developer settings → GitHub Apps → New GitHub App*):
@@ -3536,15 +3527,13 @@ model = "gpt-6.1-sol"
 ```
 
 - `[roles.coordinator]` is only a table, with the keys of the supervisor actor (`name`, `kind`,
-  `provider`, `model`), all required, and the optional `max_merges_per_day` (#529): the daily cap
-  of the coordinator's reserved merges, a whole number from 0 to 10, the cap of the code
-  (`supervision.MAX_COORDINATOR_MERGES`), which it may only lower; 10 without it, and 0 turns
-  the reserved merge off. `name` names agent and role in full (`<kind>-coordinator`) and is not a
+  `provider`, `model`), all required. Its optional `max_merges_per_day` (#529), the daily cap of
+  the coordinator's reserved merges, is removed with them (#964): it is now an unknown key.
+  `name` names agent and role in full (`<kind>-coordinator`) and is not a
   key of `[agents]`: devloop does not run the coordinator, and no agent may be called
   `coordinator`. A table with another key, a missing or empty value, a `kind` that is not an
-  agent kind, a `name` other than `<kind>-coordinator` or equal to a key of `[agents]`, a
-  `max_merges_per_day` outside 0 to 10, a value that is not a table, or no `[apps.coordinator]`
-  stops devloop at startup. The table needs a
+  agent kind, a `name` other than `<kind>-coordinator` or equal to a key of `[agents]`, a value
+  that is not a table, or no `[apps.coordinator]` stops devloop at startup. The table needs a
   restart, as every key of `[roles]`. The roles have no constraint between them; a model of the
   coordinator other than the supervisor's is recommended.
 - The coordinator's identity is the login of `[apps.coordinator]` (`<slug>[bot]`). It is never a
@@ -3564,16 +3553,14 @@ model = "gpt-6.1-sol"
   holds for its current title and body, and the label `agent:needs-coordinator` (the field
   `needs_coordinator` of `Labels` in `devloop/config.py`, created by `devloop setup` with the
   other labels) asks for one ([Authorization by the coordinator](guide.md#authorization-by-the-coordinator)).
-  Its commands count only inside a **closed
-  perimeter**, a constant of the code (`supervision.COORDINATOR_DELEGATED` and
-  `COORDINATOR_RESERVED`) that no key widens; the guide lists it
-  ([The coordinator](guide.md#the-coordinator)). A delegated command counts as a trusted user's,
-  under the same conditions and caps; a command reserved to the operator, or not listed, never
-  counts. `merge` is the coordinator's reserved merge (#529), under conditions and a daily cap of
-  its own ([The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)).
-  `finding` (#606) closes findings on an `open_findings` escalation, never those on the trust
-  policy nor while a reviewer asks for changes on the head
-  ([Closing findings as the coordinator](guide.md#closing-findings-as-the-coordinator)).
+  The **closed perimeter** of its commands (#528) and its reserved `merge` (#529), with their
+  caps (10 reserved merges per UTC day, and one round per PR on a `round_limit` escalation to
+  the operator), are removed (ADR 0013, step 5, #964): no other command of its identity counts
+  ([The coordinator](guide.md#the-coordinator),
+  [The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)).
+  `finding` (#606) and `vote` (#605) were removed since #965: the closure of findings on an
+  `open_findings` escalation and the substitute vote in a conclave are the operator's (ADR 0013,
+  point 1; [Closing findings as the coordinator](guide.md#closing-findings-as-the-coordinator)).
 - devloop never reads the app's key and never writes with it: `python3 -m devloop apps` does not
   list it, the watcher does not count it among the writers of devloop's records, and
   `devloop token` and `scripts/agent-token.py` refuse it (`unknown actor`). Its key is only in

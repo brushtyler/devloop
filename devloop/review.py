@@ -189,8 +189,9 @@ CI = 'ci'
 INTEGRITY = 'integrity'
 OPERATOR = 'operator'
 # The coordinator's closure of a finding on an ``open_findings`` escalation (#606): like the
-# operator's, it closes a finding of any owner. The dispatcher records it only after its checks
-# (``_coordinator_findings``).
+# operator's, it closed a finding of any owner. The dispatcher no longer writes one since #965
+# (ADR 0013, point 1: the closure is the operator's); those it recorded before still count, as
+# history, so that a finding they closed does not open again.
 COORDINATOR = 'coordinator'
 AUTHORITIES = (OPERATOR, COORDINATOR)
 CLOSING = ('resolved', 'withdrawn')
@@ -234,22 +235,6 @@ def own_open_findings(review):
                     or not p.get('findings_only') and str(p.get('key', '')).split('/')[1:2]
                     == [owner])]
     return list(review['blocking_findings']) + earlier
-
-
-def trust_policy_findings(reviews):
-    """The keys of the findings a ``trust_policy`` review (#434) of ``reviews`` marks: those it
-    opens and those it keeps ``unresolved``. They stay the operator's: the coordinator does not
-    close them (#606)."""
-    keys = set()
-    for review in reviews:
-        if not trust_policy(review):
-            continue
-        owner = owner_of(review)
-        keys |= {f.get('key') or finding_key(review['round'], owner, f['id'])
-                 for f in review['blocking_findings']}
-        keys |= {p['key'] for p in review['previous_findings']
-                 if p.get('status') == 'unresolved' and p.get('key')}
-    return keys
 
 
 def flow_verdict(review):
@@ -372,8 +357,8 @@ def finding_state(reviews, closures=(), language=ENGLISH):
     historical prefix: once a record carries keys, a later record without them (or with keys on
     only some findings) closes nothing and only opens its own findings. A closure is final: by
     ``ci`` it closes only a CI finding, by ``integrity`` only an integrity finding (#820), by
-    ``operator`` any finding, by ``coordinator`` (#606) any but an integrity finding
-    (``closes``).
+    ``operator`` any finding, by ``coordinator`` (#606, recorded before #965) any but an
+    integrity finding (``closes``).
 
     A finding a findings-only review opens (#416) is closed neither by that reviewer nor by any
     single other one: only by the quorum of a later round, once that round's records are all
@@ -442,8 +427,9 @@ def finding_state(reviews, closures=(), language=ENGLISH):
 
 def closes(closure, owner):
     """Whether ``closure``, an entry of a dispatcher's ``finding`` record, closes a finding of
-    ``owner``: the operator's closes any; the coordinator's any but an integrity finding (#820);
-    one by ``integrity`` only an integrity finding; a CI finding is closed by any."""
+    ``owner``: the operator's closes any; the coordinator's, recorded before #965, any but an
+    integrity finding (#820); one by ``integrity`` only an integrity finding; a CI finding is
+    closed by any."""
     by = closure.get('by')
     if owner == INTEGRITY:
         return by in (OPERATOR, INTEGRITY)

@@ -17,7 +17,7 @@ from .apps import COORDINATOR, DISPATCHER
 from .budget import BUDGET, extension_text
 from .budget import grantable as budget_grantable
 from .config import same_agent
-from .context import REREVIEW_COMMAND, operator_comments, requests_rereview, supervisor_notes
+from .context import operator_comments, requests_rereview, supervisor_notes
 from .github import GitHubError
 from .i18n import Catalog
 from .journal import OPERATOR_ROUNDS, JournalError
@@ -37,39 +37,25 @@ from .planning import (FIX_COMMAND, Action, PullRequest, closed_by_first, findin
                        waiver)
 from .policy import ZERO_LEVEL, profile_of
 from .agentchoice import pr_changes, pr_implementers, replaced_profiles
-from .review import COORDINATOR as CLOSED_BY_COORDINATOR
 from .review import INTEGRITY
 from .review import (FINDING_COMMAND, current_round, current_verdict, finding_commands,
-                     finding_state, flow_verdict, owner_of, trust_policy_findings)
+                     finding_state, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED, DECIDE,
                           DESIGN_LABEL, ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
-                          MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_OPERATOR_ROUNDS,
+                          MAX_CAPACITY,
                           MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
-                          MAX_RETRIES, MERGE, MERGE_BUDGET, MERGED_ISSUE, OPEN_FINDINGS,
-                          PREFLIGHT_DEFAULT, RAISE_MAX_DAYS, RAISE_MAX_FACTOR, REREVIEW, RETRY,
+                          MAX_RETRIES, MERGE, MERGE_BUDGET, MERGED_ISSUE, PREFLIGHT_DEFAULT,
+                          RAISE_MAX_DAYS, RAISE_MAX_FACTOR, REREVIEW, RETRY,
                           RETRY_STEPS, RETRY_CLASSES, ROUND_GRANTABLE, TOOL_FAILURE,
-                          capacity_arguments, changed_input, command_line, coordinator_command,
-                          coordinator_refusal, critical,
+                          capacity_arguments, changed_input, command_line, critical,
                           merge_budget_arguments, operator_rounds_text, preflight_class,
                           retries_done, supervisor_command, until_epoch, until_text)
 from .turnunit import TurnNotClosed
 from .workspace import WorkspaceError
 
-# The fields of a turn the budget envelope refused (#411) that a ``budget`` escalation to the
-# operator records (#595): the story, the kind and the agent of the turn, for the coordinator's
-# extension of the envelope (``_operator_grant_budget``), and the refusal's category.
-BUDGET_FIELDS = ('story', 'kind', 'agent', 'category')
 # The commands that answer an escalation to the operator and still apply, or are answered, when
 # its labels were changed by hand before the tick read them (#915, ``_relabeled_command``).
 RELABELED = (GRANT_ROUND, DECIDE, ACCEPT_DEFAULTS, RETRY)
-
-
-def budget_fields(source):
-    """The ``BUDGET_FIELDS`` of ``source`` that are strings: a ``BudgetRefused`` or the record
-    of an escalation (#595)."""
-    values = (source.get(k) if isinstance(source, dict) else getattr(source, k, None)
-              for k in BUDGET_FIELDS)
-    return {k: v for k, v in zip(BUDGET_FIELDS, values) if isinstance(v, str)}
 
 
 # Hold and release a merge in ``auto`` mode (#172): the first line of a comment, after the
@@ -83,9 +69,9 @@ RESUME_STEP = {'review': 'review', 'fix': 'changes', 'sync': 'review'}
 # keys and the fields of the ``supervision`` records are never translated, and no text here is
 # read back: the records are read through their markers. The titles of the traces: of a command
 # on an escalation to the supervisor (#182) or to the operator (#321), of a ``/devloop capacity``
-# (#412), of a delegated merge and of an extension of its daily cap (#486), of the coordinator's
-# reserved merge (#529). The reasons of a refusal are composed in the same language, and so are
-# those that ``supervision``, ``budget`` and ``journal`` give.
+# (#412), of a delegated merge and of an extension of its daily cap (#486). The reasons of a
+# refusal are composed in the same language, and so are those that ``supervision``, ``budget``
+# and ``journal`` give.
 _KEYS = ' or '.join(f'`{key}`' for key in MAX_CAPACITY)
 _CHIAVI = ' o '.join(f'`{key}`' for key in MAX_CAPACITY)
 TEXTS = Catalog(
@@ -95,7 +81,6 @@ TEXTS = Catalog(
         'operator_title': 'Command on an escalation to the operator',
         'capacity_title': 'Temporary capacity limit',
         'merge_title': 'Merge delegated to the supervisor',
-        'coordinator_merge_title': 'Reserved merge of the coordinator',
         'merge_budget_title': 'Delegated merges: extension of the daily cap',
         'capacity_usage': (f'The command is written as `/devloop {CAPACITY} <key> <value> '
                            '<duration> <reason>`, as the first line of a comment on this issue: '
@@ -123,9 +108,6 @@ TEXTS = Catalog(
         'text_arg': '<text>',
         'reason_title': '**Reason:**',
         'causes_title': '**Reason and analysis of the causes:**',
-        'resolved': 'resolved',
-        'withdrawn': 'withdrawn',
-        'of_code': 'of the code',
         'of_delegation': 'of the delegation',
         # Outcomes.
         'refused': 'refused: {why}.',
@@ -211,7 +193,6 @@ TEXTS = Catalog(
         # Commands on an escalation to the supervisor (``_do_supervise``).
         'only_merge': ('applies only to a ready PR whose merge is the operator\'s, not to an '
                        'escalation to the supervisor'),
-        'only_finding': 'applies only to an `open_findings` escalation to the operator',
         'only_report': ('applies only to the issue of the summary (`[report] issue`), not to an '
                         'escalation'),
         'refused_critical': ('refused. The escalation is critical (class `{cls}`) or not '
@@ -346,12 +327,9 @@ TEXTS = Catalog(
         'capacity_refused_key': ('`{setting}` is not delegated: devloop applies it only when '
                                  '`devloop run` restarts, so only the operator changes it'),
         'capacity_unknown_key': '`{setting}` is not among the keys of the delegation',
-        'value_code': ('the value {value} is out of the limits of the code: `{setting}` goes '
-                       'from 1 to {cap} (cap of the code)'),
         'value_delegation': ('the value {value} is out of the limits of the delegation: '
                              '`{setting}` goes from 1 to {cap} (`[delegations] '
                              'capacity_{setting}`)'),
-        'hours_code': 'the duration exceeds the maximum of {hours} hours (cap of the code)',
         'hours_delegation': ('the duration exceeds the maximum of {hours} hours (`[delegations] '
                              'capacity_max_hours`)'),
         'time_expiry': ('the time of the command cannot be read, so the expiry cannot be '
@@ -423,55 +401,17 @@ TEXTS = Catalog(
         'preflight_ready_resume': 'To resume: remove `{operator}` and add `{ready}` back.',
         'operator_limit': ('not run: the step `{step}` was already run again {done} times for the '
                            'same input (at most {max}). {stays}\n\n{resume}'),
-        # The coordinator's closure of findings (#606).
-        'finding_coordinator_only': ('`/devloop {finding}` as a command of an escalation is the '
-                                     'coordinator\'s only; a trusted user closes a finding with '
-                                     'the same line and then puts the PR back in `{review}`'),
-        'finding_open_only': ('the coordinator\'s `/devloop {finding}` applies only to a `{cls}` '
-                              'escalation of a PR'),
+        # The supervisor's closure of findings on an escalation, refused (#945).
         'finding_supervisor': ('closing findings on an escalation is the operator\'s, never the '
                                'supervisor\'s (ADR 0013, point 1): the supervisor only '
                                'withdraws an integrity finding, with the citation of its source '
                                '(#820); a trusted user closes the others with `/devloop '
                                '{finding}` and then puts the PR back in `{review}`'),
-        'finding_form': ('each line is written as `{form} <round/reviewer/ID> '
-                         'resolved|withdrawn <reason>`, and the reason is required'),
-        'finding_owners': 'some findings of the PR have no owner that can be rebuilt',
-        'finding_head': ('the latest review round is not of the head of the PR (`{head}`): a new '
-                         'review is needed, not the closure of a finding'),
-        'finding_asking': ('in round {round} {who} does not approve the head and still asks for '
-                           'changes or a decision: the coordinator closes a finding, it does not '
-                           'override a verdict'),
-        'finding_trust': ('a reviewer marked `trust_policy` {keys}: the findings on the trust '
-                          'policy stay the operator\'s'),
-        'finding_integrity': ('{keys} are findings of the integrity check: a reviewer or the '
-                              'supervisor withdraws them with a citation, or the operator '
-                              'closes them'),
-        'finding_absent': '{keys} is not open on this PR',
-        'closed_left': ('closed by the coordinator:\n\n{listed}\n\n{left} stay open: the PR '
-                        'stays in `{label}`.'),
-        'closed_all': ('closed by the coordinator:\n\n{listed}\n\nNo finding stays open: the PR '
-                       'goes back to `{review}`, where the recorded approval is applied again '
-                       'without a new review; promotion and merge follow their rules.'),
-        'grant_budget_class': ('`/devloop {command}` extends the budget envelope only on a '
-                               '`{budget}` escalation to the operator or a `{grantable}` one to '
-                               'the supervisor; on an escalation of another class it does not '
-                               'apply'),
-        'old_budget_escalation': ('the escalation does not record the step, the story, the kind '
-                                  'or the agent of the refused turn (it predates #595), so the '
-                                  'extension cannot be verified'),
-        'not_granted': 'the extension is not granted: {why}',
-        'story_spent_operator': ('meanwhile the story `{story}` already had its one extension: a '
-                                 'second one is the operator\'s'),
-        'lapsed_operator': 'the extension of this command already lapsed: a new grant is needed',
         'grant_round_class': ('`/devloop {command}` grants one more round only to a PR in a '
                               '`round_limit` escalation; on an escalation of another class it '
                               'does not apply'),
         'no_head': ('the escalation does not record the head of the PR (it predates #553), so '
                     'the grant cannot be verified'),
-        'coordinator_rounds': ('{before} round was already granted to this PR on an escalation '
-                               'to the operator: the coordinator grants at most {max} per PR, '
-                               'the operator grants the others'),
         'no_journal': 'the round cannot be recorded: the journal of the turns is not available',
         'journal_failed': 'the round cannot be recorded in the journal of the turns',
         'operator_round_granted': ('one more round granted to this PR only: its limit becomes '
@@ -500,9 +440,6 @@ TEXTS = Catalog(
                          'operator decides'),
         'design': 'the issue has the label `{label}`',
         'issue_author': 'the issue was not opened by a trusted user nor by an app of devloop',
-        'coordinator_trust': ('the readiness check declares the trust policy touched, or does '
-                              'not say whether it touches it: the coordinator does not decide '
-                              'it, the operator decides'),
         'text_changed': ('the text of the issue changed after the readiness check, so {what} to '
                          'a superseded input'),
     },
@@ -511,7 +448,6 @@ TEXTS = Catalog(
         'operator_title': 'Comando su un\'escalation all\'operatore',
         'capacity_title': 'Limite di capacità temporaneo',
         'merge_title': 'Merge delegato al supervisore',
-        'coordinator_merge_title': 'Merge riservato del coordinatore',
         'merge_budget_title': 'Merge delegati: estensione del tetto giornaliero',
         'capacity_usage': (f'Il comando si scrive come `/devloop {CAPACITY} <chiave> <valore> '
                            '<durata> <motivo>`, come prima riga di un commento su questa issue: '
@@ -538,9 +474,6 @@ TEXTS = Catalog(
         'text_arg': '<testo>',
         'reason_title': '**Motivo:**',
         'causes_title': '**Motivo e analisi delle cause:**',
-        'resolved': 'risolto',
-        'withdrawn': 'ritirato',
-        'of_code': 'del codice',
         'of_delegation': 'della delega',
         'refused': 'rifiutato: {why}.',
         'not_applicable': 'non applicabile: {why}. {how}',
@@ -624,7 +557,6 @@ TEXTS = Catalog(
                            'non valgono'),
         'only_merge': ('vale solo su una PR pronta il cui merge spetta all\'operatore, non su '
                        'un\'escalation al supervisore'),
-        'only_finding': 'vale solo su un\'escalation `open_findings` all\'operatore',
         'only_report': ('vale solo sulla issue del riepilogo (`[report] issue`), non su '
                         'un\'escalation'),
         'refused_critical': ('rifiutato. L\'escalation è critica (classe `{cls}`) o non è '
@@ -761,11 +693,8 @@ TEXTS = Catalog(
         'capacity_refused_key': ('`{setting}` non è delegata: devloop la applica solo al '
                                  'riavvio di `devloop run`, quindi la cambia solo l\'operatore'),
         'capacity_unknown_key': '`{setting}` non è fra le chiavi della delega',
-        'value_code': ('il valore {value} è fuori dai limiti del codice: `{setting}` va da 1 a '
-                       '{cap} (tetto del codice)'),
         'value_delegation': ('il valore {value} è fuori dai limiti della delega: `{setting}` va '
                              'da 1 a {cap} (`[delegations] capacity_{setting}`)'),
-        'hours_code': 'la durata supera il massimo di {hours} ore (tetto del codice)',
         'hours_delegation': ('la durata supera il massimo di {hours} ore (`[delegations] '
                              'capacity_max_hours`)'),
         'time_expiry': ('l\'ora del comando non è leggibile, quindi la scadenza non è '
@@ -835,54 +764,16 @@ TEXTS = Catalog(
         'preflight_ready_resume': 'Per riprendere: rimuovere `{operator}` e rimettere `{ready}`.',
         'operator_limit': ('non eseguito: il passo `{step}` è già stato ripetuto {done} volte per '
                            'lo stesso input (al massimo {max}). {stays}\n\n{resume}'),
-        'finding_coordinator_only': ('`/devloop {finding}` come comando di un\'escalation è solo '
-                                     'del coordinatore; un utente fidato chiude un finding con '
-                                     'la stessa riga e poi riporta la PR in `{review}`'),
-        'finding_open_only': ('`/devloop {finding}` del coordinatore vale solo su un\'escalation '
-                              '`{cls}` di una PR'),
         'finding_supervisor': ('chiudere i finding su un\'escalation spetta all\'operatore, mai '
                                'al supervisore (ADR 0013, punto 1): il supervisore ritira solo '
                                'un finding di integrità, con la citazione della sua fonte '
                                '(#820); un utente fidato chiude gli altri con `/devloop '
                                '{finding}` e poi riporta la PR in `{review}`'),
-        'finding_form': ('ogni riga va scritta come `{form} <round/reviewer/ID> '
-                         'resolved|withdrawn <motivo>`, e il motivo è obbligatorio'),
-        'finding_owners': 'alcuni finding della PR non hanno un proprietario ricostruibile',
-        'finding_head': ('l\'ultimo round di review non è del head della PR (`{head}`): serve '
-                         'una nuova review, non la chiusura di un finding'),
-        'finding_asking': ('nel round {round} {who} non approva il head e chiede ancora modifiche '
-                           'o una decisione: il coordinatore chiude un finding, non scavalca un '
-                           'verdetto'),
-        'finding_trust': ('un reviewer ha marcato `trust_policy` {keys}: i finding sulla politica '
-                          'di fiducia restano dell\'operatore'),
-        'finding_integrity': ('{keys} sono rilievi del controllo d\'integrità: li ritira un '
-                              'reviewer o il supervisore con una citazione, o li chiude '
-                              'l\'operatore'),
-        'finding_absent': '{keys} non è aperto su questa PR',
-        'closed_left': ('chiusi dal coordinatore:\n\n{listed}\n\nRestano aperti {left}: la PR '
-                        'resta in `{label}`.'),
-        'closed_all': ('chiusi dal coordinatore:\n\n{listed}\n\nNessun finding resta aperto: la '
-                       'PR torna in `{review}`, dove l\'approvazione registrata viene riapplicata '
-                       'senza una nuova review; promozione e merge seguono le loro regole.'),
-        'grant_budget_class': ('`/devloop {command}` estende l\'envelope di budget solo su '
-                               'un\'escalation `{budget}` all\'operatore o `{grantable}` al '
-                               'supervisore; su un\'escalation di altra classe non vale'),
-        'old_budget_escalation': ('l\'escalation non registra il passo, la storia, il tipo o '
-                                  'l\'agent del turno rifiutato (è precedente a #595), quindi '
-                                  'l\'estensione non è verificabile'),
-        'not_granted': 'l\'estensione non si concede: {why}',
-        'story_spent_operator': ('nel frattempo la storia `{story}` ha già avuto la sua unica '
-                                 'estensione: una seconda è dell\'operatore'),
-        'lapsed_operator': ('l\'estensione di questo comando è già decaduta: serve una nuova '
-                            'concessione'),
         'grant_round_class': ('`/devloop {command}` concede un round in più solo a una PR in '
                               'un\'escalation `round_limit`; su un\'escalation di altra classe '
                               'non vale'),
         'no_head': ('l\'escalation non registra il head della PR (è precedente a #553), quindi '
                     'la concessione non è verificabile'),
-        'coordinator_rounds': ('a questa PR è già stato concesso {before} round su un\'escalation '
-                               'all\'operatore: il coordinatore ne concede al massimo {max} per '
-                               'PR, gli altri li concede l\'operatore'),
         'no_journal': ('il round non si può registrare: il journal dei turni non è '
                        'disponibile'),
         'journal_failed': 'il round non si può registrare nel journal dei turni',
@@ -912,9 +803,6 @@ TEXTS = Catalog(
                          'suddivisione: decide l\'operatore'),
         'design': 'l\'issue ha la label `{label}`',
         'issue_author': 'l\'issue non è stata aperta da un utente fidato né da un\'app di devloop',
-        'coordinator_trust': ('il controllo di prontezza dichiara toccata la policy di fiducia, '
-                              'o non dice se la tocca: il coordinatore non la decide, decide '
-                              'l\'operatore'),
         'text_changed': ('il testo dell\'issue è cambiato dopo il controllo di prontezza, quindi '
                          '{what} a un input superato'),
     })
@@ -942,16 +830,15 @@ def capacity_limits(cfg, records, now, log):
     each with the time of its comment (``(record, created_at)``). Each limit comes from the
     record of a ``capacity`` command it ``granted``; for each key the latest grant replaces the
     earlier ones, and is in force until its ``until``. A grant whose value is above the cap the
-    configuration sets now (lowered after the grant) is not applied; for a grant of the
-    coordinator's identity the cap is the code's (``MAX_CAPACITY``, #611), never the lower one
-    of ``[delegations]``. A grant of the coordinator's identity (``role: coordinator``, #595)
-    counts only with ``[roles.coordinator]`` on, any other only with ``[delegations] capacity``
-    on: turning either off revokes its grants. The latest grant of a key is chosen first, and
-    only then checked: one that does not apply leaves the configured value, never an earlier
-    grant it replaced. ``reason`` and ``at`` (the time of the grant) only describe the limit
-    among the temporary measures (#845): a tick plans with ``value`` alone."""
+    configuration sets now (lowered after the grant) is not applied. A grant counts only with
+    ``[delegations] capacity`` on: turning it off revokes the grants. A grant recorded with
+    ``role: coordinator`` (#595), by the retired coordinator (ADR 0013, step 5, #964), is never
+    applied. The latest grant of a key is chosen first, and only then checked: one that does
+    not apply leaves the configured value, never an earlier grant it replaced. ``reason`` and
+    ``at`` (the time of the grant) only describe the limit among the temporary measures (#845):
+    a tick plans with ``value`` alone."""
     rules = cfg.delegations
-    latest, roles = {}, {}
+    latest, retired = {}, {}
     for record, at in records:
         if record.get('command') != CAPACITY or record.get('outcome') != 'granted':
             continue
@@ -960,19 +847,19 @@ def capacity_limits(cfg, records, now, log):
                 and not isinstance(value, bool) and _epoch(until) is not None):
             latest[key] = {'value': value, 'until': until, 'by': record.get('by'),
                            'reason': record.get('reason'), 'at': at}
-            roles[key] = record.get('role') == COORDINATOR
+            retired[key] = record.get('role') == COORDINATOR
     limits = {}
     for key, limit in latest.items():
         if _epoch(limit['until']) <= now:
             continue
-        if not (cfg.coordinator is not None if roles[key] else rules.capacity):
+        if retired[key] or not rules.capacity:
             log(f'capacity: {key} = {limit["value"]} by {limit["by"]} is not applied: its '
                 'delegation is off')
             continue
-        cap = MAX_CAPACITY[key] if roles[key] else rules.capacity_cap(key)
+        cap = rules.capacity_cap(key)
         if not 1 <= limit['value'] <= cap:
             log(f'capacity: {key} = {limit["value"]} is above the cap of the '
-                f'{"code" if roles[key] else "configuration"} ({cap}): not applied')
+                f'configuration ({cap}): not applied')
             continue
         limits[key] = limit
     return limits
@@ -1339,8 +1226,7 @@ class SupervisionMixin:
             if (parsed is None or parsed[0] not in RELABELED or not isinstance(ident, int)
                     or spent is not None and ident <= spent):
                 continue
-            if not (login in self.cfg.trusted_users and login != self._supervisor_login()
-                    or self._coordinator_may(login, parsed[0])):
+            if not (login in self.cfg.trusted_users and login != self._supervisor_login()):
                 continue
             command = parsed[0]
             return {'command': command, 'reason': parsed[1] or '', 'by': login,
@@ -1391,10 +1277,9 @@ class SupervisionMixin:
         from the supervisor's identity (#491): a trusted user's is the request of a new review
         it always was (``requests_rereview``), and is skipped here.
 
-        The coordinator's identity (``[roles.coordinator]``, #528) has a closed perimeter: a
-        command of ``COORDINATOR_DELEGATED`` counts as a trusted user's, its rereview included
-        (skipped here); any other, reserved to the operator or not listed, ``merge`` and
-        ``escalate`` included, is answered as not applicable (``coordinator_refusal``)."""
+        The perimeter of the coordinator's commands (#528) is removed (ADR 0013, step 5, #964):
+        a command of the coordinator's identity is anyone else's, ignored, its ``finding``
+        (#606) included since #965."""
         if operator:
             start, anchor = self._operator_anchor(comments)
             latest = anchor['record']
@@ -1417,17 +1302,7 @@ class SupervisionMixin:
             body = comment.get('body') or ''
             login = (comment.get('author') or {}).get('login')
             parsed = None if carries_record(body) else supervisor_command(body)
-            if parsed is None and not carries_record(body) and self._is_coordinator(login):
-                # The coordinator's commands no supervisor command names (#528): the reserved
-                # ones, such as ``reconcile``, and those not listed, such as ``veto``, are
-                # refused below; the delegated ones read elsewhere (``recheck``, ``fix``,
-                # ``hold``, ``release``) are none of this reader's. Its ``finding`` (#606) is a
-                # command of an escalation, applied by ``_coordinator_findings``.
-                parsed = coordinator_command(body)
-                if (parsed is not None and coordinator_refusal(parsed[0]) is None
-                        and parsed[0] != FINDING):
-                    continue
-            elif parsed is None and not carries_record(body) and self._supervisor_closure(
+            if parsed is None and not carries_record(body) and self._supervisor_closure(
                     login, body):
                 # The supervisor's closure of findings on an escalation (#945, ADR 0013, point
                 # 1): the operator's, never the supervisor's; refused below, with the reason.
@@ -1439,47 +1314,37 @@ class SupervisionMixin:
                 continue
             command, reason = parsed
             if command == REREVIEW and (login in self.cfg.trusted_users
-                                        and login != self._supervisor_login()
-                                        or self._coordinator_may(login, REREVIEW)):
+                                        and login != self._supervisor_login()):
                 # A trusted user's rereview is the request of a new review it always was
-                # (``requests_rereview``), never a command of an escalation (#491); so is the
-                # coordinator's, which counts as a trusted user's (#528, ``_read_thread``).
+                # (``requests_rereview``), never a command of an escalation (#491).
                 continue
             item = {'command': command, 'reason': reason, 'by': login, 'comment': ident,
                     'step': latest.get('step'), 'anchor': anchor}
-            # The coordinator's identity (#528): a delegated command counts as a trusted
-            # user's; any other is answered as refused, the closed perimeter.
-            delegated = self._coordinator_may(login, command)
-            outside = (coordinator_refusal(command, self.cfg.language)
-                       if self._is_coordinator(login) else None)
             # The supervisor's rereview also counts on an escalation to the operator (#491), of
             # a PR whose merge is the operator's: ``_operator_rereview`` decides whether it
             # applies. A trusted user's command waiting there wins over it.
             rereview = (operator and command == REREVIEW and login is not None
                         and login == self._supervisor_login())
-            if outside:
-                why, refusal = outside
-            elif command == FINDING and not self._is_coordinator(login):
+            if command == FINDING:
                 # Only the supervisor's reaches here (``_supervisor_closure``), on an escalation
-                # to the operator or to the supervisor alike.
+                # to the operator or to the supervisor alike: the coordinator's, like any other
+                # command of its identity, is ignored (#964, #965).
                 why, refusal = ('closing findings on an escalation is the operator\'s, never '
                                 'the supervisor\'s (ADR 0013)',
                                 t('finding_supervisor', finding=FINDING, review=lb.review))
             elif operator and command == MERGE:
                 # A delegation of the operator to the supervisor (#486): the supervisor's
                 # identity writes it on an operator merge, and ``_operator_command`` answers a
-                # trusted user's; the coordinator's is its reserved merge (#529); anyone else's
-                # is ignored.
+                # trusted user's; anyone else's is ignored.
                 why, refusal = (
-                    ('the author is neither the supervisor, the coordinator nor a trusted user',
-                     None)
-                    if not (self._may_hold(login) or delegated)
+                    ('the author is neither the supervisor nor a trusted user', None)
+                    if not self._may_hold(login)
                     else (f'malformed, expected `/devloop {command} <sha> <reason>`',
                           t('missing_text', command=command,
                             arguments='<sha> ' + t('reason_arg'))) if reason is None
                     else (None, None))
             elif operator:
-                allowed = login in self.cfg.trusted_users or rereview or delegated
+                allowed = login in self.cfg.trusted_users or rereview
                 why, refusal = (
                     ('the author is not a trusted user', None) if not allowed
                     and not self._may_hold(login)
@@ -1492,7 +1357,7 @@ class SupervisionMixin:
             else:
                 why, refusal = (
                     ('the author is neither the supervisor nor a trusted user', None)
-                    if not (self._may_hold(login) or delegated)
+                    if not self._may_hold(login)
                     else (f'merge mode is "{self.cfg.merge.mode}", not "auto", and '
                           '[merge] supervisor_escalations is off',
                           t('not_supervised', mode=self.cfg.merge.mode))
@@ -1597,19 +1462,14 @@ class SupervisionMixin:
             ``command`` on an escalation of class ``cls``."""
             name, by = command['command'], command['by']
 
-            def trace(outcome, text, records=(), **extra):
+            def trace(outcome, text, **extra):
                 record = dict(command=name, by=by, reason=command['reason'] or '',
                               comment=command['comment'], outcome=outcome, **extra)
                 record['class'] = cls if isinstance(cls, str) else None
-                coordinator = name == MERGE and self._is_coordinator(by)
-                if coordinator:
-                    # The coordinator's reserved merge (#529): the summary lists it apart.
-                    record['role'] = COORDINATOR
                 self.gh.comment(number, render_supervision(
                     record, t('trace', name=name, by=by, text=text.strip()),
-                    t('coordinator_merge_title' if coordinator and operator
-                      else 'merge_title' if name == MERGE and operator
-                      else 'operator_title' if operator else 'supervisor_title'), records))
+                    t('merge_title' if name == MERGE and operator
+                      else 'operator_title' if operator else 'supervisor_title')))
                 self.log(f'  {name} by {by}: {outcome}')
             return trace
 
@@ -1673,16 +1533,14 @@ class SupervisionMixin:
                                           label=lb.needs_supervisor))
                        + '\n\n' + self._supervisor_resume(escalation, is_pr))
             return trace('refused', t('not_applicable', why=command['refusal'], how=how))
-        if name in (CAPACITY, MERGE_BUDGET) or name in (MERGE, FINDING) and not operator:
+        if name in (CAPACITY, MERGE_BUDGET) or name == MERGE and not operator:
             # A temporary capacity limit (#412) and an extension of the delegated merges (#486)
             # are never a decision on an escalation; a delegated merge applies only to a PR
-            # whose merge is the operator's (#486), the coordinator's closure of findings only
-            # on an ``open_findings`` escalation, always the operator's (#606).
+            # whose merge is the operator's (#486).
             label = lb.needs_operator if operator else lb.needs_supervisor
             resume = (self._operator_resume(command['anchor'], is_pr) if operator
                       else self._supervisor_resume(escalation, is_pr))
-            what = t('only_merge' if name == MERGE
-                     else 'only_finding' if name == FINDING else 'only_report')
+            what = t('only_merge' if name == MERGE else 'only_report')
             return trace('refused', t('not_applicable', why=f'`/devloop {name}` {what}',
                                       how=t('spent', stays=t('item_stays',
                                                              where=self._where(is_pr),
@@ -1719,8 +1577,7 @@ class SupervisionMixin:
             if is_pr or cls != PREFLIGHT_DEFAULT:
                 return refused(t('only_preflight_default'))
             if name == DECIDE:
-                return self._decide(number, labels, comments, trace, command['reason'],
-                                    coordinator=self._is_coordinator(by))
+                return self._decide(number, labels, comments, trace, command['reason'])
             return self._accept_defaults(number, labels, comments, trace)
         if cls not in RETRY_CLASSES:
             return refused(t('only_retry'))
@@ -2105,9 +1962,8 @@ class SupervisionMixin:
         issue or PR ``number`` and whose records a stopped or failed run did not write (#411):
         ``{escalation, command, grant, daily, resume}``, or None.
 
-        It is pending when a ``budget_grantable`` escalation of the dispatcher to the supervisor,
-        or a ``budget`` escalation to the operator that records its story (#595), in
-        ``comments``, any of them and not only the latest, names a story whose one extension
+        It is pending when a ``budget_grantable`` escalation of the dispatcher to the supervisor
+        in ``comments``, any of them and not only the latest, names a story whose one extension
         the journal holds, granted on ``number`` by a command that no dispatcher
         ``supervision`` record of the thread carries; ``escalation`` is the latest one of that
         story. The command is rebuilt from the journal (its comment, author and text), so it
@@ -2125,11 +1981,8 @@ class SupervisionMixin:
         candidates = {}
         for position, record in escalations:
             story = record.get('story')
-            # A budget escalation to the operator records its story too since #595: the
-            # coordinator's extension on it (``_operator_grant_budget``) is completed the same
-            # way, its records only, since the item is with the operator.
             if (record.get('class') == BUDGET_GRANTABLE and record.get('to') == 'supervisor'
-                    or record.get('class') == BUDGET) and isinstance(story, str):
+                    and isinstance(story, str)):
                 candidates[story] = (position, record)  # the latest escalation of each story
         journal = getattr(self.ledger, 'journal', None)
         if not candidates or journal is None:
@@ -2221,7 +2074,7 @@ class SupervisionMixin:
             trace('refused', t('refused', why=why))
             return self._to_operator(number, t('to_operator_budget', why=why,
                                                command=GRANT_BUDGET, by=by),
-                                     BUDGET, remove, carry, extra=budget_fields(escalation))
+                                     BUDGET, remove, carry)
 
         # An issue a merged devloop PR already resolved is never implemented again (#228), as
         # for a retry: the command becomes a merged_issue escalation, and nothing is extended.
@@ -2281,7 +2134,7 @@ class SupervisionMixin:
                                       {'story': story, 'extension': extension}, daily)
 
     def _finish_extension(self, number, is_pr, comments, escalation, command, trace, grant,
-                          daily, recovered=False, resume=True, operator=False, remove=None):
+                          daily, recovered=False, resume=True, operator=False):
         """Write the records of the extension ``grant`` (``{story, extension}``) of the budget
         envelope that the journal recorded for ``command`` on issue or PR ``number``, in the
         ``budget_grantable`` escalation ``escalation`` (#411), and resume its step: ``daily``
@@ -2301,18 +2154,12 @@ class SupervisionMixin:
         ``resume`` false (``_pending_extension``): only the records are completed, and the item
         stays where it is, its labels unchanged and no step run. So on an item handed to the
         operator meanwhile (``operator``), whose block the record does not end
-        (``trace_only``, ``_operator_anchor``), or behind a later escalation; and on the
-        coordinator's extension on a ``budget`` escalation to the operator (#595), whose step
-        resumes then with a ``retry``.
-
-        ``remove``: the labels a resumed item loses, ``agent:needs-supervisor`` by default; the
-        operator labels for the coordinator's extension on an escalation to the operator
-        (``_operator_grant_budget``). The coordinator's records carry ``role: coordinator``."""
+        (``trace_only``, ``_operator_anchor``), or behind a later escalation."""
         lb = self.cfg.labels
         rules = self.cfg.delegations
         by, ident, step = command['by'], command['comment'], escalation.get('step')
         story, extension = grant['story'], grant['extension']
-        remove = [lb.needs_supervisor] if remove is None else remove
+        remove = [lb.needs_supervisor]
         merged = self._merged_prs(number) if resume and recovered and not is_pr else []
         if resume and recovered and not is_pr and not merged and self._issue_blocked(number):
             return None
@@ -2322,8 +2169,6 @@ class SupervisionMixin:
         figures = {'story': story, 'extension': extension, 'daily': daily,
                    'daily_cap': rules.max_grants_per_day,
                    'daily_left': rules.max_grants_per_day - daily}
-        if self._is_coordinator(by):
-            figures['role'] = COORDINATOR  # #595
         # The ledger event before the supervision record, which spends the command: a run
         # stopped between the two finds the event and does not write it again.
         if not self._granted_event(comments, ident):
@@ -2382,15 +2227,11 @@ class SupervisionMixin:
         is refused as not applicable and spent (ADR 0005, §3.1, rule 6), so turning the
         delegation on later grants nothing written before. A dry run with the delegation off
         does not read the issue. When the issue cannot be read the configured values apply
-        (fail closed).
-
-        The coordinator's identity (#595) has the same delegation, on with
-        ``[roles.coordinator]`` whatever ``[delegations] capacity`` says: its grants are in force
-        while the table is on (``_capacity_limits``)."""
+        (fail closed)."""
         cfg = self.cfg
         issue = cfg.report.issue
         limits = {}
-        active = cfg.delegations.capacity or cfg.coordinator is not None
+        active = cfg.delegations.capacity
         if issue and (active or not dry_run):
             try:
                 comments = self.gh.issue_comments(issue)
@@ -2427,8 +2268,8 @@ class SupervisionMixin:
         """Answer the ``/devloop`` commands written on ``[report] issue`` after the latest one
         answered (#412), oldest first, each with a ``supervision`` record (``_capacity_command``)
         that spends it and every command before it. Only commands from the supervisor's
-        identity or a trusted user count (``_may_hold``), and the coordinator's ``capacity``
-        (#595); any other is ignored and only logged. Returns how many were answered."""
+        identity or a trusted user count (``_may_hold``); any other is ignored and only logged.
+        Returns how many were answered."""
         spent, start = None, -1
         for position, record in self._dispatcher_records(comments, 'supervision'):
             applied = record.get('comment')
@@ -2446,8 +2287,7 @@ class SupervisionMixin:
             if spent is not None and (not isinstance(ident, int) or ident <= spent):
                 continue
             login = (comment.get('author') or {}).get('login')
-            if not (self._may_hold(login) or parsed[0] == CAPACITY
-                    and self._coordinator_may(login, CAPACITY)):
+            if not self._may_hold(login):
                 self.log(f'capacity: #{issue}: ignored `/devloop {parsed[0]}` by {login}: the '
                          'author is neither the supervisor nor a trusted user')
                 continue
@@ -2468,26 +2308,16 @@ class SupervisionMixin:
         A refusal is answered with a ``supervision`` record, and changes nothing. A grant is
         written in the journal of the turns first, which checks the daily cap again and
         records it in one step (as ``_grant_round``); then the ``supervision`` record, which
-        makes it apply from this tick until its ``until``; last the ledger ``event``.
-
-        From the coordinator's identity (#595, ADR 0002, precision of 2026-11-23) the same
-        conditions hold, except that ``[roles.coordinator]``, not ``[delegations] capacity``,
-        turns the delegation on, and that the value and the duration are checked against the
-        caps of the code only (``MAX_CAPACITY``, ``MAX_CAPACITY_HOURS``), not against the lower
-        ones of ``[delegations]``, which bind the supervisor (#611): the coordinator decides
-        beyond the delegation. Its records carry ``role: coordinator``."""
+        makes it apply from this tick until its ``until``; last the ledger ``event``."""
         if name == MERGE_BUDGET:
             return self._merge_budget_command(issue, comment, text, by)
         cfg = self.cfg
         rules = cfg.delegations
         ident = comment.get('id')
         args = capacity_arguments(text) if name == CAPACITY else None
-        coordinator = self._is_coordinator(by)
         t = self._texts()
 
         def trace(outcome, what, **extra):
-            if coordinator:
-                extra['role'] = COORDINATOR
             record = dict(command=name, by=by, comment=ident, outcome=outcome,
                           reason=args[3] if args else text or '', **extra)
             self.gh.comment(issue, render_supervision(record, t('trace', name=name, by=by,
@@ -2500,7 +2330,7 @@ class SupervisionMixin:
 
         if name != CAPACITY:
             return refuse(t('report_only', capacity=CAPACITY, merge_budget=MERGE_BUDGET))
-        if not (rules.capacity or coordinator):
+        if not rules.capacity:
             return refuse(t('capacity_off'))
         if cfg.merge.mode != 'auto':
             return refuse(t('not_auto', mode=cfg.merge.mode))
@@ -2509,16 +2339,14 @@ class SupervisionMixin:
         key, value, minutes, _ = args
         if key in CAPACITY_REFUSED:
             return refuse(t('capacity_refused_key', setting=key))
-        # The coordinator decides beyond the delegation, within the caps of the code (#611).
-        cap = MAX_CAPACITY.get(key) if coordinator else rules.capacity_cap(key)
-        hours = MAX_CAPACITY_HOURS if coordinator else rules.capacity_max_hours
+        cap = rules.capacity_cap(key)
+        hours = rules.capacity_max_hours
         if cap is None:
             return refuse(t('capacity_unknown_key', setting=key))
         if not 1 <= value <= cap:
-            return refuse(t('value_code' if coordinator else 'value_delegation', value=value,
-                            setting=key, cap=cap))
+            return refuse(t('value_delegation', value=value, setting=key, cap=cap))
         if minutes > hours * 60:
-            return refuse(t('hours_code' if coordinator else 'hours_delegation', hours=hours))
+            return refuse(t('hours_delegation', hours=hours))
         written = _epoch(comment.get('created_at'))
         if written is None:
             return refuse(t('time_expiry'))
@@ -2543,7 +2371,7 @@ class SupervisionMixin:
                    'daily_left': rules.max_grants_per_day - daily}
         trace('granted', t('capacity_granted', setting=key, value=value, until=iso(until),
                            configured=configured,
-                           of=t('of_code' if coordinator else 'of_delegation'), cap=cap,
+                           of=t('of_delegation'), cap=cap,
                            capacity=CAPACITY, daily=daily, daily_cap=rules.max_grants_per_day)
               + f'\n\n{t("causes_title")}\n\n' + quoted(args[3]), **figures)
         if self.ledger is not None:
@@ -2753,14 +2581,14 @@ class SupervisionMixin:
         - ``escalate``: never, the escalation is already the operator's.
         - ``grant-round``: only on a ``round_limit`` escalation of a PR, on the head it recorded
           (``_operator_grant_round``, #553): one more round for that PR only.
-        - ``grant-budget``: only from the coordinator's identity, on a ``budget`` escalation
-          (``_operator_grant_budget``, #595); a trusted user's is answered: it is a delegation
-          to the supervisor (#411), and the values of the envelope stay the operator's.
-        - ``merge``: only from the supervisor's identity, on a PR (``_delegated_merge``, #486),
-          or from the coordinator's, its reserved merge (#529); a trusted user's is answered:
-          the operator merges by hand.
-        - ``finding``: only from the coordinator's identity, on an ``open_findings`` escalation
-          of a PR (``_coordinator_findings``, #606)."""
+        - ``grant-budget``: never; a trusted user's is answered: it is a delegation to the
+          supervisor (#411), and the values of the envelope stay the operator's.
+        - ``merge``: only from the supervisor's identity, on a PR (``_delegated_merge``, #486);
+          a trusted user's is answered: the operator merges by hand.
+
+        A ``finding`` never reaches here: the supervisor's is refused when the escalation is
+        read (#945), the coordinator's is ignored there since #965, and a trusted user's line
+        is the operator's closure, read once the PR is back in review."""
         lb, t = self.cfg.labels, self._texts()
         is_pr = isinstance(target, PullRequest)
         name, anchor = command['command'], command['anchor']
@@ -2778,19 +2606,13 @@ class SupervisionMixin:
 
         if name == MERGE:
             supervisor = self._supervisor_login()
-            coordinator = self._is_coordinator(command['by'])
-            if not coordinator and (not supervisor or command['by'] != supervisor):
+            if not supervisor or command['by'] != supervisor:
                 # A delegation of the operator to the supervisor (#486): the operator merges a
                 # PR by hand, as before.
                 return refuse(t('merge_delegation', merge=MERGE))
             if not is_pr:
                 return refuse(t('merge_pr_only', merge=MERGE))
             return self._delegated_merge(target, number, comments, command, trace)
-        if name == FINDING:
-            # Only the coordinator's identity writes it as a command (#606): a trusted user's
-            # line is the closure it always was, read once the PR is back in review.
-            return self._coordinator_findings(target, number, labels, fresh, comments, command,
-                                              trace, refuse)
         if name == ESCALATE:
             return refuse(t('already_operator'))
         if name == GRANT_ROUND:
@@ -2798,11 +2620,6 @@ class SupervisionMixin:
             return self._operator_grant_round(target, number, labels, fresh, comments, command,
                                               trace, refuse)
         if name == GRANT_BUDGET:
-            if self._is_coordinator(command['by']):
-                # The one extension of the story, delegated to the coordinator also on a budget
-                # escalation to the operator (#595).
-                return self._operator_grant_budget(target, number, labels, comments, command,
-                                                   trace, refuse)
             # A delegation of the operator to the supervisor (#411): the values of the envelope
             # and the extensions beyond it stay the operator's (ADR 0004, D2).
             return refuse(t('grant_budget_delegation', command=GRANT_BUDGET,
@@ -2815,8 +2632,7 @@ class SupervisionMixin:
                 return refuse(t('decide_only'))
             if name == DECIDE:
                 return self._decide(number, labels, comments, trace, command['reason'],
-                                    operator=(held, how),
-                                    coordinator=self._is_coordinator(command['by']))
+                                    operator=(held, how))
             return self._accept_defaults(number, labels, comments, trace, operator=(held, how))
         if kind == 'preflight':
             return refuse(t('preflight_no_retry'))
@@ -2856,159 +2672,6 @@ class SupervisionMixin:
                           sorted(labels & (lb.operator() | {lb.needs_supervisor})), trace, limit,
                           cls)
 
-    def _coordinator_findings(self, target, number, labels, fresh, comments, command, trace,
-                              refuse):
-        """Apply the coordinator's ``/devloop finding`` on PR ``number`` in an ``open_findings``
-        escalation to the operator (#606, ADR 0002, second precision of 2026-11-23, point 3):
-        the closure of findings no agent can close any more, with the form of the operator's
-        (``review.FINDING_COMMAND``). Its comment may hold one such line per finding, each with
-        its key, ``resolved`` or ``withdrawn``, and its reason; the command applies whole or not
-        at all. With ``pr`` and its thread read now (``_fresh_pr``) it is refused:
-
-        - from any identity but the coordinator's, or on another escalation;
-        - with a line without a reason, or malformed;
-        - while a reviewer of the latest round does not approve the PR's head, or that round is
-          not of the head: the coordinator closes a finding, it never overrides a verdict;
-        - for a finding a ``trust_policy`` review opened or keeps open
-          (``trust_policy_findings``): it stays the operator's;
-        - for a finding not open on the PR.
-
-        The closures are a ``finding`` record of the dispatcher (``by: coordinator``) in the
-        comment of the ``supervision`` record that spends the command (``closed``), so that the
-        one is never written without the other. When no finding is left open the PR goes back to
-        ``agent:review``, where the recorded approval is applied again without a new review; the
-        promotion and the merge follow their rules. Otherwise it stays with the operator, and
-        the escalation still takes the coordinator's commands. ``refuse(why)`` answers why it
-        does not apply."""
-        lb, t = self.cfg.labels, self._texts()
-        anchor = command['anchor']
-        record = anchor['record']
-        if not self._is_coordinator(command['by']):
-            return refuse(t('finding_coordinator_only', finding=FINDING, review=lb.review))
-        if (not isinstance(target, PullRequest) or anchor['kind'] != 'notice'
-                or record.get('event') != 'escalation' or record.get('class') != OPEN_FINDINGS):
-            return refuse(t('finding_open_only', finding=FINDING, cls=OPEN_FINDINGS))
-        body = next((c.get('body') or '' for c in comments
-                     if not c.get('native') and command['comment'] is not None
-                     and c.get('id') == command['comment']), None)
-        if body is None:
-            body = f'{FINDING_COMMAND} {command["reason"]}'  # only the first line is known
-        lines = finding_commands(body)
-        if not lines or any(parsed is None for _, parsed in lines):
-            return refuse(t('finding_form', form=FINDING_COMMAND))
-        pr = self._fresh_pr(target, labels, fresh, comments)
-        if pr.finding_problems:
-            return refuse(t('finding_owners'))
-        latest = current_round(pr.reviews)
-        if not latest or latest[0]['head_sha'] != pr.head_sha:
-            return refuse(t('finding_head', head=pr.head_sha[:12]))
-        asking = [owner_of(r) for r in latest if flow_verdict(r) != 'approve']
-        if asking:
-            return refuse(t('finding_asking', round=latest[0]['round'],
-                            who=', '.join(f'`{who}`' for who in asking)))
-        state = finding_state(pr.reviews, pr.closures)
-        still_open = {f['key'] for f in state.open}
-        held = trust_policy_findings(pr.reviews)
-        asked = {}
-        for _, (key, status, reason) in lines:
-            asked.setdefault(key, (status, reason))
-        trust = [key for key in asked if key in held]
-        if trust:
-            return refuse(t('finding_trust', keys=', '.join(f'`{key}`' for key in trust)))
-        # A finding of the integrity check (#820) is closed by the check, by a reviewer or the
-        # supervisor with a citation, or by the operator: never by the coordinator.
-        integrity = [key for key in asked if key in {f['key'] for f in state.open
-                                                     if f['owner'] == INTEGRITY}]
-        if integrity:
-            return refuse(t('finding_integrity',
-                            keys=', '.join(f'`{key}`' for key in integrity)))
-        absent = [key for key in asked if key not in still_open]
-        if absent:
-            return refuse(t('finding_absent', keys=', '.join(f'`{key}`' for key in absent)))
-        author = command['by']
-        closed = [{'key': key, 'status': status, 'by': CLOSED_BY_COORDINATOR, 'author': author,
-                   'reason': reason, 'head_sha': pr.head_sha}
-                  for key, (status, reason) in asked.items()]
-        listed = '\n'.join(f'- `{c["key"]}`: {t(c["status"])}: '
-                           + ' '.join(c['reason'].split()) for c in closed)
-        left = [f['key'] for f in state.open if f['key'] not in asked]
-        records = [('finding', {'closed': closed})]
-        if left:
-            return trace('closed', t('closed_left', listed=listed,
-                                     left=', '.join(f'`{key}`' for key in left),
-                                     label=lb.needs_operator),
-                         records=records, head=pr.head_sha)
-        trace('closed', t('closed_all', listed=listed, review=lb.review),
-              records=records, head=pr.head_sha)
-        self.gh.edit_labels(number, add=[lb.review],
-                            remove=sorted(labels & (lb.operator() | {lb.needs_supervisor})))
-
-    def _operator_grant_budget(self, target, number, labels, comments, command, trace, refuse):
-        """Apply the coordinator's ``/devloop grant-budget <reason>`` on issue or PR ``number``
-        in a ``budget`` escalation to the operator (#595, ADR 0002, precision of 2026-11-23):
-        the one extension of the envelope of its story, under the conditions and caps of the
-        supervisor's (``_grant_budget``, #411, ADR 0005, P5-7), whatever ``[delegations]
-        budget`` says. ``refuse(why, resume)`` answers why it does not apply, and the item stays
-        with the operator.
-
-        It applies only when the latest record that put the item there is a ``budget``
-        escalation, in merge mode ``auto`` (as the coordinator's ``capacity``, #611), that
-        records the step of the refused turn with its key, and the story and the agent of that
-        turn (written since #595; an older one is refused); on an issue no merged devloop PR resolved; on the input the escalation recorded (the PR's
-        head, the issue's base and request); and when ``_budget_extension`` grants it now: the
-        story never extended (a second extension stays the operator's), the extension covers
-        the turn, the daily cap of the grants (``max_grants_per_day``) not reached. An issue
-        blocked by an open issue waits, with nothing recorded nor spent. Granted, as
-        ``_grant_budget``: the journal first, then the records and the labels
-        (``_finish_extension``), the operator labels removed."""
-        lb, t = self.cfg.labels, self._texts()
-        is_pr = isinstance(target, PullRequest)
-        anchor = command['anchor']
-        record, by = anchor['record'], command['by']
-        if not (anchor['kind'] == 'notice' and record.get('event') == 'escalation'
-                and record.get('class') == BUDGET):
-            return refuse(t('grant_budget_class', command=GRANT_BUDGET, budget=BUDGET,
-                            grantable=BUDGET_GRANTABLE))
-        if self.cfg.merge.mode != 'auto':
-            return refuse(t('not_auto', mode=self.cfg.merge.mode))
-        fields = budget_fields(record)
-        if not self._retryable(record, is_pr) or not all(k in fields for k in ('story', 'agent')):
-            return refuse(t('old_budget_escalation'))
-        merged = [] if is_pr else self._merged_prs(number)
-        if merged:
-            return refuse(t('merged_why', merged=', '.join(f'#{m["number"]}' for m in merged)),
-                          t('merged_resume'))
-        key = record['key']
-        current = self._current_key(number, key, target if is_pr else None)
-        if current != key:
-            changed = [k for k in sorted(current) if current[k] != key.get(k)]
-            return refuse(t('superseded_grant', changed=', '.join(f'`{k}`' for k in changed)),
-                          resume_text(self.cfg.language))
-        # The kind of the refused turn, or its step, as for the supervisor's (``_budget_grant``).
-        found, why = self._budget_extension(target.issue if is_pr else number,
-                                            fields.get('kind') or record['step'], fields['agent'])
-        if found is None:
-            return refuse(t('not_granted', why=why))
-        story, extension = found['story'], found['extension']
-        if story != fields['story']:
-            return refuse(t('other_story', story=story, expected=fields['story']))
-        if not is_pr and self._issue_blocked(number):
-            return None
-        rules = self.cfg.delegations
-        daily, problem = self.ledger.journal.extend(story, extension, number, command['comment'],
-                                                    by, rules.max_grants_per_day,
-                                                    reason=command['reason'] or '')
-        if problem == 'spent':
-            return refuse(t('story_spent_operator', story=story))
-        if problem == 'lapsed':
-            return refuse(t('lapsed_operator'))
-        if problem:
-            return refuse(t('daily_reached', cap=rules.max_grants_per_day))
-        return self._finish_extension(number, is_pr, comments, record, command, trace,
-                                      {'story': story, 'extension': extension}, daily,
-                                      remove=sorted(labels & (lb.operator()
-                                                              | {lb.needs_supervisor})))
-
     def _operator_grant_round(self, target, number, labels, fresh, comments, command, trace,
                               refuse):
         """Apply a trusted user's ``/devloop grant-round <reason>`` on PR ``number`` in a
@@ -3021,9 +2684,7 @@ class SupervisionMixin:
         It applies only when the latest record that put the PR there is a ``round_limit``
         escalation (any other class, or none, is refused) and only on the head that escalation
         recorded: a head moved since, or an escalation written before #553 that records none,
-        is refused. From the coordinator's identity (#528) at most
-        ``MAX_COORDINATOR_OPERATOR_ROUNDS`` such rounds per PR, whoever granted the others:
-        any further one stays the operator's.
+        is refused.
 
         Granted, it is recorded as a round of the delegation: a ``grant`` in the journal of the
         turns first (``operator_grant``, outside the daily cap; without a journal it does not
@@ -3044,11 +2705,7 @@ class SupervisionMixin:
             return refuse(t('no_head'), resume_)
         if head != record['head']:
             return refuse(t('head_moved'), resume_)
-        coordinator = self._is_coordinator(by)
         before = self._granted_rounds(comments, operator=True)
-        if coordinator and before >= MAX_COORDINATOR_OPERATOR_ROUNDS:
-            return refuse(t('coordinator_rounds', before=before,
-                            max=MAX_COORDINATOR_OPERATOR_ROUNDS), resume_)
         journal = getattr(self.ledger, 'journal', None)
         if journal is None:
             return refuse(t('no_journal'), resume_)
@@ -3059,9 +2716,6 @@ class SupervisionMixin:
             return refuse(t('journal_failed'), resume_)
         granted = before + 1
         figures = {'head': head, 'granted': granted, 'operator': True}
-        if coordinator:
-            figures.update(role=COORDINATOR, cap=MAX_COORDINATOR_OPERATOR_ROUNDS,
-                           left=MAX_COORDINATOR_OPERATOR_ROUNDS - granted)
         total = self._granted_rounds(comments) + 1
         limit = self.cfg.max_review_rounds + total
         resume = record.get('resume')
@@ -3100,19 +2754,17 @@ class SupervisionMixin:
               hash=record['hash'])
         self.gh.edit_labels(number, remove=self._decided_labels(labels, operator))
 
-    def _decide(self, number, labels, comments, trace, text, operator=False, coordinator=False):
+    def _decide(self, number, labels, comments, trace, text, operator=False):
         """Record the supervisor's decision ``text`` on the gaps of the latest readiness check
         of issue ``number`` (#258), under the conditions of ``_accept_defaults``: the supervisor
         may accept some defaults and replace others. The dispatcher's record carries the text
         and the gaps it answers, and counts as a trusted comment: ``agent:needs-supervisor``
         goes, and the readiness check runs again with the decision as context. The supervisor's
         own comment never reaches a prompt: only this record does. ``operator``: as for
-        ``_accept_defaults`` (#321). ``coordinator``: the command is the coordinator's (#528),
-        refused on an issue whose check declares the trust policy touched
-        (``_decidable_check``)."""
+        ``_accept_defaults`` (#321)."""
         t = self._texts()
         record = self._decidable_check(number, labels, comments, trace, t('decide_refusal'),
-                                       t('decide_what'), operator, coordinator)
+                                       t('decide_what'), operator)
         if record is None:
             return
         gaps = [{'description': g['description'], 'proposed_default': g['proposed_default']}
@@ -3131,8 +2783,7 @@ class SupervisionMixin:
             return [lb.needs_supervisor]
         return sorted(labels & (lb.operator() | {lb.needs_supervisor}))
 
-    def _decidable_check(self, number, labels, comments, trace, refusal, what, operator=False,
-                         coordinator=False):
+    def _decidable_check(self, number, labels, comments, trace, refusal, what, operator=False):
         """The latest readiness check of issue ``number`` when the supervisor may decide its
         gaps (``accept-defaults`` or ``decide``), else None after the refusal is traced: every
         gap ``default_available`` and no split, no ``phase:design`` label, an issue opened by a
@@ -3144,13 +2795,7 @@ class SupervisionMixin:
         answer only, the issue staying in ``agent:needs-operator``; a pair ``(held, how)`` is
         where the answer says the issue stays and how to resume (``_operator_answer``, also for
         a command whose labels were changed by hand, #915), ``agent:needs-operator`` and
-        ``preflight_resume`` otherwise. Every text in the project's language (#633).
-
-        ``coordinator``: a ``decide`` of the coordinator's identity (#528), which decides no gap
-        of the trust policy, of the credentials or of the budget. The last two are never
-        ``default_available`` (the readiness check classifies them as ``operator_decision``,
-        refused above); the first is refused here unless the check declares ``trust_policy``
-        ``none``, and a check that does not declare it is refused too (it fails closed)."""
+        ``preflight_resume`` otherwise. Every text in the project's language (#633)."""
         t = self._texts()
         history = self.gh.issue_history(number)
         records = self._preflight_records(comments)
@@ -3159,9 +2804,7 @@ class SupervisionMixin:
                    else t('not_defaults') if preflight_class(record) != PREFLIGHT_DEFAULT
                    else t('design', label=DESIGN_LABEL) if DESIGN_LABEL in labels
                    else t('issue_author') if not self._devloop_author(history['author'])
-                   else self._untrusted_change(history)
-                   or (t('coordinator_trust')
-                       if coordinator and record.get('trust_policy') != 'none' else None))
+                   else self._untrusted_change(history) or None)
         held, how = (operator if isinstance(operator, tuple)
                      else (t('item_stays', where=t('the_issue'),
                              label=self.cfg.labels.needs_operator),
@@ -3217,7 +2860,7 @@ class SupervisionMixin:
             if self.cfg.merge.mode != 'auto':
                 # Overrides only restrict: without "auto" in [merge] no PR is in "auto".
                 why = f'merge mode is "{self.cfg.merge.mode}", not "auto"'
-            elif not (self._may_hold(login) or self._coordinator_may(login, event)):
+            elif not self._may_hold(login):
                 why = 'the author is neither the supervisor nor a trusted user'
             elif reason is None:
                 why = f'malformed, expected `{HOLD_COMMAND} <reason>`'
@@ -3333,25 +2976,17 @@ class SupervisionMixin:
             since = comments[last + 1:]
             pr.operator_comments = operator_comments(since, self.cfg.trusted_users)
             # The reasons of the rounds granted since then (#881), from the dispatcher's
-            # records, never from the comments of the commands: the supervisor's and the
-            # coordinator's, which ``operator_comments`` leaves out; a trusted user's command
-            # already among those is not repeated.
+            # records, never from the comments of the commands: the supervisor's, which
+            # ``operator_comments`` leaves out; a trusted user's command already among those is
+            # not repeated.
             shown = {c.get('id') for c in pr.operator_comments}
             pr.round_grants = [
                 dict(record, url=comments[position].get('url'))
                 for position, record in self._dispatcher_records(comments, 'supervision')
                 if position > last and record.get('command') == GRANT_ROUND
                 and record.get('outcome') == 'granted' and record.get('comment') not in shown]
-            # So does the supervisor's rereview the dispatcher applied (#491): its record. And
-            # the coordinator's (#528), as a trusted user's: only its request, its text never
-            # reaches a prompt.
+            # So does the supervisor's rereview the dispatcher applied (#491): its record.
             pr.rereview = (any(requests_rereview(c.get('body')) for c in pr.operator_comments)
-                           or any(self._coordinator_may((c.get('author') or {}).get('login'),
-                                                        REREVIEW)
-                                  and not carries_record(c.get('body') or '')
-                                  and (command_line(c.get('body')).split()[:2]
-                                       == REREVIEW_COMMAND.split())
-                                  for c in since)
                            or any(position > last and r.get('command') == REREVIEW
                                   and r.get('outcome') == 'applied' for position, r
                                   in self._dispatcher_records(comments, 'supervision')))
@@ -3536,7 +3171,7 @@ class SupervisionMixin:
                 continue
             login = (comment.get('author') or {}).get('login')
             why = ('the author is neither the supervisor nor a trusted user'
-                   if not (self._may_hold(login) or self._coordinator_may(login, 'fix'))
+                   if not self._may_hold(login)
                    else f'malformed, expected `{FIX_COMMAND}` followed by the request'
                    if not request
                    else f'a fix asked with `{FIX_COMMAND}` already ran on head '
@@ -3546,7 +3181,7 @@ class SupervisionMixin:
                 self.log(f'  PR #{pr.number}: ignored `{FIX_COMMAND}` by {login}: {why}')
                 if (request and pr.head_sha in ran and isinstance(ident, int)
                         and not isinstance(ident, bool) and ident not in answered
-                        and (self._may_hold(login) or self._coordinator_may(login, 'fix'))):
+                        and self._may_hold(login)):
                     unanswered.append({'comment': ident, 'by': login})
                 continue
             # ``url``: the permalink of the command for the fix prompt (#506), not recorded.

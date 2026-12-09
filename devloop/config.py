@@ -23,8 +23,8 @@ from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZE
                      ReviewPolicy, model_name, split_model)
 from .testcost import KEYS as TEST_COST_KEYS
 from .testcost import Thresholds
-from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_COORDINATOR_MERGES,
-                          MAX_DAILY_GRANTS, MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS,
+from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_DAILY_GRANTS,
+                          MAX_DELEGATED_MERGES, MAX_GRANTED_ROUNDS,
                           MAX_SUPERVISOR_AUTHORIZATIONS, RAISE_MAX_DAYS, RAISE_MAX_FACTOR, raise_problem, raised_cap,
                           until_epoch)
 from .unavailability import delimited
@@ -452,22 +452,18 @@ SUPERVISOR_KEYS = ('name', 'kind', 'provider', 'model')
 class CoordinatorActor:
     """``[roles.coordinator]`` (ADR 0002, precision of 2026-11-22, #528): the coordinator actor,
     such as ``claude-coordinator``. devloop does not run it, so it is not in ``[agents]``; it
-    signs with the role app ``[apps.coordinator]``, which no agent declares, and its commands
-    count only within the closed perimeter of ``supervision.COORDINATOR_DELEGATED``. ``kind``,
-    ``provider`` and ``model`` say which agent runs it. ``max_merges_per_day``: the daily cap of
-    its reserved merges (#529), optional, from 0 to the cap of the code
-    (``supervision.MAX_COORDINATOR_MERGES``), which it may only lower."""
+    signs with the role app ``[apps.coordinator]``, which no agent declares. ``kind``,
+    ``provider`` and ``model`` say which agent runs it. The perimeter of its commands and its
+    reserved merges, with their cap ``max_merges_per_day``, are removed (ADR 0013, step 5,
+    #964)."""
     name: str
     kind: str
     provider: str
     model: str
-    max_merges_per_day: int = MAX_COORDINATOR_MERGES
 
 
-# The keys of the ``[roles.coordinator]`` table: those of the supervisor actor, all required,
-# and the optional cap of its reserved merges (#529).
+# The keys of the ``[roles.coordinator]`` table: those of the supervisor actor, all required.
 COORDINATOR_KEYS = SUPERVISOR_KEYS
-COORDINATOR_OPTIONAL = ('max_merges_per_day',)
 
 
 # The roles of a turn in the budget envelope (#365): the kinds of the turns charged to a story.
@@ -821,8 +817,8 @@ class Config:
     # The three agents of the conclave on a block (#141), the agent that stopped among them, or
     # () when it is disabled.
     conclave: tuple = ()
-    # How long a conclave waits for the coordinator's substitute vote in place of an unavailable
-    # member (#605), in seconds from the first unavailability; only with ``[roles.coordinator]``.
+    # How long a conclave waits for the operator's substitute vote in place of an unavailable
+    # member (#605, #945), in seconds from the first unavailability.
     conclave_substitute_timeout_seconds: int = 7200
     max_open_prs: int = 2
     # Open devloop PRs waiting for a person (``dispatcher.parked``, #199): they do not take the
@@ -2296,23 +2292,17 @@ def parse_coordinator(roles, agents):
     """The coordinator actor of ``[roles.coordinator]`` (#528), or None without it (off by
     default, D10). Only a table, with the keys of ``COORDINATOR_KEYS``: ``name`` names agent and
     role in full (``<kind>-coordinator``) and is not a key of ``[agents]``, since devloop does
-    not run it. ``max_merges_per_day`` (#529), optional, may only lower
-    ``MAX_COORDINATOR_MERGES``."""
+    not run it."""
     if 'coordinator' not in roles:
         return None
     value = roles['coordinator']
     where = 'roles.coordinator'
     if not isinstance(value, dict):
         raise ConfigError(f'{where}: expected a table')
-    unknown = sorted(set(value) - set(COORDINATOR_KEYS) - set(COORDINATOR_OPTIONAL))
+    unknown = sorted(set(value) - set(COORDINATOR_KEYS))
     if unknown:
         raise ConfigError(f'{where}: unknown key {unknown[0]!r}')
     name, kind, provider, model = (_require(value, key, str, where) for key in COORDINATOR_KEYS)
-    cap = value.get('max_merges_per_day', MAX_COORDINATOR_MERGES)
-    if not isinstance(cap, int) or isinstance(cap, bool) or not 0 <= cap <= MAX_COORDINATOR_MERGES:
-        raise ConfigError(f'{where}.max_merges_per_day: expected a whole number from 0 to '
-                          f'{MAX_COORDINATOR_MERGES}, the cap of the code, which the '
-                          'configuration may only lower')
     if kind not in AGENT_KINDS:
         raise ConfigError(f'{where}.kind: must be one of {AGENT_KINDS}')
     if name != f'{kind}-coordinator':
@@ -2324,8 +2314,7 @@ def parse_coordinator(roles, agents):
     for key, text in (('provider', provider), ('model', model)):
         if not text.strip():
             raise ConfigError(f'{where}.{key}: must not be empty')
-    return CoordinatorActor(name=name, kind=kind, provider=provider, model=model,
-                            max_merges_per_day=cap)
+    return CoordinatorActor(name=name, kind=kind, provider=provider, model=model)
 
 
 def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
