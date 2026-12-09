@@ -10,6 +10,7 @@ operator. The escalation of a reviewer's
 without a request for a new review, says that ``/devloop rereview`` is missing.
 """
 
+import dataclasses
 import unittest
 
 from devloop import commandform, markdown, operatorstep
@@ -18,7 +19,7 @@ from devloop.context import REREVIEW_COMMAND, requests_rereview
 from devloop.journal import reconcile_command
 from devloop.planning import Action, Snapshot, plan
 from devloop.review import finding_commands
-from test_devloop import CFG, norm, pr, raw_review
+from test_devloop import CFG, REV, norm, pr, raw_review
 from test_devloop_fix_command import REV_NAME, Case, header
 from test_devloop_merge import AUTO, SUPERVISOR_LOGIN, records
 import test_devloop_journal as journal_tests
@@ -531,6 +532,37 @@ class IssueTests(supervision_tests.Case):
         self.assertEqual(self.tick(d), [(ANSWER, 7)])
         self.assertEqual(self.answers(), [{'comments': [first, second]}])
         self.assertEqual(self.gh.labels[7], {ISSUE_READY, SUPER})
+
+    def test_the_answer_spends_no_recheck_and_leaves_the_block_to_the_check(self):
+        # A command almost in its form and a `/devloop recheck` in the same tick: the answer,
+        # published before the check, neither spends the request nor takes the block from the
+        # check, whose positive outcome lifts it (#968).
+        cfg = dataclasses.replace(supervision_tests.STRICT, preflight=REV)
+        d = self.make(cfg, checked(False, [gap('default_available', 'JSON')]), has_pr=False)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY, supervision_tests.HUMAN})
+        self.gh.say(7, 'brushtyler', '/devloop decide: usa YAML')
+        self.gh.say(7, 'brushtyler', '/devloop recheck')
+        self.runner.outputs.append(checked(True))
+        self.assertEqual(self.tick(d), [(ANSWER, 7), ('preflight', 7)])
+        self.assertEqual(len(self.answers()), 1)
+        self.assertTrue(self.gh.records(7, 'preflight')[-1]['ready'])
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY})
+        self.assertEqual([a.kind for a in plan(d.snapshot(), cfg)], ['implement'])
+
+    def test_the_answer_leaves_a_recheck_written_after_it_pending(self):
+        # The answer comes first, the request after it: the request still starts a check, and
+        # the answer once published keeps the block the check's.
+        cfg = dataclasses.replace(supervision_tests.STRICT, preflight=REV)
+        d = self.make(cfg, checked(False, [gap('default_available', 'JSON')]), has_pr=False)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.gh.say(7, 'brushtyler', '/devloop decide: usa YAML')
+        self.assertEqual(self.tick(d), [(ANSWER, 7)])
+        self.assertTrue(d._preflight_view(7, self.gh.labels[7])['owned'])
+        self.gh.say(7, 'brushtyler', '/devloop recheck')
+        self.runner.outputs.append(checked(True))
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY})
 
     def test_the_forms_of_an_issue(self):
         user, supervisor = commandform.issue_forms(), commandform.issue_forms(supervisor=True)
