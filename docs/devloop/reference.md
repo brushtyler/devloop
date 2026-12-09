@@ -2800,8 +2800,8 @@ body published. It covers every visible text: the output of the tests in a `host
 | On the host | In the published text |
 |---|---|
 | the `state_dir`, worktrees included | `$STATE_DIR`, e.g. `$STATE_DIR/worktrees/issue-570` |
-| the key_dirs | `$DEVLOOP_KEY_DIR`, `$SUPERVISOR_KEY_DIR`, `$COORDINATOR_KEY_DIR` |
-| the homes of the roles' users | `$DEVLOOP_HOME`, `$AGENT_HOME`, `$SUPERVISOR_HOME`, `$COORDINATOR_HOME` |
+| the key_dirs | `$DEVLOOP_KEY_DIR`, `$SUPERVISOR_KEY_DIR` |
+| the homes of the roles' users | `$DEVLOOP_HOME`, `$AGENT_HOME`, `$SUPERVISOR_HOME` |
 | the other directories and files of ops | `$COORDINATION_DIR`, `$SUDOERS_FILE`, `$SYSTEMD_DIR`, ... |
 | a role's user, standing alone | `<DEVLOOP_USER>`, `<AGENT_USER>`, ... |
 | the name of the service, alone or in a path or a unit | `$SERVICE_NAME`, e.g. `$SYSTEMD_DIR/$SERVICE_NAME.service` |
@@ -3691,7 +3691,7 @@ DEVLOOP_APP_KEY_DIR=<its key_dir> python3 scripts/control-plane-token.py --state
 - `--check` reads the permissions of the app's installation on the project's `repo`
   (`GET /repos/{repo}/installation` with the app's JWT, `AppAuth.installation_permissions` of
   `devloop/apps.py`) and compares them with `default_permissions` of the role's manifest,
-  `ops/github/apps/supervisor.json` or `coordinator.json` of the clone it runs from. It mints no
+  `ops/github/apps/supervisor.json` of the clone it runs from. It mints no
   installation token, prints none and runs no command; it takes only `--state-dir` beside it
   (no `--perm`, no command).
 - A permission of the manifest missing on the installation, or there at a lower level (not
@@ -3701,10 +3701,11 @@ DEVLOOP_APP_KEY_DIR=<its key_dir> python3 scripts/control-plane-token.py --state
   the script asks GitHub for the repository without credentials (`GET /repos/{repo}`), and its
   absence is a warning for a public repository, an error for a private one (or when GitHub does
   not answer). It exits with 1 on an error, with 0 otherwise.
-- `ops/host/check-host.sh` runs it for the supervisor and, when the project has it, for the
-  coordinator, when the overlay declares the role's app (`[apps.supervisor]`,
-  `[apps.coordinator]`): as the role's user, with its key_dir, from the clone the role takes its
-  tokens from (the source's clone, with `SOURCE_REPO`). `--no-apps` and `--read-only` skip it, as
+- `ops/host/check-host.sh` runs it for the supervisor, when the overlay declares its app
+  (`[apps.supervisor]`): as the role's user, with its key_dir, from the clone the role takes its
+  tokens from (the source's clone, with `SOURCE_REPO`). An overlay that still declares the
+  retired coordinator (`[apps.coordinator]`) is an error of `check-host.sh`, with no check of
+  its app (#966). `--no-apps` and `--read-only` skip it, as
   `devloop apps`; a token script without `--check` is a warning
   ([ops/README.md](../../ops/README.md#8-verifica)).
 

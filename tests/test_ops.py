@@ -2584,6 +2584,40 @@ class CoordinatorGuideTests(unittest.TestCase):
                      'sudoers-coordinator', 'coordinator-wait.sh'):
             self.assertNotIn(gone, section)
 
+    # The parameters that ops/lib.sh no longer sets (#966).
+    GONE_PARAMS = ('COORDINATOR_KEY_DIR', 'COORDINATOR_HOME', 'COORDINATOR_CLONE',
+                   'COORDINATOR_SUDOERS_FILE', 'COORDINATOR_SOURCE_CLONE', 'COORDINATOR_KEYS')
+
+    def test_no_part_of_the_ops_guide_still_uses_it(self):
+        # Finding 4/agy-reviewer/R4-2 of #981: the whole guide, not only step 10, has no
+        # instruction for the retired scripts, options and parameters.
+        text = ' '.join((OPS / 'README.md').read_text(encoding='utf-8').split())
+        for gone in ('setup-coordinator.sh', 'coordinator-wait.sh', 'coordinator-token.py',
+                     'sudoers-coordinator', 'coordinator.json', '--coordinator',
+                     'start-role.sh coordinator', 'start-role.sh --params ops/params.env coordinator',
+                     *self.GONE_PARAMS):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, text)
+        lib = (OPS / 'lib.sh').read_text(encoding='utf-8')
+        for name in self.GONE_PARAMS:
+            with self.subTest(param=name):
+                self.assertNotIn(f'{name}:=', lib)
+
+    def test_the_reference_no_longer_checks_or_redacts_it(self):
+        # Finding 4/agy-reviewer/R4-1 of #981: "The permissions of the role apps" and "Host
+        # details in the published texts" of the reference follow check-host.sh and ops/lib.sh.
+        text = (ROOT / 'docs/devloop/reference.md').read_text(encoding='utf-8')
+        start = text.index('\n### The permissions of the role apps\n')
+        section = ' '.join(text[start:text.index('\n### ', start + 1)].split())
+        self.assertNotIn('coordinator.json', section)
+        self.assertNotIn('`[apps.supervisor]`, `[apps.coordinator]`', section)
+        self.assertIn('runs it for the supervisor, when the overlay declares its app', section)
+        start = text.index('\n### Host details in the published texts\n')
+        section = text[start:text.index('\n### ', start + 1)]
+        for name in ('$COORDINATOR_KEY_DIR', '$COORDINATOR_HOME'):
+            with self.subTest(name=name):
+                self.assertNotIn(name, section)
+
 
 class ManifestTests(unittest.TestCase):
     """The manifests of ops/github/apps cover what devloop/apps.py asks for each role."""

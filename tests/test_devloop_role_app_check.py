@@ -332,7 +332,7 @@ class DocumentationTests(unittest.TestCase):
         ), issues=(726,))
         apps_step = docs.plan_section('ops/README.md', '### 2. GitHub App')
         docs.assert_documented(self, apps_step, phrases=(
-            '`--check` dei loro script dei token',
+            '`--check` del suo script dei token',
             "legge i permessi dell'installazione e li confronta con il manifest",
         ), issues=(726,))
 
