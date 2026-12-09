@@ -168,7 +168,7 @@ sorveglia ciascuno e cosa fa all'avvio:
   segnalazioni), ciascuna con il ruolo, il progetto e l'issue o la PR a cui si riferisce. Ci
   scrive il coordinatore; il supervisore solo quando scrive all'operatore direttamente (il
   coordinatore non ha letto un suo messaggio da 15 minuti, o un'emergenza di sicurezza); il
-  watchdog dei ruoli il suo avviso all'operatore, con il coordinatore fermo (#744). La legge
+  watchdog dei ruoli il suo avviso all'operatore, con il supervisore fermo (#744, #967). La legge
   solo l'operatore, dalla sua shell come root, che sposta i messaggi letti in `to-operator/done/`
   o li rimuove: `sudo bash <copia di root>/host/mailbox.sh read` li stampa e li sposta subito;
   nessun ruolo la legge (lo script rifiuta `list`, `show` e `read` di `to-operator/` a chi non è
@@ -188,9 +188,9 @@ sorveglia ciascuno e cosa fa all'avvio:
   state_dir (#683, "Il flusso degli eventi" qui sotto); i risvegli lo leggono come utente del
   ruolo, con un'ACL di sola lettura, senza eseguire `devloop watch`;
 - **il watchdog dei ruoli** (#602): il timer `devloop-role-watchdog@<progetto>`, ogni 5 minuti,
-  controlla i battiti e dice nella casella quando un ruolo è fermo, e all'operatore, in
-  `to-operator/` e con `devloop notify`, quando lo è il coordinatore (passo 10, "Watchdog dei
-  ruoli");
+  controlla il battito del supervisore e, quando è fermo, lo dice all'operatore, in
+  `to-operator/` e con `devloop notify`, e nella casella del supervisore (#967; passo 10,
+  "Watchdog dei ruoli");
 - **il riposo** (#684): a coda vuota un ruolo entra in riposo e non batte; lo sveglia la
   sentinella `devloop-role-sentinel@<progetto>`, e il loop non avvia lavoro nuovo finché un ruolo
   riposa (passo 10, "Il riposo dei ruoli");
@@ -1493,23 +1493,24 @@ ruolo il comando di risveglio suo e dell'altro.
 systemd per progetto, `devloop-role-watchdog@<progetto>.timer` (`_default` senza `PROJECT`, che
 non coincide con nessun progetto), avvia ogni 5 minuti
 `devloop-role-watchdog@<progetto>.service`, che esegue `role-watchdog.sh` dalla copia di root `WATCHDOG_OPS_DIR` (`/usr/local/lib/devloop-role-watchdog`; con `PROJECT`,
-`-<progetto>`) con i parametri del progetto copiati lì. Un ruolo è fermo se il suo battito manca o
-è più vecchio di due periodi (quello scritto nel battito):
+`-<progetto>`) con i parametri del progetto copiati lì. Controlla il solo supervisore (#967: il
+coordinatore è ritirato, e il watchdog non lo controlla né gli scrive più, anche se il file dei
+ruoli accesi lo dice ancora acceso). Il supervisore è fermo se il suo battito manca o è più
+vecchio di due periodi (quello scritto nel battito), o a riposo con un'anomalia; allora nessun
+altro ruolo lo gestisce, e il watchdog manda un avviso all'operatore e lascia un messaggio in
+`to-supervisor/`, per quando riparte (il suo runbook, "Stopped roles").
 
-- supervisore fermo: un messaggio in `to-coordinator/`, nessun avviso all'operatore (il
-  coordinatore attivo lo gestisce dal suo runbook, "Stopped roles");
-- coordinatore fermo: un messaggio in `to-supervisor/` e un avviso all'operatore;
-- entrambi fermi: un avviso all'operatore e un messaggio in entrambe le caselle.
-
-Ogni avviso nomina il progetto, e lo stesso messaggio non si ripete finché lo stato non cambia (lo
-stato sta in `/var/lib/devloop-role-watchdog/<progetto>`, `StateDirectory=`). **L'avviso
+L'avviso nomina il progetto, e lo stesso messaggio non si ripete finché lo stato non cambia (lo
+stato sta in `/var/lib/devloop-role-watchdog/<progetto>`, `StateDirectory=`; la parte del
+coordinatore di uno stato salvato prima di #967 non conta più). **L'avviso
 all'operatore** (#744) va, una volta per cambio di stato, in `to-operator/` della casella (#663,
 che l'operatore e l'agent dell'host leggono come root, `mailbox.sh read`; e una volta al primo
-controllo con un coordinatore già fermo per il watchdog di prima di #744) e nel journal
+controllo con il supervisore già fermo per il watchdog di prima di #744, o di prima di #967, che
+lo diceva al solo coordinatore) e nel journal
 (`journalctl -u devloop-role-watchdog@<progetto>`, le righe `avviso all'operatore:`); e, con
 `[notify]` nell'overlay, con `devloop notify` del progetto, ripetuto a ogni intervallo di
-`[notify]` (900 secondi per default) finché il coordinatore resta fermo. Il watchdog non ha chiavi
-né token e non legge l'overlay: finché il coordinatore è fermo o in anomalia tiene l'avviso nel
+`[notify]` (900 secondi per default) finché il supervisore resta fermo. Il watchdog non ha chiavi
+né token e non legge l'overlay: finché il supervisore è fermo o in anomalia tiene l'avviso nel
 suo stato (il file `operator`, "<da quando> <testo>"), e lo toglie quando non lo è più. Dopo ogni
 controllo riuscito l'`OnSuccess=` avvia `devloop-role-watchdog-notify@<progetto>.service`, che
 come root esegue `devloop --project <progetto> watchdog alarm` (il comando `devloop` dell'host):
@@ -1519,16 +1520,19 @@ legge solo quel file, del watchdog, aperto senza seguire link e controllato sul 
 scrive nel suo journal (`journalctl -u devloop-role-watchdog-notify@<progetto>`) che l'avviso è
 solo in `to-operator/` e nel journal del watchdog. Il testo è quello dei messaggi ai ruoli, senza
 altri dettagli dell'host. Su un host già attivo:
-[host/migrate.md](host/migrate.md#avviso-alloperatore-del-watchdog-dei-ruoli-744). Il timer rileva e non agisce: non ha chiavi GitHub e non avvia né ferma
+[host/migrate.md](host/migrate.md#avviso-alloperatore-del-watchdog-dei-ruoli-744), e per il
+watchdog del solo supervisore
+[host/migrate.md](host/migrate.md#il-watchdog-del-solo-supervisore-967). Il timer rileva e non agisce: non ha chiavi GitHub e non avvia né ferma
 nulla. Un controllo che fallisce (un battito che non si legge, un messaggio che non si scrive)
 attiva l'`OnFailure=`, `devloop-role-watchdog-failed@<progetto>.service`, che lo scrive una volta
-in entrambe le caselle.
+in `to-supervisor/` (in `to-operator/` con il supervisore spento o non noto).
 
 L'unità gira come `WATCHDOG_USER` (`role-watchdog`; con `PROJECT`, `role-watchdog-<progetto>`), un
 utente di sistema senza home né shell, **uno per progetto**, che **non** è nel gruppo dei ruoli:
 entra solo nella casella del suo progetto, con le ACL che mettono gli script di setup (`--x` su
 `COORDINATION_DIR`, `heartbeat/` e `rest/`, `rwx` su `to-supervisor/` e `to-coordinator/`, che
-fino al #684 erano `-wx`, e `-wx` su `to-operator/`, dal #744, senza elencarla), e scrive solo
+fino al #684 erano `-wx`, e `-wx` su `to-operator/`, dal #744, senza elencarla; da #967 non
+scrive più in `to-coordinator/`, la cui ACL si toglie con la casella), e scrive solo
 lì (`ReadWritePaths=`, con `ProtectSystem=strict`). Così le istanze di due progetti sullo stesso
 host non leggono la casella dell'altro. `setup-supervisor.sh` installa le quattro unità template
 in `SYSTEMD_DIR` (una volta per host) e, quando il progetto ha ruoli da sorvegliare (il
@@ -1549,12 +1553,11 @@ scrive al suo avvio e `setup-supervisor.sh` scrive dall'overlay, atomicamente, q
 dell'installazione**, mai dei ruoli spenti: il controllo del watchdog fallisce, e la sentinella
 esce con 1. Di un ruolo spento non valutano niente e non gli scrivono niente: lo dicono una volta
 nel journal, una riga `informazione: … è spento`; il suo stato di riposo, che `devloop run` non
-conta più, resta dov'è. Con un solo ruolo acceso, fermo o in anomalia, nessun altro ruolo lo
-gestisce: l'avviso va all'operatore come per il coordinatore fermo (`to-operator/`, il journal,
-`devloop notify`), e il messaggio solo nella casella di quel ruolo. Il fallimento del watchdog va
-nelle caselle dei ruoli accesi all'ultimo controllo riuscito (il watchdog ne tiene la lista nel suo
-stato, il file `roles`: l'unità `-failed@` non legge le home), o in `to-operator/` senza un ruolo
-acceso noto. `start-role.sh` non avvia il coordinatore, e `check-host.sh` non ne verifica
+conta più, resta dov'è. Il watchdog guarda il solo flag del supervisore (#967). Il supervisore
+acceso, fermo o in anomalia: l'avviso va all'operatore (`to-operator/`, il journal, `devloop
+notify`), e il messaggio in `to-supervisor/`. Il fallimento del watchdog va in `to-supervisor/`
+con il supervisore acceso all'ultimo controllo riuscito (il watchdog ne tiene la lista nel suo
+stato, il file `roles`: l'unità `-failed@` non legge le home), o in `to-operator/` senza. `start-role.sh` non avvia il coordinatore, e `check-host.sh` non ne verifica
 utente, chiave, sudoers, clone, copia, app né sessione: un overlay che lo dichiara ancora è un
 suo errore (passo 8). Con il watchdog, verifica che il file `roles` ci sia e dica i ruoli
 dell'overlay. Il watchdog e la sentinella non richiedono il coordinatore: `setup-supervisor.sh`

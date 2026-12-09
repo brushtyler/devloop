@@ -3240,13 +3240,14 @@ so the phone is never a channel of commands.
   Telegram with `sudo -u <devloop user> <launcher> notify --key <role>:<topic> "<message>"`: one
   bot, whose token only devloop's user reads, and the interval and the deduplication of devloop
   (choice N2 (a) of the operator, #593); their sudoers allow `notify` and its arguments.
-- **The watchdog of the roles.** With the coordinator stopped, alone or with the supervisor, the
+- **The watchdog of the roles.** With the supervisor stopped, or at rest with an anomaly, the
   watchdog writes its notice to the operator in `to-operator/` of the mailbox and in its journal,
-  once per change of state (#744). It has no key nor token: a unit of root started after each of
+  once per change of state (#744); since #967 it watches the supervisor alone, the coordinator
+  being retired. It has no key nor token: a unit of root started after each of
   its checks, `devloop-role-watchdog-notify@<project>`, passes the notice to `devloop notify`
   through the devloop command of the host, with a key of its own
   (`roles-stopped:<project>:<since>`), so that the notice comes again at each interval while the
-  coordinator stays stopped. Without `[notify]` that unit writes in its journal that the notice
+  supervisor stays stopped. Without `[notify]` that unit writes in its journal that the notice
   is only in `to-operator/` and in the journal of the watchdog
   ([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo), "Watchdog dei ruoli").
 
