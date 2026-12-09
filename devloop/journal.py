@@ -54,6 +54,12 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   its author (``by``) and the ``head`` it merges. It is written before the merge, once every
   condition holds, and the delegated merges of a UTC day count against their own daily cap,
   never against the one of the ``grant`` events.
+- ``control_plane_unblock``: an unblock of the app of the control plane (#953, ADR 0013, point
+  3), its ``/devloop retry <reason>`` on a technical escalation to the operator: the
+  ``command``, the issue or PR ``number``, the ``comment`` of the command and its author
+  (``by``). It is written before the step runs again, once every other condition holds, and
+  the unblocks count against two caps common to every unblock of the app: per issue or PR, on
+  every day, and per project per UTC day.
 - ``coordinator_merge``: a reserved merge of the coordinator (#529), written before its
   perimeter and its reserved merges were removed (ADR 0013, step 5, #964): devloop no longer
   writes nor counts it.
@@ -174,6 +180,8 @@ AUTHORIZATION = 'supervisor_authorization'
 CONFIG = 'config'  # the configuration read at a start or a reload (ADR 0006, T1)
 AGENT_DEFAULT = 'agent_default'  # a change of a runtime default of the project (ADR 0012, P12-5)
 FINAL_CI = 'final_ci'  # the intent of a dispatch of the final part of the CI (#882)
+# An unblock of the app of the control plane (#953, ADR 0013, point 3), for its two caps.
+UNBLOCK = 'control_plane_unblock'
 CONFIG_HASHES = ('overlay', 'project', 'effective')
 # A turn's id: its sequence (or, for a legacy one, its number) and 8 hex digits that differ
 # between journals, so that a command written for the turns of a journal since lost never
@@ -1114,6 +1122,59 @@ class TurnJournal:
                 return None
             self._append(AUTHORIZATION, {'number': number, 'hash': digest, 'by': by})
             return done + 1, True
+
+    def unblocks(self, number=None, day=None):
+        """The unblocks of the app of the control plane recorded (#953), one per command
+        comment, oldest first: of issue or PR ``number`` on every day, or of the UTC ``day``
+        (``YYYY-MM-DD``) on every item, or of both; every one without either."""
+        with self._lock:
+            self._load()
+            return [d for d in self._unblocks().values()
+                    if (number is None or d.get('number') == number)
+                    and (day is None or str(d.get('at', ''))[:10] == day)]
+
+    def _unblocks(self):
+        """The unblocks by command comment, the first of each (under the lock)."""
+        found = {}
+        for e in self._events:
+            if e['event'] == UNBLOCK:
+                found.setdefault(e['data'].get('comment'), e['data'])
+        return found
+
+    def unblock(self, command, number, comment, by, per_pr, per_day):
+        """Record the unblock ``command`` (``retry``) of the app of the control plane, ``by``, on
+        issue or PR ``number`` by the command of comment ``comment`` (#953, ADR 0013, point 3),
+        before it applies, within its two caps: ``per_pr`` unblocks of the same issue or PR on
+        every day, ``per_day`` of the project on the UTC day. Both are checked and the unblock
+        recorded in one step under the journal's lock, as ``grant``, so that two commands
+        applied together never pass them.
+
+        Returns ``(over, on_item, today)``: ``over`` None when it is recorded (or was already,
+        for the same comment, which is neither recorded nor counted twice), else the cap the
+        others already reached, ``'pr'`` or ``'day'``, and nothing is recorded; ``on_item`` and
+        ``today`` the unblocks of the item and of the day, this one included when recorded.
+        Raises ``JournalError`` if it cannot be written, and then the unblock does not
+        apply."""
+        if self.read_only:
+            raise JournalError(f'{self.path}: read-only journal: no unblock is recorded in it')
+        with self._lock:
+            self._load()
+            day = self._now()[:10]
+            done = self._unblocks()
+            mine = comment in done
+            others = {c: d for c, d in done.items() if c != comment}
+            on_item = sum(1 for d in others.values() if d.get('number') == number)
+            today = sum(1 for d in others.values() if str(d.get('at', ''))[:10] == day)
+            if mine:
+                same_day = str(done[comment].get('at', ''))[:10] == day
+                return None, on_item + 1, today + (1 if same_day else 0)
+            if on_item >= per_pr:
+                return 'pr', on_item, today
+            if today >= per_day:
+                return 'day', on_item, today
+            self._append(UNBLOCK, {'command': command, 'number': number, 'comment': comment,
+                                   'by': by})
+            return None, on_item + 1, today + 1
 
     def _delegated_merges(self, day):
         found = {}
