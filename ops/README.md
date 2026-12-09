@@ -1340,6 +1340,12 @@ canale. Il canale (un bot Telegram, solo in uscita, con il token in un file 600 
 
 ### 10. Coordinatore (facoltativo)
 
+**Ritirato** (ADR 0013, passo 5, #938): un overlay con `[apps.coordinator]` o
+`[roles.coordinator]` ferma l'avvio di devloop, e il coordinatore non si installa più. Un host che
+lo ha lo toglie con [Il coordinatore tolto (ADR 0013, passo 5,
+#938)](host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938); il resto di questo passo
+descrive il ruolo com'era, finché le issue che seguono #938 non lo tolgono.
+
 Il coordinatore ([ADR 0002](../docs/adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-22-modello-a-quattro-ruoli-524-527))
 ha sull'host **solo lettura**: un utente di sistema suo, `coordinator` (`COORDINATOR_USER`,
 diverso da `devloop`, `devloop-agent` e `supervisor`), con un sudoers di soli comandi di lettura.

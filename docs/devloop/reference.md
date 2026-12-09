@@ -111,11 +111,13 @@ table of the supervisor actor (`name`, `kind`, `provider`, `model`), which signs
 a missing or empty value, a `kind` that is not an agent kind, a `name` other than
 `<kind>-supervisor` or equal to a key of `[agents]`, or no `[apps.supervisor]` stops devloop at
 startup.
-`[roles.coordinator]` (#528, off by default) is the table of the coordinator actor (`name`,
-`kind`, `provider`, `model`, and the optional `max_merges_per_day` of its reserved merges, #529),
-which signs with the role app `[apps.coordinator]`
-([The coordinator app](#the-coordinator-app)); the same invalid values, or no
-`[apps.coordinator]`, stop devloop at startup.
+The coordinator role is retired (ADR 0013, step 5, #938): a local overlay or a project file
+that still has `[roles.coordinator]` or `[apps.coordinator]` stops devloop at startup, and the
+pin too, with `… was removed (ADR 0013, step 5, #938)` and the section of
+[`ops/host/migrate.md`](../../ops/host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938)
+that removes them: a clear error, never a role believed active. The rest of the coordinator
+described here ([The coordinator app](#the-coordinator-app) and the references to it) leaves
+with the issues that follow #938.
 The keys of `[agents]` may name agent and role in full, `<kind>-implementer` or
 `<kind>-reviewer`, with the `app` each signs with, and `[roles.implementers]` maps area labels
 to implementers ([The implementer app and the keys by role](#the-implementer-app-and-the-keys-by-role),
@@ -3504,6 +3506,10 @@ agent's `agent:ready` is no longer admitted, and needs the label again), which s
 rather than widening it.
 
 ### The coordinator app
+
+Retired since #938 (ADR 0013, step 5): an overlay that declares `[apps.coordinator]` or
+`[roles.coordinator]` stops devloop at startup ([Configuration](#configuration)), so what follows
+describes the role as it was, until the issues that follow #938 remove it.
 
 The coordinator is an agent with a role app of its own (#528, the operator's decision recorded
 in the [precision of ADR 0002 of 2026-11-22](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-22-modello-a-quattro-ruoli-524-527)):

@@ -25,6 +25,9 @@ from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_IDS = {'supervisor': 5824243, 'coordinator': 7777777}
+# The roles whose app the overlay may still declare: [apps.coordinator] is refused since #938
+# (ADR 0013, step 5), so the coordinator's script reads no installation.
+CHECKED = ('supervisor',)
 
 
 def script(role):
@@ -148,9 +151,6 @@ class RoleScriptCheckTests(unittest.TestCase):
         self.keys = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.keys)
         overlay = devloop_project.OVERLAY.read_text(encoding='utf-8')
-        if '[apps.coordinator]' not in overlay:
-            overlay += (f'\n[apps.coordinator]\napp_id = {APP_IDS["coordinator"]}\n'
-                        'slug = "brushtyler-devloop-coordinator"\n')
         (self.state / 'config.local.toml').write_text(overlay, encoding='utf-8')
         for role in APP_IDS:
             key = self.keys / f'brushtyler-devloop-{role}.2026-11-27.private-key.pem'
@@ -184,7 +184,7 @@ class RoleScriptCheckTests(unittest.TestCase):
         return code, out.getvalue(), seen
 
     def test_the_installation_with_the_manifest_passes(self):
-        for role in APP_IDS:
+        for role in CHECKED:
             with self.subTest(role=role):
                 code, out, seen = self.run_check(role, manifest(role))
                 self.assertEqual(code, 0, out)
@@ -199,7 +199,7 @@ class RoleScriptCheckTests(unittest.TestCase):
                 self.assertEqual(seen['visibility'], 0)
 
     def test_a_permission_missing_or_not_accepted_fails(self):
-        for role in APP_IDS:
+        for role in CHECKED:
             with self.subTest(role=role):
                 installed = dict(manifest(role), pull_requests='read')
                 code, out, _ = self.run_check(role, installed)
@@ -208,7 +208,7 @@ class RoleScriptCheckTests(unittest.TestCase):
                               'installation: not granted, or not accepted by the owner\n', out)
 
     def test_contents_missing_is_a_warning_for_a_public_repository_only(self):
-        for role in APP_IDS:
+        for role in CHECKED:
             installed = {k: v for k, v in manifest(role).items() if k != 'contents'}
             with self.subTest(role=role, repository='public'):
                 code, out, seen = self.run_check(role, installed, public=True)
@@ -221,7 +221,7 @@ class RoleScriptCheckTests(unittest.TestCase):
                 self.assertIn(f'{role}: error: contents=read of the manifest is missing', out)
 
     def test_a_permission_more_is_a_warning(self):
-        for role in APP_IDS:
+        for role in CHECKED:
             with self.subTest(role=role):
                 code, out, _ = self.run_check(role, dict(manifest(role), contents='write'))
                 self.assertEqual(code, 0, out)
@@ -229,7 +229,7 @@ class RoleScriptCheckTests(unittest.TestCase):
                               'than the manifest (contents=read)\n', out)
 
     def test_an_installation_that_does_not_answer_fails(self):
-        for role in APP_IDS:
+        for role in CHECKED:
             module = script(role)
             out = io.StringIO()
             with self.subTest(role=role), \
@@ -243,12 +243,30 @@ class RoleScriptCheckTests(unittest.TestCase):
                 mint.assert_not_called()
 
     def test_without_the_key_it_stops(self):
-        for role in APP_IDS:
+        for role in CHECKED:
             module = script(role)
             with self.subTest(role=role), tempfile.TemporaryDirectory() as empty, \
                     mock.patch.dict(os.environ, {'DEVLOOP_APP_KEY_DIR': empty}):
                 with self.assertRaisesRegex(SystemExit, f'{role}-token: no private key'):
                     module.main(['--state-dir', str(self.state), '--check'])
+
+    def test_the_overlay_with_the_app_of_the_retired_coordinator_stops_the_check(self):
+        # #938 (ADR 0013, step 5): the check of either script stops on [apps.coordinator],
+        # naming the section of migrate.md, before it reads a key or an installation.
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text(overlay.read_text(encoding='utf-8')
+                           + f'\n[apps.coordinator]\napp_id = {APP_IDS["coordinator"]}\n'
+                           'slug = "brushtyler-devloop-coordinator"\n', encoding='utf-8')
+        for role in APP_IDS:
+            module = script(role)
+            with self.subTest(role=role), \
+                    mock.patch.object(module.AppAuth, 'installation_permissions') as read, \
+                    self.assertRaises(SystemExit) as ctx:
+                module.main(['--state-dir', str(self.state), '--check'], out=io.StringIO())
+            self.assertIn('[apps.coordinator] was removed (ADR 0013, step 5, #938)',
+                          str(ctx.exception))
+            self.assertIn('ops/host/migrate.md', str(ctx.exception))
+            read.assert_not_called()
 
     def test_check_takes_no_command_and_no_permission(self):
         for role in APP_IDS:
