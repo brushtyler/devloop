@@ -3022,7 +3022,9 @@ class DeclarativeFileTests(unittest.TestCase):
         example = (OPS / 'host/config.local.toml.example').read_text()
         # Every commented key and table, uncommented, is accepted by devloop's config.
         active = '\n'.join(line[2:] for line in example.splitlines()
-                           if re.match(r'# (\[[a-z_.]+\]|[a-z_]+ = )', line))
+                           if re.match(r'# (\[[a-z_.-]+\]|[a-z_]+ = )', line))
+        # The table of the app of the control plane (#937), whose name has a hyphen, included.
+        self.assertIn('[apps.control-plane]', active)
         self.assertIn('[merge]', active)
         self.assertEqual(tomllib.loads(example), {})
         with tempfile.TemporaryDirectory() as tmp:
