@@ -565,11 +565,12 @@ decisions reserved to the operator) stay in the templates. Each key is optional:
 | `fix_instructions` | The same, before a fix or a sync |
 | `module_test_cmd` | The command that runs one test module, written with a placeholder name for the module (this repository's: `python3 -m unittest discover -s tests -p 'test_name.py'`): implement, fix and sync ask to run the pertinent modules one at a time with it, and never the full suite (`test_cmd`) |
 | `module_test_helpers` | The directory of the helpers the test modules import, which that command still lets them import (needs `module_test_cmd`) |
-| `[prompts.adr]` `dir`, `decided`, `open_value`, `open_choice` | The preflight's rule on the ADRs: a decision recorded under the heading `decided` of an ADR in `dir` on the base branch is the operator's and not a gap, while a point the ADR leaves open (`open_value`, `open_choice`: the words that mark a value and a choice still open) settles nothing. The four keys go together, and `dir` must be in `[merge] operator_only_paths`: the rule holds only because the operator alone merges that directory |
+| `[prompts.adr]` `dir`, `decided`, `open_value`, `open_choice` | The preflight's rule on the ADRs: a decision recorded under the heading `decided` of an ADR in `dir` on the base branch is the operator's and not a gap, while a point the ADR leaves open (`open_value`, `open_choice`: the words that mark a value and a choice still open) settles nothing. The four keys go together, and `dir` must be in `[merge] operator_only_paths`: the rule holds only because the operator alone merges that directory. The reviewers get the same decisions (#942): the sections under the heading `decided` of each ADR in `dir` that the issue cites by its path, read on the base branch and never in the PR, under "Decisions of the operator in the ADRs the issue cites" ([guide](guide.md#changes-to-the-trust-policy)) |
 
 A key that is missing drops, whole, the sentence that names it: no instruction to read, no
 command for one module (the agent is still told not to run the full suite), no rule on the ADRs
-(the preflight is then stricter: a decision in an ADR does not settle a gap). Every value is one
+(the preflight is then stricter: a decision in an ADR does not settle a gap, and the review
+prompt has no section with the decisions of the ADRs). Every value is one
 line of text, not empty and without spaces around it; a value that is not, an unknown key, an
 incomplete `[prompts.adr]` or a `dir` outside `operator_only_paths` stops devloop at startup.
 `prompts.adr.dir` is also refused under the reserved CLI configuration paths.
