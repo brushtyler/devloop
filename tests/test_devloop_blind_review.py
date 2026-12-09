@@ -5,21 +5,15 @@ reviewer is not the author; the attribution headers and the markers are taken ou
 they pass on (issue, PR description, comments, implementer responses). The originals on GitHub,
 the PR's marker and the selection of the reviewers do not change."""
 
-import sys
 import unittest
-from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
-from devloop import markdown  # noqa: E402
-from devloop.context import format_operator_comments, format_previous_rounds  # noqa: E402
-from devloop.dispatcher import Dispatcher  # noqa: E402
-from helpers.devloop_fakes import FakeGH  # noqa: E402
-from test_devloop import (CFG, FIX_PROFILE, IMPL, META, FakeRunner, FakeWS, norm,  # noqa: E402
+from devloop import markdown
+from devloop.context import format_operator_comments, format_previous_rounds
+from devloop.dispatcher import Dispatcher
+from helpers.devloop_fakes import FakeGH
+from test_devloop import (CFG, FIX_PROFILE, IMPL, META, FakeRunner, FakeWS, norm,
                           pr, raw_review)
-from test_devloop_advisory import ADVISORY_TITLE, Base, answer  # noqa: E402
+from test_devloop_advisory import ADVISORY_TITLE, Base, answer
 
 AGENT = CFG.agent(IMPL)
 # The header devloop publishes the implementer's texts with: bot, version, agent, model, effort.

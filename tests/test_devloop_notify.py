@@ -10,26 +10,21 @@ import dataclasses
 import io
 import json
 import os
-import sys
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
 from unittest import mock
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+import devloop.__main__ as cli
+from devloop import config, notify, runloop
+from devloop.config import ConfigError, NotifyPolicy
+from devloop.dispatcher import Dispatcher
+from devloop.markdown import read_marker, with_mentions, publishable
 
-import devloop.__main__ as cli  # noqa: E402
-from devloop import config, notify, runloop  # noqa: E402
-from devloop.config import ConfigError, NotifyPolicy  # noqa: E402
-from devloop.dispatcher import Dispatcher  # noqa: E402
-from devloop.markdown import read_marker, with_mentions, publishable  # noqa: E402
-
-from helpers import devloop_project  # noqa: E402
-from helpers.devloop_fakes import FakeGH  # noqa: E402
-from test_devloop import CFG, FakeRunner, FakeWS, implemented  # noqa: E402
+from helpers import devloop_project
+from helpers.devloop_fakes import FakeGH
+from test_devloop import CFG, FakeRunner, FakeWS, implemented
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = '123456789:' + 'A' * 35
