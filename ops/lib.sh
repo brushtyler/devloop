@@ -1759,6 +1759,13 @@ ensure_claude_folder_trust() {
 # rimette nel contesto dopo una compattazione, con il runbook.
 ROLE_INSTRUCTIONS_MODEL=host/role-instructions.md
 ROLE_COMPACT_MARK=devloop-role-compact
+# Le righe che il blocco di CLAUDE.local.md del clone aggiunge prima della sua riga di fine quando
+# il clone ha AGENTS.md e non CLAUDE.md: con CLAUDE.local.md Claude Code smette di leggere da sé
+# AGENTS.md, e l'import ve lo rimette (install_role_instructions).
+ROLE_AGENTS_IMPORT='The versioned instructions of the project, which Claude Code no longer loads
+by itself once this file exists, stay in force:
+
+@AGENTS.md'
 
 # role_instructions_text ROLE DIR RUNBOOK (#949): il blocco delle istruzioni persistenti del ruolo
 # ROLE del progetto di REPO, dal modello ROLE_INSTRUCTIONS_MODEL, con la sua directory di lavoro
@@ -1949,7 +1956,10 @@ _role_instructions_put() {
 # - Claude Code: il blocco del ruolo e del progetto in DIR/CLAUDE.local.md, il file locale della
 #   directory di lavoro DIR (il clone), escluso da git con DIR/.git/info/exclude: CLAUDE.md e
 #   AGENTS.md versionati restano come sono; e in HOME/.claude/settings.json l'hook SessionStart con
-#   matcher compact che rimette nel contesto INSTRUCTIONS e RUNBOOK dopo una compattazione;
+#   matcher compact che rimette nel contesto INSTRUCTIONS e RUNBOOK dopo una compattazione. Claude
+#   Code legge da sé AGENTS.md della directory solo se non trova CLAUDE.md né CLAUDE.local.md: se
+#   DIR ha AGENTS.md e non CLAUDE.md (né .claude/CLAUDE.md), il blocco di CLAUDE.local.md lo importa
+#   (ROLE_AGENTS_IMPORT), perché le istruzioni del progetto restino nel contesto;
 # - Codex: lo stesso blocco in HOME/.codex/AGENTS.md, le istruzioni globali della CLI, che si
 #   aggiungono a quelle del progetto: nella directory di lavoro Codex legge un solo file
 #   (AGENTS.md, versionato). Codex non ha un hook di questo tipo: basta il blocco.
@@ -1960,7 +1970,16 @@ install_role_instructions() {
     text=$(role_instructions_text "$role" "$dir" "$runbook") \
         || die "non riesco a comporre $ROLE_INSTRUCTIONS_MODEL"
     if [ -d "$dir" ] || [ "$DRY_RUN" = 1 ]; then
-        _role_instructions_put block "$dir/CLAUDE.local.md" "$key" "$text" "$user" \
+        local claude_text=$text name
+        if [ -e "$dir/AGENTS.md" ] || [ -L "$dir/AGENTS.md" ]; then
+            claude_text=${text%$'\n'*}$'\n\n'$ROLE_AGENTS_IMPORT$'\n'${text##*$'\n'}
+            for name in CLAUDE.md .claude/CLAUDE.md; do
+                if [ -e "$dir/$name" ] || [ -L "$dir/$name" ]; then
+                    claude_text=$text
+                fi
+            done
+        fi
+        _role_instructions_put block "$dir/CLAUDE.local.md" "$key" "$claude_text" "$user" \
             "il blocco delle istruzioni persistenti di $key per Claude Code"
         if [ -d "$dir/.git/info" ] || [ "$DRY_RUN" = 1 ]; then
             _role_instructions_put line "$dir/.git/info/exclude" "$key" /CLAUDE.local.md "$user" \

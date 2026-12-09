@@ -315,6 +315,11 @@ righe
 `<!-- devloop-role-instructions begin <ruolo> <repository> … -->` e
 `<!-- devloop-role-instructions end <ruolo> <repository> -->`:
 il resto del file resta com'è, e `CLAUDE.md` e `AGENTS.md` versionati del clone non cambiano.
+Claude Code legge da sé `AGENTS.md` della directory solo se non trova `CLAUDE.md` né
+`CLAUDE.local.md`: quando il clone ha `AGENTS.md` e non `CLAUDE.md` (né `.claude/CLAUDE.md`), il
+blocco di `CLAUDE.local.md` lo importa (`@AGENTS.md`), perché le istruzioni del progetto restino
+nel contesto come prima del setup; se poi il progetto aggiunge `CLAUDE.md`, rieseguire il setup
+toglie l'import.
 Codex legge dal clone un solo file per directory, `AGENTS.md`, versionato: per questo il suo
 blocco sta nelle istruzioni globali. Un utente di ruolo che serve più progetti ha un blocco e un
 hook per progetto; l'hook stampa solo nella sessione che lavora nel clone del suo progetto

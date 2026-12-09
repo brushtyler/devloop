@@ -17023,6 +17023,44 @@ class RoleInstructionsTests(unittest.TestCase):
             self.assertIn(f'  ok: {path}: ', out)
         self.assertNotIn('  + ', out)
 
+    def test_a_clone_with_agents_md_only_keeps_it_in_the_context_of_claude_code(self):
+        # Claude Code reads AGENTS.md of the directory by itself only without CLAUDE.md and
+        # CLAUDE.local.md: once the setup writes CLAUDE.local.md, its block imports AGENTS.md.
+        (self.clone / 'CLAUDE.md').unlink()
+        self.install()
+        block = self.text()
+        local = self.clone / 'CLAUDE.local.md'
+        lines = block.splitlines()
+        with_import = '\n'.join(lines[:-1]) + (
+            '\n\nThe versioned instructions of the project, which Claude Code no longer loads\n'
+            'by itself once this file exists, stay in force:\n\n@AGENTS.md\n') + lines[-1] + '\n'
+        self.assertEqual(local.read_text(), with_import)
+        self.assertIn('\n@AGENTS.md\n', local.read_text())
+        # Codex reads AGENTS.md of the clone anyway: its global block has no import.
+        self.assertEqual((self.home / '.codex/AGENTS.md').read_text(), block)
+        self.assertEqual((self.clone / 'AGENTS.md').read_text(), '# versioned AGENTS.md\n')
+        self.assertFalse((self.clone / 'CLAUDE.md').exists())
+        # A rerun changes nothing.
+        before = (local.stat().st_ino, local.stat().st_mtime_ns)
+        self.assertIn(f'  ok: {local}: ', self.install())
+        self.assertEqual((local.stat().st_ino, local.stat().st_mtime_ns), before)
+        # With a CLAUDE.md of the project, in the clone or in .claude/, Claude Code reads that
+        # one, as before the setup: the block goes back to no import.
+        for name in ('CLAUDE.md', '.claude/CLAUDE.md'):
+            with self.subTest(name=name):
+                path = self.clone / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('# the project\n')
+                self.install()
+                self.assertEqual(local.read_text(), block)
+                path.unlink()
+                self.install()
+                self.assertEqual(local.read_text(), with_import)
+        # Without AGENTS.md there is nothing to import.
+        (self.clone / 'AGENTS.md').unlink()
+        self.install()
+        self.assertEqual(local.read_text(), block)
+
     def test_the_setup_keeps_the_instructions_and_the_hooks_already_there(self):
         local = self.clone / 'CLAUDE.local.md'
         codex = self.home / '.codex/AGENTS.md'
