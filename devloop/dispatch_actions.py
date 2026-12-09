@@ -1914,11 +1914,15 @@ class ActionsMixin:
 
     def _together(self, keys, turn):
         """``(key, result, exception)`` of ``turn(key)`` for each of ``keys``, in order, run
-        at once in threads of their own that share the action's log prefix (#176)."""
+        at once in threads of their own that share the action's log prefix (#176) and the limits
+        the action holds (#980): its operating limits and those of its turns, not those
+        ``devloop run`` read since it started."""
         prefix = self.log.prefix
+        now = getattr(self, '_holding_now', None)
+        holding = now() if now is not None else nullcontext
 
         def call(key):
-            with self.log.prefixed(prefix):
+            with self.log.prefixed(prefix), holding():
                 try:
                     return key, turn(key), None
                 except Exception as exc:  # returned to the action

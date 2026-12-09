@@ -1221,8 +1221,10 @@ class AgentRunner:
             self._env.update(env)
 
     def limits(self):
-        """The limits a turn starting now gets: for ``holding``."""
-        return (self.timeout, self._stall, None if self._env is None else dict(self._env))
+        """The limits a turn starting now in this thread gets, those its action holds included:
+        for ``holding``, in this thread or in another one of the same action."""
+        timeout, stall, env = self._limits()
+        return (timeout, stall, None if env is None else dict(env))
 
     @contextmanager
     def holding(self, limits):

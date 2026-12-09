@@ -475,6 +475,64 @@ class RunningTurnTests(FilesCase):
         self.assertIs(d.cfg, new)  # outside the action, the new limits
         self.assertEqual(runner.limits()[0], 7200)
 
+    def test_a_delegation_turned_off_is_revoked_for_an_action_already_running(self):
+        # Only the operating limits of #980 are held: a delegation turned off while an action
+        # runs refuses the next command of that action (guide, «Changes while the loop runs»).
+        cfg = config.dataclasses.replace(
+            self.cfg, delegations=config.dataclasses.replace(self.cfg.delegations, merge=True))
+        d = Dispatcher(cfg, FakeGH(), FakeWS(), FakeRunner(), log=lambda line: None)
+        seen, traced = [], []
+
+        def started(action, prs):
+            seen.append((d.cfg.delegations.merge, d.cfg.max_open_prs,
+                         d.cfg.agent_timeout_seconds))
+            d._delegated_merge(None, 7, [], {'by': 'supervisor', 'reason': f'{"a" * 40} ok'},
+                               lambda event, text: traced.append((event, text)))
+        d._run_started = started
+        job = d._held_job(Action('supervise', 7), {})  # started with the delegation on
+        new = config.dataclasses.replace(
+            cfg, delegations=config.dataclasses.replace(cfg.delegations, merge=False),
+            max_open_prs=9, agent_timeout_seconds=7200)
+        d.cfg = new  # the next tick's: the operator turned the delegation off
+        thread = threading.Thread(target=job)
+        thread.start()
+        thread.join(timeout=10)
+        self.assertEqual(seen, [(False, 9, 3600)])
+        self.assertEqual([event for event, _ in traced], ['refused'])
+        texts = d._merge_texts()
+        self.assertIn(texts('delegation_off'), traced[0][1])
+
+    def test_the_parallel_reviews_of_an_action_keep_the_limits_it_started_with(self):
+        release, running = threading.Event(), threading.Event()
+        timeouts, during, seen = [], [], []
+        runner = self.runner(release, running, timeouts, during)
+        release.set()
+        (self.tmp / 'logs').mkdir()
+        d = Dispatcher(self.cfg, FakeGH(), FakeWS(), runner, log=lambda line: None)
+        lock = threading.Lock()
+
+        def review(key):
+            with lock:
+                seen.append((key, d.cfg.agent_timeout_seconds, d.cfg.max_open_prs))
+            return runner.run(CFG.agent('agy'), 'review', 'p', 'review', str(self.tmp),
+                              f'pr-1-{key}')
+
+        def started(action, prs):
+            outcome = d._together(['claude', 'codex'], review)
+            self.assertEqual([exc for _, _, exc in outcome], [None, None])
+        d._run_started = started
+        job = d._held_job(Action('review', 1), {})  # the action starts with 3600
+        new = config.dataclasses.replace(self.cfg, agent_timeout_seconds=7200, max_open_prs=9)
+        d.cfg = new  # read before the reviews of the action start
+        cli.live_limits(d, new)
+        thread = threading.Thread(target=job)
+        thread.start()
+        thread.join(timeout=10)
+        self.assertEqual(sorted(seen), [('claude', 3600, 9), ('codex', 3600, 9)])
+        self.assertEqual(sorted(timeouts), [3600, 3600])
+        self.assertIs(d.cfg, new)
+        self.assertEqual(runner.limits()[0], 7200)
+
 
 class DocumentationTests(unittest.TestCase):
     def test_the_documents_say_which_keys_are_read_again(self):

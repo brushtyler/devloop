@@ -5080,7 +5080,9 @@ keys take effect without a restart:
   of a table). An action already running keeps the limits it started with: a turn running keeps
   its `agent_timeout_seconds` and its stall check to its end, and in continuous mode
   (`max_parallel_actions` above 1) an action keeps all of these values, for its next turns and
-  test runs too. The stop of the service waits for the turns within the limit each started
+  test runs too, the parallel reviews it starts included. The limits of #278 above are not held:
+  a running action reads them as the current tick does, so a delegation turned off is revoked
+  for it too. The stop of the service waits for the turns within the limit each started
   with ([The stop waits for the turns running](#continuous-loop)).
 
 **Every other key needs a restart**, including the merge modes (`[merge]`), `[pin] auto` and

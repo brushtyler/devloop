@@ -3183,11 +3183,12 @@ def fingerprint(sources, data=None):
 # ``delegations`` (#405) too, so that the operator revokes a delegation from the next tick.
 # Since #980 the times of the turns and of the tests, the limits of attempts and of actions and
 # the size of the journal too: a new value holds for the actions that start from the next tick.
+OPERATING_KEYS = ('agent_timeout_seconds', 'test_timeout_seconds',
+                  'agent_command_timeout_seconds', 'agent_stall_seconds', 'agent_stall_action',
+                  'conclave_substitute_timeout_seconds', 'max_requested_fix_rounds',
+                  'max_actions_per_tick', 'implement_test_retries', 'journal_max_mib')
 LIVE_KEYS = ('max_open_prs', 'max_parked_prs', 'max_review_rounds', 'delegations',
-             'agent_timeout_seconds', 'test_timeout_seconds', 'agent_command_timeout_seconds',
-             'agent_stall_seconds', 'agent_stall_action', 'conclave_substitute_timeout_seconds',
-             'max_requested_fix_rounds', 'max_actions_per_tick', 'implement_test_retries',
-             'journal_max_mib')
+             *OPERATING_KEYS)
 # The keys of tables ``devloop run`` reads again before each tick (#980): the wait for the CI,
 # that for the restart of the pin, the cleanup and the rhythms of the summary and of the
 # notices. The other keys of these tables (``[pin] auto`` and ``paths``, ``[ci]
@@ -3199,6 +3200,11 @@ LIVE_TABLE_KEYS = {
     'report': ('interval',),
     'notify': ('interval',),
 }
+# What an action of the continuous mode keeps, to its end, of the configuration it started with
+# (#980): the operating limits of #980 only. The keys of #278, ``delegations`` among them, are
+# those of the current tick in a running action too: a delegation turned off is revoked from the
+# next tick, also for an action already running.
+ACTION_KEYS = (*OPERATING_KEYS, *LIVE_TABLE_KEYS)
 
 
 class Reloader:
