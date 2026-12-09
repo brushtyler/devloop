@@ -440,8 +440,8 @@ was removed and applied again, if a comment starting with the attribution header
 identity allowed to write devloop records, came after the check (another escalation, or
 anything that may be one, marker or not; the dispatcher's [ledger records](#evidence-and-telemetry),
 such as the turn of a recheck, and its [supervision traces](#supervision-trace), such as the
-answer to a command that does not apply, and its `recheck` and (#483) `approve` answers do not
-count, nor, since #468,
+answer to a command that does not apply, and its `recheck`, (#483) `approve` and (#968)
+`command-malformed` answers do not count, nor, since #468,
 a comment of the supervisor's identity that carries neither a `notice` nor a `preflight`
 marker), or if the attribution is uncertain. A comment from
 anyone else, header or not, never touches the attribution. A label already present when the
@@ -1700,9 +1700,11 @@ head: `comments`, the ids of the comments it answers, each once, and `head`; it 
 command. So does a `command-malformed` record (#899), the answer to the comments of a trusted
 user in person or of the supervisor's identity whose first line almost writes one of their
 commands of a PR, such as `/devloop operator-step done`, `/devloop rereview` or `/devloop fix`,
-without the form it accepts ([Commands almost in their form](guide.md#commands-almost-in-their-form)):
+or of an issue (#968), such as `/devloop decide` or `/devloop recheck`, on the thread where it
+is written, without the form it accepts ([Commands almost in their form](guide.md#commands-almost-in-their-form)):
 `comments`, the ids of the comments it answers, each once; it applies nothing, and the reader of
-`/devloop reconcile` no longer answers a comment it names. `trusted_users`
+`/devloop reconcile` no longer answers a comment it names. On an issue it spends no `/devloop
+recheck` and leaves the block's attribution to the readiness check as it is (#968). `trusted_users`
 stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose
 labels count are the supervisor's, on the issues described in

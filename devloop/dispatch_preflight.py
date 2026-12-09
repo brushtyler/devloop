@@ -18,7 +18,8 @@ from .dispatch_actions import Models, ready_approval
 from .dispatch_supervision import TEXTS as SUPERVISION_TEXTS
 from .dispatch_supervision import UntrustedChange
 from .i18n import ENGLISH, Catalog
-from .markdown import (TEXTS, carries_record, read_marker, render_approve_refused,
+from .markdown import (COMMAND_MALFORMED, TEXTS, carries_record, read_marker,
+                       render_approve_refused,
                        render_escalation, render_preflight, render_recheck)
 from .planning import (RECHECK_COMMAND, label_names, operator_blocked, preflight_state,
                        prerequisite_gaps, prerequisite_list, prerequisite_number,
@@ -210,6 +211,13 @@ class PreflightMixin:
         return (read_marker(comment.get('body', ''), 'approve') is not None
                 and self._signed((comment.get('author') or {}).get('login')))
 
+    def _malformed_record(self, comment):
+        """Whether ``comment`` is the dispatcher's answer to commands almost in their form
+        (#899, #968), signed by it: it applies nothing, so it neither spends a request for a
+        check nor voids the attribution of a block."""
+        return (read_marker(comment.get('body', ''), COMMAND_MALFORMED) is not None
+                and self._signed((comment.get('author') or {}).get('login')))
+
     def _answered_approvals(self, comments, records):
         """The ids of the comments with a ``/devloop approve`` already answered as refused
         (#483): those a readiness check of ``records`` (``_preflight_records``) lists in its
@@ -255,9 +263,11 @@ class PreflightMixin:
     def _recheck_request(self, number, comments, log=True):
         """The latest comment ``_recheck_requested`` counts, or None. ``log``: whether to log
         the requests it ignores."""
-        # The answer to a ``/devloop approve`` refused (#483) answers no request for a check.
+        # The answer to a ``/devloop approve`` refused (#483) answers no request for a check,
+        # nor does the answer to commands almost in their form (#968).
         last = max((position for position, c in enumerate(comments)
-                    if self._automatic(c) and not self._approve_record(c)), default=-1)
+                    if self._automatic(c) and not self._approve_record(c)
+                    and not self._malformed_record(c)), default=-1)
         asked = None
         for comment in comments[last + 1:]:
             body = comment.get('body') or ''
@@ -373,11 +383,13 @@ class PreflightMixin:
         # to a recheck that runs no check (#468) are no escalation: they leave the block's
         # attribution as it is. Nor does a comment of the supervisor that carries neither an
         # escalation nor a readiness check (#468), such as its note on a decision for the
-        # operator, nor its answer to a ``/devloop approve`` refused (#483).
+        # operator, nor its answer to a ``/devloop approve`` refused (#483), nor its answer to
+        # commands almost in their form (#968), which applies nothing.
         if not record['blocked'] or any(self._published(c) and not self._ledger_record(c)
                                         and not self._supervision_record(c)
                                         and not self._recheck_record(c)
                                         and not self._approve_record(c)
+                                        and not self._malformed_record(c)
                                         and not self._supervisor_note(c)
                                         for c in comments[position + 1:]):
             return False

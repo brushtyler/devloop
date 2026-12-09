@@ -23,12 +23,17 @@ miss here: it is answered there, once. A ``/devloop reconcile`` with its name in
 malformed parts is a near miss all the same (``reconcile_parts``): its reader answers it only
 while a turn waits, and the dispatcher keeps the two answers from repeating each other
 (``Dispatcher._malformed_commands``, ``Dispatcher._reconcile_turns``).
+
+On an issue (#968) the commands are those of ``issue_forms``: the commands of an escalation,
+and a trusted user's ``/devloop recheck``. Their near misses are answered on the issue, the same
+way.
 """
 
 from .conclave import VETO_COMMAND, veto_command
 from .context import REREVIEW_COMMAND, requests_rereview
 from .journal import RECONCILE_COMMAND, reconcile_command
 from .operatorstep import CONFIRM_COMMAND, confirms
+from .planning import RECHECK_COMMAND
 from .review import FINDING_COMMAND, finding_commands
 from .supervision import COMMANDS, NEEDS_TEXT, REREVIEW, command_line, supervisor_command
 
@@ -115,6 +120,20 @@ def forms(supervisor=False, merge_auto=False):
     else:
         found['finding'] = (f'{FINDING_COMMAND} <round/reviewer/ID> withdrawn <reason>',
                             _finding(True))
+    return found
+
+
+def issue_forms(supervisor=False):
+    """The commands of an issue (#968) of a trusted user in person, or with ``supervisor`` of
+    the supervisor's identity, as ``forms`` gives them: the commands of an escalation
+    (``supervision.COMMANDS``), as the escalation reader reads them on an issue, but the
+    ``/devloop rereview``, a PR's; and a trusted user's request for a new readiness check,
+    ``/devloop recheck`` alone on its line. The commands of a PR only, such as ``/devloop
+    fix``, are none of an issue."""
+    found = {name: _escalation(name) for name in COMMANDS if name != REREVIEW}
+    if not supervisor:
+        found[RECHECK_COMMAND.split()[1]] = (
+            RECHECK_COMMAND, lambda body: command_line(body) == RECHECK_COMMAND)
     return found
 
 

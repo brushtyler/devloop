@@ -1863,11 +1863,11 @@ also merge the PR by hand, after the actions.
 
 #### Commands almost in their form
 
-The commands of a PR count only in their form, as the first line of the comment. A comment of
-a user of `trusted_users` in person, or of the supervisor's identity, whose first line, after
-the attribution header if any, starts with `/devloop` and the name of one of its commands, also
-with punctuation attached to the name, but that the command does not accept, applies nothing,
-as before (#899). The commands, with the form devloop shows:
+The commands of a PR or of an issue count only in their form, as the first line of the
+comment. A comment of a user of `trusted_users` in person, or of the supervisor's identity,
+whose first line, after the attribution header if any, starts with `/devloop` and the name of
+one of its commands, also with punctuation attached to the name, but that the command does not
+accept, applies nothing, as before (#899). The commands of a PR, with the form devloop shows:
 
 - of a trusted user: `/devloop operator-step done` and `/devloop rereview`, with nothing else
   on the line ([Resuming after a `needs_operator`
@@ -1892,9 +1892,18 @@ that its reader already answers, such as one without its text (`missing_text`), 
 twice. A `/devloop reconcile` with its name in its form but a turn, an outcome or the note
 missing or not valid is answered once too: by its reader, which refuses it while an uncertain
 turn waits ([turn journal](protocol.md#turn-journal)), otherwise by this answer, and then its
-reader no longer answers it. Only the thread of the PR is read: a command almost in its form
-written on an issue, such as a `/devloop veto` or `/devloop approve`, is not answered. The
-comments of the coordinator and of the apps are not answered either.
+reader no longer answers it. The comments of the coordinator and of the apps are not answered
+either.
+
+The issues have the same answer (#968), on an issue that waits in `agent:needs-supervisor` or
+in `agent:needs-operator`, with the commands of an issue: the commands of an escalation, of a
+trusted user in person or of the supervisor's identity, such as `/devloop retry`, `/devloop
+accept-defaults`, `/devloop decide <text>` or `/devloop escalate <reason>`, and a trusted user's
+`/devloop recheck`, with nothing else on the line. For example the supervisor's `/devloop
+decide: use YAML` on a `preflight_default` escalation: devloop answers it once on the issue
+(`command-malformed` record), applies nothing, and the issue stays where it is until the command
+is written again in its form. The other commands written on an issue, such as a `/devloop veto`
+or `/devloop approve`, and those of a PR, such as `/devloop fix`, are not answered there.
 
 ### Holding a merge
 
