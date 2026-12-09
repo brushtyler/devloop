@@ -270,9 +270,11 @@ starts in a UTC day
 ([guide](guide.md#authorization-by-the-supervisor)). It has no switch, and follows the same
 rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
 `max_authorizations_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
-`control_plane` (true or false, default false, #953, ADR 0013, point 3) admits the
-`/devloop retry <reason>` of the [app of the control plane](#the-control-plane-app) on an
-escalation to the operator of a technical class; it needs `[apps.control-plane]`.
+`control_plane` (true or false, default false, #953, #954, ADR 0013, point 3) admits the
+`/devloop retry <reason>` and `/devloop resume <reason>` of the
+[app of the control plane](#the-control-plane-app) on an escalation to the operator of a
+technical class, and its `/devloop grant-round <reason>` on a `round_limit` one; it needs
+`[apps.control-plane]`.
 `max_unblocks_per_pr` (default 3, `MAX_UNBLOCKS_PER_PR`) and `max_unblocks_per_day` (default 10,
 `MAX_UNBLOCKS_PER_DAY`, in `devloop/supervision.py`) are the caps common to every unblock of the
 app, per issue or PR and per project per UTC day, under the same rule of the caps: from 0 to the
@@ -3626,9 +3628,9 @@ slug = "<slug of the app of the control plane>"
   record of devloop's.
 - **No command of it counts with the table alone**: its `/devloop grant-round`, `fix`,
   `retry`, `recheck` and `resume` are ignored as an untrusted author's. The technical unblocks
-  of point 3 of the ADR are off by default, and come with their perimeter and caps: `retry`
-  with `[delegations] control_plane` (#953, below); `fix` and `recheck` (#976) and
-  `grant-round` and `resume` (#954) stay the operator's until then.
+  of point 3 of the ADR are off by default, and come with their perimeter and caps: `retry`,
+  `resume` and `grant-round` with `[delegations] control_plane` (#953, #954, below); `fix` and
+  `recheck` (#976) stay the operator's until then.
 - **`/devloop retry <reason>`** (#953, ADR 0013, point 3), with the table and `[delegations]
   control_plane = true` in the overlay, both off by default: the app runs again the step of an
   escalation to the operator (`agent:needs-operator`) as a trusted user's retry does, with every
@@ -3657,10 +3659,28 @@ slug = "<slug of the app of the control plane>"
     again, the caps checked in the same step under its lock: the count survives a restart, and
     two commands together never pass it. Without a journal, or one that cannot be written,
     nothing runs.
+- **`/devloop resume <reason>`** (#954, ADR 0013, point 3.2), a command of the app alone,
+  never of a trusted user, who resumes with the labels: under the same conditions as its
+  `retry` (the technical classes of `CONTROL_PLANE_CLASSES`, the reason, «rosso anche sulla
+  base» with its link, the caps, shared with every other unblock of the app), the item resumes
+  from the state its escalation recorded, which devloop chooses, never the command. A PR goes
+  back to the label its escalation recorded for the step (`resume`: `agent:review` or
+  `agent:changes`), or to `agent:review` when it records none, such as an `inconsistent`
+  escalation; the next tick runs the step from there, with every check of it. A resume is bound
+  neither to the input that failed nor to the 2 retries per input of a retry. An issue resumes
+  only from the readiness check its escalation kept, with `agent:ready`: devloop never adds
+  `agent:ready`, which only a trusted user's label approves (`untrusted_change`), and refuses an
+  issue without it, or one a merged devloop PR resolved. The operator labels go; the record is
+  the `supervision` record of the command, `resume` with outcome `applied`.
+- **`/devloop grant-round <reason>`** (#954, ADR 0013, point 3), the evidences of the technical
+  cause in the reason, which may go on in the following lines: as a trusted user's (#553),
+  one more round to that PR only, only on a `round_limit` escalation to the operator and on the
+  head it recorded, with «rosso anche sulla base» only with its link and within the same caps,
+  checked and recorded right before the grant.
 
   Outside these, and for every other `/devloop` command of the app that the escalations read
-  (`accept-defaults`, `decide`, `escalate`, `merge`, `grant-round`, `grant-budget`,
-  `rereview`), and for its `/devloop push`, `/devloop workflow` and `/devloop commit`
+  (`accept-defaults`, `decide`, `escalate`, `merge`, `grant-budget`, `rereview`), and for its
+  `/devloop push`, `/devloop workflow` and `/devloop commit`
   (`CONTROL_PLANE_REFUSED`, read from the app alone), devloop answers with the reason in a
   `supervision` record and the escalation stays the operator's; on an escalation to the
   supervisor too. Push, merge, workflows and commits are outside its perimeter: its manifest

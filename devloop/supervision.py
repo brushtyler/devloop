@@ -65,12 +65,15 @@ The perimeter of the commands of the coordinator's identity (#528), its reserved
 and their caps are removed (ADR 0013, step 5, #964): no command of its identity counts any
 more.
 
-The app of the control plane (ADR 0013, point 3, #953), with ``[apps.control-plane]`` and
-``[delegations] control_plane``, both off by default, may write ``/devloop retry <reason>`` on an
-escalation to the operator of a technical class (``CONTROL_PLANE_CLASSES``), within the caps of
-its unblocks (``MAX_UNBLOCKS_PER_PR``, ``MAX_UNBLOCKS_PER_DAY``); any other command of it, or one
-outside those classes or caps, is refused with the reason and the escalation stays the
-operator's. Without either key its commands are an untrusted author's, ignored.
+The app of the control plane (ADR 0013, point 3, #953, #954), with ``[apps.control-plane]``
+and ``[delegations] control_plane``, both off by default, may write ``/devloop retry <reason>``
+and ``/devloop resume <reason>`` on an escalation to the operator of a technical class
+(``CONTROL_PLANE_CLASSES``), and ``/devloop grant-round <reason>`` on a ``round_limit`` one, the
+evidences in the reason, within the caps common to its unblocks (``MAX_UNBLOCKS_PER_PR``,
+``MAX_UNBLOCKS_PER_DAY``); any other command of it, or one outside those classes or caps, is
+refused with the reason and the escalation stays the operator's. ``resume`` is the app's alone:
+it gives the item back the state its escalation recorded, chosen by devloop, never by the
+command. Without either key its commands are an untrusted author's, ignored.
 
 The closure of findings on an ``open_findings`` escalation to the operator is the operator's
 (ADR 0013, point 1): ``/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`` of a
@@ -231,11 +234,15 @@ MAX_MERGE_BUDGET = MAX_RAISED_MERGES - MAX_DELEGATED_MERGES
 # issue it opened, with its reason in a comment, admits at most so many issues per UTC day. Under the rule of the caps above: ``[delegations]
 # max_authorizations_per_day`` lowers it, or raises it with ``max_authorizations_per_day_until``.
 MAX_SUPERVISOR_AUTHORIZATIONS = 10
-# The technical unblocks of the app of the control plane (ADR 0013, point 3, #953): with
+# The technical unblocks of the app of the control plane (ADR 0013, point 3, #953, #954): with
 # ``[apps.control-plane]`` and ``[delegations] control_plane`` (off by default) its ``/devloop
-# retry <reason>`` runs again the step of an escalation to the operator only when the class of
-# the escalation is one of these, its technical causes (a tool, ``gh`` or git, a sync, an
-# inconsistent state, the infrastructure of the CI), never another; and only within two caps
+# retry <reason>`` runs again the step of an escalation to the operator, and its ``/devloop
+# resume <reason>`` gives the item back the state the escalation recorded, only when the class
+# of the escalation is one of these, its technical causes (a tool, ``gh`` or git, a sync, an
+# inconsistent state, the infrastructure of the CI, the environment of the host), never
+# another; its ``/devloop grant-round <reason>``, the evidences of the technical cause in the
+# reason, grants one more round only on a ``round_limit`` escalation, as a trusted user's; and
+# only within two caps
 # common to every unblock of the app, recorded in the journal of the turns: so many per issue or
 # PR, ever, then the item is the operator's alone, and so many per project per UTC day. Under
 # the rule of the caps above: ``[delegations] max_unblocks_per_pr`` and ``max_unblocks_per_day``
@@ -245,9 +252,13 @@ MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # questions of the readiness check, commits.
 CONTROL_PLANE_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, CI_INFRASTRUCTURE, 'failure',
                          'inconsistent')
-CONTROL_PLANE_COMMANDS = ('retry',)
+# ``RETRY``, ``GRANT_ROUND`` and ``RESUME``, below.
+CONTROL_PLANE_COMMANDS = ('retry', 'grant-round', 'resume')
+# The command of the app of the control plane alone (#954, ADR 0013, point 3.2): none of
+# ``COMMANDS``, read only from the app (``control_plane_command``).
+RESUME = 'resume'
 # The commands out of the perimeter of the app that are none of ``COMMANDS``
-# (``control_plane_refused``): read only from the app, so that they too are answered with the
+# (``control_plane_command``): read only from the app, so that they too are answered with the
 # reason (ADR 0013, point 3.4), never applied.
 CONTROL_PLANE_REFUSED = ('push', 'workflow', 'commit')
 # «Rosso anche sulla base» (red on the base too) is a reason of the app only with the link to
@@ -318,7 +329,8 @@ LONG_TEXT = (DECIDE, GRANT_ROUND, GRANT_BUDGET, CAPACITY, MERGE, MERGE_BUDGET, R
 # coordinator's identity refused on an escalation (#528), such as ``reconcile`` or ``veto``,
 # recorded before its perimeter was removed (ADR 0013, step 5, #964), a plain word that fits a
 # code span; and those out of the perimeter of the app of the control plane refused on an
-# escalation (``CONTROL_PLANE_REFUSED``, #953).
+# escalation (``CONTROL_PLANE_REFUSED``, #953). The ``resume`` of the app (#954) is recorded
+# with any outcome (``recorded_command``).
 COMMAND_NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 # What a supervision record says happened to a command.
 # ``closed``: the coordinator's closure of findings (#606), removed by #965; the records written
@@ -330,11 +342,13 @@ OUTCOMES = ('applied', 'accepted', 'decided', 'escalated', 'refused', 'limit', '
 def recorded_command(command, outcome):
     """Whether a ``supervision`` record may carry ``command`` with ``outcome``: a command of
     ``COMMANDS``, ``finding`` (the coordinator's closures recorded before #965, and the
-    supervisor's refused, #945), or, refused, any other name (``COMMAND_NAME``) of a record
-    written before the perimeter of the coordinator was removed (#528, #964), so that its
-    refusal still spends its command."""
-    return command in (*COMMANDS, FINDING) or (outcome == 'refused' and isinstance(command, str)
-                                               and COMMAND_NAME.fullmatch(command) is not None)
+    supervisor's refused, #945), the ``resume`` of the app of the control plane (#954), or,
+    refused, any other name (``COMMAND_NAME``) of a record written before the perimeter of the
+    coordinator was removed (#528, #964), or of a command out of the perimeter of the app
+    (#953), so that its refusal still spends its command."""
+    return command in (*COMMANDS, FINDING, RESUME) or (
+        outcome == 'refused' and isinstance(command, str)
+        and COMMAND_NAME.fullmatch(command) is not None)
 
 
 def critical(cls):
@@ -497,13 +511,15 @@ def supervisor_command(body):
     return tokens[1], reason
 
 
-def control_plane_refused(body):
-    """The command out of the perimeter of the app of the control plane that a comment of the
-    app writes and that is none of ``COMMANDS`` (#953, ADR 0013, point 3.4): ``(command,
-    text)`` when the first line after the attribution header is ``/devloop push``, ``/devloop
-    workflow`` or ``/devloop commit``, with the rest of the line as text; None otherwise."""
+def control_plane_command(body):
+    """The command of the app of the control plane that a comment of the app writes and that is
+    none of ``COMMANDS``: ``(command, text)`` when the first line after the attribution header
+    is ``/devloop resume``, the app's own (#954, ADR 0013, point 3.2), or ``/devloop push``,
+    ``/devloop workflow`` or ``/devloop commit``, out of its perimeter (#953, point 3.4), with
+    the rest of the line as text; None otherwise."""
     tokens = command_line(body).split(None, 2)
-    if len(tokens) < 2 or tokens[0] != '/devloop' or tokens[1] not in CONTROL_PLANE_REFUSED:
+    if (len(tokens) < 2 or tokens[0] != '/devloop'
+            or tokens[1] not in (RESUME, *CONTROL_PLANE_REFUSED)):
         return None
     return tokens[1], tokens[2].strip() if len(tokens) > 2 else ''
 

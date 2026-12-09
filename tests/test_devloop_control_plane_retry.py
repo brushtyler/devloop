@@ -176,7 +176,7 @@ class RetryTests(UnblockCase):
         sha = 'a' * 40
         for text in ('/devloop accept-defaults', '/devloop decide YAML',
                      f'/devloop merge {sha} pronta', '/devloop escalate serve aiuto',
-                     '/devloop grant-round ' + REASON, '/devloop grant-budget ' + REASON,
+                     '/devloop grant-budget ' + REASON,
                      '/devloop rereview ' + REASON):
             with self.subTest(command=text):
                 d = self.make(ON)
