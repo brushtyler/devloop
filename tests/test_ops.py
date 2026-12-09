@@ -14330,7 +14330,6 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
 FAKE_READER = 'opsdry-reader'
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class OperatorReaderSetupTests(OpsTestCase):
     """ensure_operator_reader of ops/lib.sh (#955), the step of setup-supervisor.sh that gives
     to-operator/ its reader user from [mailbox] operator_reader of the overlay: on the temporary

@@ -4,18 +4,13 @@ roles. devloop only checks the key; ``setup-supervisor.sh`` publishes it in the 
 ``ops/host/mailbox.sh`` admits that user (``tests/test_ops.py``, ``MailboxTests`` and
 ``OperatorReaderSetupTests``)."""
 
-import sys
 import unittest
 from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+from devloop import config
+from devloop.config import ConfigError, MailboxPolicy
 
-from devloop import config  # noqa: E402
-from devloop.config import ConfigError, MailboxPolicy  # noqa: E402
-
-from helpers import devloop_project  # noqa: E402
+from helpers import devloop_project
 
 READER = 'control-plane'
 ROOT = Path(__file__).resolve().parents[1]
