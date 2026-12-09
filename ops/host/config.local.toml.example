@@ -145,3 +145,11 @@
 # [apps.coordinator]
 # app_id = 1234567  # l'id che stampa lo scambio del code (ops/README.md, passo 2)
 # slug = "brushtyler-devloop-coordinator"
+# L'app del piano di controllo (ADR 0013, punto 2, #937), una sola per tutti i progetti, spenta
+# per default: con la tabella devloop watch ne riporta issue, PR e commenti come provenienza
+# fidata, mai come richieste dell'operatore, e nessun suo comando vale. devloop non ne legge mai
+# la chiave; il piano di controllo ne conia i token con scripts/control-plane-token.py
+# (docs/devloop/reference.md, "The control plane app").
+# [apps.control-plane]
+# app_id = 7654321
+# slug = "<slug dell'app del piano di controllo>"

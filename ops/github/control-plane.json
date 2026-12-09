@@ -1,0 +1,22 @@
+{
+  "name": "control-plane",
+  "description": "Il piano di controllo di devloop (ADR 0013, punto 2): una sola app per tutti i progetti. Commenti su issue e PR; actions, checks, statuses e contenuti in sola lettura, solo con un --perm esplicito; mai contenuti o actions in scrittura.",
+  "url": "https://github.com/@REPO@",
+  "hook_attributes": {
+    "url": "https://github.com/@REPO@",
+    "active": false
+  },
+  "redirect_url": "https://github.com/@REPO@",
+  "public": false,
+  "request_oauth_on_install": false,
+  "default_permissions": {
+    "actions": "read",
+    "checks": "read",
+    "contents": "read",
+    "issues": "write",
+    "metadata": "read",
+    "pull_requests": "write",
+    "statuses": "read"
+  },
+  "default_events": []
+}
