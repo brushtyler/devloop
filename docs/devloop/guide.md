@@ -3646,6 +3646,8 @@ KillMode=mixed
 # Longer than the longest tick; after it systemd kills the tick (its action shows as
 # interrupted in `devloop status`).
 TimeoutStopSec=4h
+# devloop asks for more time while it stops and turns run within their limits (#978).
+NotifyAccess=main
 # A crash restarts the loop; a clean stop (0, STOP file included) and exit code 4 (three failed
 # ticks in a row, alert sent) do not.
 Restart=on-failure
@@ -3666,6 +3668,21 @@ sudo systemctl stop devloop       # SIGTERM: the tick in progress ends, then the
 sudo -u devloop touch /home/devloop/devloop/.devloop/STOP  # stop after the tick, and stay stopped
 sudo -u devloop rm /home/devloop/devloop/.devloop/STOP     # then `systemctl start devloop`
 ```
+
+**The stop waits for the turns running (#978).** `TimeoutStopSec` is a fixed value (4200 s in
+the units of [`ops/`](../../ops/README.md), for the default `agent_timeout_seconds` of 3600 s):
+with a longer limit of the turns, systemd would kill the loop while a turn is still within its
+own, and the result of the turn would be lost. With `NotifyAccess=main` in the unit, systemd gives
+devloop a `NOTIFY_SOCKET`, and after the `SIGTERM` of a stop or a restart `devloop run` asks for
+more time on it every 10 seconds (`EXTEND_TIMEOUT_USEC`, `devloop/stopextend.py`) while turns
+run: up to the end of the longest turn running, its start plus the `agent_timeout_seconds` it
+started with, plus 600 seconds to collect its result. The bound is never lowered during the stop
+and never set beyond a turn's limit plus those 600 seconds; with no turn running nothing is
+asked, and `TimeoutStopSec` alone applies, as an extension never shortens it. The log of the loop
+says `stop: the stop timeout of the service extended by N seconds …` once for each new bound.
+Without `NotifyAccess` (a unit installed before #978, or `devloop run` outside a service) the
+log says `stop: no NOTIFY_SOCKET …` and the stop is bound by `TimeoutStopSec` as before: the unit
+is updated with `ops/host/migrate.md`, "L'arresto del servizio e i turni in corso (#978)".
 
 After an alert (exit code 4) the unit stays stopped: remove the cause, then
 `systemctl start devloop`. The units of [`ops/`](../../ops/README.md) also have

@@ -1,0 +1,339 @@
+"""devloop: the stop of the service waits for the turns running (#978, ``stopextend``).
+
+systemd is simulated: it stops the service at the later of ``TimeoutStopSec`` from the stop and
+the time the last ``EXTEND_TIMEOUT_USEC`` asked for (systemd.service(5), sd_notify(3)).
+"""
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import devloop.__main__ as cli
+from devloop import agents, runloop, stopextend
+from devloop.stopextend import STOP_MARGIN_SECONDS, StopExtender
+
+from helpers import devloop_project
+from test_devloop import CFG, raw_review
+
+ROOT = Path(__file__).resolve().parent.parent
+# The TimeoutStopSec of the units of the service, ops/host/devloop.service and devloop@.service.
+TIMEOUT_STOP_SEC = 4200
+EXTEND = 'EXTEND_TIMEOUT_USEC='
+
+
+class Clock:
+    def __init__(self, now=0.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def killed_at(stop, sent):
+    """When simulated systemd kills a service stopped at ``stop`` that sent ``sent``, the
+    ``(time, message)`` of its notifications: an extension never shortens TimeoutStopSec."""
+    end = stop + TIMEOUT_STOP_SEC
+    for at, message in sent:
+        if message.startswith(EXTEND):
+            end = max(end, at + int(message[len(EXTEND):]) / 1_000_000)
+    return end
+
+
+class Recorder:
+    def __init__(self, clock):
+        self.clock = clock
+        self.sent = []
+
+    def __call__(self, address, message):
+        self.sent.append((self.clock(), message))
+
+
+class StepTests(unittest.TestCase):
+    def extender(self, deadlines, address='/run/notify', margin=STOP_MARGIN_SECONDS):
+        self.clock = Clock()
+        self.logs = []
+        self.send = Recorder(self.clock)
+        return StopExtender(deadlines, address, log=self.logs.append, margin=margin,
+                            send=self.send, clock=self.clock)
+
+    def simulate(self, turns, stop, collect=300):
+        """The stop at ``stop`` of a loop whose turns ``turns`` are ``(start, limit, end)``; the
+        dispatcher collects the result of each turn ``collect`` seconds after it ends. The
+        extender looks every ``INTERVAL_SECONDS``, as its thread does; returns when systemd
+        kills the service and when the loop returned."""
+        ext = self.extender(lambda: [start + limit for start, limit, end in turns
+                                     if start <= self.clock.now < end])
+        returned = max(end for _, _, end in turns) + collect
+        self.clock.now = stop
+        while self.clock.now < returned:
+            ext.step()
+            self.clock.now += stopextend.INTERVAL_SECONDS
+        return killed_at(stop, self.send.sent), returned
+
+    def test_the_stop_waits_for_a_turn_longer_than_timeout_stop_sec(self):
+        # agent_timeout_seconds raised to 7200 (#966): a turn started at 0 ends at 6900; the stop
+        # at 1000 would be killed at 5200 by TimeoutStopSec alone, with the turn running.
+        killed, returned = self.simulate([(0, 7200, 6900)], stop=1000)
+        self.assertGreaterEqual(killed, returned)
+        # Never beyond the limit of the turn plus the margin.
+        self.assertLessEqual(killed, 7200 + STOP_MARGIN_SECONDS)
+        self.assertTrue(all(m.startswith(EXTEND) for _, m in self.send.sent))
+        self.assertIn('stop: the stop timeout of the service extended by', self.logs[0])
+
+    def test_a_turn_that_outlives_its_limit_is_not_waited_beyond_it(self):
+        # A turn that would end after its limit (the runner stops it there): systemd kills the
+        # loop at the limit plus the margin, not later.
+        killed, returned = self.simulate([(0, 7200, 9000)], stop=1000, collect=0)
+        self.assertEqual(killed, 7200 + STOP_MARGIN_SECONDS)
+        self.assertLess(killed, returned)
+
+    def test_the_longest_of_the_parallel_turns_sets_the_bound(self):
+        killed, returned = self.simulate([(0, 3600, 3000), (500, 7200, 7000)], stop=1000)
+        self.assertGreaterEqual(killed, returned)
+        self.assertLessEqual(killed, 500 + 7200 + STOP_MARGIN_SECONDS)
+
+    def test_the_bound_is_never_lowered_once_the_turn_ended(self):
+        turns = [7200.0]
+        ext = self.extender(lambda: turns)
+        self.clock.now = 1000
+        self.assertEqual(ext.step(), 7200 + STOP_MARGIN_SECONDS - 1000)
+        turns.clear()  # the turn ended: the dispatcher collects its result
+        self.clock.now = 7000
+        self.assertEqual(ext.step(), 7200 + STOP_MARGIN_SECONDS - 7000)
+        self.clock.now = 7200 + STOP_MARGIN_SECONDS
+        self.assertIsNone(ext.step())
+        self.assertEqual(len(self.send.sent), 2)
+        # One line for the bound, not one for each notification.
+        self.assertEqual(len(self.logs), 1)
+
+    def test_with_no_turn_running_nothing_is_asked(self):
+        ext = self.extender(lambda: [])
+        self.clock.now = 10
+        self.assertIsNone(ext.step())
+        self.assertEqual((self.send.sent, self.logs), ([], []))
+        # TimeoutStopSec of the unit alone, as before #978.
+        self.assertEqual(killed_at(10, self.send.sent), 10 + TIMEOUT_STOP_SEC)
+
+    def test_without_the_socket_nothing_is_sent_and_the_log_says_it_once(self):
+        ext = self.extender(lambda: [7200.0], address=None)
+        for now in (1000, 1010):
+            self.clock.now = now
+            self.assertIsNone(ext.step())
+        self.assertEqual(self.send.sent, [])
+        self.assertEqual(len(self.logs), 1)
+        self.assertIn('no NOTIFY_SOCKET', self.logs[0])
+        self.assertIn('NotifyAccess=main', self.logs[0])
+
+    def test_a_failed_send_is_logged_once_and_never_raised(self):
+        ext = self.extender(lambda: [7200.0])
+        ext._send = mock.Mock(side_effect=ConnectionRefusedError('refused'))
+        for now in (1000, 1010):
+            self.clock.now = now
+            self.assertIsNone(ext.step())
+        self.assertEqual(len(self.logs), 1)
+        self.assertIn('failed (ConnectionRefusedError)', self.logs[0])
+
+
+class SocketTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def listener(self, address):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        sock.bind(address)
+        sock.settimeout(5)
+        return sock
+
+    def test_the_message_reaches_the_socket_of_the_service(self):
+        path = str(self.tmp / 'notify')
+        sock = self.listener(path)
+        stopextend.sd_notify(path, 'EXTEND_TIMEOUT_USEC=5000000')
+        self.assertEqual(sock.recv(256), b'EXTEND_TIMEOUT_USEC=5000000')
+
+    def test_an_abstract_address_starts_with_an_at_sign(self):
+        name = f'devloop-test-{os.getpid()}-{time.monotonic_ns()}'
+        sock = self.listener('\0' + name)
+        stopextend.sd_notify('@' + name, 'EXTEND_TIMEOUT_USEC=1')
+        self.assertEqual(sock.recv(256), b'EXTEND_TIMEOUT_USEC=1')
+
+    def test_the_address_comes_from_notify_socket(self):
+        self.assertEqual(stopextend.notify_socket({'NOTIFY_SOCKET': '/run/x'}), '/run/x')
+        self.assertIsNone(stopextend.notify_socket({'NOTIFY_SOCKET': ''}))
+        self.assertIsNone(stopextend.notify_socket({}))
+
+    def test_a_missing_socket_raises_oserror(self):
+        with self.assertRaises(OSError):
+            stopextend.sd_notify(str(self.tmp / 'none'), 'EXTEND_TIMEOUT_USEC=1')
+
+
+class RunnerDeadlineTests(unittest.TestCase):
+    def test_a_running_turn_has_its_end_and_keeps_the_limit_it_started_with(self):
+        clock = Clock(100.0)
+        seen = {}
+
+        def run(argv, **kw):
+            if argv[-1] == '--version':
+                return SimpleNamespace(returncode=0, stdout='agy 1.4.2', stderr='')
+            seen['during'] = runner.deadlines()
+            seen['timeout'] = kw['timeout']
+            runner.timeout = 3600  # a limit changed while the turn runs (#980)
+            seen['after change'] = runner.deadlines()
+            out = json.dumps({'status': 'SUCCESS', 'structured_output': raw_review()})
+            return SimpleNamespace(returncode=0, stdout=out, stderr='')
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(tmp, 7200, run=run, monotonic=clock)
+            self.assertEqual(runner.deadlines(), [])
+            runner.run(CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
+        self.assertEqual(seen, {'during': [7300.0], 'timeout': 7200,
+                                'after change': [7300.0]})
+        self.assertEqual(runner.deadlines(), [])  # ended: no longer waited
+
+    def test_a_failed_turn_leaves_no_end(self):
+        def run(argv, **kw):
+            if argv[-1] == '--version':
+                return SimpleNamespace(returncode=0, stdout='agy 1.4.2', stderr='')
+            raise subprocess.TimeoutExpired(argv, kw['timeout'])
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = agents.AgentRunner(tmp, 10, run=run)
+            with self.assertRaises(agents.AgentError):
+                runner.run(CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
+        self.assertEqual(runner.deadlines(), [])
+
+
+class LoopTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def test_a_sigterm_during_a_tick_with_a_turn_running_extends_the_stop(self):
+        # The loop of `devloop run` under a service: SIGTERM while a tick runs a turn started with
+        # 7200 seconds; the extender's thread asks systemd for the time up to its end plus the
+        # margin, on the NOTIFY_SOCKET of the environment, until the loop returns.
+        path = str(self.tmp / 'notify')
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        sock.bind(path)
+        sock.settimeout(5)
+        started = time.monotonic()
+        sent = threading.Event()
+
+        def tick():
+            os.kill(os.getpid(), signal.SIGTERM)
+            sent.wait(5)  # the turn runs on, after the signal
+            return []
+        dispatcher = SimpleNamespace(tick=tick, gh=mock.Mock(time_left=None), identities=None,
+                                     runner=SimpleNamespace(deadlines=lambda: [started + 7200]))
+        before = signal.getsignal(signal.SIGTERM)
+        real = stopextend.StopExtender
+
+        def extender(*args, **kw):
+            made = real(*args, interval=0.01, **kw)
+            send = made._send
+
+            def send_and_tell(address, message):
+                send(address, message)
+                sent.set()
+            made._send = send_and_tell
+            return made
+        logs = []
+        with mock.patch.dict(os.environ, {'NOTIFY_SOCKET': path}), \
+                mock.patch.object(stopextend, 'StopExtender', extender), \
+                mock.patch.object(cli, 'log', logs.append):
+            code = cli.run_loop(devloop_project.load(), self.tmp, dispatcher, 900)
+        self.assertEqual(code, 0)
+        self.assertTrue(sent.is_set())
+        message = sock.recv(256).decode()
+        self.assertTrue(message.startswith(EXTEND), message)
+        seconds = int(message[len(EXTEND):]) / 1_000_000
+        self.assertGreater(seconds, 7200 + STOP_MARGIN_SECONDS - 60)
+        self.assertLessEqual(seconds, 7200 + STOP_MARGIN_SECONDS)
+        self.assertIn('stop requested (SIGTERM): no further tick', logs)
+        self.assertTrue(any(line.startswith('stop: the stop timeout of the service extended')
+                            for line in logs))
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_no_stop_asks_for_no_time(self):
+        # The STOP file is not a stop of the service: nothing is sent, and the thread ends.
+        stop = self.tmp / 'STOP'
+        steps = []
+        ext = StopExtender(lambda: [time.monotonic() + 7200], '/nonexistent', log=steps.append,
+                           interval=0.01, send=lambda *a: steps.append(a))
+
+        def tick():
+            stop.touch()
+            time.sleep(0.05)
+            return []
+        loop = runloop.Loop(tick, lambda *a: 0, stop, log=lambda line: None, extender=ext)
+        self.assertEqual(loop.run(), 0)
+        self.assertEqual(steps, [])
+        self.assertIsNone(ext._thread)  # closed with the loop
+
+
+class ProbeTests(unittest.TestCase):
+    def test_the_probe_asks_for_the_time_of_its_simulated_turn_and_exits_0(self):
+        # The controlled proof of ops/host/migrate.md: a SIGTERM, then a turn of 2 seconds.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / 'notify')
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            self.addCleanup(sock.close)
+            sock.bind(path)
+            sock.settimeout(10)
+            env = dict(os.environ, NOTIFY_SOCKET=path, PYTHONPATH=str(ROOT))
+            proc = subprocess.Popen([sys.executable, '-m', 'devloop.stopextend', 'probe', '2'],
+                                    stdout=subprocess.PIPE, text=True, env=env, cwd=tmp)
+            self.addCleanup(proc.kill)
+            self.assertEqual(proc.stdout.readline(), 'probe: waiting for SIGTERM\n')
+            proc.send_signal(signal.SIGTERM)
+            message = sock.recv(256).decode()
+            out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertTrue(message.startswith(EXTEND), message)
+        self.assertLessEqual(int(message[len(EXTEND):]), 2_000_000)
+        self.assertIn('probe: the simulated turn ended: exit 0', out)
+
+
+class UnitTests(unittest.TestCase):
+    def test_the_units_let_the_main_process_extend_the_stop(self):
+        for name in ('devloop.service', 'devloop@.service'):
+            with self.subTest(name):
+                lines = (ROOT / 'ops/host' / name).read_text().splitlines()
+                self.assertIn('NotifyAccess=main', lines)
+                self.assertIn(f'TimeoutStopSec={TIMEOUT_STOP_SEC}', lines)
+                self.assertIn('KillMode=mixed', lines)
+        # The margin of the extension is the one the unit keeps over the default limit.
+        self.assertEqual(TIMEOUT_STOP_SEC - devloop_project.load().agent_timeout_seconds,
+                         STOP_MARGIN_SECONDS)
+
+    def test_the_host_step_and_the_docs_describe_the_extension(self):
+        text = (ROOT / 'ops/host/migrate.md').read_text(encoding='utf-8')
+        start = text.index("\n## L'arresto del servizio e i turni in corso (#978)\n")
+        section = text[start:text.index('\n## ', start + 1)]
+        for needle in ('NotifyAccess=main', 'setup-devloop.sh --params <parametri> --dry-run',
+                       'pin origin/main', 'check-host.sh', '-m devloop.stopextend probe 30',
+                       '-p TimeoutStopSec=5', 'maintenance end', '**Rollback**'):
+            self.assertIn(needle, section)
+        guide = (ROOT / 'docs/devloop/guide.md').read_text(encoding='utf-8')
+        start = guide.index('### Continuous loop')
+        loop = guide[start:guide.index('\n### ', start + 1)]
+        for needle in ('NotifyAccess=main', 'EXTEND_TIMEOUT_USEC', 'stop: no NOTIFY_SOCKET',
+                       "L'arresto del servizio e i turni in corso (#978)"):
+            self.assertIn(needle, loop)
+        self.assertIn('EXTEND_TIMEOUT_USEC',
+                      (ROOT / 'docs/devloop/reference.md').read_text(encoding='utf-8'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1163,11 +1163,15 @@ class AgentRunner:
     the agent CLIs (``workspace.CLI_CONFIG``) found at its root is moved out of it, with an
     ``ALERT:`` line on ``log``; what it cannot move before a start refuses the turn, and after
     a turn fails it (``WorktreeConfigRefused``). Without a seal, such an entry refuses the
-    turn."""
+    turn.
+
+    ``deadlines()`` gives the ends of the turns running now, on the ``monotonic`` clock: each
+    the start of the CLI plus the ``timeout`` it started with (#978). The extension of the stop
+    of the service (``stopextend.StopExtender``) waits for them."""
 
     def __init__(self, log_dir, timeout, run=subprocess.run, env=None, on_turn=None, stall=None,
                  clock=time.time, sleep=time.sleep, agent_user=None, shared_dir=None, seal=None,
-                 log=None):
+                 log=None, monotonic=time.monotonic):
         if agent_user is not None and shared_dir is None:
             raise ValueError('an agent user needs a shared directory')
         self.agent_user = agent_user
@@ -1190,6 +1194,27 @@ class AgentRunner:
         self._stall = stall
         self._versions = {}
         self._local = threading.local()
+        self._monotonic = monotonic
+        # The monotonic end of each turn running now (#978): its start plus the limit it started
+        # with, for the extension of the stop of the service (``stopextend``).
+        self._deadlines = {}
+
+    def deadlines(self):
+        """The monotonic ends of the turns running now, each its start plus its limit (#978)."""
+        with self._running_lock:
+            return list(self._deadlines.values())
+
+    @contextmanager
+    def _timed(self, timeout):
+        """The block runs a turn with the limit ``timeout``: its end is in ``deadlines``."""
+        key = object()
+        with self._running_lock:
+            self._deadlines[key] = self._monotonic() + timeout
+        try:
+            yield
+        finally:
+            with self._running_lock:
+                del self._deadlines[key]
 
     @property
     def last_report(self):
@@ -1512,9 +1537,11 @@ class AgentRunner:
             cancel = getattr(self._local, 'cancel', None)
             if run is run_in_group and cancel is not None:
                 extra['cancel'] = cancel  # stopped once no longer needed (#521)
+            timeout = self.timeout  # the limit the turn starts with, to its end (#978)
             if units is None:
-                return run(argv, input=stdin, cwd=workdir, capture_output=True, text=True,
-                           timeout=self.timeout, **extra)
+                with self._timed(timeout):
+                    return run(argv, input=stdin, cwd=workdir, capture_output=True, text=True,
+                               timeout=timeout, **extra)
             turn_id = units.new_id()
             unit_argv = units.command(turn_id, workdir, kwargs.get('env', os.environ),
                                       command)
@@ -1524,8 +1551,9 @@ class AgentRunner:
                 if 'watch' in extra:  # the processes of the unit, not those of sudo
                     extra['watch'] = units.watching(turn_id, extra['watch'])
             try:
-                done = run(unit_argv, input=stdin, cwd=workdir, capture_output=True, text=True,
-                           timeout=self.timeout, **extra)
+                with self._timed(timeout):
+                    done = run(unit_argv, input=stdin, cwd=workdir, capture_output=True,
+                               text=True, timeout=timeout, **extra)
             finally:
                 # The proof (ADR 0011, 1.3), before the check of the files of the worktree.
                 units.prove_closed(turn_id, agent.key)

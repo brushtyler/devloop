@@ -3259,6 +3259,10 @@ the key everything runs as before.
   No dependency on the service of devloop (#895): a stop of the service (`devloop role
   disable|enable|switch`, the maintenance, the pause) sends `SIGTERM` to the dispatcher alone
   (`KillMode=mixed`), which waits for the actions in progress, their turns included, to end.
+  It asks systemd for more than `TimeoutStopSec` of the service while those turns are within
+  their limits (#978, `EXTEND_TIMEOUT_USEC` with `NotifyAccess=main`): up to the end of the
+  longest one, its start plus the `agent_timeout_seconds` it started with
+  (`AgentRunner.deadlines`), plus 600 seconds, never beyond ([guide](guide.md#continuous-loop)).
   With `PartOf=`, the form of #742, the stop reached the turns at once and their CLI ended
   with 143. The units left by a dispatcher killed are stopped by the sweep below.
 - **The end of a turn.** A timeout, a stall `abort` or a cancellation stops the unit through
