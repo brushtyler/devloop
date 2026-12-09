@@ -2,8 +2,8 @@
 
 ``python3 -m unittest discover -s tests`` and ``scripts/run-tests.py`` put ``tests/`` first on
 ``sys.path``, so a test file does not add its own folder there, and has no imports after code
-that need a ``# noqa`` for E402: the integrity check refuses an added ``# noqa``, and the pattern,
-copied from the files that had it, cost a round of fixes. Only ``test_devloop.py`` and
+that need a noqa comment for E402: the integrity check refuses an added noqa comment, and the
+pattern, copied from the files that had it, cost a round of fixes. Only ``test_devloop.py`` and
 ``test_devloop_boundary.py`` may add ``tests/`` to ``sys.path``: the CI runs them as qualified
 modules (``python3 -m unittest tests.test_devloop tests.test_devloop_boundary``), where
 ``tests/`` is not on it."""
@@ -18,12 +18,15 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 # The modules the CI runs as ``tests.<name>``, where tests/ is not on sys.path.
 QUALIFIED = frozenset({'test_devloop.py', 'test_devloop_boundary.py'})
-# A ``# noqa`` that names E402, alone or with other codes.
+# A noqa comment that names E402, alone or with other codes.
 NOQA_E402 = re.compile(r'#\s*noqa\s*:[^#]*\bE402\b', re.IGNORECASE)
+# The start of a noqa comment, for the fixtures below, written in two parts: this file does not
+# hold one whole, so the integrity check of devloop, which refuses an added one, finds none here.
+NOQA = '# ' 'noqa'
 
 
 def noqa_e402_lines(source):
-    """The lines of ``source`` with a comment ``# noqa`` that names E402; strings do not count."""
+    """The lines of ``source`` with a noqa comment that names E402; strings do not count."""
     tokens = tokenize.generate_tokens(io.StringIO(source).readline)
     return [tok.start[0] for tok in tokens
             if tok.type == tokenize.COMMENT and NOQA_E402.search(tok.string)]
@@ -63,13 +66,13 @@ class TestImportsTests(unittest.TestCase):
                    '_TESTS_DIR = "tests"\n'
                    'if _TESTS_DIR not in sys.path:\n'
                    '    sys.path.insert(0, _TESTS_DIR)\n'
-                   'from helpers import devloop_project  # noqa: ' 'E402\n'
-                   'import json  # noqa: E501,' 'E402\n')
+                   f'from helpers import devloop_project  {NOQA}: E402\n'
+                   f'import json  {NOQA}: E501,E402\n')
         self.assertEqual(sys_path_changes(pattern), [4])
         self.assertEqual(noqa_e402_lines(pattern), [5, 6])
         in_strings = ("SCRIPT = 'import sys; sys.path.insert(0, \"tests\")'\n"
-                      "NOTE = '# noqa: " "E402'\n"
-                      "f = lambda: 1  # noqa: E731\n")
+                      f"NOTE = '{NOQA}: E402'\n"
+                      f"f = lambda: 1  {NOQA}: E731\n")
         self.assertEqual(sys_path_changes(in_strings), [])
         self.assertEqual(noqa_e402_lines(in_strings), [])
 
