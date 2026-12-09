@@ -37,9 +37,11 @@ A ``child_signal`` ``SIGKILL`` is alerted as ``signal`` only with a sign of memo
 (``under_pressure``, #869): alone, it is what the tests send to their own processes to try time
 limits and stops, and the kernel does not say who sent it. A ``child_signal`` ``SIGTERM`` is
 alerted only with such a sign or a runner that failed (#911): the tests send it too, through
-the ``timeout`` of coreutils that stops a `gh` at its own time limit. Every other signal is
-alerted as is, and ``child_signal`` gives it before a ``SIGTERM`` or a ``SIGKILL`` of another
-process of the same run, and a ``SIGTERM`` before a ``SIGKILL``.
+the ``timeout`` of coreutils that stops a `gh` at its own time limit. A ``child_signal``
+``SIGPIPE`` follows the rule of ``SIGTERM`` (#934): it is what a pipeline of the tests gets when
+its reader closes before the writer ends (``... | head``). Every other signal is alerted as is,
+and ``child_signal`` gives it before a ``SIGTERM``, a ``SIGPIPE`` or a ``SIGKILL`` of another
+process of the same run, and a ``SIGTERM`` or a ``SIGPIPE`` before a ``SIGKILL``.
 
 A value that could not be read is ``None``, never 0, and never stops the work.
 
@@ -347,9 +349,10 @@ class Meter:
         oom_after = oom_kills(self.proc)
         ooms = (oom_after - self.oom_before
                 if oom_after is not None and self.oom_before is not None else None)
-        # The first signal seen of the most alerted ones: any other, then SIGTERM, then
-        # SIGKILL. A SIGKILL alone is alerted only with a sign of pressure (#869), a SIGTERM
-        # only with it or a failed runner (#911): neither must hide a crash seen after.
+        # The first signal seen of the most alerted ones: any other, then SIGTERM or SIGPIPE,
+        # then SIGKILL. A SIGKILL alone is alerted only with a sign of pressure (#869), a
+        # SIGTERM or a SIGPIPE only with it or a failed runner (#911, #934): none must hide a
+        # crash seen after.
         signals = list(self.ended.values())
         child = signal_name(min(signals, key=_quiet_rank)) if signals else None
         if not timeout and isinstance(returncode, int):
@@ -369,8 +372,8 @@ class Meter:
 
 def _quiet_rank(number):
     """How rarely a signal of another process of the tests is alerted (``exceeded``): 0 for
-    any signal but SIGTERM (1) and SIGKILL (2)."""
-    return {signal.SIGTERM: 1, signal.SIGKILL: 2}.get(number, 0)
+    any signal but SIGTERM and SIGPIPE (1) and SIGKILL (2)."""
+    return {signal.SIGTERM: 1, signal.SIGPIPE: 1, signal.SIGKILL: 2}.get(number, 0)
 
 
 def signal_name(number):
@@ -465,11 +468,12 @@ def under_pressure(run, thresholds):
 
 def _quiet(run, thresholds):
     """Whether the ``child_signal`` of ``run`` is no alert: a SIGKILL without a sign of memory
-    pressure (#869), a SIGTERM without one and with a runner that passed (#911)."""
+    pressure (#869), a SIGTERM or a SIGPIPE without one and with a runner that passed (#911,
+    #934)."""
     child = run.get('child_signal')
-    if child == 'SIGTERM' and run.get('outcome') != 'pass':
+    if child in ('SIGTERM', 'SIGPIPE') and run.get('outcome') != 'pass':
         return False
-    return child in ('SIGKILL', 'SIGTERM') and not under_pressure(run, thresholds)
+    return child in ('SIGKILL', 'SIGTERM', 'SIGPIPE') and not under_pressure(run, thresholds)
 
 
 def exceeded(run, runs, thresholds, timeout_seconds):
@@ -491,7 +495,8 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     # A SIGKILL of another process alone is what the tests send to their own processes, to try
     # time limits and stops (#869): it is alerted only with a sign of memory pressure. A SIGTERM
     # of another process too, which the tests send to try the time limits of their commands
-    # (#911): only with a sign of pressure or a runner that failed.
+    # (#911), and a SIGPIPE, which a pipeline of the tests gets when its reader closes first
+    # (#934): only with a sign of pressure or a runner that failed.
     for source, key in (('shell', 'signal'), ('process', 'child_signal'),
                         ('hint', 'shell_signal')):
         if run.get(key) and not (key == 'child_signal' and _quiet(run, thresholds)):

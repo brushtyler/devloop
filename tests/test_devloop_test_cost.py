@@ -218,6 +218,31 @@ class MeterTests(unittest.TestCase):
         meter.sample(100)
         self.assertEqual(meter.finish(1)['child_signal'], 'SIGTERM')
 
+    def test_a_sigpipe_seen_first_does_not_hide_another_signal(self):
+        """#934: a SIGPIPE of a pipeline of the tests, seen before a SIGSEGV of another process
+        of the same run, does not hide it: the SIGSEGV is recorded and alerted."""
+        proc = fake_proc(self.tmp / 'proc', available_kib=7 * 1024 * 1024, processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 0, 13)])
+        meter = Meter(proc)
+        meter.sample(100)
+        (proc / '102' / 'stat').unlink()
+        (proc / '102').rmdir()
+        fake_proc(proc, available_kib=7 * 1024 * 1024, processes=[(103, 101, 0, 11)])
+        meter.sample(100)
+        self.assertEqual(meter.ended, {102: 13, 103: 11})
+        measures = meter.finish(0)
+        self.assertEqual(measures['child_signal'], 'SIGSEGV')
+        crashed = run_record(testcost.SELECTION, 'python3 -m unittest x', True, 1000,
+                             dict(QUIET, **measures))
+        self.assertEqual(exceeded(crashed, [], Thresholds(), 100)['signal'],
+                         {'signal': 'SIGSEGV', 'source': 'process'})
+        # A SIGKILL seen first does not hide a SIGPIPE, which a failed runner alerts.
+        proc = fake_proc(self.tmp / 'both', processes=[
+            (100, 1, 10), (101, 100, 10), (102, 101, 0, 9), (103, 101, 0, 13)])
+        meter = Meter(proc)
+        meter.sample(100)
+        self.assertEqual(meter.finish(1)['child_signal'], 'SIGPIPE')
+
     def test_the_oom_kills_of_the_kernel_during_the_run(self):
         proc = fake_proc(self.tmp / 'proc', oom_kills=3)
         meter = Meter(proc)
@@ -580,6 +605,23 @@ class ThresholdTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(exceeded(run, [], Thresholds(), 100)['signal'],
                                  {'signal': 'SIGTERM', 'source': source})
+
+    def test_a_sigpipe_of_a_process_of_the_tests_needs_pressure_or_a_failed_runner(self):
+        # #934: a pipeline whose reader closes first (`... | head`) ends its writer with
+        # SIGPIPE: with a runner that passed and no sign of memory pressure, no alert.
+        piped = {'child_signal': 'SIGPIPE'}
+        self.assertNotIn('signal', exceeded(self.run_of(**piped), [], Thresholds(), 100))
+        alerted = {'signal': 'SIGPIPE', 'source': 'process'}
+        for run in (self.run_of(passed=False, **piped),
+                    self.run_of(oom_kills=1, **piped)):
+            with self.subTest(run=run):
+                self.assertEqual(exceeded(run, [], Thresholds(), 100)['signal'], alerted)
+        # The shell's SIGPIPE and its hint are alerted as before.
+        for run, source in ((self.run_of(signal='SIGPIPE', **piped), 'shell'),
+                            (self.run_of(shell_signal='SIGPIPE', **piped), 'hint')):
+            with self.subTest(source=source):
+                self.assertEqual(exceeded(run, [], Thresholds(), 100)['signal'],
+                                 {'signal': 'SIGPIPE', 'source': source})
 
     def test_configured_thresholds_replace_the_defaults(self):
         strict = Thresholds(duration_percent=10, growth_percent=5, memory_percent=5,
