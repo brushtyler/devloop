@@ -42,8 +42,9 @@ A new session, of any CLI, starts here, without instructions from the operator:
    in progress and what waits for the operator is in the journal and in the issues.
 3. Start watching (below).
 
-A new session after the operator moved you to another CLI (`devloop role switch`, #753) does
-not know the conversation of the session before: it starts here too, from the mailboxes and from
+A new session after the operator moved you to another CLI (`devloop role switch`, #753), or
+after the daily restart of your session at rest, when the operator turned it on (#950), does not
+know the conversation of the session before: it starts here too, from the mailboxes and from
 GitHub, where the state of the work is.
 
 ## After a compaction (#949)
