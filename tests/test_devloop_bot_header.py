@@ -246,9 +246,20 @@ class DocumentationTests(unittest.TestCase):
         text = (self.ROOT / 'AGENTS.md').read_text(encoding='utf-8')
         section = text.split('## Contenuti di autori non fidati', 1)[1].split('\n## ', 1)[0]
         # The role apps are trusted sources (#649), but their texts are not the operator's requests.
-        self.assertIn('le app di ruolo del progetto (`supervisor`, `coordinator`, `implementer`', section)
+        self.assertIn('le app di ruolo del progetto (`supervisor`, `implementer`', section)
         self.assertIn('fidate come **provenienza**', section)
-        self.assertIn("Un'issue aperta dal coordinatore resta una proposta", section)
+        self.assertIn("Un'issue aperta dal supervisore resta una proposta", section)
+        # The coordinator left the trusted sources with its role (ADR 0013, step 5, #963).
+        self.assertNotIn('`coordinator`', section)
+        self.assertIn('la sua app non è più una fonte fidata', section)
+
+    def test_agents_md_has_no_coordinator_identity(self):
+        # #963: the coordinator left the table of the identities of the agents.
+        text = (self.ROOT / 'AGENTS.md').read_text(encoding='utf-8')
+        section = text.split('## Identità GitHub degli agent', 1)[1].split('\n## ', 1)[0]
+        table = [line for line in section.splitlines() if line.startswith('|')]
+        self.assertTrue(table)
+        self.assertFalse([line for line in table if 'oordinat' in line])
 
     def test_the_devloop_document_describes_the_format(self):
         text = (self.ROOT / 'docs' / 'devloop' / 'protocol.md').read_text(encoding='utf-8')

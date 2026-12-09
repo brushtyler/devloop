@@ -108,17 +108,15 @@ with ``[roles.supervisor]`` as a table the role app ``[apps.supervisor]``, #408)
 ``agent:ready`` and the priority labels count also when the supervisor's app added them, but
 only on issues opened by a trusted user or by one of devloop's apps (``label_admitters``). On anyone else's issue only a
 trusted user's label counts. The issue text stays trusted only while no one outside
-``trusted_users`` edits it after the label. With ``[roles.coordinator]`` (#528, #595) the
-coordinator's ``agent:ready`` and priority labels count on the same issues, and its app is one of
-devloop's: an issue it opened that the readiness check declares touching the trust policy waits
-for a trusted user's ``agent:ready`` (``_coordinator_gate``) or, with ``trust_policy``
-``covered``, for the operator's ``/devloop approve`` on it (#644).
+``trusted_users`` edits it after the label. The coordinator's labels (#528, #595) and its
+app among devloop's left with the coordinator role (ADR 0013, step 5, #963): its identity is
+anyone else's, and an issue it opened is an untrusted author's.
 
 Authorization (#943, ADR 0013, point 1): the supervisor's ``agent:ready`` on an issue it opened
 is its own authorization, which admits the issue only with a readiness check and with its reason
 in a comment written after the latest change of the text (``_ready_admitters``); otherwise it is
 ignored and logged. A readiness check that declares the trust policy or the powers of a role
-touched sends such an issue to agent:needs-operator (``_coordinator_gate``), unless a trusted
+touched sends such an issue to agent:needs-operator (``_supervisor_gate``), unless a trusted
 user queued it or, with ``trust_policy`` ``covered``, the operator approved it with a
 ``/devloop approve`` that counts (#644). The coordinator's ``/devloop authorize`` (#607), its
 record and ``agent:needs-coordinator`` left with the coordinator role (ADR 0013, step 5, #962).
@@ -233,8 +231,7 @@ from .agentchoice import (in_effect, mismatch_lines, pr_changes, pr_implementer,
 from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
-from .apps import (CONTROL_PLANE, COORDINATOR, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR,
-                   app_login)
+from .apps import CONTROL_PLANE, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
 from .authorization import changed_since, text_hash
 from .budget import BUDGET, OUTSIDE, BudgetRefused, extension_text
 from .budget import of_issue as budget_of_issue
@@ -1602,12 +1599,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _devloop_logins(self):
         """The logins of devloop's apps whose issues count as devloop's (#178, #182): the
-        agents', the dispatcher's, the supervisor's identity and, with ``[roles.coordinator]``,
-        the coordinator's (#595). A coordinator's issue that the readiness check declares
-        touching the trust policy still needs a trusted user's ``agent:ready``, or the
-        operator's ``/devloop approve`` (#644, ``_coordinator_gate``)."""
+        agents', the dispatcher's and the supervisor's identity. The coordinator's (#595) left
+        with the coordinator role (ADR 0013, step 5, #963)."""
         return ({self._app_login(actor) for actor in (*self.cfg.agents, DISPATCHER)}
-                | {self._supervisor_login(), self._coordinator_login()}) - {None}
+                | {self._supervisor_login()}) - {None}
 
     def _may_hold(self, login):
         """Whether ``login`` may hold or release a merge (#172), or ask for a fix (#195): a
@@ -1615,43 +1610,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         supervisor = self._supervisor_login()
         return login in self.cfg.trusted_users or bool(supervisor and login == supervisor)
 
-    def _coordinator_login(self):
-        """The login of the coordinator's identity (#528), the role app of
-        ``[apps.coordinator]`` known by its slug, or None without ``[roles.coordinator]`` (off
-        by default): devloop reads no key of it."""
-        cfg = self.cfg
-        if cfg.coordinator is None:
-            return None
-        return app_login(cfg.apps[COORDINATOR].slug)
-
-    def _is_coordinator(self, login):
-        """Whether ``login`` is the coordinator's identity (``_coordinator_login``)."""
-        coordinator = self._coordinator_login()
-        return bool(coordinator) and login == coordinator
-
-    def _admitters(self, author, coordinator=False):
+    def _admitters(self, author):
         """The logins whose labels count on an issue opened by ``author`` (#178,
         ``label_admitters``): the supervisor's identity counts only when it has one, and only
-        on issues of trusted users or of devloop's apps. ``coordinator``: the logins whose
-        ``agent:ready`` and priority labels count, also the coordinator's identity on the same
-        issues (#528: the resume with the labels; #595: its priorities); its dependency and
-        implementer labels never count.
-
-        On an issue the coordinator opened (#595) the labels of the supervisor and of the
-        coordinator count only with a readiness check, which says whether it touches the trust
-        policy (``_coordinator_gate``): without one only the trusted users' do (it fails
-        closed)."""
-        coordinator_login = self._coordinator_login()
-        if self._is_coordinator(author) and not self.cfg.preflight:
-            return set(self.cfg.trusted_users)
+        on issues of trusted users or of devloop's apps. The coordinator's identity, whose
+        ``agent:ready`` and priority labels counted there too (#528, #595), left with the
+        coordinator role (ADR 0013, step 5, #963)."""
         supervisor = self._supervisor_login()
-        admitters = (label_admitters(author, self.cfg.trusted_users, supervisor,
-                                     self._devloop_logins())
-                     if supervisor else set(self.cfg.trusted_users))
-        if coordinator and coordinator_login:
-            admitters |= label_admitters(author, self.cfg.trusted_users, coordinator_login,
-                                         self._devloop_logins())
-        return admitters
+        return (label_admitters(author, self.cfg.trusted_users, supervisor,
+                                self._devloop_logins())
+                if supervisor else set(self.cfg.trusted_users))
 
     # Authorization by the supervisor (#943) -----------------------------------
     def _needs_authorization(self, login, author=None):
@@ -1669,7 +1637,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """Whether the supervisor authorizes, itself, the issues opened by ``author`` (#943, ADR
         0013, point 1): the issues its identity opened. Its ``agent:ready`` there is an
         authorization: it admits the issue only with a readiness check, which says whether it
-        touches the trust policy or the powers of a role (``_coordinator_gate``), and with its
+        touches the trust policy or the powers of a role (``_supervisor_gate``), and with its
         reason in a comment (``_supervisor_reason``), and it starts it only within the daily cap
         (``_supervisor_authorization``)."""
         supervisor = self._supervisor_login()
@@ -1713,10 +1681,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _ready_admitters(self, history, comments):
         """The logins whose ``agent:ready`` admits the issue of ``history`` now: those of
-        ``_admitters`` with ``coordinator``, without the supervisor's identity when its label
+        ``_admitters``, without the supervisor's identity when its label
         needs an authorization (``_needs_authorization``: its own reason, #943) and none holds
         for the current text."""
-        admitters = self._admitters(history['author'], coordinator=True)
+        admitters = self._admitters(history['author'])
         supervisor = self._supervisor_login()
         if (supervisor in admitters and self._needs_authorization(supervisor, history['author'])
                 and self._authorization(history, comments) is None):
@@ -1733,7 +1701,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return ''
         history = self.gh.issue_history(number)
         approved = ready_approval(history['labeled'], self.cfg.labels.ready,
-                                  self._admitters(history['author'], coordinator=True))
+                                  self._admitters(history['author']))
         if approved is None or not self._needs_authorization(approved[0], history['author']):
             return ''
         if self._authorization(history, self.gh.issue_comments(number)) is not None:
@@ -1776,7 +1744,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if not self._supervisor_authorizes(history['author']):
             return True
         approved = ready_approval(history['labeled'], lb.ready,
-                                  self._admitters(history['author'], coordinator=True))
+                                  self._admitters(history['author']))
         if approved is None or approved[0] != supervisor:
             return True
         cap = self.cfg.delegations.authorizations_cap(self.clock())
@@ -1837,7 +1805,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """``untrusted_change`` of an issue, with the admitters of its author's
         ``agent:ready``."""
         return untrusted_change(history, self.cfg.labels.ready, self.cfg.trusted_users,
-                                self._admitters(history['author'], coordinator=True),
+                                self._admitters(history['author']),
                                 self.cfg.language)
 
     # Supervision (#182) --------------------------------------------------------
@@ -2289,8 +2257,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             admitted = ([e for e in events if e['label'] == lb.ready] or [{}])[-1]
             # Whose labels count depends on who opened the issue (#178).
             author = author_login(raw.get('author'))
-            # The coordinator's agent:ready (#528) and priority labels (#595) count too.
-            admitters = self._admitters(author, coordinator=True)
+            admitters = self._admitters(author)
             if (admitted.get('by') in admitters
                     and self._needs_authorization(admitted.get('by'), author)):
                 # The supervisor's agent:ready on an issue it opened admits it only with its
@@ -3460,7 +3427,6 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # record a decision of the operator for the reviewers (#472), written before the takeover.
         issue = dict(self.gh.issue(number), title=history['title'], body=history['body'],
                      labeled=history['labeled'], admitters=self._admitters(history['author']),
-                     ready_admitters=self._admitters(history['author'], coordinator=True),
                      accepted=accepted, request=self._request_hash(history, listed),
                      thread=listed, decisions=self._issue_decisions(listed, history, taken=True))
         return issue, _render_issue_comments(issue.get('comments') or [], self.cfg.trusted_users,

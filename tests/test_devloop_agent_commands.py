@@ -8,23 +8,18 @@ stay the operator's, and the loop goes on.
 """
 
 import dataclasses
-import sys
 import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+import devloop.__main__ as cli
+from devloop import config
+from devloop.agents import admits_command, command_key
 
-import devloop.__main__ as cli  # noqa: E402
-from devloop import config  # noqa: E402
-from devloop.agents import admits_command, command_key  # noqa: E402
-
-from helpers import devloop_project  # noqa: E402
-from test_devloop_quickstart import example  # noqa: E402
+from helpers import devloop_project
+from test_devloop_quickstart import example
 
 RUN_TESTS = 'python3 scripts/run-tests.py'
 MODULE = "python3 -m unittest discover -s tests -p 'test_name.py'"

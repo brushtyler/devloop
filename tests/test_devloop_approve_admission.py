@@ -1,19 +1,20 @@
 """devloop: the operator's ``/devloop approve`` admits an issue that touches the trust policy
 (#644).
 
-An issue the coordinator (#595) or the supervisor (#943) opened, that the readiness check
-declares touching the trust policy, waits for a trusted user's ``agent:ready``. It passes the
-gate (``_coordinator_gate``) also when all of these hold:
+An issue the supervisor (#943) opened, that the readiness check declares touching the trust
+policy, waits for a trusted user's ``agent:ready``. It passes the gate (``_supervisor_gate``)
+also when all of these hold:
 
 - the check declares ``trust_policy: covered``;
 - at least one ``/devloop approve`` on the issue counts (#483: a trusted user in person,
   without the header, after the latest change of the text, not changed after the takeover);
-- the latest ``agent:ready`` is the coordinator's or the supervisor's and, on an issue the
-  supervisor opened, its reason for the current text holds (#943), whoever added the label.
+- the latest ``agent:ready`` is the supervisor's and its reason for the current text holds
+  (#943), whoever added the label.
 
 A ``covered`` without an approve, an ``uncovered`` and anything else stay as before. The
-coordinator's ``/devloop authorize`` (#607), which the supervisor's issues needed before, left
-with the coordinator role (ADR 0013, step 5, #962).
+coordinator's ``/devloop authorize`` (#607) left with the coordinator role (ADR 0013, step 5,
+#962), and so did its issues held by the gate (#595) and its ``agent:ready`` (#963): even with
+``[roles.coordinator]`` its identity is anyone else's.
 """
 
 import unittest
@@ -27,7 +28,7 @@ from test_devloop_coordinator import COORDINATOR, coordinated
 from test_devloop_supervision import HUMAN, READY, SUPERVISOR_LOGIN, Identities
 from test_devloop_supervision import header as supervisor_header
 
-CFG = coordinated(recheck_tests.CFG)
+CFG = recheck_tests.CFG
 ROOT = Path(__file__).resolve().parents[1]
 WORKING = 'agent:working'
 APPROVAL = ('/devloop approve\n\nApprovo la modifica della policy di fiducia descritta qui, '
@@ -77,8 +78,8 @@ class Case(authorization_tests.Case):
         issue as it is now."""
         outcome = {'ready': True, 'gaps': [], 'split': '', 'trust_policy': trust,
                    'trust_policy_reason': 'punto 1'}
-        return d._coordinator_gate(self.gh.issue_history(7), outcome,
-                                   self.gh.issue_comments(7))
+        return d._supervisor_gate(self.gh.issue_history(7), outcome,
+                                  self.gh.issue_comments(7))
 
 
 class AdmissionTests(Case):
@@ -94,13 +95,20 @@ class AdmissionTests(Case):
         self.assertEqual(self.gh.labels[7], {READY})
         self.assertEqual(self.planned(d), [('implement', 7)])
 
-    def test_a_valid_approve_admits_the_coordinators_issue_without_a_reason(self):
-        d = self.make()
-        self.gh.author = COORDINATOR
-        self.gh.ready(COORDINATOR)
-        self.approve()
-        self.assertTrue(self.check(d, 'covered')['ready'])
-        self.assertEqual(self.planned(d), [('implement', 7)])
+    def test_the_coordinators_issue_is_an_untrusted_authors(self):
+        # #963: with [roles.coordinator] too, the coordinator's issue is no longer devloop's,
+        # and neither its agent:ready nor the supervisor's admits it, whatever the approve.
+        for ready_by in (COORDINATOR, SUPERVISOR_LOGIN):
+            with self.subTest(ready_by=ready_by):
+                d = self.make(coordinated(CFG))
+                self.gh.author = COORDINATOR
+                self.gh.ready(ready_by)
+                self.approve()
+                self.assertEqual(self.planned(d), [])
+                self.assertNotIn(COORDINATOR, d._devloop_logins())
+                self.assertEqual(d._admitters(COORDINATOR), set(CFG.trusted_users))
+                # The gate holds no more on it: only a trusted user's agent:ready reaches it.
+                self.assertTrue(self.gate(d, 'uncovered')['ready'])
 
     def test_an_approve_written_after_the_block_admits_the_issue(self):
         # The gate blocked it; the operator's approve changes the request: a new check admits it.
@@ -143,16 +151,13 @@ class AdmissionTests(Case):
         self.assertEqual(gated['gaps'][0]['kind'], 'operator_decision')
 
     def test_covered_without_an_approve_stays_the_operators(self):
-        for author in (SUPERVISOR_LOGIN, COORDINATOR):
-            with self.subTest(author=author):
-                d = self.make()
-                self.gh.author = author
-                self.reason()
-                self.gh.ready()
-                record = self.check(d, 'covered')
-                self.assertFalse(record['ready'])
-                self.assertEqual(record['gaps'][0]['kind'], 'operator_decision')
-                self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+        d = self.make()
+        self.reason()
+        self.gh.ready()
+        record = self.check(d, 'covered')
+        self.assertFalse(record['ready'])
+        self.assertEqual(record['gaps'][0]['kind'], 'operator_decision')
+        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
 
     def test_uncovered_with_an_approve_stays_not_ready(self):
         d = self.make()
@@ -178,34 +183,17 @@ class AdmissionTests(Case):
         self.reason()
         self.assertTrue(self.gate(d)['ready'])
 
-    def test_the_coordinators_ready_on_the_supervisors_issue_needs_its_reason(self):
-        # The reason is the issue's, not the label's: the coordinator's agent:ready on an issue
-        # the supervisor opened admits it only with the supervisor's reason for the current text.
-        d = self.make()
-        self.gh.ready(COORDINATOR)
-        self.approve()
-        self.assertEqual(self.gh.issue_history(7)['author'], SUPERVISOR_LOGIN)
-        record = self.check(d, 'covered')
-        self.assertFalse(record['ready'])
-        self.assertEqual(self.gap(record), SUPERVISOR_GAP)
-        self.assertFalse(self.gate(d)['ready'])
-
-    def test_the_coordinators_ready_with_a_stale_reason_does_not_admit(self):
-        d = self.make()
-        self.reason()
-        self.gh.edit('Do another thing.')
-        self.gh.ready(COORDINATOR)
-        self.approve()
-        self.assertIsNone(d._authorization(self.gh.issue_history(7), self.gh.issue_comments(7)))
-        self.assertFalse(self.gate(d)['ready'])
-
-    def test_the_coordinators_ready_with_a_valid_reason_admits(self):
-        d = self.make()
+    def test_the_coordinators_ready_never_admits(self):
+        # #963: on the supervisor's issue, with [roles.coordinator] and the supervisor's reason
+        # for the current text too, the coordinator's agent:ready is anyone else's.
+        d = self.make(coordinated(CFG))
         self.reason()
         self.gh.ready(COORDINATOR)
         self.approve()
-        self.assertTrue(self.check(d, 'covered')['ready'])
-        self.assertEqual(self.planned(d), [('implement', 7)])
+        self.assertEqual(self.planned(d), [])
+        self.assertFalse(self.gate(d)['ready'])
+        self.assertNotIn(COORDINATOR,
+                         d._ready_admitters(self.gh.issue_history(7), self.gh.issue_comments(7)))
 
     def test_an_approve_that_does_not_count_does_not_admit(self):
         cases = (('header', 'brushtyler', supervisor_header() + '\n' + APPROVAL),
@@ -221,7 +209,7 @@ class AdmissionTests(Case):
                 self.assertFalse(self.gate(d)['ready'])
 
     def test_a_label_of_someone_else_does_not_admit(self):
-        # The latest agent:ready must be the coordinator's or the supervisor's.
+        # The latest agent:ready must be the supervisor's.
         d = self.make()
         self.reason()
         self.gh.ready('stranger')
@@ -229,24 +217,24 @@ class AdmissionTests(Case):
         self.assertFalse(self.gate(d)['ready'])
 
     def test_a_strangers_issue_is_not_admitted(self):
-        # The coordinator's agent:ready does not count on a stranger's issue (#178): the issue
+        # The supervisor's agent:ready does not count on a stranger's issue (#178): the issue
         # never reaches the check, whatever the approve.
         d = self.make()
         self.gh.author = 'stranger'
-        self.gh.ready(COORDINATOR)
+        self.gh.ready()
         self.approve()
         self.assertEqual(self.planned(d), [])
-        self.assertNotIn(COORDINATOR,
+        self.assertNotIn(SUPERVISOR_LOGIN,
                          d._ready_admitters(self.gh.issue_history(7), self.gh.issue_comments(7)))
 
     def test_a_reused_check_holds_with_the_approve(self):
         d = self.make()
-        self.gh.author = COORDINATOR
+        self.reason()
         self.gh.ready('brushtyler')
         self.approve()
         self.assertTrue(self.check(d, 'covered')['ready'])
-        # The operator's agent:ready replaced by the coordinator's: the approve still admits it.
-        self.gh.ready(COORDINATOR)
+        # The operator's agent:ready replaced by the supervisor's: the approve still admits it.
+        self.gh.ready()
         self.assertEqual(self.planned(d), [('implement', 7)])
 
 
@@ -255,11 +243,12 @@ class GapTextTests(unittest.TestCase):
         for language, ready, approve in (('Italian', 'rimettendo `agent:ready`', 'oppure'),
                                          ('English', 'adding `agent:ready`', ' or ')):
             t = GAP_TEXTS.texts(language)
-            for key in ('coordinator_gap', 'supervisor_gap'):
-                with self.subTest(language=language, key=key):
-                    self.assertIn(ready, t(key))
-                    self.assertIn(approve, t(key))
-                    self.assertIn('`/devloop approve`', t(key))
+            with self.subTest(language=language):
+                self.assertIn(ready, t('supervisor_gap'))
+                self.assertIn(approve, t('supervisor_gap'))
+                self.assertIn('`/devloop approve`', t('supervisor_gap'))
+        # The gap of the coordinator's issues left with the role (#963).
+        self.assertFalse(any('coordinator_gap' in table for table in GAP_TEXTS.tables.values()))
 
 
 class DocsTests(unittest.TestCase):

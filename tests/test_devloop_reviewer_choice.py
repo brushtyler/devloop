@@ -332,9 +332,7 @@ class PRTests(unittest.TestCase):
     def test_on_a_pr_only_the_trusted_users_choose(self):
         for who in (SUPERVISOR, COORDINATOR, 'stranger'):
             with self.subTest(who=who), \
-                    mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR), \
-                    mock.patch.object(Dispatcher, '_coordinator_login',
-                                      return_value=COORDINATOR):
+                    mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR):
                 gh = PRGH()
                 d = make(gh)
                 change = the_pr(gh)
@@ -794,8 +792,8 @@ class IssueTests(unittest.TestCase):
                                                    'scope': 'issue', 'number': 7})
 
     def test_the_supervisor_chooses_on_an_issue(self):
-        with mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR), \
-                mock.patch.object(Dispatcher, '_coordinator_login', return_value=COORDINATOR):
+        # The coordinator's identity is anyone else's since #963.
+        with mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR):
             for who, chosen in ((SUPERVISOR, True), (COORDINATOR, False)):
                 with self.subTest(who=who):
                     gh = ChoiceGH()

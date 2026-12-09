@@ -37,22 +37,16 @@ PREFLIGHT_CLASSES = ('operator_decision', PREFLIGHT_DEFAULT)
 # (#632), when it makes the record; a record already published keeps its own.
 # ``trust_question``: the question to the operator on a change to the trust policy that no
 # decision covers (#472): the operator decides on the issue, before the implementation.
-# ``coordinator_gap``: the gap on an issue the coordinator opened that touches the trust policy,
-# or does not say whether it does, queued by no trusted user (#595, ``_coordinator_gate``).
-# ``supervisor_gap``: the same gap on an issue the supervisor opened and queued (#943): its own
-# authorization does not queue it either. Both say that the operator admits it with
-# ``agent:ready`` or with ``/devloop approve`` (#644).
+# ``supervisor_gap``: the gap on an issue the supervisor opened and queued (#943) that touches
+# the trust policy, or does not say whether it does (``_supervisor_gate``): its own authorization
+# does not queue it. It says that the operator admits it with ``agent:ready`` or with
+# ``/devloop approve`` (#644). The same gap of the coordinator's issues (#595) left with the
+# coordinator role (ADR 0013, step 5, #963); a record already published keeps its text.
 # ``criteria_gap`` and ``criteria_default``: the gap, with its default, of a
 # section of acceptance criteria from which no criterion is recognised (#878, ``criteria_gate``).
 GAP_TEXTS = Catalog(
     en={
         'trust_question': 'Do you approve the change to the trust policy described here?',
-        'coordinator_gap': ('The issue was opened by the coordinator and the readiness check '
-                            'declares the trust policy touched (`trust_policy` other than '
-                            '`none`), but the latest `agent:ready` is not a trusted user\'s: '
-                            'only the operator admits it, by adding `agent:ready` again in '
-                            'person or by approving the change on the issue with '
-                            '`/devloop approve`.'),
         'supervisor_gap': ('The issue was opened by the supervisor and the readiness check '
                            'declares the trust policy or the powers of a role touched '
                            '(`trust_policy` other than `none`), but the latest `agent:ready` is '
@@ -70,12 +64,6 @@ GAP_TEXTS = Catalog(
     },
     it={
         'trust_question': 'Approvi la modifica della policy di fiducia descritta qui?',
-        'coordinator_gap': ('L\'issue è stata aperta dal coordinatore e il controllo di '
-                            'prontezza dichiara toccata la policy di fiducia (`trust_policy` '
-                            'diverso da `none`), ma l\'ultimo `agent:ready` non è di un utente '
-                            'fidato: la ammette solo l\'operatore, rimettendo `agent:ready` di '
-                            'persona oppure approvando la modifica sull\'issue con '
-                            '`/devloop approve`.'),
         'supervisor_gap': ('L\'issue è stata aperta dal supervisore e il controllo di prontezza '
                            'dichiara toccati la policy di fiducia o i poteri di un ruolo '
                            '(`trust_policy` diverso da `none`), ma l\'ultimo `agent:ready` non è '
@@ -99,16 +87,16 @@ def devloop_text(body):
 
 
 # The roles of the author of the latest ``agent:ready`` of an issue (``ready_labeler``, #883).
-TRUSTED_ROLE, SUPERVISOR_ROLE, COORDINATOR_ROLE, OTHER_ROLE = (
-    'trusted user', 'supervisor', 'coordinator', 'other')
+# The coordinator's (``coordinator``) left with the coordinator role (ADR 0013, step 5, #963).
+TRUSTED_ROLE, SUPERVISOR_ROLE, OTHER_ROLE = ('trusted user', 'supervisor', 'other')
 
 
 def format_ready_label(label, labeler):
     """The section "Who queued the issue" of the readiness check's prompt (#883):
     ``labeler`` is ``(login, at, role)`` of the latest ``labeled`` event of ``label``
     (``ready_labeler``), or None without one. Only a trusted user's label is the operator's
-    decision to queue the issue; the supervisor's and the coordinator's are not, and no label
-    stands for the decisions reserved to the operator."""
+    decision to queue the issue; the supervisor's is not, and no label stands for the
+    decisions reserved to the operator."""
     head = '## Who queued the issue\n\n'
     if labeler is None:
         return head + (f'devloop found no `{label}` on the issue: no label records a decision '
@@ -120,9 +108,8 @@ def format_ready_label(label, labeler):
                        'as of then are the operator\'s request. A sentence of the issue that '
                        'says it waits for the operator, or for the operator\'s '
                        f'`{label}`, before it is queued is satisfied, and is not a gap.')
-    who = {SUPERVISOR_ROLE: "the supervisor's identity",
-           COORDINATOR_ROLE: "the coordinator's identity"}.get(
-               role, 'neither a trusted user, nor the supervisor, nor the coordinator')
+    who = ("the supervisor's identity" if role == SUPERVISOR_ROLE
+           else 'neither a trusted user nor the supervisor')
     return head + (f'The latest `{label}` was added by {login}, {who}, at {at}. It is not a '
                    'decision of the operator: a sentence of the issue that says it waits for '
                    'the operator is not satisfied by this label.')
@@ -418,8 +405,8 @@ class PreflightMixin:
     def _preflight_view(self, number, labels, base_head=None):
         """What planning needs about an issue's readiness check, read now from GitHub:
         ``{hash, record, recheck, owned, relabeled, refused, approvals, base}``, ``record`` being the
-        latest check or None; a positive one passes ``_coordinator_gate`` again, on the labels
-        of now (#595). ``relabeled`` and ``base`` (#270) are those of
+        latest check or None; a positive one passes ``_supervisor_gate`` again, on the labels
+        of now (#595, #943). ``relabeled`` and ``base`` (#270) are those of
         ``preflight_state``: the second is read, with ``base_head`` (``ws.base_head`` by
         default), only for a failure that depends on the base branch (``repository_bound``).
         ``owned``: whether a new check may lift ``agent:needs-operator``, the check's own block
@@ -435,10 +422,10 @@ class PreflightMixin:
         record = records[-1][1] if records else None
         if record is not None and record['ready']:
             # A positive check reused holds for the issue's labels now (#595): on a
-            # coordinator's issue that touches the trust policy, the latest agent:ready must
+            # supervisor's issue that touches the trust policy, the latest agent:ready must
             # still be a trusted user's, or the outcome reads as failed (``preflight_block``),
             # unless the operator's ``/devloop approve`` admits it (#644).
-            record = self._coordinator_gate(history, record, comments)
+            record = self._supervisor_gate(history, record, comments)
             # So does the gap of a section of acceptance criteria with no criterion (#878): a
             # positive check recorded before it reads as failed until the gap is decided.
             record = self._criteria_gate(history, record, comments)
@@ -488,7 +475,7 @@ class PreflightMixin:
         if not records or records[-1][1]['ready']:
             return None
         approved = ready_approval(history['labeled'], self.cfg.labels.ready,
-                                  self._admitters(history['author'], coordinator=True))
+                                  self._admitters(history['author']))
         written = comments[records[-1][0]].get('created_at')
         if approved and isinstance(written, str) and approved[1] > written:
             return approved[0], approved[1]
@@ -670,9 +657,9 @@ class PreflightMixin:
                          'not be moved out of it')
             else:
                 self.ws.remove(name)
-        outcome = self._coordinator_gate(history,
-                                         normalize_preflight(raw, language=self.cfg.language),
-                                         comments)
+        outcome = self._supervisor_gate(history,
+                                        normalize_preflight(raw, language=self.cfg.language),
+                                        comments)
         # #878: a section of acceptance criteria with no criterion devloop recognises.
         outcome = self._criteria_gate(history, outcome, comments)
         self._publish_preflight(number, outcome, digest, agent.key, base=base,
@@ -681,8 +668,8 @@ class PreflightMixin:
     def _ready_labeler(self, history):
         """``(login, at, role)`` of the latest ``labeled`` event of ``agent:ready`` of the
         issue's ``history``, or None without one (#883): ``role`` is ``TRUSTED_ROLE`` for a
-        user of ``trusted_users``, ``SUPERVISOR_ROLE`` or ``COORDINATOR_ROLE`` for the identity
-        of that role, ``OTHER_ROLE`` for anyone else."""
+        user of ``trusted_users``, ``SUPERVISOR_ROLE`` for the supervisor's identity,
+        ``OTHER_ROLE`` for anyone else."""
         latest = [(who, at) for name, who, at in history['labeled']
                   if name == self.cfg.labels.ready][-1:]
         if not latest:
@@ -693,8 +680,6 @@ class PreflightMixin:
             role = TRUSTED_ROLE
         elif supervisor and login == supervisor:
             role = SUPERVISOR_ROLE
-        elif self._is_coordinator(login):
-            role = COORDINATOR_ROLE
         else:
             role = OTHER_ROLE
         return login, at, role
@@ -709,69 +694,61 @@ class PreflightMixin:
                               for c in comments if self._accepted(c)],
                              language=self.cfg.language)
 
-    def _coordinator_gate(self, history, outcome, comments=()):
+    def _supervisor_gate(self, history, outcome, comments=()):
         """``outcome`` of a readiness check, not ready with a first gap of kind
-        ``operator_decision`` (``coordinator_gap`` of ``GAP_TEXTS``, in the project's language)
-        on an issue the coordinator opened
-        (#595) when the check declares the trust policy touched (``trust_policy`` other than
+        ``operator_decision`` (``supervisor_gap`` of ``GAP_TEXTS``, in the project's language)
+        on an issue the supervisor opened (#943, ``_supervisor_authorizes``) when the check
+        declares the trust policy or the powers of a role touched (``trust_policy`` other than
         ``none``, or not declared: it fails closed) and the latest ``agent:ready`` of the
-        issue's ``history`` is no trusted user's. Its labels and the supervisor's count there,
-        since its app is one of devloop's (``_devloop_logins``), but a change to the trust policy
-        is queued by the operator only: the issue goes to ``agent:needs-operator`` without
-        starting, and the operator's ``agent:ready`` added again runs a new check that admits
-        it (``_relabeled``). Any other outcome is returned as it is. A positive outcome reused
-        passes the gate again (``_preflight_view``): an operator's ``agent:ready`` replaced by the
-        coordinator's or the supervisor's makes it read as failed, and blocks the issue again
-        (``_do_preflight_block``).
+        issue's ``history`` is no trusted user's: its own ``agent:ready`` does not queue such a
+        change. The issue goes to ``agent:needs-operator`` without starting, and the operator's
+        ``agent:ready`` added again runs a new check that admits it (``_relabeled``). Any other
+        outcome is returned as it is. A positive outcome reused passes the gate again
+        (``_preflight_view``): an operator's ``agent:ready`` replaced by the supervisor's makes
+        it read as failed, and blocks the issue again (``_do_preflight_block``).
 
-        The gate holds on the issues the supervisor opened too (#943, ``_supervisor_authorizes``):
-        its own ``agent:ready`` does not queue a change of the trust policy or of the powers of a
-        role either (``supervisor_gap``). The coordinator's ``/devloop authorize`` (#607), which
-        extended it to every issue not opened by a trusted user, left with the coordinator role
-        (ADR 0013, step 5, #962).
+        The same gate on the issues the coordinator opened (#595), and the coordinator's
+        ``/devloop authorize`` (#607), left with the coordinator role (ADR 0013, step 5, #962,
+        #963).
 
         The operator's ``/devloop approve`` admits it too (#644, ``_approved_admission``): with
         ``trust_policy`` ``covered`` and a command of the issue's ``comments`` that counts
-        (``_issue_decisions``), the latest ``agent:ready`` of the coordinator or of the
-        supervisor queues it, as long as that label admits the issue now
-        (``_ready_admitters``) and, on an issue the supervisor opened, its reason holds for the
+        (``_issue_decisions``), the latest ``agent:ready`` of the supervisor queues it, as long
+        as that label admits the issue now (``_ready_admitters``) and its reason holds for the
         current text, whoever added the label (#943)."""
         author = history['author']
         if author in self.cfg.trusted_users or outcome.get('trust_policy') == 'none':
             return outcome
-        own = self._supervisor_authorizes(author)
-        if not own and not self._is_coordinator(author):
+        if not self._supervisor_authorizes(author):
             return outcome
         if ready_approval(history['labeled'], self.cfg.labels.ready, self.cfg.trusted_users):
             return outcome
         if self._approved_admission(history, outcome, comments):
             return outcome
-        text = GAP_TEXTS.texts(self.cfg.language)('supervisor_gap' if own else 'coordinator_gap')
+        text = GAP_TEXTS.texts(self.cfg.language)('supervisor_gap')
         gap = {'kind': 'operator_decision', 'description': text,
                'code_refs': [], 'proposed_default': '', 'repository_dependent': False}
         return dict(outcome, ready=False, gaps=[gap, *outcome['gaps']])
 
     def _approved_admission(self, history, outcome, comments):
-        """Whether the operator's ``/devloop approve`` admits an issue that ``_coordinator_gate``
+        """Whether the operator's ``/devloop approve`` admits an issue that ``_supervisor_gate``
         would hold (#644): the check declares ``trust_policy`` ``covered`` (a ``covered`` that
         rests only on an ADR or on the body of the issue is not enough), at least one command of
         ``comments`` counts as a decision of the operator (``_issue_decisions``, #483: a trusted
         user in person, without the header, after the latest change of the text and not
-        changed after the takeover), and the latest ``agent:ready`` is the coordinator's or the
-        supervisor's and admits the issue now (``_ready_admitters``). On an issue the
-        coordinator did not open, the supervisor's, its reason must hold for the current text too
-        (``_authorization``, #943), whoever added that label. An approve is written by the
-        operator in person and falls with any change of the text: only the moment of the start
-        is left to the roles."""
+        changed after the takeover), the supervisor's reason holds for the current text
+        (``_authorization``, #943), whoever added the label, and the latest ``agent:ready`` is
+        the supervisor's and admits the issue now (``_ready_admitters``). An approve is written
+        by the operator in person and falls with any change of the text: only the moment of the
+        start is left to the supervisor."""
         if outcome.get('trust_policy') != 'covered':
             return False
         comments = list(comments)
         if not self._issue_decisions(comments, history):
             return False
-        if (not self._is_coordinator(history['author'])
-                and self._authorization(history, comments) is None):
+        if self._authorization(history, comments) is None:
             return False
-        roles = {self._coordinator_login(), self._supervisor_login()} - {None, ''}
+        roles = {self._supervisor_login()} - {None, ''}
         admitters = self._ready_admitters(history, comments) & roles
         return ready_approval(history['labeled'], self.cfg.labels.ready, admitters) is not None
 

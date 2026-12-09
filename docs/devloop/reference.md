@@ -640,9 +640,9 @@ Today these texts follow it:
   check, with the reason it gives;
 - the gaps of a readiness check that devloop writes itself (#632), when it makes the record: the
   question on a change to the trust policy that no decision covers, before the agent's reason,
-  and the gap of an issue the coordinator opened, or not opened by a trusted user, that touches
-  the trust policy without a trusted user's `agent:ready` nor, with `covered`, the operator's
-  `/devloop approve` (#644), and that of a section of acceptance criteria with no criterion
+  and the gap of an issue the supervisor opened (#943) that touches the trust policy without a
+  trusted user's `agent:ready` nor, with `covered`, the operator's `/devloop approve` (#644)
+  (that of an issue the coordinator opened left with the role, #963), and that of a section of acceptance criteria with no criterion
   devloop recognises, with its default (#878); the gaps the agent lists stay in its
   own words, written in the project's language as its prompt asks;
 - the texts devloop writes in a new review record (#632), when it makes it: the note on what it
@@ -2625,7 +2625,7 @@ Each agent and the dispatcher can act on GitHub with its own GitHub App (#65), c
 | advisory reviewer (`advisory_reviewer`) | the [advisory review](guide.md#advisory-review-for-the-operator) of a head of a PR in `agent:needs-operator`: always a native review of type `COMMENT`, also from an agent without an app (with the ambient login) and also when it is the PR's implementer; the dispatcher writes its summary and edits the receipt |
 | merger | only the merges of the `strict` and `auto` [merge modes](guide.md#merge-modes) and the supervisor's [delegated merges](guide.md#delegated-merge) (see [The merger app](#the-merger-app)) |
 | supervisor | not devloop: the supervisor's commands, labels, issues, diary and fix or hold requests, with `[roles.supervisor]` as a table (see [The supervisor app](#the-supervisor-app)) |
-| coordinator | not devloop: with `[roles.coordinator]`, its `agent:ready` and priority labels, its `finding` and substitute `vote`; the perimeter of its other commands is removed (#964) (see [The coordinator app](#the-coordinator-app)) |
+| coordinator | retired (ADR 0013, step 5): its labels (#963), its `finding` and substitute `vote` (#965) and the perimeter of its other commands (#964) are removed, and nothing of its counts (see [The coordinator app](#the-coordinator-app)) |
 
 Apps are per agent, not per role: GitHub keeps one review state per identity, and it already
 refuses an approval from the author of a PR. Least privilege per role comes from the tokens:
@@ -3554,17 +3554,13 @@ model = "gpt-6.1-sol"
   restart, as every key of `[roles]`. The roles have no constraint between them; a model of the
   coordinator other than the supervisor's is recommended.
 - The coordinator's identity is the login of `[apps.coordinator]` (`<slug>[bot]`). It is never a
-  trusted user and never the supervisor, and `trusted_users` refuses a bot. Since #595 it is one
-  of devloop's apps: an issue it opens is one of devloop's, which the supervisor and the
-  coordinator may queue, unless its readiness check declares the trust policy touched: then only
-  a trusted user's `agent:ready` admits it or, when the check declares `covered`, a
-  `/devloop approve` of the operator on the issue that counts (#644), after which the
-  coordinator's or the supervisor's `agent:ready` starts it (on an issue the supervisor opened,
-  only while its reason holds for the current text, #943); without a readiness check only the
-  trusted users' labels count on it
-  ([Labels from the supervisor](guide.md#labels-from-the-supervisor)). Its
-  `agent:ready` and priority labels count where the supervisor's do; its dependency and
-  implementer labels never. Its `/devloop authorize` (#607), the dispatcher's record of it and
+  trusted user and never the supervisor, and `trusted_users` refuses a bot. From #595 to #963 it
+  was one of devloop's apps, its issues held by the readiness check when they touched the trust
+  policy, and its `agent:ready` and priority labels counted where the supervisor's did: all of
+  it left with the role (ADR 0013, step 5, #963). Its labels count for nothing, an issue it
+  opened is an untrusted author's, which only a trusted user's `agent:ready` admits, and the
+  watcher no longer trusts it nor marks its comments as `coordinator comment`
+  ([Labels from the supervisor](guide.md#labels-from-the-supervisor)). Its `/devloop authorize` (#607), the dispatcher's record of it and
   the label `agent:needs-coordinator` were removed (#962,
   [Authorization by the coordinator](guide.md#authorization-by-the-coordinator)): `Labels` in
   `devloop/config.py` no longer has the field `needs_coordinator`, and `devloop setup` no longer
@@ -3606,7 +3602,7 @@ slug = "<slug of the app of the control plane>"
   every key of `[apps]`.
 - **A trusted provenance, never a request of the operator** ([AGENTS.md](../../AGENTS.md)).
   With the table, `devloop watch` and the stream of the events report its issues, PRs and
-  comments as they report the coordinator's, its comments as `control-plane comment`
+  comments as they report the agents', its comments as `control-plane comment`
   ([guide](guide.md#waking-the-supervising-agent)). It is never one of devloop's apps: on an issue it opens only
   a trusted user's `agent:ready` counts, and no label of its counts anywhere. It never writes a
   record of devloop's.
@@ -3881,7 +3877,7 @@ data the takeover reads for it.
   the choice in effect removed by anyone else is added back; removed by whoever may choose, it
   counts as `default`.
 - **Who may choose.** The trusted users, and the supervisor on the issues where its labels count
-  (an issue of a trusted user or of one of devloop's apps); never the coordinator. The command of
+  (an issue of a trusted user or of one of devloop's apps). The command of
   anyone else is ignored and only logged (`issue #N: ignored /devloop agent by <login>: the
   author may not choose the implementer of this issue`), as for `capacity`.
 - **When it holds.** At the takeover: a choice made later does not change an implementation
