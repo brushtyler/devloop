@@ -1066,8 +1066,8 @@ name_re = re.compile(r"(?<![\w.@-])(" + alt(names) + r")(?![\w@-])") if names el
 key_re = re.compile(r"(?<![\w.-])([A-Za-z0-9][A-Za-z0-9-]*)\.\d{4}-\d{2}-\d{2}\.private-key\.pem\b")
 turn_re = re.compile(r"(?<![\w.@-])devloop-turn-(?:_default|[a-z0-9][a-z0-9-]*)-[0-9a-f]{12}(?![\w@-])")
 units = ("devloop-failed", "devloop-mailbox-prune", "devloop-maintenance", "devloop-role-boot",
-         "devloop-role-sentinel", "devloop-role-sentinel-failed", "devloop-role-watchdog",
-         "devloop-role-watchdog-failed", "devloop-role-watchdog-notify")
+         "devloop-role-restart", "devloop-role-sentinel", "devloop-role-sentinel-failed",
+         "devloop-role-watchdog", "devloop-role-watchdog-failed", "devloop-role-watchdog-notify")
 unit_re = re.compile(r"(?<![\w.@-])(" + "|".join(re.escape(u) for u in units)
                      + r")@[a-z0-9][a-z0-9-]*(?![\w@-])")
 def key(m):

@@ -10989,7 +10989,11 @@ exec "$@"''')
                 # #929: the units of the turns and of the project.
                 'Transaction for devloop-turn-widget-0a1b2c3d4e5f.service/start is destructive, '
                 f'{self.tmp}/systemd/devloop-role-watchdog@widget.timer, '
-                'devloop-role-watchdog@_default.timer\n')
+                'devloop-role-watchdog@_default.timer\n'
+                # #950: each template of the project as devloop/redact.py lists it, so that the
+                # two lists cannot part.
+                + ''.join(f'{unit}@widget.service, {self.tmp}/systemd/{unit}@widget.timer\n'
+                          for unit in redact.PROJECT_UNITS))
         lib = shlex.quote(str(OPS / 'lib.sh'))
         done = subprocess.run([BASH, '-c', f'. {lib}; ops_redact_filter "$1"', '_', data],
                               input=text, capture_output=True, text=True, timeout=60)
@@ -11005,7 +11009,10 @@ exec "$@"''')
             '$WATCHDOG_OPS_DIR/role-watchdog.sh as <WATCHDOG_USER>, role-watchdog',
             'Transaction for <unità del turno>.service/start is destructive, '
             '$SYSTEMD_DIR/devloop-role-watchdog@$PROJECT.timer, '
-            'devloop-role-watchdog@_default.timer'])
+            'devloop-role-watchdog@_default.timer']
+            + [f'{unit}@$PROJECT.service, $SYSTEMD_DIR/{unit}@$PROJECT.timer'
+               for unit in redact.PROJECT_UNITS])
+        self.assertIn('devloop-role-restart', redact.PROJECT_UNITS)
 
     def test_the_coordinator_is_checked_when_it_is_installed(self):
         # #530: absent, a line; present, its sudoers and the root copy, equal to this checkout.
