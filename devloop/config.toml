@@ -434,23 +434,10 @@ merge = false
 # provider = "anthropic"
 # model = "claude-opus-5-5"
 #
-# The coordinator (issue #528, ADR 0002, precision of 2026-11-22), off by default: turning it on
-# is the operator's decision (D10). The table is the coordinator actor, not a key of [agents]
-# (devloop does not run it): its name is "<kind>-coordinator", and it signs with the role app of
-# [apps.coordinator], which it needs. Its commands count only inside a closed perimeter fixed in
-# the code: retry, rereview, recheck, fix, hold, release, grant-round within the caps,
-# accept-defaults, decide (never on the trust policy) and its agent:ready count as a trusted
-# user's; authorize (issue #607) authorizes an issue for the supervisor's agent:ready, which
-# without it does not start the issue; merge is its reserved merge (issue #529), under conditions of its own and within a
-# daily cap of 10, a constant of the code that max_merges_per_day (optional) may only lower;
-# approve, merge-budget, grant-budget, capacity, reconcile and trust stay the operator's; any
-# other command is refused (docs/devloop/guide.md, "The coordinator").
-# [roles.coordinator]
-# name = "codex-coordinator"
-# kind = "codex"
-# provider = "openai"
-# model = "gpt-6.1-sol"
-# max_merges_per_day = 10
+# The coordinator role is retired (ADR 0013, step 5, issue #938): a local overlay or a project
+# file with its tables, the actor roles.coordinator or the app apps.coordinator, stops devloop
+# at startup; they are removed with ops/host/migrate.md, "Il coordinatore tolto (ADR 0013,
+# passo 5, #938)".
 #
 # Agent keys by role and the implementer app (ADR 0005, P5-3, issue #407), on since issue #499:
 # a key names agent and role in full and serves that role only: "claude-implementer",

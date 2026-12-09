@@ -2838,6 +2838,143 @@ prima e `--replace-newer` ([Le versioni dei file condivisi
 dell'host](#le-versioni-dei-file-condivisi-dellhost-916)), e il pin della versione di prima. Le
 sessioni dei ruoli restano come sono; dopo un riavvio si riaprono di nuovo a mano.
 
+## Il coordinatore tolto (ADR 0013, passo 5, #938)
+
+Il ruolo del coordinatore è ritirato ([ADR
+0013](../../docs/adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione),
+passo 5): le sue funzioni sono del supervisore o dell'operatore, il ruolo è spento in ogni
+progetto (passo 1, `role disable coordinator`) e la sua app l'ha cancellata l'operatore. Da #938
+la copia di devloop **rifiuta** un overlay, o un file di progetto, che ha ancora
+`[roles.coordinator]` o `[apps.coordinator]`: l'avvio del servizio, il pin e
+`scripts/supervisor-token.py` si fermano con `local config: [roles.coordinator] was removed (ADR
+0013, step 5, #938) …` (o `[apps.coordinator]`), che rimanda a questa sezione. Un errore chiaro, e
+non un avviso, perché nessuno creda acceso un ruolo che devloop non conosce più (scelta (a)
+dell'operatore, [#938](https://github.com/brushtyler/devloop/issues/938#issuecomment-7533208141)).
+
+Le due tabelle si tolgono quindi **prima** del pin della copia con #938: la copia di prima parte
+anche senza, come per un progetto con il coordinatore spento (#751). Poi si tolgono le parti
+dell'host che sono del solo coordinatore: la sessione, le ACL del suo utente, il suo sudoers, i
+suoi clone, la sua `key_dir` e l'utente. Restano, finché le issue che ritirano script e servizi
+condivisi non danno la loro sezione: la copia di root `COORDINATOR_OPS_DIR`, da cui gira il timer
+della pulizia di `done/` delle caselle (#707), le unità del watchdog e della sentinella dei ruoli,
+la casella `to-coordinator/`, i parametri `COORDINATOR_*` di `<parametri>` e gli script
+`setup-coordinator.sh` e `scripts/coordinator-token.py`. **`setup-coordinator.sh` non si riesegue
+più**, e `setup-project.sh` non si lancia con `--coordinator`: ricreerebbero l'utente e il
+sudoers.
+
+Nessuna chiave nuova dell'overlay né del file del progetto, nessuna unità, nessun sudoers e
+nessuna ACL nuovi. devloop mergia la PR di #938 come le altre, ma non fa il pin automatico di quel
+commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 5.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #938). I passi da 1 a 7 si eseguono
+**per ogni progetto dell'host**, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF`
+al tag successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); i
+nomi fra `<…>` sono i valori di `<parametri>` (`<STATE_PATH>` è lo `state_dir` del progetto,
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`). I passi 8 e 9 si eseguono una volta per
+host, dopo i passi da 1 a 7 di tutti i progetti.
+
+1. **le tabelle nell'overlay**: `grep -nE '^\[(roles|apps)\.coordinator\]'
+   <STATE_PATH>/config.local.toml`. Senza righe si salta al passo 6. Con `[roles.coordinator]` il
+   coordinatore è ancora acceso: ci si ferma e si chiede all'operatore, che lo spegne di persona
+   con `devloop --project <progetto> role disable coordinator` (chiude la sessione, archivia i
+   messaggi di `to-coordinator/` e scrive al supervisore, [Ruoli accesi per progetto
+   (#751)](#ruoli-accesi-per-progetto-751)); l'agent dell'host non lo esegue. Dopo, il `grep`
+   deve dare solo `[apps.coordinator]`;
+
+2. **la manutenzione**: `devloop --project <progetto> maintenance start "Il coordinatore tolto
+   (ADR 0013, passo 5, #938)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+3. **la copia dell'overlay**, con proprietario, modo e ACL: `cp -a <STATE_PATH>/config.local.toml
+   <lavoro>/config.local.toml.938-<progetto>`;
+
+4. **le tabelle tolte**: l'operatore, o l'agent dell'host nella richiesta dell'operatore con cui
+   esegue questa sezione, toglie dall'overlay `[apps.coordinator]` con le sue righe (`app_id` e
+   `slug`, fino alla tabella successiva), e `[roles.coordinator]` se il passo 1 l'ha lasciata,
+   modificando il file al suo posto (per esempio con `vi`, non con un file nuovo copiato sopra,
+   che perderebbe le ACL). Nient'altro dell'overlay cambia: `diff
+   <lavoro>/config.local.toml.938-<progetto> <STATE_PATH>/config.local.toml` mostra solo le righe
+   tolte;
+
+5. **la verifica dell'overlay**: il `grep` del passo 1 non dà righe, e `getfacl -p
+   <STATE_PATH>/config.local.toml` ha ancora `user:<SUPERVISOR_USER>:r--`. Se manca,
+   `setup-supervisor.sh --params <parametri>`, prima con `--dry-run`, la rimette;
+
+6. **la sessione del coordinatore**: `sudo -u <COORDINATOR_USER> -H tmux has-session
+   -t =devloop-coordinator-<PROJECT>` (senza `PROJECT`, `=devloop-coordinator`) non deve trovarla.
+   Se c'è ancora, `sudo -u <COORDINATOR_USER> -H tmux kill-session -t
+   =devloop-coordinator-<PROJECT>`. Un utente che non esiste più (un altro progetto ha già fatto
+   il passo 9) vuol dire che non c'è;
+
+7. **il pin a mano e la verifica**, con la manutenzione aperta (se il passo 2 è stato saltato, la
+   si apre ora come al passo 2): `devloop --project <progetto> pin origin/main`. Il pin legge
+   l'overlay con la copia nuova: un errore `… was removed (ADR 0013, step 5, #938)` vuol dire che
+   una tabella è rimasta, e si torna al passo 4. Il pin a mano fa riprendere il pin automatico.
+   Poi nessun `ERRORE`, e nel passo *Coordinatore* la riga `ok: … non dichiara né
+   [apps.coordinator] né [roles.coordinator]: nessun coordinatore per questo progetto`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Infine `devloop --project <progetto> maintenance end`, con la verifica del loop partito
+   (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`);
+
+8. **le ACL del coordinatore**, per ogni progetto dell'host e solo quando nessun overlay
+   dell'host ha più le tabelle (il `grep` del passo 1 su ciascuno): le voci
+   `user:<COORDINATOR_USER>` si cercano su `<DEVLOOP_HOME>`, `<STATE_PATH>`, l'overlay e il
+   flusso degli eventi, e si tolgono da dove ci sono, con l'utente che ancora esiste:
+
+   ```bash
+   getfacl -p <DEVLOOP_HOME> <STATE_PATH> <STATE_PATH>/config.local.toml <STATE_PATH>/events \
+       | grep -E '^# file:|user:<COORDINATOR_USER>:'
+   setfacl -x u:<COORDINATOR_USER> <DEVLOOP_HOME> <STATE_PATH> <STATE_PATH>/config.local.toml
+   setfacl -x u:<COORDINATOR_USER>,d:u:<COORDINATOR_USER> <STATE_PATH>/events
+   find <STATE_PATH>/events -maxdepth 1 -type f -exec setfacl -x u:<COORDINATOR_USER> {} +
+   ```
+
+   Un errore di `setfacl` su un file che non ha la voce non ferma il passo: conta la verifica.
+   La verifica dà `0`:
+
+   ```bash
+   getfacl -p <DEVLOOP_HOME> <STATE_PATH> <STATE_PATH>/config.local.toml <STATE_PATH>/events \
+       <STATE_PATH>/events/* | grep -c 'user:<COORDINATOR_USER>:'
+   ```
+
+9. **sudoers, clone, `key_dir` e utente**, una volta per host, dopo il passo 8 di ogni
+   progetto. Prima il sudoers, poi la `key_dir` se sta fuori dalla home (con i parametri di
+   default è `<COORDINATOR_HOME>/.ghapps`, nella home), poi l'utente con la home, che contiene
+   i suoi clone (`COORDINATOR_CLONE`, `COORDINATOR_SOURCE_CLONE`) e la chiave dell'app cancellata.
+   Con più insiemi di app, un utente del coordinatore per insieme (`coordinator-<APP_SET>`):
+
+   ```bash
+   rm <COORDINATOR_SUDOERS_FILE>
+   visudo -c
+   rm -r <COORDINATOR_KEY_DIR>     # solo se fuori da <COORDINATOR_HOME>
+   userdel -r <COORDINATOR_USER>
+   ```
+
+   Se `userdel` dice che l'utente ha processi in corso, ci si ferma e si chiede all'operatore.
+   La verifica: `id <COORDINATOR_USER>` dice che l'utente non c'è, `test -e
+   <COORDINATOR_SUDOERS_FILE>` esce con 1, `test -e <COORDINATOR_HOME>` e `test -e
+   <COORDINATOR_KEY_DIR>` escono con 1, `visudo -c` non dà errori, e `check-host.sh --params
+   <parametri> --no-apps` di ogni progetto non ha `ERRORE`. Un `ERRORE` che nomina il
+   coordinatore vuol dire che uno script dell'host lo cerca ancora: ci si ferma e si chiede
+   all'operatore.
+
+**Un progetto con `SOURCE_REF`** (#687) fa i passi da 1 a 7 al tag che contiene #938, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666): le tabelle si tolgono prima del pin
+del tag nuovo, e la copia di prima parte anche senza.
+
+**Rollback**: il pin della versione di prima, che parte anche senza le tabelle (il coordinatore
+spento, #751): le tabelle non si rimettono, e la copia dell'overlay del passo 3 resta in
+`<lavoro>` solo come registro. L'utente, il sudoers, i clone, la `key_dir` e le ACL tolti non si
+ricreano: il ruolo è ritirato e la sua app cancellata. Riportarli, con `setup-coordinator.sh` dal
+checkout della versione di prima, è una decisione dell'operatore.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

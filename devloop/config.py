@@ -2692,6 +2692,24 @@ REMOVED_TABLES = {
 }
 
 
+# The coordinator role (ADR 0013, step 5, #938): retired, with the tables an operator's overlay
+# may still have. The step on the host is the section of ops/host/migrate.md the message names.
+# Refused in the local overlay and in the project file, where the operator writes: an overlay
+# that still has them stops devloop at startup, rather than leaving a role believed active.
+_COORDINATOR_STEP = ('ops/host/migrate.md, "Il coordinatore tolto (ADR 0013, passo 5, '
+                     '#938)"')
+REMOVED_KEYS = {
+    ('roles', 'coordinator'): (
+        '[roles.coordinator] was removed (ADR 0013, step 5, #938): the coordinator role is '
+        'retired and its functions are the supervisor\'s. Remove the table from the local '
+        f'overlay, with [apps.coordinator] ({_COORDINATOR_STEP})'),
+    ('apps', 'coordinator'): (
+        '[apps.coordinator] was removed (ADR 0013, step 5, #938): the coordinator role is '
+        'retired and devloop no longer knows its app. Remove the table from the local overlay, '
+        f'with [roles.coordinator] ({_COORDINATOR_STEP})'),
+}
+
+
 def refuse_removed(table, where):
     """Raise ConfigError when ``table``, a configuration read from ``where``, names a table of
     ``REMOVED_TABLES``."""
@@ -2699,6 +2717,14 @@ def refuse_removed(table, where):
         for key in table:
             if key in REMOVED_TABLES:
                 raise ConfigError(f'{where}: {REMOVED_TABLES[key]}')
+
+
+def refuse_removed_keys(table, where):
+    """Raise ConfigError when ``table``, a local overlay or a project file read from ``where``,
+    has a key of ``REMOVED_KEYS`` (#938)."""
+    for path, message in REMOVED_KEYS.items():
+        if _get(table, path) is not _MISSING:
+            raise ConfigError(f'{where}: {message}')
 
 
 def _check_overlay(table, schema, where):
@@ -2732,6 +2758,7 @@ def apply_overlay(data, overlay):
     key by key, any other value (a list too) replaces the one below. A key that config.toml
     cannot have is refused."""
     refuse_removed(overlay, 'local config')
+    refuse_removed_keys(overlay, 'local config')
     _check_overlay(overlay, OVERLAY_KEYS, '')
     return _merge(data, overlay)
 
@@ -2890,6 +2917,7 @@ def compose(data, project=None, overlay=None):
                                   'in the local overlay (config.local.toml)')
     if project is not None:
         refuse_removed(project, 'project file')
+        refuse_removed_keys(project, 'project file')
         _check_project(project, PROJECT_KEYS, OVERLAY_KEYS)
         data = _merge(data, _facts(project))
     if overlay is not None:
