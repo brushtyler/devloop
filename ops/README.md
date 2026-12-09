@@ -1381,9 +1381,9 @@ questo repository dal #563) ha: utente `devloop`,
 `KillMode=mixed` (SIGTERM solo al processo principale: devloop smette di pianificare e aspetta le
 azioni in corso, fino a `agent_timeout_seconds`), `TimeoutStopSec=4200`, `NotifyAccess=main`
 (durante l'arresto devloop chiede più tempo a systemd, con `EXTEND_TIMEOUT_USEC`, finché aspetta
-turni entro i loro limiti, mai oltre la fine del turno più lungo più 600 secondi: un
-`agent_timeout_seconds` più alto di 3600 non fa uccidere il loop a metà di un turno, #978),
-`Restart=on-failure`
+i turni in corso al segnale entro i loro limiti, mai oltre la fine del più lungo più 600
+secondi: un `agent_timeout_seconds` più alto di 3600 non fa uccidere il loop a metà di un
+turno, #978), `Restart=on-failure`
 con `RestartSec=60`, e `RestartPreventExitStatus=4` (dopo l'allarme di tre tick falliti il loop
 resta fermo, come descritto in *Continuous loop* della guida di devloop).
 

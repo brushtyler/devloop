@@ -7,15 +7,19 @@ fixed value (4200 s, for ``agent_timeout_seconds = 3600``); with a longer limit 
 would kill the loop while a turn is still within its own, and the result of the turn would be
 lost.
 
-``StopExtender`` asks systemd for more time while the loop stops: every ``INTERVAL_SECONDS``
-after the signal it sends ``EXTEND_TIMEOUT_USEC`` on the notification socket of the service
+``StopExtender`` asks systemd for more time while the loop stops: the signal handler of the loop
+records the time of the request (``request``), and every ``INTERVAL_SECONDS`` after it the
+extender sends ``EXTEND_TIMEOUT_USEC`` on the notification socket of the service
 (``NOTIFY_SOCKET``, which systemd sets with ``NotifyAccess=main`` in the unit), up to the
-*bound*: the farthest end of the turns running now (``AgentRunner.deadlines``, each the start of
-the turn plus the limit it started with), plus ``STOP_MARGIN_SECONDS`` for the dispatcher to
-collect the result of the turn. The bound is never lowered while the loop stops, and never set
-beyond the limit of a turn plus the margin: once it has passed, no more time is asked, and
-systemd stops the service at the later of ``TimeoutStopSec`` and the bound. An extension never
-shortens ``TimeoutStopSec`` (systemd times out only past both).
+*bound*: the farthest end of the turns running at the request (``AgentRunner.deadlines``, each
+the start of the turn plus the limit it started with), plus ``STOP_MARGIN_SECONDS`` for the
+dispatcher to collect the result of the turn. A turn started after the request (the retry of an
+action already running, for one) never raises the bound: the stop waits for the turns it found,
+not for those that follow, which end within the bound or are killed with the loop, as all turns
+were before #978. The bound is never lowered while the loop stops, and never set beyond the
+limit of a turn plus the margin: once it has passed, no more time is asked, and systemd stops
+the service at the later of ``TimeoutStopSec`` and the bound. An extension never shortens
+``TimeoutStopSec`` (systemd times out only past both).
 
 Without ``NOTIFY_SOCKET`` (an unit without ``NotifyAccess``, or ``devloop run`` outside a
 service) nothing is sent, and the log says it once; a failed send is logged once, and the stop
@@ -57,10 +61,12 @@ def sd_notify(address, message):
 
 
 class StopExtender:
-    """``deadlines()`` gives the monotonic ends of the turns running now. ``address`` is the
-    notification socket of the service (``notify_socket``), None without one. ``start(stopping)``
-    runs ``step`` every ``interval`` seconds, in a thread of its own, while ``stopping()`` is
-    true; ``close()`` ends it."""
+    """``deadlines(started_by)`` gives the monotonic ends of the turns running now that started
+    by the monotonic time ``started_by`` (``AgentRunner.deadlines``). ``address`` is the
+    notification socket of the service (``notify_socket``), None without one. ``request()``
+    records the time of the request to stop, the first only: it is safe in a signal handler.
+    ``start()`` runs ``step`` every ``interval`` seconds, in a thread of its own, once the stop
+    is requested; ``close()`` ends it."""
 
     def __init__(self, deadlines, address, *, log, margin=STOP_MARGIN_SECONDS,
                  interval=None, send=sd_notify, clock=time.monotonic):
@@ -72,17 +78,26 @@ class StopExtender:
         self._send = send
         self._clock = clock
         self.bound = None
+        self.requested = None  # the monotonic time of the request to stop
         self._told = None  # the bound the log last named
         self._silent = False  # the missing socket or a failed send, logged once
         self._closed = threading.Event()
         self._thread = None
 
+    def request(self):
+        """The stop is requested now: only the turns started by now set the bound. Only an
+        assignment, for the signal handler of the loop; a later request changes nothing."""
+        if self.requested is None:
+            self.requested = self._clock()
+
     def step(self):
         """One look during a stop: the bound, raised to the farthest end of the turns running
-        now plus the margin; while it is ahead, systemd is asked to wait until it. Returns the
-        seconds asked, or None when none are."""
+        now that started by the request, plus the margin; while it is ahead, systemd is asked to
+        wait until it. Returns the seconds asked, or None when none are (no request included)."""
+        if self.requested is None:
+            return None
         now = self._clock()
-        ends = [end + self.margin for end in self._deadlines()]
+        ends = [end + self.margin for end in self._deadlines(self.requested)]
         if ends and (self.bound is None or max(ends) > self.bound):
             self.bound = max(ends)
         if self.bound is None or self.bound <= now:
@@ -110,10 +125,10 @@ class StopExtender:
                      f'{self.margin} seconds')
         return seconds
 
-    def start(self, stopping):
+    def start(self):
         def run():
             while not self._closed.wait(self.interval):
-                if stopping():
+                if self.requested is not None:
                     try:
                         self.step()
                     except Exception as exc:  # never the end of the loop's stop
@@ -144,9 +159,10 @@ def probe(seconds, *, log=print, environ=None, interval=1, poll=0.2):
             time.sleep(poll)
         end = time.monotonic() + seconds
         log(f'probe: SIGTERM; a simulated turn runs {seconds} more seconds')
-        extender = StopExtender(lambda: [end] if time.monotonic() < end else [],
+        extender = StopExtender(lambda started_by: [end] if time.monotonic() < end else [],
                                 notify_socket(environ), log=log, margin=0, interval=interval)
-        extender.start(lambda: True)
+        extender.request()
+        extender.start()
         try:
             while time.monotonic() < end:
                 time.sleep(poll)

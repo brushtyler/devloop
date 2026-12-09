@@ -1165,9 +1165,10 @@ class AgentRunner:
     a turn fails it (``WorktreeConfigRefused``). Without a seal, such an entry refuses the
     turn.
 
-    ``deadlines()`` gives the ends of the turns running now, on the ``monotonic`` clock: each
-    the start of the CLI plus the ``timeout`` it started with (#978). The extension of the stop
-    of the service (``stopextend.StopExtender``) waits for them."""
+    ``deadlines(started_by)`` gives the ends of the turns running now, on the ``monotonic``
+    clock: each the start of the CLI plus the ``timeout`` it started with (#978); with
+    ``started_by``, only those of the turns started by then. The extension of the stop of the
+    service (``stopextend.StopExtender``) waits for those started by the request to stop."""
 
     def __init__(self, log_dir, timeout, run=subprocess.run, env=None, on_turn=None, stall=None,
                  clock=time.time, sleep=time.sleep, agent_user=None, shared_dir=None, seal=None,
@@ -1195,21 +1196,25 @@ class AgentRunner:
         self._versions = {}
         self._local = threading.local()
         self._monotonic = monotonic
-        # The monotonic end of each turn running now (#978): its start plus the limit it started
-        # with, for the extension of the stop of the service (``stopextend``).
+        # The monotonic start and end of each turn running now (#978): the end is its start plus
+        # the limit it started with, for the extension of the stop of the service
+        # (``stopextend``).
         self._deadlines = {}
 
-    def deadlines(self):
-        """The monotonic ends of the turns running now, each its start plus its limit (#978)."""
+    def deadlines(self, started_by=None):
+        """The monotonic ends of the turns running now, each its start plus its limit (#978);
+        with ``started_by`` (a ``monotonic`` time), only those of the turns started by then."""
         with self._running_lock:
-            return list(self._deadlines.values())
+            return [end for start, end in self._deadlines.values()
+                    if started_by is None or start <= started_by]
 
     @contextmanager
     def _timed(self, timeout):
         """The block runs a turn with the limit ``timeout``: its end is in ``deadlines``."""
         key = object()
         with self._running_lock:
-            self._deadlines[key] = self._monotonic() + timeout
+            start = self._monotonic()
+            self._deadlines[key] = (start, start + timeout)
         try:
             yield
         finally:

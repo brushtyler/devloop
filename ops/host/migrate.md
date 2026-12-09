@@ -3353,7 +3353,8 @@ L'unità del servizio ha `TimeoutStopSec=4200`, un valore fisso pensato per
 restart del servizio durante un turno lungo uccideva il loop dopo 70 minuti, con il turno ancora
 entro il suo limite, e il risultato del turno si perdeva. Con #978 devloop, dopo il `SIGTERM`
 dello stop, chiede a systemd più tempo (`EXTEND_TIMEOUT_USEC` sul `NOTIFY_SOCKET`) finché aspetta
-turni entro i loro limiti, mai oltre la fine del turno più lungo più 600 secondi ([guida di
+i turni in corso al segnale entro i loro limiti, mai oltre la fine del più lungo di essi più 600
+secondi; un turno partito dopo il segnale non sposta quel limite ([guida di
 devloop](../../docs/devloop/guide.md#continuous-loop)). systemd dà il `NOTIFY_SOCKET` a un
 servizio `Type=simple` solo con `NotifyAccess=`: l'unità (`ops/host/devloop@.service`, o
 `ops/host/devloop.service` senza `PROJECT`) ha ora `NotifyAccess=main`, e va reinstallata.

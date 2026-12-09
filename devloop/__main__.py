@@ -1314,9 +1314,9 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
             'the watchdog and the sentinel of the roles stop on it as on an error of the '
             'installation')
     alert = (lambda body: dispatcher.gh.comment(issue, body)) if issue else None
-    # #978: a stop of the service waits for the turns running, within their limits.
+    # #978: a stop of the service waits for the turns running at the signal, within their limits.
     runner = getattr(dispatcher, 'runner', None)
-    deadlines = getattr(runner, 'deadlines', None) or (lambda: [])
+    deadlines = getattr(runner, 'deadlines', None) or (lambda started_by: [])
     extender = stopextend.StopExtender(deadlines, stopextend.notify_socket(), log=log)
 
     def tick():

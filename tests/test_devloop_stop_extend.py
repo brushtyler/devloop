@@ -60,22 +60,34 @@ class Recorder:
 
 
 class StepTests(unittest.TestCase):
-    def extender(self, deadlines, address='/run/notify', margin=STOP_MARGIN_SECONDS):
+    def extender(self, deadlines, address='/run/notify', margin=STOP_MARGIN_SECONDS,
+                 requested=0.0):
+        """An extender whose ``deadlines`` ignores ``started_by``; the stop requested at
+        ``requested`` (None: not requested)."""
         self.clock = Clock()
         self.logs = []
         self.send = Recorder(self.clock)
-        return StopExtender(deadlines, address, log=self.logs.append, margin=margin,
-                            send=self.send, clock=self.clock)
+        ext = StopExtender(lambda started_by: deadlines(), address, log=self.logs.append,
+                           margin=margin, send=self.send, clock=self.clock)
+        ext.requested = requested
+        return ext
 
     def simulate(self, turns, stop, collect=300):
         """The stop at ``stop`` of a loop whose turns ``turns`` are ``(start, limit, end)``; the
         dispatcher collects the result of each turn ``collect`` seconds after it ends. The
         extender looks every ``INTERVAL_SECONDS``, as its thread does; returns when systemd
         kills the service and when the loop returned."""
-        ext = self.extender(lambda: [start + limit for start, limit, end in turns
-                                     if start <= self.clock.now < end])
+        self.clock = Clock()
+        self.logs = []
+        self.send = Recorder(self.clock)
+        ext = StopExtender(lambda started_by: [start + limit for start, limit, end in turns
+                                               if start <= started_by
+                                               and start <= self.clock.now < end],
+                           '/run/notify', log=self.logs.append, send=self.send,
+                           clock=self.clock)
         returned = max(end for _, _, end in turns) + collect
         self.clock.now = stop
+        ext.request()  # the signal handler of the loop
         while self.clock.now < returned:
             ext.step()
             self.clock.now += stopextend.INTERVAL_SECONDS
@@ -102,6 +114,37 @@ class StepTests(unittest.TestCase):
         killed, returned = self.simulate([(0, 3600, 3000), (500, 7200, 7000)], stop=1000)
         self.assertGreaterEqual(killed, returned)
         self.assertLessEqual(killed, 500 + 7200 + STOP_MARGIN_SECONDS)
+
+    def test_a_turn_started_after_the_stop_does_not_raise_the_bound(self):
+        # The retry of an action already running starts a turn after the SIGTERM (#978, R1-1):
+        # the stop waits for the turn running at the signal, its limit plus the margin, and the
+        # turn that follows does not move the bound to its own end.
+        killed, returned = self.simulate([(0, 7200, 6900), (6900, 7200, 13800)], stop=1000)
+        self.assertEqual(killed, 7200 + STOP_MARGIN_SECONDS)
+        self.assertLess(killed, returned)
+        self.assertEqual(len(self.logs), 1)
+
+    def test_a_turn_started_after_the_stop_alone_asks_for_nothing(self):
+        killed, _ = self.simulate([(1500, 7200, 6900)], stop=1000)
+        self.assertEqual(self.send.sent, [])
+        self.assertEqual(killed, 1000 + TIMEOUT_STOP_SEC)
+
+    def test_without_a_request_nothing_is_asked(self):
+        ext = self.extender(lambda: [7200.0], requested=None)
+        self.clock.now = 1000
+        self.assertIsNone(ext.step())
+        self.assertEqual((self.send.sent, self.logs, ext.bound), ([], [], None))
+
+    def test_only_the_first_request_sets_its_time(self):
+        seen = []
+        ext = self.extender(lambda: [], requested=None)
+        ext._deadlines = lambda started_by: seen.append(started_by) or []
+        self.clock.now = 1000
+        ext.request()
+        self.clock.now = 2000
+        ext.request()  # a second signal
+        ext.step()
+        self.assertEqual((ext.requested, seen), (1000, [1000]))
 
     def test_the_bound_is_never_lowered_once_the_turn_ended(self):
         turns = [7200.0]
@@ -188,6 +231,9 @@ class RunnerDeadlineTests(unittest.TestCase):
             if argv[-1] == '--version':
                 return SimpleNamespace(returncode=0, stdout='agy 1.4.2', stderr='')
             seen['during'] = runner.deadlines()
+            # Only the turns started by a time: this one started at 100.
+            seen['started by 100'] = runner.deadlines(100.0)
+            seen['started by 99'] = runner.deadlines(99.0)
             seen['timeout'] = kw['timeout']
             runner.timeout = 3600  # a limit changed while the turn runs (#980)
             seen['after change'] = runner.deadlines()
@@ -198,6 +244,7 @@ class RunnerDeadlineTests(unittest.TestCase):
             self.assertEqual(runner.deadlines(), [])
             runner.run(CFG.agent('agy'), 'review', 'p', 'review', tmp, 'pr-1')
         self.assertEqual(seen, {'during': [7300.0], 'timeout': 7200,
+                                'started by 100': [7300.0], 'started by 99': [],
                                 'after change': [7300.0]})
         self.assertEqual(runner.deadlines(), [])  # ended: no longer waited
 
@@ -234,8 +281,11 @@ class LoopTests(unittest.TestCase):
             os.kill(os.getpid(), signal.SIGTERM)
             sent.wait(5)  # the turn runs on, after the signal
             return []
+        # The turn started before the signal: its end, for a request after its start.
+        runner = SimpleNamespace(deadlines=lambda started_by: [started + 7200]
+                                 if started <= started_by else [])
         dispatcher = SimpleNamespace(tick=tick, gh=mock.Mock(time_left=None), identities=None,
-                                     runner=SimpleNamespace(deadlines=lambda: [started + 7200]))
+                                     runner=runner)
         before = signal.getsignal(signal.SIGTERM)
         real = stopextend.StopExtender
 
@@ -264,6 +314,29 @@ class LoopTests(unittest.TestCase):
         self.assertTrue(any(line.startswith('stop: the stop timeout of the service extended')
                             for line in logs))
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_a_turn_started_after_the_signal_asks_for_no_time(self):
+        # The signal handler of the loop records the request: a turn that starts after it (a
+        # retry of the action running) does not extend the stop.
+        turns = []
+        sent = []
+        ext = StopExtender(lambda started_by: [end for start, end in turns
+                                               if start <= started_by],
+                           '/run/notify', log=lambda line: None, interval=0.01,
+                           send=lambda *a: sent.append(a))
+
+        def tick():
+            os.kill(os.getpid(), signal.SIGTERM)
+            requested = ext.requested
+            turns.append((time.monotonic(), time.monotonic() + 7200))  # the retry starts
+            time.sleep(0.1)  # the extender looks several times
+            self.assertIsNotNone(requested)
+            return []
+        loop = runloop.Loop(tick, lambda *a: 0, self.tmp / 'STOP', log=lambda line: None,
+                            extender=ext)
+        self.assertEqual(loop.run(), 0)
+        self.assertEqual(sent, [])
+        self.assertIsNone(ext.bound)
 
     def test_no_stop_asks_for_no_time(self):
         # The STOP file is not a stop of the service: nothing is sent, and the thread ends.

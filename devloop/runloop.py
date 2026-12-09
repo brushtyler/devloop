@@ -42,8 +42,9 @@ The maintenance of the host (#705, ``rest.host_maintenance``) stops the loop in 
 after its expiry, until ``maintenance end`` removes it.
 
 The stop of the service (#978, ``stopextend``): after ``SIGTERM`` the loop asks systemd for more
-than the ``TimeoutStopSec`` of the unit while the turns running are within their limits, never
-beyond the end of the longest one plus a margin.
+than the ``TimeoutStopSec`` of the unit while the turns running at the signal are within their
+limits, never beyond the end of the longest one plus a margin; a turn started after the signal
+does not move that bound.
 """
 
 import signal
@@ -129,7 +130,8 @@ class Loop:
     every check of a wait while the ticks hold new work for the roles at rest: the wait ends as
     soon as no role is at rest, and the next tick starts the work. ``extender``
     (``stopextend.StopExtender``, #978), when given, asks systemd for more time to stop while a
-    signal stops the loop and turns run, from its own thread, until the loop returns."""
+    signal stops the loop and the turns running at the signal (``request``, from the handler) run,
+    from its own thread, until the loop returns."""
 
     def __init__(self, tick, watch, stop_file, *, log, alert=None, alert_issue=0,
                  idle_timeout=IDLE_TIMEOUT, clock=time.monotonic, sleep=time.sleep,
@@ -156,6 +158,9 @@ class Loop:
     def _on_signal(self, signum, frame):
         # Only a flag: the loop logs it once the tick in progress ends.
         self.signalled = signal.Signals(signum).name
+        if self.extender is not None:
+            # The time of the request (#978): the turns running then set the stop's bound.
+            self.extender.request()
 
     def stop_reason(self):
         """Why the loop must stop, or None."""
@@ -232,7 +237,7 @@ class Loop:
         try:
             if self.extender is not None:
                 # A signal is the stop of the service (#978): systemd waits for the turns.
-                self.extender.start(lambda: self.signalled is not None)
+                self.extender.start()
             if self.producer is not None:
                 self.producer.start(self.stop_reason)
             return self._loop()

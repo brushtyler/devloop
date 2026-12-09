@@ -3674,12 +3674,15 @@ the units of [`ops/`](../../ops/README.md), for the default `agent_timeout_secon
 with a longer limit of the turns, systemd would kill the loop while a turn is still within its
 own, and the result of the turn would be lost. With `NotifyAccess=main` in the unit, systemd gives
 devloop a `NOTIFY_SOCKET`, and after the `SIGTERM` of a stop or a restart `devloop run` asks for
-more time on it every 10 seconds (`EXTEND_TIMEOUT_USEC`, `devloop/stopextend.py`) while turns
-run: up to the end of the longest turn running, its start plus the `agent_timeout_seconds` it
-started with, plus 600 seconds to collect its result. The bound is never lowered during the stop
-and never set beyond a turn's limit plus those 600 seconds; with no turn running nothing is
-asked, and `TimeoutStopSec` alone applies, as an extension never shortens it. The log of the loop
-says `stop: the stop timeout of the service extended by N seconds …` once for each new bound.
+more time on it every 10 seconds (`EXTEND_TIMEOUT_USEC`, `devloop/stopextend.py`) while the
+turns running at the signal run: up to the end of the longest of them, its start plus the
+`agent_timeout_seconds` it started with, plus 600 seconds to collect its result. A turn started
+after the signal (the retry of an action already running, for one) does not move that bound: it
+ends within it, or is killed with the loop as every turn was before #978. The bound is never
+lowered during the stop and never set beyond a turn's limit plus those 600 seconds; with no turn
+running at the signal nothing is asked, and `TimeoutStopSec` alone applies, as an extension never
+shortens it. The log of the loop says
+`stop: the stop timeout of the service extended by N seconds …` once for each new bound.
 Without `NotifyAccess` (a unit installed before #978, or `devloop run` outside a service) the
 log says `stop: no NOTIFY_SOCKET …` and the stop is bound by `TimeoutStopSec` as before: the unit
 is updated with `ops/host/migrate.md`, "L'arresto del servizio e i turni in corso (#978)".
