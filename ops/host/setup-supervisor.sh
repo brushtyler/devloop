@@ -2,7 +2,8 @@
 # Prepara l'host per il supervisore di devloop: utente, ACL di solo attraversamento sulla home
 # di devloop (per leggere i log) e di sola lettura sull'overlay e sul file di progetto dello
 # state_dir (#543) e sul flusso degli eventi del progetto (#683), che la sveglia legge come utente
-# del supervisore, la casella fra supervisore e coordinatore (#543), sudoers minimale, la copia
+# del supervisore, la casella fra supervisore e coordinatore (#543) con l'utente lettore di
+# to-operator/ dell'overlay, se c'è (#955), sudoers minimale, la copia
 # di root del risveglio role-wait.sh e dello script delle caselle mailbox.sh (#707), il watchdog
 # dei ruoli (#602), il timer della pulizia di done/ delle caselle se il progetto non ha il
 # coordinatore (#707), clone (per un repository privato, con un token della sua app limitato a
@@ -107,6 +108,11 @@ ensure_events_acl "$SUPERVISOR_USER"
 
 step "Casella fra supervisore e coordinatore: $COORDINATION_DIR, gruppo $COORDINATION_GROUP (#543)"
 ensure_coordination "$SUPERVISOR_USER"
+
+# L'utente lettore di to-operator/ (#955, ADR 0013, punto 8): con [mailbox] operator_reader
+# nell'overlay, il suo nome nella casella e le sue ACL; senza, nulla.
+step "Utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955)"
+ensure_operator_reader
 
 step "sudoers del supervisore ($SUDOERS_FILE)"
 SUDOERS=$(render "$OPS_DIR/host/sudoers-supervisor")

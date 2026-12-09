@@ -111,8 +111,10 @@ still goes to the coordinator in `to-coordinator/`. A message names your role an
 be tracked, the issue or the pull request it refers to: the decisions and the state of the work
 stay on GitHub. It holds no token, key or secret, nor the details of a vulnerability. Only the
 operator reads it, as root with `mailbox.sh read`, which moves the messages read to
-`to-operator/done/`: you never read it, the script refuses `list`, `show` and `read` of
-`to-operator/` to anyone but root, and the wake-up does not watch it.
+`to-operator/done/`, and the reader user the operator names in the overlay (`[mailbox]
+operator_reader`, #955), with `list`, `show` and `done`: you never read it, the script refuses
+`list`, `show` and `read` of `to-operator/` to anyone but root and that user, and the wake-up
+does not watch it.
 
 The messages in `done/` of the three mailboxes are history: a daily timer of the host
 (`devloop-mailbox-prune@<project>`) removes those older than 30 days (`MAILBOX_DONE_DAYS`), never

@@ -182,7 +182,12 @@ sorveglia ciascuno e cosa fa all'avvio:
   nessun ruolo la legge (lo script rifiuta `list`, `show` e `read` di `to-operator/` a chi non è
   root), e il risveglio dei ruoli non la guarda. Su un host con i
   ruoli già installati la si aggiunge come in
-  [host/migrate.md](host/migrate.md#cartella-to-operator-della-casella-663);
+  [host/migrate.md](host/migrate.md#cartella-to-operator-della-casella-663). Oltre all'operatore
+  la legge e la archivia, con `list`, `show` e `done` dello script e nient'altro, l'**utente
+  lettore** che l'operatore indica nell'overlay con `[mailbox] operator_reader` (#955, ADR 0013,
+  punto 8: l'utente del piano di controllo); `setup-supervisor.sh` ne scrive il nome in
+  `$COORDINATION_DIR/operator-reader` e gli dà le ACL su `to-operator/`, e senza la chiave nulla
+  cambia ([host/migrate.md](host/migrate.md#lutente-lettore-di-to-operator-955));
 - **la sorveglianza**: il supervisore segue il flusso continuo, il coordinatore solo i suoi
   eventi e un controllo periodico, ciascuno con il risveglio dei ruoli `ops/host/role-wait.sh
   --role supervisor|coordinator` (#602; per il coordinatore anche `coordinator-wait.sh`, passo
