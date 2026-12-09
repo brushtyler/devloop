@@ -49,9 +49,9 @@ without a role, never an implementer key (#499); anything else stops devloop
 at startup. Their fallback models are checked when each call runs: one whose tuple coincides with
 another member's is not used. `conclave_substitute_timeout_seconds` (an integer of at least 1,
 default 7200, in the local overlay) is how long a conclave waits, from the first unavailability
-of a voter, for the substitute vote of the operator in person or, with `[roles.coordinator]`,
-of the coordinator (#945): the wait opens with or without a coordinator
-([Substitute vote of the coordinator](guide.md#conclave-on-a-block), #605). The prompts of
+of a voter, for the substitute vote of the operator in person (#945; the coordinator's was
+removed with #965) ([Substitute vote of the operator](guide.md#conclave-on-a-block), #605). The
+prompts of
 `implement`, `fix` and `review`
 (`devloop/prompts/`) end with `$conclave`: the verified resolution of the latest `UNANIMOUS`
 decision on the issue or its PR, or nothing ([After a unanimous
@@ -657,7 +657,7 @@ Today these texts follow it:
   operator, of a `/devloop capacity` and of a `/devloop merge-budget` on the issue of the
   summary, with their titles ("Decision of the supervisor", "Decisione del supervisore"), why a
   command does not apply and how to resume, the grants of a round or of the budget, the
-  coordinator's closure of findings, the defaults accepted or decided, and the escalations to
+  supervisor's closure of findings refused, the defaults accepted or decided, and the escalations to
   the operator they write; the note on why a non-critical escalation stays with the operator, and
   the readiness check's escalation of its defaults to the supervisor; since #672 also the
   `prerequisite` escalations and why a missing prerequisite is not added as "blocked by"
@@ -1558,8 +1558,7 @@ path = "pyproject.toml"                # the glob of the files that hold the thr
 pattern = 'fail_under\s*=\s*([0-9.]+)' # its first group captures the number to guard
 ```
 
-**Who closes an integrity finding.** Never another reviewer's assessment alone, and never the
-coordinator (its `/devloop finding` on an `open_findings` escalation is refused for one):
+**Who closes an integrity finding.** Never another reviewer's assessment alone:
 
 - the dispatcher, `resolved`, when a later head no longer has the hit;
 - a reviewer, `withdrawn`, in its assessment of the finding, when its `note` holds a citation
@@ -3559,9 +3558,9 @@ model = "gpt-6.1-sol"
   the operator), are removed (ADR 0013, step 5, #964): no other command of its identity counts
   ([The coordinator](guide.md#the-coordinator),
   [The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)).
-  `finding` (#606) closes findings on an `open_findings` escalation, never those on the trust
-  policy nor while a reviewer asks for changes on the head
-  ([Closing findings as the coordinator](guide.md#closing-findings-as-the-coordinator)).
+  `finding` (#606) and `vote` (#605) were removed since #965: the closure of findings on an
+  `open_findings` escalation and the substitute vote in a conclave are the operator's (ADR 0013,
+  point 1; [Closing findings as the coordinator](guide.md#closing-findings-as-the-coordinator)).
 - devloop never reads the app's key and never writes with it: `python3 -m devloop apps` does not
   list it, the watcher does not count it among the writers of devloop's records, and
   `devloop token` and `scripts/agent-token.py` refuse it (`unknown actor`). Its key is only in

@@ -37,16 +37,15 @@ from .planning import (FIX_COMMAND, Action, PullRequest, closed_by_first, findin
                        waiver)
 from .policy import ZERO_LEVEL, profile_of
 from .agentchoice import pr_changes, pr_implementers, replaced_profiles
-from .review import COORDINATOR as CLOSED_BY_COORDINATOR
 from .review import INTEGRITY
 from .review import (FINDING_COMMAND, current_round, current_verdict, finding_commands,
-                     finding_state, flow_verdict, owner_of, trust_policy_findings)
+                     finding_state, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED, DECIDE,
                           DESIGN_LABEL, ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
                           MAX_CAPACITY,
                           MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
-                          MAX_RETRIES, MERGE, MERGE_BUDGET, MERGED_ISSUE, OPEN_FINDINGS,
-                          PREFLIGHT_DEFAULT, RAISE_MAX_DAYS, RAISE_MAX_FACTOR, REREVIEW, RETRY,
+                          MAX_RETRIES, MERGE, MERGE_BUDGET, MERGED_ISSUE, PREFLIGHT_DEFAULT,
+                          RAISE_MAX_DAYS, RAISE_MAX_FACTOR, REREVIEW, RETRY,
                           RETRY_STEPS, RETRY_CLASSES, ROUND_GRANTABLE, TOOL_FAILURE,
                           capacity_arguments, changed_input, command_line, critical,
                           merge_budget_arguments, operator_rounds_text, preflight_class,
@@ -109,8 +108,6 @@ TEXTS = Catalog(
         'text_arg': '<text>',
         'reason_title': '**Reason:**',
         'causes_title': '**Reason and analysis of the causes:**',
-        'resolved': 'resolved',
-        'withdrawn': 'withdrawn',
         'of_delegation': 'of the delegation',
         # Outcomes.
         'refused': 'refused: {why}.',
@@ -196,7 +193,6 @@ TEXTS = Catalog(
         # Commands on an escalation to the supervisor (``_do_supervise``).
         'only_merge': ('applies only to a ready PR whose merge is the operator\'s, not to an '
                        'escalation to the supervisor'),
-        'only_finding': 'applies only to an `open_findings` escalation to the operator',
         'only_report': ('applies only to the issue of the summary (`[report] issue`), not to an '
                         'escalation'),
         'refused_critical': ('refused. The escalation is critical (class `{cls}`) or not '
@@ -405,36 +401,12 @@ TEXTS = Catalog(
         'preflight_ready_resume': 'To resume: remove `{operator}` and add `{ready}` back.',
         'operator_limit': ('not run: the step `{step}` was already run again {done} times for the '
                            'same input (at most {max}). {stays}\n\n{resume}'),
-        # The coordinator's closure of findings (#606).
-        'finding_coordinator_only': ('`/devloop {finding}` as a command of an escalation is the '
-                                     'coordinator\'s only; a trusted user closes a finding with '
-                                     'the same line and then puts the PR back in `{review}`'),
-        'finding_open_only': ('the coordinator\'s `/devloop {finding}` applies only to a `{cls}` '
-                              'escalation of a PR'),
+        # The supervisor's closure of findings on an escalation, refused (#945).
         'finding_supervisor': ('closing findings on an escalation is the operator\'s, never the '
                                'supervisor\'s (ADR 0013, point 1): the supervisor only '
                                'withdraws an integrity finding, with the citation of its source '
                                '(#820); a trusted user closes the others with `/devloop '
                                '{finding}` and then puts the PR back in `{review}`'),
-        'finding_form': ('each line is written as `{form} <round/reviewer/ID> '
-                         'resolved|withdrawn <reason>`, and the reason is required'),
-        'finding_owners': 'some findings of the PR have no owner that can be rebuilt',
-        'finding_head': ('the latest review round is not of the head of the PR (`{head}`): a new '
-                         'review is needed, not the closure of a finding'),
-        'finding_asking': ('in round {round} {who} does not approve the head and still asks for '
-                           'changes or a decision: the coordinator closes a finding, it does not '
-                           'override a verdict'),
-        'finding_trust': ('a reviewer marked `trust_policy` {keys}: the findings on the trust '
-                          'policy stay the operator\'s'),
-        'finding_integrity': ('{keys} are findings of the integrity check: a reviewer or the '
-                              'supervisor withdraws them with a citation, or the operator '
-                              'closes them'),
-        'finding_absent': '{keys} is not open on this PR',
-        'closed_left': ('closed by the coordinator:\n\n{listed}\n\n{left} stay open: the PR '
-                        'stays in `{label}`.'),
-        'closed_all': ('closed by the coordinator:\n\n{listed}\n\nNo finding stays open: the PR '
-                       'goes back to `{review}`, where the recorded approval is applied again '
-                       'without a new review; promotion and merge follow their rules.'),
         'grant_round_class': ('`/devloop {command}` grants one more round only to a PR in a '
                               '`round_limit` escalation; on an escalation of another class it '
                               'does not apply'),
@@ -502,8 +474,6 @@ TEXTS = Catalog(
         'text_arg': '<testo>',
         'reason_title': '**Motivo:**',
         'causes_title': '**Motivo e analisi delle cause:**',
-        'resolved': 'risolto',
-        'withdrawn': 'ritirato',
         'of_delegation': 'della delega',
         'refused': 'rifiutato: {why}.',
         'not_applicable': 'non applicabile: {why}. {how}',
@@ -587,7 +557,6 @@ TEXTS = Catalog(
                            'non valgono'),
         'only_merge': ('vale solo su una PR pronta il cui merge spetta all\'operatore, non su '
                        'un\'escalation al supervisore'),
-        'only_finding': 'vale solo su un\'escalation `open_findings` all\'operatore',
         'only_report': ('vale solo sulla issue del riepilogo (`[report] issue`), non su '
                         'un\'escalation'),
         'refused_critical': ('rifiutato. L\'escalation è critica (classe `{cls}`) o non è '
@@ -795,35 +764,11 @@ TEXTS = Catalog(
         'preflight_ready_resume': 'Per riprendere: rimuovere `{operator}` e rimettere `{ready}`.',
         'operator_limit': ('non eseguito: il passo `{step}` è già stato ripetuto {done} volte per '
                            'lo stesso input (al massimo {max}). {stays}\n\n{resume}'),
-        'finding_coordinator_only': ('`/devloop {finding}` come comando di un\'escalation è solo '
-                                     'del coordinatore; un utente fidato chiude un finding con '
-                                     'la stessa riga e poi riporta la PR in `{review}`'),
-        'finding_open_only': ('`/devloop {finding}` del coordinatore vale solo su un\'escalation '
-                              '`{cls}` di una PR'),
         'finding_supervisor': ('chiudere i finding su un\'escalation spetta all\'operatore, mai '
                                'al supervisore (ADR 0013, punto 1): il supervisore ritira solo '
                                'un finding di integrità, con la citazione della sua fonte '
                                '(#820); un utente fidato chiude gli altri con `/devloop '
                                '{finding}` e poi riporta la PR in `{review}`'),
-        'finding_form': ('ogni riga va scritta come `{form} <round/reviewer/ID> '
-                         'resolved|withdrawn <motivo>`, e il motivo è obbligatorio'),
-        'finding_owners': 'alcuni finding della PR non hanno un proprietario ricostruibile',
-        'finding_head': ('l\'ultimo round di review non è del head della PR (`{head}`): serve '
-                         'una nuova review, non la chiusura di un finding'),
-        'finding_asking': ('nel round {round} {who} non approva il head e chiede ancora modifiche '
-                           'o una decisione: il coordinatore chiude un finding, non scavalca un '
-                           'verdetto'),
-        'finding_trust': ('un reviewer ha marcato `trust_policy` {keys}: i finding sulla politica '
-                          'di fiducia restano dell\'operatore'),
-        'finding_integrity': ('{keys} sono rilievi del controllo d\'integrità: li ritira un '
-                              'reviewer o il supervisore con una citazione, o li chiude '
-                              'l\'operatore'),
-        'finding_absent': '{keys} non è aperto su questa PR',
-        'closed_left': ('chiusi dal coordinatore:\n\n{listed}\n\nRestano aperti {left}: la PR '
-                        'resta in `{label}`.'),
-        'closed_all': ('chiusi dal coordinatore:\n\n{listed}\n\nNessun finding resta aperto: la '
-                       'PR torna in `{review}`, dove l\'approvazione registrata viene riapplicata '
-                       'senza una nuova review; promozione e merge seguono le loro regole.'),
         'grant_round_class': ('`/devloop {command}` concede un round in più solo a una PR in '
                               'un\'escalation `round_limit`; su un\'escalation di altra classe '
                               'non vale'),
@@ -1333,8 +1278,8 @@ class SupervisionMixin:
         it always was (``requests_rereview``), and is skipped here.
 
         The perimeter of the coordinator's commands (#528) is removed (ADR 0013, step 5, #964):
-        a command of the coordinator's identity is anyone else's, ignored, but its ``finding``
-        (#606), applied by ``_coordinator_findings``."""
+        a command of the coordinator's identity is anyone else's, ignored, its ``finding``
+        (#606) included since #965."""
         if operator:
             start, anchor = self._operator_anchor(comments)
             latest = anchor['record']
@@ -1357,13 +1302,7 @@ class SupervisionMixin:
             body = comment.get('body') or ''
             login = (comment.get('author') or {}).get('login')
             parsed = None if carries_record(body) else supervisor_command(body)
-            if parsed is None and not carries_record(body) and self._is_coordinator(login):
-                # The coordinator's ``finding`` (#606) is a command of an escalation, applied by
-                # ``_coordinator_findings``; no other command of its identity counts.
-                tokens = command_line(body).split(None, 2)
-                if tokens[:2] == ['/devloop', FINDING]:
-                    parsed = (FINDING, tokens[2].strip() if len(tokens) > 2 else '')
-            elif parsed is None and not carries_record(body) and self._supervisor_closure(
+            if parsed is None and not carries_record(body) and self._supervisor_closure(
                     login, body):
                 # The supervisor's closure of findings on an escalation (#945, ADR 0013, point
                 # 1): the operator's, never the supervisor's; refused below, with the reason.
@@ -1381,16 +1320,15 @@ class SupervisionMixin:
                 continue
             item = {'command': command, 'reason': reason, 'by': login, 'comment': ident,
                     'step': latest.get('step'), 'anchor': anchor}
-            # The coordinator's closure of findings (#606), its only command here.
-            closure = command == FINDING and self._is_coordinator(login)
             # The supervisor's rereview also counts on an escalation to the operator (#491), of
             # a PR whose merge is the operator's: ``_operator_rereview`` decides whether it
             # applies. A trusted user's command waiting there wins over it.
             rereview = (operator and command == REREVIEW and login is not None
                         and login == self._supervisor_login())
-            if command == FINDING and not closure:
+            if command == FINDING:
                 # Only the supervisor's reaches here (``_supervisor_closure``), on an escalation
-                # to the operator or to the supervisor alike.
+                # to the operator or to the supervisor alike: the coordinator's, like any other
+                # command of its identity, is ignored (#964, #965).
                 why, refusal = ('closing findings on an escalation is the operator\'s, never '
                                 'the supervisor\'s (ADR 0013)',
                                 t('finding_supervisor', finding=FINDING, review=lb.review))
@@ -1406,7 +1344,7 @@ class SupervisionMixin:
                             arguments='<sha> ' + t('reason_arg'))) if reason is None
                     else (None, None))
             elif operator:
-                allowed = login in self.cfg.trusted_users or rereview or closure
+                allowed = login in self.cfg.trusted_users or rereview
                 why, refusal = (
                     ('the author is not a trusted user', None) if not allowed
                     and not self._may_hold(login)
@@ -1419,7 +1357,7 @@ class SupervisionMixin:
             else:
                 why, refusal = (
                     ('the author is neither the supervisor nor a trusted user', None)
-                    if not (self._may_hold(login) or closure)
+                    if not self._may_hold(login)
                     else (f'merge mode is "{self.cfg.merge.mode}", not "auto", and '
                           '[merge] supervisor_escalations is off',
                           t('not_supervised', mode=self.cfg.merge.mode))
@@ -1524,14 +1462,14 @@ class SupervisionMixin:
             ``command`` on an escalation of class ``cls``."""
             name, by = command['command'], command['by']
 
-            def trace(outcome, text, records=(), **extra):
+            def trace(outcome, text, **extra):
                 record = dict(command=name, by=by, reason=command['reason'] or '',
                               comment=command['comment'], outcome=outcome, **extra)
                 record['class'] = cls if isinstance(cls, str) else None
                 self.gh.comment(number, render_supervision(
                     record, t('trace', name=name, by=by, text=text.strip()),
                     t('merge_title' if name == MERGE and operator
-                      else 'operator_title' if operator else 'supervisor_title'), records))
+                      else 'operator_title' if operator else 'supervisor_title')))
                 self.log(f'  {name} by {by}: {outcome}')
             return trace
 
@@ -1595,16 +1533,14 @@ class SupervisionMixin:
                                           label=lb.needs_supervisor))
                        + '\n\n' + self._supervisor_resume(escalation, is_pr))
             return trace('refused', t('not_applicable', why=command['refusal'], how=how))
-        if name in (CAPACITY, MERGE_BUDGET) or name in (MERGE, FINDING) and not operator:
+        if name in (CAPACITY, MERGE_BUDGET) or name == MERGE and not operator:
             # A temporary capacity limit (#412) and an extension of the delegated merges (#486)
             # are never a decision on an escalation; a delegated merge applies only to a PR
-            # whose merge is the operator's (#486), the coordinator's closure of findings only
-            # on an ``open_findings`` escalation, always the operator's (#606).
+            # whose merge is the operator's (#486).
             label = lb.needs_operator if operator else lb.needs_supervisor
             resume = (self._operator_resume(command['anchor'], is_pr) if operator
                       else self._supervisor_resume(escalation, is_pr))
-            what = t('only_merge' if name == MERGE
-                     else 'only_finding' if name == FINDING else 'only_report')
+            what = t('only_merge' if name == MERGE else 'only_report')
             return trace('refused', t('not_applicable', why=f'`/devloop {name}` {what}',
                                       how=t('spent', stays=t('item_stays',
                                                              where=self._where(is_pr),
@@ -2649,8 +2585,10 @@ class SupervisionMixin:
           supervisor (#411), and the values of the envelope stay the operator's.
         - ``merge``: only from the supervisor's identity, on a PR (``_delegated_merge``, #486);
           a trusted user's is answered: the operator merges by hand.
-        - ``finding``: only from the coordinator's identity, on an ``open_findings`` escalation
-          of a PR (``_coordinator_findings``, #606)."""
+
+        A ``finding`` never reaches here: the supervisor's is refused when the escalation is
+        read (#945), the coordinator's is ignored there since #965, and a trusted user's line
+        is the operator's closure, read once the PR is back in review."""
         lb, t = self.cfg.labels, self._texts()
         is_pr = isinstance(target, PullRequest)
         name, anchor = command['command'], command['anchor']
@@ -2675,11 +2613,6 @@ class SupervisionMixin:
             if not is_pr:
                 return refuse(t('merge_pr_only', merge=MERGE))
             return self._delegated_merge(target, number, comments, command, trace)
-        if name == FINDING:
-            # Only the coordinator's identity writes it as a command (#606): a trusted user's
-            # line is the closure it always was, read once the PR is back in review.
-            return self._coordinator_findings(target, number, labels, fresh, comments, command,
-                                              trace, refuse)
         if name == ESCALATE:
             return refuse(t('already_operator'))
         if name == GRANT_ROUND:
@@ -2738,93 +2671,6 @@ class SupervisionMixin:
         self._apply_retry(number, is_pr, comments, record,
                           sorted(labels & (lb.operator() | {lb.needs_supervisor})), trace, limit,
                           cls)
-
-    def _coordinator_findings(self, target, number, labels, fresh, comments, command, trace,
-                              refuse):
-        """Apply the coordinator's ``/devloop finding`` on PR ``number`` in an ``open_findings``
-        escalation to the operator (#606, ADR 0002, second precision of 2026-11-23, point 3):
-        the closure of findings no agent can close any more, with the form of the operator's
-        (``review.FINDING_COMMAND``). Its comment may hold one such line per finding, each with
-        its key, ``resolved`` or ``withdrawn``, and its reason; the command applies whole or not
-        at all. With ``pr`` and its thread read now (``_fresh_pr``) it is refused:
-
-        - from any identity but the coordinator's, or on another escalation;
-        - with a line without a reason, or malformed;
-        - while a reviewer of the latest round does not approve the PR's head, or that round is
-          not of the head: the coordinator closes a finding, it never overrides a verdict;
-        - for a finding a ``trust_policy`` review opened or keeps open
-          (``trust_policy_findings``): it stays the operator's;
-        - for a finding not open on the PR.
-
-        The closures are a ``finding`` record of the dispatcher (``by: coordinator``) in the
-        comment of the ``supervision`` record that spends the command (``closed``), so that the
-        one is never written without the other. When no finding is left open the PR goes back to
-        ``agent:review``, where the recorded approval is applied again without a new review; the
-        promotion and the merge follow their rules. Otherwise it stays with the operator, and
-        the escalation still takes the coordinator's commands. ``refuse(why)`` answers why it
-        does not apply."""
-        lb, t = self.cfg.labels, self._texts()
-        anchor = command['anchor']
-        record = anchor['record']
-        if not self._is_coordinator(command['by']):
-            return refuse(t('finding_coordinator_only', finding=FINDING, review=lb.review))
-        if (not isinstance(target, PullRequest) or anchor['kind'] != 'notice'
-                or record.get('event') != 'escalation' or record.get('class') != OPEN_FINDINGS):
-            return refuse(t('finding_open_only', finding=FINDING, cls=OPEN_FINDINGS))
-        body = next((c.get('body') or '' for c in comments
-                     if not c.get('native') and command['comment'] is not None
-                     and c.get('id') == command['comment']), None)
-        if body is None:
-            body = f'{FINDING_COMMAND} {command["reason"]}'  # only the first line is known
-        lines = finding_commands(body)
-        if not lines or any(parsed is None for _, parsed in lines):
-            return refuse(t('finding_form', form=FINDING_COMMAND))
-        pr = self._fresh_pr(target, labels, fresh, comments)
-        if pr.finding_problems:
-            return refuse(t('finding_owners'))
-        latest = current_round(pr.reviews)
-        if not latest or latest[0]['head_sha'] != pr.head_sha:
-            return refuse(t('finding_head', head=pr.head_sha[:12]))
-        asking = [owner_of(r) for r in latest if flow_verdict(r) != 'approve']
-        if asking:
-            return refuse(t('finding_asking', round=latest[0]['round'],
-                            who=', '.join(f'`{who}`' for who in asking)))
-        state = finding_state(pr.reviews, pr.closures)
-        still_open = {f['key'] for f in state.open}
-        held = trust_policy_findings(pr.reviews)
-        asked = {}
-        for _, (key, status, reason) in lines:
-            asked.setdefault(key, (status, reason))
-        trust = [key for key in asked if key in held]
-        if trust:
-            return refuse(t('finding_trust', keys=', '.join(f'`{key}`' for key in trust)))
-        # A finding of the integrity check (#820) is closed by the check, by a reviewer or the
-        # supervisor with a citation, or by the operator: never by the coordinator.
-        integrity = [key for key in asked if key in {f['key'] for f in state.open
-                                                     if f['owner'] == INTEGRITY}]
-        if integrity:
-            return refuse(t('finding_integrity',
-                            keys=', '.join(f'`{key}`' for key in integrity)))
-        absent = [key for key in asked if key not in still_open]
-        if absent:
-            return refuse(t('finding_absent', keys=', '.join(f'`{key}`' for key in absent)))
-        author = command['by']
-        closed = [{'key': key, 'status': status, 'by': CLOSED_BY_COORDINATOR, 'author': author,
-                   'reason': reason, 'head_sha': pr.head_sha}
-                  for key, (status, reason) in asked.items()]
-        listed = '\n'.join(f'- `{c["key"]}`: {t(c["status"])}: '
-                           + ' '.join(c['reason'].split()) for c in closed)
-        left = [f['key'] for f in state.open if f['key'] not in asked]
-        records = [('finding', {'closed': closed})]
-        if left:
-            return trace('closed', t('closed_left', listed=listed,
-                                     left=', '.join(f'`{key}`' for key in left),
-                                     label=lb.needs_operator),
-                         records=records, head=pr.head_sha)
-        trace('closed', t('closed_all', listed=listed, review=lb.review),
-              records=records, head=pr.head_sha)
-        self.gh.edit_labels(number, add=[lb.review],
-                            remove=sorted(labels & (lb.operator() | {lb.needs_supervisor})))
 
     def _operator_grant_round(self, target, number, labels, fresh, comments, command, trace,
                               refuse):

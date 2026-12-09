@@ -241,7 +241,10 @@ class EscalationTests(Case):
                 '/devloop escalate motivo', '/devloop rereview motivo',
                 '/devloop merge-budget 2 motivo', '/devloop capacity max_open_prs 3 2h motivo',
                 '/devloop approve Approvo.', '/devloop reconcile t1 failed\nNota.',
-                '/devloop veto motivo', '/devloop nuovo motivo')
+                '/devloop veto motivo', '/devloop nuovo motivo',
+                # No longer the coordinator's since #965: the closure is the operator's (ADR
+                # 0013, point 1, test_devloop_coordinator_findings).
+                '/devloop finding 1/codex/F1 resolved corretto')
 
     def ignored(self, cfg, label):
         for text in self.COMMANDS:
@@ -499,11 +502,12 @@ class ReservedTests(unittest.TestCase):
 
     def test_finding_no_operator_closure_and_veto_not_listed(self):
         d = self.make()
-        # Its finding is a command of an open_findings escalation (#606), never an operator's
-        # closure read in review.
+        # Its finding is never an operator's closure read in review: since #965 (its closure
+        # removed, ADR 0013, point 1) it is anyone else's, ignored and logged.
         body = '/devloop finding 1/codex/F1 resolved corretto'
         self.assertEqual(d._finding_commands(pr(), [self.comment(body)],
                                              finding_state([], [])), [])
+        self.assertTrue(self.logged('the author is not a trusted user'))
         self.assertEqual(d._veto_commands([self.comment('/devloop veto motivo')], 7), [])
         self.assertTrue(self.logged('ignored `/devloop veto`'))
 

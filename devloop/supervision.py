@@ -63,15 +63,13 @@ does not apply is always answered, with how to resume.
 
 The perimeter of the commands of the coordinator's identity (#528), its reserved merge (#529)
 and their caps are removed (ADR 0013, step 5, #964): no command of its identity counts any
-more, except the closure of findings below, which leaves with the rest of the role.
+more.
 
-The coordinator's identity closes findings on an ``open_findings`` escalation to the operator
-(#606, ADR 0002, second precision of 2026-11-23, point 3): ``/devloop finding
-<round/reviewer/ID> resolved|withdrawn <reason>``, the form of the operator's closure, as the
-first line of a comment, which may hold more such lines, one per finding. Each needs its reason;
-a finding a ``trust_policy`` review opened or kept open stays the operator's, and so does every
-finding while a reviewer of the latest round asks for changes on the head. When no finding is
-left open the PR goes back to ``agent:review``, where the recorded approval is applied again.
+The closure of findings on an ``open_findings`` escalation to the operator is the operator's
+(ADR 0013, point 1): ``/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`` of a
+trusted user, read once the PR is back in review. The supervisor's identity only withdraws an
+integrity finding (#820); its other closures are refused with the reason (#945). The
+coordinator's closure (#606) was removed with the role (ADR 0013, step 5, #965).
 """
 
 import calendar
@@ -146,8 +144,8 @@ CRITICAL = {
     'prepare_failed': 'passo di preparazione del worktree (`[prepare] cmd`) non riuscito',
 }
 UNCERTAIN_TURN = 'uncertain_turn'  # a turn refused by the block on uncertain outcomes (#362)
-# An approval that leaves open findings no agent can close any more: the operator's, and the
-# coordinator's but for those the trust policy holds (#606).
+# An approval that leaves open findings no agent can close any more: the operator's (ADR 0013,
+# point 1).
 OPEN_FINDINGS = 'open_findings'
 # Tests red on the branch and on its base commit, green in the CI of that commit (#497).
 HOST_TESTS = 'host_tests'
@@ -265,9 +263,9 @@ MERGE_OPINIONS = ('ok', 'dubbi')
 DESIGN_LABEL = 'phase:design'
 
 RETRY, ACCEPT_DEFAULTS, DECIDE, ESCALATE = 'retry', 'accept-defaults', 'decide', 'escalate'
-# The coordinator's closure of findings on an ``open_findings`` escalation (#606): the form of the
-# operator's ``/devloop finding`` (``review.FINDING_COMMAND``), applied as a command of the
-# escalation. Not in ``COMMANDS``: a trusted user's line stays the closure it always was, read
+# The name of the operator's ``/devloop finding`` (``review.FINDING_COMMAND``) when the
+# supervisor's identity writes it on an escalation: refused with the reason (#945, ADR 0013,
+# point 1). Not in ``COMMANDS``: a trusted user's line stays the closure it always was, read
 # while the PR is in ``agent:review``, ``agent:changes`` or ``agent:ready-to-merge``.
 FINDING = 'finding'
 GRANT_ROUND = 'grant-round'
@@ -289,17 +287,18 @@ LONG_TEXT = (DECIDE, GRANT_ROUND, GRANT_BUDGET, CAPACITY, MERGE, MERGE_BUDGET, R
 # code span.
 COMMAND_NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 # What a supervision record says happened to a command.
-# ``closed``: the coordinator's closure of findings (#606); it does not move the escalation it
-# answers, which stays the anchor of the commands that follow while findings stay open.
+# ``closed``: the coordinator's closure of findings (#606), removed by #965; the records written
+# before it are still read, so that they keep spending the commands they answered.
 OUTCOMES = ('applied', 'accepted', 'decided', 'escalated', 'refused', 'limit', 'granted',
             'merged', 'closed')
 
 
 def recorded_command(command, outcome):
     """Whether a ``supervision`` record may carry ``command`` with ``outcome``: a command of
-    ``COMMANDS``, the coordinator's ``finding`` (#606), or, refused, any other name
-    (``COMMAND_NAME``) of a record written before the perimeter of the coordinator was removed
-    (#528, #964), so that its refusal still spends its command."""
+    ``COMMANDS``, ``finding`` (the coordinator's closures recorded before #965, and the
+    supervisor's refused, #945), or, refused, any other name (``COMMAND_NAME``) of a record
+    written before the perimeter of the coordinator was removed (#528, #964), so that its
+    refusal still spends its command."""
     return command in (*COMMANDS, FINDING) or (outcome == 'refused' and isinstance(command, str)
                                                and COMMAND_NAME.fullmatch(command) is not None)
 
