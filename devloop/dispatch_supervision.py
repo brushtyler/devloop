@@ -40,8 +40,9 @@ from .agentchoice import pr_changes, pr_implementers, replaced_profiles
 from .review import INTEGRITY
 from .review import (FINDING_COMMAND, current_round, current_verdict, finding_commands,
                      finding_state, owner_of)
-from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED, DECIDE,
-                          DESIGN_LABEL, ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
+from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED,
+                          CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS, DECIDE, DESIGN_LABEL,
+                          ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
                           MAX_CAPACITY,
                           MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
                           MAX_RETRIES, MERGE, MERGE_BUDGET, MERGED_ISSUE, PREFLIGHT_DEFAULT,
@@ -401,6 +402,31 @@ TEXTS = Catalog(
         'preflight_ready_resume': 'To resume: remove `{operator}` and add `{ready}` back.',
         'operator_limit': ('not run: the step `{step}` was already run again {done} times for the '
                            'same input (at most {max}). {stays}\n\n{resume}'),
+        # The unblocks of the app of the control plane (#953, ADR 0013, point 3).
+        'control_plane_supervisor': ('the escalation is entrusted to the supervisor: the '
+                                     'unblocks of the app of the control plane apply only to an '
+                                     'escalation to the operator'),
+        'control_plane_perimeter': ('`/devloop {command}` is out of the perimeter of the app of '
+                                    'the control plane, which only runs again, with `/devloop '
+                                    '{retry} <reason>`, the step of an escalation to the '
+                                    'operator of a technical class; push, merge, workflows, the '
+                                    'decisions of the readiness check and commits stay the '
+                                    'operator\'s (ADR 0013, point 3)'),
+        'control_plane_relabeled': ('the labels of the escalation were changed by hand: the '
+                                    'item is already the operator\'s'),
+        'control_plane_none': 'no escalation of the dispatcher',
+        'control_plane_class': ('the app of the control plane runs a step again only on an '
+                                'escalation of a technical class ({classes}), and what brought '
+                                'the item here is {cls}: the operator decides'),
+        'control_plane_no_journal': ('the caps of the unblocks of the control plane cannot be '
+                                     'verified: the journal of the turns is not available or '
+                                     'cannot be written'),
+        'control_plane_pr_cap': ('the app of the control plane already unblocked {where} {done} '
+                                 'times, the cap (`[delegations] max_unblocks_per_pr` = {cap}): '
+                                 'from now on it is the operator\'s alone'),
+        'control_plane_day_cap': ('the unblocks of the app of the control plane of {day} (UTC) '
+                                  'reached their daily cap (`[delegations] max_unblocks_per_day` '
+                                  '= {cap}, {done} today)'),
         # The supervisor's closure of findings on an escalation, refused (#945).
         'finding_supervisor': ('closing findings on an escalation is the operator\'s, never the '
                                'supervisor\'s (ADR 0013, point 1): the supervisor only '
@@ -764,6 +790,30 @@ TEXTS = Catalog(
         'preflight_ready_resume': 'Per riprendere: rimuovere `{operator}` e rimettere `{ready}`.',
         'operator_limit': ('non eseguito: il passo `{step}` è già stato ripetuto {done} volte per '
                            'lo stesso input (al massimo {max}). {stays}\n\n{resume}'),
+        'control_plane_supervisor': ('l\'escalation è affidata al supervisore: gli sblocchi '
+                                     'dell\'app del piano di controllo valgono solo su '
+                                     'un\'escalation all\'operatore'),
+        'control_plane_perimeter': ('`/devloop {command}` è fuori dal perimetro dell\'app del '
+                                    'piano di controllo, che ripete solo, con `/devloop {retry} '
+                                    '<motivo>`, il passo di un\'escalation all\'operatore di '
+                                    'una classe tecnica; push, merge, workflow, le decisioni '
+                                    'del controllo di prontezza e i commit restano '
+                                    'dell\'operatore (ADR 0013, punto 3)'),
+        'control_plane_relabeled': ('le label dell\'escalation sono state cambiate a mano: '
+                                    'l\'elemento è già dell\'operatore'),
+        'control_plane_none': 'nessuna escalation del dispatcher',
+        'control_plane_class': ('l\'app del piano di controllo ripete un passo solo su '
+                                'un\'escalation di una classe tecnica ({classes}), e quello che '
+                                'ha portato qui l\'elemento è {cls}: decide l\'operatore'),
+        'control_plane_no_journal': ('i tetti degli sblocchi del piano di controllo non sono '
+                                     'verificabili: il journal dei turni non è disponibile o '
+                                     'non si può scrivere'),
+        'control_plane_pr_cap': ('l\'app del piano di controllo ha già sbloccato {where} {done} '
+                                 'volte, il tetto (`[delegations] max_unblocks_per_pr` = {cap}): '
+                                 'da ora è solo dell\'operatore'),
+        'control_plane_day_cap': ('gli sblocchi dell\'app del piano di controllo del {day} (UTC) '
+                                  'hanno raggiunto il tetto giornaliero (`[delegations] '
+                                  'max_unblocks_per_day` = {cap}, {done} oggi)'),
         'finding_supervisor': ('chiudere i finding su un\'escalation spetta all\'operatore, mai '
                                'al supervisore (ADR 0013, punto 1): il supervisore ritira solo '
                                'un finding di integrità, con la citazione della sua fonte '
@@ -1279,7 +1329,14 @@ class SupervisionMixin:
 
         The perimeter of the coordinator's commands (#528) is removed (ADR 0013, step 5, #964):
         a command of the coordinator's identity is anyone else's, ignored, its ``finding``
-        (#606) included since #965."""
+        (#606) included since #965.
+
+        The app of the control plane (#953, ADR 0013, point 3) counts only with
+        ``[apps.control-plane]`` and ``[delegations] control_plane`` (``_control_plane_login``),
+        otherwise it is anyone else's: its ``/devloop retry <reason>`` on an escalation to the
+        operator is a command to apply (``_control_plane_retry``), after a trusted user's still
+        waiting; on an escalation to the supervisor, without the reason, or any other of its
+        commands, is only answered with the reason."""
         if operator:
             start, anchor = self._operator_anchor(comments)
             latest = anchor['record']
@@ -1296,8 +1353,9 @@ class SupervisionMixin:
                 spent = applied if spent is None else max(spent, applied)
             else:
                 start = max(start, position)  # a record without the id spends what precedes it
-        found = refused = supervised = None
+        found = refused = supervised = unblock = None
         t, lb = self._texts(), self.cfg.labels
+        plane = self._control_plane_login()
         for comment in comments[start + 1:]:
             body = comment.get('body') or ''
             login = (comment.get('author') or {}).get('login')
@@ -1325,6 +1383,27 @@ class SupervisionMixin:
             # applies. A trusted user's command waiting there wins over it.
             rereview = (operator and command == REREVIEW and login is not None
                         and login == self._supervisor_login())
+            if plane and login == plane and command != FINDING:
+                # The app of the control plane (#953, ADR 0013, point 3), with
+                # ``[delegations] control_plane``: only its retry with a reason, only on an
+                # escalation to the operator (``_control_plane_retry`` checks the class and the
+                # caps); any other command of it is answered with the reason.
+                why, refusal = (
+                    ('the escalation is the supervisor\'s, not the operator\'s',
+                     t('control_plane_supervisor')) if not operator
+                    else (f'`/devloop {command}` is out of the perimeter of the control plane',
+                          t('control_plane_perimeter', command=command, retry=RETRY))
+                    if command not in CONTROL_PLANE_COMMANDS
+                    else (f'malformed, expected `/devloop {command} <reason>`',
+                          t('missing_text', command=command, arguments=t('reason_arg')))
+                    if not reason
+                    else (None, None))
+                if why:
+                    self.log(f'  #{number}: refused `/devloop {command}` by {login}: {why}')
+                    refused = dict(item, reason=reason or '', refusal=refusal)
+                else:
+                    unblock = item
+                continue
             if command == FINDING:
                 # Only the supervisor's reaches here (``_supervisor_closure``), on an escalation
                 # to the operator or to the supervisor alike: the coordinator's, like any other
@@ -1375,7 +1454,7 @@ class SupervisionMixin:
                 supervised = item
                 continue
             found = item
-        return found or supervised or refused
+        return found or supervised or unblock or refused
 
     def _to_operator(self, number, reason, cls, remove=(), retry=None, extra=None):
         """Hand an item in ``agent:needs-supervisor`` to the operator: a critical escalation of
@@ -1546,6 +1625,10 @@ class SupervisionMixin:
                                                              where=self._where(is_pr),
                                                              label=label))
                                       + f'\n\n{resume}'))
+        if operator and by is not None and by == self._control_plane_login():
+            # The retry of the app of the control plane (#953), within its perimeter and caps.
+            return self._control_plane_retry(target, number, labels, comments, command, trace,
+                                             fresh if is_pr else None)
         if operator and name == REREVIEW:
             # Only the supervisor's reaches here: a trusted user's is no command (#491).
             return self._operator_rereview(target, number, labels, fresh if is_pr else None,
@@ -2443,7 +2526,7 @@ class SupervisionMixin:
                               comment=ident, **figures)
 
     def _apply_retry(self, number, is_pr, comments, escalation, remove, trace, limit,
-                     cls=None):
+                     cls=None, admit=None):
         """Run again the step of ``escalation`` on issue or PR ``number`` (#182), its input
         already checked, removing the labels ``remove``: a PR goes back to the label of its
         step, an issue's step runs now. ``cls``: the class the retries are counted by, the
@@ -2455,7 +2538,9 @@ class SupervisionMixin:
         instead. A push of the same step and key kept after a transient error of the remote
         (#645, ``_arm_pending_push``) makes the step push those commits again, without a new
         turn; on a PR whose branch already got that push (``_landed_push``), the step is
-        completed now, with no new push."""
+        completed now, with no new push. ``admit``: for the retry of the app of the control
+        plane (#953), called once every other condition holds, right before the retry applies;
+        when it returns False it already answered the command, and nothing runs."""
         lb = self.cfg.labels
         key, step = escalation['key'], escalation['step']
         if not is_pr:
@@ -2471,6 +2556,8 @@ class SupervisionMixin:
                             cls or escalation.get('class'))
         if done >= MAX_RETRIES:
             return limit(done)
+        if admit is not None and not admit():
+            return
         trace('applied', self._texts()('retry_applied', step=step, attempt=done + 1,
                                        max=MAX_RETRIES), key=key, attempt=done + 1)
         # A push that failed for a transient error of the remote (#645) and whose commits the
@@ -2558,7 +2645,8 @@ class SupervisionMixin:
         return (t('item_stays', where=where, label=step[0]) if step
                 else t('relabeled_stays', where=where)), t('relabeled_resume')
 
-    def _operator_command(self, target, number, labels, comments, command, trace, fresh=None):
+    def _operator_command(self, target, number, labels, comments, command, trace, fresh=None,
+                          admit=None):
         """Apply a command of a trusted user on an issue or PR in ``agent:needs-operator``
         (#321), or answer why it does not apply and how to resume; the item stays with the
         operator unless a retry runs.
@@ -2670,7 +2758,68 @@ class SupervisionMixin:
 
         self._apply_retry(number, is_pr, comments, record,
                           sorted(labels & (lb.operator() | {lb.needs_supervisor})), trace, limit,
-                          cls)
+                          cls, admit)
+
+    def _control_plane_retry(self, target, number, labels, comments, command, trace, fresh):
+        """Apply the ``/devloop retry <reason>`` of the app of the control plane on an issue or
+        PR in ``agent:needs-operator`` (#953, ADR 0013, point 3), with ``[delegations]
+        control_plane`` on, or answer why it does not apply; the escalation then stays the
+        operator's.
+
+        It applies only on an escalation of the dispatcher of a technical class
+        (``CONTROL_PLANE_CLASSES``), never on a failed readiness check, a policy record, an
+        escalation the supervisor handed to the operator or one whose labels were changed by
+        hand (#915); then as a trusted user's retry (``_operator_command``), with every check
+        of it, and, right before the step runs again, within the caps of the unblocks of the app
+        (``DelegationPolicy.unblocks_caps``), recorded in the journal of the turns
+        (``TurnJournal.unblock``): per issue or PR, then the item is the operator's alone, and
+        per project per UTC day. Without a journal, or one that cannot be written, the caps
+        cannot be verified and the retry does not apply (it fails closed)."""
+        t = self._texts()
+        is_pr = isinstance(target, PullRequest)
+        anchor = command['anchor']
+        record = anchor['record']
+        held, how = self._operator_answer(command, labels, is_pr)
+
+        def refuse(why):
+            trace('refused', t('not_applicable', why=why,
+                               how=t('spent', stays=held) + '\n\n' + how))
+            return False
+
+        if command.get('relabeled'):
+            return refuse(t('control_plane_relabeled'))
+        escalation = anchor['kind'] == 'notice' and record.get('event') == 'escalation'
+        cls = record.get('class') if escalation else None
+        if cls not in CONTROL_PLANE_CLASSES:
+            return refuse(t('control_plane_class',
+                            cls=f'`{cls}`' if isinstance(cls, str) else t('control_plane_none'),
+                            classes=', '.join(f'`{c}`' for c in CONTROL_PLANE_CLASSES)))
+        per_pr, per_day = self.cfg.delegations.unblocks_caps(self.clock())
+        where = self._where(is_pr)
+
+        def admit():
+            journal = getattr(self.ledger, 'journal', None)
+            try:
+                counted = (None if journal is None else
+                           journal.unblock(RETRY, number, command['comment'], command['by'],
+                                           per_pr, per_day))
+            except JournalError as exc:
+                self.log(f'  the unblock of the control plane cannot be recorded: {exc}')
+                counted = None
+            if counted is None:
+                return refuse(t('control_plane_no_journal'))
+            over, on_item, today = counted
+            if over == 'pr':
+                return refuse(t('control_plane_pr_cap', where=where, done=on_item, cap=per_pr))
+            if over == 'day':
+                return refuse(t('control_plane_day_cap', done=today, cap=per_day,
+                                day=iso(self.clock())[:10]))
+            self.log(f'  unblock of the control plane: {on_item} of {per_pr} on #{number}, '
+                     f'{today} of {per_day} today (UTC)')
+            return True
+
+        return self._operator_command(target, number, labels, comments, command, trace, fresh,
+                                      admit=admit)
 
     def _operator_grant_round(self, target, number, labels, fresh, comments, command, trace,
                               refuse):

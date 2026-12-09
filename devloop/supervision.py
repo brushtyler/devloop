@@ -65,6 +65,13 @@ The perimeter of the commands of the coordinator's identity (#528), its reserved
 and their caps are removed (ADR 0013, step 5, #964): no command of its identity counts any
 more.
 
+The app of the control plane (ADR 0013, point 3, #953), with ``[apps.control-plane]`` and
+``[delegations] control_plane``, both off by default, may write ``/devloop retry <reason>`` on an
+escalation to the operator of a technical class (``CONTROL_PLANE_CLASSES``), within the caps of
+its unblocks (``MAX_UNBLOCKS_PER_PR``, ``MAX_UNBLOCKS_PER_DAY``); any other command of it, or one
+outside those classes or caps, is refused with the reason and the escalation stays the
+operator's. Without either key its commands are an untrusted author's, ignored.
+
 The closure of findings on an ``open_findings`` escalation to the operator is the operator's
 (ADR 0013, point 1): ``/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`` of a
 trusted user, read once the PR is back in review. The supervisor's identity only withdraws an
@@ -225,6 +232,23 @@ MAX_MERGE_BUDGET = MAX_RAISED_MERGES - MAX_DELEGATED_MERGES
 # issues per UTC day. Under the rule of the caps above: ``[delegations]
 # max_authorizations_per_day`` lowers it, or raises it with ``max_authorizations_per_day_until``.
 MAX_SUPERVISOR_AUTHORIZATIONS = 10
+# The technical unblocks of the app of the control plane (ADR 0013, point 3, #953): with
+# ``[apps.control-plane]`` and ``[delegations] control_plane`` (off by default) its ``/devloop
+# retry <reason>`` runs again the step of an escalation to the operator only when the class of
+# the escalation is one of these, its technical causes (a tool, ``gh`` or git, a sync, an
+# inconsistent state, the infrastructure of the CI), never another; and only within two caps
+# common to every unblock of the app, recorded in the journal of the turns: so many per issue or
+# PR, ever, then the item is the operator's alone, and so many per project per UTC day. Under
+# the rule of the caps above: ``[delegations] max_unblocks_per_pr`` and ``max_unblocks_per_day``
+# lower them, or raise them with ``max_unblocks_per_pr_until`` and
+# ``max_unblocks_per_day_until``. Every other command of the app is out of its perimeter, and
+# refused with the reason: push, merge, workflows, ``accept-defaults`` and ``decide`` on the
+# questions of the readiness check, commits.
+CONTROL_PLANE_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, CI_INFRASTRUCTURE, 'failure',
+                         'inconsistent')
+CONTROL_PLANE_COMMANDS = ('retry',)
+MAX_UNBLOCKS_PER_PR = 3
+MAX_UNBLOCKS_PER_DAY = 10
 # The trust rule itself (#486, the operator's decision of 2026-11-21): this file included, since
 # it holds the list. A delegated merge admits a diff that touches one of these files only for a
 # PR faithful to a decision of the operator (#944, ADR 0013, point 1b, I (a)): each reviewer of
