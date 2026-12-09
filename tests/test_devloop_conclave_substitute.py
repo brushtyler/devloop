@@ -297,7 +297,9 @@ class OperatorTests(SubstituteBase):
         self.assertEqual((substitute['state'], substitute['by'], substitute['comment'],
                           substitute['verdict'], substitute['role']),
                          ('voted', OPERATOR, ident, 'APPROVE', conclave.OPERATOR_ROLE))
-        self.assertEqual((substituted['state'], substituted['vote']), ('done', 'APPROVA'))
+        self.assertEqual((substituted['state'], substituted['vote'], substituted['agent']),
+                         ('done', 'APPROVA', 'codex'))
+        self.assertEqual(substituted['proposal_hash'], record['hash'])
         # A person votes: its identity, no agent nor model.
         self.assertEqual((substituted['profile']['identity'], substituted['profile']['kind'],
                           substituted['profile']['model']),

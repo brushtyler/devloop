@@ -121,6 +121,9 @@ class PerimeterTests(unittest.TestCase):
              'outcome': 'closed'}, 't', records=[('finding', {'closed': [entry]})])
         self.assertEqual(markdown.read_marker(body, 'finding'), {'closed': [entry]})
         self.assertEqual(markdown.read_marker(body, 'supervision')['outcome'], 'closed')
+        # Its record still spends the command it answered.
+        self.assertTrue(supervision.recorded_command('finding', 'closed'))
+        # Like the operator's, it closes a finding of any owner.
         self.assertEqual(review.open_findings([first_round()], [entry]), [])
 
 
@@ -155,17 +158,36 @@ class OperatorTests(FindingCase):
     the operator's, never the supervisor's."""
 
     def test_the_supervisors_closure_is_refused_with_the_reason(self):
+        # The same with a configuration that still names the coordinator's identity.
+        for name, cfg in (('without the coordinator', SUPERVISED), ('with the coordinator', CO)):
+            with self.subTest(name):
+                d = self.make(cfg)
+                self.escalated(*approval())
+                decision = self.refused(
+                    d, f'/devloop finding {KEY} withdrawn {REASON}',
+                    'chiudere i finding su un\'escalation spetta all\'operatore, mai al '
+                    'supervisore (ADR 0013, punto 1)', login=SUPERVISOR_LOGIN)
+                self.assertEqual(decision['class'], 'open_findings')
+                self.assertIn('un utente fidato chiude gli altri con `/devloop finding`',
+                              self.trace())
+                # Spent: answered once.
+                self.assertEqual(self.tick(d), [])
+                self.assertEqual(len(self.decisions(100)), 1)
+
+    def test_a_closure_from_an_untrusted_identity_closes_nothing(self):
+        # Not a command of the escalation, and back in review no operator's closure either.
         d = self.make()
         self.escalated(*approval())
-        decision = self.refused(
-            d, f'/devloop finding {KEY} withdrawn {REASON}',
-            'chiudere i finding su un\'escalation spetta all\'operatore, mai al supervisore '
-            '(ADR 0013, punto 1)', login=SUPERVISOR_LOGIN)
-        self.assertEqual(decision['class'], 'open_findings')
-        self.assertIn('un utente fidato chiude gli altri con `/devloop finding`', self.trace())
-        # Spent: answered once.
-        self.assertEqual(self.tick(d), [])
-        self.assertEqual(len(self.decisions(100)), 1)
+        self.assertEqual(self.close(d, f'/devloop finding {KEY} resolved {REASON}',
+                                    login='someone-else'), [])
+        self.assertEqual(self.decisions(100), [])
+        self.assertEqual(self.closures(), [])
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        self.gh.labels[100] = {REVIEW}
+        (found,) = [p for p in d.snapshot().prs if p.number == 100]
+        self.assertEqual(found.commands, [])
+        self.tick(d)
+        self.assertEqual(self.closures(), [])
 
     def test_an_integrity_withdrawal_of_the_supervisor_is_not_refused_here(self):
         d = self.make()
@@ -210,6 +232,10 @@ class SummaryTests(unittest.TestCase):
             {'command': 'finding', 'by': COORDINATOR, 'reason': 'x', 'comment': 1,
              'outcome': 'closed', 'class': 'open_findings'}, 't',
             records=[('finding', {'closed': [entry]})]), '2026-11-24T10:00:00Z')
+        # A refused command closes nothing, and the summary does not list it here either.
+        gh.add(12, dispatcher, markdown.render_supervision(
+            {'command': 'finding', 'by': COORDINATOR, 'reason': 'x', 'comment': 2,
+             'outcome': 'refused'}, 't'), '2026-11-24T11:00:00Z')
         day = report.parse_day('2026-11-24')
         s = report.Records(gh, TRUST, day, day, CFG.agents, 'Italian').summary(day)
         self.assertTrue(s.empty())
