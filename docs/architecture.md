@@ -78,12 +78,12 @@ not count, with a 422 that says it is already there (`GitHubDuplicate`, raised b
 `Tracker.open_issue_numbers` (#656) lists the numbers of every open issue, page by page with no
 limit on their count, and `Tracker.comments_since` reads the
 comments of every issue and PR written or edited since a time, each with whether it belongs to a
-PR: with `[roles.coordinator]` the dispatcher reads the threads of the open issues at its first
-snapshot, then the comments written since its previous snapshot, to find the coordinator's
-`/devloop authorize` on an issue whatever its labels
-([Authorization by the coordinator](devloop/guide.md#authorization-by-the-coordinator)).
-The choice of the implementer of an issue (ADR 0012, P12-2) reads both in the same way, for the
-`/devloop agent` commands, and `Tracker.issues_updated_since`, the open issues updated since a
+PR. The choice of the implementer of an issue (ADR 0012, P12-2) reads the threads of the open
+issues at its first read, then the comments written since its previous read, for the
+`/devloop agent` commands; the coordinator's `/devloop authorize`, which read them first, was
+removed (#962,
+[Authorization by the coordinator](devloop/guide.md#authorization-by-the-coordinator)). The
+choice reads also `Tracker.issues_updated_since`, the open issues updated since a
 time: among them, those whose `impl:` labels were added or removed since its previous read, even
 when they end as they were. `Tracker.issue_history` gives these events, `labeled` and
 `unlabeled`, also together in the order of the timeline (`label_events`), which orders the

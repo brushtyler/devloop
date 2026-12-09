@@ -27,17 +27,14 @@ changed into lines ``HH:MM <type> #N <detail>`` (UTC):
 - an orphan prerequisite (#671): an issue with ``agent:ready`` blocked ("blocked by", as the
   dispatcher trusts it) by an open issue of the repository that has neither ``agent:ready`` nor
   ``agent:working``, nor an open PR (on its devloop branch, or on any branch that GitHub links to
-  it), nor an authorization of the coordinator, once per pair of
-  issues while it stays so (``Watcher._orphans``). The baseline reads no dependency: the first
+  it), once per pair of issues while it stays so (``Watcher._orphans``). The baseline reads no dependency: the first
   round after it reports the orphans already there.
 
 Trust follows AGENTS.md. An issue or PR counts if its author is in ``trusted_users`` or is one of
 devloop's apps. Anyone else's produces only ``new <type> #N by an untrusted author (ignored)``
 and nothing after it, except an issue that the dispatcher admits (#623): its latest
 ``agent:ready``, still there or replaced since, comes from one of the dispatcher's admitters for
-its author (``Trust.ready_admitters``), a trusted user's always, the supervisor's only with an
-authorization of the coordinator that holds for the current text when the dispatcher asks for one
-(#607). While so its labels, closure and trusted comments are reported, never its title. With
+its author (``Trust.ready_admitters``), a trusted user's always. While so its labels, closure and trusted comments are reported, never its title. With
 ``[roles.coordinator]`` the coordinator's app is one of devloop's apps for its issues, PRs and
 comments (#648): they are reported as the agents' are, its ``/devloop`` commands included; it
 still writes no record of devloop's. With ``[apps.control-plane]`` the same holds for the app of
@@ -86,7 +83,6 @@ from pathlib import Path
 
 from .apps import (CONTROL_PLANE, COORDINATOR, DISPATCHER, IMPLEMENTER, MERGER, SUPERVISOR,
                    AppAuth, Identities, app_login, used)
-from .authorization import valid_authorization
 from .dispatch_actions import ready_approval
 from .dispatcher import label_admitters
 from .github import GitHubError, GitHubNotFound, author_login
@@ -260,13 +256,6 @@ class Trust:
             return set(self.users)
         return (label_admitters(author, self.users, self.supervisor, self.devloop)
                 if self.supervisor else set(self.users))
-
-    def needs_authorization(self, login):
-        """Whether an ``agent:ready`` of ``login`` admits only with an authorization of the
-        coordinator (#607, ``Dispatcher._needs_authorization``): the supervisor's, with a
-        coordinator."""
-        return (bool(self.supervisor) and login == self.supervisor
-                and self.coordinator is not None and login not in self.users)
 
     def trusted(self, login):
         return bool(login) and (login in self.users or login in self.apps)
@@ -603,8 +592,7 @@ class Watcher:
         label is still there or was replaced since (``agent:working``). A new ``agent:ready``
         changes the labels, so the events are read when the issue is first seen and whenever its
         labels differ from the previous read; a label removed and added again between two reads
-        is not seen, nor an authorization of the coordinator given or voided while the labels
-        stay the same."""
+        is not seen."""
         if 'admitted' in previous and previous.get('labels') == labels:
             return {'admitted': previous['admitted'], 'by': previous.get('by')}
         approved = self._approved(number)
@@ -613,10 +601,8 @@ class Watcher:
     def _approved(self, number):
         """``(login, at)`` of whoever added the latest ``agent:ready`` of issue ``number`` when
         the dispatcher admits the issue with that label (#623), or None: a trusted user, or
-        another of the dispatcher's admitters for the issue's author (``Trust.ready_admitters``),
-        the supervisor only while an authorization of the coordinator recorded by the dispatcher
-        holds for the current text (``valid_authorization``). Author, text and records are read
-        only for a label of the supervisor or of the coordinator."""
+        another of the dispatcher's admitters for the issue's author (``Trust.ready_admitters``).
+        The author is read only for a label of the supervisor or of the coordinator."""
         events = self.gh.labeled_events(int(number))
         labeled = [(e.get('label'), e.get('by'), e.get('at')) for e in events]
         roles = {self.trust.supervisor, self.trust.coordinator} - {None}
@@ -626,18 +612,7 @@ class Watcher:
         history = self.gh.issue_history(int(number))
         if latest[0] not in self.trust.ready_admitters(history.get('author')):
             return None
-        if self.trust.needs_authorization(latest[0]):
-            records = self._authorize_records(number)
-            if valid_authorization(records, history) is None:
-                return None
         return latest
-
-    def _authorize_records(self, number):
-        """The ``authorize`` records the dispatcher wrote on issue ``number``, oldest first."""
-        records = [read_marker(c.get('body') or '', 'authorize')
-                   for c in self.gh.issue_comments(int(number))
-                   if self.trust.wrote((c.get('author') or {}).get('login'), DISPATCHER)]
-        return [r for r in records if r is not None]
 
     def _orphans(self, issues):
         """The orphan prerequisites (#671), as ``[blocked, blocker]`` pairs: for each visible
@@ -645,12 +620,11 @@ class Watcher:
         (``Trust.block_admitters``, as the dispatcher counts them) that have neither
         ``agent:ready`` nor ``agent:working``, nor an open PR of a trusted author, on their
         devloop branch or on any branch that GitHub links to them as closing them (``prs`` of
-        ``issue_dependencies``), nor, with a coordinator, an authorization of the coordinator
-        that holds for their current text. A block outside the open listing, or of another
-        repository, is not judged."""
+        ``issue_dependencies``). A block outside the open listing, or of another repository, is
+        not judged."""
         home = (getattr(self.gh, 'repo', '') or '').lower()
         busy = {self.trust.ready_label, self.trust.working_label}
-        found, authorized = [], {}
+        found = []
         for number in sorted(issues, key=int):
             entry = issues[number]
             if not _visible(entry) or self.trust.ready_label not in entry['labels']:
@@ -670,13 +644,6 @@ class Watcher:
                 if any(isinstance(pr, dict) and self.trust.trusted(pr.get('author'))
                        for pr in item.get('prs') or ()):
                     continue  # an open PR on any branch, linked to it by GitHub
-                if self.trust.coordinator is not None:
-                    if blocker not in authorized:
-                        records = self._authorize_records(blocker)
-                        authorized[blocker] = bool(records) and valid_authorization(
-                            records, self.gh.issue_history(blocker)) is not None
-                    if authorized[blocker]:
-                        continue
                 pair = [int(number), blocker]
                 if pair not in found:
                     found.append(pair)
@@ -687,8 +654,7 @@ class Watcher:
         round): reported once per pair of issues, while it stays orphan."""
         known = [list(pair) for pair in old]
         return [f'issue #{blocked} orphan prerequisite #{blocker}: open, without '
-                f'{self.trust.ready_label}, {self.trust.working_label}, an open PR or an '
-                'authorization of the coordinator'
+                f'{self.trust.ready_label}, {self.trust.working_label} or an open PR'
                 for blocked, blocker in orphans if [blocked, blocker] not in known]
 
     def _read_comments(self, since):

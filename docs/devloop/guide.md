@@ -17,7 +17,7 @@ plans the next steps and runs them. A crashed tick is resumed by the next one.
 
 | Step | Trigger | Result |
 |---|---|---|
-| Start | A trusted user adds `agent:ready` to an issue (or the [supervisor](#labels-from-the-supervisor), on an issue of a trusted user or of a devloop app; with `[roles.coordinator]` only on an issue the coordinator authorized with `/devloop authorize` for its current text, [#607](#authorization-by-the-coordinator); without it, on an issue the supervisor opened, only with its reason in a comment and within 10 a day, [#943](#authorization-by-the-supervisor)) | `agent:working`; the implementer works in a fresh worktree |
+| Start | A trusted user adds `agent:ready` to an issue (or the [supervisor](#labels-from-the-supervisor), on an issue of a trusted user or of a devloop app; on an issue the supervisor opened, only with its reason in a comment and within 10 a day, [#943](#authorization-by-the-supervisor)) | `agent:working`; the implementer works in a fresh worktree |
 | Implement | Changes made and [local tests](reference.md#local-tests) pass | Dispatcher commits, pushes `agent/issue-<n>`, opens a PR labelled `agent:review`; the PR points out the [generated files](reference.md#generated-files-in-the-commits) of the commit, such as `__pycache__/`, without leaving them out; the local tests and the turns run with `PYTHONDONTWRITEBYTECODE=1`, so a tracked bytecode is not rewritten (#660) |
 | CI | Checks pending | The review does not wait for them (#271); failing checks become a review round sent back as `agent:changes`, unless no failed test module is pertinent to the PR: then the failed jobs are re-run once, without a round (see [CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr)), or every failed job never ran: then a `ci_infrastructure` escalation, without a round (see [CI failures of the infrastructure](#ci-failures-of-the-infrastructure)) |
 | Review | CI pending, passed or absent, not failed (absent CI with `local_tests` other than `full`: the full suite first runs locally, except within the [window of a new head](reference.md#ci-of-a-new-head) or with a [CI expected](reference.md#ci-of-a-new-head), see [Local tests](reference.md#local-tests)) | The dispatcher computes the PR's [review level](reference.md#review-level-and-policy-receipt); at level 1 a **different** agent posts a structured verdict (see [Structured review](protocol.md#structured-review)), at level 2 two [independent reviewers](reference.md#level-2-two-independent-reviewers) do, one per action, and their verdicts are applied together |
@@ -697,10 +697,8 @@ written in the text and the issues that wait for it queued by hand once it is me
   the same repository that nobody is doing, with neither `agent:ready` nor `agent:working`, no
   open PR of a trusted user or of devloop's agents (on its devloop branch, or on any branch
   that GitHub links to the prerequisite as closing it: a closing keyword such as `Closes #<m>`
-  in a PR towards the default branch, or the "Development" sidebar) and, with
-  `[roles.coordinator]`, no
-  [authorization of the coordinator](#authorization-by-the-coordinator) that holds for its
-  current text, the issue would wait for ever. `devloop status` and `devloop tick --dry-run`
+  in a PR towards the default branch, or the "Development" sidebar), the issue would wait for
+  ever. `devloop status` and `devloop tick --dry-run`
   show one line per pair after the queue, `orphan prerequisite: #<n> waits for #<m>, …`, and
   `devloop watch` reports `issue #<n> orphan prerequisite #<m>: …` once per pair of issues while
   it stays so (again if it becomes an orphan again later; the baseline of the watch reads no
@@ -804,9 +802,7 @@ its `/devloop agent reviewers`. The supervisor chooses the implementer and the r
 issue where its labels count, with the labels or with the commands, never those of a PR, which
 only the trusted users choose
 ([Choose who works on an issue or a PR](#choose-who-works-on-an-issue-or-a-pr)). The issues the coordinator opens are devloop's: the supervisor and
-the coordinator may queue them, the supervisor only with the coordinator's authorization
-([Authorization by the coordinator](#authorization-by-the-coordinator), #607). One exception
-holds them for the operator: when the
+the coordinator may queue them. One exception holds them for the operator: when the
 [readiness check](#readiness-check-before-implementation) of an issue the coordinator opened
 declares the trust policy touched (`trust_policy` other than `none`, or not declared) and the
 latest `agent:ready` is not a trusted user's, the check fails with a gap of kind
@@ -822,8 +818,8 @@ the issue counts by the rules of #483 ("Approval with `/devloop approve`" in
 [Changes to the trust policy](#changes-to-the-trust-policy): a trusted user in person, without
 the attribution header, after the latest change of the title or the body, not changed after the
 takeover); and the latest `agent:ready` is the coordinator's or the supervisor's, and on an issue
-the coordinator did not open, such as the supervisor's, an authorization of the coordinator
-(`/devloop authorize`) holds for the current text, whoever added the label (#607). The approve is
+the supervisor opened its reason holds for the current text, whoever added the label (#943). The
+approve is
 the operator's own decision on the text of that moment, and falls with any change of it: only
 the moment of the start is left to the roles, which the operator can still stop
 (`/devloop hold`, or removing the label). A `covered` that rests only on an ADR or on the body
@@ -834,10 +830,10 @@ the check runs again and admits the issue. Without
 a readiness check (`preflight` not set) nothing would say whether such an issue touches the trust
 policy, so on the coordinator's issues only the trusted users' labels count.
 
-The issues the supervisor proposes wait without `agent:ready` for the coordinator's
-authorization or for the operator ([runbook](roles/supervisor.md)), and their body often says
-so; without `[roles.coordinator]` the supervisor queues them itself, within the limits of
-[Authorization by the supervisor](#authorization-by-the-supervisor) (#943). The operator's `agent:ready` on
+The issues the supervisor proposes wait without `agent:ready` for the operator, and their body
+often says so, unless the supervisor queues them itself, within the limits of
+[Authorization by the supervisor](#authorization-by-the-supervisor) (#943;
+[runbook](roles/supervisor.md)). The operator's `agent:ready` on
 such a proposal is the operator's decision to queue it, on its title and body of that moment, as
 for any issue opened by others ([AGENTS.md](../../AGENTS.md)) (#883). The prompt of the
 [readiness check](#readiness-check-before-implementation) says, under "Who queued the issue", who
@@ -846,7 +842,7 @@ coordinator's identity or anyone else), and its rules say that a trusted user's 
 a sentence of the issue that asks to wait for the operator: the check no longer reports it as a
 gap. The supervisor's or the coordinator's `agent:ready` is not a decision of the operator, and
 the prompt never presents it as one. No label decides anything else: the decisions reserved to the
-operator, the trust policy (the gates above, #595, #607, #644) and the ADRs still need their own
+operator, the trust policy (the gates above, #595, #943, #644) and the ADRs still need their own
 decision, as before.
 
 As for the other label checks, the latest `labeled` event of the label decides: a trusted
@@ -861,77 +857,20 @@ operator's `gh` login), only `trusted_users` count, as before.
 
 #### Authorization by the coordinator
 
-With `[roles.coordinator]` the coordinator **authorizes** the work and decides its priority, the
-supervisor **queues** only authorized work, and whoever proposes a piece of work does not
-authorize it alone (#607, point 1 of the
-[second precision of 2026-11-23](../adr/0002-ruoli-e-responsabilita.md#seconda-precisazione-del-2026-11-23-modello-operativo-dei-ruoli-597)
-of ADR 0002):
-
-1. the supervisor opens an issue (a problem seen in the logs, an improvement) and adds
-   `agent:needs-coordinator`, not `agent:ready`. The label wakes the coordinator
-   (`ops/host/coordinator-wait.sh`), as `agent:needs-operator` does; `devloop setup` creates it
-   with the other `agent:*` labels;
-2. the coordinator reads the issue and, if it approves it, writes a comment whose first line
-   after the attribution header is `/devloop authorize`, or `/devloop authorize priority:<p>`
-   with `<p>` among `high`, `normal` and `low`; the rest of the comment is free text, such as
-   the reason. The dispatcher records the command once, with an `authorize` record
-   ([Protocol](protocol.md#authorization-by-the-coordinator)): the SHA-256 of the title and the
-   body, the priority, the author and the time. Then it removes `agent:needs-coordinator`;
-3. the supervisor adds `agent:ready` when it is time (dependencies, free slots, conflicts), in
-   the order of the priorities. The priority of the command is recorded for it: the start order
-   is still the one of the priority labels ([Start order](#start-order-of-ready-issues));
-4. the supervisor's `agent:ready` admits the issue only while an authorization holds for its
-   current text. Without one it is ignored, and the tick log says so (`issue #<n>: ignored
-   agent:ready by <login>: no authorization of the coordinator (/devloop authorize) holds for
-   its current text`): the issue does not start. A trusted user's `agent:ready` and the
-   coordinator's need none, and start the issue as before (the coordinator's is the fallback of
-   point 2 of the precision, when the supervisor does not answer).
-
-The coordinator authorizes with the same command the issues it opens and those of trusted users.
-The rules:
-
-- **The authorization is bound to the text.** It holds for the title and the body the
-  coordinator read: a change of either after the command, by anyone, a trusted user included,
-  voids it, even when the text is restored afterwards to the one authorized, and a new
-  `/devloop authorize` is needed. A command recorded after a change of the text that came after
-  it (or in the same second) is refused.
-- **Every start checks it.** The check holds at every start of the implementation, a restart
-  included: an implementation that waits for the base branch
-  ([Tests red on the base too](#tests-red-on-the-base-too)) whose text changed during the wait
-  does not start again once the base advances. The issue leaves `agent:working` for
-  `agent:needs-coordinator`, with no readiness check run: after a new `/devloop authorize`, the
-  supervisor queues it again with `agent:ready`.
-- **Only the coordinator authorizes.** A `/devloop authorize` from any other identity, a trusted
-  user or the supervisor included, is refused and recorded, as is one with malformed arguments,
-  or one on an issue opened by someone who is neither a trusted user nor one of devloop's apps.
-- **The trust policy stays the operator's.** When the readiness check of an issue that no trusted
-  user opened declares the trust policy touched (`trust_policy` other than `none`, or not
-  declared) and the latest `agent:ready` is not a trusted user's, the issue goes to
-  `agent:needs-operator` even when authorized, as for the coordinator's issues above (#595); the
-  operator admits it by adding `agent:ready` again in person or, when the check declares
-  `trust_policy: covered`, by approving it with a `/devloop approve` that counts (#644): the
-  coordinator's or the supervisor's `agent:ready` then starts it, while this authorization holds
-  for the current text: without it the approve admits nothing, whoever added the label.
-
-The dispatcher reads the commands on the issues in `agent:needs-coordinator`, on the ready
-issues whose latest `agent:ready` is the supervisor's and, whatever its labels, on any open issue
-where the coordinator's identity wrote a `/devloop authorize` (#656): an issue the coordinator
-opens and authorizes at once, without `agent:needs-coordinator`, gets its record at the next tick,
-and the supervisor queues it once the record is there. To find those commands the dispatcher
-reads the threads of every open issue, however many, at its first tick, after a start or a pin, so that a
-command written while devloop was stopped is found however long ago; at every later tick it reads
-only the comments written or edited since the previous one. An issue found stays watched until
-its command is recorded: one that cannot be recorded at once, because the issue is busy, is
-recorded at the first tick it is free. A command another identity writes on such an issue is
-recorded, and refused, together with the coordinator's. Who may authorize and
-what an authorization is worth do not change. Without `[roles.coordinator]` `/devloop
-authorize` is not read, and the supervisor's labels count as above, except its `agent:ready` on
-the issues it opened ([Authorization by the supervisor](#authorization-by-the-supervisor)).
+Removed with the coordinator role (#962, step 5 of
+[ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione)).
+The coordinator's `/devloop authorize` (#607), the dispatcher's record of it ("Work authorized by
+the coordinator", "Lavoro autorizzato dal coordinatore" in Italian, or "`/devloop authorize`
+refused") and the label `agent:needs-coordinator` are gone: the dispatcher no longer reads the
+command nor writes the record, `devloop setup` no longer creates the label, and nothing reads
+it. The records already on the issues stay as history and authorize nothing; the label already
+on the repository authorizes nothing either, and can be deleted. The issues the supervisor opens
+are its own to authorize, under
+[Authorization by the supervisor](#authorization-by-the-supervisor).
 
 #### Authorization by the supervisor
 
-Without `[roles.coordinator]` the authorization of the issues the supervisor opens is the
-supervisor's (#943, point 1 of
+The authorization of the issues the supervisor opens is the supervisor's (#943, point 1 of
 [ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione)).
 Its `agent:ready` on such an issue is its authorization, and devloop holds it to four limits:
 
@@ -941,8 +880,7 @@ Its `agent:ready` on such an issue is its authorization, and devloop holds it to
    a record of devloop. Without one the label is ignored, and the tick log says so (`issue #<n>:
    ignored agent:ready by <login>: no reason of the supervisor, in a comment written after the
    latest change of the title or of the body, holds for its current text`). A change of the
-   text, by anyone, voids the reason, as it voids an authorization of the coordinator: a new
-   comment is needed. An implementation that waited for the base branch and whose text changed
+   text, by anyone, voids the reason: a new comment is needed. An implementation that waited for the base branch and whose text changed
    meanwhile does not start again: it leaves `agent:working`, and the supervisor queues it again
    with a new reason. Whether the issue is coherent with the direction of the project is the
    supervisor's judgement ([runbook](roles/supervisor.md)); devloop checks only that the reason
@@ -970,10 +908,7 @@ Its `agent:ready` on such an issue is its authorization, and devloop holds it to
    cannot be verified, and the issue does not start (the label stays, for the next tick).
 
 A trusted user's `agent:ready` needs none of this, nor counts. On the issues of trusted users and
-of the other devloop apps the supervisor's labels count as above, with no reason and no cap. With
-`[roles.coordinator]` nothing of this section applies: the coordinator authorizes, as above, and
-`/devloop authorize` and `agent:needs-coordinator` stay until the coordinator leaves the code
-(step 5 of ADR 0013).
+of the other devloop apps the supervisor's labels count as above, with no reason and no cap.
 
 ### Project direction
 
@@ -1362,9 +1297,9 @@ owns: when the check owns `agent:needs-operator` is described in
 [Readiness check records](protocol.md#readiness-check-records). A note of the supervisor, such as
 its "Decisione per l'operatore" listing the options, does not take the block away from the
 check: only a comment of the supervisor with an escalation or a readiness check record does
-(#468). Nor does the dispatcher's record of a `/devloop authorize` (#722): when the coordinator
-changes the text of an issue the check blocked and authorizes it again, the changed text is
-checked again.
+(#468). A record of the coordinator's `/devloop authorize`, which did not take it away either
+(#722), is no longer written (#962): one already on an issue counts as any other text devloop
+may have published, and leaves the block to the operator.
 
 A request of a person, `/devloop recheck` from a trusted user or `agent:ready` added again by
 someone who may admit the issue, needs less (#468): the block need only be still the issue's
@@ -2973,10 +2908,11 @@ user's (#528, #595, #611): `retry`, `rereview`, `recheck`, `fix`, `hold`, `relea
 count as anyone else's: on an escalation they are ignored and logged, never answered nor
 recorded, and so are the commands reserved to the operator (`approve`, `merge-budget`,
 `reconcile`) and any other. The `capacity` limits it granted before stop applying. What the other parts of step 5 remove
-still reads its identity: its labels ([Labels from the supervisor](#labels-from-the-supervisor))
-and its `authorize` ([Authorization by the coordinator](#authorization-by-the-coordinator)); its
-`finding` ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) and its
-substitute `vote` ([Conclave on a block](#conclave-on-a-block)) were removed with #965.
+still reads its identity: its labels ([Labels from the supervisor](#labels-from-the-supervisor)).
+Its `authorize` ([Authorization by the coordinator](#authorization-by-the-coordinator)) was
+removed with #962; its `finding` ([Closing findings as the
+coordinator](#closing-findings-as-the-coordinator)) and its substitute `vote` ([Conclave on a
+block](#conclave-on-a-block)) were removed with #965.
 
 The coordinator writes as an agent, with the attribution header of AGENTS.md: those commands are
 read on the first line after the header. Like the supervisor's, its comments never reach a
@@ -3121,9 +3057,10 @@ they read and write GitHub with their apps, with no personal token
 
 Each project chooses which of the two roles that devloop does not run it has (#751). A role is
 **turned on** by its table in the overlay of the host: the supervisor by `[roles.supervisor]` as
-a table, the coordinator by `[roles.coordinator]`. The coordinator is optional: without it the
-supervisor's labels count directly ([Authorization by the
-coordinator](#authorization-by-the-coordinator)). Three setups, with the criteria to choose one:
+a table, the coordinator by `[roles.coordinator]`. The coordinator is optional, and its
+`/devloop authorize` is gone (#962): the supervisor's labels count directly, and on the issues
+it opens within the limits of [Authorization by the
+supervisor](#authorization-by-the-supervisor). Three setups, with the criteria to choose one:
 
 - **Both roles**: the repository is public, the code changes devloop itself, the agents propose
   much work, or merges are reserved to the operator. Its reserved merge is removed ([The
@@ -3511,7 +3448,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments), or the coordinator's, with `[roles.coordinator]` | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line`, `issue #N coordinator comment by brushtyler-devloop-coordinator[bot]: first line` |
 | Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
-| An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working, an open PR or an authorization of the coordinator` |
+| An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
 
 The [ledger](protocol.md#evidence-and-telemetry) records (`## devloop ledger`, or `## Registro devloop`
 in Italian, whatever the [language](reference.md#language-of-the-texts) of the project today) are not
@@ -3534,14 +3471,11 @@ content, and nothing after it. The exception is an issue that the dispatcher adm
 latest `agent:ready`, whether the label is still there or the dispatcher already replaced it with
 `agent:working`, was added by one of the logins whose `agent:ready` the dispatcher accepts on an
 issue of that author. A user in `trusted_users` always; on an issue of one of devloop's apps,
-the supervisor's identity and the coordinator's too. With `[roles.coordinator]` the supervisor's
-label counts only while an authorization of the coordinator (`/devloop authorize`, #607)
-recorded by the dispatcher holds for the current title and body. While so it is reported
+the supervisor's identity and the coordinator's too. While so it is reported
 (`issue #N admitted with agent:ready by <login>`), its labels, closure and trusted comments, never
 its title. A later `agent:ready` added by anyone else ends the admission. The labeled events of an
-external issue are read when it is first seen and whenever its labels change, with its author,
-text and authorization records when the label is the supervisor's or the coordinator's: an
-authorization given or voided while the labels stay the same is seen at their next change.
+external issue are read when it is first seen and whenever its labels change, with its author
+when the label is the supervisor's or the coordinator's.
 Labels, heads, CI and closures of a trusted issue or PR are
 reported whoever changed them; comments and reviews only when their author is trusted or a
 devloop app. A trusted comment on an issue or PR outside the open listings (closed before the

@@ -220,9 +220,8 @@ RAISE_MAX_FACTOR = 3
 MAX_DELEGATED_MERGES = 10
 MAX_RAISED_MERGES = RAISE_MAX_FACTOR * MAX_DELEGATED_MERGES
 MAX_MERGE_BUDGET = MAX_RAISED_MERGES - MAX_DELEGATED_MERGES
-# The authorizations of the supervisor (#943, ADR 0013, point 1): without ``[roles.coordinator]``
-# its ``agent:ready`` on an issue it opened, with its reason in a comment, admits at most so many
-# issues per UTC day. Under the rule of the caps above: ``[delegations]
+# The authorizations of the supervisor (#943, ADR 0013, point 1): its ``agent:ready`` on an
+# issue it opened, with its reason in a comment, admits at most so many issues per UTC day. Under the rule of the caps above: ``[delegations]
 # max_authorizations_per_day`` lowers it, or raises it with ``max_authorizations_per_day_until``.
 MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # The trust rule itself (#486, the operator's decision of 2026-11-21): this file included, since

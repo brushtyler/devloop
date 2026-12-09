@@ -265,8 +265,8 @@ operator's, in the local overlay only: `max_merges_per_day_until` in the install
 days after the command, and never takes the cap in force beyond 30.
 `max_authorizations_per_day` (default 10, `MAX_SUPERVISOR_AUTHORIZATIONS` in
 `devloop/supervision.py`, #943, ADR 0013, point 1) is the daily cap of the authorizations of the
-supervisor: without `[roles.coordinator]`, the issues it opened that its own `agent:ready`, with
-its reason in a comment, starts in a UTC day
+supervisor: the issues it opened that its own `agent:ready`, with its reason in a comment,
+starts in a UTC day
 ([guide](guide.md#authorization-by-the-supervisor)). It has no switch, and follows the same
 rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
 `max_authorizations_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
@@ -691,8 +691,7 @@ Today these texts follow it:
   be chosen, a failed sync, a veto of the conclave), the approval found stale before a promotion
   or a merge, the tests red on the base or only on the host, the red CI of the base branch, the
   closed findings, the CI run again, the sync with how it counts against the rounds, the
-  operator's merge with its reasons, a dependency cycle, the coordinator's `/devloop authorize`,
-  an agent blocked; the sections of a pull request and of a fix that devloop adds (the coverage
+  operator's merge with its reasons, a dependency cycle, an agent blocked; the sections of a pull request and of a fix that devloop adds (the coverage
   map of the acceptance criteria, the step on the host, the generated files); the alerts on
   `[run].alert_issue` (an auto-pin not done, the publications dropped, the journal near its
   limit, the missing tables of the project file, the agents without their own user, a stopped
@@ -2615,7 +2614,7 @@ Each agent and the dispatcher can act on GitHub with its own GitHub App (#65), c
 | advisory reviewer (`advisory_reviewer`) | the [advisory review](guide.md#advisory-review-for-the-operator) of a head of a PR in `agent:needs-operator`: always a native review of type `COMMENT`, also from an agent without an app (with the ambient login) and also when it is the PR's implementer; the dispatcher writes its summary and edits the receipt |
 | merger | only the merges of the `strict` and `auto` [merge modes](guide.md#merge-modes) and the supervisor's [delegated merges](guide.md#delegated-merge) (see [The merger app](#the-merger-app)) |
 | supervisor | not devloop: the supervisor's commands, labels, issues, diary and fix or hold requests, with `[roles.supervisor]` as a table (see [The supervisor app](#the-supervisor-app)) |
-| coordinator | not devloop: with `[roles.coordinator]`, its `agent:ready` and priority labels, its `authorize`, `finding` and substitute `vote`; the perimeter of its other commands is removed (#964) (see [The coordinator app](#the-coordinator-app)) |
+| coordinator | not devloop: with `[roles.coordinator]`, its `agent:ready` and priority labels, its `finding` and substitute `vote`; the perimeter of its other commands is removed (#964) (see [The coordinator app](#the-coordinator-app)) |
 
 Apps are per agent, not per role: GitHub keeps one review state per identity, and it already
 refuses an approval from the author of a PR. Least privilege per role comes from the tokens:
@@ -2823,7 +2822,7 @@ body published. It covers every visible text: the output of the tests in a `host
 - The markers `devloop:<kind>:v1` that end a body are JSON in Base64, which anyone decodes
   (#620): a name never matches inside their Base64, but the free texts of their records pass
   through the same substitutions, whatever they hold, spaces or not, and the marker is encoded
-  again. They are the reasons (`notice`, `hold`, `supervision`, `recheck`, `authorize`, `pin`,
+  again. They are the reasons (`notice`, `hold`, `supervision`, `recheck`, `pin`,
   the closures of a `finding`), the summary, notes, checks and finding texts of a `review`, the
   notes, requests, `summary` (#874), `merge_risk` and `title` (#880) of a `fix`, the reasons of an acceptance map, the `host_step`, the
   `operator_step` and the reasons of the skipped models of `pr`, `fix`, `sync` and `review`, the gaps, split and trust policy
@@ -3542,17 +3541,16 @@ model = "gpt-6.1-sol"
   coordinator may queue, unless its readiness check declares the trust policy touched: then only
   a trusted user's `agent:ready` admits it or, when the check declares `covered`, a
   `/devloop approve` of the operator on the issue that counts (#644), after which the
-  coordinator's or the supervisor's `agent:ready` starts it (on an issue the coordinator did not
-  open, only while its `/devloop authorize` holds for the current text); without a readiness
-  check only the
+  coordinator's or the supervisor's `agent:ready` starts it (on an issue the supervisor opened,
+  only while its reason holds for the current text, #943); without a readiness check only the
   trusted users' labels count on it
   ([Labels from the supervisor](guide.md#labels-from-the-supervisor)). Its
   `agent:ready` and priority labels count where the supervisor's do; its dependency and
-  implementer labels never. With the table, its `/devloop authorize` (#607) authorizes the work:
-  the supervisor's `agent:ready` admits an issue only while an authorization of the coordinator
-  holds for its current title and body, and the label `agent:needs-coordinator` (the field
-  `needs_coordinator` of `Labels` in `devloop/config.py`, created by `devloop setup` with the
-  other labels) asks for one ([Authorization by the coordinator](guide.md#authorization-by-the-coordinator)).
+  implementer labels never. Its `/devloop authorize` (#607), the dispatcher's record of it and
+  the label `agent:needs-coordinator` were removed (#962,
+  [Authorization by the coordinator](guide.md#authorization-by-the-coordinator)): `Labels` in
+  `devloop/config.py` no longer has the field `needs_coordinator`, and `devloop setup` no longer
+  creates the label.
   The **closed perimeter** of its commands (#528) and its reserved `merge` (#529), with their
   caps (10 reserved merges per UTC day, and one round per PR on a `round_limit` escalation to
   the operator), are removed (ADR 0013, step 5, #964): no other command of its identity counts

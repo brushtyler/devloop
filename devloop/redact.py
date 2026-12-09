@@ -136,7 +136,6 @@ TEXT_FIELDS = {
                                 for field in _GAP)),
     'finding': ('closed.*.reason',),
     'recheck': ('reason',),
-    'authorize': ('reason',),
     'agent-choice': ('reason', 'refusal', 'missing'),
     'pin': ('reason',),
     'conclave': ('stale', *(f'proposal.{field}' for field in _CONTRIBUTION),
