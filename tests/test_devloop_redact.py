@@ -338,6 +338,8 @@ class RedactorTests(unittest.TestCase):
                  '/etc/systemd/system/devloop-role-boot@widget.service.d/project.conf, '
                  'devloop-maintenance@widget.timer, devloop-mailbox-prune@widget.service, '
                  'devloop-role-watchdog-notify@widget.service, devloop-failed@widget.service, '
+                 'devloop-role-restart@widget.timer, devloop-role-restart@widget.service, '
+                 '/etc/systemd/system/devloop-role-restart@widget.timer.d/project.conf, '
                  'devloop@widget.service')
         self.assertEqual(r.redact(units), (
             'Failed to start devloop-role-watchdog@$PROJECT.timer: Transaction for '
@@ -346,6 +348,8 @@ class RedactorTests(unittest.TestCase):
             '$SYSTEMD_DIR/devloop-role-boot@$PROJECT.service.d/project.conf, '
             'devloop-maintenance@$PROJECT.timer, devloop-mailbox-prune@$PROJECT.service, '
             'devloop-role-watchdog-notify@$PROJECT.service, devloop-failed@$PROJECT.service, '
+            'devloop-role-restart@$PROJECT.timer, devloop-role-restart@$PROJECT.service, '
+            '$SYSTEMD_DIR/devloop-role-restart@$PROJECT.timer.d/project.conf, '
             '$SERVICE_NAME.service'))
         self.assertNotIn('widget', r.redact(turn + units))
         self.assertNotIn('0a1b2c3d4e5f', r.redact(turn + units))

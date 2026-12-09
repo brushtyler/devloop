@@ -1,7 +1,6 @@
 """devloop: the supervisor authorizes the issues it opens (#943, ADR 0013, point 1).
 
-Without ``[roles.coordinator]`` the supervisor's ``agent:ready`` on an issue it opened is its own
-authorization:
+The supervisor's ``agent:ready`` on an issue it opened is its own authorization:
 
 - it admits the issue only with a readiness check and with its reason in a comment written
   after the latest change of the title or of the body; without it the label is ignored and
@@ -14,8 +13,9 @@ authorization:
   its reason, a comment of the dispatcher, and its label removed (``agent:working`` too, on a
   restart after the wait for the base branch); the next UTC day the count starts again.
 
-With ``[roles.coordinator]`` the coordinator's ``/devloop authorize`` stays as it is
-(``test_devloop_authorize``).
+The coordinator's ``/devloop authorize`` (#607) left with the coordinator role (ADR 0013, step 5,
+#962, ``test_devloop_coordinator_removed``). ``TextGH`` and ``Case`` are shared with the tests
+of the operator's ``/devloop approve`` (#644) and of the prompt of the readiness check (#883).
 """
 
 import dataclasses
@@ -24,31 +24,89 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import test_devloop_preflight_recheck as recheck_tests
-from devloop import config, supervision
+from devloop import authorization, config, supervision
 from devloop.config import ConfigError, parse_delegations
 from devloop.dispatch_base import BaseBroken
 from devloop.dispatch_preflight import GAP_TEXTS
+from devloop.dispatcher import Dispatcher
 from devloop.journal import AUTHORIZATION
 from devloop.ledger import Ledger
+from devloop.planning import plan
 from test_devloop import implemented
-from test_devloop_authorize import WORKING, Case, TextGH
 from test_devloop_coordinator import header
 from test_devloop_preflight import checked
-from test_devloop_supervision import HUMAN, READY, SUPERVISOR_LOGIN
+from test_devloop_supervision import HUMAN, READY, SUPERVISOR_LOGIN, Identities
 
 CFG = recheck_tests.CFG  # a supervisor with its app, a readiness check, no coordinator
 ROOT = Path(__file__).resolve().parents[1]
+WORKING = 'agent:working'
 REASON = header() + '\nRientra nel primo tema della direzione (#864): sblocca le review.'
 SUPERVISOR_GAP = GAP_TEXTS.texts(CFG.language)('supervisor_gap')
 DAY = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc).timestamp()
 
 
-class OwnGH(TextGH):
-    """Issue #7, opened by the supervisor, with no label."""
+class TextGH(recheck_tests.ClockGH):
+    """Issue #7, opened by the supervisor, with no label, whose title and body may change
+    (``edit``, ``rename``)."""
 
     def __init__(self):
         super().__init__()
+        self.author = SUPERVISOR_LOGIN
+        self.title, self.body = 'Issue 7', 'Do the thing.'
         self.labels[7] = set()
+        self.ready_events = []
+
+    def issue_history(self, number):
+        return dict(super().issue_history(number), title=self.title, body=self.body)
+
+    def edit(self, body, login='brushtyler'):
+        """``login`` changes the body: even a trusted user's edit voids an authorization."""
+        self.body = body
+        self.edits = (self.now(), login)
+
+    def rename(self, title, login='brushtyler'):
+        """``login`` changes the title."""
+        self.title = title
+        self.renames = [*self.renames, (login, self.now())]
+
+    def ready(self, login=SUPERVISOR_LOGIN):
+        """``login`` adds agent:ready."""
+        self.labels[7].add(READY)
+        self.ready_events.append((login, self.now()))
+
+
+class Case(unittest.TestCase):
+    GH = TextGH
+
+    def make(self, cfg=CFG):
+        self.cfg = cfg
+        self.gh, self.ws = self.GH(), recheck_tests.CountingWS()
+        self.runner, self.logs = recheck_tests.StepRunner(), []
+        return Dispatcher(cfg, self.gh, self.ws, self.runner, log=self.logs.append,
+                          identities=Identities(self.gh))
+
+    def planned(self, d):
+        return [(a.kind, a.number) for a in plan(d.snapshot(), self.cfg)]
+
+    def ticked(self, d):
+        return [(a.kind, a.number) for a in d.tick()]
+
+    def reason(self, text=REASON):
+        """The supervisor's reason for queuing issue 7, in a comment."""
+        self.gh.say(7, SUPERVISOR_LOGIN, text)
+
+    def check(self, d, trust='none'):
+        self.runner.outputs.append(checked(True, trust=trust,
+                                           reason='' if trust == 'none' else 'punto 1'))
+        self.assertEqual(self.ticked(d), [('preflight', 7)])
+        return self.gh.records(7, 'preflight')[-1]
+
+    def ignored(self):
+        return [m for m in self.logs if 'ignored agent:ready by' in m]
+
+
+class OwnGH(TextGH):
+    """Issue #7, opened by the supervisor, with no label."""
 
 
 class TreeWS(recheck_tests.CountingWS):
@@ -75,9 +133,6 @@ class OwnCase(Case):
         if journal:
             d.ledger = Ledger(self.gh, clock=lambda: self.now)
         return d
-
-    def reason(self, text=REASON):
-        self.gh.say(7, SUPERVISOR_LOGIN, text)
 
     def counted(self, d):
         return [a['number'] for a in d.ledger.journal.authorizations()]
@@ -289,6 +344,26 @@ class CapTests(OwnCase):
         self.assertFalse(d._supervisor_authorization(7))
         self.assertEqual(self.refusals(), [])
         self.assertIn(READY, self.gh.labels[7])
+
+
+class TextTests(unittest.TestCase):
+    """The helpers of ``devloop.authorization`` the authorization of the supervisor uses."""
+
+    def test_the_hash_binds_title_and_body(self):
+        digest = authorization.text_hash('T', 'B')
+        self.assertEqual(len(digest), 64)
+        self.assertNotEqual(digest, authorization.text_hash('T', 'B2'))
+        self.assertNotEqual(digest, authorization.text_hash('T2', 'B'))
+        self.assertNotEqual(authorization.text_hash('a', 'bc'), authorization.text_hash('ab', 'c'))
+
+    def test_a_change_in_the_same_second_counts_as_after(self):
+        at = '2026-11-24T10:00:00Z'
+        history = {'last_edited_at': at, 'renamed': []}
+        self.assertTrue(authorization.changed_since(history, at))
+        self.assertFalse(authorization.changed_since(history, '2026-11-24T10:00:01Z'))
+        renamed = {'last_edited_at': None, 'renamed': [('x', '2026-11-24T10:00:05Z')]}
+        self.assertTrue(authorization.changed_since(renamed, at))
+        self.assertFalse(authorization.changed_since({'last_edited_at': None, 'renamed': []}, ''))
 
 
 class ConfigTests(unittest.TestCase):

@@ -74,14 +74,14 @@ Where a method went, when it was not obvious:
   ``ensure_labels`` renames ``agent:needs-operator`` from its old name, and ``devloop status``
   reports when both names exist.
 - ``GitHub.last_labeler`` is not in any port: the dispatcher no longer calls it.
-- ``open_issue_numbers`` and ``comments_since`` (#656) are in ``Tracker``: with
-  ``[roles.coordinator]`` the dispatcher reads the threads of every open issue at its first
-  snapshot, then the comments written since its previous snapshot, to find the coordinator's
-  ``/devloop authorize`` on an issue whatever its labels. The ``watch`` command calls
-  ``comments_since`` too. The choice of the implementer of an issue (ADR 0012, P12-2,
-  ``devloop/dispatch_choice.py``) reads both in the same way, for the ``/devloop agent``
-  commands, and ``issues_updated_since`` (in ``Tracker`` too): the open issues updated since
-  its previous read, among them those whose ``impl:`` labels were added or removed. The choice
+- ``open_issue_numbers`` and ``comments_since`` (#656) are in ``Tracker``: the choice of the
+  implementer of an issue (ADR 0012, P12-2, ``devloop/dispatch_choice.py``) reads the threads
+  of every open issue at its first read, then the comments written since its previous read, for
+  the ``/devloop agent`` commands. The ``watch`` command calls ``comments_since`` too. The
+  coordinator's ``/devloop authorize``, which read them first, left with the coordinator role
+  (ADR 0013, step 5, #962). The choice of the implementer reads also ``issues_updated_since``
+  (in ``Tracker`` too): the open issues updated since its previous read, among them those whose
+  ``impl:`` labels were added or removed. The choice
   of the reviewers of a PR (ADR 0012, P12-3) reads ``prs_updated_since``, the open PRs updated
   since then, and ``label_timeline``, the comments and the label events of a PR in the order of
   its timeline, which ``issue_history`` does not read for a PR.

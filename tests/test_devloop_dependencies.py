@@ -289,7 +289,7 @@ class DependencyTests(unittest.TestCase):
         self.assertIn('  issue #3: orphan prerequisite #9: open, not queued, not in progress, '
                       'no open PR', self.logs)
         orphan = ('orphan prerequisite: #3 waits for #9, open, which has neither agent:ready nor '
-                  'agent:working, nor an open PR, nor an authorization of the coordinator')
+                  'agent:working, nor an open PR')
         self.assertEqual([line for line in queue_lines(snap) if line.startswith('orphan')],
                          [orphan])
         # Shown only: no action for it, so no label and no comment.
@@ -306,18 +306,8 @@ class DependencyTests(unittest.TestCase):
         self.gh.blocks = blocks
         # An open devloop PR of the prerequisite is work in progress.
         issues_ = [{'number': 3, 'prerequisites': [9]}]
-        d._orphan_prerequisites(issues_, set(), set(), {9}, None)
+        d._orphan_prerequisites(issues_, set(), set(), {9})
         self.assertEqual(issues_[0]['orphans'], [])
-        # With a coordinator, its authorization that holds for the current text is too; the
-        # text is read only when there is a record.
-        for records, holds, orphans in (([], None, [9]), ([{}], None, [9]), ([{}], {}, [])):
-            with self.subTest(records=records, holds=holds):
-                issues_ = [{'number': n, 'prerequisites': [9]} for n in (3, 4)]
-                with mock.patch.object(d, '_authorize_records', return_value=records), \
-                        mock.patch.object(d, '_authorization', return_value=holds) as auth:
-                    d._orphan_prerequisites(issues_, set(), set(), set(), 'coord[bot]')
-                self.assertEqual([i['orphans'] for i in issues_], [orphans, orphans])
-                self.assertEqual(auth.call_count, 1 if records else 0)  # once per prerequisite
 
     def test_status_shows_blocked_issues_and_by_whom(self):
         import devloop.__main__ as cli
@@ -336,7 +326,7 @@ class DependencyTests(unittest.TestCase):
         # #9 is open and nobody is doing it (#671): one line, after the queue.
         self.assertEqual([line for line in lines if line.startswith('orphan ')], [
             'orphan prerequisite: #3 waits for #9, open, which has neither agent:ready nor '
-            'agent:working, nor an open PR, nor an authorization of the coordinator'])
+            'agent:working, nor an open PR'])
         self.assertEqual([line for line in lines if line.startswith('next: ')],
                          ['next: implement #1'])
 

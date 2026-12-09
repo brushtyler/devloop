@@ -399,8 +399,8 @@ enabled = false
 # <until> <reason>` of a trusted user on [report] issue adds N per day until that expiry, at most
 # 7 days ahead, and never takes the cap beyond 30. merge_trust_paths may only add paths to the
 # trust rule of the code. The authorizations of the supervisor (issue #943, ADR 0013, point 1):
-# without [roles.coordinator], its agent:ready on an issue it opened, with its reason in a
-# comment, admits at most 10 issues per UTC day; max_authorizations_per_day lowers that cap, or
+# its agent:ready on an issue it opened, with its reason in a comment, admits at most 10 issues
+# per UTC day; max_authorizations_per_day lowers that cap, or
 # raises it with max_authorizations_per_day_until under the same rule of the caps.
 # control_plane (issue #953, ADR 0013, point 3): with [apps.control-plane], which it needs, the
 # `/devloop retry <reason>` of the app of the control plane runs again the step of an escalation
@@ -428,9 +428,7 @@ control_plane = false
 [roles]
 # The agent whose GitHub identity may hold and release merges in "auto" mode (issue #172),
 # besides trusted_users. Its app's agent:ready and priority labels count too, but only on issues
-# opened by a trusted user or by a devloop app (issue #178); with [roles.coordinator] its
-# agent:ready only on an issue the coordinator authorized for its current text with
-# /devloop authorize (issue #607). In "auto" it also decides the
+# opened by a trusted user or by a devloop app (issue #178). In "auto" it also decides the
 # non-critical escalations in agent:needs-supervisor with /devloop retry, accept-defaults,
 # decide (issue #258) and escalate (issue #182). In any merge mode it may ask for a fix of a PR in agent:review or
 # agent:changes with /devloop fix, as a trusted user may (issue #195). As an agent key it takes

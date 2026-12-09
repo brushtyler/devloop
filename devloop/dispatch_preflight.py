@@ -38,11 +38,9 @@ PREFLIGHT_CLASSES = ('operator_decision', PREFLIGHT_DEFAULT)
 # decision covers (#472): the operator decides on the issue, before the implementation.
 # ``coordinator_gap``: the gap on an issue the coordinator opened that touches the trust policy,
 # or does not say whether it does, queued by no trusted user (#595, ``_coordinator_gate``).
-# ``authorized_gap``: the same gap on any other issue not opened by a trusted user, such as the
-# supervisor's, with ``[roles.coordinator]`` (#607): the coordinator's authorization does not
-# queue it. Both say that the operator admits it with ``agent:ready`` or with ``/devloop
-# approve`` (#644). ``supervisor_gap``: the same gap on an issue the supervisor opened and
-# queued without ``[roles.coordinator]`` (#943): its own authorization does not queue it either.
+# ``supervisor_gap``: the same gap on an issue the supervisor opened and queued (#943): its own
+# authorization does not queue it either. Both say that the operator admits it with
+# ``agent:ready`` or with ``/devloop approve`` (#644).
 # ``criteria_gap`` and ``criteria_default``: the gap, with its default, of a
 # section of acceptance criteria from which no criterion is recognised (#878, ``criteria_gate``).
 GAP_TEXTS = Catalog(
@@ -54,12 +52,6 @@ GAP_TEXTS = Catalog(
                             'only the operator admits it, by adding `agent:ready` again in '
                             'person or by approving the change on the issue with '
                             '`/devloop approve`.'),
-        'authorized_gap': ('The issue was not opened by a trusted user and the readiness check '
-                           'declares the trust policy touched (`trust_policy` other than '
-                           '`none`), but the latest `agent:ready` is not a trusted user\'s: even '
-                           'if the coordinator authorized it, only the operator admits it, by '
-                           'adding `agent:ready` again in person or by approving the change on '
-                           'the issue with `/devloop approve`.'),
         'supervisor_gap': ('The issue was opened by the supervisor and the readiness check '
                            'declares the trust policy or the powers of a role touched '
                            '(`trust_policy` other than `none`), but the latest `agent:ready` is '
@@ -83,12 +75,6 @@ GAP_TEXTS = Catalog(
                             'fidato: la ammette solo l\'operatore, rimettendo `agent:ready` di '
                             'persona oppure approvando la modifica sull\'issue con '
                             '`/devloop approve`.'),
-        'authorized_gap': ('L\'issue non è stata aperta da un utente fidato e il controllo di '
-                           'prontezza dichiara toccata la policy di fiducia (`trust_policy` '
-                           'diverso da `none`), ma l\'ultimo `agent:ready` non è di un utente '
-                           'fidato: anche se il coordinatore l\'ha autorizzata, la ammette solo '
-                           'l\'operatore, rimettendo `agent:ready` di persona oppure approvando '
-                           'la modifica sull\'issue con `/devloop approve`.'),
         'supervisor_gap': ('L\'issue è stata aperta dal supervisore e il controllo di prontezza '
                            'dichiara toccati la policy di fiducia o i poteri di un ruolo '
                            '(`trust_policy` diverso da `none`), ma l\'ultimo `agent:ready` non è '
@@ -235,12 +221,6 @@ class PreflightMixin:
         """Whether ``comment`` is the dispatcher's answer to the ``/devloop approve`` it
         refuses (#483), signed by it."""
         return (read_marker(comment.get('body', ''), 'approve') is not None
-                and self._signed((comment.get('author') or {}).get('login')))
-
-    def _authorize_record(self, comment):
-        """Whether ``comment`` is the dispatcher's record of a ``/devloop authorize`` (#607),
-        signed by it: an authorization or a refusal, never an escalation (#722)."""
-        return (read_marker(comment.get('body', ''), 'authorize') is not None
                 and self._signed((comment.get('author') or {}).get('login')))
 
     def _answered_approvals(self, comments, records):
@@ -395,8 +375,7 @@ class PreflightMixin:
         since, and no other text devloop may have published (another escalation,
         ``_published``) came after that check: an identity that writes no devloop record cannot
         void the block's attribution, nor can a note of the supervisor (``_supervisor_note``,
-        #468) or the dispatcher's record of a ``/devloop authorize`` (``_authorize_record``,
-        #722). The label counts under both its names (#248), the events
+        #468). The label counts under both its names (#248), the events
         of the old one included (``_operator_labelers``). Anything else, or anything uncertain,
         leaves the block to the operator."""
         if not records:
@@ -407,14 +386,11 @@ class PreflightMixin:
         # to a recheck that runs no check (#468) are no escalation: they leave the block's
         # attribution as it is. Nor does a comment of the supervisor that carries neither an
         # escalation nor a readiness check (#468), such as its note on a decision for the
-        # operator, nor its answer to a ``/devloop approve`` refused (#483), nor its record of
-        # a ``/devloop authorize`` (#607, #722): after a new authorization of a changed text the
-        # block stays the check's, and the check runs again for that text.
+        # operator, nor its answer to a ``/devloop approve`` refused (#483).
         if not record['blocked'] or any(self._published(c) and not self._ledger_record(c)
                                         and not self._supervision_record(c)
                                         and not self._recheck_record(c)
                                         and not self._approve_record(c)
-                                        and not self._authorize_record(c)
                                         and not self._supervisor_note(c)
                                         for c in comments[position + 1:]):
             return False
@@ -736,32 +712,29 @@ class PreflightMixin:
         coordinator's or the supervisor's makes it read as failed, and blocks the issue again
         (``_do_preflight_block``).
 
-        With ``[roles.coordinator]`` the gate holds on every issue not opened by a trusted user
-        (#607), such as the supervisor's: its authorization by the coordinator
-        (``/devloop authorize``) does not queue a change of the trust policy, which stays the
-        operator's (``authorized_gap``). Without it the gate holds on the issues the supervisor
-        opened (#943, ``_supervisor_authorizes``): its own ``agent:ready`` does not queue a
-        change of the trust policy or of the powers of a role either (``supervisor_gap``).
+        The gate holds on the issues the supervisor opened too (#943, ``_supervisor_authorizes``):
+        its own ``agent:ready`` does not queue a change of the trust policy or of the powers of a
+        role either (``supervisor_gap``). The coordinator's ``/devloop authorize`` (#607), which
+        extended it to every issue not opened by a trusted user, left with the coordinator role
+        (ADR 0013, step 5, #962).
 
         The operator's ``/devloop approve`` admits it too (#644, ``_approved_admission``): with
         ``trust_policy`` ``covered`` and a command of the issue's ``comments`` that counts
         (``_issue_decisions``), the latest ``agent:ready`` of the coordinator or of the
         supervisor queues it, as long as that label admits the issue now
-        (``_ready_admitters``) and, on an issue the coordinator did not open, an authorization
-        of the coordinator holds for the current text, whoever added the label (#607)."""
+        (``_ready_admitters``) and, on an issue the supervisor opened, its reason holds for the
+        current text, whoever added the label (#943)."""
         author = history['author']
         if author in self.cfg.trusted_users or outcome.get('trust_policy') == 'none':
             return outcome
         own = self._supervisor_authorizes(author)
-        if self._coordinator_login() is None and not own:
+        if not own and not self._is_coordinator(author):
             return outcome
         if ready_approval(history['labeled'], self.cfg.labels.ready, self.cfg.trusted_users):
             return outcome
         if self._approved_admission(history, outcome, comments):
             return outcome
-        text = GAP_TEXTS.texts(self.cfg.language)(
-            'supervisor_gap' if own else
-            'coordinator_gap' if self._is_coordinator(author) else 'authorized_gap')
+        text = GAP_TEXTS.texts(self.cfg.language)('supervisor_gap' if own else 'coordinator_gap')
         gap = {'kind': 'operator_decision', 'description': text,
                'code_refs': [], 'proposed_default': '', 'repository_dependent': False}
         return dict(outcome, ready=False, gaps=[gap, *outcome['gaps']])
@@ -774,10 +747,10 @@ class PreflightMixin:
         user in person, without the header, after the latest change of the text and not
         changed after the takeover), and the latest ``agent:ready`` is the coordinator's or the
         supervisor's and admits the issue now (``_ready_admitters``). On an issue the
-        coordinator did not open, such as the supervisor's, a ``/devloop authorize`` of the
-        coordinator must hold for the current text too (``_authorization``, #607), whoever added
-        that label. An approve is written by the operator in person and falls with any change of
-        the text: only the moment of the start is left to the roles."""
+        coordinator did not open, the supervisor's, its reason must hold for the current text too
+        (``_authorization``, #943), whoever added that label. An approve is written by the
+        operator in person and falls with any change of the text: only the moment of the start
+        is left to the roles."""
         if outcome.get('trust_policy') != 'covered':
             return False
         comments = list(comments)

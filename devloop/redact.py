@@ -100,7 +100,8 @@ TURN_UNIT = '<unità del turno>'
 # the service's (``SERVICE_NAME``): their instance becomes ``$PROJECT`` (#929), never
 # ``_default`` nor an empty one (the template itself).
 PROJECT_UNITS = ('devloop-failed', 'devloop-mailbox-prune', 'devloop-maintenance',
-                 'devloop-role-boot', 'devloop-role-sentinel', 'devloop-role-sentinel-failed',
+                 'devloop-role-boot', 'devloop-role-restart', 'devloop-role-sentinel',
+                 'devloop-role-sentinel-failed',
                  'devloop-role-watchdog', 'devloop-role-watchdog-failed',
                  'devloop-role-watchdog-notify')
 _PROJECT_UNIT = re.compile(_BEFORE_NAME + '(' + '|'.join(re.escape(u) for u in PROJECT_UNITS)
@@ -136,7 +137,6 @@ TEXT_FIELDS = {
                                 for field in _GAP)),
     'finding': ('closed.*.reason',),
     'recheck': ('reason',),
-    'authorize': ('reason',),
     'agent-choice': ('reason', 'refusal', 'missing'),
     'pin': ('reason',),
     'conclave': ('stale', *(f'proposal.{field}' for field in _CONTRIBUTION),

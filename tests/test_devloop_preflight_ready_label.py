@@ -10,9 +10,10 @@ import unittest
 
 from devloop.dispatch_preflight import (COORDINATOR_ROLE, OTHER_ROLE, SUPERVISOR_ROLE,
                                         TRUSTED_ROLE, format_ready_label)
-import test_devloop_authorize as authorize_tests
 import test_devloop_preflight as preflight_tests
-from test_devloop_coordinator import COORDINATOR
+import test_devloop_preflight_recheck as recheck_tests
+import test_devloop_supervisor_authorization as authorization_tests
+from test_devloop_coordinator import COORDINATOR, coordinated
 from test_devloop_preflight import checked
 from test_devloop_supervision import SUPERVISOR_LOGIN
 
@@ -80,13 +81,13 @@ class TrustedLabelTests(unittest.TestCase):
             self.assertIn(words, gaps)
 
 
-class RoleLabelTests(authorize_tests.Case):
-    """An issue the supervisor proposed, queued by a role with the coordinator's authorization
-    (#607): the prompt names that role, and never presents its label as the operator's."""
+class RoleLabelTests(authorization_tests.Case):
+    """An issue the supervisor proposed, queued by a role with the supervisor's reason (#943):
+    the prompt names that role, and never presents its label as the operator's."""
 
     def prompt_after_ready(self, login):
-        d = self.make()
-        self.authorize(d)
+        d = self.make(coordinated(recheck_tests.CFG))
+        self.reason()
         self.gh.ready(login)
         self.check(d)
         return self.runner.calls[-1][3]

@@ -387,11 +387,11 @@ class DelegationPolicy:
       the code (``supervision.TRUST_RULE_PATHS``), which it may only lengthen.
     - ``max_authorizations_per_day`` (#943, ADR 0013, point 1): the daily cap of the
       authorizations of the supervisor, its ``agent:ready`` with its reason on an issue it
-      opened, without ``[roles.coordinator]``. It lowers the cap of the code
+      opened. It lowers the cap of the code
       (``supervision.MAX_SUPERVISOR_AUTHORIZATIONS``), or raises it with an expiry,
       ``max_authorizations_per_day_until``, under the same rule of the caps
       (``authorizations_cap``). No switch turns it on: it holds whenever the supervisor has an
-      identity and the coordinator does not.
+      identity.
     - ``control_plane`` (#953, ADR 0013, point 3): the app of the control plane, which
       ``[apps.control-plane]`` declares, may run again the step of an escalation to the
       operator of a technical class with ``/devloop retry <reason>``
@@ -794,14 +794,12 @@ class Labels:
     merge_hold: str = 'agent:merge-hold'
     # A non-critical escalation the supervisor decides in merge mode ``auto`` (#182).
     needs_supervisor: str = 'agent:needs-supervisor'
-    # An issue that waits for the coordinator's ``/devloop authorize`` (#607): it wakes the
-    # coordinator, and the dispatcher removes it once it records the authorization.
-    needs_coordinator: str = 'agent:needs-coordinator'
+    # ``agent:needs-coordinator`` (#607) left with the coordinator role (ADR 0013, step 5,
+    # #962): ``devloop setup`` no longer creates it, and nothing reads it.
 
     def all(self):
         return (self.ready, self.working, self.review, self.changes,
-                self.ready_to_merge, self.needs_operator, self.merge_hold, self.needs_supervisor,
-                self.needs_coordinator)
+                self.ready_to_merge, self.needs_operator, self.merge_hold, self.needs_supervisor)
 
     def operator(self):
         """The labels that hand an issue or a PR to the operator (#248): ``needs_operator`` and

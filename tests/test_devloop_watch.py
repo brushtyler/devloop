@@ -20,9 +20,8 @@ from devloop import watch
 from devloop.__main__ import main
 from devloop.apps import DISPATCHER, STEP_TIMEOUT, AppAuth, Identities, http_json
 from devloop.github import GitHub, GitHubError, GitHubNotFound
-from devloop.authorization import text_hash
 from devloop.config import LEGACY_NEEDS_OPERATOR
-from devloop.markdown import marker, render_authorize
+from devloop.markdown import marker
 from helpers import devloop_project
 from helpers.devloop_project import load as load_config
 
@@ -859,7 +858,6 @@ class UntrustedTest(unittest.TestCase):
 SUP, COORD = 'dl-supervisor[bot]', 'dl-coordinator[bot]'
 WRITERS = {'claude': CLAUDE, 'codex': CODEX, 'dispatcher': DISPATCH}
 TEXT = ('Escalation non viste', 'La watch ignora le issue del coordinatore.')
-AUTHORIZED_AT = '2026-11-16T09:16:00Z'
 # One of devloop's apps for the dispatcher's admission, outside the watch's trusted authors: the
 # coordinator's was one until #648.
 ELSEWHERE = 'dl-elsewhere[bot]'
@@ -872,22 +870,11 @@ def roles_trust(preflight=True):
                        preflight=preflight)
 
 
-def authorize_record(login=DISPATCH, outcome='authorized', text=TEXT):
-    """The dispatcher's record of the coordinator's ``/devloop authorize`` (#607) for ``text``,
-    as written by ``login``."""
-    record = {'comment': 7001, 'by': COORD, 'at': AUTHORIZED_AT, 'priority': '',
-              'outcome': outcome}
-    if outcome == 'authorized':
-        record['hash'] = text_hash(*text)
-    else:
-        record['reason'] = 'no'
-    return {'id': 7002, 'author': {'login': login}, 'body': render_authorize(record)}
-
-
 class DispatcherAdmissionTest(unittest.TestCase):
     """The watch follows an issue of an untrusted author when the dispatcher admits it, with the
-    same admitters (#623): the supervisor's ``agent:ready`` with a valid authorization of the
-    coordinator included, on an issue of one of devloop's apps outside the trusted authors."""
+    same admitters (#623): the supervisor's ``agent:ready`` included, on an issue of one of
+    devloop's apps outside the trusted authors. The coordinator's ``/devloop authorize`` (#607),
+    whose records the watch read for it, left with the coordinator role (#962)."""
 
     def harness(self, author=ELSEWHERE, preflight=True, edited=None):
         h = Harness(self, trust=roles_trust(preflight))
@@ -905,18 +892,14 @@ class DispatcherAdmissionTest(unittest.TestCase):
         h.gh.events.setdefault(620, []).append({'label': 'agent:ready', 'by': login,
                                                 'at': '2026-11-16T09:31:00Z'})
 
-    def test_the_supervisors_agent_ready_on_an_authorized_issue(self):
-        # As in #620: opened by one of devloop's apps, authorized, queued by the supervisor,
-        # sent to the operator by the dispatcher.
+    def test_the_supervisors_agent_ready_on_an_issue_of_devloops_apps(self):
+        # As in #620: opened by one of devloop's apps, queued by the supervisor, sent to the
+        # operator by the dispatcher.
         h = self.harness()
         gh = h.gh
         self.assertEqual(h.run(timeout=1)[0], 0)
         self.assertEqual(h.lines(), ['new issue #620 by an untrusted author (ignored)'])
         h.out.clear()
-        gh.comment(801, 620, COORD, '/devloop authorize')
-        gh.threads[620] = [authorize_record()]
-        gh.comment(802, 620, DISPATCH, gh.threads[620][0]['body'])
-        self.assertEqual(h.run(timeout=1)[0], 3)
         self.ready(h, SUP)
         self.assertEqual(h.run(timeout=1)[0], 0)
         self.assertEqual(h.lines(), [f'issue #620 admitted with agent:ready by {SUP} '
@@ -933,35 +916,8 @@ class DispatcherAdmissionTest(unittest.TestCase):
         self.assertNotIn(TEXT[0], '\n'.join(h.out) + h.path.read_text())
         self.assertNotIn(SECRET, '\n'.join(h.out))
 
-    def test_without_a_valid_authorization_the_supervisors_label_is_ignored(self):
-        cases = (('none', []),
-                 ('refused', [authorize_record(outcome='refused')]),
-                 ('not the dispatcher', [authorize_record(login=COORD)]),
-                 ('another text', [authorize_record(text=('altro', TEXT[1]))]))
-        for name, thread in cases:
-            with self.subTest(name):
-                h = self.harness()
-                h.run(timeout=1)
-                h.out.clear()
-                h.gh.threads[620] = thread
-                self.ready(h, SUP)
-                self.assertEqual(h.run(timeout=1)[0], 3)
-                self.assertFalse(json.loads(h.path.read_text())['issues']['620']['admitted'])
-        # A text changed after the authorization voids it, even with the same hash.
-        h = self.harness(edited='2026-11-16T09:20:00Z')
-        h.run(timeout=1)
-        h.gh.threads[620] = [authorize_record()]
-        self.ready(h, SUP)
-        self.assertEqual(h.run(timeout=1)[0], 3)
-        # Authorized later: the admission is read again when the labels change.
-        h.gh.histories[620]['last_edited_at'] = None
-        h.gh.set_labels(620, 'agent:ready', 'priority:high')
-        self.assertEqual(h.run(timeout=1)[0], 0)
-        self.assertEqual(h.lines()[-1], f'issue #620 admitted with agent:ready by {SUP} '
-                                        '[agent:ready,priority:high]')
-
-    def test_the_coordinators_and_the_operators_agent_ready_need_no_authorization(self):
-        for login in (COORD, OPERATOR):
+    def test_the_agent_ready_of_the_roles_and_of_the_operator_reads_no_comment(self):
+        for login in (SUP, COORD, OPERATOR):
             with self.subTest(login):
                 h = self.harness()
                 h.run(timeout=1)
@@ -972,12 +928,11 @@ class DispatcherAdmissionTest(unittest.TestCase):
                                              '[agent:ready]'])
                 self.assertNotIn('issue_comments', h.gh.calls)
                 # The trusted user's label needs no other read.
-                self.assertEqual('issue_history' in h.gh.calls, login == COORD)
+                self.assertEqual('issue_history' in h.gh.calls, login != OPERATOR)
 
     def test_the_supervisor_never_admits_a_strangers_issue(self):
         h = self.harness(author=STRANGER)
         h.run(timeout=1)
-        h.gh.threads[620] = [authorize_record()]
         for login in (SUP, COORD):
             self.ready(h, login, login)
             self.assertEqual(h.run(timeout=1)[0], 3)
@@ -986,7 +941,6 @@ class DispatcherAdmissionTest(unittest.TestCase):
 
     def test_a_closed_admitted_issue_keeps_its_admission(self):
         h = self.harness()
-        h.gh.threads[620] = [authorize_record()]
         self.ready(h, SUP)
         h.run(timeout=1)
         h.out.clear()
@@ -1012,7 +966,7 @@ class CoordinatorAuthorTest(unittest.TestCase):
         h.run(timeout=1)
         h.out.clear()
         h.gh.add_issue(620, author=COORD, labels=('agent:needs-supervisor',), title=TEXT[0])
-        h.gh.comment(801, 620, COORD, '/devloop authorize')
+        h.gh.comment(801, 620, COORD, '/devloop recheck')
         h.gh.comment(802, 10, COORD, '> [!NOTE]\n> **Agent:** coordinator\n\n/devloop retry')
         h.gh.comment(803, 10, COORD, review_comment('claude'))  # not a record of its own
         code = h.run(timeout=1)[0]
@@ -1024,7 +978,7 @@ class CoordinatorAuthorTest(unittest.TestCase):
         # Its comments are marked as the coordinator's (#682).
         self.assertEqual(h.lines(), [f'new issue #620 [agent:needs-supervisor] {TEXT[0]}',
                                      f'issue #620 coordinator comment by {COORD}: /devloop '
-                                     'authorize',
+                                     'recheck',
                                      f'PR #10 coordinator comment by {COORD}: /devloop retry',
                                      f'PR #10 coordinator comment by {COORD}: ## Review'])
         self.assertTrue(h.trust.trusted(COORD))
@@ -1156,11 +1110,11 @@ class TrustChangeTest(unittest.TestCase):
                 # From then on it is followed as a trusted one.
                 h.out.clear()
                 h.gh.set_labels(620, 'agent:ready')
-                h.gh.comment(801, 620, COORD, '/devloop authorize')
+                h.gh.comment(801, 620, COORD, '/devloop recheck')
                 self.assertEqual(h.run(timeout=1)[0], 0)
                 self.assertEqual(h.lines(), [
                     'issue #620 labels +agent:ready -agent:needs-supervisor',
-                    f'issue #620 coordinator comment by {COORD}: /devloop authorize'])
+                    f'issue #620 coordinator comment by {COORD}: /devloop recheck'])
 
     def test_a_closed_issue_of_the_coordinator_is_read_again(self):
         for versioned in (False, True):
@@ -1231,8 +1185,8 @@ class TrustChangeTest(unittest.TestCase):
         self.assertEqual(json.loads(h.path.read_text())['authors'], h.trust.authors)
 
 
-ORPHAN = ('issue #3 orphan prerequisite #9: open, without agent:ready, agent:working, an open '
-          'PR or an authorization of the coordinator')
+ORPHAN = ('issue #3 orphan prerequisite #9: open, without agent:ready, agent:working or an open '
+          'PR')
 
 
 class OrphanTest(unittest.TestCase):
@@ -1292,26 +1246,16 @@ class OrphanTest(unittest.TestCase):
         gh.linked = {9: [{'number': 23, 'author': STRANGER}]}
         self.assertEqual(w.round(), [ORPHAN])
 
-    def test_an_authorization_of_the_coordinator_makes_it_no_orphan(self):
+    def test_with_the_coordinator_it_reads_no_comment_of_the_prerequisite(self):
+        # The coordinator's authorization (#607) made it no orphan; it left with the role
+        # (#962): the prerequisite's comments and text are not read.
         h = self.harness(trust=roles_trust())
         gh = h.gh
-        gh.histories[9] = {'title': TEXT[0], 'body': TEXT[1], 'author': OPERATOR,
-                           'last_edited_at': None, 'editor': None, 'labeled': [],
-                           'renamed': [], 'complete': True}
         w = h.watcher(Clock())
         w.round()
         self.assertEqual(w.round(), [ORPHAN])
-        self.assertNotIn('issue_history', gh.calls)  # no record: the text is not read
-        gh.threads[9] = [authorize_record()]
-        w.state['orphans'] = []
-        self.assertEqual(w.round(), [])
-        # A record of anyone else, or for another text, does not count.
-        for thread in ([authorize_record(login=STRANGER)],
-                       [authorize_record(text=('altro', 'testo'))]):
-            with self.subTest(thread=thread):
-                gh.threads[9] = thread
-                w.state['orphans'] = []
-                self.assertEqual(w.round(), [ORPHAN])
+        self.assertNotIn('issue_history', gh.calls)
+        self.assertNotIn('issue_comments', gh.calls)
 
     def test_a_state_with_bad_orphans_gets_a_new_baseline(self):
         h = self.harness()

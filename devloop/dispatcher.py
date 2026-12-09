@@ -114,20 +114,14 @@ devloop's: an issue it opened that the readiness check declares touching the tru
 for a trusted user's ``agent:ready`` (``_coordinator_gate``) or, with ``trust_policy``
 ``covered``, for the operator's ``/devloop approve`` on it (#644).
 
-Authorization (#607, with ``[roles.coordinator]``): the coordinator authorizes the work with
-``/devloop authorize [priority:<p>]``, which the ``authorize`` action records once, bound to the
-SHA-256 of the title and the body, removing ``agent:needs-coordinator``; a command of any other
-identity is refused and recorded. The dispatcher looks for the command on the issues in
-``agent:needs-coordinator``, on the ready ones whose ``agent:ready`` is the supervisor's and
-(#656) on any open issue, whatever its labels, where the coordinator wrote one: at the first
-snapshot of the process in the threads of every open issue, then in the comments written since
-the previous snapshot, and on an issue found until its command is recorded
-(``_coordinator_authorizations``). The supervisor's ``agent:ready`` admits an issue only while an
-authorization holds for its current text (``_ready_admitters``); otherwise it is ignored and
-logged. A readiness check that declares the trust policy touched on an issue no trusted user
-opened sends it to agent:needs-operator, authorized or not (``_coordinator_gate``), unless a
-trusted user queued it or, with ``trust_policy`` ``covered``, the operator approved it with a
-``/devloop approve`` that counts (#644).
+Authorization (#943, ADR 0013, point 1): the supervisor's ``agent:ready`` on an issue it opened
+is its own authorization, which admits the issue only with a readiness check and with its reason
+in a comment written after the latest change of the text (``_ready_admitters``); otherwise it is
+ignored and logged. A readiness check that declares the trust policy or the powers of a role
+touched sends such an issue to agent:needs-operator (``_coordinator_gate``), unless a trusted
+user queued it or, with ``trust_policy`` ``covered``, the operator approved it with a
+``/devloop approve`` that counts (#644). The coordinator's ``/devloop authorize`` (#607), its
+record and ``agent:needs-coordinator`` left with the coordinator role (ADR 0013, step 5, #962).
 
 Parallel actions (#176, ``max_parallel_actions`` above 1): the actions of a tick on different
 issues and PRs run at once, up to that many (``schedule``). Actions on the same number, or on a
@@ -241,8 +235,7 @@ from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable
                      turn_effort)
 from .apps import (CONTROL_PLANE, COORDINATOR, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR,
                    app_login)
-from .authorization import (AUTHORIZE_COMMAND, authorize_arguments, changed_since,
-                            text_hash, valid_authorization)
+from .authorization import changed_since, text_hash
 from .budget import BUDGET, OUTSIDE, BudgetRefused, extension_text
 from .budget import of_issue as budget_of_issue
 from .budget import reserve as budget_reserve
@@ -284,7 +277,7 @@ from .localtests import environment_print, module_command, reusable, select_modu
 from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
                        dispatcher_header,
                        publishable, read_marker,
-                       render_authorize, render_cycle, render_escalation, render_operator_merge,
+                       render_cycle, render_escalation, render_operator_merge,
                        render_prerequisite,
                        render_operator_release, resume_text)
 from .activity import iso, restart_line
@@ -326,11 +319,6 @@ from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceE
 # The colours of the labels of the review level, of level 0 and of the priorities; their
 # descriptions, in the project's ``language`` (#635), are ``label_*`` of ``TEXTS``.
 LEVEL_LABEL_COLOR = '5319e7'
-# The coordinator's ``/devloop authorize`` on an issue outside agent:needs-coordinator and the
-# supervisor's agent:ready (#656): the first snapshot of a process reads the threads of every
-# open issue, however long ago the command was written; each later one reads only the comments
-# written since the previous one, ``AUTHORIZE_MARGIN`` seconds earlier for the clock of GitHub.
-AUTHORIZE_MARGIN = 300
 # How many prerequisites outside the queue a snapshot reads at most to follow the dependencies
 # of the ready issues (#277): beyond them, cycles are not looked for.
 MAX_DEPENDENCY_READS = 50
@@ -391,13 +379,6 @@ TEXTS = Catalog(
         'review_no_reviewer': 'the review of round {round} does not record the reviewer',
         'review_other_owners': ('the review of round {round} of `{owner}` attributes findings to '
                                 'others: {keys}'),
-        'authorize_not_coordinator': ('only the identity of the coordinator '
-                                      '(`[roles.coordinator]`) authorizes the work'),
-        'authorize_untrusted': ('the issue was opened neither by a trusted user nor by an app of '
-                                'devloop: only a trusted user queues it'),
-        'authorize_changed': ('the title or the body of the issue changed after the command (or '
-                              'in the same second): the text read is the one authorized, a new '
-                              '`{command}` is needed'),
         'supervisor_cap_title': 'Authorization of the supervisor refused',
         'supervisor_cap': ('The `{label}` of `{by}` does not put this issue, which the '
                            'supervisor opened, in the queue: the authorizations of the supervisor '
@@ -666,13 +647,6 @@ TEXTS = Catalog(
         'review_no_reviewer': 'la review del round {round} non registra il reviewer',
         'review_other_owners': ('la review del round {round} di `{owner}` attribuisce finding ad '
                                 'altri: {keys}'),
-        'authorize_not_coordinator': ('solo l\'identità del coordinatore '
-                                      '(`[roles.coordinator]`) autorizza il lavoro'),
-        'authorize_untrusted': ('l\'issue non è stata aperta da un utente fidato né da un\'app di '
-                                'devloop: la mette in coda solo un utente fidato'),
-        'authorize_changed': ('il titolo o il corpo dell\'issue sono cambiati dopo il comando (o '
-                              'nello stesso secondo): si autorizza il testo che si è letto, serve '
-                              'un nuovo `{command}`'),
         'supervisor_cap_title': 'Autorizzazione del supervisore rifiutata',
         'supervisor_cap': ('La `{label}` di `{by}` non mette in coda questa issue, aperta dal '
                            'supervisore: le autorizzazioni del supervisore del {day} (UTC) hanno '
@@ -1329,13 +1303,6 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # Whether a read of the required checks met the 403 of the plan (#884): no required
         # check, without retry until the dispatcher restarts, and the log says it once.
         self._required_plan = False
-        # When the previous snapshot read the coordinator's comments (#656), None before the
-        # first: the next one reads from there (``_coordinator_authorizations``). And the issues
-        # with a command of the coordinator not recorded yet, read again at each snapshot until
-        # it is: one that cannot be recorded now (a busy issue) is not lost once its comment is
-        # older than the reads.
-        self._authorize_since = None
-        self._authorize_watch = ()
         # The choices of the implementer of the issues (ADR 0012, P12-2, ``_agent_choices``):
         # when the previous tick read them (None before the first), the number of ``impl:``
         # label events of each issue after its latest answer, the issues to read again, the
@@ -1686,27 +1653,27 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                          self._devloop_logins())
         return admitters
 
-    # Authorization by the coordinator (#607) ----------------------------------
+    # Authorization by the supervisor (#943) -----------------------------------
     def _needs_authorization(self, login, author=None):
         """Whether an ``agent:ready`` added by ``login`` on an issue opened by ``author`` admits
-        it only with a valid authorization: the supervisor's identity, with
-        ``[roles.coordinator]`` on any issue (#607, the coordinator's ``/devloop authorize``),
-        or without it on an issue the supervisor opened (#943, ``_supervisor_authorizes``: its
-        reason in a comment). A trusted user's and the coordinator's never need one."""
+        it only with a valid authorization: the supervisor's identity on an issue the
+        supervisor opened (#943, ``_supervisor_authorizes``: its reason in a comment). A trusted
+        user's never needs one. The coordinator's ``/devloop authorize`` (#607) left with the
+        coordinator role (ADR 0013, step 5, #962)."""
         supervisor = self._supervisor_login()
         if not supervisor or login != supervisor or login in self.cfg.trusted_users:
             return False
-        return self._coordinator_login() is not None or self._supervisor_authorizes(author)
+        return self._supervisor_authorizes(author)
 
     def _supervisor_authorizes(self, author):
         """Whether the supervisor authorizes, itself, the issues opened by ``author`` (#943, ADR
-        0013, point 1): without ``[roles.coordinator]``, on the issues its identity opened. Its
-        ``agent:ready`` there is an authorization: it admits the issue only with a readiness
-        check, which says whether it touches the trust policy or the powers of a role
-        (``_coordinator_gate``), and with its reason in a comment (``_supervisor_reason``), and
-        it starts it only within the daily cap (``_supervisor_authorization``)."""
+        0013, point 1): the issues its identity opened. Its ``agent:ready`` there is an
+        authorization: it admits the issue only with a readiness check, which says whether it
+        touches the trust policy or the powers of a role (``_coordinator_gate``), and with its
+        reason in a comment (``_supervisor_reason``), and it starts it only within the daily cap
+        (``_supervisor_authorization``)."""
         supervisor = self._supervisor_login()
-        return (bool(supervisor) and author == supervisor and self._coordinator_login() is None
+        return (bool(supervisor) and author == supervisor
                 and supervisor not in self.cfg.trusted_users)
 
     def _supervisor_reason(self, history, comments):
@@ -1730,91 +1697,25 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _unauthorized_text(self, login, author):
         """Why the ``agent:ready`` of ``login`` on an issue opened by ``author`` is ignored for
         lack of an authorization (``_needs_authorization``), for the log."""
-        if not self._supervisor_authorizes(author):
-            return (f'no authorization of the coordinator ({AUTHORIZE_COMMAND}) holds for its '
-                    'current text')
         if not self.cfg.preflight:
             return ('an issue the supervisor opened is admitted by its own label only with a '
                     'readiness check (preflight)')
         return ('no reason of the supervisor, in a comment written after the latest change of '
                 'the title or of the body, holds for its current text')
 
-    def _authorize_records(self, comments):
-        """The dispatcher's ``authorize`` records of an issue's ``comments``, oldest first."""
-        return [record for _, record in self._dispatcher_records(comments, 'authorize')]
-
-    def _pending_authorizations(self, comments):
-        """The comments of ``comments`` with a ``/devloop authorize`` (#607) that no record of
-        the dispatcher answers yet, oldest first, from any author: each gets one record,
-        ``authorized`` or ``refused``. devloop's own records are never commands."""
-        recorded = {record['comment'] for record in self._authorize_records(comments)}
-        return [c for c in comments
-                if isinstance(c.get('id'), int) and not isinstance(c.get('id'), bool)
-                and c['id'] not in recorded and not carries_record(c.get('body') or '')
-                and authorize_arguments(c.get('body')) is not None]
-
-    def _coordinator_authorizations(self, coordinator, known):
-        """The open issues outside ``known`` where the coordinator's identity (``coordinator``)
-        wrote a ``/devloop authorize`` that no record answers yet (#656), whatever their labels:
-        an issue it opened and authorized at once is in neither agent:needs-coordinator nor
-        the supervisor's agent:ready.
-
-        The first snapshot of the process reads the threads of every open issue, however many
-        (``open_issue_numbers``, with no limit on their count), so that a command written while
-        devloop was stopped, however long ago, is found; each later one
-        reads only the comments written or edited since the previous one (``AUTHORIZE_MARGIN``),
-        not the threads of every open issue. An issue found stays watched (``_authorize_watch``)
-        and is read again at each snapshot until its command is recorded or it is closed: one
-        ``plan`` cannot record now, because it is busy, is not lost when its comment leaves the
-        reads. Pull requests and closed issues are skipped. Who may authorize and what an
-        authorization is worth do not change: ``_do_authorize`` decides, and refuses, as on any
-        other issue."""
-        started = self.clock()
-        if self._authorize_since is None:
-            seen = [n for n in self.gh.open_issue_numbers()
-                    if isinstance(n, int) and not isinstance(n, bool)]
-            hinted = set(self._authorize_watch)
-        else:
-            stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ',
-                                  time.gmtime(self._authorize_since - AUTHORIZE_MARGIN))
-            seen = [c['number'] for c in self.gh.comments_since(stamp)
-                    if c.get('login') == coordinator and not c.get('pull_request')
-                    and isinstance(c.get('number'), int)
-                    and not carries_record(c.get('body') or '')
-                    and authorize_arguments(c.get('body')) is not None]
-            hinted = set(self._authorize_watch) | set(seen)
-        found, watch = [], []
-        for number in dict.fromkeys([*self._authorize_watch, *seen]):
-            if number in known:
-                # Read by ``snapshot`` already; watched still, in case it leaves those sets.
-                if number in hinted:
-                    watch.append(number)
-                continue
-            pending = self._pending_authorizations(self.gh.issue_comments(number))
-            if (any((c.get('author') or {}).get('login') == coordinator for c in pending)
-                    and (self.gh.issue(number).get('state') or '').upper() == 'OPEN'):
-                found.append(number)
-                watch.append(number)
-        # Only once every read succeeded: a failed one is read again at the next snapshot.
-        self._authorize_since, self._authorize_watch = started, tuple(watch)
-        return found
-
     def _authorization(self, history, comments):
-        """The authorization that holds for the issue's current title and body, or None: the
-        coordinator's (``authorization.valid_authorization``, #607); without
-        ``[roles.coordinator]``, on an issue the supervisor opened, its reason
-        (``_supervisor_reason``, #943), only with a readiness check."""
-        if self._coordinator_login() is None:
-            if not self._supervisor_authorizes(history['author']) or not self.cfg.preflight:
-                return None
-            return self._supervisor_reason(history, comments)
-        return valid_authorization(self._authorize_records(comments), history)
+        """The authorization that holds for the issue's current title and body, or None: on an
+        issue the supervisor opened, its reason (``_supervisor_reason``, #943), only with a
+        readiness check."""
+        if not self._supervisor_authorizes(history['author']) or not self.cfg.preflight:
+            return None
+        return self._supervisor_reason(history, comments)
 
     def _ready_admitters(self, history, comments):
         """The logins whose ``agent:ready`` admits the issue of ``history`` now: those of
         ``_admitters`` with ``coordinator``, without the supervisor's identity when its label
-        needs an authorization (``_needs_authorization``: the coordinator's, #607, or its own
-        reason, #943) and none holds for the current text."""
+        needs an authorization (``_needs_authorization``: its own reason, #943) and none holds
+        for the current text."""
         admitters = self._admitters(history['author'], coordinator=True)
         supervisor = self._supervisor_login()
         if (supervisor in admitters and self._needs_authorization(supervisor, history['author'])
@@ -1822,62 +1723,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             admitters.discard(supervisor)
         return admitters
 
-    def _do_authorize(self, number):
-        """Record, once each and oldest first, the ``/devloop authorize`` of issue ``number``
-        that no record answers yet (#607), then remove ``agent:needs-coordinator`` when an
-        authorization holds for the current text.
-
-        A command authorizes only from the coordinator's identity (``_is_coordinator``),
-        with well-formed arguments, on an issue of a trusted user or of one of devloop's apps,
-        and only when neither the title nor the body changed at or after it
-        (``changed_since``): the record binds the SHA-256 of the text the coordinator read
-        (``text_hash``). Any other is refused, with why. Comments and history are read again
-        here: what was recorded since the snapshot is left alone."""
-        lb = self.cfg.labels
-        comments = self.gh.issue_comments(number)
-        pending = self._pending_authorizations(comments)
-        if not pending:
-            self.log(f'  the {AUTHORIZE_COMMAND} were recorded since the snapshot')
-            return
-        history = self.gh.issue_history(number)
-        written = []
-        for comment in pending:
-            login = (comment.get('author') or {}).get('login') or ''
-            at = comment.get('created_at') if isinstance(comment.get('created_at'), str) else ''
-            priority, problem = authorize_arguments(comment.get('body'), self.cfg.language)
-            t = TEXTS.texts(self.cfg.language)
-            reason = (
-                t('authorize_not_coordinator') if not self._is_coordinator(login)
-                else problem if problem
-                else t('authorize_untrusted') if not self._devloop_author(history.get('author'))
-                else t('authorize_changed', command=AUTHORIZE_COMMAND)
-                if changed_since(history, at)
-                else '')
-            record = {'comment': comment['id'], 'by': login, 'at': at, 'priority': priority}
-            if reason:
-                record.update(outcome='refused', reason=reason)
-                self.log(f'  issue #{number}: refused {AUTHORIZE_COMMAND} by {login}: {reason}')
-            else:
-                record.update(outcome='authorized',
-                              hash=text_hash(history['title'], history['body']))
-                self.log(f'  issue #{number}: authorized by {login}'
-                         + (f', priority {priority}' if priority else ''))
-            self.gh.comment(number, render_authorize(record, lb.ready, self.cfg.language))
-            written.append(record)
-        labels = label_names(self.gh.issue(number).get('labels') or [])
-        if (lb.needs_coordinator in labels
-                and valid_authorization(self._authorize_records(comments) + written,
-                                        history) is not None):
-            self.gh.edit_labels(number, remove=[lb.needs_coordinator])
-            self.log(f'  issue #{number}: {lb.needs_coordinator} removed')
-
     def _unauthorized_ready(self, number):
         """Why the latest ``agent:ready`` of issue ``number``, read now, does not admit it for
-        lack of an authorization (``_needs_authorization``: the coordinator's, #607, or the
-        supervisor's reason on its own issue, #943), or ''. The latest ``labeled`` event
-        decides even when devloop removed the label since, at the takeover: an implementation
-        that waited for the base branch (#459) starts again only while one holds too."""
-        if self._coordinator_login() is None and not self._supervisor_login():
+        lack of an authorization (``_needs_authorization``: the supervisor's reason on its own
+        issue, #943), or ''. The latest ``labeled`` event decides even when devloop removed the
+        label since, at the takeover: an implementation that waited for the base branch (#459)
+        starts again only while one holds too."""
+        if not self._supervisor_login():
             return ''
         history = self.gh.issue_history(number)
         approved = ready_approval(history['labeled'], self.cfg.labels.ready,
@@ -1886,36 +1738,26 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return ''
         if self._authorization(history, self.gh.issue_comments(number)) is not None:
             return ''
-        if self._coordinator_login() is not None:
-            return (f'{self.cfg.labels.ready} by {approved[0]} without an authorization of the '
-                    'coordinator for the current text')
         return (f'{self.cfg.labels.ready} by {approved[0]}: '
                 + self._unauthorized_text(approved[0], history['author']))
 
     def _stop_unauthorized(self, number, why):
         """Stop the start of issue ``number`` that no authorization admits (``why``, from
-        ``_unauthorized_ready``, #607, #943). A ready issue only does not start: the snapshot
-        no longer admits it. One that holds ``agent:working``, an implementation that waited
-        for the base branch (#459), leaves it for ``agent:needs-coordinator``: the coordinator
-        authorizes its current text again, then the supervisor queues it again. Without
-        ``[roles.coordinator]`` (an issue of the supervisor, #943) it only leaves
-        ``agent:working``: the supervisor queues it again, with a new reason."""
+        ``_unauthorized_ready``, #943). A ready issue only does not start: the snapshot no
+        longer admits it. One that holds ``agent:working``, an implementation that waited for
+        the base branch (#459), only leaves ``agent:working``: the supervisor queues it again,
+        with a new reason."""
         lb = self.cfg.labels
         if lb.working not in label_names(self.gh.issue(number).get('labels') or []):
             self.log(f'  {why}; it does not start')
             return
-        if self._coordinator_login() is None:
-            self.gh.edit_labels(number, remove=[lb.working])
-            self.log(f'  issue #{number}: {why}; it does not start again: {lb.working} removed')
-            return
-        self.gh.edit_labels(number, add=[lb.needs_coordinator], remove=[lb.working])
-        self.log(f'  issue #{number}: {why}; it does not start again: {lb.working} replaced '
-                 f'by {lb.needs_coordinator}')
+        self.gh.edit_labels(number, remove=[lb.working])
+        self.log(f'  issue #{number}: {why}; it does not start again: {lb.working} removed')
 
     def _supervisor_authorization(self, number):
         """Count, at the start of issue ``number``, the authorization of the supervisor that
         admits it (#943, ADR 0013, point 1): its ``agent:ready``, the latest, on an issue it
-        opened without ``[roles.coordinator]`` (``_supervisor_authorizes``). Returns True when
+        opened (``_supervisor_authorizes``). Returns True when
         the issue may start: no such authorization is involved, or the journal recorded it
         within the daily cap (``DelegationPolicy.authorizations_cap``, the rule of the caps of
         ADR 0013), once per issue and text, so a start again does not count twice.
@@ -1928,7 +1770,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         next tick."""
         lb = self.cfg.labels
         supervisor = self._supervisor_login()
-        if self._coordinator_login() is not None or not supervisor:
+        if not supervisor:
             return True
         history = self.gh.issue_history(number)
         if not self._supervisor_authorizes(history['author']):
@@ -1971,11 +1813,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _do_unauthorized(self, number):
         """The restart of issue ``number``, whose implementation waited for the base branch
-        (#459), that no authorization of the coordinator admits (``planning.base_restart``,
-        #607): ``_stop_unauthorized``, unless one holds again now."""
+        (#459), that no authorization admits (``planning.base_restart``, #943):
+        ``_stop_unauthorized``, unless one holds again now."""
         why = self._unauthorized_ready(number)
         if not why:
-            self.log('  an authorization of the coordinator holds now; next tick')
+            self.log('  an authorization holds now; next tick')
             return
         self._stop_unauthorized(number, why)
 
@@ -2439,15 +2281,6 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ready = []
         pr_issues = {pr.issue for pr in prs}
         skip = set(self.cfg.blocked_labels) | {lb.working, lb.needs_supervisor}
-        # The issues with a /devloop authorize to record (#607): those in
-        # agent:needs-coordinator, the ready ones whose agent:ready needs an authorization and
-        # (#656) any other open one where the coordinator wrote one.
-        authorizing = []
-        coordinator = self._coordinator_login()
-        if coordinator is not None:
-            for raw in self.gh.issues_with_label(lb.needs_coordinator):
-                if self._pending_authorizations(self.gh.issue_comments(raw['number'])):
-                    authorizing.append(raw['number'])
         for raw in self.gh.issues_with_label(lb.ready):
             labels = label_names(raw['labels'])
             events = self.gh.labeled_events(raw['number'])
@@ -2460,15 +2293,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             admitters = self._admitters(author, coordinator=True)
             if (admitted.get('by') in admitters
                     and self._needs_authorization(admitted.get('by'), author)):
-                # The supervisor's agent:ready admits only work the coordinator authorized for
-                # its current text (#607); a /devloop authorize not recorded yet is, first.
-                # Without the coordinator, on an issue the supervisor opened, only with its
+                # The supervisor's agent:ready on an issue it opened admits it only with its
                 # reason for the current text (#943).
-                comments = self.gh.issue_comments(raw['number'])
-                if coordinator is not None and self._pending_authorizations(comments):
-                    authorizing.append(raw['number'])
                 admitters = self._ready_admitters(self.gh.issue_history(raw['number']),
-                                                  comments)
+                                                  self.gh.issue_comments(raw['number']))
                 if admitted.get('by') not in admitters:
                     self.log(f'  issue #{raw["number"]}: ignored {lb.ready} by '
                              f'{admitted.get("by")}: '
@@ -2482,8 +2310,6 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 # A merged PR that resolved it (#228): ``plan`` never starts it again.
                 issue['merged'] = [p['number'] for p in self._merged_prs(issue['number'])]
             ready.append(issue)
-        if coordinator is not None:
-            authorizing += self._coordinator_authorizations(coordinator, set(authorizing))
         # Native dependencies (#277) of the issues that may start, then the readiness check of
         # those without an open block (#114), that may start or are blocked by the check.
         candidates = [i for i in ready if 'merged' in i and not i['merged']]
@@ -2509,7 +2335,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         working_raw = self.gh.issues_with_label(lb.working)
         working = [raw['number'] for raw in working_raw]
         self._orphan_prerequisites(candidates, {i['number'] for i in ready}, set(working),
-                                   pr_issues, coordinator)
+                                   pr_issues)
         # An implementation whose failed tests fail on the base too (#459): whether it still
         # waits for the base branch to advance, the issue's labels, which may hold its restart,
         # and, with ``preflight``, the view of its readiness check once it may start again.
@@ -2544,8 +2370,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             holds = self._base_holds(wait, base_head)
             ci = base_ci(wait['base']) if holds else ''
             waits[number] = {'holds': holds, 'labels': labels, 'preflight': None, 'ci': ci}
-            # It starts again only while an authorization of the coordinator holds (#607): a
-            # text changed during the wait voids it, with no check run first.
+            # It starts again only while an authorization holds (#943): a text changed during
+            # the wait voids it, with no check run first.
             unauthorized = '' if holds else self._unauthorized_ready(number)
             if unauthorized:
                 waits[number]['unauthorized'] = unauthorized
@@ -2557,7 +2383,6 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         if holds else f'may start again: {self.cfg.base_branch} moved '
                         f'past {wait["base"][:12]}'))
         return Snapshot(prs=prs, ready_issues=ready, working_issues=working, base_waits=waits,
-                        authorizations=list(dict.fromkeys(authorizing)),
                         supervised=self._supervised_items(prs, ready, relabeled),
                         conclaves=self._conclave_items(prs),
                         advisories=self._advisory_items(prs))
@@ -2976,30 +2801,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 return None
         return records[-1][1]
 
-    def _orphan_prerequisites(self, issues, ready, working, pr_issues, coordinator):
+    def _orphan_prerequisites(self, issues, ready, working, pr_issues):
         """Set ``orphans`` on each of the ready ``issues`` with their dependency view (#671): the
         numbers of its open blocks of the repository (``prerequisites``) that nobody is doing,
         with neither ``agent:ready`` (``ready``) nor ``agent:working`` (``working``), nor an
         open PR: a devloop one (``pr_issues``) or, on any branch, one of a trusted author that
-        GitHub links to it (``linked``, ``_dependency_edges``); nor, with a ``coordinator``, an
-        authorization of the coordinator that holds for their current text
-        (``_authorization``). Only shown: no label, no comment. The authorization is read once
-        per prerequisite."""
-        authorized = {}
+        GitHub links to it (``linked``, ``_dependency_edges``). Only shown: no label, no
+        comment."""
         for issue in issues:
             orphans = []
             for number in issue.get('prerequisites') or ():
                 if (number in ready or number in working or number in pr_issues
                         or number in (issue.get('linked') or ())):
                     continue
-                if coordinator is not None:
-                    if number not in authorized:
-                        comments = self.gh.issue_comments(number)
-                        authorized[number] = bool(self._authorize_records(comments)) and (
-                            self._authorization(self.gh.issue_history(number), comments)
-                            is not None)
-                    if authorized[number]:
-                        continue
                 orphans.append(number)
             issue['orphans'] = orphans
             if orphans:
