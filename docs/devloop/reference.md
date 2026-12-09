@@ -3681,9 +3681,15 @@ slug = "<slug of the app of the control plane>"
   on the thread read then (`_round_cause`): the owner of every finding known, no finding open
   with `security` other than false, the latest round counted against the limit a failure of the
   CI, not a review, and the reason linking a run of GitHub Actions of the project
-  (`https://github.com/<repo>/actions/runs/<run>`, `run_linked`), the evidence of the cause.
-  A limit reached on the findings of the reviewers, or a reason without the link, is refused
-  whatever the reason says, and the PR stays the operator's.
+  (`https://github.com/<repo>/actions/runs/<run>`, `run_linked`), the evidence of the cause,
+  that shows the CI red on the base too (`_red_on_base`): of the runs linked, the first 3 read
+  with `workflow_run`, one completed with conclusion `failure`, `timed_out` or
+  `startup_failure`, of the base branch, of an event other than `pull_request*` and of a commit
+  other than the head, whose commit fails every check that fails on the head (`checks`), at
+  least one. A limit reached on the findings of the reviewers, a reason without the link, or a
+  failed CI the runs linked do not show red on the base too (a regression of the PR, as far as
+  devloop can tell) is refused whatever the reason says, and the PR stays the operator's; a run
+  or checks that cannot be read do not count.
 
   Outside these, and for every other `/devloop` command of the app that the escalations read
   (`accept-defaults`, `decide`, `escalate`, `merge`, `grant-budget`, `rereview`), and for its

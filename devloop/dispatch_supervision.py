@@ -42,7 +42,8 @@ from .review import (FINDING_COMMAND, current_round, current_verdict, finding_co
                      finding_state, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED,
                           CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS, DECIDE, DESIGN_LABEL,
-                          control_plane_command, red_on_base_unproven, run_linked,
+                          control_plane_command, linked_runs, red_on_base_unproven,
+                          run_linked,
                           ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
                           MAX_CAPACITY,
                           MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
@@ -58,6 +59,10 @@ from .workspace import WorkspaceError
 # The commands that answer an escalation to the operator and still apply, or are answered, when
 # its labels were changed by hand before the tick read them (#915, ``_relabeled_command``).
 RELABELED = (GRANT_ROUND, DECIDE, ACCEPT_DEFAULTS, RETRY)
+# The runs of GitHub Actions read, at most, of those the reason of a grant-round of the app of
+# the control plane links, and the conclusions of a run that failed (#954, ``_red_on_base``).
+_LINKED_RUNS = 3
+_RED_RUN = ('failure', 'timed_out', 'startup_failure')
 
 
 # Hold and release a merge in ``auto`` mode (#172): the first line of a comment, after the
@@ -441,6 +446,11 @@ TEXTS = Catalog(
         'control_plane_round_link': ('the reason links no run of the project, the evidence of the '
                                      'technical cause (`https://github.com/{repo}/actions/runs/'
                                      '<run>`)'),
+        'control_plane_round_head': ('the checks of the head of the PR cannot be read, or none '
+                                     'of them failed: nothing to compare with the base'),
+        'control_plane_round_base': ('no run the reason links is a failed run of `{base}` whose '
+                                     'commit fails every check that fails on the head of the PR '
+                                     '({failed}): the failed CI may be a regression of the PR'),
         'control_plane_no_journal': ('the caps of the unblocks of the control plane cannot be '
                                      'verified: the journal of the turns is not available or '
                                      'cannot be written'),
@@ -849,6 +859,12 @@ TEXTS = Catalog(
         'control_plane_round_link': ('il motivo non ha il link a una run del progetto, '
                                      'l\'evidenza della causa tecnica (`https://github.com/{repo}/'
                                      'actions/runs/<run>`)'),
+        'control_plane_round_head': ('i check della testa della PR non si leggono, o nessuno è '
+                                     'fallito: non c\'è niente da confrontare con la base'),
+        'control_plane_round_base': ('nessuna run linkata nel motivo è una run fallita su '
+                                     '`{base}` il cui commit fallisce ogni check che fallisce '
+                                     'sulla testa della PR ({failed}): la CI fallita può essere '
+                                     'una regressione della PR'),
         'control_plane_no_journal': ('i tetti degli sblocchi del piano di controllo non sono '
                                      'verificabili: il journal dei turni non è disponibile o '
                                      'non si può scrivere'),
@@ -2910,7 +2926,8 @@ class SupervisionMixin:
         finding open with ``security`` other than false (one that does not say counts as one),
         and the latest round counted against the limit is a failure of the CI, not a review;
         and the ``reason`` links a run of GitHub Actions of the project, the evidence of the
-        cause (``run_linked``). A limit reached on the findings of the reviewers, whatever the
+        cause (``run_linked``), that shows the CI red on the base too (``_red_on_base``), not a
+        regression of the PR. A limit reached on the findings of the reviewers, whatever the
         reason says, stays the operator's."""
         t = self._texts()
         pr = self._fresh_pr(target, labels, fresh or {}, comments)
@@ -2922,7 +2939,41 @@ class SupervisionMixin:
                 if not last_counted_ci(pr.reviews, **waiver(self.cfg, pr.fixes, pr.closures))
                 else t('control_plane_round_link', repo=self.cfg.repo)
                 if not run_linked(reason, (self.cfg.repo, *self.cfg.repo_aliases))
-                else '')
+                else self._red_on_base((fresh or {}).get('headRefOid') or target.head_sha,
+                                       reason))
+
+    def _red_on_base(self, head, reason):
+        """Why the failed CI of ``head``, the head of a PR at its ``round_limit``, is not shown
+        by ``reason`` to be red on the base too, or '' when it is (#954, ADR 0013, point 3: a
+        technical cause verified, not a regression of the PR): a run of GitHub Actions of the
+        project that ``reason`` links (``linked_runs``, the first ``_LINKED_RUNS`` of them),
+        read now, is a completed and failed run of the base branch, started by no pull request,
+        and its commit fails every check that fails on ``head``, of which there is at least one.
+        A run or checks that cannot be read do not count (it fails closed)."""
+        t = self._texts()
+        try:
+            failed = set(self.gh.checks(head)[1])
+        except GitHubError as exc:
+            self.log(f'  the checks of {head[:12]} cannot be read: {exc}')
+            failed = set()
+        if not failed:
+            return t('control_plane_round_head')
+        base = self.cfg.base_branch
+        for run_id in linked_runs(reason, (self.cfg.repo, *self.cfg.repo_aliases))[:_LINKED_RUNS]:
+            try:
+                run = self.gh.workflow_run(run_id) or {}
+                if (run.get('head_branch') != base or run.get('status') != 'completed'
+                        or run.get('conclusion') not in _RED_RUN
+                        or str(run.get('event', '')).startswith('pull_request')
+                        or not isinstance(run.get('head_sha'), str)
+                        or run['head_sha'] == head):
+                    continue
+                if failed <= set(self.gh.checks(run['head_sha'])[1]):
+                    return ''
+            except GitHubError as exc:
+                self.log(f'  the run {run_id} linked by the grant-round cannot be read: {exc}')
+        return t('control_plane_round_base', base=base,
+                 failed=', '.join(f'`{name}`' for name in sorted(failed)))
 
     def _control_plane_resume(self, number, is_pr, labels, escalation, trace, refuse, admit):
         """Resume issue or PR ``number`` from the state its technical ``escalation`` recorded,

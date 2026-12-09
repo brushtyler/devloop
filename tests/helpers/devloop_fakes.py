@@ -312,8 +312,11 @@ class FakeGH:
                                      'submitted_at': at(2 * len(self.comments) - 1)}))
 
     # CI ------------------------------------------------------------------
+    # The names of the failed checks by commit (#954): none for a commit not listed.
+    failed_checks = {}
+
     def checks(self, sha):
-        return self.ci, [], []
+        return self.ci, list(self.failed_checks.get(sha, ())), []
 
     # The checks of a head, as ``check_details`` returns them (none by default).
     details = ()
@@ -391,6 +394,14 @@ class FakeGH:
 
     def workflow_dispatch_runs(self, workflow, sha):
         return [dict(r) for r in self.dispatch_runs.get((workflow, sha), ())]
+
+    # The GitHub Actions runs by id (#954): a run not listed cannot be read.
+    actions_runs = {}
+
+    def workflow_run(self, run_id):
+        if run_id not in self.actions_runs:
+            raise GitHubNotFound(f'run {run_id}: not found')
+        return dict(self.actions_runs[run_id])
 
     # The committer date of every commit, and the checks the base branch requires (#263): an
     # old commit and none by default, so that a head without CI is not waited for.

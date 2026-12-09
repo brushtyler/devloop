@@ -8,17 +8,21 @@
 - ``/devloop grant-round <reason>`` of the app grants one more round on a ``round_limit``
   escalation to the operator, as a trusted user's, only of a technical cause that devloop
   verifies: the latest round counted a failed CI, no finding of security open, and the reason
-  linking a run of the project, its evidence.
+  linking a run of the project, its evidence, that shows the CI red on the base too: a failed
+  run of the base branch whose commit fails every check that fails on the head of the PR. A
+  regression of the PR, whatever run the reason links, is refused.
 - Both count against the caps common to every unblock of the app (#953), shared with its
   ``/devloop retry``: 3 per issue or PR, 10 per project per UTC day.
 """
 
 import dataclasses
 import unittest
+from types import SimpleNamespace
 
 from devloop import markdown, supervision
 from devloop.config import DelegationPolicy
-from test_devloop import SHA1, finding, norm, raw_review
+from devloop.github import GitHub, GitHubError
+from test_devloop import BASE, SHA1, finding, norm, raw_review
 from test_devloop_control_plane_app import LOGIN, with_app
 from test_devloop_control_plane_retry import ON, UnblockCase, escalation
 from test_devloop_grant_round import OFF, GrantCase, ci_round
@@ -30,8 +34,11 @@ RESUME = '/devloop resume ' + REASON
 # The round limit at 1 round, its escalation to the operator, with the app's unblocks on.
 ROUNDS = with_app(dataclasses.replace(OFF, delegations=DelegationPolicy(control_plane=True)))
 # The evidence of the technical cause in the reason: the link to a run of the project.
-GRANT = ('/devloop grant-round i round sono andati persi per errori 529 del provider: '
+GRANT = ('/devloop grant-round rosso anche sulla base, il runner non installa le dipendenze: '
          f'https://github.com/{ROUNDS.repo}/actions/runs/1')
+# Run 1, the one ``GRANT`` links: failed on a commit of the base branch.
+RED_BASE_RUN = {'id': 1, 'head_branch': ROUNDS.base_branch, 'head_sha': BASE, 'event': 'push',
+                'status': 'completed', 'conclusion': 'failure'}
 
 
 def pr_escalation(cls, **fields):
@@ -235,7 +242,12 @@ class GrantRoundTests(GrantCase):
     """The app's ``/devloop grant-round <reason>`` on a ``round_limit`` escalation to the
     operator, within the caps common to its unblocks."""
 
-    def escalate(self, d):
+    def escalate(self, d, run=RED_BASE_RUN, base_failed=('Unit Tests',)):
+        """Escalate PR #100 at its limit on a failed CI, ``Unit Tests`` failed on its head; run
+        1 of GitHub Actions is ``run``, and the commit of the base ``BASE`` fails
+        ``base_failed``."""
+        self.gh.failed_checks = {SHA1: ['Unit Tests'], BASE: list(base_failed)}
+        self.gh.actions_runs = {1: run}
         record = self.at_limit(d, ci_round())
         self.assertEqual((record['class'], record['to'], record['head']),
                          ('round_limit', 'operator', SHA1))
@@ -353,6 +365,61 @@ class GrantRoundTests(GrantCase):
                 self.assert_not_granted(d, self.grant(d, '/devloop grant-round ' + reason),
                                         'il motivo non ha il link a una run del progetto')
 
+    def test_a_regression_of_the_pr_with_a_link_is_refused(self):
+        # A failed CI used up the rounds and the reason links a run of the project, but nothing
+        # shows the CI red on the base too: the failure may be a regression the PR introduced,
+        # and the operator decides (ADR 0013, point 3: a verified technical cause).
+        own = dict(RED_BASE_RUN, head_branch='agent/issue-7', head_sha=SHA1,
+                   event='pull_request')
+        cases = {
+            # The red run of the PR itself, the reproduced case of the review.
+            'the run of the PR': (own, ('Unit Tests',)),
+            # A run of the PR's head pushed on the base branch's name by no pull request.
+            'the head of the PR': (dict(RED_BASE_RUN, head_sha=SHA1), ('Unit Tests',)),
+            'a green run of the base': (dict(RED_BASE_RUN, conclusion='success'), ()),
+            'a run of the base still running': (dict(RED_BASE_RUN, status='in_progress',
+                                                     conclusion=None), ('Unit Tests',)),
+            'a run of another branch': (dict(RED_BASE_RUN, head_branch='feature'),
+                                        ('Unit Tests',)),
+            # Red on the base, but on another check: Unit Tests fails on the PR alone.
+            'another check red on the base': (RED_BASE_RUN, ('Lint',)),
+        }
+        text = ('/devloop grant-round serve un altro round per correggere la regressione '
+                f'introdotta dalla PR: https://github.com/{ROUNDS.repo}/actions/runs/1')
+        for case, (run, base_failed) in cases.items():
+            with self.subTest(case=case):
+                d = self.make(ROUNDS)
+                self.escalate(d, run, base_failed)
+                self.assert_not_granted(d, self.grant(d, text),
+                                        f'nessuna run linkata nel motivo è una run fallita su '
+                                        f'`{ROUNDS.base_branch}`', '`Unit Tests`',
+                                        'regressione della PR')
+
+    def test_a_run_that_cannot_be_read_is_refused(self):
+        d = self.make(ROUNDS)
+        self.escalate(d)
+        self.gh.actions_runs = {}
+        self.assert_not_granted(d, self.grant(d), 'regressione della PR')
+
+    def test_a_head_without_failed_checks_is_refused(self):
+        d = self.make(ROUNDS)
+        self.escalate(d)
+        self.gh.failed_checks = {BASE: ['Unit Tests']}
+        self.assert_not_granted(d, self.grant(d), 'i check della testa della PR non si leggono')
+
+    def test_red_on_the_base_too_any_linked_run_may_show_it(self):
+        # The first run linked is the PR's own, the second the red one of the base: granted.
+        d = self.make(ROUNDS)
+        self.escalate(d)
+        self.gh.actions_runs = {1: RED_BASE_RUN,
+                                2: dict(RED_BASE_RUN, id=2, head_branch='agent/issue-7',
+                                        head_sha=SHA1, event='pull_request')}
+        text = ('/devloop grant-round rosso anche sulla base: la PR '
+                f'https://github.com/{ROUNDS.repo}/actions/runs/2, main '
+                f'https://github.com/{ROUNDS.repo}/actions/runs/1')
+        self.assertEqual(self.grant(d, text)['outcome'], 'granted')
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+
     def test_on_another_class_it_is_refused(self):
         d = self.make(ROUNDS)
         self.gh.say(100, 'brushtyler', escalation('tool_failure'))
@@ -361,6 +428,31 @@ class GrantRoundTests(GrantCase):
         self.assertIn('round_limit', self.body())
         self.assertEqual(d.ledger.journal.unblocks(), [])
         self.assertEqual(self.gh.labels[100], {HUMAN})
+
+
+class WorkflowRunTests(unittest.TestCase):
+    """``GitHub.workflow_run``, the read of a run that the reason of the grant-round links."""
+
+    def test_the_run_is_read_with_the_api(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout='{"id": 5}\n', stderr='')
+        self.assertEqual(GitHub('o/r', run=run).workflow_run(5), {'id': 5})
+        self.assertEqual(calls[-1][:3], ['gh', 'api', 'repos/o/r/actions/runs/5'])
+
+    def test_a_run_that_cannot_be_read_raises(self):
+        gh = GitHub('o/r', run=lambda argv, **kw: SimpleNamespace(
+            returncode=1, stdout='', stderr='gh: Not Found (HTTP 404)'))
+        with self.assertRaises(GitHubError):
+            gh.workflow_run(5)
+
+    def test_the_runs_linked_are_those_of_the_project(self):
+        reason = ('https://github.com/o/r/actions/runs/2 https://github.com/x/y/actions/runs/3 '
+                  'https://github.com/O/R/actions/runs/2 https://github.com/o/old/actions/runs/4')
+        self.assertEqual(supervision.linked_runs(reason, ('o/r', 'o/old')), [2, 4])
+        self.assertEqual(supervision.linked_runs('nessun link', ('o/r',)), [])
 
 
 if __name__ == '__main__':

@@ -40,6 +40,9 @@ Where a method went, when it was not obvious:
 - ``job_details`` and ``check_annotations`` (#879) are in ``CI``: a CI failure whose every
   failed job never started or ran no step is a ``ci_infrastructure`` escalation instead of a
   round, with the annotations of those jobs.
+- ``workflow_run`` (#954) is in ``CI``: the grant-round of the app of the control plane on a
+  ``round_limit`` reached on a failed CI applies only when a run its reason links is a failed
+  run of the base branch whose commit fails every check that fails on the head of the PR.
 - ``commit_date`` and ``required_checks`` (#263) are in ``CI``: a head without CI waits for it
   from its push, or its commit date, and as long as the base branch requires checks.
 - ``merge_state`` is a ``CodeReview`` method: the adapter turns the mergeability of a PR, as
@@ -299,6 +302,10 @@ class CI(Protocol):
     def workflow_dispatch_runs(self, workflow, sha):
         """The runs of the workflow of file ``workflow`` started by ``workflow_dispatch`` on
         commit ``sha`` (#882), as ``{id, status, conclusion, html_url}``."""
+
+    def workflow_run(self, run_id):
+        """GitHub Actions run ``run_id`` as ``{id, head_branch, head_sha, event, status,
+        conclusion}`` (#954); raises ``GitHubError`` when it cannot be read."""
 
     def commit_date(self, sha):
         """The committer date of commit ``sha`` as ``YYYY-MM-DDTHH:MM:SSZ``, or None (#263)."""

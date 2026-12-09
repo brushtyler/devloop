@@ -541,8 +541,16 @@ def run_linked(reason, repos):
     """Whether ``reason`` links a run of GitHub Actions of the project, under one of the names
     ``repos`` (``RUN_LINK``): the evidence of a technical cause that the reason of an unblock
     of the app of the control plane carries (ADR 0013, point 3)."""
+    return bool(linked_runs(reason, repos))
+
+
+def linked_runs(reason, repos):
+    """The ids of the runs of GitHub Actions of the project, under one of the names ``repos``,
+    that ``reason`` links (``RUN_LINK``), in their order and each once (#954)."""
     names = {name.lower() for name in repos}
-    return any(m.group(1).lower() in names for m in RUN_LINK.finditer(reason or ''))
+    runs = [int(m.group(2)) for m in RUN_LINK.finditer(reason or '')
+            if m.group(1).lower() in names]
+    return list(dict.fromkeys(runs))
 
 
 # Far more than any cap or duration of a capacity command needs (#412).

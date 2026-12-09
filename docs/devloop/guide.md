@@ -2786,8 +2786,12 @@ following lines):
   on a `round_limit` escalation of a PR and on the head it recorded, and only of a technical
   cause that devloop verifies: no finding open of security or of unknown owner, the latest
   round counted a failure of the CI and not a review, and the reason linking a run of GitHub
-  Actions of the project (`https://github.com/<repo>/actions/runs/<run>`), its evidence. A
-  limit reached on the findings of the reviewers stays the operator's.
+  Actions of the project (`https://github.com/<repo>/actions/runs/<run>`), its evidence, that
+  shows the CI red on the base too: devloop reads the runs linked (the first 3) and needs one
+  completed and failed on the base branch, started by no pull request, whose commit fails every
+  check that fails on the head of the PR, of which there is at least one. A limit reached on
+  the findings of the reviewers, or a failed CI that may be a regression of the PR, stays the
+  operator's; a run or checks that cannot be read do not count.
 
 `retry` and `resume` apply only on an escalation of the dispatcher of a technical class:
 `tool_failure`, `sync_failed`, `push_failed`, `ci_infrastructure`, `failure` (`gh`, git, the
