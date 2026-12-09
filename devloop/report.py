@@ -24,14 +24,11 @@ Days are UTC days:
 - the reserved merges of the coordinator (#529): every ``merge`` of the coordinator's identity
   the dispatcher answered that day (its ``supervision`` record with ``role: coordinator``),
   apart from the delegated merges, with the same columns and the coordinator's own cap;
-- the findings the coordinator closed on an ``open_findings`` escalation (#606): one row per
-  finding of each ``finding`` command it applied that day (``outcome: closed``), from the
-  ``finding`` record in the comment of its ``supervision`` record, with the time, the PR, the
-  key, the status, the author and the first line of the reason;
 - the substitute votes in a conclave (#605): every ``conclave`` record of the dispatcher whose
   substitute vote was recorded that day, with the time, the issue or PR, the member it
-  replaced, the identity and model of the coordinator, or the operator who voted in person
-  (#945), and its vote, so that the operator sees when the diversity of the voters was reduced;
+  replaced, the operator who voted in person (#945; the identity and model of the coordinator
+  for a vote recorded before #965), and its vote, so that the operator sees when the diversity
+  of the voters was reduced;
 - the auto-pins that did not move ``current`` (#453): the ``pin`` record of the dispatcher's alert
   on ``[run].alert_issue``, one per commit, with the time, the commit of ``origin/<base_branch>``
   left behind and the reason the alert shows (the step of the smoke test, or the first line of
@@ -73,7 +70,7 @@ from .apps import COORDINATOR, DISPATCHER
 from .conclave import OPERATOR_ROLE
 from .i18n import ENGLISH, Catalog
 from .markdown import dispatcher_header, publishable, read_marker
-from .supervision import CAPACITY, FINDING, GRANT_BUDGET, GRANT_ROUND, MERGE, MERGE_BUDGET
+from .supervision import CAPACITY, GRANT_BUDGET, GRANT_ROUND, MERGE, MERGE_BUDGET
 from .watch import failure_class
 
 # In state_dir: the time of the last automatic attempt (``AutoReport``), and the lock that keeps
@@ -90,7 +87,7 @@ REASON_CHARS = 120  # the first line of a reason, at most
 
 # The texts of the summary in the project's ``language`` (#635); English for a language without
 # translation. ``state_*``: a turn without outcome; ``grant_*``, ``merge_*``: the outcome of a
-# command; ``closed_*``: the status of a finding the coordinator closed (#606).
+# command.
 TEXTS = Catalog(
     en={
         'today_heading': '## devloop summary of today',
@@ -106,8 +103,6 @@ TEXTS = Catalog(
         'merge_merged': 'merged',
         'merge_granted': 'granted',
         'merge_refused': 'refused',
-        'closed_resolved': 'resolved',
-        'closed_withdrawn': 'withdrawn',
         'event': 'event {event}',
         'ci_fail': 'block: CI `fail` on commit `{head}`',
         'ci_rerun': 'rerun of the failed jobs (run {runs})',
@@ -132,8 +127,6 @@ TEXTS = Catalog(
         'delegated': '### Merges delegated to the supervisor',
         'coordinator': '### Reserved merges of the coordinator',
         'merge_columns': '| Time (UTC) | Number | Command | Author | Reason | Outcome | Cap |',
-        'closures': '### Findings closed by the coordinator',
-        'closures_columns': '| Time (UTC) | Number | Finding | Outcome | Author | Reason |',
         'substitutes': '### Substitute votes in the conclave',
         'substitutes_note': ('A member of the conclave was unavailable: the diversity of the '
                              'voters is reduced.'),
@@ -167,8 +160,6 @@ TEXTS = Catalog(
         'merge_merged': 'mergiata',
         'merge_granted': 'concessa',
         'merge_refused': 'rifiutato',
-        'closed_resolved': 'risolto',
-        'closed_withdrawn': 'ritirato',
         'event': 'evento {event}',
         'ci_fail': 'blocco: CI `fail` sul commit `{head}`',
         'ci_rerun': 'rilancio dei job falliti (run {runs})',
@@ -193,8 +184,6 @@ TEXTS = Catalog(
         'delegated': '### Merge delegati al supervisore',
         'coordinator': '### Merge riservati del coordinatore',
         'merge_columns': '| Ora (UTC) | Numero | Comando | Autore | Motivo | Esito | Tetto |',
-        'closures': '### Finding chiusi dal coordinatore',
-        'closures_columns': '| Ora (UTC) | Numero | Finding | Esito | Autore | Motivo |',
         'substitutes': '### Voti sostitutivi nel conclave',
         'substitutes_note': ('Un membro del conclave era indisponibile: la diversità dei votanti '
                              'è ridotta.'),
@@ -273,12 +262,10 @@ class Summary:
     delegated: list = field(default_factory=list)
     # The same rows for the reserved merges of the coordinator (#529)
     coordinator: list = field(default_factory=list)
-    # (time, number, key, status, author, reason): the findings the coordinator closed (#606)
-    closures: list = field(default_factory=list)
     # (time, number, ref, commit, reason): the auto-pins that did not move ``current`` (#453)
     pins: list = field(default_factory=list)
-    # (time, number, member, by, kind and model, verdict): the substitute votes of the
-    # coordinator in a conclave (#605), where the diversity of the voters was reduced
+    # (time, number, member, by, kind and model, verdict): the substitute votes in a conclave
+    # (#605, the operator's since #945), where the diversity of the voters was reduced
     substitutes: list = field(default_factory=list)
     opened: list = field(default_factory=list)       # PR numbers
     merged: list = field(default_factory=list)       # PR numbers
@@ -290,7 +277,7 @@ class Summary:
 
     def empty(self):
         return not (self.actions or self.merges or self.escalations or self.ci or self.grants
-                    or self.delegated or self.coordinator or self.closures or self.pins
+                    or self.delegated or self.coordinator or self.pins
                     or self.substitutes
                     or self.opened
                     or self.merged or self.rounds)
@@ -434,12 +421,6 @@ class Records:
                     rows = (out.coordinator if supervision.get('role') == COORDINATOR
                             else out.delegated)
                     rows.append(_delegated_row(t, _hour(created), number, supervision))
-                elif (supervision['command'] == FINDING and supervision['outcome'] == 'closed'
-                      and _day_of(created) == day):
-                    # The coordinator's closures (#606): the record in the same comment.
-                    closed = (read_marker(body, 'finding') or {}).get('closed', [])
-                    out.closures += [(_hour(created), number, c['key'], c['status'],
-                                      c['author'], first_line(c['reason'])) for c in closed]
                 continue
             notice = read_marker(body, 'notice')
             if (notice is not None and notice.get('event') == 'escalation'
@@ -456,7 +437,7 @@ class Records:
                 out.merges.append((_hour(merged), number, None, None))
         out.merged = sorted(merged_numbers | by_devloop)
         for rows in (out.actions, out.merges, out.escalations, out.ci, out.grants, out.delegated,
-                     out.coordinator, out.closures, out.pins, out.substitutes):
+                     out.coordinator, out.pins, out.substitutes):
             rows.sort(key=lambda row: (row[0], row[1]))
         return out
 
@@ -572,8 +553,8 @@ def _delegated_row(t, at, number, record):
 
 def _substitute_row(t, number, record):
     """``(at, number, member, by, model, verdict)`` of the substitute vote in the ``conclave``
-    record ``record`` (#605), the coordinator's or the operator's in person (#945), ``at`` the
-    time it was recorded; None without one."""
+    record ``record`` (#605), the operator's in person (#945), or the coordinator's recorded
+    before #965, with its agent and model; ``at`` the time it was recorded; None without one."""
     substitute = record.get('substitute')
     if not substitute or substitute['state'] != 'voted' or not substitute['at']:
         return None
@@ -639,13 +620,6 @@ def render(summary):
         for at, number, command, by, reason, outcome, cap in rows:
             parts.append(f'| {at} | #{number} | `{command}` | `{_code(by)}` | {_cell(reason)} '
                          f'| {_cell(outcome)} | {_cell(cap)} |')
-        parts.append('')
-    if summary.closures:
-        parts += [t('closures'), '', t('closures_columns'), '|---|---|---|---|---|---|']
-        for at, number, key, status, by, reason in summary.closures:
-            outcome = _outcome(t, 'closed', status)
-            parts.append(f'| {at} | #{number} | `{_code(key)}` | {_cell(outcome)} '
-                         f'| `{_code(by)}` | {_cell(reason)} |')
         parts.append('')
     if summary.substitutes:
         parts += [t('substitutes'), '', t('substitutes_note'), '', t('substitutes_columns'),

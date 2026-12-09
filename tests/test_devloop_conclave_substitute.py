@@ -1,12 +1,13 @@
-"""devloop: the coordinator's substitute vote in the conclave (#605).
+"""devloop: the substitute vote in the conclave (#605), the operator's (#945).
 
-ADR 0002, second precision of 2026-11-23, point 3: when a member of the conclave cannot vote, the
-third vote is the coordinator's. With ``[roles.coordinator]`` a voter that fails does not close
-the conclave: it waits, until ``conclave_substitute_timeout_seconds`` from the first
-unavailability, for ``/devloop vote <conclave> <sha256> APPROVE|BLOCK|RESERVED <reason>`` from
-the coordinator's identity, bound to the conclave's comment and to the hash of its proposal. One
-substitute vote per conclave; the proposer is never substituted; the operator's veto still
-applies."""
+A voter that fails does not close the conclave: it waits, until
+``conclave_substitute_timeout_seconds`` from the first unavailability, for ``/devloop vote
+<conclave> <sha256> APPROVE|BLOCK|RESERVED <reason>`` from a trusted user in person (ADR 0013,
+point 1), bound to the conclave's comment and to the hash of its proposal. One substitute vote
+per conclave; the proposer is never substituted; the operator's veto still applies; the
+supervisor's vote is refused with the reason. The coordinator's substitute vote was removed with
+the role (ADR 0013, step 5, #965): its command is ignored, as anyone else's, and a vote of it
+recorded before is still read and listed."""
 
 import dataclasses
 import sys
@@ -27,31 +28,30 @@ from test_devloop_report import DISPATCHER as REPORT_DISPATCHER  # noqa: E402
 from test_devloop_report import TRUST, ReportGH  # noqa: E402
 from test_devloop_report import CFG as REPORT_CFG  # noqa: E402
 
-SLUG = 'brushtyler-devloop-coordinator'
-COORDINATOR = f'{SLUG}[bot]'
-ACTOR = CoordinatorActor(name='claude-coordinator', kind='claude', provider='anthropic',
-                         model='claude-opus-5-5')
-COORDINATED = dataclasses.replace(
-    CCFG, coordinator=ACTOR, apps=dict(CCFG.apps, coordinator=AppConfig(app_id=7777777,
-                                                                        slug=SLUG)))
 # The supervisor as a role app (ADR 0005, P5-4) and the operator, a trusted user in person: the
 # substitute vote is the operator's, never the supervisor's (#945, ADR 0013, point 1).
 SUPERVISOR_ACTOR = config.SupervisorActor('claude-supervisor', 'claude', 'anthropic',
                                           'claude-opus-5-5')
-SUPERVISED = dataclasses.replace(COORDINATED, supervisor=SUPERVISOR_ACTOR.name,
+SUPERVISED = dataclasses.replace(CCFG, supervisor=SUPERVISOR_ACTOR.name,
                                  supervisor_actor=SUPERVISOR_ACTOR)
-# The same without ``[roles.coordinator]``: the operator's vote needs no coordinator (#945).
-SUPERVISED_ONLY = dataclasses.replace(SUPERVISED, coordinator=None)
 SUPERVISOR_APP = 'brushtyler-devloop-supervisor[bot]'
+# The coordinator's identity, as ``[roles.coordinator]`` gave it before #938 refused the table:
+# its substitute vote no longer counts since #965, even when the configuration still names it.
+SLUG = 'brushtyler-devloop-coordinator'
+COORDINATOR = f'{SLUG}[bot]'
+COORDINATED = dataclasses.replace(
+    SUPERVISED, coordinator=CoordinatorActor(name='claude-coordinator', kind='claude',
+                                             provider='anthropic', model='claude-opus-5-5'),
+    apps=dict(CCFG.apps, coordinator=AppConfig(app_id=7777777, slug=SLUG)))
 OPERATOR = 'brushtyler'
 NOW = 1_800_000_000
-TIMEOUT = COORDINATED.conclave_substitute_timeout_seconds
+TIMEOUT = CCFG.conclave_substitute_timeout_seconds
 HEADER = '> [!NOTE]\n> **Agent:** Claude Code (CLI v9.9)\n> **Model:** m\n\n'
 UNAVAILABLE = agents.AgentError('codex: usage limit reached')
 
 
 class SubstituteBase(Base):
-    cfg = COORDINATED
+    cfg = SUPERVISED
 
     def start(self, *outputs):
         """PR #100 blocked by claude's fix: the proposal, codex unavailable, then agy's vote
@@ -69,7 +69,7 @@ class SubstituteBase(Base):
         return found
 
     def vote_cmd(self, verdict='APPROVE', reason='La risoluzione resta nel perimetro.',
-                 digest=None, conclave_id=None, login=COORDINATOR, written=None):
+                 digest=None, conclave_id=None, login=OPERATOR, written=None):
         """A ``/devloop vote`` comment by ``login``, written at ``written`` (default: now)."""
         body = (HEADER + f'/devloop vote {conclave_id or self.conclave_id()} '
                 f'{digest or conclave.text_hash(RESOLUTION)} {verdict} {reason}\n')
@@ -99,7 +99,7 @@ class WaitTests(SubstituteBase):
         body = [c['body'] for c in self.gh.thread[100]
                 if markdown.read_marker(c['body'], 'conclave')][0]
         self.assertIn(f'/devloop vote {self.conclave_id()} {record["hash"]}', body)
-        # Nothing to do until the coordinator votes or the deadline passes.
+        # Nothing to do until the operator votes or the deadline passes.
         self.assertFalse(self.due())
         self.now = NOW + TIMEOUT - 1
         self.assertFalse(self.due())
@@ -115,9 +115,9 @@ class WaitTests(SubstituteBase):
         self.assertEqual(record['votes'][0]['state'], conclave.MISSING)
         self.assertFalse(self.due())
 
-    def test_without_a_coordinator_a_failed_voter_waits_for_the_operator(self):
+    def test_without_a_supervisor_a_failed_voter_waits_for_the_operator(self):
         # The substitute vote is the operator's (#945, ADR 0013, point 1): the wait needs no
-        # coordinator, and without a vote by the deadline it closes as before.
+        # other role, and without a vote by the deadline it closes as before.
         self.cfg = CCFG
         record = self.start(proposal(), UNAVAILABLE, vote())
         self.assertEqual(record['outcome'], '')
@@ -139,38 +139,6 @@ class WaitTests(SubstituteBase):
 
 
 class VoteTests(SubstituteBase):
-    def test_a_substitute_approve_with_the_other_approve_is_unanimous(self):
-        self.start(proposal(), UNAVAILABLE, vote())
-        ident = self.vote_cmd()
-        self.assertTrue(self.due())
-        self.now += 60
-        self.run_conclave(times=1)
-        record = self.record()
-        self.assertEqual(record['outcome'], conclave.UNANIMOUS)
-        substituted = record['votes'][0]
-        self.assertEqual((substituted['state'], substituted['vote'], substituted['agent']),
-                         ('done', 'APPROVA', 'codex'))
-        self.assertEqual(substituted['proposal_hash'], record['hash'])
-        # The record says it is a substitute vote, whom it replaces and the coordinator's model.
-        substitute = record['substitute']
-        self.assertEqual((substitute['state'], substitute['by'], substitute['comment'],
-                          substitute['verdict'], substitute['at']),
-                         ('voted', COORDINATOR, ident, 'APPROVE', iso(NOW + 60)))
-        self.assertEqual((substituted['profile']['identity'], substituted['profile']['kind'],
-                          substituted['profile']['model']),
-                         (COORDINATOR, 'claude', 'claude-opus-5-5'))
-        # Two Claude models voted: the record holds, the diversity is reduced and visible.
-        self.assertEqual(conclave.consistent(record), (True, ''))
-        body = [c['body'] for c in self.gh.thread[100]
-                if markdown.read_marker(c['body'], 'conclave')][0]
-        self.assertIn('voto sostitutivo `APPROVE` del coordinatore', body)
-        self.assertIn('claude-opus-5-5', body)
-        # The unanimous decision restarts the work, as any other (#142).
-        view = self.d._conclave_view(100, self.gh.pr_comments(100), self.target())
-        self.assertTrue(view['resume'])
-        # No more calls of the agents: the coordinator's vote is not a turn.
-        self.assertEqual(len(self.runner.calls), 3)
-
     def test_the_operator_veto_annuls_a_decision_taken_with_a_substitute_vote(self):
         self.start(proposal(), UNAVAILABLE, vote())
         self.vote_cmd()
@@ -217,7 +185,7 @@ class VoteTests(SubstituteBase):
 
     def test_a_comment_turned_into_a_vote_after_the_deadline_is_refused(self):
         self.start(proposal(), UNAVAILABLE, vote())
-        ident = self.gh.say(100, HEADER + 'Leggo la risoluzione.\n', COORDINATOR)
+        ident = self.gh.say(100, HEADER + 'Leggo la risoluzione.\n', OPERATOR)
         self.gh.thread[100][-1].update(created_at=iso(NOW + 10), updated_at=iso(NOW + 10))
         self.now = NOW + TIMEOUT + 60
         for c in self.gh.thread[100]:
@@ -276,28 +244,36 @@ class VoteTests(SubstituteBase):
         # user's never does.
         for login in (LOGINS['codex'], 'someone-else'):
             self.vote_cmd(login=login)
-        # Neither the coordinator's nor the operator's: nothing due, nothing recorded for them.
+        self.assert_ignored(2)
+
+    def assert_ignored(self, count):
+        """Nothing due for the commands just written, nothing recorded for them; past the
+        deadline they are ignored and logged, ``count`` of them, and the vote is missing."""
         self.assertFalse(self.due())
         self.run_conclave(times=1)
         record = self.record()
         self.assertEqual(record['outcome'], '')
         self.assertEqual(record['substitute']['state'], 'waiting')
         self.assertEqual(record['substitute']['refused'], [])
-        # When the conclave runs, past the deadline, they are ignored and logged: no vote.
         self.now = NOW + TIMEOUT
         self.run_conclave(times=1)
         record = self.record()
         self.assertEqual(record['outcome'], conclave.BLOCKED)
         self.assertEqual(record['substitute']['state'], 'expired')
         self.assertEqual(record['substitute']['refused'], [])
-        self.assertEqual(sum('only the operator or the coordinator' in line
-                             for line in self.logs), 2)
+        self.assertEqual(sum('only the operator in person votes' in line
+                             for line in self.logs), count)
 
-    def test_a_command_without_roles_coordinator_is_not_a_vote(self):
-        self.cfg = CCFG
-        record = self.start(proposal(), vote(), vote())
-        self.assertEqual(record['outcome'], conclave.UNANIMOUS)
-        self.assertIsNone(self.d._coordinator_login())
+    def test_the_coordinators_vote_is_ignored(self):
+        # The coordinator's substitute vote (#605) was removed with the role (ADR 0013, step 5,
+        # #965): even with a configuration that still names its identity, its command is
+        # anyone else's, ignored, never a vote.
+        self.cfg = COORDINATED
+        self.start(proposal(), UNAVAILABLE, vote())
+        self.assertEqual(self.d._coordinator_login(), COORDINATOR)
+        self.vote_cmd(login=COORDINATOR)
+        self.assert_ignored(1)
+        self.assertIsNone(conclave.substitute_vote(self.record()))
 
 
 class OperatorTests(SubstituteBase):
@@ -329,9 +305,11 @@ class OperatorTests(SubstituteBase):
         self.assertTrue(conclave.valid_record(record))
         self.assertEqual(conclave.consistent(record), (True, ''))
         self.assertIn(f'voto sostitutivo `APPROVE` dell\'operatore `{OPERATOR}`', self.body())
-        # The unanimous decision restarts the work, as with the coordinator's vote.
+        self.assertEqual(substitute['at'], iso(NOW + 60))
+        # The unanimous decision restarts the work, as any other (#142).
         view = self.d._conclave_view(100, self.gh.pr_comments(100), self.target())
         self.assertTrue(view['resume'])
+        # No more calls of the agents: the operator's vote is not a turn.
         self.assertEqual(len(self.runner.calls), 3)
 
     def test_the_supervisors_substitute_vote_is_refused_with_the_reason(self):
@@ -362,15 +340,16 @@ class OperatorTests(SubstituteBase):
 
     def test_the_awaiting_text_names_the_operator(self):
         self.start(proposal(), UNAVAILABLE, vote())
-        self.assertIn('L\'operatore di persona (o il coordinatore, con `[roles.coordinator]`) '
-                      'vota con', ' '.join(self.body().split()))
+        text = ' '.join(self.body().split())
+        self.assertIn('L\'operatore di persona vota con', text)
+        self.assertNotIn('coordinatore', text)
 
     def test_the_daily_summary_lists_the_operators_vote(self):
         record = RecordTests().waiting()
         conclave.apply_substitute(record, {'verdict': 'BLOCK', 'reason': 'no'}, 950, OPERATOR,
                                   {'identity': OPERATOR, 'kind': conclave.OPERATOR_KIND,
                                    'model': '', 'effort': '', 'args': []},
-                                  '2026-11-16T10:30:00Z', role=conclave.OPERATOR_ROLE)
+                                  '2026-11-16T10:30:00Z')
         gh = ReportGH()
         gh.add(12, REPORT_DISPATCHER, conclave.render(record), '2026-11-16T10:30:00Z')
         day = report.parse_day('2026-11-16')
@@ -378,19 +357,6 @@ class OperatorTests(SubstituteBase):
                                  'Italian').summary(day)
         self.assertEqual(summary.substitutes,
                          [('10:30', 12, 'agy', OPERATOR, 'operatore, di persona', 'BLOCK')])
-
-
-class OperatorWithoutCoordinatorTests(OperatorTests):
-    """The same, without ``[roles.coordinator]``: the operator's vote needs no coordinator, and
-    the supervisor's is refused all the same (#945, ADR 0013, point 1)."""
-
-    cfg = SUPERVISED_ONLY
-
-    def test_the_configuration_has_no_coordinator(self):
-        self.make()
-        self.assertIsNone(self.d.cfg.coordinator)
-        self.assertIsNone(self.d._coordinator_login())
-        self.assertEqual(self.d._supervisor_login(), SUPERVISOR_APP)
 
 
 class TwoMissingTests(SubstituteBase):
@@ -498,7 +464,8 @@ class RecordTests(unittest.TestCase):
         record = conclave.apply_substitute(
             self.waiting(), {'verdict': 'APPROVE', 'reason': 'ok'}, 950, 'brushtyler',
             {'identity': 'brushtyler', 'kind': conclave.OPERATOR_KIND, 'model': '',
-             'effort': '', 'args': []}, '2026-11-24T11:00:00Z', role=conclave.OPERATOR_ROLE)
+             'effort': '', 'args': []}, '2026-11-24T11:00:00Z')
+        self.assertEqual(record['substitute']['role'], conclave.OPERATOR_ROLE)
         self.assertEqual(markdown.read_marker(conclave.render(record), 'conclave'), record)
         broken = dict(record, substitute=dict(record['substitute'], role='supervisor'))
         self.assertFalse(conclave.valid_record(broken))
@@ -534,13 +501,19 @@ class ConfigTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    def test_the_daily_summary_lists_the_substitute_vote(self):
+    def test_the_daily_summary_lists_a_vote_of_the_coordinator_recorded_before(self):
+        # A substitute vote of the coordinator recorded before #965: no ``role``, its agent and
+        # model in the profile. The record is still read, and listed as it was.
         record = RecordTests().waiting()
         command = {'verdict': 'APPROVE', 'reason': 'ok'}
         conclave.apply_substitute(record, command, 950, COORDINATOR,
                                   {'identity': COORDINATOR, 'kind': 'claude',
                                    'model': 'claude-opus-5-5', 'effort': '', 'args': []},
                                   '2026-11-16T10:30:00Z')
+        del record['substitute']['role']
+        self.assertTrue(conclave.valid_record(record))
+        self.assertIn('voto sostitutivo `APPROVE` del coordinatore',
+                      conclave.render(record, language='Italian'))
         gh = ReportGH()
         ident = gh.add(12, REPORT_DISPATCHER, conclave.render(record), '2026-11-15T09:00:00Z')
         # Written the day before, edited with the vote on the day.

@@ -6,11 +6,9 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from devloop import agents, config, markdown, policy, schema
-from devloop.dispatch_conclave import ConclaveMixin
 from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot, plan
 from helpers import devloop_project
@@ -339,12 +337,6 @@ class AgyModelLevelTests(unittest.TestCase):
             config.parse_config(raw)
         raw['agents']['other'] = dict(raw['agents']['other'], effort='xhigh')
         self.assertEqual(config.parse_config(raw).conclave, ('agy', 'other', 'codex'))
-        # The coordinator's substitute vote: an agy model by its name and its level too.
-        for model, expected in ((NEON, ('gemini-4-neon', 'high')), (PLAIN, (PLAIN, ''))):
-            actor = SimpleNamespace(kind='agy', model=model, provider='google')
-            host = SimpleNamespace(cfg=SimpleNamespace(coordinator=actor))
-            profile = ConclaveMixin._coordinator_profile(host, 'coordinator[bot]')
-            self.assertEqual((profile['model'], profile['effort']), expected)
 
 
 class AgyConfigTests(unittest.TestCase):

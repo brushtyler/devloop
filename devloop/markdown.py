@@ -742,6 +742,7 @@ def _valid_policy(p):
 
 
 def _valid_closure(c):
+    # ``coordinator``: a closure of the coordinator (#606) recorded before #965, still read.
     return (isinstance(c, dict) and isinstance(c.get('key'), str)
             and c.get('status') in ('resolved', 'withdrawn')
             and c.get('by') in ('ci', 'integrity', 'operator', 'coordinator')
@@ -1876,8 +1877,8 @@ def render_supervision(record, text, title=None, records=(), language=ENGLISH):
     """The dispatcher's trace of a supervisor command (#182), or of a command on an escalation
     to the operator (#321, with its own ``title``): what was asked, by whom, and the outcome,
     in a ``supervision`` marker. ``records``: more ``(kind, payload)`` markers of the same
-    comment, such as the ``finding`` record of the coordinator's closures (#606), written
-    together with the trace that spends their command. Without ``title``, the supervisor's
+    comment, written together with the trace that spends their command (the ``finding`` record
+    of the coordinator's closures, #606, before #965). Without ``title``, the supervisor's
     decision in ``language`` (#633); ``text`` is the caller's, in the same language."""
     if title is None:
         title = ESCALATION_TEXTS.texts(language)('supervision_title')

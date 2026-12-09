@@ -369,7 +369,8 @@ def _rounds(reviews):
 def _findings(reviews, closures):
     """Every blocking finding ever opened, ``{key, status, by, author, round}``: ``open``, or
     how it was closed and by whom (its owner in a later round, ``ci``, ``operator`` or
-    ``coordinator``, #606, with the author). A finding closed under the rules before #110 has no recorded closer (None)."""
+    ``coordinator``, #606, recorded before #965, with the author). A finding closed under the
+    rules before #110 has no recorded closer (None)."""
     owners, order, closed, quorum = {}, [], {}, set()
     for review in reviews:
         owner = owner_of(review)

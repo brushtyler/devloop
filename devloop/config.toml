@@ -80,8 +80,8 @@ journal_max_mib = 64
 # takes reviewer keys, never an implementer key (#499): a block of an implementer convenes none.
 # Disabled here: enabling it is the operator's decision.
 # conclave = ["claude-reviewer", "codex-reviewer", "agy-reviewer"]
-# With [roles.coordinator] (issue #605) a voter that cannot vote does not close the conclave: it
-# waits this many seconds, from the first unavailability, for the coordinator's substitute vote
+# A voter that cannot vote does not close the conclave (issues #605, #945): it waits this many
+# seconds, from the first unavailability, for the operator's substitute vote in person
 # (/devloop vote); then the block stays with the operator.
 # conclave_substitute_timeout_seconds = 7200
 
