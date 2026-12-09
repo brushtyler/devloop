@@ -1087,6 +1087,9 @@ SINCE_R4 = {
         ('that show the gap, or none. Use `proposed_default: ""` when there is no default to '
          'propose.\n', _READY_LABEL_PREFLIGHT),
         ('$operator_decisions\n', '\n$ready_label\n'),
+        # #963: the coordinator's label left with the role (ADR 0013, step 5).
+        Replaced('The label of the supervisor or of the coordinator is not a decision',
+                 'The label of the supervisor is not a decision'),
     ),
     'sync': (
         # #759

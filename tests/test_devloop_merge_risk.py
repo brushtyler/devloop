@@ -10,21 +10,15 @@ against the diff, and a reversibility declared but false is a finding. The verdi
 change.
 """
 
-import sys
 import unittest
-from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
-from devloop import markdown  # noqa: E402
-from devloop.context import PROMPT_DIR, format_previous_rounds  # noqa: E402
-from devloop.dispatcher import Dispatcher  # noqa: E402
-from devloop.redact import TEXT_FIELDS  # noqa: E402
-from devloop.schema import DEFAULTS, load_schema, validate, with_defaults  # noqa: E402
-from helpers.devloop_fakes import FakeGH  # noqa: E402
-from test_devloop import CFG, FIX_PROFILE, FakeRunner, FakeWS, norm, pr, raw_review  # noqa: E402
+from devloop import markdown
+from devloop.context import PROMPT_DIR, format_previous_rounds
+from devloop.dispatcher import Dispatcher
+from devloop.redact import TEXT_FIELDS
+from devloop.schema import DEFAULTS, load_schema, validate, with_defaults
+from helpers.devloop_fakes import FakeGH
+from test_devloop import CFG, FIX_PROFILE, FakeRunner, FakeWS, norm, pr, raw_review
 
 ITEMS = ('**Reversibility:**', '**Blast radius if it is wrong:**', '**How to notice:**')
 RISK = ('- **Reversibilità:** sì, con un revert.\n'

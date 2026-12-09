@@ -14,7 +14,7 @@ with an ``impl:`` label event not answered yet, even when their labels end as th
 first, so that the record it reads is the latest (``_settle_choice``).
 
 Who may choose (section 3.6, D8 (a)): the trusted users, and the supervisor on the issues where
-its labels count (``label_admitters``); never the coordinator. The command of anyone else is
+its labels count (``label_admitters``). The command of anyone else is
 ignored and only logged, as for ``capacity``; the label of anyone else is not a request, and the
 projection removes it, or adds back the label of the choice in effect it removed.
 
@@ -150,10 +150,9 @@ class ChoiceMixin:
     def _may_choose(self, author):
         """Whether a login may choose the implementer of an issue opened by ``author``
         (section 3.6, D8 (a)): the trusted users, and the supervisor where its labels count
-        (``_admitters``); never the coordinator."""
+        (``_admitters``)."""
         admitters = self._admitters(author)
-        coordinator = self._coordinator_login()
-        return lambda login: bool(login) and login in admitters and login != coordinator
+        return lambda login: bool(login) and login in admitters
 
     @staticmethod
     def _choice_commands(comments, history=None, role=IMPLEMENTER):

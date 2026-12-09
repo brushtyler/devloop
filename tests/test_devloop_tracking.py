@@ -2,21 +2,16 @@
 (#690)."""
 
 import dataclasses
-import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+import devloop.__main__ as cli
+from devloop.config import DirectionPolicy, ReportPolicy, RunPolicy
+from devloop.github import GitHub, GitHubError
 
-import devloop.__main__ as cli  # noqa: E402
-from devloop.config import DirectionPolicy, ReportPolicy, RunPolicy  # noqa: E402
-from devloop.github import GitHub, GitHubError  # noqa: E402
-
-from test_devloop import CFG  # noqa: E402
+from test_devloop import CFG
 
 LABEL = 'tracking:attiva'
 REPORT, ALERT, DIRECTION, OLD = 10, 11, 12, 20
