@@ -5,16 +5,12 @@ startup, with a message that names the section of ``ops/host/migrate.md`` that r
 """
 
 import shutil
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from devloop import config  # noqa: E402
-from helpers import devloop_project  # noqa: E402
+from devloop import config
+from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATE = ROOT / 'ops' / 'host' / 'migrate.md'
