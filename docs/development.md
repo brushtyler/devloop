@@ -47,6 +47,18 @@ for the modules that import helpers from `tests/` (`doc_contracts`, `helpers/`, 
 devloop runs its local tests the same way, module by module (see
 [Local tests](devloop/reference.md#local-tests)).
 
+### Imports in a test file
+
+A test file does not change `sys.path` and does not use `# noqa`: the integrity check of devloop
+refuses an added `# noqa`. The modules of `tests/` (the helpers of `helpers/`, `doc_contracts`,
+other test modules such as `test_devloop`) are imported directly, at the top of the file, because
+`discover`, and so `scripts/run-tests.py`, puts `tests/` first on `sys.path`. The only exceptions
+are `tests/test_devloop.py` and `tests/test_devloop_boundary.py`: the CI also runs them as
+qualified modules (`python3 -m unittest tests.test_devloop tests.test_devloop_boundary`), where
+`tests/` is not on `sys.path`, so they may add it, with the comment that explains why.
+`tests/test_test_imports.py` fails when a file of `tests/` has a `# noqa` for E402, or adds to
+`sys.path` outside those two files (#960).
+
 ### The engine is not on `main`
 
 The engine's checks (the isolated recovery gate, the Docker smoke tests, the test of the writer

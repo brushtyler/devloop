@@ -5,25 +5,20 @@ The agents are simulated (``FakeRunner``) as in ``test_devloop_conclave``: the t
 restarts, what reaches a prompt, and what a veto stops."""
 
 import dataclasses
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
-from devloop import conclave, markdown, review  # noqa: E402
-from devloop.dispatcher import Dispatcher  # noqa: E402
-from devloop.planning import Snapshot, plan  # noqa: E402
-from devloop.workspace import Workspace  # noqa: E402
-from helpers.devloop_fakes import SHA1  # noqa: E402
-from test_devloop import (FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,  # noqa: E402
+from devloop import conclave, markdown, review
+from devloop.dispatcher import Dispatcher
+from devloop.planning import Snapshot, plan
+from devloop.workspace import Workspace
+from helpers.devloop_fakes import SHA1
+from test_devloop import (FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
                           raw_review)
-from test_devloop_merge import AUTO, STRICT, MergeGH  # noqa: E402
-from test_devloop_merge import Identities as MergeIdentities  # noqa: E402
-from test_devloop_conclave import (CCFG, LOGINS, NEEDS_OPERATOR, RESOLUTION, SHA2, Base,  # noqa: E402,E501
+from test_devloop_merge import AUTO, STRICT, MergeGH
+from test_devloop_merge import Identities as MergeIdentities
+from test_devloop_conclave import (CCFG, LOGINS, NEEDS_OPERATOR, RESOLUTION, SHA2, Base,
                                    ConclaveWS, proposal, vote)
 
 HEADING = 'Resolution of the conclave on a block (verified by the dispatcher)'

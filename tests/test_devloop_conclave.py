@@ -7,24 +7,19 @@ import dataclasses
 import hashlib
 import os
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
-from devloop import (agents, conclave, config, markdown, planning, redact, review,  # noqa: E402
+from devloop import (agents, conclave, config, markdown, planning, redact, review,
                      schema, workspace)
-from devloop.dispatcher import Dispatcher  # noqa: E402
-from devloop.planning import Snapshot, plan  # noqa: E402
-from devloop.workspace import Workspace  # noqa: E402
-from helpers import devloop_project  # noqa: E402
-from helpers.devloop_fakes import SHA1, FakeGH, FakeIdentities, at  # noqa: E402
-from test_devloop import CFG, FakeRunner, FakeWS, implemented, pr, receipt  # noqa: E402
+from devloop.dispatcher import Dispatcher
+from devloop.planning import Snapshot, plan
+from devloop.workspace import Workspace
+from helpers import devloop_project
+from helpers.devloop_fakes import SHA1, FakeGH, FakeIdentities, at
+from test_devloop import CFG, FakeRunner, FakeWS, implemented, pr, receipt
 
 MEMBERS = ('claude', 'codex', 'agy')
 CCFG = dataclasses.replace(CFG, conclave=MEMBERS)

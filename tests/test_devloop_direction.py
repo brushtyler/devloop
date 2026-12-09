@@ -7,26 +7,21 @@ import ast
 import contextlib
 import dataclasses
 import io
-import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+import devloop.__main__ as cli
+from devloop import config, direction
+from devloop.config import ConfigError, DirectionPolicy
+from devloop.context import PROMPT_DIR
+from devloop.dispatcher import Dispatcher
+from devloop.github import GitHubError
 
-import devloop.__main__ as cli  # noqa: E402
-from devloop import config, direction  # noqa: E402
-from devloop.config import ConfigError, DirectionPolicy  # noqa: E402
-from devloop.context import PROMPT_DIR  # noqa: E402
-from devloop.dispatcher import Dispatcher  # noqa: E402
-from devloop.github import GitHubError  # noqa: E402
-
-from helpers import devloop_project  # noqa: E402
-from helpers.devloop_fakes import FakeGH  # noqa: E402
-from test_devloop import CFG, FakeRunner, FakeWS, implemented  # noqa: E402
+from helpers import devloop_project
+from helpers.devloop_fakes import FakeGH
+from test_devloop import CFG, FakeRunner, FakeWS, implemented
 
 ISSUE = 604
 OPERATOR = CFG.trusted_users[0]
