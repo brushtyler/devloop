@@ -102,7 +102,8 @@ glieli chiede.
    ```
 
    `stop` ritorna quando il loop è uscito: devloop smette di pianificare e aspetta le azioni in
-   corso, al più `agent_timeout_seconds` (`TimeoutStopSec=4200`). Se l'unità non c'è (loop
+   corso, al più `agent_timeout_seconds` (`TimeoutStopSec=4200`, esteso da devloop finché i turni
+   in corso sono entro i loro limiti, #978). Se l'unità non c'è (loop
    avviato a mano), creare il file `STOP` nello `state_dir` e attendere che
    `pgrep -u devloop -af 'm devloop'` non trovi più nulla.
 3. **Copiare** i file elencati sotto, conservando proprietario e permessi.
@@ -3353,6 +3354,106 @@ dell'host le usa più, delle unità `SYSTEMD_DIR/devloop-role-restart@.service` 
 `systemctl daemon-reload`; il comando `devloop` di prima con `setup-devloop.sh` dal checkout della
 versione di prima e `--replace-newer` ([Le versioni dei file condivisi
 dell'host](#le-versioni-dei-file-condivisi-dellhost-916)), e il pin della versione di prima.
+
+## L'arresto del servizio e i turni in corso (#978)
+
+L'unità del servizio ha `TimeoutStopSec=4200`, un valore fisso pensato per
+`agent_timeout_seconds = 3600`. Con un limite dei turni più alto (7200 s per #966) uno stop o un
+restart del servizio durante un turno lungo uccideva il loop dopo 70 minuti, con il turno ancora
+entro il suo limite, e il risultato del turno si perdeva. Con #978 devloop, dopo il `SIGTERM`
+dello stop, chiede a systemd più tempo (`EXTEND_TIMEOUT_USEC` sul `NOTIFY_SOCKET`) finché aspetta
+i turni in corso al segnale entro i loro limiti, mai oltre la fine del più lungo di essi più 600
+secondi; un turno partito dopo il segnale non sposta quel limite ([guida di
+devloop](../../docs/devloop/guide.md#continuous-loop)). systemd dà il `NOTIFY_SOCKET` a un
+servizio `Type=simple` solo con `NotifyAccess=`: l'unità (`ops/host/devloop@.service`, o
+`ops/host/devloop.service` senza `PROJECT`) ha ora `NotifyAccess=main`, e va reinstallata.
+
+Senza l'unità nuova il codice di #978 non cambia nulla: il log del loop dice, a uno stop con
+turni in corso, `stop: no NOTIFY_SOCKET (the unit of the service without NotifyAccess=main, or
+no service): …`, e lo stop resta limitato da `TimeoutStopSec`, come prima. Nessuna chiave nuova
+dell'overlay né del file del progetto, nessun sudoers e nessuna ACL nuovi. devloop mergia la PR di
+#978 come le altre, ma non fa il pin automatico di quel commit né dei successivi finché
+l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #978), **per ogni progetto dell'host**,
+con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `PROJECT`, o
+`_default` senza `PROJECT`, e `<servizio>` è `SERVICE_NAME`, o `devloop@<progetto>` con
+`PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "L'arresto del servizio e
+   i turni in corso (#978)"`, che ferma il servizio: con l'unità di prima, uno stop con un turno
+   più lungo di `TimeoutStopSec` lo perde ancora. Se non esce con codice 0, fermarsi;
+
+2. **l'unità del servizio**, prima con `--dry-run`: l'azione nuova è la riscrittura dell'unità
+   (`SYSTEMD_DIR/devloop@.service` con `PROJECT`, `SYSTEMD_DIR/<SERVICE_NAME>.service` senza) con
+   la riga `NotifyAccess=main`, poi `systemctl daemon-reload`. Un'altra azione che il passo non
+   spiega vuol dire che l'host non corrisponde ai parametri, e una riga `ATTENZIONE: … ha la
+   versione N, più recente …` che il checkout non è il più nuovo dell'host: in entrambi i casi ci
+   si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+   L'unità template è una per host: rieseguito per il primo progetto, il passo la riscrive, e per
+   gli altri non ha più quell'azione;
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nessun avviso
+   sull'unità del servizio diversa dal modello; `systemctl show -p NotifyAccess <servizio>` dice
+   `NotifyAccess=main`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la prova controllata dello stop**, ancora con la manutenzione aperta e senza toccare il
+   servizio: un'unità temporanea con `TimeoutStopSec=5`, `KillMode=mixed` e `NotifyAccess=main`
+   come quella del servizio, come l'utente `DEVLOOP_USER` del progetto e con la copia fissata del
+   progetto (`<copia>`, la destinazione del link `current` dello `state_dir`, `readlink -f
+   <state_dir>/current`), esegue la sonda di devloop: dopo il `SIGTERM` simula un turno di 30
+   secondi, più lungo del `TimeoutStopSec` iniziale, e chiede a systemd il tempo fino alla sua
+   fine, come `devloop run`:
+
+   ```bash
+   systemd-run --unit=devloop-stop-probe-<progetto> --uid=<DEVLOOP_USER> \
+       -p TimeoutStopSec=5 -p KillMode=mixed -p NotifyAccess=main \
+       -E PYTHONPATH=<copia> /usr/bin/python3 -P -m devloop.stopextend probe 30
+   time systemctl stop devloop-stop-probe-<progetto>
+   journalctl -u devloop-stop-probe-<progetto> --no-pager -n 20
+   ```
+
+   `systemctl stop` deve durare circa 30 secondi, non 5; il giornale dell'unità deve avere `probe:
+   SIGTERM; a simulated turn runs 30 more seconds`, la riga `stop: the stop timeout of the
+   service extended by …` e `probe: the simulated turn ended: exit 0`, e nessun `State
+   'stop-sigterm' timed out`. Uno stop di 5 secondi, o `Killing process … with signal SIGKILL`,
+   vuol dire che systemd non accetta l'estensione: lo si dice all'operatore, che decide fra il
+   ripiego della decisione 2 di #978 (il controllo di `TimeoutStopSec` in `check-host.sh` e
+   `devloop status`) e un `TimeoutStopSec` più alto. Un'unità rimasta (`systemctl status
+   devloop-stop-probe-<progetto>`) si toglie con `systemctl reset-failed
+   devloop-stop-probe-<progetto>`;
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`.
+
+**Verifica con un turno vero**, facoltativa e solo se l'operatore la chiede: con
+`agent_timeout_seconds` più alto di 3600 e un turno partito da più di 70 minuti (`devloop
+--project <progetto> status`), una `maintenance start` aspetta il turno oltre i 70 minuti, e in
+`run.log` dello `state_dir`, dopo `stop requested (SIGTERM): no further tick`, compare `stop: the
+stop timeout of the service extended by …`; il turno arriva alla sua fine, senza uscita 143 né
+escalation.
+
+**Rollback**: l'unità di prima con `setup-devloop.sh --params <parametri>` dal checkout della
+versione di prima, che riscrive l'unità senza `NotifyAccess=main` e fa `systemctl
+daemon-reload`, e il pin della versione di prima. Senza `NotifyAccess` il codice nuovo non chiede
+nulla, e lo stop torna limitato da `TimeoutStopSec`.
 
 ## Configurazione di ssdlc nel suo file di progetto
 

@@ -20,8 +20,13 @@ Environment=PYTHONUNBUFFERED=1
 # SIGTERM solo al processo principale: devloop smette di pianificare e aspetta le azioni in
 # corso, al più agent_timeout_seconds (3600). Il default control-group fermerebbe anche loro.
 KillMode=mixed
-# Più di agent_timeout_seconds: dopo, systemd ferma anche le azioni ancora in corso.
+# Più di agent_timeout_seconds (3600): dopo, systemd ferma anche le azioni ancora in corso.
 TimeoutStopSec=4200
+# Durante l'arresto devloop chiede più tempo (EXTEND_TIMEOUT_USEC sul NOTIFY_SOCKET, #978) finché
+# aspetta turni entro i loro limiti, mai oltre la fine del turno più lungo più 600 secondi: un
+# agent_timeout_seconds più alto di 3600 non fa uccidere il loop a metà di un turno. Solo il
+# processo principale, il dispatcher, può chiederlo.
+NotifyAccess=main
 # Un crash riavvia il loop; un'uscita pulita (0, anche per il file STOP) no. Il codice 4 (tre
 # tick falliti di fila, allarme inviato) lascia il servizio fermo finché l'operatore non lo riavvia.
 Restart=on-failure
