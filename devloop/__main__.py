@@ -15,7 +15,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
-               measures, notify, pin, redact, report, rest, runloop, testcost, token,
+               measures, notify, pin, redact, report, rest, runloop, stopextend, testcost, token,
                unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
@@ -1278,7 +1278,9 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
     #278), when given, gives the dispatcher the limits of the configuration files as they are
     now; the actions already running go on. With ``[report] issue`` (#256) the daily summary is
     published at the end of a tick, at most every ``[report] interval`` minutes; a failure is
-    logged and does not fail the tick. Returns the exit code."""
+    logged and does not fail the tick. After a signal, ``stopextend.StopExtender`` asks the
+    service for more time to stop while the runner's turns are within their limits (#978).
+    Returns the exit code."""
     trust = watch.Trust.from_config(cfg)
     workers = None
     if cfg.max_parallel_actions > 1:
@@ -1312,6 +1314,10 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
             'the watchdog and the sentinel of the roles stop on it as on an error of the '
             'installation')
     alert = (lambda body: dispatcher.gh.comment(issue, body)) if issue else None
+    # #978: a stop of the service waits for the turns running at the signal, within their limits.
+    runner = getattr(dispatcher, 'runner', None)
+    deadlines = getattr(runner, 'deadlines', None) or (lambda started_by: [])
+    extender = stopextend.StopExtender(deadlines, stopextend.notify_socket(), log=log)
 
     def tick():
         if reloader is not None:
@@ -1325,7 +1331,7 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
                         alert=alert, alert_issue=issue, idle_timeout=timeout,
                         workers=workers, language=cfg.language,
                         notify=getattr(dispatcher, 'notifier', None), producer=producer,
-                        rest=getattr(dispatcher, 'rest', None)).run()
+                        rest=getattr(dispatcher, 'rest', None), extender=extender).run()
 
 
 def main(argv=None):

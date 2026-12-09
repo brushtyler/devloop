@@ -2883,7 +2883,9 @@ class DeclarativeFileTests(unittest.TestCase):
                      'StandardOutput=append:@STATE_PATH@/run.log',
                      'StandardError=append:@STATE_PATH@/run.log',
                      'KillMode=mixed', 'TimeoutStopSec=4200', 'Restart=on-failure',
-                     'RestartSec=60'):
+                     'RestartSec=60',
+                     # #978: devloop extends the stop while turns run, from the main process.
+                     'NotifyAccess=main'):
             self.assertIn(line + '\n', unit)
 
     @staticmethod
