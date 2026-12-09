@@ -1304,7 +1304,7 @@ class SupervisionMixin:
         form is a near miss (``_malformed_commands``), answered there."""
         supervisor = self._supervisor_login()
         first = command_line(body)
-        if (not supervisor or login != supervisor or self._is_coordinator(login)
+        if (not supervisor or login != supervisor
                 or not first.startswith(FINDING_COMMAND)):
             return False
         head = finding_commands(first)

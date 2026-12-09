@@ -559,8 +559,8 @@ class RecheckLanguageTests(RecheckCase):
 
 class TrustLanguageTests(unittest.TestCase):
     """The texts devloop composes about the trust policy in a readiness check (#632): the
-    question of an uncovered change, the reasons of a refused ``/devloop approve`` and the gaps
-    of the coordinator's gate, in the project's ``language``, on the real paths."""
+    question of an uncovered change, the reasons of a refused ``/devloop approve`` and the gap
+    of the supervisor's gate, in the project's ``language``, on the real paths."""
 
     LANGUAGES = {
         'Italian': ('Approvi la modifica della policy di fiducia descritta qui?',
@@ -612,28 +612,28 @@ class TrustLanguageTests(unittest.TestCase):
                     for word in self.ITALIAN_WORDS:
                         self.assertNotIn(word, body)
 
-    def test_the_gaps_of_the_coordinators_gate(self):
+    def test_the_gap_of_the_supervisors_gate(self):
         expected = {
-            'Italian': ('L\'issue è stata aperta dal coordinatore',
-                        'L\'issue è stata aperta dal supervisore'),
-            'English': ('The issue was opened by the coordinator',
-                        'The issue was opened by the supervisor'),
+            'Italian': 'L\'issue è stata aperta dal supervisore',
+            'English': 'The issue was opened by the supervisor',
         }
         expected['French'] = expected['English']
         outcome = {'ready': True, 'gaps': [], 'split': '', 'trust_policy': 'covered',
                    'trust_policy_reason': 'Decided.'}
         cfg = coordinated(RECHECK_CFG)
-        for language, (opened, authorized) in expected.items():
+        for language, says in expected.items():
             with self.subTest(language=language):
                 gh = TextGH()
                 d = Dispatcher(dataclasses.replace(cfg, language=language), gh,
                                FakeWS(), FakeRunner(), log=lambda m: None,
                                identities=Identities(gh))
-                for author, says in ((COORDINATOR, opened), (SUPERVISOR_LOGIN, authorized)):
-                    gated = d._coordinator_gate({'author': author, 'labeled': []}, outcome)
-                    self.assertFalse(gated['ready'])
-                    self.assertEqual(gated['gaps'][0]['kind'], 'operator_decision')
-                    self.assertTrue(gated['gaps'][0]['description'].startswith(says))
+                gated = d._supervisor_gate({'author': SUPERVISOR_LOGIN, 'labeled': []}, outcome)
+                self.assertFalse(gated['ready'])
+                self.assertEqual(gated['gaps'][0]['kind'], 'operator_decision')
+                self.assertTrue(gated['gaps'][0]['description'].startswith(says))
+                # The coordinator's issue is no longer held (#963): its gap left with the role.
+                self.assertEqual(d._supervisor_gate({'author': COORDINATOR, 'labeled': []},
+                                                    outcome), outcome)
 
 
 class ConclaveReasonLanguageTests(SubstituteBase):

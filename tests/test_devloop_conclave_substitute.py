@@ -264,7 +264,6 @@ class VoteTests(SubstituteBase):
         # anyone else's, ignored, never a vote.
         self.cfg = COORDINATED
         self.start(proposal(), UNAVAILABLE, vote())
-        self.assertEqual(self.d._coordinator_login(), COORDINATOR)
         self.vote_cmd(login=COORDINATOR)
         self.assert_ignored(1)
         self.assertIsNone(conclave.substitute_vote(self.record()))

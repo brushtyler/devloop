@@ -373,9 +373,9 @@ class LabelFlowTests(unittest.TestCase):
         self.assertEqual(len(gh.records()), 1)
 
     def test_a_label_of_whoever_may_not_choose_is_removed(self):
+        # The coordinator's identity is anyone else's since #963.
         for who in (STRANGER, COORDINATOR):
-            with self.subTest(who=who), \
-                    mock.patch.object(Dispatcher, '_coordinator_login', return_value=COORDINATOR):
+            with self.subTest(who=who):
                 gh = ChoiceGH()
                 d = dispatcher(gh)
                 gh.command('/devloop agent implementer codex')
@@ -429,8 +429,7 @@ class TrustTests(unittest.TestCase):
                  (STRANGER, TRUSTED, False))
         for who, author, chosen in cases:
             with self.subTest(who=who, author=author), \
-                    mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR), \
-                    mock.patch.object(Dispatcher, '_coordinator_login', return_value=COORDINATOR):
+                    mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR):
                 gh, logs = ChoiceGH(author=author), []
                 d = dispatcher(gh, logs=logs)
                 gh.command('/devloop agent implementer codex', by=who)
