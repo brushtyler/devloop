@@ -500,8 +500,8 @@ while the receipt of the round still waits for other reviewers.
 | `commit`, `head` | the commit of the block, which every call checks out; on a PR its head when the conclave opened (null on an issue) |
 | `diff_hash` | SHA-256 of the uncommitted changes of the agent that stopped, attached to the prompts: the tracked files as `git diff`, the new untracked files with their content (split at LF only, every other separator kept as it is) and the SHA-256 of their bytes |
 | `proposal` | the proposer (`agent`), `state` (`pending`, `started`, `done`, `missing`), `missing` (the reason, when missing), the `resolution` and its `hash`, the reserved fields (`reserved`, `reserved_reason`, `operator_question`, `options`) and `profile`, the profile the contribution was given with (identity, kind, model, effort and arguments, a fallback model included; null until it is done) |
-| `votes` | the two voters, each with `state` (also `waiting`, #605: unavailable, waiting for the substitute vote, with or without `[roles.coordinator]` since #945), `missing` (also the reason of a `waiting` vote), `vote` (`APPROVA`, `BLOCCA`), `reason`, the reserved fields, `profile` and `proposal_hash`, the hash of the text it voted on |
-| `substitute` | since #605, absent or null without a substitute vote; else the wait for it, the operator's or the coordinator's: `index` and `member` of the vote it replaces, `why` the member is missing, `deadline` (UTC, from the first unavailability plus `conclave_substitute_timeout_seconds`), `conclave` (the comment id the command names), `state` (`waiting`, `voted`, `expired`, `void`: a second member failed or the context changed), `last` (the latest comment id already read: only later commands count), `refused` (the latest five refused commands, `{comment, why}`, the supervisor's identity's among them, #945) and, once voted, `comment`, `by` (the login of the coordinator, or of the operator), `verdict` (`APPROVE`, `BLOCK`, `RESERVED`) and `at`; `role` `operator` only for the vote of a trusted user in person (#945, ADR 0013, point 1), absent for the coordinator's. The substituted vote records the coordinator's profile: its identity and the kind, provider and model of `[roles.coordinator]`; the operator's records the operator's login, with `kind` `operator` and an empty model |
+| `votes` | the two voters, each with `state` (also `waiting`, #605: unavailable, waiting for the operator's substitute vote, #945), `missing` (also the reason of a `waiting` vote), `vote` (`APPROVA`, `BLOCCA`), `reason`, the reserved fields, `profile` and `proposal_hash`, the hash of the text it voted on |
+| `substitute` | since #605, absent or null without a substitute vote; else the wait for it, the operator's: `index` and `member` of the vote it replaces, `why` the member is missing, `deadline` (UTC, from the first unavailability plus `conclave_substitute_timeout_seconds`), `conclave` (the comment id the command names), `state` (`waiting`, `voted`, `expired`, `void`: a second member failed or the context changed), `last` (the latest comment id already read: only later commands count), `refused` (the latest five refused commands, `{comment, why}`, the supervisor's identity's among them, #945) and, once voted, `comment`, `by` (the login of the operator), `verdict` (`APPROVE`, `BLOCK`, `RESERVED`) and `at`, and `role` `operator`, the vote of a trusted user in person (#945, ADR 0013, point 1). The substituted vote records the operator's login, with `kind` `operator` and an empty model. A vote of the coordinator recorded before #965, which removed it, has no `role`, its login in `by` and its identity, kind, provider and model in the profile: it is still read and shown as such |
 | `hash` | SHA-256 of the proposal's text: the content evaluated. The text is the proposer's with the names of the parameters in place of the host's values, redacted before the hash (#620, [Host details in the published texts](reference.md#host-details-in-the-published-texts)) |
 | `stale` | why the frozen context stopped holding, `""` otherwise |
 | `outcome` | `UNANIMOUS`, `BLOCKED` or `RESERVED`; `""` while the conclave is open |
@@ -510,7 +510,7 @@ while the receipt of the round still waits for other reviewers.
 A record is read back only from the dispatcher's identity and with a valid structure, and it must
 hold together: `hash` is the hash of the recorded text, every vote was given on that hash, every
 contribution done records its `profile`, the profiles distinct two by two by identity and by
-`(kind, model, effort)` (the substitute vote of the coordinator excepted, #605), a `waiting` vote
+`(kind, model, effort)` (the substitute vote excepted, #605), a `waiting` vote
 only while `substitute` waits for it, the recorded outcome is the one its contributions give,
 and only a `UNANIMOUS` one is `resumed`. A record that does not hold is logged and
 left to the operator: the block gets no other conclave. Each call is also a ledger `turn` of kind
@@ -1067,9 +1067,9 @@ of a configured reviewer written with its identity (a CI round with the dispatch
 records the dispatcher signed (#453: the alert on `[run].alert_issue` of an auto-pin that did not
 move `current`, with `sha`, `ref`, `at` and the `reason` the alert shows, never a path of the
 host), the `conclave` records the dispatcher signed whose `substitute` is `voted` (#605: the
-substitute votes of the coordinator, and of the operator since #945, on the day of their `at`,
-with the member replaced, `by`, the kind and model of the vote's profile, or "operator, in
-person" with `role` `operator`, and the `verdict`), and the `pr` marker of a PR opened by the implementer it names. It reads the comments of the repository,
+substitute votes of the operator since #945, on the day of their `at`, with the member
+replaced, `by`, "operator, in person" with `role` `operator`, or the kind and model of the
+vote's profile for a vote of the coordinator recorded before #965, and the `verdict`), and the `pr` marker of a PR opened by the implementer it names. It reads the comments of the repository,
 not the native reviews: a round whose reviews are native reviews is counted from its
 [round register](#round-register), once a review turn of it succeeded or its CI was recorded. The
 records of a [fix register](#fix-register) are read one by one, and open no round. The
@@ -1476,7 +1476,6 @@ of these closes it:
 | The dispatcher, for an `integrity` finding | `resolved`, when the [integrity check](reference.md#integrity-check-of-the-diff) of a new round, or of a level-0 promotion, no longer finds its hit on the head (#820) |
 | A reviewer or the supervisor, for an `integrity` finding | `withdrawn` only, with a citation the dispatcher finds literally in the issue, in a `/devloop approve` of the operator or in an ADR on the base branch: the reviewer in its assessment of the finding, the supervisor with the `/devloop finding` command below (#820) |
 | The operator | The `/devloop finding` command below |
-| The coordinator, with `[roles.coordinator]` | The same command, on an `open_findings` escalation only, never for a finding a `trust_policy` review marks, never for an `integrity` finding, nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator), #606) |
 
 Another reviewer's assessment does not close a finding: it is recorded in its review, with a
 note, and the finding stays open. When every reviewer of a round approves but a finding of an
@@ -1491,19 +1490,20 @@ and voids its approval (one head, one round, #359, see [Approval and CI](#approv
 passing goes to the operator. When a reviewer
 of the round asks for changes, the fix receives every open finding, whoever owns it.
 Once the operator has closed them, putting the PR back into `agent:review` applies the recorded
-approval again, without a new review; once the coordinator has closed the last one, the
-dispatcher puts the PR back there itself. The round count does not change.
+approval again, without a new review. The round count does not change.
 
-The closures made by CI, by the integrity check, by the operator and by the coordinator are
-dispatcher comments with a `finding` marker, read only from the dispatcher's identity: each entry
-records the key, `resolved` or `withdrawn`, who closed it (`ci`, `integrity`, `operator` or
-`coordinator`, with the author), the reason and the head. A closure by `integrity` closes only an
-integrity finding: `resolved` by the dispatcher, or `withdrawn` with the reviewer or the
-supervisor as author and the verified `citation` (`source` `issue`, `approve` or `adr`, the
-`path` of the ADR, the `quote`). A closure by `coordinator` never closes an integrity finding. A
+The closures made by CI, by the integrity check and by the operator are dispatcher comments with
+a `finding` marker, read only from the dispatcher's identity: each entry records the key,
+`resolved` or `withdrawn`, who closed it (`ci`, `integrity` or `operator`, with the author), the
+reason and the head. A closure by `integrity` closes only an integrity finding: `resolved` by
+the dispatcher, or `withdrawn` with the reviewer or the supervisor as author and the verified
+`citation` (`source` `issue`, `approve` or `adr`, the `path` of the ADR, the `quote`). A
 withdrawal of a reviewer without a citation the dispatcher finds is answered by a dispatcher
-comment without a marker, and the finding stays open. The coordinator's are in the comment of the `supervision` record of its
-command. A closed finding stays closed. When they close every finding of a request for changes, the PR
+comment without a marker, and the finding stays open. A closure by `coordinator` (with the
+author, in the comment of the `supervision` record `closed` of its command) is one of the
+coordinator recorded before #965 ([Closing findings as the
+coordinator](#closing-findings-as-the-coordinator)): still read, it closes any finding but an
+integrity one. A closed finding stays closed. When they close every finding of a request for changes, the PR
 goes back to `agent:review` and the head gets a new review. The tick that records closures
 does nothing else on that PR; the next tick continues with them.
 
@@ -1557,32 +1557,16 @@ devloop publishes is never a command. devloop reads the comments of a PR only wh
 
 #### Closing findings as the coordinator
 
-With `[roles.coordinator]` (#606, ADR 0002, second precision of 2026-11-23, point 3) the
-coordinator's identity closes the findings of an `open_findings` escalation with the same line,
-as the first line after the attribution header of a comment on the PR in
-`agent:needs-operator`; more lines below it close more findings. It is a command of the
-escalation (`finding` in `COORDINATOR_DELEGATED`), not one the reader above takes: a line of the
-coordinator is never an operator's closure. The dispatcher applies it whole or not at all, with
-the PR and its thread read again, and refuses it, with a `supervision` record `refused` that
-spends it, when:
+The coordinator's closure of the findings of an `open_findings` escalation (#606) was removed
+with the role (ADR 0013, point 1 and step 5, #965): the closure is the operator's. `finding` is
+no longer in `COORDINATOR_DELEGATED`: a `/devloop finding` of the coordinator's identity on an
+escalation is refused as not delegated, with a `supervision` record `refused` that spends it,
+and closes nothing; the reader above takes it as anyone else's, ignored and logged.
 
-- the escalation the PR waits on is not `open_findings` (on an escalation to the supervisor it is
-  refused too);
-- a line is malformed or has no reason;
-- the latest round is not of the PR's head, or one of its reviewers does not approve it
-  (`flow_verdict`): the coordinator closes a finding, it never overrides a verdict;
-- a finding was opened or kept `unresolved` by a review with `operator_reason` `trust_policy`
-  (`review.trust_policy_findings`): it stays the operator's;
-- a finding is not open.
-
-Applied, the `supervision` record has the outcome `closed` and the head, and its comment carries
-the `finding` record of the closures, each with `by: coordinator`, the coordinator's login as
-author, the reason and the head: one comment, so that the command is never spent without its
-closures nor the other way round. An outcome `closed` does not move the escalation: while
-findings stay open, the next command of the coordinator answers it still. With no finding left
-open the PR goes back to `agent:review`, where the recorded approval is applied again. The same
-line from any other identity is no command of the escalation, and the reader above takes only a
-trusted user's.
+The records the dispatcher wrote for it before stay valid: a `supervision` record with the
+outcome `closed`, whose comment carries the `finding` record of the closures, each with
+`by: coordinator`, the coordinator's login as author, the reason and the head. They still spend
+the command they answered and still close their findings, so that none opens again.
 
 #### Markers written before #110
 

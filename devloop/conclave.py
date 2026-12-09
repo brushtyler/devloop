@@ -20,19 +20,19 @@ step that stopped runs again from the published commit, with the resolution in i
 (``resolution_section``), and the changes the agent left uncommitted are kept as evidence. A
 trusted user annuls the latest decision with ``/devloop veto`` (``veto_command``).
 
-Since #605 (ADR 0002, second precision of 2026-11-23, point 3), with ``[roles.coordinator]`` a
-voter that fails (``await_substitute``) does not close the conclave: its vote waits
-(``WAITING``) for the coordinator's substitute vote until a deadline recorded in the record
-(``substitute``). The coordinator votes with ``/devloop vote <conclave> <sha256>
-APPROVE|BLOCK|RESERVED <reason>`` (``vote_command``), bound to the conclave's comment and to the
-hash of its proposal (``apply_substitute``). One substitute vote per conclave: a second member
-that fails leaves it to the operator. Past the deadline the vote is missing
-(``expire_substitute``). The proposer is never substituted.
+Since #605 (ADR 0002, second precision of 2026-11-23, point 3) a voter that fails
+(``await_substitute``) does not close the conclave: its vote waits (``WAITING``) for the
+substitute vote until a deadline recorded in the record (``substitute``). One substitute vote
+per conclave: a second member that fails leaves it to the operator. Past the deadline the vote
+is missing (``expire_substitute``). The proposer is never substituted.
 
 Since #945 (ADR 0013, point 1) the substitute vote is the operator's: a trusted user in person
-votes with the same command, recorded with ``role: operator`` in ``substitute`` and the profile
-``OPERATOR_KIND``; the supervisor's identity never votes in place of a member. The wait opens
-with or without ``[roles.coordinator]``: the operator's vote needs no coordinator.
+votes with ``/devloop vote <conclave> <sha256> APPROVE|BLOCK|RESERVED <reason>``
+(``vote_command``), bound to the conclave's comment and to the hash of its proposal
+(``apply_substitute``), recorded with ``role: operator`` in ``substitute`` and the profile
+``OPERATOR_KIND``; the supervisor's identity never votes in place of a member. The
+coordinator's substitute vote (#605) was removed with the role (ADR 0013, step 5, #965): a
+record without ``role`` is one of its votes recorded before, still read and shown as such.
 """
 
 import hashlib
@@ -48,7 +48,7 @@ APPROVE, BLOCK = 'APPROVA', 'BLOCCA'
 # The state of each contribution: not started, started (the record written before the call),
 # done, or missing (with the reason).
 PENDING, STARTED, DONE, MISSING = 'pending', 'started', 'done', 'missing'
-# A vote whose member is unavailable, waiting for the coordinator's substitute vote (#605).
+# A vote whose member is unavailable, waiting for the substitute vote (#605, #945).
 WAITING = 'waiting'
 STATES = (PENDING, STARTED, DONE, MISSING, WAITING)
 # The steps whose block convenes a conclave: the implementer and a fixer that stop as
@@ -68,7 +68,7 @@ MAX_DIFF = 20000
 # first line of a comment, after the attribution header.
 VETO_COMMAND = '/devloop veto'
 
-# The substitute vote of the coordinator (#605): the command, its verdicts (``APPROVE`` and
+# The substitute vote (#605, the operator's since #945): the command, its verdicts (``APPROVE`` and
 # ``BLOCK`` are the ``APPROVA`` and ``BLOCCA`` of ``conclave_vote``; ``RESERVED`` flags the
 # reserved perimeter) and the states of the wait: waiting, voted, expired without a vote, void
 # (a second member failed, or the context changed).
@@ -79,7 +79,8 @@ SUB_STATES = (SUB_WAITING, SUB_VOTED, SUB_EXPIRED, SUB_VOID)
 # The refused commands a record keeps: the latest ones.
 MAX_REFUSED = 5
 # The ``role`` of a substitute vote of the operator (#945), and the ``kind`` of its profile: a
-# person votes, with no agent nor model. Without ``role`` the vote is the coordinator's (#605).
+# person votes, with no agent nor model. Without ``role`` the vote is the coordinator's (#605),
+# recorded before #965.
 OPERATOR_ROLE = 'operator'
 OPERATOR_KIND = 'operator'
 _PROPOSAL_HASH = re.compile(r'[0-9a-f]{64}')
@@ -176,7 +177,7 @@ def apply_vote(record, index, raw, proposal_hash, profile=None, language=ENGLISH
 def missing(record, which, reason, language=ENGLISH):
     """``record`` with contribution ``which`` (``'proposal'`` or a voter's index) missing for
     ``reason``. A missing proposal leaves nothing to vote on: the votes are missing too. A
-    contribution missing while a vote waits for the coordinator's substitute vote ends the wait
+    contribution missing while a vote waits for the substitute vote ends the wait
     (#605): one substitute vote per conclave, so two members missing leave it to the operator,
     however the second one went missing (a failed call, an output over the limits, a call
     started without a result). The reasons it adds are in ``language``."""
@@ -194,13 +195,13 @@ def missing(record, which, reason, language=ENGLISH):
 
 # The substitute vote (#605) -----------------------------------------------------------------
 def waiting_substitute(record):
-    """The ``substitute`` of ``record`` while it waits for the coordinator's vote, or None."""
+    """The ``substitute`` of ``record`` while it waits for the substitute vote, or None."""
     substitute = record.get('substitute')
     return substitute if substitute and substitute['state'] == SUB_WAITING else None
 
 
 def substitute_vote(record):
-    """The vote of ``record`` the coordinator gave in place of a member (#605), or None."""
+    """The vote of ``record`` given in place of a member (#605), or None."""
     substitute = record.get('substitute')
     if substitute and substitute['state'] == SUB_VOTED:
         return record['votes'][substitute['index']]
@@ -209,7 +210,7 @@ def substitute_vote(record):
 
 def await_substitute(record, index, reason, deadline, conclave, after, language=ENGLISH):
     """``record`` whose voter ``index`` failed for ``reason``: the vote waits for the
-    substitute vote, the operator's or the coordinator's (#945), until ``deadline`` (ISO 8601, UTC), on the
+    substitute vote, the operator's (#945), until ``deadline`` (ISO 8601, UTC), on the
     conclave of comment ``conclave``; ``after`` is the latest comment id read before the wait,
     so that only a command written later counts. One substitute vote per conclave: when a
     member is already substituted, or waits, this vote is missing, and so is the waiting one;
@@ -255,7 +256,7 @@ def refuse_substitute(record, comment, why):
 
 
 def substitute_problem(record, command, language=ENGLISH):
-    """Why the coordinator's ``command`` (``vote_command``) does not apply to the substitute
+    """Why the operator's ``command`` (``vote_command``) does not apply to the substitute
     vote ``record`` waits for, in ``language`` (that of the command's ``error`` too), or ''.
     Who wrote it and when are the dispatcher's checks."""
     t = TEXTS.texts(language)
@@ -270,12 +271,12 @@ def substitute_problem(record, command, language=ENGLISH):
     return ''
 
 
-def apply_substitute(record, command, comment, by, profile, at, role=None):
-    """``record`` with the substitute vote ``command`` (``vote_command``, already checked),
-    written in comment ``comment`` by ``by`` with ``profile`` and recorded at ``at``:
-    ``APPROVE`` and ``BLOCK`` are ``APPROVA`` and ``BLOCCA``, ``RESERVED`` flags the reserved
-    perimeter, which ends the conclave ``RESERVED``. ``role``: ``OPERATOR_ROLE`` for the
-    operator's vote (#945), recorded in ``substitute``; None for the coordinator's."""
+def apply_substitute(record, command, comment, by, profile, at):
+    """``record`` with the operator's substitute vote ``command`` (``vote_command``, already
+    checked, #945), written in comment ``comment`` by ``by`` with ``profile`` and recorded at
+    ``at``, with ``role`` ``OPERATOR_ROLE`` in ``substitute``: ``APPROVE`` and ``BLOCK`` are
+    ``APPROVA`` and ``BLOCCA``, ``RESERVED`` flags the reserved perimeter, which ends the
+    conclave ``RESERVED``."""
     substitute = record['substitute']
     reserved = command['verdict'] == 'RESERVED'
     record['votes'][substitute['index']].update(
@@ -284,9 +285,7 @@ def apply_substitute(record, command, comment, by, profile, at, role=None):
         reserved=reserved, reserved_reason=command['reason'] if reserved else '',
         operator_question='', options=[])
     substitute.update(state=SUB_VOTED, comment=comment, by=by, verdict=command['verdict'],
-                      at=at, last=max(substitute['last'], comment))
-    if role is not None:
-        substitute['role'] = role
+                      at=at, last=max(substitute['last'], comment), role=OPERATOR_ROLE)
     return record
 
 
@@ -323,7 +322,7 @@ def outcome(record):
     the protocol at once (``apply_proposal`` marks the votes missing). Once every contribution
     is in, ``RESERVED`` prevails; then a stale context, a missing proposal, a missing vote or a
     ``BLOCCA`` give ``BLOCKED``; two ``APPROVA`` on the proposal give ``UNANIMOUS``. A vote
-    waiting for the coordinator's substitute vote (#605) is still due."""
+    waiting for the substitute vote (#605) is still due."""
     items = [record['proposal'], *record['votes']]
     if any(item['state'] in (PENDING, STARTED, WAITING) for item in items):
         return None
@@ -453,8 +452,9 @@ def consistent(record):
     the hash of the proposal's text, every vote was given on that hash, and a recorded outcome
     is the one its contributions give, and every contribution records the profile it was given
     with, the three distinct by identity and by ``(kind, model, effort)``, fallback models
-    included. The substitute vote of the coordinator (#605) is outside the last check: it is
-    recorded as such, with the coordinator's model. Returns ``(ok, why)``."""
+    included. The substitute vote (#605) is outside the last check: it is recorded as such,
+    the operator's in person (#945), or the coordinator's with its model, recorded before
+    #965. Returns ``(ok, why)``."""
     proposal = record['proposal']
     done = [item for item in [proposal, *record['votes']] if item['state'] == DONE]
     if any(item['profile'] is None for item in done):
@@ -494,7 +494,7 @@ def veto_command(body):
 
 
 def vote_command(body, language=ENGLISH):
-    """The coordinator's substitute vote in ``body`` (#605), or None when the first line after
+    """The operator's substitute vote in ``body`` (#605, #945), or None when the first line after
     the attribution header is no ``/devloop vote``: ``{conclave, hash, verdict, reason,
     error}``, ``conclave`` the comment id of the conclave (None when it is not one), ``reason``
     the rest of the comment from the rest of the first line on, and ``error``, in ``language``
@@ -589,14 +589,14 @@ TEXTS = Catalog(
                               'reserved to the operator: no proposal.'),
         'proposal_hash': 'Hash of the proposal: `{hash}`',
         'votes': '### Votes',
+        # A vote of the coordinator recorded before #965, shown as it was.
         'substituted': (' (substitute vote `{verdict}` of the coordinator `{by}`, model '
                         '`{kind}` `{model}`, in place of `{agent}`, unavailable: {why})'),
         'substituted_operator': (' (substitute vote `{verdict}` of the operator `{by}`, in '
                                  'place of `{agent}`, unavailable: {why})'),
         'outcome': '### Outcome',
         'awaiting': ('Conclave waiting for the substitute vote in place of `{member}`, until '
-                     '{deadline} (UTC). The operator in person (or the coordinator, with '
-                     '`[roles.coordinator]`) votes with '
+                     '{deadline} (UTC). The operator in person votes with '
                      '`{command} {conclave} {hash} APPROVE|BLOCK|RESERVED <reason>` as the first '
                      'line of a comment; without a vote by the deadline the block stays with '
                      'the operator.'),
@@ -691,8 +691,7 @@ TEXTS = Catalog(
                                  'posto di `{agent}`, indisponibile: {why})'),
         'outcome': '### Esito',
         'awaiting': ('Conclave in attesa del voto sostitutivo al posto di `{member}`, fino a '
-                     '{deadline} (UTC). L\'operatore di persona (o il coordinatore, con '
-                     '`[roles.coordinator]`) vota con '
+                     '{deadline} (UTC). L\'operatore di persona vota con '
                      '`{command} {conclave} {hash} APPROVE|BLOCK|RESERVED <motivo>` come prima '
                      'riga di un commento; senza un voto entro la scadenza il blocco resta '
                      'all\'operatore.'),

@@ -819,8 +819,8 @@ class Config:
     # The three agents of the conclave on a block (#141), the agent that stopped among them, or
     # () when it is disabled.
     conclave: tuple = ()
-    # How long a conclave waits for the coordinator's substitute vote in place of an unavailable
-    # member (#605), in seconds from the first unavailability; only with ``[roles.coordinator]``.
+    # How long a conclave waits for the operator's substitute vote in place of an unavailable
+    # member (#605, #945), in seconds from the first unavailability.
     conclave_substitute_timeout_seconds: int = 7200
     max_open_prs: int = 2
     # Open devloop PRs waiting for a person (``dispatcher.parked``, #199): they do not take the

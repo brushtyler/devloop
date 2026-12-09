@@ -25,7 +25,7 @@ from test_devloop_preflight_recheck import CFG as RECHECK_CFG
 from test_devloop_preflight_recheck import Case as RecheckCase
 from test_devloop_supervisor_authorization import TextGH
 from test_devloop_conclave import SHA2, proposal, vote
-from test_devloop_conclave_substitute import (CCFG, COORDINATED, NOW, TIMEOUT, UNAVAILABLE,
+from test_devloop_conclave_substitute import (CCFG, NOW, SUPERVISED, TIMEOUT, UNAVAILABLE,
                                               SubstituteBase)
 from test_devloop_coordinator import COORDINATOR, coordinated
 from test_devloop_preflight import checked
@@ -647,7 +647,7 @@ class ConclaveReasonLanguageTests(SubstituteBase):
                      'senza un risultato', 'è passato')
 
     def run_in(self, language, cfg=None):
-        self.cfg = dataclasses.replace(cfg or COORDINATED, language=language)
+        self.cfg = dataclasses.replace(cfg or SUPERVISED, language=language)
 
     def texts(self, language):
         return conclave.TEXTS.texts(language)

@@ -568,8 +568,7 @@ an ADR allows. Such a finding is closed as `withdrawn`, with a reason:
   ([Closing a finding as the operator](protocol.md#closing-a-finding-as-the-operator)); a PR
   in `agent:needs-operator` takes it once it is back in `agent:review`.
 
-The coordinator never closes an integrity finding: its `/devloop finding` on an
-`open_findings` escalation is refused for one. A finding without a valid citation, in a round
+A finding without a valid citation, in a round
 that otherwise approves, sends the PR to `agent:needs-operator` with the list of the open
 findings, as for any finding no agent can close.
 
@@ -1419,14 +1418,15 @@ no proposal and no votes.
 
 Every missing contribution is recorded as `missing`, with its reason.
 
-**Substitute vote of the coordinator.** With [`[roles.coordinator]`](roles/coordinator.md) (#605,
-[ADR 0002](../adr/0002-ruoli-e-responsabilita.md), second precision of 2026-11-23, point 3), a
-voter whose call fails (an exhausted quota, a CLI in error, no distinct fallback model left)
-does not close the conclave: its vote **waits for the coordinator's substitute vote**, until
-`conclave_substitute_timeout_seconds` (default 7200, two hours) from that first unavailability.
-The record says which member is missing and why, and keeps the deadline in UTC, so that it
-survives a restart; the other vote is still collected. The coordinator reads the resolution and
-votes with a comment whose first line, after its attribution header, is
+**Substitute vote of the operator.** A voter whose call fails (an exhausted quota, a CLI in
+error, no distinct fallback model left) does not close the conclave (#605): its vote **waits for
+the substitute vote**, until `conclave_substitute_timeout_seconds` (default 7200, two hours)
+from that first unavailability. The record says which member is missing and why, and keeps the
+deadline in UTC, so that it survives a restart; the other vote is still collected. The
+substitute vote is the operator's
+([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md), point 1, #945): it
+touches the outcome of the review. A user of `trusted_users` in person (never an app, nor the
+supervisor's identity) reads the resolution and votes with a comment whose first line is
 
 ```text
 /devloop vote <conclave> <sha256> APPROVE|BLOCK|RESERVED <reason>
@@ -1434,43 +1434,34 @@ votes with a comment whose first line, after its attribution header, is
 
 where `<conclave>` is the id of the conclave's comment and `<sha256>` the hash of its current
 proposal, both written in the comment while it waits. The reason may continue on the next lines,
-up to 1000 characters. The dispatcher counts the first command of the coordinator's identity,
-written after the wait started, that names this conclave and this hash, before the deadline:
-it records it as a **substitute** vote (`APPROVE` and `BLOCK` are `APPROVA` and `BLOCCA`;
-`RESERVED` flags the reserved perimeter, and the conclave ends `RESERVED`) and closes the
-conclave with the rules above. A malformed command, one for another conclave or another hash,
-or one written or last edited after the deadline (a comment written in time and turned into a
-vote later included) is refused, and listed in the comment; the coordinator may
-write a new one while the wait lasts. Past the deadline without a vote the vote is missing, and
-the conclave closes as without a coordinator.
+up to 1000 characters. The dispatcher counts the first such command, written after the wait
+started, that names this conclave and this hash, before the deadline: it records it as a
+**substitute** vote of the operator (`role: operator` in the record, with the operator's login
+and no agent nor model; `APPROVE` and `BLOCK` are `APPROVA` and `BLOCCA`; `RESERVED` flags the
+reserved perimeter, and the conclave ends `RESERVED`) and closes the conclave with the rules
+above. A malformed command, one for another conclave or another hash, or one written or last
+edited after the deadline (a comment written in time and turned into a vote later included) is
+refused, and listed in the comment; the operator may write a new one while the wait lasts. Past
+the deadline without a vote the vote is missing, and the conclave closes with the rules above.
 
-**The substitute vote is the operator's** ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md),
-point 1, #945): it touches the outcome of the review. While the conclave waits, a user of
-`trusted_users` in person (never an app, nor the supervisor's or the coordinator's identity)
-votes with the same command, under the same checks; the vote is recorded as the operator's
-(`role: operator` in the record), with the operator's login and no agent nor model. The
-supervisor never votes in place of a member: a `/devloop vote` of its identity is refused, with
-the reason ("the substitute vote is the operator's"), and listed in the comment. A
-`/devloop vote` of anyone else, an agent's app included, is ignored and only logged. The wait
-opens with or without `[roles.coordinator]`: the operator's vote needs no coordinator, and
-without one only the operator votes.
+The supervisor never votes in place of a member: a `/devloop vote` of its identity is refused,
+with the reason ("the substitute vote is the operator's"), and listed in the comment. A
+`/devloop vote` of anyone else, an agent's app included, is ignored and only logged. The
+coordinator's substitute vote (#605) was removed with the role (ADR 0013, step 5, #965): a
+`/devloop vote` of its identity is ignored too, as anyone else's; the votes of the coordinator
+recorded before stay in their records, and are still shown as they were.
 
 - **The proposer is never substituted**: when the agent that stopped fails, the conclave ends
   `BLOCKED` as before.
 - **One substitute vote per conclave**: when the second voter is missing too, before or after
-  the coordinator's vote, the conclave is `BLOCKED`, to the operator, at once: a failed call, an
+  the operator's vote, the conclave is `BLOCKED`, to the operator, at once: a failed call, an
   output over the limits, or a call started without a result alike, and in either order (a
   voter that fails after the other is already missing opens no wait).
-- **It is visible**: the vote is shown as the coordinator's in place of the member, with the
-  coordinator's identity and the agent and model of `[roles.coordinator]`, or as the
-  operator's, with the operator's login; the three distinct
-  profiles rule does not apply to it, and the [daily summary](#daily-summary) lists it, so that
-  the operator sees when the diversity of the voters was reduced (for example two Claude
-  models).
+- **It is visible**: the vote is shown as the operator's in place of the member, with the
+  operator's login; the three distinct profiles rule does not apply to it, and the
+  [daily summary](#daily-summary) lists it, so that the operator sees when the diversity of the
+  voters was reduced.
 - **The operator's [veto](#veto)** annuls a decision taken with a substitute vote as any other.
-
-Without `[roles.coordinator]` a failed voter waits all the same, for the operator's vote (#945);
-past the deadline it is missing, as before.
 
 **Record.** The dispatcher publishes one comment with its own identity on the issue or PR of the
 block, with the proposal, the votes with their reasons and the outcome, and a `conclave` marker
@@ -2018,7 +2009,7 @@ next to the review; one for the trust policy gets none (#434, see
 | `round_limit` | The limit of review rounds, when the supervisor may not grant another one | Yes |
 | `operator_decision` | A readiness check with an `operator_decision` or `tool_unavailable` gap, or a split | Yes |
 | `untrusted` | The issue text changed after `agent:ready` by someone outside `trusted_users` | Yes |
-| `reviewer_decision`, `open_findings` | A reviewer asks for a decision; an approval leaves open findings no agent can close any more, which the operator closes, or the coordinator but for those on the trust policy ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) (`ci` findings with the head's CI still running, or passed during the review, wait for it instead) | Yes |
+| `reviewer_decision`, `open_findings` | A reviewer asks for a decision; an approval leaves open findings no agent can close any more, which the operator closes ([Closing a finding as the operator](protocol.md#closing-a-finding-as-the-operator)) (`ci` findings with the head's CI still running, or passed during the review, wait for it instead) | Yes |
 | `review_level`, `level_zero` | Not enough independent reviewers; a level-0 head that cannot be promoted | Yes |
 | `sync_sensitive`, `protected_paths` | A sync conflict on a sensitive or operator-only path; a change to `protected_paths` | Yes |
 | `instruction_files` | A fix or a sync whose turn changed, added or removed an [instruction file of the agent CLIs](#merge-modes): devloop set them back as the turn found them and pushed nothing of the turn | Yes |
@@ -2967,8 +2958,8 @@ of ADR 0002:
 | labels | Delegated: its `agent:ready` added again and (#595) its priority labels count, as the supervisor's, only on issues opened by a trusted user or by a devloop app; its dependency, implementer and reviewer labels never count, nor its `/devloop agent` commands, ignored and logged ([Labels from the supervisor](#labels-from-the-supervisor)) |
 | `approve`, `merge-budget`, `reconcile`, `trusted_users` and the keys of trust | Reserved to the operator in person: never the coordinator's. On an escalation they are answered as not applicable and spent; elsewhere they are ignored and logged, as anyone else's; `trusted_users` and the overlay are the operator's |
 | `merge` | The coordinator's reserved merge (#529): [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator) |
-| `finding` | Delegated (#606): the closure of findings on an `open_findings` escalation to the operator, never of a finding a reviewer marked `trust_policy`, nor while a reviewer asks for changes on the head ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) |
-| `vote` | Delegated (#605): the substitute vote in place of an unavailable member, only on a conclave waiting for it, bound to its comment and to the SHA-256 of its proposal, before its deadline ([Conclave on a block](#conclave-on-a-block)); elsewhere ignored, and never a command of an escalation |
+| `finding` | No longer delegated (#965): the closure of findings on an `open_findings` escalation is the operator's (ADR 0013, point 1); the coordinator's is refused as not delegated ([Closing findings as the coordinator](#closing-findings-as-the-coordinator)) |
+| `vote` | No longer delegated (#965): the substitute vote in a conclave is the operator's (ADR 0013, point 1); the coordinator's is ignored, as anyone else's ([Conclave on a block](#conclave-on-a-block)) |
 | any other (`escalate`, `veto`, ...) | Refused: on an escalation answered as not applicable and spent, elsewhere ignored and logged |
 
 The coordinator writes as an agent, with the attribution header of AGENTS.md: its commands are
@@ -3063,61 +3054,22 @@ coordinatore".
 When every reviewer of a round approves but a finding no agent can close any more is still open
 (another reviewer's, or one of an earlier round), the PR goes to `agent:needs-operator` with the
 class `open_findings` ([Findings and who closes them](protocol.md#findings-and-who-closes-them)).
-The coordinator handles these findings, except those on the trust policy
-([ADR 0002, second precision of 2026-11-23](../adr/0002-ruoli-e-responsabilita.md#seconda-precisazione-del-2026-11-23-modello-operativo-dei-ruoli-597),
-point 3, #606) and those of the integrity check, which stay with the reviewers, the supervisor
-and the operator ([Intended integrity findings](#intended-integrity-findings), #820). With `[roles.coordinator]`, it reads each open finding and the code of the PR,
-and for each one:
-
-- **resolved or not blocking**: it closes it with the form of the operator's closure, as the
-  first line after the attribution header of a comment on the PR; more lines below close more
-  findings, one per line:
-
-  ```text
-  /devloop finding <round/reviewer/ID> resolved|withdrawn <reason>
-  ```
-
-- **still valid**: it does not close it and asks for a fix with `/devloop fix <request>`, in a
-  comment of its own, then removes `agent:needs-operator` and adds `agent:changes`. devloop
-  reads a fix command only on a PR in `agent:review` or `agent:changes`, never in
-  `agent:needs-operator` ([Fix requested by the operator or the supervisor](#fix-requested-by-the-operator-or-the-supervisor));
-  in `agent:changes` the fix answers the request and every finding still open too, and sends
-  the PR back to the implementer. The findings judged resolved are closed first, and the labels
-  change only once devloop has answered that closure: a closure applies only on the
-  `open_findings` escalation, and the fix then answers only the findings still valid.
-
-The dispatcher applies the command as a command of the escalation, with the PR and its thread
-read again, whole or not at all. It refuses it, answered and spent, with the PR left with the
-operator, when:
-
-- a line has no reason, an unknown status or a key not of the form `round/reviewer/ID`: every
-  closure needs its reason;
-- a reviewer of the latest round does not approve the PR's head (a `request_changes` still
-  standing, or a decision asked), or that round is not of the head: the coordinator closes a
-  finding, it never overrides a verdict;
-- a finding was opened, or kept `unresolved`, by a review with `operator_reason`
-  `trust_policy`: findings on the trust policy stay the operator's;
-- a finding is not open on the PR, or the escalation is not `open_findings` (on an escalation
-  to the supervisor it is refused, never run as another command).
-
-Only the coordinator's identity writes it as a command: the same line from anyone else is
-ignored there, and a trusted user's stays the
-[operator's closure](protocol.md#closing-a-finding-as-the-operator), read once the PR is back in
-`agent:review`. The closure of these findings is the operator's, never the supervisor's
+The closure of these findings is the operator's
 ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md), point 1, #945): a
+user of `trusted_users` writes the
+[operator's closure](protocol.md#closing-a-finding-as-the-operator) on the PR and puts it back in
+`agent:review`, where the recorded approval is applied again without a new review. A
 `/devloop finding` of the supervisor's identity on an escalation, to the operator or to the
 supervisor, is refused, answered and spent, with the reason, unless its lines are all
 withdrawals of integrity findings, which stay the supervisor's
 ([Intended integrity findings](#intended-integrity-findings), #820).
 
-The closures are a `finding` record of the dispatcher with `by: coordinator`, the author, the
-reason and the head, in the same comment as the `supervision` record of the command (outcome
-`closed`): the [PR receipt](protocol.md#pr-receipt) and the prompts of later turns show them, and
-the [daily summary](#daily-summary) lists each one with its reason under "Findings closed by
-the coordinator". When no finding is left open, the PR goes back to `agent:review`, where the
-recorded approval is applied again without a new review: promotion and merge follow their rules.
-With findings still open it stays in `agent:needs-operator`, and the escalation still takes the
-coordinator's next command.
+The coordinator's closure of these findings (#606) was removed with the role (ADR 0013, step 5,
+#965): a `/devloop finding` of the coordinator's identity on an escalation is refused as not
+delegated, answered and spent, and closes nothing; elsewhere it is anyone else's, ignored and
+logged. The closures of the coordinator the dispatcher recorded before (a `finding` record with
+`by: coordinator`) still count, and the [PR receipt](protocol.md#pr-receipt) still shows them;
+the [daily summary](#daily-summary) no longer lists them.
 
 ### Advisory review for the operator
 
@@ -4181,18 +4133,14 @@ and writes nothing without `--publish`. The summary lists:
   of their own with the same columns: every `/devloop merge` of the coordinator's identity the
   dispatcher answered that day, merged or refused, and, once merged, how many of the
   coordinator's daily cap it took;
-- the findings the coordinator closed (#606,
-  [Closing findings as the coordinator](#closing-findings-as-the-coordinator)), under "Findings
-  closed by the coordinator" ("Finding chiusi dal coordinatore" in Italian): one row per finding
-  of each `/devloop finding` applied that day, with the UTC time, the PR, the key, `resolved` or
-  `withdrawn` (`risolto`, `ritirato`), the author and the first line of the reason;
 - the substitute votes in a conclave (#605, #945, [Conclave on a
   block](#conclave-on-a-block)), under "Substitute votes in the conclave"
   ("Voti sostitutivi nel conclave"): from
   the dispatcher's `conclave` records, each vote recorded that day, with its UTC time, the issue
-  or PR, the member it replaced, its author (the coordinator's identity, or the operator's
-  login), the coordinator's agent and model or "operator, in person" ("operatore, di persona"),
-  and the vote, so that the operator sees when the diversity of the voters was reduced;
+  or PR, the member it replaced, its author (the operator's login), "operator, in person"
+  ("operatore, di persona") (for a vote of the coordinator recorded before #965, its identity,
+  agent and model), and the vote, so that the operator sees when the diversity of the voters was
+  reduced;
 - the auto-pins that did not move `current` (#453): from the `pin` record of the alert on
   `[run].alert_issue`, one per commit, the UTC time, the commit of `origin/main` the running copy
   stays behind and the reason (the step of the smoke test, or the first line of the failed check;

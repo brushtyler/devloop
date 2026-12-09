@@ -131,14 +131,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(set(supervision.COORDINATOR_DELEGATED),
                          {'retry', 'rereview', 'recheck', 'fix', 'hold', 'release',
                           'grant-round', 'grant-budget', 'capacity', 'accept-defaults',
-                          'decide', 'merge', 'finding', 'vote'})
+                          'decide', 'merge'})
         self.assertEqual(set(supervision.COORDINATOR_RESERVED),
                          {'approve', 'merge-budget', 'reconcile'})
         self.assertFalse(set(supervision.COORDINATOR_DELEGATED)
                          & set(supervision.COORDINATOR_RESERVED))
         for command in supervision.COORDINATOR_DELEGATED:
             self.assertIsNone(supervision.coordinator_refusal(command))
-        for command in (*supervision.COORDINATOR_RESERVED, 'escalate', 'veto', 'nuovo'):
+        # ``finding`` and ``vote`` are the operator's since #965 (ADR 0013, point 1).
+        for command in (*supervision.COORDINATOR_RESERVED, 'escalate', 'veto', 'nuovo',
+                        'finding', 'vote'):
             with self.subTest(command=command):
                 self.assertIsNotNone(supervision.coordinator_refusal(command))
 
@@ -287,10 +289,10 @@ class RefusedEscalationTests(EscalationCase):
         # issue, a grant-budget only on a budget escalation.
         'capacity': ('/devloop capacity max_open_prs 3 2h motivo',
                      'vale solo sulla issue del riepilogo'),
-        # Delegated since #606, only on an open_findings escalation to the operator
-        # (test_devloop_coordinator_findings).
+        # No longer delegated since #965: the closure is the operator's (ADR 0013, point 1,
+        # test_devloop_coordinator_findings).
         'finding': ('/devloop finding 1/codex/F1 resolved corretto',
-                    'escalation `open_findings`'),
+                    'non è tra i comandi delegati al coordinatore'),
         # Reserved to the operator in person.
         'merge-budget': ('/devloop merge-budget 2 motivo', 'riservato all\'operatore'),
         # Reserved too, and no supervisor command (#528): read for the coordinator alone.
@@ -701,11 +703,12 @@ class ReservedTests(unittest.TestCase):
 
     def test_finding_no_operator_closure_and_veto_not_listed(self):
         d = self.make()
-        # Its finding is a command of an open_findings escalation (#606), never an operator's
-        # closure read in review.
+        # Its finding is never an operator's closure read in review: since #965 (its closure
+        # removed, ADR 0013, point 1) it is anyone else's, ignored and logged.
         body = '/devloop finding 1/codex/F1 resolved corretto'
         self.assertEqual(d._finding_commands(pr(), [self.comment(body)],
                                              finding_state([], [])), [])
+        self.assertTrue(self.logged('the author is not a trusted user'))
         self.assertEqual(d._veto_commands([self.comment('/devloop veto motivo')], 7), [])
         self.assertTrue(self.logged('ignored `/devloop veto`'))
 
