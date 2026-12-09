@@ -349,6 +349,12 @@ class Snapshot:
     # and waits while it is not empty; and ``dropped`` (#671), its blocks closed without being
     # completed, with which it does not run and the issue escalates ``prerequisite_dropped``.
     supervised: list = field(default_factory=list)
+    # The issues in agent:needs-supervisor or agent:needs-operator with comments of trusted users
+    # or of the supervisor whose first line almost writes a command of an issue in the form
+    # devloop accepts, not answered there yet (#968, as ``PullRequest.malformed_commands`` on a PR):
+    # dicts ``{number, found}``, ``found`` as ``{comment, by, form}``. The dispatcher answers
+    # them once on the issue (``command_malformed``) and applies nothing.
+    malformed_issues: list = field(default_factory=list)
     # With ``conclave`` (#141), the issues and PRs in agent:needs-operator whose block still
     # needs its conclave: dicts ``{number, calls, reason}``, ``calls`` being the calls left
     # (``conclave.calls_left``), one action each.
@@ -680,6 +686,8 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
             ready_issues=[i for i in snapshot.ready_issues if i['number'] not in busy],
             supervised=[s for s in snapshot.supervised
                         if not numbers_of(s['number'], issue_of) & busy],
+            malformed_issues=[m for m in getattr(snapshot, 'malformed_issues', ())
+                              if m['number'] not in busy],
             # A conclave still running takes no second PR slot (#142).
             conclaves=[c for c in snapshot.conclaves
                        if not numbers_of(c['number'], issue_of) & busy],
@@ -693,6 +701,14 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
     slots = cfg.max_open_prs - working - reserved
     parked_full = held >= cfg.max_parked_prs
     free = 0 if parked_full else slots
+    # A snapshot without the field, such as a test's namespace, has none.
+    for item in getattr(snapshot, 'malformed_issues', ()):
+        # A command a trusted user or the supervisor wrote almost in the form devloop accepts
+        # on an issue (#968): not applied, and answered once on the issue, without a slot, as
+        # on a PR (#899); the issue goes on as planned below.
+        by = ', '.join(dict.fromkeys(r['by'] for r in item['found']))
+        actions.append(Action('command_malformed', item['number'],
+                              f'/devloop command not in its form by {by}'))
     for item in snapshot.supervised:
         # A supervisor command (#182). A retry of an issue's step, or the extension of the
         # budget envelope of an issue's refused step (#411), runs that step, and takes a free PR

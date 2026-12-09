@@ -666,7 +666,9 @@ Today these texts follow it:
   operator, of a `/devloop capacity` and of a `/devloop merge-budget` on the issue of the
   summary, with their titles ("Decision of the supervisor", "Decisione del supervisore"), why a
   command does not apply and how to resume, the grants of a round or of the budget, the
-  supervisor's closure of findings refused, the defaults accepted or decided, and the escalations to
+  supervisor's closure of findings refused, the defaults accepted or decided, the answer to a
+  command written almost in its form, on a PR or on an issue ([Commands almost in their
+  form](guide.md#commands-almost-in-their-form), #899, #968), and the escalations to
   the operator they write; the note on why a non-critical escalation stays with the operator, and
   the readiness check's escalation of its defaults to the supervisor; since #672 also the
   `prerequisite` escalations and why a missing prerequisite is not added as "blocked by"
