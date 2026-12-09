@@ -3421,7 +3421,8 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `P
    progetto (`<copia>`, la destinazione del link `current` dello `state_dir`, `readlink -f
    <state_dir>/current`), esegue la sonda di devloop: dopo il `SIGTERM` simula un turno di 30
    secondi, più lungo del `TimeoutStopSec` iniziale, e chiede a systemd il tempo fino alla sua
-   fine, come `devloop run`:
+   fine più un margine fisso di 5 secondi per l'uscita della sonda, come `devloop run` con il
+   suo margine di 600 (#985):
 
    ```bash
    systemd-run --unit=devloop-stop-probe-<progetto> --uid=<DEVLOOP_USER> \
@@ -3431,13 +3432,26 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `P
    journalctl -u devloop-stop-probe-<progetto> --no-pager -n 20
    ```
 
-   `systemctl stop` deve durare circa 30 secondi, non 5; il giornale dell'unità deve avere `probe:
-   SIGTERM; a simulated turn runs 30 more seconds`, la riga `stop: the stop timeout of the
-   service extended by …` e `probe: the simulated turn ended: exit 0`, e nessun `State
-   'stop-sigterm' timed out`. Uno stop di 5 secondi, o `Killing process … with signal SIGKILL`,
-   vuol dire che systemd non accetta l'estensione: lo si dice all'operatore, che decide fra il
-   ripiego della decisione 2 di #978 (il controllo di `TimeoutStopSec` in `check-host.sh` e
-   `devloop status`) e un `TimeoutStopSec` più alto. Un'unità rimasta (`systemctl status
+   L'esito atteso: `systemctl stop` dura circa 30 secondi, non 5, e l'unità si chiude con
+   `Deactivated successfully` (`Result=success`); il giornale dell'unità ha `probe: SIGTERM; a
+   simulated turn runs 30 more seconds, and the stop is asked to wait 5 seconds more for the exit
+   of the probe`, la riga `stop: the stop timeout of the service extended by … until the turns
+   running reach their limit plus 5 seconds` e `probe: the simulated turn ended: exit 0`, e
+   nessun `State 'stop-sigterm' timed out` né `SIGKILL`. Il giornale distingue i due esiti
+   sbagliati:
+
+   - **uno stop di circa 5 secondi**, il `TimeoutStopSec` dell'unità, con `Killing process …
+     with signal SIGKILL` e senza `probe: the simulated turn ended`, vuol dire che systemd non
+     accetta l'estensione: lo si dice all'operatore, che decide fra il ripiego della decisione 2
+     di #978 (il controllo di `TimeoutStopSec` in `check-host.sh` e `devloop status`) e un
+     `TimeoutStopSec` più alto;
+   - **uno stop di circa 30 secondi con il `SIGKILL` alla fine**, dopo la riga `stop: the stop
+     timeout of the service extended by …` (e spesso dopo `probe: the simulated turn ended: exit
+     0`), vuol dire che systemd ha accettato l'estensione e la sonda è uscita oltre il tempo
+     chiesto: è un difetto della sonda, da segnalare all'operatore con il giornale, non un
+     motivo per il ripiego né per un `TimeoutStopSec` più alto.
+
+   Un'unità rimasta (`systemctl status
    devloop-stop-probe-<progetto>`) si toglie con `systemctl reset-failed
    devloop-stop-probe-<progetto>`;
 

@@ -42,6 +42,9 @@ import time
 STOP_MARGIN_SECONDS = 600
 # How often the extender looks at the turns during a stop, and asks for more time.
 INTERVAL_SECONDS = 10
+# The time the probe asks for after the end of its simulated turn, for the exit of its process:
+# without it the probe exits just after the time asked, and systemd kills it (#985).
+PROBE_MARGIN_SECONDS = 5
 ENV = 'NOTIFY_SOCKET'
 
 
@@ -144,28 +147,32 @@ class StopExtender:
             self._thread = None
 
 
-def probe(seconds, *, log=print, environ=None, interval=1, poll=0.2):
+def probe(seconds, *, log=print, environ=None, interval=1, poll=0.2,
+          margin=PROBE_MARGIN_SECONDS, clock=time.monotonic, sleep=time.sleep, send=sd_notify):
     """The controlled proof of the extension on the host (#978, ``ops/host/migrate.md``): run
     in a transient unit with a short ``TimeoutStopSec`` and ``NotifyAccess=main``, it waits for
     ``SIGTERM``, then simulates a turn that ends ``seconds`` later, asking for the time to its
-    end as ``devloop run`` does, without margin, and exits 0 when it ends. A stop that lasts
-    about ``seconds`` and ends with ``Result=success`` proves that systemd accepts the
-    extension; one killed at ``TimeoutStopSec`` that it does not."""
+    end plus ``margin`` seconds for the exit of the probe, as ``devloop run`` does with its own
+    margin, and exits 0 when the turn ends. A stop that lasts about ``seconds`` and ends with
+    ``Result=success`` proves that systemd accepts the extension; one killed at
+    ``TimeoutStopSec`` that it does not."""
     stopping = threading.Event()
     previous = signal.signal(signal.SIGTERM, lambda signum, frame: stopping.set())
     try:
         log('probe: waiting for SIGTERM')
         while not stopping.is_set():
-            time.sleep(poll)
-        end = time.monotonic() + seconds
-        log(f'probe: SIGTERM; a simulated turn runs {seconds} more seconds')
-        extender = StopExtender(lambda started_by: [end] if time.monotonic() < end else [],
-                                notify_socket(environ), log=log, margin=0, interval=interval)
+            sleep(poll)
+        end = clock() + seconds
+        log(f'probe: SIGTERM; a simulated turn runs {seconds} more seconds, and the stop is '
+            f'asked to wait {margin} seconds more for the exit of the probe')
+        extender = StopExtender(lambda started_by: [end] if clock() < end else [],
+                                notify_socket(environ), log=log, margin=margin,
+                                interval=interval, send=send, clock=clock)
         extender.request()
         extender.start()
         try:
-            while time.monotonic() < end:
-                time.sleep(poll)
+            while clock() < end:
+                sleep(poll)
         finally:
             extender.close()
         log('probe: the simulated turn ended: exit 0')

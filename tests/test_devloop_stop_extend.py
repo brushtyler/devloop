@@ -374,8 +374,56 @@ class ProbeTests(unittest.TestCase):
             out, _ = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 0, out)
         self.assertTrue(message.startswith(EXTEND), message)
-        self.assertLessEqual(int(message[len(EXTEND):]), 2_000_000)
+        # The rest of the turn, plus the margin for the exit of the probe (#985).
+        self.assertGreater(int(message[len(EXTEND):]), 2_000_000)
+        self.assertLessEqual(int(message[len(EXTEND):]),
+                             (2 + stopextend.PROBE_MARGIN_SECONDS) * 1_000_000)
         self.assertIn('probe: the simulated turn ended: exit 0', out)
+
+    def simulated_probe(self, seconds):
+        """``probe(seconds)`` with a simulated clock and send: the first sleep is the SIGTERM;
+        during the turn the clock stands still until the extender has sent, then passes the end
+        of the turn. Returns the exit code, the messages sent and the log."""
+        clock = Clock(100.0)
+        sent, lines = [], []
+        sent_once = threading.Event()
+        signalled = []
+
+        def send(address, message):
+            sent.append((address, message))
+            sent_once.set()
+
+        def sleep(poll):
+            if not signalled:
+                signalled.append(clock())
+                signal.raise_signal(signal.SIGTERM)
+                return
+            self.assertTrue(sent_once.wait(10), 'the probe asked for no time')
+            clock.now += seconds + 10
+
+        code = stopextend.probe(seconds, log=lines.append,
+                                environ={'NOTIFY_SOCKET': '/run/notify'}, interval=0.01,
+                                clock=clock, sleep=sleep, send=send)
+        return code, sent, lines
+
+    def test_the_probe_asks_for_the_end_of_its_turn_plus_the_margin(self):
+        # #985: with margin=0 the probe asked for the exact end of the turn, exited a few
+        # milliseconds later, and systemd killed it even when it accepted the extension.
+        code, sent, lines = self.simulated_probe(30)
+        self.assertEqual(code, 0)
+        self.assertEqual(stopextend.PROBE_MARGIN_SECONDS, 5)
+        self.assertEqual(sent[0], ('/run/notify', f'{EXTEND}{(30 + 5) * 1_000_000}'))
+        self.assertIn('probe: the simulated turn ended: exit 0', lines)
+
+    def test_the_extension_message_of_the_probe_names_the_margin(self):
+        _, _, lines = self.simulated_probe(30)
+        self.assertIn('probe: SIGTERM; a simulated turn runs 30 more seconds, and the stop is '
+                      'asked to wait 5 seconds more for the exit of the probe', lines)
+        extended = [line for line in lines if line.startswith('stop: the stop timeout of the '
+                                                              'service extended by')]
+        self.assertEqual(len(extended), 1, lines)
+        self.assertIn('extended by 35 seconds', extended[0])
+        self.assertTrue(extended[0].endswith('reach their limit plus 5 seconds'), extended[0])
 
 
 class UnitTests(unittest.TestCase):
@@ -398,7 +446,15 @@ class UnitTests(unittest.TestCase):
                        'pin origin/main', 'check-host.sh', '-m devloop.stopextend probe 30',
                        '-p TimeoutStopSec=5', 'maintenance end', '**Rollback**'):
             self.assertIn(needle, section)
-        guide = (ROOT / 'docs/devloop/guide.md').read_text(encoding='utf-8')
+        # Point 5: the expected outcome with the margin of the probe, and the SIGKILL after an
+        # extension as a defect of the probe, not a refusal of systemd (#985).
+        margin = stopextend.PROBE_MARGIN_SECONDS
+        for needle in (f'margine fisso di {margin} secondi',
+                       f'reach their limit plus {margin} seconds', 'Deactivated successfully',
+                       'uno stop di circa 5 secondi', 'con il `SIGKILL` alla fine',
+                       'difetto della sonda'):
+            self.assertIn(needle, section)
+        guide =(ROOT / 'docs/devloop/guide.md').read_text(encoding='utf-8')
         start = guide.index('### Continuous loop')
         loop = guide[start:guide.index('\n### ', start + 1)]
         for needle in ('NotifyAccess=main', 'EXTEND_TIMEOUT_USEC', 'stop: no NOTIFY_SOCKET',
