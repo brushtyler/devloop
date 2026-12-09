@@ -616,7 +616,14 @@ coordinator in the mailbox.
   an expiry ([Temporary capacity limits](../guide.md#temporary-capacity-limits)), with
   `[delegations] capacity`. Each with the analysis of the causes in its reason.
 - The delegated merges, when the operator delegated them
-  ([Delegated merge](../guide.md#delegated-merge)).
+  ([Delegated merge](../guide.md#delegated-merge)). A pull request on the files of the trust
+  rule is yours only when it is faithful to a decision of the operator the issue cites (#944,
+  ADR 0013, point 1b): every reviewer of the quorum without `trust_policy` and the advisory
+  review `ok`, not `dubbi`. Write the decision it carries out in the reason of the command. The
+  files of the delegations and `devloop/supervision.py`, the "Trust policy" section of the
+  prompts, the paths of `operator_only_paths`, a pull request that approves an ADR, one whose
+  work restarted after a conclave and a merge against a negative verdict stay the operator's:
+  devloop refuses the command, so do not write it for them.
 - **An intended finding of the integrity check** (#820, [Intended integrity
   findings](../guide.md#intended-integrity-findings)): when the issue, a `/devloop approve` of the
   operator or an ADR on the base branch asks for the change it marks, you may withdraw it with

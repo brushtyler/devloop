@@ -62,6 +62,10 @@ def adr_entry(path=ADR, *blocks, removed=False, binary=False, added=False):
 
 
 PRECISION = f'- **Precisazione del 2026-11-21** ([commento]({LINK})): la delega del merge.\n'
+# A prompt with the "Trust policy" section (#944), and the same prompt changed outside it and in it.
+PROMPT = '# Prompt\n\nIntro.\n\n## Trust policy\n\nLa regola.\n\n## Verdict\n\nIl verdetto.\n'
+OUTSIDE = PROMPT.replace('Il verdetto.', 'Il verdetto, riformulato.')
+INSIDE = PROMPT.replace('La regola.', 'La regola, allentata.')
 
 
 class DelegationGH(NoticeGH):
@@ -69,11 +73,11 @@ class DelegationGH(NoticeGH):
     the test gives, with a passing CI, the comments of the issue of the decisions and of the
     summary issue in threads of their own, and the time GitHub gives each comment."""
 
-    def __init__(self, diff, clock):
+    def __init__(self, diff, clock, cfg=CFG):
         super().__init__()
         self.clock = clock
         approval = norm(raw_review())
-        approval['receipt'] = receipt(files=diff)
+        approval['receipt'] = receipt(files=diff, cfg=cfg)
         self.thread = []
         self.say('brushtyler', markdown.render_review(approval, header(REV_NAME)))
         self.details = [{'name': 'Unit Tests', 'bucket': 'pass', 'link': ''}]
@@ -118,10 +122,17 @@ class AdrWS(FakeWS):
         super().__init__(conflicts=())
         self.adr = []
         self.adr_reads = []
+        # ``diff_texts`` (#944): ``{path: (old, new)}``; by default the same text on both sides.
+        self.texts = {}
+        self.text_reads = []
 
     def diff_blocks(self, base, head, prefix):
         self.adr_reads.append((base, head, prefix))
         return [dict(entry) for entry in self.adr]
+
+    def diff_texts(self, base, head, path):
+        self.text_reads.append((base, head, path))
+        return self.texts.get(path, (PROMPT, PROMPT))
 
 
 class Case(unittest.TestCase):
@@ -131,7 +142,7 @@ class Case(unittest.TestCase):
         none) and a ledger, whose journal counts the delegated merges. ``before``: records
         of the thread written before that notice."""
         self.now = NOW
-        self.gh = DelegationGH(diff, lambda: self.now)
+        self.gh = DelegationGH(diff, lambda: self.now, cfg)
         for body in before:
             self.gh.say('brushtyler', body)
         self.ws = AdrWS()
@@ -355,27 +366,34 @@ class RefusalTests(Case):
         self.assertIn('dichiara azioni dell\'operatore (`operator_step`) che nessun utente '
                       'fidato ha confermato con `/devloop operator-step done`', self.text())
 
-    def test_a_change_of_the_trust_rule(self):
-        for path in ('ops/host/devloop/project.toml', 'devloop/prompts/review.md',
-                     'devloop/supervision.py', 'devloop/config.toml'):
+    def test_a_change_of_the_delegations_even_from_a_faithful_pr(self):
+        # ADR 0013, point 1b, limit 2: the files of the delegations and devloop/supervision.py
+        # stay excluded, with every reviewer `none` and the advisory review `ok`.
+        for path in (*supervision.DELEGATION_PATHS, 'devloop/supervision.py'):
             with self.subTest(path=path):
                 d = self.make(diff=(ADR, path))
                 self.merge()
-                self.assert_refused(d, f'la PR tocca la regola di fiducia o le deleghe: `{path}`')
+                self.assert_refused(d, f'la PR tocca le deleghe: `{path}`')
 
     def test_agents_md_and_claude_md_stay_the_operators(self):
+        # Instruction files of the agent CLIs: operator-only whatever the list says (limit 3).
         for path in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(path=path):
                 d = self.make(diff=(path,))
                 self.merge()
-                self.assert_refused(d, f'la PR tocca la regola di fiducia o le deleghe: `{path}`')
+                self.assert_refused(d, 'è `off`, non `auto`')
 
     def test_the_overlay_may_lengthen_the_rule(self):
+        # A path the overlay adds to the trust rule is one of it: only for a faithful PR.
         cfg = dataclasses.replace(ON, delegations=DelegationPolicy(
             merge=True, merge_trust_paths=('docs/devloop/',)))
+        d = self.make(cfg, diff=(ADR, 'docs/devloop/guide.md'), opinion='dubbi')
+        self.merge()
+        self.assert_refused(d, 'la PR tocca la regola di fiducia (`docs/devloop/guide.md`)')
         d = self.make(cfg, diff=(ADR, 'docs/devloop/guide.md'))
         self.merge()
-        self.assert_refused(d, '`docs/devloop/guide.md`')
+        self.apply(d)
+        self.assertEqual(self.gh.merged, [(100, SHA1)])
 
     def test_a_new_decision_in_an_adr(self):
         cases = {
@@ -501,6 +519,142 @@ class RefusalTests(Case):
         self.apply(d)
         self.assertEqual(self.gh.merged, [])
         self.assertIn('non aspetta il merge dell\'operatore (`operator_merge`)', self.text())
+
+
+class FaithfulTests(Case):
+    """#944, ADR 0013, point 1b, I (a): the paths of the trust rule only for a PR faithful to a
+    decision of the operator (each reviewer of the quorum `none` or `decision`, never
+    `trust_policy`, and the advisory review `ok`), with the five limits; a PR that approves an
+    ADR and a merge against a negative verdict stay the operator's."""
+
+    TRUST = ('devloop/policy.py', 'devloop/context.py', 'devloop/prompts/review.md',
+             'devloop/prompts/advisory.md', 'devloop/prompts/preflight.md',
+             'ops/host/devloop/project.toml')
+    # Without the sensitive paths of this project (`devloop/` at level 2), so that one reviewer
+    # makes the quorum, as for the other cases of this module.
+    FLAT = dataclasses.replace(ON, review_policy=dataclasses.replace(
+        ON.review_policy, sensitive_paths=(), sensitive_files=()))
+
+    def make(self, cfg=FLAT, **kwargs):
+        return super().make(cfg, **kwargs)
+
+    def test_a_faithful_pr_on_the_trust_rule_is_merged(self):
+        for path in self.TRUST:
+            with self.subTest(path=path):
+                d = self.make(diff=(ADR, path))
+                self.ws.texts[path] = (PROMPT, OUTSIDE)  # a change outside "Trust policy"
+                comment = self.merge()
+                self.apply(d)
+                self.assertEqual(self.gh.merged, [(100, SHA1)])
+                (merged,) = records(self.gh, 'merged')
+                self.assertEqual(merged['delegation']['comment'], comment)
+                self.assertEqual(self.decisions()[-1]['outcome'], 'merged')
+                self.assertEqual(self.decisions()[-1]['opinion'], 'ok')
+                # Only the prompts are read, to compare their "Trust policy" section.
+                self.assertEqual(self.ws.text_reads, [(self.ws.base, SHA1, path)]
+                                 if path in supervision.TRUST_POLICY_PROMPTS else [])
+
+    def test_a_reviewer_of_the_quorum_with_trust_policy(self):
+        path = 'devloop/policy.py'
+        record = norm(raw_review('needs_operator', human='la regola', reason='trust_policy'),
+                      round_no=2)
+        record['receipt'] = receipt(files=(ADR, path), cfg=self.FLAT)
+        d = self.make(diff=(ADR, path),
+                      before=[markdown.render_review(record, header(REV_NAME))])
+        self.merge()
+        self.assert_refused(d, 'un reviewer del quorum dichiara toccata la policy di fiducia '
+                               '(`trust_policy`)')
+
+    def test_an_advisory_review_other_than_ok(self):
+        path = 'devloop/policy.py'
+        for opinion, why in (
+                ('dubbi', 'la PR tocca la regola di fiducia (`devloop/policy.py`), che il merge '
+                          'delegato ammette solo per una PR fedele a una decisione '
+                          'dell\'operatore: la review consultiva di '
+                          f'`{SHA1[:12]}` ha parere `dubbi`, serve `ok`'),
+                ('contrario', 'ha parere `contrario`'),
+                (None, f'la review consultiva di `{SHA1[:12]}` manca')):
+            with self.subTest(opinion=opinion):
+                d = self.make(diff=(ADR, path), opinion=opinion)
+                self.merge()
+                self.assert_refused(d, why)
+
+    def test_limit_1_only_a_faithful_pr(self):
+        # Without the trust rule `dubbi` is enough (as before); with it, it is not.
+        d = self.make(diff=(ADR, 'x.py'), opinion='dubbi')
+        self.merge()
+        self.apply(d)
+        self.assertEqual(self.gh.merged, [(100, SHA1)])
+        d = self.make(diff=(ADR, 'x.py', 'devloop/context.py'), opinion='dubbi')
+        self.merge()
+        self.assert_refused(d, 'la PR tocca la regola di fiducia (`devloop/context.py`)')
+
+    def test_limit_2_the_delegations_and_supervision_py(self):
+        for path in ('devloop/supervision.py', 'devloop/config.py', 'devloop/config.toml',
+                     'devloop/dispatch_merge.py', 'devloop/dispatch_supervision.py'):
+            with self.subTest(path=path):
+                d = self.make(diff=(ADR, 'devloop/policy.py', path))
+                self.merge()
+                self.assert_refused(d, f'la PR tocca le deleghe: `{path}`')
+
+    def test_limit_3_operator_only_paths(self):
+        cfg = dataclasses.replace(self.FLAT, merge=dataclasses.replace(
+            ON.merge, operator_only_paths=(*ON.merge.operator_only_paths, 'devloop/policy.py')))
+        d = self.make(cfg, diff=(ADR, 'devloop/policy.py'))
+        self.merge()
+        self.assert_refused(d, 'è `off`, non `auto` (percorsi riservati all\'operatore')
+
+    def test_limit_4_after_a_conclave(self):
+        d = self.make(diff=(ADR, 'devloop/policy.py'))
+        d._human_merge = lambda pr: 4242
+        self.merge()
+        self.assert_refused(d, 'il lavoro della PR è ripartito dopo la decisione del conclave '
+                               '4242: il merge resta umano')
+
+    def test_limit_5_one_daily_cap(self):
+        d = self.make(diff=(ADR, 'devloop/policy.py'))
+        for i in range(10):
+            d.ledger.journal.delegated_merge(200 + i, 9000 + i, 'x', SHA2, 99)
+        self.merge()
+        self.apply(d)
+        self.assertEqual(self.gh.merged, [])
+        self.assertIn('oggi i merge delegati hanno già raggiunto il massimo giornaliero (10',
+                      self.text())
+
+    def test_the_trust_policy_section_stays_the_operators(self):
+        path = 'devloop/prompts/review.md'
+        for name, texts in (('a change in the section', (PROMPT, INSIDE)),
+                            ('the section removed', (PROMPT, OUTSIDE.split('## Trust')[0])),
+                            ('the file removed', (PROMPT, None))):
+            with self.subTest(case=name):
+                d = self.make(diff=(ADR, path))
+                self.ws.texts[path] = texts
+                self.merge()
+                self.assert_refused(d, 'la PR modifica la sezione «Trust policy» di '
+                                       f'`{path}`, la regola stessa: il suo merge resta '
+                                       'all\'operatore')
+
+    def test_a_pr_that_approves_an_adr(self):
+        new = 'docs/adr/0014-nuovo.md'
+        d = self.make(diff=(new, 'devloop/policy.py'),
+                      adr=[adr_entry(new, PRECISION, added=True)])
+        self.merge()
+        self.assert_refused(d, f'la PR aggiunge un ADR (`{new}`): approvarlo resta '
+                               'all\'operatore (ADR 0013, punto 1b)')
+
+    def test_a_negative_verdict(self):
+        # The latest review of the quorum on the head asks for the operator's decision: the
+        # round is not approved, and the merge against it stays the operator's.
+        path = 'devloop/policy.py'
+        d = self.make(diff=(ADR, path))
+        record = norm(raw_review('needs_operator', human='serve una scelta',
+                                 reason='decision'), round_no=2)
+        record['receipt'] = receipt(files=(ADR, path), cfg=self.FLAT)
+        self.gh.thread.insert(1, {'id': 1001, 'author': {'login': 'brushtyler'},
+                                  'body': markdown.render_review(record, header(REV_NAME)),
+                                  'created_at': None})
+        self.merge()
+        self.assert_refused(d, f'lo sha `{SHA1[:12]}` non è quello approvato dall\'ultimo round')
 
 
 class AuthorTests(Case):
@@ -922,12 +1076,34 @@ class UnitTests(unittest.TestCase):
         # The file that holds the list is in it.
         self.assertTrue(supervision.__file__.endswith('/devloop/supervision.py'))
         self.assertIn('devloop/supervision.py', supervision.TRUST_RULE_PATHS)
-        self.assertEqual(supervision.rule_paths(['x.py', 'docs/adr/a.md', 'AGENTS.md',
-                                                 'devloop/config.py', 'docs/x/y.md'],
-                                                ('docs/x/',)),
-                         ['AGENTS.md', 'devloop/config.py', 'docs/x/y.md'])
+        paths = ['x.py', 'docs/adr/a.md', 'AGENTS.md', 'devloop/config.py', 'docs/x/y.md',
+                 'devloop/supervision.py', 'devloop/policy.py']
+        # #944, ADR 0013, point 1b: the delegations and devloop/supervision.py never; the rest
+        # of the trust rule, with the overlay's additions, only for a faithful PR.
+        self.assertEqual(supervision.delegation_paths(paths),
+                         ['devloop/config.py', 'devloop/supervision.py'])
+        self.assertEqual(supervision.trust_rule_paths(paths, ('docs/x/',)),
+                         ['AGENTS.md', 'devloop/policy.py', 'docs/x/y.md'])
+        self.assertEqual(supervision.FAITHFUL_OPINION, 'ok')
+        self.assertTrue(set(supervision.TRUST_POLICY_PROMPTS) <= set(supervision.TRUST_RULE_PATHS))
         self.assertEqual(supervision.adr_paths(['docs/adr/a.md', 'docs/adrx.md']),
                          ['docs/adr/a.md'])
+
+    def test_the_trust_policy_section(self):
+        section = supervision.trust_policy_section
+        self.assertEqual(section(PROMPT), '## Trust policy\n\nLa regola.\n\n')
+        self.assertEqual(section(OUTSIDE), section(PROMPT))
+        self.assertNotEqual(section(INSIDE), section(PROMPT))
+        self.assertEqual(section('## Trust policy\nfino in fondo\n'),
+                         '## Trust policy\nfino in fondo\n')
+        self.assertIsNone(section('# Prompt\n### Trust policy\n'))
+        self.assertIsNone(section(None))
+        # The section of the real prompts is found.
+        from devloop.context import PROMPT_DIR
+        root = PROMPT_DIR.parents[1]
+        for path in supervision.TRUST_POLICY_PROMPTS:
+            text = root.joinpath(path).read_text(encoding='utf-8')
+            self.assertIn('trust', section(text).lower(), path)
 
     def test_the_links_of_an_adr_block(self):
         repo = 'o/r'
@@ -1006,6 +1182,23 @@ class DiffBlocksTests(unittest.TestCase):
         # added lines of plain text.
         self.assertEqual(len(problems), 7)
         self.assertEqual(blocks, [])
+
+    def test_the_texts_of_a_path_at_the_merge_base_and_at_the_head(self):
+        # #944: read from the merge base, so that a change of the base after the fork is not
+        # taken for one of the PR.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            self.git('init', '-q', '-b', 'main', str(repo), cwd=tmp)
+            self.commit(repo, 'root', write=[('p.md', 'uno\n'), ('gone.md', 'g\n')])
+            self.git('checkout', '-q', '-b', 'pr', cwd=repo)
+            head = self.commit(repo, 'pr', write=[('p.md', 'due\n'), ('new.md', 'n\n')],
+                               remove=['gone.md'])
+            self.git('checkout', '-q', 'main', cwd=repo)
+            base = self.commit(repo, 'main moves', write=[('p.md', 'tre\n')])
+            ws = Workspace(repo, '.state', 'main')
+            self.assertEqual(ws.diff_texts(base, head, 'p.md'), ('uno\n', 'due\n'))
+            self.assertEqual(ws.diff_texts(base, head, 'gone.md'), ('g\n', None))
+            self.assertEqual(ws.diff_texts(base, head, 'new.md'), (None, 'n\n'))
 
 
 class DocsTests(unittest.TestCase):
