@@ -14207,6 +14207,44 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
                 self.assertIn('per te\n', outputs[1])
                 self.assertTrue((self.box / f'to-{role}/done' / mine.name).exists())
 
+    def test_the_reader_works_with_only_the_permissions_of_its_acls(self):
+        # #955: the reader has only the ACLs of operator_reader_acls (ops/lib.sh): --x on
+        # COORDINATION_DIR, rwx on to-operator/ and -wx on to-operator/done/. The same bits on
+        # the owner of the temporary mailbox give the script the reader's effective permissions:
+        # list, show and done must not need to read COORDINATION_DIR nor to-operator/done/.
+        reader = 'opsdry-reader'
+        (self.box / 'operator-reader').write_text(f'{reader}\n')
+        message = self.write('to-operator', '20261127T090000Z-a1b2c3.txt',
+                             'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
+        operator = self.box / 'to-operator'
+        modes = ((self.box, 0o100), (operator, 0o700), (operator / 'done', 0o300))
+        self.addCleanup(lambda: [path.chmod(0o3770 if path == self.box else 0o2770)
+                                 for path, _ in reversed(modes)])
+        for path, mode in modes:
+            path.chmod(mode)
+        done = self.mailbox(reader, 'list')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f'{message.name}  proprietario {ME}  ', done.stdout)
+        done = self.mailbox(reader, 'show', message.name)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('una scelta\n', done.stdout)
+        self.assertTrue(message.exists())
+        done = self.mailbox(reader, 'done', message.name)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('spostato in to-operator/done/', done.stdout)
+        self.assertFalse(message.exists())
+        # The same message again in done/ is refused, as before: the check on the name reads
+        # done/ only by name, which -wx allows.
+        again = self.write('to-operator', message.name, 'di nuovo\n')
+        done = self.mailbox(reader, 'done', again.name)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('esiste già', done.stderr)
+        self.assertTrue(again.exists())
+        for path, _ in reversed(modes):
+            path.chmod(0o3770 if path == self.box else 0o2770)
+        self.assertEqual((operator / 'done' / message.name).read_text(),
+                         'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
+
     def test_the_reader_of_the_overlay_reads_and_archives_to_operator(self):
         # #955 (ADR 0013, point 8): the user that setup-supervisor.sh publishes in the mailbox
         # from [mailbox] operator_reader of the overlay reads and archives to-operator/ with

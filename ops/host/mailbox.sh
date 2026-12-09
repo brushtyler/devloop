@@ -255,17 +255,24 @@ def fail(message):
     raise Refused(message)
 
 
-def opendir(name, parent=None, label=None):
-    """La directory NAME (in PARENT), senza seguire un link, di root o di chi esegue."""
+def opendir(name, parent=None, label=None, path=False):
+    """La directory NAME (in PARENT), senza seguire un link, di root o di chi esegue. Con PATH
+    un descrittore O_PATH, per una directory che si attraversa o in cui si sposta un file per
+    nome, senza elencarla: basta il permesso x, come all'utente lettore di to-operator/ (#955)
+    su COORDINATION_DIR (--x) e su to-operator/done/ (-wx)."""
     label = label or name
+    mode = os.O_PATH if path else os.O_RDONLY
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW, dir_fd=parent)
+        fd = os.open(name, mode | os.O_DIRECTORY | NOFOLLOW, dir_fd=parent)
     except OSError as exc:
         fail(f'{label} non si apre come directory ({exc.strerror})')
-    owner = os.fstat(fd).st_uid
-    if owner not in (0, os.geteuid()):
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
         os.close(fd)
-        fail(f'{label} è di {user(owner)}, non di root: niente fatto')
+        fail(f'{label} non si apre come directory (non è una directory)')
+    if st.st_uid not in (0, os.geteuid()):
+        os.close(fd)
+        fail(f'{label} è di {user(st.st_uid)}, non di root: niente fatto')
     return fd
 
 
@@ -282,7 +289,7 @@ def when(st):
 
 
 def box_fd(box):
-    root = opendir(ROOT, label=ROOT)
+    root = opendir(ROOT, label=ROOT, path=True)
     fd = opendir(box, root, f'{ROOT}/{box}')
     os.close(root)
     return fd
@@ -328,7 +335,7 @@ def read_message(fd, name, box):
 
 
 def move_done(fd, name, box):
-    done = opendir('done', fd, f'{box}/done')
+    done = opendir('done', fd, f'{box}/done', path=True)
     try:
         os.stat(name, dir_fd=done, follow_symlinks=False)
     except FileNotFoundError:
