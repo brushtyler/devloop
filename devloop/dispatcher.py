@@ -2369,8 +2369,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         + (', but its CI passed: host_tests' if ci else '')
                         if holds else f'may start again: {self.cfg.base_branch} moved '
                         f'past {wait["base"][:12]}'))
+        malformed = []
+        supervised = self._supervised_items(prs, ready, relabeled, malformed)
         return Snapshot(prs=prs, ready_issues=ready, working_issues=working, base_waits=waits,
-                        supervised=self._supervised_items(prs, ready, relabeled),
+                        supervised=supervised, malformed_issues=malformed,
                         conclaves=self._conclave_items(prs),
                         advisories=self._advisory_items(prs))
 
@@ -2465,12 +2467,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  f'{expected}')
         return '', list(items)
 
-    def _supervised_items(self, prs, ready=(), relabeled=None):
+    def _supervised_items(self, prs, ready=(), relabeled=None, malformed=None):
         """The issues and PRs in ``agent:needs-supervisor``, not in ``agent:needs-operator``,
         with a supervisor command to apply (#182), and those in ``agent:needs-operator`` with a
         command of a trusted user (#321); either may be a command only to answer
         (``_supervisor_view``). An extension of the budget envelope recorded in the journal and
         not yet traced (``_pending_extension``, #411) is the command of its item.
+
+        The commands almost in their form on the threads read here are kept too (#899): on a
+        PR of ``prs``, in its ``malformed_commands``; on an issue (#968), appended to the list
+        ``malformed``, when given, as ``{number, found}`` (``_malformed_commands``).
 
         So is, with ``relabeled`` true, a command whose escalation to the operator lost its
         labels by hand before the tick (#915, ``_relabeled_command``): of the PRs, as the
@@ -2497,6 +2503,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 # supervisor: a command written there almost in its form is answered all the
                 # same (#899), from the comments read here, and nothing else of it is applied.
                 held[number].malformed_commands = self._malformed_commands(comments)
+            elif not is_pr and malformed is not None:
+                # So is one written on an issue waiting for the supervisor or the operator
+                # (#968), such as a ``/devloop decide:``, with the commands of an issue.
+                found_here = self._malformed_commands(comments, issue=True)
+                if found_here:
+                    malformed.append({'number': number, 'found': found_here})
             # An extension of the budget envelope whose records a stopped or failed run did not
             # write (#411) is the command to complete, whatever command is the latest now and
             # wherever the item is; ``trace_only`` when its step does not resume from it.

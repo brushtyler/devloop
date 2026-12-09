@@ -24,7 +24,10 @@ from test_devloop_merge import AUTO, SUPERVISOR_LOGIN, records
 import test_devloop_journal as journal_tests
 import test_devloop_operator_step as operator_step_tests
 from test_devloop_operator_step import DONE, OPERATOR, READY, STEP
+from test_devloop_preflight import checked, gap
 from test_devloop_quorum import Quorum
+import test_devloop_supervision as supervision_tests
+from test_devloop_supervision import PREFLIGHT_AUTO, READY as ISSUE_READY, SUPER
 
 ANSWER = 'command_malformed'
 TURN = 'turn-3-0a1b2c3d'
@@ -456,6 +459,95 @@ class ReplayTests(Case):
         # Nothing else of the PR moved: it stays with the operator.
         self.assertEqual(self.gh.labels[100], {OPERATOR})
         self.assertEqual(len(escalations(self.gh)), 1)
+
+
+class IssueTests(supervision_tests.Case):
+    """#968: a command almost in its form written on an issue that waits for the supervisor or
+    the operator is answered there too, once, and applies nothing; as on a PR (#899)."""
+
+    def blocked(self):
+        # Issue #7 blocked by its readiness check: a ``preflight_default`` escalation.
+        d = self.make(PREFLIGHT_AUTO, checked(False, [gap('default_available', 'JSON')]),
+                      has_pr=False)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY, SUPER})
+        return d
+
+    def answers(self):
+        return self.gh.records(7, markdown.COMMAND_MALFORMED)
+
+    def test_a_decide_with_a_colon_is_answered_once_and_a_decide_in_its_form_applied(self):
+        # The case of issues #949, #937, #938 and #960: `/devloop decide:` by the supervisor.
+        d = self.blocked()
+        self.gh.command(7, '/devloop decide: Formato: YAML invece di JSON.')
+        wrong = self.gh.threads[7][-1]['id']
+        self.assertEqual(self.tick(d), [(ANSWER, 7)])
+        self.assertEqual(self.answers(), [{'comments': [wrong]}])
+        body = self.gh.threads[7][-1]['body']
+        self.assertIn(f'- il commento {wrong} di `{supervision_tests.SUPERVISOR_LOGIN}`: la '
+                      'forma è `/devloop decide <text>`', body)
+        self.assertIn('Non è stato applicato niente', body)
+        # Nothing was applied: the issue stays with the supervisor, without a decision.
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY, SUPER})
+        self.assertEqual(self.decisions(7), [])
+        # Answered once.
+        for _ in range(2):
+            self.assertEqual(self.tick(d), [])
+        self.assertEqual(len(self.answers()), 1)
+        # The command in its form is applied, and gets no such answer.
+        self.gh.command(7, supervision_tests.DECISION)
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'decided')
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY})
+        self.assertEqual(self.answers(), [{'comments': [wrong]}])
+
+    def test_a_decide_in_its_form_is_not_answered(self):
+        d = self.blocked()
+        self.gh.command(7, supervision_tests.DECISION)
+        self.assertEqual(d.snapshot().malformed_issues, [])
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'decided')
+        self.assertEqual(self.answers(), [])
+
+    def test_a_comment_of_an_author_not_trusted_is_not_answered(self):
+        d = self.blocked()
+        self.gh.command(7, '/devloop decide: Formato: YAML.', login='stranger')
+        self.assertEqual(d.snapshot().malformed_issues, [])
+        self.assertEqual(self.tick(d), [])
+        self.assertEqual(self.answers(), [])
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY, SUPER})
+
+    def test_a_trusted_user_is_answered_with_the_commands_of_an_issue(self):
+        d = self.blocked()
+        self.gh.say(7, 'brushtyler', '/devloop accept-defaults: vanno bene')
+        first = self.gh.threads[7][-1]['id']
+        self.gh.say(7, 'brushtyler', '/devloop recheck: di nuovo')
+        second = self.gh.threads[7][-1]['id']
+        # A command of a PR only is no command of an issue: not answered here.
+        self.gh.say(7, 'brushtyler', '/devloop fix: correggi x')
+        self.assertEqual(d.snapshot().malformed_issues, [{'number': 7, 'found': [
+            {'comment': first, 'by': 'brushtyler', 'form': '/devloop accept-defaults'},
+            {'comment': second, 'by': 'brushtyler', 'form': '/devloop recheck'}]}])
+        self.assertEqual(self.tick(d), [(ANSWER, 7)])
+        self.assertEqual(self.answers(), [{'comments': [first, second]}])
+        self.assertEqual(self.gh.labels[7], {ISSUE_READY, SUPER})
+
+    def test_the_forms_of_an_issue(self):
+        user, supervisor = commandform.issue_forms(), commandform.issue_forms(supervisor=True)
+        for body, form in {'/devloop retry: ancora': '/devloop retry',
+                           '/devloop decide: x': '/devloop decide <text>',
+                           '/devloop escalate, serve': '/devloop escalate <reason>',
+                           '/devloop recheck ora': '/devloop recheck'}.items():
+            with self.subTest(body=body):
+                self.assertEqual(commandform.near_miss(body, user), form)
+        for body in ('/devloop recheck', '/devloop decide x', '/devloop retry',
+                     '/devloop fix: x', '/devloop rereview: x', '/devloop hold'):
+            with self.subTest(body=body):
+                self.assertIsNone(commandform.near_miss(body, user))
+        # The supervisor asks for no new readiness check.
+        self.assertEqual(commandform.near_miss('/devloop decide: x', supervisor),
+                         '/devloop decide <text>')
+        self.assertIsNone(commandform.near_miss('/devloop recheck ora', supervisor))
 
 
 if __name__ == '__main__':

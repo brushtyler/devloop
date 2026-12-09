@@ -28,7 +28,7 @@ from .operatorstep import declared as declared_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import REWRITTEN as OPERATOR_STEP_REWRITTEN
 from .commandform import forms as command_forms
-from .commandform import near_miss, reconcile_parts
+from .commandform import issue_forms, near_miss, reconcile_parts
 from .markdown import (COMMAND_MALFORMED, FIX_IGNORED, carries_record, operator_retry_text,
                        preflight_resume, read_marker, render_command_malformed,
                        render_escalation, render_fix_ignored, render_supervision, resume_text)
@@ -3071,7 +3071,7 @@ class SupervisionMixin:
                 and not login.endswith('[bot]')
                 and login not in self._devloop_logins())
 
-    def _malformed_commands(self, comments):
+    def _malformed_commands(self, comments, issue=False):
         """The comments of ``comments`` whose first line almost writes a command of a PR in
         the form devloop accepts (#899, ``commandform.near_miss``), such as ``/devloop
         operator-step done: …``, ``/devloop fix: …``, ``/devloop veto: …`` or ``/devloop hold``
@@ -3081,7 +3081,9 @@ class SupervisionMixin:
         in person (``_confirms_operator_step``), with its commands, and of the supervisor's
         identity, with its own (``commandform.forms``: its ``/devloop rereview <reason>``,
         #491), never devloop's records nor native reviews. Nothing here is applied: the
-        commands keep the forms they accept, and who may write them."""
+        commands keep the forms they accept, and who may write them. With ``issue``,
+        ``comments`` are an issue's, and the commands those of an issue (#968,
+        ``commandform.issue_forms``), such as ``/devloop decide: …``."""
         answered = {i for _, record in self._dispatcher_records(comments, COMMAND_MALFORMED)
                     for i in record['comments']}
         supervisor = self._supervisor_login()
@@ -3094,9 +3096,10 @@ class SupervisionMixin:
                     or ident in answered or carries_record(body)):
                 continue
             if supervisor and login == supervisor:
-                commands = command_forms(supervisor=True, merge_auto=auto)
+                commands = (issue_forms(supervisor=True) if issue
+                            else command_forms(supervisor=True, merge_auto=auto))
             elif self._confirms_operator_step(login):
-                commands = command_forms(merge_auto=auto)
+                commands = issue_forms() if issue else command_forms(merge_auto=auto)
             else:
                 continue
             form = near_miss(body, commands)
@@ -3125,12 +3128,17 @@ class SupervisionMixin:
         accepts (#899, ``_malformed_commands``): a dispatcher comment with a
         ``command-malformed`` record that names their comments, with the form accepted and
         why nothing was applied. The thread is read again first: commands answered meanwhile
-        are not answered again."""
-        found = self._malformed_commands(self._pr_thread(pr.number))
+        are not answered again. ``pr`` is the number of an issue for an issue's (#968)."""
+        if isinstance(pr, int):
+            number = pr
+            found = self._malformed_commands(self.gh.issue_comments(number), issue=True)
+        else:
+            number = pr.number
+            found = self._malformed_commands(self._pr_thread(number))
         if not found:
             self.log('  the commands not in their form were answered since the snapshot')
             return
-        self.gh.comment(pr.number, render_command_malformed(found, language=self.cfg.language))
+        self.gh.comment(number, render_command_malformed(found, language=self.cfg.language))
         self.log(f'  answered {len(found)} commands not in their form: '
                  + ', '.join(f'comment {f["comment"]} of {f["by"]}' for f in found))
 
