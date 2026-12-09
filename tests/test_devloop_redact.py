@@ -3,7 +3,7 @@
 The substitution of the paths, users and key files with the names of the parameters, longest
 path first; the map of ops with the runtime values of the dispatcher prevailing; the clients of
 ``apps.Identities`` that redact every write before the outbox; and the last check of the role
-scripts (``scripts/supervisor-token.py``, ``scripts/coordinator-token.py``), which refuse a text
+scripts (``scripts/supervisor-token.py``, ``scripts/control-plane-token.py``), which refuse a text
 with a path of the host unless ``--allow-host-details``, logged.
 """
 
@@ -700,7 +700,8 @@ class PublicationCheckTests(unittest.TestCase):
 
 
 class TokenScriptTests(unittest.TestCase):
-    """Both role scripts refuse, before reading any key, a text with a detail of the host."""
+    """The supervisor's script refuses, before reading any key, a text with a detail of the
+    host (the coordinator's, which did the same, is retired with #966)."""
 
     def setUp(self):
         self.state = Path(tempfile.mkdtemp())
@@ -717,7 +718,7 @@ class TokenScriptTests(unittest.TestCase):
         os.environ.pop('GH_REPO', None)
 
     def test_refused_before_any_key_is_read(self):
-        for name in ('supervisor-token', 'coordinator-token'):
+        for name in ('supervisor-token',):
             module = script(name)
             with self.subTest(script=name), \
                     mock.patch.object(module, 'find_key') as find, \
@@ -734,7 +735,7 @@ class TokenScriptTests(unittest.TestCase):
     def test_the_fields_of_gh_api_are_read(self):
         # R1-2: a body that gh api loads from a file or from standard input is checked, and
         # standard input, once read, reaches the command.
-        for name in ('supervisor-token', 'coordinator-token'):
+        for name in ('supervisor-token',):
             module = script(name)
             with self.subTest(script=name), \
                     mock.patch.object(module, 'find_key') as find, \
@@ -767,7 +768,7 @@ class TokenScriptTests(unittest.TestCase):
                 self.assertEqual((seen['command'], seen['input']), (command, '$STATE_DIR/run.log'))
 
     def test_published_anyway_with_the_option_logged(self):
-        for name in ('supervisor-token', 'coordinator-token'):
+        for name in ('supervisor-token',):
             module = script(name)
             configured = SimpleNamespace(app_id=7, slug='acme-x')
             cfg = SimpleNamespace(repo='brushtyler/ssdlc', app_key_dir=str(self.state),

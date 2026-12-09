@@ -869,7 +869,7 @@ of ADR 0002):
 
 1. the supervisor opens an issue (a problem seen in the logs, an improvement) and adds
    `agent:needs-coordinator`, not `agent:ready`. The label wakes the coordinator
-   (`ops/host/coordinator-wait.sh`), as `agent:needs-operator` does; `devloop setup` creates it
+   (`ops/host/role-wait.sh --role coordinator`), as `agent:needs-operator` does; `devloop setup` creates it
    with the other `agent:*` labels;
 2. the coordinator reads the issue and, if it approves it, writes a comment whose first line
    after the attribution header is `/devloop authorize`, or `/devloop authorize priority:<p>`
@@ -3097,9 +3097,10 @@ them, and this guide does not repeat them: it describes how devloop applies them
 in `[roles]` of the configuration ([reference](reference.md#configuration)).
 
 The agents of the roles that devloop does not run have a runbook each, valid for any CLI, with
-their inputs, privileges, tasks and prohibitions: the [supervisor](roles/supervisor.md), the
-[coordinator](roles/coordinator.md) and the [agent of the host](roles/host.md).
-`ops/host/start-role.sh`, with the role (`supervisor`, `coordinator` or `host`), starts its
+their inputs, privileges, tasks and prohibitions: the [supervisor](roles/supervisor.md) and the
+[agent of the host](roles/host.md); the coordinator's, with its token script, its manifest and
+its setup, is retired with the role (ADR 0013, step 5, #966).
+`ops/host/start-role.sh`, with the role (`supervisor` or `host`), starts its
 session in tmux, as
 the role's user, with the CLI and the model of `[roles.supervisor]` or `[roles.coordinator]`
 (for `host`, those the operator chooses at launch) and the runbook as its first message
@@ -3148,25 +3149,21 @@ on:
   `to-operator/`, in its journal and with `devloop notify`, as for a stopped coordinator). They
   do not read the overlay, which holds the secrets of the project: they read the two flags in
   `events/roles` of the `state_dir` (such as `supervisor=on coordinator=off`), which `devloop run`
-  writes at its start and `setup-supervisor.sh` or `setup-coordinator.sh` write when they
-  install them. A file missing or that cannot be read is an error of the installation, never
+  writes at its start and `setup-supervisor.sh` writes when it installs them. A file missing or that cannot be read is an error of the installation, never
   roles turned off: the watchdog fails (and says so in the mailboxes of the roles turned on at
   its last check, or in `to-operator/`), and the sentinel stops. `setup-supervisor.sh` installs
-  them, and updates their copies, also for the supervisor alone, without the coordinator's app
-  nor its user; `check-host.sh` checks them whenever the supervisor is turned on, the project
-  has the coordinator, or their instance is installed;
+  them, and updates their copies, for the supervisor alone; `check-host.sh` checks them whenever
+  the supervisor is turned on or their instance is installed;
 - the **rest** of a role turned off holds no work in `devloop run`, and stays where it is: its
   file is not removed;
-- `ops/host/start-role.sh coordinator` starts nothing without `[roles.coordinator]`, even with
-  `[apps.coordinator]`; the first message of the supervisor's session says that the coordinator
-  is off;
-- `ops/host/check-host.sh` skips the checks of a coordinator turned off whose app stays
-  configured (its user, key, clone, sudoers, ACLs, the permissions of its app and its session),
-  and says only that the app stays configured; a coordinator turned on without its session open
-  is an error. The files of the role stay, to turn it on again.
+- the coordinator is retired (ADR 0013, step 5, #938, #966): `ops/host/start-role.sh` does not
+  start it, its setup, wrapper, sudoers, token script, manifest and runbook are gone, and
+  `ops/host/check-host.sh` only checks that the overlay declares neither `[apps.coordinator]`
+  nor `[roles.coordinator]`, which stop devloop; the first message of the supervisor's session
+  says that the coordinator is off.
 
-To change the setup, stop the service, change the overlay, run `setup-supervisor.sh` (or
-`setup-coordinator.sh`, to turn the coordinator on) so that the flags follow it, then start the
+To change the setup, stop the service, change the overlay, run `setup-supervisor.sh` so that
+the flags follow it, then start the
 service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md#ruoli-accesi-per-progetto-751)).
 A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
 next start of `devloop run` or the next setup.
@@ -3970,10 +3967,8 @@ the operator open and close it (#706; [ADR 0002, precision of
 step zero and last step of each section that stops the service or touches what the roles use
 ([ops/host/migrate.md, "Ogni cambio con un passo
 sull'host"](../../ops/host/migrate.md#ogni-cambio-con-un-passo-sullhost)). While it is on, the
-supervisor neither starts, stops or restarts the service nor pins; the coordinator does not
-diagnose the stopped service, and at the end, or at the expiry, checks the outcome and tells
-the operator ([supervisor](roles/supervisor.md#maintenance-of-the-host),
-[coordinator](roles/coordinator.md#maintenance-of-the-host)).
+supervisor neither starts, stops or restarts the service nor pins
+([supervisor](roles/supervisor.md#maintenance-of-the-host)).
 
 ### Continuous mode
 

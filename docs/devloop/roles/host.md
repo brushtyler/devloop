@@ -38,8 +38,8 @@ conversation of the session before: it starts here, from the operator's instruct
 (`COORDINATION_DIR` of `ops/params.env`, default `/var/lib/devloop-coordination`, on the host of
 this repository `/var/lib/devloop-coordination-devloop` since #563) holds output
 of agents: never read its messages. You prepare it only through the procedures:
-`setup-supervisor.sh` and `setup-coordinator.sh` make the group `devloop-roles` (with `PROJECT`,
-`devloop-roles-<project>`), with the supervisor and the coordinator of the project in it, and its
+`setup-supervisor.sh` makes the group `devloop-roles` (with `PROJECT`,
+`devloop-roles-<project>`), with the supervisor of the project in it, and its
 directories, and `check-host.sh` verifies them.
 
 When the operator explicitly asks you, in this session, to leave a note in a mailbox, you write

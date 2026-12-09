@@ -313,7 +313,7 @@ class EquivalenceTests(unittest.TestCase):
                              before([path]), path)
         self.assertEqual(localtests.select_modules(files, modules, self.after.tests),
                          before(files))
-        for path in ('ops/host/check-host.sh', 'docs/devloop/roles/coordinator.md'):
+        for path in ('ops/host/check-host.sh', 'docs/devloop/roles/supervisor.md'):
             self.assertIn('test_ops.py',
                           localtests.select_modules([path], modules, self.after.tests))
         self.assertEqual(localtests.module_command(modules), old.module_command(modules))

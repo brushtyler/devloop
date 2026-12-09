@@ -603,8 +603,7 @@ class LabelTests(unittest.TestCase):
 
 class DocsTests(unittest.TestCase):
     def test_the_guide_and_the_runbooks_describe_the_authorization(self):
-        for path in ('docs/devloop/guide.md', 'docs/devloop/roles/coordinator.md',
-                     'docs/devloop/roles/supervisor.md'):
+        for path in ('docs/devloop/guide.md', 'docs/devloop/roles/supervisor.md'):
             with self.subTest(path=path):
                 text = ' '.join((ROOT / path).read_text(encoding='utf-8').split())
                 for phrase in ('/devloop authorize', NEEDS, '#607'):

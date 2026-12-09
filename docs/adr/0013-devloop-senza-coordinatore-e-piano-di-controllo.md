@@ -51,7 +51,7 @@ Questo ADR modifica la tabella dei ruoli e il modello a quattro ruoli dell'[ADR 
 **Dismissione.**
 
 1. Subito, `devloop role disable` del coordinatore in ogni progetto: un passo sull'host, senza codice.
-2. Poi un'issue toglie dal codice `[roles.coordinator]`, il suo perimetro, `/devloop authorize`, `agent:needs-coordinator`, `scripts/coordinator-token.py`, runbook, script e unità del ruolo, con una sezione di `ops/host/migrate.md`.
+2. Poi un'issue toglie dal codice `[roles.coordinator]`, il suo perimetro, `/devloop authorize`, `agent:needs-coordinator`, lo script del token del coordinatore, runbook, script e unità del ruolo, con una sezione di `ops/host/migrate.md`.
 3. L'app del coordinatore la cancella l'operatore.
 
 ### 1b. Le PR che attuano fedelmente decisioni dell'operatore

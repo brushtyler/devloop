@@ -245,7 +245,7 @@ Le issue di attuazione, in ordine; ciascuna cita la sezione di questo ADR su `ma
 
 - **#784** non si attua nella sua forma di oggi (`/devloop reviewers set|clear`): diventa P12-3, con la grammatica e le regole decise qui. L'operatore ne aggiorna il testo, o la chiude a favore di una nuova che citi questo ADR.
 - **La tabella della guida** («Choose who works on an issue or a PR») ha una riga per ruolo, compresi supervisore, coordinatore e agent dell'host con `devloop role switch`, e le colonne: agent ammessi (chiave di configurazione), scelta per issue o PR (comando e label), default a runtime (comando), chi può scegliere, quando vale, vincoli. Nasce con P12-1 e ogni passo successivo ne aggiorna la sua riga.
-- I runbook del [supervisore](../devloop/roles/supervisor.md) e del [coordinatore](../devloop/roles/coordinator.md) si aggiornano nel passo che cambia ciò che possono fare (P12-2 per la label e il comando dell'implementer, P12-3 per i reviewer).
+- I runbook del [supervisore](../devloop/roles/supervisor.md) e del [coordinatore](https://github.com/brushtyler/devloop/blob/04da87026697e25815fb60d0d90dd152cdee42f2/docs/devloop/roles/coordinator.md) si aggiornano nel passo che cambia ciò che possono fare (P12-2 per la label e il comando dell'implementer, P12-3 per i reviewer).
 - Nessun passo richiede un passo dell'host salvo, se l'attuazione lo sceglie, una chiave nuova dell'overlay (P12-7 o la delega di D8 (c)): in quel caso la sua PR lo dichiara con una sezione di `ops/host/migrate.md`.
 
 ## 4. Decisioni riservate all'operatore

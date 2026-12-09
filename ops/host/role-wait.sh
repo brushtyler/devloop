@@ -3,7 +3,7 @@
 # 6), generalizzazione della sveglia del coordinatore (#543): aspetta, come utente del ruolo,
 # finché succede qualcosa che lo riguarda, lo stampa ed esce. La sessione del ruolo la avvia come
 # comando in background, legge le righe quando esce, agisce e la riavvia
-# (docs/devloop/roles/supervisor.md, docs/devloop/roles/coordinator.md).
+# (docs/devloop/roles/supervisor.md; il runbook del coordinatore è ritirato, ADR 0013, passo 5).
 #
 #   role-wait.sh --role supervisor|coordinator [--period SECONDI] [--params FILE] [--rest]
 #
@@ -69,8 +69,8 @@
 #   lo rimuove;
 # - un evento del flusso degli eventi del progetto (#683): la directory events/ dello state_dir,
 #   che devloop run scrive a ogni lettura di GitHub, con le righe di devloop watch, e che il
-#   ruolo legge come sé stesso, con l'ACL di sola lettura di setup-supervisor.sh o
-#   setup-coordinator.sh, ogni STREAM_POLL secondi. Il cursore, il numero dell'ultimo evento
+#   ruolo legge come sé stesso, con l'ACL di sola lettura di setup-supervisor.sh, ogni
+#   STREAM_POLL secondi. Il cursore, il numero dell'ultimo evento
 #   letto, è nello stato del ruolo, uno per progetto: un ruolo non consuma gli eventi dell'altro,
 #   né un progetto quelli di un altro progetto dello stesso utente. Il supervisore si sveglia su
 #   ogni evento. Il coordinatore solo sui suoi: la label agent:needs-operator aggiunta, la label
@@ -116,8 +116,7 @@
 # dal suo stato, in ~/.local/state/devloop-<ruolo>-wait/<progetto>/ dell'utente del ruolo
 # (_default senza PROJECT): il cursore del flusso, le righe di run.log già viste, l'ultimo stato
 # del servizio, l'episodio del flusso fermo e l'ultimo cambio della manutenzione. Va eseguito come l'utente del ruolo, dalla copia di
-# root che setup-supervisor.sh (SUPERVISOR_OPS_DIR) o setup-coordinator.sh (COORDINATOR_OPS_DIR)
-# installa, con i suoi parametri.
+# root che setup-supervisor.sh (SUPERVISOR_OPS_DIR) installa, con i suoi parametri.
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=../lib.sh
@@ -202,7 +201,7 @@ beat() {
     return 1
 }
 beat_or_warn() {
-    beat || printf 'role-wait: non scrivo il battito %s: il watchdog dei ruoli vedrà il %s fermo (setup-supervisor.sh, setup-coordinator.sh)\n' \
+    beat || printf 'role-wait: non scrivo il battito %s: il watchdog dei ruoli vedrà il %s fermo (setup-supervisor.sh)\n' \
         "$HEARTBEAT" "$ROLE_NAME" >&2
 }
 # Il riposo del ruolo (#684): lo stato, il lock e il segnale della sentinella.
@@ -213,7 +212,7 @@ REST_STATE=$REST_DIR/$ROLE
 end_rest() {
     [ -e "$REST_STATE" ] || return 0
     rm -f "$REST_STATE" 2>/dev/null \
-        || printf 'role-wait: non tolgo lo stato di riposo %s (setup-supervisor.sh, setup-coordinator.sh)\n' \
+        || printf 'role-wait: non tolgo lo stato di riposo %s (setup-supervisor.sh)\n' \
             "$REST_STATE" >&2
 }
 if [ "$REST" = 0 ]; then
@@ -513,7 +512,7 @@ stale_events() {
     ref=$alive
     [ -n "$since" ] && { [ -z "$ref" ] || [ "$since" -gt "$ref" ]; } && ref=$since
     if [ -z "$alive" ] && { [ -z "$ref" ] || [ $((now - ref)) -gt "$EVENTS_STALE_AFTER" ]; }; then
-        reason="il segno di vita $STREAM/$EVENTS_ALIVE è assente o illeggibile (devloop run non lo scrive, o manca l'ACL di setup-coordinator.sh)"
+        reason="il segno di vita $STREAM/$EVENTS_ALIVE è assente o illeggibile (devloop run non lo scrive, o manca l'ACL di lettura del flusso)"
     elif [ -n "$alive" ] && [ $((now - ref)) -gt "$EVENTS_STALE_AFTER" ]; then
         reason="l'ultima lettura di GitHub riuscita di devloop run è di $((now - alive))s fa (soglia EVENTS_STALE_AFTER, ${EVENTS_STALE_AFTER}s), con $SERVICE_NAME attivo"
     fi

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Prepara l'host per un progetto con un solo comando (#643): esegue nell'ordine setup-devloop.sh,
-# setup-agent-user.sh, setup-supervisor.sh e, se il progetto ha il coordinatore (--coordinator, o
-# l'overlay lo dichiara con [apps.coordinator] o [roles.coordinator]), setup-coordinator.sh, tutti
-# con gli stessi parametri. Prima tutti i --dry-run; se uno fallisce si ferma, senza cambiare
+# setup-agent-user.sh e setup-supervisor.sh, tutti con gli stessi parametri (il coordinatore è
+# ritirato, ADR 0013, passo 5: il suo script e --coordinator non ci sono più, #966). Prima tutti i --dry-run; se uno fallisce si ferma, senza cambiare
 # nulla. Poi, con una sola conferma, le esecuzioni vere, ciascuna con --yes, fermandosi al primo
 # errore. Alla fine elenca in un solo blocco i passi a mano rimasti, raccolti dall'output degli
 # script, con i passi interattivi che restano sempre (login delle CLI, app, avvio). Dentro una
@@ -18,22 +17,19 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$OPS_DIR/lib.sh"
 
 usage() {
-    say "Uso: sudo bash $0 --params FILE [--coordinator] [--replace-newer] [--dry-run] [--yes]"
+    say "Uso: sudo bash $0 --params FILE [--replace-newer] [--dry-run] [--yes]"
     say
-    say '  --coordinator   anche setup-coordinator.sh, anche se l'"'"'overlay non dichiara ancora il'
-    say '                  coordinatore'
     say '  --replace-newer a setup-devloop.sh: sostituisce anche il comando devloop e le unità'
     say "                  della manutenzione dell'host più recenti di questo checkout (#916)"
     say "$OPS_COMMON_HELP"
 }
 
-WITH_COORDINATOR=0
 # Gli argomenti in più del solo setup-devloop.sh (#916).
 DEVLOOP_SETUP_ARGS=()
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
-        --coordinator) WITH_COORDINATOR=1; shift ;;
+        --coordinator) die "--coordinator non c'è più: il coordinatore è ritirato (ADR 0013, passo 5)" ;;
         --replace-newer) DEVLOOP_SETUP_ARGS+=(--replace-newer); shift ;;
         *) ops_common_arg "$@" || exit 2; shift "$OPS_SHIFT" ;;
     esac
@@ -47,9 +43,6 @@ require_root
 PARAMS_FILE=$(cd "$(dirname "$PARAMS_FILE")" && pwd)/$(basename "$PARAMS_FILE")
 
 SCRIPTS=(setup-devloop.sh setup-agent-user.sh setup-supervisor.sh)
-if [ "$WITH_COORDINATOR" = 1 ] || overlay_declares_coordinator "$STATE_PATH/config.local.toml"; then
-    SCRIPTS+=(setup-coordinator.sh)
-fi
 
 OUT=$(mktemp -d) || die 'non riesce a creare una directory temporanea'
 trap 'rm -rf "$OUT"' EXIT
@@ -84,7 +77,7 @@ remaining() {
     say '  e, se non sono già fatti (ops/README.md, docs/devloop/quickstart.md):'
     say "  - le app dell'insieme: create (ops/github/create-apps.html), installate su $REPO, e le chiavi nelle key_dir"
     say "  - [apps] e gli altri valori nell'overlay $STATE_PATH/config.local.toml, il file di progetto e il primo pin"
-    say "  - i login delle CLI: dell'utente degli agent $AGENT_USER, del supervisore $SUPERVISOR_USER e, se c'è, del coordinatore $COORDINATOR_USER"
+    say "  - i login delle CLI: dell'utente degli agent $AGENT_USER, e del supervisore $SUPERVISOR_USER"
     say "  - la verifica: sudo bash $OPS_DIR/host/check-host.sh --params $PARAMS_FILE"
     # Dentro una manutenzione dell'host (#705, #741) il servizio non si avvia a mano: lo riavvia
     # maintenance end, e i ruoli, che aspettano in manutenzione, la vedono finire da soli.
@@ -92,7 +85,7 @@ remaining() {
     if maintenance=$(ops_maintenance); then
         say "  - la fine della manutenzione ($(ops_maintenance_text "$maintenance")), finito il passo: devloop --project $OPS_INSTANCE maintenance end, che riavvia il servizio; i ruoli aspettano in manutenzione e non vanno avviati"
     else
-        say "  - l'avvio: sudo systemctl start $SERVICE_NAME, poi sudo bash $OPS_DIR/host/start-role.sh --params $PARAMS_FILE supervisor (e coordinator)"
+        say "  - l'avvio: sudo systemctl start $SERVICE_NAME, poi sudo bash $OPS_DIR/host/start-role.sh --params $PARAMS_FILE supervisor"
     fi
 }
 

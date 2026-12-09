@@ -37,10 +37,10 @@ from helpers import devloop_project
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / 'ops'
 SCRIPTS = ('host/setup-devloop.sh', 'host/setup-supervisor.sh', 'host/setup-agent-user.sh',
-           'host/setup-coordinator.sh', 'host/setup-project.sh', 'host/apply-params.sh',
+           'host/setup-project.sh', 'host/apply-params.sh',
            'host/check-host.sh', 'host/clean-agent-tmp.sh',
            'host/start-role.sh',
-           'host/coordinator-wait.sh', 'host/role-wait.sh', 'host/role-watchdog.sh',
+           'host/role-wait.sh', 'host/role-watchdog.sh',
            'host/role-sentinel.sh', 'host/mailbox.sh', 'github/create-apps.sh')
 BASH = shutil.which('bash')
 ME = getpass.getuser()
@@ -63,8 +63,7 @@ FAKE_COORDINATOR = 'opsdry-coordinator'
 FAKE_WATCHDOG = 'opsdry-watchdog'
 # check-host.sh for a project whose overlay declares no coordinator (#571).
 NO_COORDINATOR = ('  ok: {overlay} non dichiara né [apps.coordinator] né [roles.coordinator]: '
-                  'nessun coordinatore per questo progetto (per aggiungerlo, setup-coordinator.sh)'
-                  '\n')
+                  'nessun coordinatore per questo progetto\n')
 # What the fakes of the CLIs print, as a model would: check-host.sh never shows it (#530).
 MODEL_TEXT = 'MODEL-TEXT-4c1d9e'
 # The real stat, which the fake of ``OpsTestCase.root_copy`` calls for any other path.
@@ -91,10 +90,6 @@ def supervisor_token():
     return token_script('supervisor-token')
 
 
-def coordinator_token():
-    return token_script('coordinator-token')
-
-
 def highest(allowed):
     """The highest level of each permission a token script may ask for."""
     return {name: max(levels, key=LEVEL.get) for name, levels in allowed.items()}
@@ -116,8 +111,6 @@ REQUIRED = {
     # The supervisor writes through scripts/supervisor-token.py (#408): its default permissions
     # and the highest level of each permission it may ask for.
     'supervisor': (supervisor_token().DEFAULT, highest(supervisor_token().ALLOWED)),
-    # The coordinator, likewise, through scripts/coordinator-token.py (#549).
-    'coordinator': (coordinator_token().DEFAULT, highest(coordinator_token().ALLOWED)),
 }
 
 
@@ -310,7 +303,6 @@ class LayoutTests(unittest.TestCase):
                      'host/setup-devloop.sh', 'host/setup-supervisor.sh', 'host/devloop.service',
                      'host/sudoers-supervisor', 'host/config.local.toml.example',
                      'host/setup-agent-user.sh', 'host/sudoers-agent',
-                     'host/setup-coordinator.sh', 'host/sudoers-coordinator',
                      'host/setup-project.sh', 'host/apply-params.sh',
                      'host/check-host.sh', 'host/clean-agent-tmp.sh', 'host/migrate.md',
                      'host/start-role.sh',
@@ -808,6 +800,10 @@ class DevloopPathsGuideTests(unittest.TestCase):
         # The same values as the example's, and those of the dry runs of the setup scripts.
         example = (OPS / 'params.env.example').read_text(encoding='utf-8')
         for name, value in values.items():
+            # The key_dir of the retired coordinator is in the section of its time only (#966).
+            if name == 'COORDINATOR_KEY_DIR':
+                self.assertNotIn(f'#   {name}=', example)
+                continue
             self.assertIn(f'#   {name}={value}\n', example)
         self.assertEqual({k: v for k, v in values.items() if k.endswith('_USER')},
                          DryRunTests.HOST_USERS)
@@ -2556,136 +2552,37 @@ class TagUpgradeGuideTests(unittest.TestCase):
 
 
 class CoordinatorGuideTests(unittest.TestCase):
-    """ops/README.md and ops/host/migrate.md describe the installation of the coordinator (#530):
-    the script run as root from the operator's checkout, the reading commands of its sudoers with
-    the values of the installation, check-host.sh --read-only and the rollback."""
+    """The coordinator is retired (ADR 0013, step 5, #938, #966): its script, wrapper, sudoers,
+    token script, manifest and runbook are gone, ops/README.md says so where it installed it,
+    and no script of ops/ runs or installs them any more."""
 
-    OPERATOR = '<checkout>'
-    VALUES = {'DEVLOOP_USER': 'devloop', 'COORDINATOR_USER': 'coordinator',
-              'LAUNCHER_CMD': '/usr/bin/python3 /home/devloop/devloop/scripts/devloop-pinned',
-              'STATE_PATH': '/home/devloop/devloop/.devloop', 'SERVICE_NAME': 'devloop',
-              'COORDINATOR_OPS_DIR': '/usr/local/lib/devloop-coordinator'}
+    RETIRED = ('ops/host/setup-coordinator.sh', 'ops/host/coordinator-wait.sh',
+               'ops/host/sudoers-coordinator', 'scripts/coordinator-token.py',
+               'ops/github/apps/coordinator.json', 'docs/devloop/roles/coordinator.md')
 
-    def sudoers(self):
-        """The commands of sudoers-coordinator with the values of the installation."""
-        text = render('host/sudoers-coordinator', self.VALUES).replace('\\\n', ' ')
-        return [c.strip() for line in text.splitlines() if 'NOPASSWD:' in line
-                for c in line.split('NOPASSWD:', 1)[1].split(',')]
+    def test_the_files_of_the_coordinator_are_gone(self):
+        for path in self.RETIRED:
+            with self.subTest(path=path):
+                self.assertFalse((ROOT / path).exists())
 
-    def test_the_ops_guide_describes_the_installation(self):
+    def test_no_script_of_ops_runs_them(self):
+        names = [Path(p).name for p in self.RETIRED]
+        for path in sorted((OPS / 'host').glob('*.sh')) + [OPS / 'lib.sh',
+                                                            OPS / 'github/create-apps.sh']:
+            text = path.read_text(encoding='utf-8')
+            for name in names:
+                with self.subTest(script=path.name, name=name):
+                    self.assertNotIn(name, text)
+
+    def test_the_ops_guide_says_it_is_retired(self):
         text = (OPS / 'README.md').read_text(encoding='utf-8')
         start = text.index('\n### 10. Coordinatore (facoltativo)\n')
-        section = text[start:text.index('\n## ', start)]
-        commands = RootStepsGuideTests.commands(section, inline=False)
-        self.assertEqual(commands[:2], ['sudo bash ops/host/setup-coordinator.sh --dry-run',
-                                        'sudo bash ops/host/setup-coordinator.sh'])
-        # The tokens of its app (#549) are minted as the coordinator, from its clone, not
-        # through sudo, always with its own key_dir: [apps] key_dir of the overlay is devloop's.
-        token = [c for c in commands if 'scripts/coordinator-token.py' in c]
-        mint = ('DEVLOOP_APP_KEY_DIR=/home/coordinator/.ghapps python3 '
-                'scripts/coordinator-token.py --state-dir /home/devloop/devloop/.devloop ')
-        self.assertEqual(token, [
-            mint + '-- gh issue comment <ISSUE> --body-file <FILE>',
-            mint + '--perm actions=read -- gh run view <RUN> --log-failed'])
-        # The wake-up (#543, #602) runs as the role, from the root copy, without sudo.
-        wake = [c for c in commands if 'role-wait.sh' in c]
-        self.assertEqual([c.split('#')[0].strip() for c in wake], [
-            'bash /usr/local/lib/devloop-coordinator/host/role-wait.sh --role coordinator',
-            'bash /usr/local/lib/devloop-coordinator/host/role-wait.sh --role coordinator '
-            '--period 7200'])
-        # Each other example of the coordinator is a command of its sudoers.
-        allowed = self.sudoers()
-        for command in [c for c in commands[2:] if c not in token and c not in wake]:
-            with self.subTest(command=command):
-                argv = command.split()
-                self.assertEqual(argv[0], 'sudo')
-                if argv[1] == '-u':
-                    self.assertEqual(argv[2], 'devloop')
-                    argv = argv[3:]
-                else:
-                    argv = argv[1:]
-                self.assertIn(' '.join(argv), allowed)
-        self.assertIn('sudo /usr/bin/bash /usr/local/lib/devloop-coordinator/host/check-host.sh '
-                      '--read-only', commands)
-        flat = ' '.join(section.split())
-        for phrase in ('**solo lettura**', '`ops/host/sudoers-coordinator`', '`visudo -c`',
-                       '**copia di root**', '**Dopo ogni aggiornamento di `ops/`**',
-                       'senza caratteri jolly', 'nessun modello, nessuna quota',
-                       'senza `devloop apps` e senza scrivere nulla',
-                       '(host/migrate.md#utente-del-coordinatore-530)',
-                       '(../docs/adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-22-'
-                       'modello-a-quattro-ruoli-524-527)'):
-            self.assertIn(phrase, flat)
-        # #549: how the operator creates the coordinator's app and where its key goes.
-        for phrase in ('**App del coordinatore** (#549)', '`ops/github/apps/coordinator.json`',
-                       '`bash ops/github/create-apps.sh --dry-run` la elenca (`coordinator` è in '
-                       '`APPS`)', 'passo 2, punti 2 e 3',
-                       '**solo** nella `key_dir` del coordinatore, mode 600, proprietario '
-                       '`coordinator`',
-                       '`sudo install -o coordinator -g coordinator -m 600 '
-                       '"$work"/*.private-key.pem /home/coordinator/.ghapps/`',
-                       'Mai nella `key_dir` di devloop né in quella del supervisore',
-                       '`[apps.coordinator]` dell\'overlay', '**nessun accesso ai contenuti**',
-                       '`scripts/agent-token.py` non espone l\'app',
-                       '`COORDINATOR_KEY_DIR`, `/home/coordinator/.ghapps`, 700',
-                       # It reaches the overlay through the home of devloop, traversal only.
-                       '**solo l\'attraversamento** della home di devloop (`setfacl -m '
-                       'u:coordinator:--x /home/devloop`',
-                       '**`DEVLOOP_APP_KEY_DIR` va sempre impostata** al valore di '
-                       '`COORDINATOR_KEY_DIR`',
-                       'l\'ACL `user:coordinator:--x` sulla home di devloop',
-                       # #554: and reads the overlay itself through an ACL, read only.
-                       '**lettura dell\'overlay** con un\'ACL, se manca (`setfacl -m '
-                       'u:coordinator:r-- <state_dir>/config.local.toml`',
-                       'l\'ACL `user:coordinator:r--` sull\'overlay',
-                       'mai `/usr/bin/test`', '**Overlay sostituito.**', '`install -m 600`'):
-            self.assertIn(phrase, flat)
-        self.assertIn('| `coordinator` | issues: write, pull_requests: write, '
-                      'actions/checks/statuses/contents: read |', text)
-        self.assertIn('### Precisazione del 2026-11-22: modello a quattro ruoli (#524, #527)',
-                      (ROOT / 'docs/adr/0002-ruoli-e-responsabilita.md').read_text())
-        flat = ' '.join(text.split())
-        self.assertIn('**solo l\'esito, con il codice di uscita**', flat)
-        self.assertNotIn("con la riga del `permission denied` se c'è", flat)
-
-    def test_the_migration_guide_describes_the_installation_and_the_rollback(self):
-        text = RootStepsGuideTests().section('## Utente del coordinatore (#530)')
-        commands = RootStepsGuideTests.commands(text, inline=False)
-        setup = f'sudo bash {self.OPERATOR}/ops/host/setup-coordinator.sh'
-        steps = [f'git -C {self.OPERATOR} fetch origin',
-                 f'git -C {self.OPERATOR} checkout --detach origin/main',
-                 f'test -f {self.OPERATOR}/ops/params.env', f'{setup} --dry-run', setup,
-                 'sudo -u coordinator -H sudo -n -l',
-                 'sudo -u coordinator -H sudo -n /usr/bin/bash '
-                 '/usr/local/lib/devloop-coordinator/host/check-host.sh --read-only',
-                 'rm /etc/sudoers.d/devloop-coordinator',
-                 'rm -r /usr/local/lib/devloop-coordinator',
-                 # #554: the reading of the overlay goes with the rest.
-                 'setfacl -x u:coordinator /home/devloop/ssdlc/.ssdlc/devloop/config.local.toml',
-                 'setfacl -x u:coordinator /home/devloop', 'userdel -r coordinator']
-        self.assertEqual(commands, steps)
-        # The check as the coordinator is the one its sudoers allows.
-        self.assertIn(steps[6].split(' -n ', 1)[1], self.sudoers())
-        flat = ' '.join(text.split())
-        for phrase in ('**dal checkout dell\'operatore**', 'mai dal clone di devloop',
-                       f'`sudo bash {self.OPERATOR}/ops/host/check-host.sh --no-apps`',
-                       '**come `coordinator`**', '**Dopo ogni aggiornamento di `ops/`**',
-                       'nessun pin lo aspetta', '**Rollback.**',
-                       '(../README.md#10-coordinatore-facoltativo)',
-                       # #554: the ACL on the overlay, and what removes it.
-                       "l'ACL di sola lettura `u:coordinator:r--` sull'overlay",
-                       "l'ACL `user:coordinator:r--` sull'overlay",
-                       "**Dopo ogni sostituzione dell'overlay** (#554)", '`install -m 600`',
-                       '/usr/bin/test -r'):
-            self.assertIn(phrase, flat)
-        whole = ' '.join((OPS / 'host/migrate.md').read_text(encoding='utf-8').split())
-        # #543: the copied overlay and project file lose their ACLs, and both setups put them back.
-        self.assertIn("L'overlay e il file di progetto copiati sono file nuovi, senza ACL: dopo la "
-                      "copia si riesegue `setup-supervisor.sh`", whole)
-        migrate = ' '.join((OPS / 'host/migrate.md').read_text(encoding='utf-8').split())
-        self.assertIn('`setup-supervisor.sh` e, se c\'è il coordinatore, `setup-coordinator.sh`',
-                      migrate)
-        self.assertIn('[Utente del coordinatore](#utente-del-coordinatore-530)', migrate)
+        section = ' '.join(text[start:text.index('\n## ', start)].split())
+        self.assertIn('**Ritirato** (ADR 0013, passo 5, #938, #966)', section)
+        self.assertIn('(host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938)', section)
+        for gone in ('sudo bash ops/host/setup-coordinator.sh', 'coordinator-token.py',
+                     'sudoers-coordinator', 'coordinator-wait.sh'):
+            self.assertNotIn(gone, section)
 
 
 class ManifestTests(unittest.TestCase):
@@ -2704,31 +2601,24 @@ class ManifestTests(unittest.TestCase):
         # #717: the apps of the roles read the contents, for the clone of a private repository,
         # and never write them.
         self.assertEqual(manifest('supervisor')['default_permissions']['contents'], 'read')
-        self.assertEqual(manifest('coordinator')['default_permissions']['contents'], 'read')
         for role in REQUIRED:  # no app pushes workflows or administers the repository
             granted = manifest(role)['default_permissions']
             self.assertNotIn('workflows', granted, role)
             self.assertNotIn('administration', granted, role)
 
-    def test_the_coordinator_reads_the_ci_and_the_contents(self):
-        # #549: issues and pull_requests to write, actions, checks and statuses to read for the
-        # diagnosis of the CI; #717: contents to read, for the clone of a private repository;
-        # exactly what scripts/coordinator-token.py may ask.
-        granted = manifest('coordinator')['default_permissions']
+    def test_the_retired_coordinator_has_no_manifest(self):
+        # #966 (ADR 0013, step 5): no app of the coordinator to create.
+        self.assertFalse((OPS / 'github/apps/coordinator.json').exists())
+        self.assertNotIn('coordinator', REQUIRED)
+
+    def test_the_supervisor_reads_with_its_app_and_reads_the_contents(self):
+        # #643 (S2): the supervisor reads GitHub with its app: actions, checks and statuses to
+        # read; #717: contents to read; exactly what scripts/supervisor-token.py may ask, and the
+        # read permissions only with an explicit --perm.
+        granted = manifest('supervisor')['default_permissions']
         self.assertEqual(granted, {'issues': 'write', 'pull_requests': 'write',
                                    'metadata': 'read', 'actions': 'read', 'checks': 'read',
                                    'statuses': 'read', 'contents': 'read'})
-        self.assertEqual(granted, highest(coordinator_token().ALLOWED))
-        self.assertEqual(coordinator_token().DEFAULT,
-                         {'issues': 'write', 'pull_requests': 'write'})
-
-    def test_the_supervisor_reads_with_its_app_and_reads_the_contents(self):
-        # #643 (S2): the supervisor reads GitHub with its app, as the coordinator: actions,
-        # checks and statuses to read; #717: contents to read; exactly what
-        # scripts/supervisor-token.py may ask, and the read permissions only with an explicit
-        # --perm.
-        granted = manifest('supervisor')['default_permissions']
-        self.assertEqual(granted, manifest('coordinator')['default_permissions'])
         self.assertEqual(granted, highest(supervisor_token().ALLOWED))
         self.assertEqual(supervisor_token().DEFAULT, {'issues': 'write', 'pull_requests': 'write'})
 
@@ -2748,7 +2638,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('#### The clone of a role', reference)
         self.assertIn('**When the permission is needed.** `contents: read` to the role apps is '
                       'needed only for a private managed repository.', reference)
-        for role in ('supervisor', 'coordinator'):
+        for role in ('supervisor',):
             runbook = ' '.join((ROOT / f'docs/devloop/roles/{role}.md').read_text(
                 encoding='utf-8').split())
             with self.subTest(role=role):
@@ -2757,10 +2647,10 @@ class ManifestTests(unittest.TestCase):
                 self.assertIn('Never ask `contents=read` for anything else.', runbook)
 
     def test_no_personal_token_for_the_roles(self):
-        # #643: no fine-grained token of gh for the supervisor nor for the coordinator.
+        # #643: no fine-grained token of gh for the supervisor.
         tokens = (OPS / 'github/tokens.md').read_text(encoding='utf-8')
         self.assertNotIn('## Token di sola lettura del supervisore', tokens)
-        for script in ('setup-supervisor.sh', 'setup-coordinator.sh'):
+        for script in ('setup-supervisor.sh',):
             source = (OPS / 'host' / script).read_text(encoding='utf-8')
             self.assertNotIn('token fine-grained', source, script)
             self.assertNotIn('tokens.md', source, script)
@@ -2950,55 +2840,6 @@ class DeclarativeFileTests(unittest.TestCase):
                                    '/usr/bin/systemctl status @SERVICE_NAME@ *'])
         self.assertEqual(len(body), 3)
         self.assertNotIn('config.local.toml', ' '.join(body))
-
-    def test_the_coordinator_sudoers_allows_only_reading_commands(self):
-        # #530 (ADR 0002, precisazione del 2026-11-22): journalctl and systemctl status of the
-        # unit, run.log, devloop-pinned status and check-host.sh --read-only. No devloop-pinned
-        # watch since #683: the coordinator's wake-up reads the stream of the events as itself.
-        text = (OPS / 'host/sudoers-coordinator').read_text()
-        body = [line for line in text.replace('\\\n', ' ').splitlines()
-                if line.strip() and not line.startswith('#')]
-        self.assertEqual(len(body), 3, body)
-        self.assertEqual(body[0], 'Defaults>@DEVLOOP_USER@ always_set_home, '
-                                  'secure_path="@DEVLOOP_PATH@"')
-        self.assertTrue(body[1].startswith('@COORDINATOR_USER@ ALL=(@DEVLOOP_USER@) NOPASSWD: '))
-        as_devloop = [c.strip() for c in body[1].split('NOPASSWD:', 1)[1].split(',')]
-        self.assertEqual(as_devloop, ['@LAUNCHER_CMD@ status', '@LAUNCHER_CMD@ direction',
-                                      NOTIFY,
-                                      '/usr/bin/tail -n 200 @STATE_PATH@/run.log',
-                                      '/usr/bin/tail -n 1000 @STATE_PATH@/run.log'])
-        # #593, choice N2 (a) of the operator: the notice to the operator is the one write and
-        # the one command with free arguments, its text; the checks below hold for the others.
-        as_devloop.remove(NOTIFY)
-        body = [line.replace(NOTIFY + ', ', '') for line in body]
-        self.assertTrue(body[2].startswith('@COORDINATOR_USER@ ALL=(root) NOPASSWD: '))
-        as_root = [c.strip() for c in body[2].split('NOPASSWD:', 1)[1].split(',')]
-        self.assertEqual(as_root, [
-            '/usr/bin/journalctl --no-pager -n 200 -u @SERVICE_NAME@',
-            '/usr/bin/journalctl --no-pager -n 1000 -u @SERVICE_NAME@',
-            '/usr/bin/systemctl status --no-pager @SERVICE_NAME@',
-            '/usr/bin/bash @COORDINATOR_OPS_DIR@/host/check-host.sh --read-only'])
-        # Each command with its exact arguments: no wildcard, no environment, no other target.
-        rules = ' '.join(body[1:])
-        for forbidden in ('*', '?', '[', 'SETENV', 'ALL=(ALL', 'sudoedit', 'config.local.toml'):
-            self.assertNotIn(forbidden, rules)
-        # Only reading programs and verbs: what the coordinator runs never changes the host,
-        # starts the loop or a CLI, opens a pager or reaches devloop's clone as root.
-        # devloop-pinned direction (#604) reads the operator's direction and writes nothing.
-        reading = {'@LAUNCHER_CMD@': ['status', 'direction'], '/usr/bin/tail': ['-n'],
-                   '/usr/bin/journalctl': ['--no-pager'], '/usr/bin/systemctl': ['status'],
-                   '/usr/bin/bash': ['@COORDINATOR_OPS_DIR@/host/check-host.sh']}
-        for command in as_devloop + as_root:
-            with self.subTest(command=command):
-                program, verb = command.split()[:2]
-                self.assertIn(verb, reading[program])
-                for word in ('start', 'stop', 'restart', 'pin', 'tick', 'run', 'watch', 'apps',
-                             'token', '--vacuum-size', '--rotate', '--flush', '-f', '-F'):
-                    self.assertNotIn(word, command.split())
-                if program in ('/usr/bin/journalctl', '/usr/bin/systemctl'):
-                    self.assertIn('--no-pager', command.split())
-        self.assertTrue(as_root[-1].endswith(' --read-only'))
-        self.assertNotIn('@DEVLOOP_CLONE@', rules)
 
     def test_the_agent_sudoers_allows_only_the_clis_bash_and_kill(self):
         # #415: devloop starts as the agent user only the CLIs, the test command and the kill of
@@ -3300,107 +3141,6 @@ class DryRunTests(OpsTestCase):
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(self.tree(), before)
 
-    def test_setup_coordinator_dry_run_prints_the_user_the_copy_and_the_sudoers(self):
-        # #530: the coordinator's user, the root copy of check-host.sh with the files it reads
-        # and the parameters, and the sudoers with reading commands only.
-        (self.home / 'devloop').mkdir(parents=True)
-        copy = self.root_copy()
-        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                             AGENT_USER=FAKE_AGENT, COORDINATOR_OPS_DIR=copy)
-        before = self.tree()
-        for sudo in SUDO_FLAVORS:
-            with self.subTest(sudo):
-                self.fake_host(sudo, users=(FAKE_AGENT, FAKE_SUPERVISOR))
-                done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params',
-                                       str(params))
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                out = done.stdout
-                self.assertIn(f'[dry-run] useradd --create-home --home-dir {self.home}/coordinator '
-                              f'--shell /bin/bash {FAKE_COORDINATOR}\n', out)
-                self.assertIn(f'[dry-run] install -d -m 755 -o root -g root {copy}\n', out)
-                self.assertIn(f'[dry-run] install -d -m 755 -o root -g root {copy}/host\n', out)
-                lib = (OPS / 'lib.sh').read_text()
-                files = re.search(r"^OPS_COORDINATOR_FILES='(.*)'$", lib, re.M).group(1).split()
-                for name in files:
-                    self.assertIn(f'[dry-run] install -m 644 -o root -g root {OPS}/{name} '
-                                  f'{copy}/{name}\n', out)
-                self.assertIn(f'[dry-run] install -m 644 -o root -g root {params} '
-                              f'{copy}/params.env\n', out)
-                self.assertIn(f'scriverebbe {self.tmp}/sudoers.d/devloop-coordinator (mode 440, '
-                              'proprietario root)', out)
-                launcher = f'/usr/bin/python3 {self.home}/devloop/devloop/scripts/devloop-pinned'
-                state = f'{self.home}/devloop/devloop/.devloop'
-                for line in (f'{FAKE_COORDINATOR} ALL=({ME}) NOPASSWD: \\',
-                             f'    {launcher} status, \\',
-                             f'    /usr/bin/tail -n 200 {state}/run.log, \\',
-                             f'{FAKE_COORDINATOR} ALL=(root) NOPASSWD: \\',
-                             '    /usr/bin/systemctl status --no-pager devloop, \\',
-                             f'    /usr/bin/bash {copy}/host/check-host.sh --read-only'):
-                    self.assertIn(f'    | {line}\n', out)
-                # #643: no personal token of gh; the clone of the managed repository, where the
-                # session starts; Claude Code without automatic updates, as the supervisor's.
-                self.assertNotIn('token fine-grained', out)
-                self.assertIn(f'[dry-run] sudo -u {FAKE_COORDINATOR} -H -- git clone '
-                              f'https://github.com/brushtyler/devloop.git '
-                              f'{self.home}/coordinator/devloop\n', out)
-                self.assertIn(f'scriverebbe {self.home}/coordinator/.claude/settings.json '
-                              f'(mode 600, proprietario {FAKE_COORDINATOR})', out)
-                self.assertIn('    |   "autoUpdates": false,\n', out)
-                self.assertIn('    |     "DISABLE_AUTOUPDATER": "1"\n', out)
-                # #925: the trust of Claude Code in the clone alone, written as the coordinator.
-                self.assertIn(f'[dry-run] registrerebbe in {self.home}/coordinator/.claude.json, '
-                              f'come {FAKE_COORDINATOR}, la fiducia di Claude Code nella sola '
-                              f'directory {self.home}/coordinator/devloop\n', out)
-                # #949: the stable copy of the runbook and the persistent instructions in the
-                # root copy, then the files of the coordinator, written as the coordinator.
-                RoleInstructionsTests.assert_dry_run(
-                    self, out, 'coordinator', FAKE_COORDINATOR, self.home / 'coordinator', copy)
-                # #549: the key_dir of its app, 700 and its own, and its key a manual step.
-                self.assertIn(f'[dry-run] install -d -m 700 -o {FAKE_COORDINATOR} -g '
-                              f'{FAKE_COORDINATOR} {self.home}/coordinator/.ghapps\n', out)
-                self.assertIn(f'da fare a mano: copiare la chiave di {PREFIX}coordinator in '
-                              f'{self.home}/coordinator/.ghapps (mode 600, proprietario '
-                              f'{FAKE_COORDINATOR})', out)
-                # It reads the overlay of devloop's state_dir through the home of devloop,
-                # traversal only, and mints its tokens with its own key_dir.
-                self.assertIn(f'[dry-run] setfacl -m u:{FAKE_COORDINATOR}:--x '
-                              f'{self.home}/devloop\n', out)
-                self.assertIn(f'  DEVLOOP_APP_KEY_DIR={self.home}/coordinator/.ghapps python3 '
-                              f'scripts/coordinator-token.py --state-dir {state} -- <comando>\n',
-                              out)
-                # #554: without the overlay there is no ACL to give it, and the script says so.
-                self.assertIn(f'  ATTENZIONE: {state}/config.local.toml non esiste o è un link: '
-                              'crearlo (setup-devloop.sh), poi rieseguire questo script\n', out)
-                # #543: the mailbox, with the coordinator in its group; the wake-up in the copy.
-                # #683: no devloop watch in the sudoers, the read-only ACLs on the stream of
-                # the events instead (state_dir/events, devloop's, 750).
-                self.assertIn(f'[dry-run] usermod -aG {GROUP} {FAKE_COORDINATOR}\n', out)
-                for path in ('to-coordinator/done', 'to-operator', 'to-operator/done'):
-                    self.assertIn(f'[dry-run] install -d -m 2770 -o root -g {GROUP} '
-                                  f'{self.tmp}/coordination/{path}\n', out)
-                self.assertIn('host/coordinator-wait.sh', files)
-                self.assertNotIn(f'{launcher} watch', out)
-                self.assertIn(f'==> Lettura del flusso degli eventi: ACL '
-                              f'u:{FAKE_COORDINATOR}:r-x e d:u:{FAKE_COORDINATOR}:r-- su '
-                              f'{state}/events (#683)\n'
-                              f'  ATTENZIONE: {state} non esiste: crearlo (setup-devloop.sh), '
-                              'poi rieseguire questo script\n', out)
-                self.assertIn('host/role-wait.sh', files)
-                self.assertIn(f'  bash {copy}/host/role-wait.sh --role coordinator\n', out)
-                # #707: the script of the mailboxes in the copy, and the cleanup of done/ of
-                # the mailboxes from it, daily, as root.
-                self.assertIn('host/mailbox.sh', files)
-                prune = self.tmp / 'systemd/devloop-mailbox-prune@_default.service.d/project.conf'
-                self.assertIn(f'scriverebbe {prune} (mode 644, proprietario root)', out)
-                self.assertIn(f'    | ExecStart=/usr/bin/bash {copy}/host/mailbox.sh --params '
-                              f'{copy}/params.env prune\n', out)
-                self.assertIn('  [dry-run] systemctl enable --now '
-                              'devloop-mailbox-prune@_default.timer\n', out)
-                self.assertIn(f'  bash {copy}/host/mailbox.sh send --to supervisor\n', out)
-                self.assertNotRegex(out, r'@[A-Z_]+@')
-        self.assertEqual(self.mutating_calls(), [])
-        self.assertEqual(self.tree(), before)
-
     def test_setup_supervisor_gives_the_reading_of_the_state_files_and_the_mailbox(self):
         # #543: the supervisor reads the overlay and the project file through an ACL r--, which
         # the script adds when missing (a file replaced with install loses it), and the mailbox
@@ -3471,8 +3211,7 @@ class DryRunTests(OpsTestCase):
         # #683: the ACLs on the stream that devloop run already writes: the directory (r-x and the
         # default r-- for the new segments) and each file, r--; present, they stay; wider, they
         # are reduced. Per project: the parameters of the project name its state_dir.
-        for role, script, user in (('supervisor', 'setup-supervisor.sh', FAKE_SUPERVISOR),
-                                   ('coordinator', 'setup-coordinator.sh', FAKE_COORDINATOR)):
+        for role, script, user in (('supervisor', 'setup-supervisor.sh', FAKE_SUPERVISOR),):
             with self.subTest(role=role):
                 state = self.tmp / f'state-{role}'
                 stream = state / 'events'
@@ -3539,15 +3278,15 @@ class DryRunTests(OpsTestCase):
                                   out)
                 self.assertIn(f'  bash {copy}/host/role-wait.sh --role supervisor\n', out)
                 self.assertNotRegex(out, r'@[A-Z_]+@')
-        # Without the coordinator of the project (the last run had its user, not the overlay's
-        # declaration) nor the supervisor turned on: no instance.
-        self.assertIn('  ok: il progetto non ha ancora ruoli da sorvegliare (né [roles.supervisor] '
-                      'come tabella né il coordinatore con il suo utente): l\'istanza '
-                      "devloop-role-watchdog@_default si prepara quando c'è uno dei due", out)
+        # Without the supervisor turned on: no instance (the user of the retired coordinator
+        # counts for nothing, #966).
+        self.assertIn('  ok: il progetto non ha ancora ruoli da sorvegliare (nessun '
+                      '[roles.supervisor] come tabella): l\'istanza '
+                      "devloop-role-watchdog@_default si prepara quando c'è", out)
         self.assertNotIn(FAKE_WATCHDOG, out)
         self.assertNotIn('systemctl enable --now devloop-role-watchdog', out)
-        # #707: the cleanup of done/ of the mailboxes runs from the supervisor's copy, the
-        # project having no coordinator; with the coordinator, from the coordinator's.
+        # #707: the cleanup of done/ of the mailboxes runs from the supervisor's copy (#966: an
+        # overlay that still declares the coordinator changes nothing).
         prune = systemd / 'devloop-mailbox-prune@_default.service.d/project.conf'
         for unit in ('devloop-mailbox-prune@.service', 'devloop-mailbox-prune@.timer'):
             self.assertIn(f'scriverebbe {systemd}/{unit} (mode 644, proprietario root)', out)
@@ -3559,12 +3298,10 @@ class DryRunTests(OpsTestCase):
                       out)
         self.assertIn(f'[dry-run] install -m 644 -o root -g root {OPS}/host/mailbox.sh '
                       f'{copy}/host/mailbox.sh\n', out)
-        overlay.write_text('[roles.coordinator]\nname = "codex-coordinator"\nkind = "codex"\n')
+        overlay.write_text('[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n')
         done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(params))
         out = done.stdout
-        self.assertIn('  ok: il progetto ha il coordinatore: devloop-mailbox-prune@_default gira '
-                      'dalla sua copia (setup-coordinator.sh)\n', out)
-        self.assertNotIn(f'scriverebbe {prune}', out)
+        self.assertIn(f'scriverebbe {prune}', out)
         self.assertIn('[dry-run] useradd --system --user-group --no-create-home --home-dir / '
                       f'--shell /usr/sbin/nologin {FAKE_WATCHDOG}\n', out)
         box = self.tmp / 'coordination'
@@ -3642,204 +3379,38 @@ class DryRunTests(OpsTestCase):
                               'host/mailbox.sh --params ', out)
         self.assertEqual(self.mutating_calls(), [])
 
-    def test_setup_coordinator_gives_the_coordinator_the_reading_of_the_overlay(self):
-        # #554: the overlay is the operator's, 600: the coordinator reads it through an ACL
-        # u:coordinator:r--, which the script adds only when it is missing, and reduces to r--
-        # when it is more. The project file is not touched: coordinator-token.py does not read it.
-        state = self.home / 'devloop/devloop/.devloop'
-        state.mkdir(parents=True)
-        overlay = state / 'config.local.toml'
-        overlay.write_text('repo = "brushtyler/devloop"\n')
-        overlay.chmod(0o600)
-        (state / 'project.toml').write_text('')
-        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                             AGENT_USER=FAKE_AGENT, COORDINATOR_OPS_DIR=self.root_copy())
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
-        give = f'  [dry-run] setfacl -m u:{FAKE_COORDINATOR}:r-- {overlay}\n'
-        for entry, expected in (
-                ('', give),
-                (f'user:{FAKE_COORDINATOR}:r--',
-                 f'  ok: ACL presente: user:{FAKE_COORDINATOR}:r--\n'),
-                (f'user:{FAKE_COORDINATOR}:r--\\t#effective:r--',
-                 f'  ok: ACL presente: user:{FAKE_COORDINATOR}:r--\n'),
-                (f'user:{FAKE_COORDINATOR}:rw-',
-                 f'  ATTENZIONE: ACL attuale user:{FAKE_COORDINATOR}:rw-: la riduco a r--\n'
-                 + give)):
-            with self.subTest(entry=entry):
-                self.shim('getfacl', f'for a in "$@"; do last=$a; done\necho "user::rw-"\n'
-                                     f'if [ "$last" = "{overlay}" ] && [ -n "{entry}" ]; then '
-                                     f'printf "%b\\n" "{entry}"; fi\necho "other::---"')
-                done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params',
-                                       str(params))
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                out = done.stdout
-                self.assertIn(f"==> Lettura dell'overlay: ACL u:{FAKE_COORDINATOR}:r-- su "
-                              f'{overlay}\n' + expected, out)
-                # #573: the state_dir is 750, and the coordinator traverses it to the overlay.
-                self.assertIn(f'==> Accesso allo state_dir: ACL u:{FAKE_COORDINATOR}:--x su '
-                              f'{state}\n'
-                              f'  [dry-run] setfacl -m u:{FAKE_COORDINATOR}:--x {state}\n', out)
-                self.assertEqual(out.count(f'u:{FAKE_COORDINATOR}:r-- {overlay}'),
-                                 1 if give in expected else 0)
-                self.assertNotIn('project.toml', out)
-        self.assertEqual(self.mutating_calls(), [])
-
-    def test_the_coordinator_of_a_project_has_its_sudoers_and_its_copy(self):
-        # The sudoers and the copy are those of the test (#566): their defaults of PROJECT are
-        # checked by test_a_project_gets_the_paths_of_its_name.
-        copy = self.root_copy()
-        params = self.project_params(COORDINATOR_OPS_DIR=copy)
-        done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params', str(params))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        out = done.stdout
-        self.assertIn(f'scriverebbe {self.tmp}/sudoers.d/devloop-coordinator-widget (mode 440',
-                      out)
-        self.assertIn(f'install -d -m 755 -o root -g root {copy}\n', out)
-        self.assertIn('    /usr/bin/journalctl --no-pager -n 200 -u devloop@widget, \\\n', out)
-        self.assertIn(f'    /usr/bin/bash {copy}/host/check-host.sh --read-only\n', out)
-        # #643: the key_dir of its app (#549) is the set's, ~/.ghapps of its user.
-        self.assertIn(f'-o {FAKE_COORDINATOR} -g {FAKE_COORDINATOR} '
-                      f'{self.home}/coordinator/.ghapps\n', out)
-        self.assertIn(f'copiare la chiave di acme-devloop-coordinator in '
-                      f'{self.home}/coordinator/.ghapps ', out)
-        # Not [apps] key_dir of the overlay, devloop's: the token is minted with its key_dir,
-        # from the state_dir of the project, which it reaches through the project's home.
-        self.assertIn(f'[dry-run] setfacl -m u:{FAKE_COORDINATOR}:--x '
-                      f'{self.home}/devloop-widget\n', out)
-        self.assertIn(f'  DEVLOOP_APP_KEY_DIR={self.home}/coordinator/.ghapps python3 '
-                      f'scripts/coordinator-token.py --state-dir '
-                      f'{self.home}/devloop-widget/widget/.devloop -- <comando>\n', out)
-        self.assertEqual(self.mutating_calls(), [])
-
-    def test_the_coordinator_has_a_user_of_its_own_and_a_copy_out_of_reach(self):
-        # #530: its user has no other role's privileges, and what it runs as root lies out of
-        # the homes and of state_dir.
+    def test_the_coordinator_copy_stays_out_of_reach_and_its_sudoers_gives_no_role(self):
+        # #530, #966: the root copy of the retired coordinator, which check-host.sh names, stays
+        # out of the homes and of state_dir; a sudoers of a coordinator left on the host gives
+        # no role to its users (the section of migrate.md of #938 removes it).
         for overrides, message in (
-                ({'COORDINATOR_USER': 'supervisor'},
-                 'COORDINATOR_USER deve essere diverso da SUPERVISOR_USER'),
-                ({'COORDINATOR_USER': 'devloop'},
-                 'COORDINATOR_USER deve essere diverso da DEVLOOP_USER'),
-                ({'COORDINATOR_USER': 'devloop-agent'},
-                 'COORDINATOR_USER deve essere diverso da AGENT_USER'),
                 ({'COORDINATOR_OPS_DIR': str(self.home / 'devloop/ops')},
                  'COORDINATOR_OPS_DIR non può stare dentro né contenere'),
-                ({'COORDINATOR_OPS_DIR': str(self.home / 'coordinator/ops')},
-                 'COORDINATOR_OPS_DIR non può stare dentro né contenere'),
-                ({'COORDINATOR_OPS_DIR': '/opt/../tmp/x'}, 'COORDINATOR_OPS_DIR deve essere'),
-                ({'COORDINATOR_SUDOERS_FILE': str(self.tmp / 'sudoers.d/coordinator.conf')},
-                 "il nome di COORDINATOR_SUDOERS_FILE non può contenere '.'")):
+                ({'COORDINATOR_OPS_DIR': '/opt/../tmp/x'}, 'COORDINATOR_OPS_DIR deve essere')):
             with self.subTest(overrides=overrides):
-                for script in ('host/setup-coordinator.sh', 'host/check-host.sh'):
-                    done = self.run_script(script, '--dry-run', '--params',
-                                           str(self.params(**overrides)))
-                    self.assertNotEqual(done.returncode, 0, script)
-                    self.assertIn(message, done.stderr)
-        self.assertEqual(self.mutating_calls(), [])
-
-    def test_setup_coordinator_refuses_a_copy_another_user_can_replace(self):
-        # #530, R1-1: under a directory others can write (or not root's, or a link), its user
-        # would rename the copy and put its own script there, which its sudoers runs as root.
-        # setup-coordinator.sh stops before the user, the copy and the sudoers.
-        shared = self.tmp / 'shared'
-        shared.mkdir()
-        shared.chmod(0o777)
-        (shared / 'ops').mkdir()
-        (shared / 'ops').chmod(0o555)
-        self.addCleanup((shared / 'ops').chmod, 0o755)
-        # The links lead under the temporary directory: what they lead to is not read (#566).
-        (self.tmp / 'lib-target').mkdir()
-        (self.tmp / 'link').symlink_to(self.tmp / 'lib-target')
-        (self.tmp / 'copy-link').symlink_to(self.tmp / 'lib-target')
-        for path, message in (
-                (shared / 'ops', f'{shared} è 777 {ME}: COORDINATOR_OPS_DIR deve stare sotto '
-                                 'directory di root non scrivibili dal gruppo né dagli altri; '
-                                 'niente installato'),
-                # Not root's, even if no other can write it.
-                (self.tmp / 'lib/devloop-coordinator', f'{self.tmp} è 700 {ME}: '),
-                (self.tmp / 'link/devloop-coordinator', f'{self.tmp}/link è un link'),
-                (self.tmp / 'copy-link', f'{self.tmp}/copy-link è un link')):
-            with self.subTest(path=path):
-                params = self.params(COORDINATOR_OPS_DIR=str(path))
-                done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params',
-                                       str(params))
+                done = self.run_script('host/check-host.sh', '--dry-run', '--params',
+                                       str(self.params(**overrides)))
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn(message, done.stderr)
-                self.assertNotIn('useradd', done.stdout)
-                self.assertNotIn('install', done.stdout)
-                self.assertNotIn('sudoers del coordinatore', done.stdout)
-                self.assertNotIn('check-host.sh --read-only', done.stdout)
-        self.assertEqual(self.mutating_calls(), [])
-
-    def test_the_sudoers_of_the_coordinator_gives_the_role_of_its_project(self):
-        # #629: the coordinator is the project's, like the supervisor: the sudoers of the
-        # coordinator of another project makes its user that project's coordinator, and its
-        # devloop user that project's devloop user. This installation's own sudoers does not.
         sudoers = self.tmp / 'sudoers.d'
         sudoers.mkdir()
-        for name, user in (('devloop-coordinator', 'opsdry-nouser'),
-                           ('devloop-coordinator-gadget', 'devloop-gadget')):
-            (sudoers / name).write_text(f'Defaults>{user} always_set_home\n\n'
-                                        f'coordinator ALL=({user}) NOPASSWD: \\\n'
-                                        '    /usr/bin/true\n\n'
-                                        'coordinator ALL=(root) NOPASSWD: \\\n'
-                                        '    /usr/bin/true\n')
-        params = self.params(DEVLOOP_USER='opsdry-nouser', COORDINATOR_USER='coordinator',
-                             COORDINATOR_OPS_DIR=self.root_copy())
-        # #643: the coordinator of another project is this project's only if the two belong to
-        # the same set of apps. Here this project has the coordinator, and the other overlay
-        # does not declare [apps.coordinator]: the check stops, but a dry run, or a script that
-        # does not touch the users of the roles, only warns.
-        overlay = Path(self.resolved(params, 'STATE_PATH')['STATE_PATH']) / 'config.local.toml'
-        overlay.parent.mkdir(parents=True, exist_ok=True)
-        overlay.write_text('[apps.coordinator]\napp_id = 12\nslug = "x-coordinator"\n')
-        shared = ("COORDINATOR_USER 'coordinator' è già l'utente coordinator di un'altra "
-                  f"installazione di devloop dell'host ({sudoers}/devloop-coordinator-gadget)")
-        done = self.run_script('host/check-host.sh', '--no-apps', '--params', str(params))
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn(f'{shared}: si condivide solo fra progetti dello stesso insieme di app, '
-                      "con lo stesso app_id in [apps.coordinator] dei due overlay (#643), e uno "
-                      'dei due non lo dichiara', done.stderr)
-        for script in ('host/setup-devloop.sh', 'host/setup-coordinator.sh'):
-            with self.subTest(script=script):
-                done = self.run_script(script, '--dry-run', '--params', str(params))
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertIn(f'ATTENZIONE: {shared}: si condivide solo se i due overlay '
-                              'dichiarano lo stesso app_id in [apps.coordinator] (#643)',
-                              done.stdout)
-        # A coordinator of its own is accepted; the devloop user of the other project is not.
-        params = self.params(DEVLOOP_USER='opsdry-nouser', COORDINATOR_USER='coordinator-x',
-                             COORDINATOR_OPS_DIR=self.root_copy())
-        done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params', str(params))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        params = self.params(DEVLOOP_USER='devloop-gadget', COORDINATOR_USER='coordinator-x',
-                             COORDINATOR_OPS_DIR=self.root_copy())
+        (sudoers / 'devloop-coordinator-gadget').write_text(
+            'Defaults>devloop-gadget always_set_home\n\n'
+            'coordinator ALL=(devloop-gadget) NOPASSWD: \\\n    /usr/bin/true\n')
+        params = self.params(DEVLOOP_USER='devloop-gadget', COORDINATOR_OPS_DIR=self.root_copy())
         done = self.run_script('host/setup-devloop.sh', '--dry-run', '--params', str(params))
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("DEVLOOP_USER 'devloop-gadget' è già l'utente devloop di un'altra "
-                      f"installazione di devloop dell'host ({sudoers}/devloop-coordinator-gadget)",
-                      done.stderr)
-        # A sudoers of a supervisor with the same rule gives the role of supervisor (R1-1).
-        (sudoers / 'devloop-supervisor-gadget').write_text(
-            'coordinator-x ALL=(devloop-gadget) NOPASSWD: \\\n    /usr/bin/true\n')
-        params = self.params(DEVLOOP_USER='opsdry-nouser', COORDINATOR_USER='coordinator-x',
-                             COORDINATOR_OPS_DIR=self.root_copy())
-        done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params', str(params))
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("COORDINATOR_USER 'coordinator-x' è già l'utente supervisor di un'altra "
-                      'installazione', done.stderr)
+        self.assertNotIn('è già l\'utente', done.stdout + done.stderr)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_users_of_the_roles_are_shared_only_within_a_set_of_apps(self):
-        # #643 (S1): supervisor and coordinator have one user per set of apps. The user of the
-        # role of another project of the host is accepted only in the same role and with the
-        # same app_id of the role's app in the two overlays; another app_id stops every script,
-        # dry runs included.
+        # #643 (S1): the supervisor has one user per set of apps. The user of the role of
+        # another project of the host is accepted only in the same role and with the same
+        # app_id of the role's app in the two overlays; another app_id stops every script, dry
+        # runs included.
         sudoers = self.tmp / 'sudoers.d'
         sudoers.mkdir()
         (sudoers / 'devloop-supervisor-gadget').write_text(
             'supervisor-acme ALL=(devloop-gadget) NOPASSWD: \\\n    /usr/bin/true\n')
-        (sudoers / 'devloop-coordinator-gadget').write_text(
-            'coordinator-acme ALL=(devloop-gadget) NOPASSWD: \\\n    /usr/bin/true\n')
         gadget = self.tmp / 'state-gadget'
         gadget.mkdir()
         dropin = self.tmp / 'systemd/devloop@gadget.service.d/project.conf'
@@ -3849,35 +3420,30 @@ class DryRunTests(OpsTestCase):
         state = self.home / 'devloop/widget/.devloop'
         state.mkdir(parents=True)
 
-        def apps(supervisor, coordinator):
-            return (f'[apps.supervisor]\napp_id = {supervisor}\nslug = "acme-supervisor"\n\n'
-                    f'[apps.coordinator]\napp_id = {coordinator}\nslug = "acme-coordinator"\n')
+        def apps(supervisor):
+            return f'[apps.supervisor]\napp_id = {supervisor}\nslug = "acme-supervisor"\n'
 
-        (gadget / 'config.local.toml').write_text(apps(11, 12))
+        (gadget / 'config.local.toml').write_text(apps(11))
         params = self.params(APP_PREFIX='acme-', SUPERVISOR_USER='', COORDINATOR_USER='',
                              PROJECT='widget', REPO='acme/widget',
                              COORDINATOR_OPS_DIR=self.root_copy(),
                              SERVICE_NAME='', SUDOERS_FILE=str(sudoers / 'devloop-supervisor-w'),
-                             AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-w'),
-                             COORDINATOR_SUDOERS_FILE=str(sudoers / 'devloop-coordinator-w'))
+                             AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-w'))
         # The default users are the set's: APP_SET is APP_PREFIX without its last '-'.
-        self.assertEqual(self.resolved(params, 'SUPERVISOR_USER', 'COORDINATOR_USER',
-                                       'SUPERVISOR_KEY_DIR', 'COORDINATION_GROUP'),
+        self.assertEqual(self.resolved(params, 'SUPERVISOR_USER', 'SUPERVISOR_KEY_DIR',
+                                       'COORDINATION_GROUP'),
                          {'SUPERVISOR_USER': 'supervisor-acme',
-                          'COORDINATOR_USER': 'coordinator-acme',
                           'SUPERVISOR_KEY_DIR': f'{self.home}/supervisor/.ghapps',
                           'COORDINATION_GROUP': GROUP})
-        # The same set: accepted, by every script.
-        (state / 'config.local.toml').write_text(apps(11, 12))
-        for script in ('host/setup-supervisor.sh', 'host/setup-coordinator.sh'):
+        # The same set: accepted.
+        (state / 'config.local.toml').write_text(apps(11))
+        for script in ('host/setup-supervisor.sh',):
             with self.subTest(script=script):
                 done = self.run_script(script, '--dry-run', '--params', str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertNotIn('è già l\'utente', done.stdout + done.stderr)
-        # Another set, for one role: refused, even in a dry run, naming the two app_ids.
-        for overlay, role, var, ids in ((apps(21, 12), 'supervisor', 'SUPERVISOR_USER', (11, 21)),
-                                        (apps(11, 22), 'coordinator', 'COORDINATOR_USER',
-                                         (12, 22))):
+        # Another set: refused, even in a dry run, naming the two app_ids.
+        for overlay, role, var, ids in ((apps(21), 'supervisor', 'SUPERVISOR_USER', (11, 21)),):
             with self.subTest(role=role):
                 (state / 'config.local.toml').write_text(overlay)
                 done = self.run_script(f'host/setup-{role}.sh', '--dry-run', '--params',
@@ -3889,84 +3455,22 @@ class DryRunTests(OpsTestCase):
                               f'app_id {ids[0]} in [apps.{role}] del suo overlay, {ids[1]} in '
                               'quello di questo progetto', done.stderr)
         # A user of a role is never shared in another role, whatever the set.
-        (state / 'config.local.toml').write_text(apps(11, 12))
-        params = self.params(APP_PREFIX='acme-', SUPERVISOR_USER='coordinator-acme',
-                             COORDINATOR_USER='coordinator-x', PROJECT='widget',
-                             REPO='acme/widget', SERVICE_NAME='',
+        (state / 'config.local.toml').write_text(apps(11))
+        params = self.params(APP_PREFIX='acme-', SUPERVISOR_USER='devloop-gadget',
+                             PROJECT='widget', REPO='acme/widget', SERVICE_NAME='',
                              SUDOERS_FILE=str(sudoers / 'devloop-supervisor-w'),
-                             AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-w'),
-                             COORDINATOR_SUDOERS_FILE=str(sudoers / 'devloop-coordinator-w'))
+                             AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-w'))
         done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(params))
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("SUPERVISOR_USER 'coordinator-acme' è già l'utente coordinator di un'altra "
+        self.assertIn("SUPERVISOR_USER 'devloop-gadget' è già l'utente devloop di un'altra "
                       'installazione', done.stderr)
-        self.assertIn('si condividono solo nello stesso ruolo', done.stderr)
+        self.assertIn('si condivide solo nello stesso ruolo', done.stderr)
         # A name of the set that does not fit a user is refused, with the parameter to write.
         done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(
             self.project_params(APP_PREFIX='a-very-long-prefix-of-apps-')))
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('APP_SET, il nome dell\'insieme di app', done.stderr)
         self.assertEqual(self.mutating_calls(), [])
-
-    def test_a_project_without_the_coordinator_shares_a_set_with_one_that_has_it(self):
-        # #643, R1-2: in a set where another project has the coordinator, a project without it
-        # resolves the same default COORDINATOR_USER, and gives it nothing: no script stops on
-        # it. The check comes back where the coordinator gets its accesses: setup-coordinator.sh
-        # and start-role.sh coordinator, even before the overlay declares it.
-        sudoers = self.tmp / 'sudoers.d'
-        sudoers.mkdir()
-        (sudoers / 'devloop-supervisor-gadget').write_text(
-            'supervisor-acme ALL=(devloop-gadget) NOPASSWD: \\\n    /usr/bin/true\n')
-        (sudoers / 'devloop-coordinator-gadget').write_text(
-            'coordinator-acme ALL=(devloop-gadget) NOPASSWD: \\\n    /usr/bin/true\n')
-        gadget = self.tmp / 'state-gadget'
-        gadget.mkdir()
-        dropin = self.tmp / 'systemd/devloop@gadget.service.d/project.conf'
-        dropin.parent.mkdir(parents=True)
-        dropin.write_text('[Service]\nUser=devloop-gadget\nGroup=devloop-gadget\n'
-                          f'StandardOutput=append:{gadget}/run.log\n')
-        (gadget / 'config.local.toml').write_text(
-            '[apps.supervisor]\napp_id = 11\nslug = "acme-supervisor"\n\n'
-            '[apps.coordinator]\napp_id = 12\nslug = "acme-coordinator"\n')
-        state = self.home / 'devloop/widget/.devloop'
-        state.mkdir(parents=True)
-        (state / 'config.local.toml').write_text(
-            '[apps.supervisor]\napp_id = 11\nslug = "acme-supervisor"\n')
-        params = self.params(APP_PREFIX='acme-', SUPERVISOR_USER='', COORDINATOR_USER='',
-                             PROJECT='widget', REPO='acme/widget',
-                             COORDINATOR_OPS_DIR=self.root_copy(),
-                             SERVICE_NAME='', SUDOERS_FILE=str(sudoers / 'devloop-supervisor-w'),
-                             AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-w'),
-                             COORDINATOR_SUDOERS_FILE=str(sudoers / 'devloop-coordinator-w'))
-        self.assertEqual(self.resolved(params, 'COORDINATOR_USER'),
-                         {'COORDINATOR_USER': 'coordinator-acme'})
-        shared = "COORDINATOR_USER 'coordinator-acme' è già l'utente coordinator"
-        # Not even a warning; without --dry-run the check stops where it applies.
-        self.fake_host('classic sudo')
-        for script, args in (('host/check-host.sh', ('--dry-run',)),
-                             ('host/setup-supervisor.sh', ()),
-                             ('host/start-role.sh', ('supervisor',))):
-            with self.subTest(script=script):
-                done = self.run_script(script, *args, '--params', str(params))
-                self.assertNotIn(shared, done.stdout + done.stderr)
-        for script, args in (('host/setup-coordinator.sh', ()),
-                             ('host/start-role.sh', ('coordinator',))):
-            with self.subTest(script=script):
-                done = self.run_script(script, *args, '--params', str(params))
-                self.assertNotEqual(done.returncode, 0)
-                self.assertIn(f'{shared} di un\'altra installazione di devloop dell\'host '
-                              f'({sudoers}/devloop-coordinator-gadget): si condivide solo fra '
-                              'progetti dello stesso insieme di app', done.stderr)
-        # Declared, with the app of the set: accepted by the scripts of the coordinator too.
-        (state / 'config.local.toml').write_text(
-            '[apps.supervisor]\napp_id = 11\nslug = "acme-supervisor"\n\n'
-            '[apps.coordinator]\napp_id = 12\nslug = "acme-coordinator"\n')
-        done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params', str(params))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn(shared, done.stdout + done.stderr)
-        # Only the reads of check-host.sh on the service.
-        self.assertEqual([c for c in self.mutating_calls()
-                          if not c.startswith(('systemctl is-', 'systemctl show '))], [])
 
     def test_setup_agent_user_dry_run_prints_the_user_the_acls_and_the_sudoers(self):
         # #415: the agent user traverses the home of devloop and state_dir, writes only in the
@@ -4831,18 +4335,13 @@ esac''')
         self.assertFalse(page.exists())
         self.assertEqual(self.mutating_calls(), [])
 
-    def test_create_apps_dry_run_lists_the_coordinators_app_with_its_manifest(self):
-        # #549: the coordinator's app is among the default APPS, with the permissions of
-        # ops/github/apps/coordinator.json.
+    def test_create_apps_dry_run_lists_the_apps_without_the_coordinators(self):
+        # #966: the app of the retired coordinator is no longer among the default APPS, and
+        # ops/github/apps has no manifest of it.
         done = self.run_script('github/create-apps.sh', '--dry-run', '--params', str(self.params()),
                                '--out', str(self.tmp / 'page.html'))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        permissions = ', '.join(f'{k}: {v}' for k, v in
-                                sorted(manifest('coordinator')['default_permissions'].items()))
-        self.assertEqual(permissions, 'actions: read, checks: read, contents: read, '
-                                      'issues: write, metadata: read, pull_requests: write, '
-                                      'statuses: read')
-        self.assertIn(f'  brushtyler-devloop-coordinator: {permissions}\n', done.stderr)
+        self.assertNotIn('brushtyler-devloop-coordinator', done.stderr)
         listed = re.findall(r'^  brushtyler-devloop-([a-z-]+): ', done.stderr, re.M)
         self.assertEqual(sorted(listed), sorted(REQUIRED))
         self.assertEqual(self.mutating_calls(), [])
@@ -5282,17 +4781,14 @@ esac''')
         # ADR 0006, R8; #566: the paths params.env leaves unset are those of PROJECT, whether
         # they exist on the host or not.
         params = self.project_params(SUDOERS_FILE='', AGENT_SUDOERS_FILE='',
-                                     COORDINATOR_SUDOERS_FILE='', COORDINATOR_OPS_DIR='',
-                                     COORDINATION_DIR='')
+                                     COORDINATOR_OPS_DIR='', COORDINATION_DIR='')
         self.assertEqual(self.resolved(params, 'SERVICE_NAME', 'DEVLOOP_USER', 'AGENT_USER',
                                        'SUDOERS_FILE', 'AGENT_SUDOERS_FILE',
-                                       'COORDINATOR_SUDOERS_FILE', 'COORDINATOR_OPS_DIR',
-                                       'COORDINATION_DIR'), {
+                                       'COORDINATOR_OPS_DIR', 'COORDINATION_DIR'), {
             'SERVICE_NAME': 'devloop@widget', 'DEVLOOP_USER': 'devloop-widget',
             'AGENT_USER': 'devloop-widget-agent',
             'SUDOERS_FILE': '/etc/sudoers.d/devloop-supervisor-widget',
             'AGENT_SUDOERS_FILE': '/etc/sudoers.d/devloop-agent-widget',
-            'COORDINATOR_SUDOERS_FILE': '/etc/sudoers.d/devloop-coordinator-widget',
             'COORDINATOR_OPS_DIR': '/usr/local/lib/devloop-coordinator-widget',
             'COORDINATION_DIR': '/var/lib/devloop-coordination-widget'})
         self.assertEqual(self.resolved(params, 'LAUNCHER_DIR'),
@@ -5391,10 +4887,10 @@ esac''')
         # '-'), with its home and its one key_dir; the mailbox, its group and the clones are the
         # project's. Two projects of a set share the users; two sets never do. Without PROJECT,
         # the names of before.
-        set_wide = ('SUPERVISOR_USER', 'COORDINATOR_USER', 'SUPERVISOR_HOME', 'COORDINATOR_HOME',
-                    'SUPERVISOR_KEY_DIR', 'COORDINATOR_KEY_DIR')
-        per_project = ('COORDINATION_GROUP', 'SUPERVISOR_CLONE', 'COORDINATOR_CLONE')
-        unset = dict.fromkeys(('SUPERVISOR_HOME', 'COORDINATOR_USER', 'COORDINATOR_HOME',
+        set_wide = ('SUPERVISOR_USER', 'COORDINATOR_USER', 'SUPERVISOR_HOME',
+                    'SUPERVISOR_KEY_DIR')
+        per_project = ('COORDINATION_GROUP', 'SUPERVISOR_CLONE')
+        unset = dict.fromkeys(('SUPERVISOR_HOME', 'COORDINATOR_USER',
                                'COORDINATION_GROUP'), '')
         resolved = {}
         for project, prefix in (('widget', 'acme-devloop-'), ('gadget', 'acme-devloop-'),
@@ -5407,12 +4903,9 @@ esac''')
                 'SUPERVISOR_USER': f'supervisor-{name}',
                 'COORDINATOR_USER': f'coordinator-{name}',
                 'SUPERVISOR_HOME': f'/home/supervisor-{name}',
-                'COORDINATOR_HOME': f'/home/coordinator-{name}',
                 'SUPERVISOR_KEY_DIR': f'/home/supervisor-{name}/.ghapps',
-                'COORDINATOR_KEY_DIR': f'/home/coordinator-{name}/.ghapps',
                 'COORDINATION_GROUP': f'devloop-roles-{project}',
-                'SUPERVISOR_CLONE': f'/home/supervisor-{name}/devloop-{project}',
-                'COORDINATOR_CLONE': f'/home/coordinator-{name}/{project}'})
+                'SUPERVISOR_CLONE': f'/home/supervisor-{name}/devloop-{project}'})
         for name in set_wide:
             self.assertEqual(resolved['widget'][name], resolved['gadget'][name], name)
             self.assertNotEqual(resolved['widget'][name], resolved['gizmo'][name], name)
@@ -5560,8 +5053,8 @@ esac''')
                  "SUPERVISOR_USER 'supervisor-acme-devloop' è già l'utente devloop di un'altra "
                  "installazione di devloop dell'host "
                  f"({sudoers}/devloop-supervisor-gadget): ogni progetto ha i suoi utenti "
-                 '(supervisore e coordinatore si condividono solo nello stesso ruolo, fra '
-                 'progetti dello stesso insieme di app, #643)')):
+                 '(il supervisore si condivide solo nello stesso ruolo, fra progetti dello '
+                 'stesso insieme di app, #643)')):
             # #643: the supervisor of another project in the same role is this project's only
             # within a set of apps (test_the_users_of_the_roles_are_shared_only_within_a_set_of_apps).
             with self.subTest(**kwargs):
@@ -5608,18 +5101,17 @@ esac''')
 
     def test_the_roles_of_a_project_with_its_source_get_a_clone_of_the_source(self):
         # #571: the managed repository of a project with SOURCE_REPO does not hold devloop, nor
-        # scripts/supervisor-token.py and scripts/coordinator-token.py: supervisor and
-        # coordinator get a clone of the source of the project, at its tag SOURCE_REF, and the
-        # command that mints their tokens from it, with their key_dir and the project's state_dir.
+        # scripts/supervisor-token.py: the supervisor gets a clone of the source of the project,
+        # at its tag SOURCE_REF, and the command that mints its tokens from it, with its key_dir
+        # and the project's state_dir.
         source = dict(SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0',
                       STATE_DIR='/var/lib/devloop/widget')
         copy = self.root_copy()
         params = self.project_params(COORDINATOR_OPS_DIR=copy, **source)
-        sup, coord = self.home / 'supervisor', self.home / 'coordinator'
+        sup = self.home / 'supervisor'
         for script, user, home, name in (
                 ('host/setup-supervisor.sh', 'supervisor-acme-devloop', sup,
-                 'supervisor-token.py'),
-                ('host/setup-coordinator.sh', FAKE_COORDINATOR, coord, 'coordinator-token.py')):
+                 'supervisor-token.py'),):
             with self.subTest(script=script):
                 done = self.run_script(script, '--dry-run', '--params', str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -5632,13 +5124,9 @@ esac''')
                               '+refs/tags/v1.2.0:refs/tags/v1.2.0\n', out)
                 self.assertIn(f'{git} -C {clone} checkout --quiet --detach refs/tags/v1.2.0\n',
                               out)
-                self.assertIn(f'dal clone {clone}' if script.endswith('supervisor.sh')
-                              else f'dal suo clone ({clone})', out)
-                # #643: the coordinator also clones the managed repository, where its session
-                # starts, as the supervisor does.
+                self.assertIn(f'dal clone {clone}', out)
                 self.assertIn(f'{git} clone https://github.com/acme/widget.git '
-                              f'{home}/{"devloop-widget" if user != FAKE_COORDINATOR else "widget"}'
-                              '\n', out)
+                              f'{home}/devloop-widget\n', out)
                 self.assertIn(f'  DEVLOOP_APP_KEY_DIR={home}/.ghapps python3 '
                               f'scripts/{name} --state-dir /var/lib/devloop/widget -- <comando>\n',
                               out)
@@ -5678,12 +5166,10 @@ esac''')
         source = dict(SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0',
                       STATE_DIR='/var/lib/devloop/widget')
         params = self.project_params(COORDINATOR_OPS_DIR=self.root_copy(), **source)
-        sup, coord = self.home / 'supervisor', self.home / 'coordinator'
+        sup = self.home / 'supervisor'
         for script, role, user, home, clone in (
                 ('host/setup-supervisor.sh', 'supervisor', 'supervisor-acme-devloop', sup,
-                 sup / 'devloop-widget'),
-                ('host/setup-coordinator.sh', 'coordinator', FAKE_COORDINATOR, coord,
-                 coord / 'widget')):
+                 sup / 'devloop-widget'),):
             with self.subTest(script=script):
                 done = self.run_script(script, '--dry-run', '--params', str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -5833,13 +5319,11 @@ esac''')
         params = self.devloop_project(**self.PROJECT_DEFAULTS)
         self.assertEqual(self.resolved(params, 'SERVICE_NAME', 'DEVLOOP_USER', 'AGENT_USER',
                                        'SUDOERS_FILE', 'AGENT_SUDOERS_FILE',
-                                       'COORDINATOR_SUDOERS_FILE', 'COORDINATOR_OPS_DIR',
-                                       'COORDINATION_DIR'), {
+                                       'COORDINATOR_OPS_DIR', 'COORDINATION_DIR'), {
             'SERVICE_NAME': 'devloop@devloop', 'DEVLOOP_USER': 'devloop',
             'AGENT_USER': 'devloop-agent',
             'SUDOERS_FILE': '/etc/sudoers.d/devloop-supervisor-devloop',
             'AGENT_SUDOERS_FILE': '/etc/sudoers.d/devloop-agent-devloop',
-            'COORDINATOR_SUDOERS_FILE': '/etc/sudoers.d/devloop-coordinator-devloop',
             'COORDINATOR_OPS_DIR': '/usr/local/lib/devloop-coordinator-devloop',
             'COORDINATION_DIR': '/var/lib/devloop-coordination-devloop'})
 
@@ -5854,8 +5338,7 @@ esac''')
         clone, state = home / 'devloop/devloop', home / 'devloop/devloop/.devloop'
         before = self.tree()
         outs = {}
-        for script in ('setup-devloop.sh', 'setup-agent-user.sh', 'setup-supervisor.sh',
-                       'setup-coordinator.sh'):
+        for script in ('setup-devloop.sh', 'setup-agent-user.sh', 'setup-supervisor.sh'):
             with self.subTest(script=script):
                 done = self.run_script(f'host/{script}', '--dry-run', '--params', str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -5897,14 +5380,6 @@ esac''')
         self.assertIn(f'ok: {home}/supervisor/devloop è già un clone di brushtyler/devloop', out)
         self.assertIn(f'-o supervisor -g supervisor {home}/supervisor/.ghapps\n', out)
         self.assertIn(f'install -d -m 3770 -o root -g {GROUP} {box}\n', out)
-        out = outs['setup-coordinator.sh']
-        self.assertIn("ok: l'utente coordinator esiste\n", out)
-        self.assertIn(f'scriverebbe {sudoers}/devloop-coordinator (mode 440', out)
-        self.assertIn(f'install -d -m 755 -o root -g root {self.root_copy()}\n', out)
-        self.assertIn('    /usr/bin/journalctl --no-pager -n 200 -u devloop@devloop, \\\n', out)
-        self.assertIn(f'    /usr/bin/tail -n 200 {state}/run.log, \\\n', out)
-        self.assertIn(f'  DEVLOOP_APP_KEY_DIR={home}/coordinator/.ghapps python3 '
-                      f'scripts/coordinator-token.py --state-dir {state} -- <comando>\n', out)
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(self.tree(), before)
 
@@ -5941,16 +5416,17 @@ esac''')
         self.assertEqual(self.mutating_calls(), [])
 
     def test_setup_project_runs_every_dry_run_first_in_order(self):
-        # #643: one script for a project: the dry runs of setup-devloop.sh, setup-agent-user.sh,
-        # setup-supervisor.sh and, with the coordinator, setup-coordinator.sh, in this order,
-        # then the steps left by hand in one block. With --dry-run nothing else runs.
+        # #643: one script for a project: the dry runs of setup-devloop.sh, setup-agent-user.sh
+        # and setup-supervisor.sh, in this order, then the steps left by hand in one block. With
+        # --dry-run nothing else runs. #966: --coordinator is refused, the role is retired.
         params = self.devloop_project()
         before = self.tree()
+        done = self.run_script('host/setup-project.sh', '--dry-run', '--params', str(params),
+                               '--coordinator')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--coordinator non c'è più: il coordinatore è ritirato", done.stderr)
         for args, scripts in (((), ('setup-devloop.sh', 'setup-agent-user.sh',
-                                    'setup-supervisor.sh')),
-                              (('--coordinator',), ('setup-devloop.sh', 'setup-agent-user.sh',
-                                                    'setup-supervisor.sh',
-                                                    'setup-coordinator.sh'))):
+                                    'setup-supervisor.sh')),):
             with self.subTest(args=args):
                 done = self.run_script('host/setup-project.sh', '--dry-run', '--params',
                                        str(params), *args)
@@ -6453,7 +5929,7 @@ exec {shlex.quote(STAT)} "$@"''')
                     '--', str(self.command), '--project', 'widget', subcommand]))
                 self.assertFalse(pause.exists())
         self.assertEqual(self.mutating_calls(), [])
-        for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
+        for sudoers in ('sudoers-supervisor', 'sudoers-agent'):
             text = (OPS / 'host' / sudoers).read_text()
             self.assertNotIn('@DEVLOOP_COMMAND@', text)
             self.assertNotIn(' pause', text)
@@ -7087,7 +6563,7 @@ exec {shlex.quote(STAT)} "$@"''')
                     '--', str(self.command), 'maintenance', *args]))
                 self.assertFalse(maintenance.exists())
         self.assertEqual(self.mutating_calls(), [])
-        for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
+        for sudoers in ('sudoers-supervisor', 'sudoers-agent'):
             self.assertNotIn('maintenance', (OPS / 'host' / sudoers).read_text())
 
     # The roles off by order of the operator (#748) ----------------------------------------
@@ -7518,7 +6994,7 @@ fi
         self.assertEqual(self.sudo_call(), (str(self.tmp), [
             '--', str(self.command), 'pause', '--roles-off']))
         self.assertEqual(self.mutating_calls(), [])
-        for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
+        for sudoers in ('sudoers-supervisor', 'sudoers-agent'):
             text = (OPS / 'host' / sudoers).read_text()
             self.assertNotIn('roles-off', text)
             self.assertNotIn('@DEVLOOP_COMMAND@', text)
@@ -8161,7 +7637,7 @@ esac''')
         self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
         self.assertEqual(self.mutating_calls(), [])
         # Only the operator: no role has a rule of sudo for it.
-        for sudoers in ('sudoers-supervisor', 'sudoers-coordinator', 'sudoers-agent'):
+        for sudoers in ('sudoers-supervisor', 'sudoers-agent'):
             self.assertNotIn('role ', (OPS / 'host' / sudoers).read_text())
 
     # The sessions of the roles at the boot of the host (#926) ---------------------------------
@@ -9018,91 +8494,38 @@ class CheckHostTests(OpsTestCase):
                       done.stdout)
         self.assertNotIn(str(self.box), done.stdout + done.stderr)
 
-    def test_the_session_of_the_coordinator_is_checked_when_the_project_has_it(self):
-        # #745: the coordinator's session, with the name of the project, when the overlay
-        # declares the coordinator.
+    def test_the_session_of_the_retired_coordinator_is_never_checked(self):
+        # #745, #966: the coordinator is retired: its session is not probed, even with an
+        # overlay that still declares it (which stops devloop, and check-host.sh says so).
         self.sessions.write_text('devloop-coordinator\n')
         (self.box / 'heartbeat/coordinator').write_text(f'{int(time.time())} 600\n')
-        section = self.sessions_section()
-        self.assertNotIn('devloop-coordinator', section)
         section = self.sessions_section(coordinator=True)
+        self.assertNotIn('devloop-coordinator', section)
         self.assertIn('  nessuna sessione devloop-supervisor di', section)
-        self.assertIn('  ok: sessione devloop-coordinator aperta, battito di 0 minuti fa\n',
-                      section)
-        self.assertIn(f'sudo -u {FAKE_COORDINATOR} -H -- /usr/bin/bash',
-                      (self.bin / 'sudo-log').read_text().splitlines())
-        # #751: the coordinator turned on ([roles.coordinator]) without its session is an error;
-        # the supervisor without its session stays a line.
+        self.assertNotIn(f'sudo -u {FAKE_COORDINATOR}', (self.bin / 'sudo-log').read_text())
+        # #748, R1-3: with the roles off by order of the operator the closed session is the
+        # state, not an error; resume starts it again.
         self.sessions.write_text('')
-        section = self.sessions_section()  # the overlay declares it already
-        self.assertIn(f'  ERRORE: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
-                      'coordinator è acceso ([roles.coordinator]) ma non gira con start-role.sh '
-                      'su questo host (#751): avviarlo (start-role.sh coordinator), o spegnerlo '
-                      "togliendo [roles.coordinator] dall'overlay a servizio fermo\n", section)
-        self.assertNotIn('ERRORE: nessuna sessione devloop-supervisor', section)
-        # #748, R1-3: with the roles off by order of the operator the closed sessions are the
-        # state, not an error; resume starts them again.
-        off = roles_off(self, self.box / 'rest', int(time.time()) - 600)
+        roles_off(self, self.box / 'rest', int(time.time()) - 600)
         section = self.sessions_section()
-        self.assertIn(f'  ok: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
-                      "coordinator è spento per ordine dell'operatore (devloop resume lo "
-                      'riavvia)\n', section)
         self.assertIn('  ok: nessuna sessione devloop-supervisor di', section)
         self.assertNotIn('ERRORE', section)
-        # The record of a close not ended is no roles off: the error, as before.
-        off.write_text(f'{int(time.time()) - 600} ruoli-in-chiusura supervisor coordinator\n')
-        self.assertIn('  ERRORE: nessuna sessione devloop-coordinator', self.sessions_section())
-        off.unlink()
-        (self.box / 'rest/pause').unlink()
-        # Turned off, with its app still configured: its session is not probed.
-        overlay = self.state / 'config.local.toml'
-        overlay.write_text(overlay.read_text().split('\n[roles.coordinator]')[0] + '\n')
-        (self.bin / 'sudo-log').write_text('')
-        section = self.sessions_section()
-        self.assertIn("  il coordinatore è spento ([roles.coordinator] non è nell'overlay, #751): "
-                      'la sua sessione non si verifica\n', section)
-        self.assertNotIn('ERRORE', section)
-        self.assertNotIn(f'sudo -u {FAKE_COORDINATOR}', (self.bin / 'sudo-log').read_text())
         # With --dry-run, the probe is only printed.
         section = self.sessions_section('--dry-run')
         self.assertIn(f'  [dry-run] sudo -u {ME} -H -- tmux has-session -t =devloop-supervisor; '
                       f'se è aperta, il battito {self.box}/heartbeat/supervisor\n', section)
 
     def test_a_role_stopped_by_the_operator_is_no_error(self):
-        # #819: the coordinator turned on without its session stays an error, but after
-        # `devloop role stop` (#753, rest/coordinator.stopped of root) the closed session is the
-        # choice of the operator, read as the watchdog of the roles reads it.
+        # #819: after `devloop role stop` (#753, rest/<role>.stopped of root) the closed session
+        # is the choice of the operator, read as the watchdog of the roles reads it (the
+        # coordinator, whose closed session was an error, is retired with #966).
         self.sessions.write_text('')
-        error = (f'  ERRORE: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
-                 'coordinator è acceso ([roles.coordinator]) ma non gira con start-role.sh')
-        section = self.sessions_section(coordinator=True)
-        self.assertIn(error, section)
         at = int(time.time()) - 600
-        beat = self.box / 'heartbeat/coordinator'
-        beat.write_text(f'{at - 60} 600\n')
-        stop = operator_stop(self, self.box / 'rest', 'coordinator', at)
-        since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))
-        section = self.sessions_section()
-        self.assertIn(f'  ok: nessuna sessione devloop-coordinator di {FAKE_COORDINATOR}: il '
-                      "coordinator è fermo per ordine dell'operatore (devloop role stop) dal "
-                      f'{since}, non caduto; si riavvia con devloop role start coordinator\n',
-                      section)
-        self.assertNotIn('ERRORE', section)
-        # A stop older than the last heartbeat is of a role started again by hand after it, as
-        # for the watchdog: the error, as before.
-        beat.write_text(f'{at + 60} 600\n')
-        self.assertIn(error, self.sessions_section())
-        # A stop not of root is no stop.
-        beat.write_text(f'{at - 60} 600\n')
-        self.shim('stat', f'exec {shlex.quote(STAT)} "$@"')
-        self.assertIn(error, self.sessions_section())
-        stop.unlink()
-        # The supervisor stopped by the operator: the same line.
         operator_stop(self, self.box / 'rest', 'supervisor', at)
         section = self.sessions_section()
         self.assertIn(f'  ok: nessuna sessione devloop-supervisor di {ME}: il supervisor è fermo '
                       "per ordine dell'operatore (devloop role stop) dal ", section)
-        self.assertIn(error, section)
+        self.assertNotIn('ERRORE', section)
 
     def repository_section(self, *args):
         """check-host.sh with ``args``: its exit code and its step on the managed repository
@@ -9415,8 +8838,8 @@ class CheckHostTests(OpsTestCase):
         self.assertIn(f'  ERRORE: {what}: non riuscito\nfailures=1 warnings=0\n', check(code=1))
 
     def test_claude_code_of_the_roles_does_not_update_itself(self):
-        # #643: the settings of Claude Code of the supervisor and of the coordinator turn the
-        # automatic updates off, as setup-supervisor.sh and setup-coordinator.sh write them; a
+        # #643: the settings of Claude Code of the supervisor turn the automatic updates off, as
+        # setup-supervisor.sh writes them; a
         # warning otherwise, since the CLI of the role may be another.
         settings = self.supervisor / '.claude/settings.json'
         done, _ = self.check()
@@ -9430,21 +8853,13 @@ class CheckHostTests(OpsTestCase):
         done, _ = self.check()
         self.assertIn(f'  ok: {settings}: autoUpdates false, DISABLE_AUTOUPDATER=1\n',
                       done.stdout)
-        # The coordinator's, when the project has it, with the clone where its session starts.
+        # #966: never the retired coordinator's, even with an overlay that still declares it.
         self.declare_coordinator()
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
                              AGENT_USER=FAKE_AGENT)
-        coordinator = self.home / 'coordinator'
         done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        self.assertIn(f'  ATTENZIONE: {coordinator}/.claude/settings.json non esiste: Claude Code '
-                      f'di {FAKE_COORDINATOR} si aggiornerebbe da solo (setup-coordinator.sh)\n',
-                      done.stdout)
-        self.assertIn(f'  ERRORE: {coordinator}/devloop non è un clone: la sessione del '
-                      'coordinatore parte da lì (setup-coordinator.sh)\n', done.stdout)
-        (coordinator / 'devloop/.git').mkdir(parents=True)
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        self.assertIn(f'  ok: {coordinator}/devloop è un clone\n', done.stdout)
+        self.assertNotIn(f'{self.home}/coordinator/.claude', done.stdout)
 
     def events_acl(self, extra=''):
         """getfacl as ``acl`` gives it, and on the stream of the events (#683) the read-only
@@ -10365,43 +9780,17 @@ exec "$@"''')
         self.assertIn('ERRORE: git di', section)
         self.assertNotIn(str(self.tmp), done.stdout + done.stderr)
 
-    def coordinator_copy(self, params):
-        """The root copy of check-host.sh that setup-coordinator.sh installs (#530), here owned
-        by the user of the tests, with the parameters as its params.env."""
-        lib = (OPS / 'lib.sh').read_text()
-        files = re.search(r"^OPS_COORDINATOR_FILES='(.*)'$", lib, re.M).group(1).split()
-        copy = self.tmp / 'lib/devloop-coordinator'
-        for name in files:
-            (copy / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(OPS / name, copy / name)
-            (copy / name).chmod(0o644)
-        shutil.copyfile(params, copy / 'params.env')
-        (copy / 'params.env').chmod(0o644)
-        for directory in (copy, copy / 'host'):
-            directory.chmod(0o755)
-        return copy
-
     def test_the_read_only_check_starts_no_cli_and_writes_nothing(self):
-        # #530: the coordinator's check, as root through its sudoers, from the root copy: no
-        # CLI started, no devloop apps, nothing written, only status lines.
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
+        # #530: the check in read only: no CLI started, no devloop apps, nothing written, only
+        # status lines (the root copy and the sudoers of the coordinator, which ran it as root,
+        # are retired with #966).
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
         sudo_log = self.executing_sudo()
         self.shim('visudo', 'exit 0')  # visudo -c only reads
         started = self.fake_clis(f'echo "{MODEL_TEXT}"')
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
                              AGENT_USER=FAKE_AGENT)
-        copy = self.coordinator_copy(params)
-        sudoers = self.tmp / 'sudoers.d/devloop-coordinator'
-        sudoers.parent.mkdir()
-        sudoers.write_text(render('host/sudoers-coordinator', {
-            'DEVLOOP_USER': ME, 'COORDINATOR_USER': FAKE_COORDINATOR,
-            'DEVLOOP_PATH': f'{self.devloop}/.local/bin:/usr/local/bin:/usr/bin:/bin',
-            'LAUNCHER_CMD': f'/usr/bin/python3 {self.devloop}/devloop/scripts/devloop-pinned',
-            'STATE_PATH': str(self.state), 'SERVICE_NAME': 'devloop',
-            'COORDINATOR_OPS_DIR': str(copy)}))
-        sudoers.chmod(0o440)
-        # From the coordinator's own directory, with a module python would import from there.
+        # From another directory, with a module python would import from there.
         cwd = self.tmp / 'cwd'
         cwd.mkdir()
         (cwd / 'tomllib.py').write_text(f'open({str(self.tmp / "imported")!r}, "w")\n')
@@ -10409,7 +9798,8 @@ exec "$@"''')
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
                    OPS_ARCH='aarch64', LC_ALL='C.UTF-8')
-        done = subprocess.run([BASH, str(copy / 'host/check-host.sh'), '--read-only'],
+        done = subprocess.run([BASH, str(OPS / 'host/check-host.sh'), '--read-only',
+                               '--params', str(params)],
                               capture_output=True, text=True, env=env, cwd=cwd,
                               stdin=subprocess.DEVNULL, timeout=120)
         out = done.stdout
@@ -10425,25 +9815,16 @@ exec "$@"''')
         self.assertEqual({call.rsplit(' -- ', 1)[1] for call in calls}, {'/usr/bin/bash'})
         self.assertIn('Sola lettura (--read-only): nessuna CLI avviata, niente devloop apps.', out)
         self.assertIn('  prove delle CLI saltate (--read-only): nessuna CLI avviata\n', out)
-        # Without --verbose, as the coordinator runs it, the output names the parameters, not
-        # the paths of the host (#583): it can be quoted as evidence.
+        # Without --verbose the output names the parameters, not the paths of the host (#583):
+        # it can be quoted as evidence.
         self.assertIn('  ok: $AGENT_HOME/.local/bin/agy presente\n', out)
         self.assertIn('  ok: $SUPERVISOR_HOME/.local/bin/claude presente\n', out)
         self.assertIn('==> GitHub App (devloop apps)\n  saltato (--read-only)\n', out)
-        # Its parameters and templates are the copy's.
-        self.assertIn('  ok: $COORDINATOR_SUDOERS_FILE coincide con ops/host/sudoers-coordinator\n',
-                      out)
-        self.assertIn("  ok: l'utente <COORDINATOR_USER> esiste\n", out)
-        for path in (self.agent, self.supervisor, self.state, sudoers,
+        for path in (self.agent, self.supervisor, self.state,
                      self.tmp / 'lib/devloop-supervisor', self.tmp / 'lib/devloop-role-watchdog'):
             self.assertNotIn(str(path), out + done.stderr)
-        self.assertNotIn(FAKE_COORDINATOR, out + done.stderr)
-        # The root copies and the watchdog's user of #602 too, as the coordinator checks them.
         self.assertNotIn(FAKE_WATCHDOG, out + done.stderr)
         self.assertIn('==> Risveglio del supervisore: copia di root in $SUPERVISOR_OPS_DIR', out)
-        self.assertIn('$WATCHDOG_OPS_DIR/host', out)
-        self.assertIn('<WATCHDOG_USER>', out)
-        self.assertNotIn('è diverso da', out)
         # Only status lines: steps, results and the count.
         for line in out.splitlines():
             self.assertRegex(line, r'^(|==> .*|  \S.*|Sola lettura .*|\d+ errori, \d+ avvisi)$')
@@ -10487,31 +9868,6 @@ exec "$@"''')
         self.assertNotIn('$STATE_DIR', verbose.stdout)
         # The same lines, in the same order: only the values change.
         self.assertEqual(len(done.stdout.splitlines()), len(verbose.stdout.splitlines()))
-
-    def test_the_clone_of_the_coordinator_is_a_parameter_unless_verbose(self):
-        # #643, R1-3: COORDINATOR_CLONE, where the coordinator's session starts, may lie out of
-        # its home: its path is an installation's detail too.
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
-        clone = self.tmp / 'example-private-clones/coordinator-widget'
-        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                             AGENT_USER=FAKE_AGENT, COORDINATOR_CLONE=str(clone))
-        self.assertEqual(json.loads(self.redactions(params))['paths']['COORDINATOR_CLONE'],
-                         str(clone))
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params),
-                               redacted=True)
-        self.assertNotIn(str(clone), done.stdout + done.stderr)
-        self.assertIn('  ERRORE: $COORDINATOR_CLONE non è un clone: la sessione del coordinatore '
-                      'parte da lì (setup-coordinator.sh)\n', done.stdout)
-        verbose = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        self.assertIn(f'  ERRORE: {clone} non è un clone: la sessione del coordinatore parte da lì '
-                      '(setup-coordinator.sh)\n', verbose.stdout)
-        self.assertNotIn('$COORDINATOR_CLONE', verbose.stdout)
-        (clone / '.git').mkdir(parents=True)
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params),
-                               redacted=True)
-        self.assertIn('  ok: $COORDINATOR_CLONE è un clone\n', done.stdout)
-        self.assertNotIn(str(clone), done.stdout + done.stderr)
 
     def test_the_service_name_is_a_parameter_unless_verbose(self):
         # #583, R1-3: a service name that is not the default is an installation's detail too,
@@ -10601,84 +9957,36 @@ exec "$@"''')
             '$SYSTEMD_DIR/devloop-role-watchdog@$PROJECT.timer, '
             'devloop-role-watchdog@_default.timer'])
 
-    def test_the_coordinator_is_checked_when_it_is_installed(self):
-        # #530: absent, a line; present, its sudoers and the root copy, equal to this checkout.
-        # #571: present for the project when its overlay declares it.
-        done, errors = self.check()
-        self.assertEqual(errors, [], done.stdout)
-        self.assertIn(NO_COORDINATOR.format(overlay=self.state / 'config.local.toml'),
-                      done.stdout)
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
-        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                             AGENT_USER=FAKE_AGENT)
-        copy = self.coordinator_copy(params)
-        (copy / 'host/check-host.sh').write_text('# an older copy\n')
-        (copy / 'lib.sh').chmod(0o664)
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        out = done.stdout
-        self.assertIn(f"  ok: l'utente {FAKE_COORDINATOR} esiste\n", out)
-        self.assertIn(f'  ERRORE: {self.tmp}/sudoers.d/devloop-coordinator non esiste '
-                      '(setup-coordinator.sh)', out)
-        # The copy is not root's here: an error for it and for each directory above it.
-        self.assertIn(f'  ERRORE: {copy}/host è 755 {ME}: deve essere di root e non scrivibile '
-                      'dal gruppo né dagli altri\n', out)
-        self.assertIn(f'  ERRORE: {copy}/lib.sh è 664 {ME}, deve essere 644 root\n', out)
-        self.assertIn(f'  ok: {copy}/params.env coincide con {params}\n', out)
-        self.assertIn(f'  ok: {copy}/host/sudoers-agent coincide con {OPS}/host/sudoers-agent\n',
-                      out)
-        self.assertIn(f'  ATTENZIONE: {copy}/host/check-host.sh è diverso da '
-                      f'{OPS}/host/check-host.sh: rieseguire setup-coordinator.sh\n', out)
-        (copy / 'host/sudoers-agent').unlink()
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        self.assertIn(f'  ERRORE: {copy}/host/sudoers-agent non esiste (setup-coordinator.sh)\n',
-                      done.stdout)
-        self.assertEqual(self.mutating_calls(), [])
-
-    def test_the_coordinator_is_optional_per_project_not_per_host(self):
-        # #571: on a host whose coordinator serves another project, a project whose overlay
-        # declares neither [apps.coordinator] nor [roles.coordinator] has no coordinator: a line,
-        # no error, and the coordinator is not asked to be in the group of its mailbox.
+    def test_the_retired_coordinator_is_only_a_check_of_the_overlay(self):
+        # #938, #966 (ADR 0013, step 5): without the tables, a line, no error; with either of
+        # them, which stop devloop, an error that names the section of migrate.md, and none of
+        # the checks of the role (user, key, sudoers, copy, group of the mailbox).
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
                              AGENT_USER=FAKE_AGENT)
         overlay = self.state / 'config.local.toml'
+        original = overlay.read_text()
 
         def coordinator():
             done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
             out = done.stdout
             return out[out.index('==> Casella'):out.index('==> Utente degli agent')]
         out = coordinator()
-        self.assertIn(NO_COORDINATOR.format(overlay=overlay), out)
+        self.assertIn('==> Coordinatore ritirato (ADR 0013, passo 5)\n'
+                      + NO_COORDINATOR.format(overlay=overlay), out)
         self.assertNotIn('ERRORE', out[out.index('==> Coordinatore'):])
-        self.assertNotIn(FAKE_COORDINATOR + ' ', out[:out.index('==> Coordinatore')])
-        # Declared by its app alone, it is turned off (#751): a line says that its app stays
-        # configured, and none of its checks runs, nor the group of the mailbox.
-        self.declare_coordinator('apps')
-        out = coordinator()
-        self.assertIn(f'  ok: il coordinatore è spento: {overlay} non ha [roles.coordinator], e '
-                      'la sua app ([apps.coordinator]) resta configurata; i controlli del ruolo '
-                      '(utente, chiave, overlay, sudoers, clone, copia, app su GitHub, sessione) '
-                      'si saltano finché non torna acceso (#751', out)
-        self.assertNotIn('ERRORE', out[out.index('==> Coordinatore'):out.index('==> Watchdog')])
-        self.assertNotIn(FAKE_COORDINATOR + ' ', out[:out.index('==> Coordinatore')])
-        # Turned on by its role, with or without its app: its checks, and the group of the
-        # mailbox.
-        for table in ('roles', 'both'):
+        for table in ('apps', 'roles', 'both'):
             with self.subTest(table=table):
-                overlay.write_text(f'repo_lock_dir = "{self.locks}"\n[agent_user]\nname = "root"\n')
+                overlay.write_text(original)
                 self.declare_coordinator(table)
                 out = coordinator()
-                self.assertIn(f"  ok: l'utente {FAKE_COORDINATOR} esiste\n", out)
-                self.assertIn(f'  ERRORE: {self.tmp}/sudoers.d/devloop-coordinator non esiste '
-                              '(setup-coordinator.sh)', out)
-                self.assertIn(f'  ERRORE: {FAKE_COORDINATOR} non è nel gruppo {GROUP} '
-                              '(setup-supervisor.sh, setup-coordinator.sh)\n', out)
-        # Declared, without its user on the host: an error, which names the setup.
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
-        out = coordinator()
-        self.assertIn(f'  ERRORE: {overlay} dichiara il coordinatore, ma l\'utente '
-                      f'{FAKE_COORDINATOR} non esiste (setup-coordinator.sh)\n', out)
+                self.assertIn(f'  ERRORE: {overlay} dichiara ancora [apps.coordinator] o '
+                              '[roles.coordinator], che fermano devloop: il coordinatore è '
+                              'ritirato, toglierli con ops/host/migrate.md, "Il coordinatore '
+                              'tolto (ADR 0013, passo 5, #938)"\n', out)
+                self.assertNotIn(f"l'utente {FAKE_COORDINATOR}", out)
+                self.assertNotIn('sudoers.d/devloop-coordinator', out)
+                self.assertNotIn(f'{FAKE_COORDINATOR} non è nel gruppo', out)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_wake_up_and_the_watchdog_of_the_roles_are_checked(self):
@@ -10691,10 +9999,12 @@ exec "$@"''')
         copy = self.tmp / 'lib/devloop-supervisor'
         self.assertIn(f'  ATTENZIONE: {copy} non esiste: il supervisore non ha role-wait.sh né '
                       'il battito (setup-supervisor.sh)\n', out)
-        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come '
-                      'tabella né il coordinatore): nessun watchdog dei ruoli\n', out)
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
+        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] '
+                      'come tabella): nessun watchdog dei ruoli\n', out)
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text(overlay.read_text()
+                           + '\n[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n')
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
                              AGENT_USER=FAKE_AGENT)
         self.service('active')
@@ -10711,8 +10021,7 @@ exec "$@"''')
         dropins = [systemd / f'{unit}@_default.service.d/project.conf'
                    for unit in ('devloop-role-watchdog', 'devloop-role-watchdog-failed')]
         for unit in units:
-            self.assertIn(f'  ERRORE: {systemd}/{unit} non esiste (setup-supervisor.sh, '
-                          'setup-coordinator.sh)\n', out)
+            self.assertIn(f'  ERRORE: {systemd}/{unit} non esiste (setup-supervisor.sh)\n', out)
         for dropin in dropins:
             self.assertIn(f'  ERRORE: {dropin} non esiste', out)
         self.assertIn(f"  ERRORE: l'utente {FAKE_WATCHDOG} non esiste", out)
@@ -10763,20 +10072,20 @@ exec "$@"''')
                       'dei ruoli non sanno quali ruoli sono accesi, e si fermano (#751;',
                       watchdog())
         flags.parent.mkdir(exist_ok=True)
-        flags.write_text('supervisor=off coordinator=on\n')
+        flags.write_text('supervisor=on coordinator=off\n')
         self.assertIn(f"  ok: i ruoli accesi in {flags} sono quelli dell'overlay: "
-                      'supervisor=off coordinator=on\n', watchdog())
+                      'supervisor=on coordinator=off\n', watchdog())
         flags.write_text('supervisor=off coordinator=off\n')
         self.assertIn(f"  ERRORE: i ruoli accesi in {flags} ('supervisor=off coordinator=off') "
-                      "non sono quelli dell'overlay (supervisor=off coordinator=on): l'overlay è "
+                      "non sono quelli dell'overlay (supervisor=on coordinator=off): l'overlay è "
                       'cambiato senza un setup o un riavvio di devloop; rieseguire '
                       'setup-supervisor.sh (#751)\n', watchdog())
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_cleanup_of_the_mailboxes_and_the_copies_of_mailbox_sh_are_checked(self):
         # #707: the units of the cleanup of done/, the drop-in of the instance with the copy it
-        # runs from (the supervisor's without the coordinator, the coordinator's with it), its
-        # timer enabled and active; mailbox.sh in the root copies of the roles.
+        # runs from (the supervisor's), its timer enabled and active; mailbox.sh in the root copy
+        # of the supervisor.
         def prune(params=None):
             params = params or self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME,
                                            AGENT_USER='root')
@@ -10808,28 +10117,21 @@ exec "$@"''')
                                'disabled ;; show) echo mixed ;; esac')
         out = prune()
         self.assertIn(f'  ERRORE: {systemd}/devloop-mailbox-prune@.timer non esiste '
-                      '(setup-coordinator.sh, o setup-supervisor.sh senza coordinatore)\n', out)
+                      '(setup-supervisor.sh)\n', out)
         self.assertIn(f'  ERRORE: {dropin} non esiste', out)
         self.assertIn('  ERRORE: devloop-mailbox-prune@_default.timer non è abilitato (disabled)',
                       out)
         self.assertIn('  ERRORE: devloop-mailbox-prune@_default.timer non è attivo (inactive): '
                       'done/ delle caselle non si pulisce', out)
-        # With the coordinator of the project, from its copy; the supervisor's is a warning.
+        # #966: from the copy of the retired coordinator, which no script updates any more, a
+        # warning that says to run setup-supervisor.sh again; that copy is checked no more.
         self.service('active')
-        self.prune_units()
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
-        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                             AGENT_USER=FAKE_AGENT)
-        self.assertIn(f'  ATTENZIONE: {dropin} usa la copia del supervisore, {supervisor_copy}: '
-                      'il progetto ha il coordinatore, rieseguire setup-coordinator.sh\n',
-                      prune(params))
         self.prune_units(str(coordinator_copy))
-        self.assertIn(f'  ok: {dropin} coincide con ops/host/mailbox-prune-project.conf, dalla '
-                      f'copia {coordinator_copy}\n', prune(params))
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        self.assertIn(f'  ERRORE: {coordinator_copy}/host/mailbox.sh non esiste '
-                      '(setup-coordinator.sh)\n', done.stdout)
+        self.assertIn(f'  ATTENZIONE: {dropin} usa la copia del coordinatore ritirato, '
+                      f'{coordinator_copy}, che nessuno script aggiorna più (ADR 0013, passo 5): '
+                      'rieseguire setup-supervisor.sh, che la porta sulla sua copia\n', prune())
+        done, _ = self.check()
+        self.assertNotIn(f'{coordinator_copy}/host', done.stdout)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_monitors_of_the_supervisor_alone_are_checked(self):
@@ -10844,13 +10146,13 @@ exec "$@"''')
         self.assertNotIn('nessuna sentinella dei ruoli', out)
         systemd = self.tmp / 'systemd'
         self.assertIn(f'  ERRORE: {systemd}/devloop-role-watchdog@.service non esiste '
-                      '(setup-supervisor.sh, setup-coordinator.sh)', errors)
+                      '(setup-supervisor.sh)', errors)
         self.assertIn(f'  ERRORE: {systemd}/devloop-role-sentinel@.service non esiste '
-                      '(setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, "Il '
+                      '(setup-supervisor.sh; ops/host/migrate.md, "Il '
                       'riposo dei ruoli (#684)")', errors)
         self.assertIn(f'  ERRORE: {self.state}/events/roles non esiste o non si legge: il '
                       'watchdog e la sentinella dei ruoli non sanno quali ruoli sono accesi, e si '
-                      'fermano (#751; lo scrivono setup-supervisor.sh o setup-coordinator.sh, e '
+                      'fermano (#751; lo scrivono setup-supervisor.sh e '
                       'devloop run al suo avvio)', errors)
         # The coordinator, neither declared nor installed, is not required.
         self.assertIn('nessun coordinatore per questo progetto', out)
@@ -10861,11 +10163,13 @@ exec "$@"''')
         # #926: with roles to watch, the unit of the host, the drop-in of the project and its
         # instance enabled, which after a reboot opens the sessions of the roles again.
         done, errors = self.check()
-        self.assertIn("  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come "
-                      "tabella né il coordinatore): nessuna sessione da riaprire all'avvio\n",
+        self.assertIn("  ok: il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] "
+                      "come tabella): nessuna sessione da riaprire all'avvio\n",
                       done.stdout)
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text(overlay.read_text()
+                           + '\n[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n')
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
         checkout = self.tmp / 'operator-checkout'
         checkout.mkdir()
         values = dict(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR, AGENT_USER=FAKE_AGENT)
@@ -10882,7 +10186,7 @@ exec "$@"''')
         systemd = self.tmp / 'systemd'
         dropin = systemd / 'devloop-role-boot@_default.service.d/project.conf'
         self.assertIn(f'  ERRORE: {systemd}/devloop-role-boot@.service non esiste '
-                      '(setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, "Le '
+                      '(setup-supervisor.sh; ops/host/migrate.md, "Le '
                       'sessioni dei ruoli all\'avvio dell\'host (#926)")\n', out)
         self.assertIn(f'  ERRORE: {dropin} non esiste', out)
         self.assertIn("  ATTENZIONE: manca ROLES_CHECKOUT: all'avvio dell'host "
@@ -10909,20 +10213,22 @@ exec "$@"''')
         out = boot(ROLES_CHECKOUT=str(checkout))
         self.assertIn("  ERRORE: devloop-role-boot@_default.service non è abilitato (disabled): "
                       "dopo un riavvio dell'host le sessioni dei ruoli non si riaprono "
-                      '(setup-supervisor.sh o setup-coordinator.sh)\n', out)
+                      '(setup-supervisor.sh)\n', out)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_sentinel_of_the_roles_at_rest_and_its_directory_are_checked(self):
-        # #684: with the coordinator, the units of the sentinel, its drop-in, its service enabled
-        # and active, its user and its ACLs on the mailbox, devloop's reading of the rest; and
-        # the directory of the rest, 3770.
+        # #684: with the supervisor turned on, the units of the sentinel, its drop-in, its
+        # service enabled and active, its user and its ACLs on the mailbox, devloop's reading of
+        # the rest; and the directory of the rest, 3770.
         done, errors = self.check()
         self.assertEqual(errors, [], done.stdout)
-        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come '
-                      'tabella né il coordinatore): nessuna sentinella dei ruoli\n', done.stdout)
+        self.assertIn('  ok: il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] '
+                      'come tabella): nessuna sentinella dei ruoli\n', done.stdout)
         self.assertIn(f'  ok: {self.box}/rest: 3770, gruppo {GROUP}\n', done.stdout)
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
+        overlay = self.state / 'config.local.toml'
+        overlay.write_text(overlay.read_text()
+                           + '\n[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n')
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
                              AGENT_USER=FAKE_AGENT, SENTINEL_USER=FAKE_SENTINEL)
         self.service('active')
@@ -10936,9 +10242,8 @@ exec "$@"''')
         units = ('devloop-role-sentinel@.service', 'devloop-role-sentinel-failed@.service')
         dropin = systemd / 'devloop-role-sentinel@_default.service.d/project.conf'
         for unit in units:
-            self.assertIn(f'  ERRORE: {systemd}/{unit} non esiste (setup-supervisor.sh, '
-                          'setup-coordinator.sh; ops/host/migrate.md, "Il riposo dei ruoli '
-                          '(#684)")\n', out)
+            self.assertIn(f'  ERRORE: {systemd}/{unit} non esiste (setup-supervisor.sh; '
+                          'ops/host/migrate.md, "Il riposo dei ruoli (#684)")\n', out)
         self.assertIn(f'  ERRORE: {dropin} non esiste', out)
         self.assertIn(f"  ERRORE: l'utente {FAKE_SENTINEL} non esiste", out)
         self.assertIn('  ok: devloop-role-sentinel@_default.service è abilitato\n', out)
@@ -10953,8 +10258,7 @@ exec "$@"''')
             'REPO': 'brushtyler/devloop', 'SENTINEL_USER': FAKE_SENTINEL,
             'COORDINATION_DIR': str(self.box),
             'WATCHDOG_OPS_DIR': str(self.tmp / 'lib/devloop-role-watchdog')}))
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR,
-                                              FAKE_SENTINEL))
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_SENTINEL))
         acls = {(FAKE_SENTINEL, self.box): '--x', (FAKE_SENTINEL, self.box / 'rest'): '-wx',
                 (FAKE_SENTINEL, self.box / 'to-coordinator'): 'r-x',
                 (FAKE_SENTINEL, self.box / 'to-supervisor'): 'r-x',
@@ -10996,35 +10300,6 @@ exec "$@"''')
                       f'{GROUP}\n', done.stdout)
         self.assertEqual(self.mutating_calls(), [])
 
-    def test_the_key_dir_of_the_coordinator_is_checked(self):
-        # #549: the key_dir of the coordinator's app, 700 and its own, with only its key, 600.
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
-        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                             AGENT_USER=FAKE_AGENT)
-        keys = self.home / 'coordinator/.ghapps'
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        self.assertIn(f'  ERRORE: {keys} non esiste\n', done.stdout)
-        keys.mkdir(parents=True, mode=0o700)
-        for role in ('coordinator', 'supervisor'):
-            key = keys / f'{PREFIX}{role}.2026-11-22.private-key.pem'
-            key.write_text('k')
-            key.chmod(0o600)
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        out = done.stdout
-        # Here the files are the user's of the tests, not the coordinator's.
-        self.assertIn(f'  ERRORE: {keys} è 700 {ME}, deve essere 700 {FAKE_COORDINATOR}\n', out)
-        self.assertIn(f'  ERRORE: {keys}/{PREFIX}coordinator.2026-11-22.private-key.pem è 600 '
-                      f'{ME}, deve essere 600 {FAKE_COORDINATOR}\n', out)
-        self.assertIn(f'  ok: chiave di {PREFIX}coordinator presente\n', out)
-        # Any other key is an error: the coordinator holds only its own.
-        self.assertIn(f'  ERRORE: {keys}/{PREFIX}supervisor.2026-11-22.private-key.pem: chiave '
-                      f'non attesa in {keys} (attese: coordinator)\n', out)
-        next(keys.glob(f'{PREFIX}coordinator.*')).unlink()
-        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-        self.assertIn(f'  ERRORE: manca la chiave di {PREFIX}coordinator in {keys}\n', done.stdout)
-        self.assertEqual(self.mutating_calls(), [])
-
     def left_keys(self, params):
         """The lines of check-host.sh on the keys left in a default key_dir (#582)."""
         done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
@@ -11034,16 +10309,11 @@ exec "$@"''')
         # #582: after the move of a key_dir (ops/host/migrate.md, "Spostare una key_dir"), a
         # key of an app of the project still in the default key_dir of its role is an error. The
         # lines name the parameter, never the new key_dir.
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
-        coordinator = self.home / 'coordinator'
-        (coordinator / '.ghapps').mkdir(parents=True, mode=0o700)
-        self.key(coordinator, 'coordinator')
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
         users = dict(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR, AGENT_USER=FAKE_AGENT)
         # The parameters on the default key_dirs: nothing to say.
         self.assertEqual(self.left_keys(self.params(**users)), [])
-        roles = ((self.devloop, 'DEVLOOP_KEY_DIR'), (self.supervisor, 'SUPERVISOR_KEY_DIR'),
-                 (coordinator, 'COORDINATOR_KEY_DIR'))
+        roles = ((self.devloop, 'DEVLOOP_KEY_DIR'), (self.supervisor, 'SUPERVISOR_KEY_DIR'))
         moved = {}
         for home, param in roles:
             moved[param] = home / '.k0123456789abcdef'
@@ -11121,62 +10391,6 @@ exec "$@"''')
             error.format(dir=self.supervisor / '.ghapps', n=1),
             error.format(dir=project, n=1)])
 
-    def test_the_coordinator_reaches_the_overlay_through_the_home_of_devloop_only(self):
-        # #549: scripts/coordinator-token.py reads repo and [apps.coordinator] from the overlay
-        # of devloop's state_dir, in the home of devloop: traversal only, no ACL on devloop's
-        # private directories, and the overlay readable as the coordinator.
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
-        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                             AGENT_USER=FAKE_AGENT)
-        home, keys = self.devloop, self.devloop / '.ghapps'
-        overlay = self.state / 'config.local.toml'
-        overlay_acl = f'user:{FAKE_COORDINATOR}:r--'
-
-        def acl(home_entries, keys_entry='', overlay_entry=''):
-            lines = '\n'.join(f'echo "{e}"' for e in home_entries)
-            self.shim('getfacl', f'for a in "$@"; do last=$a; done\necho "user::rw-"\n'
-                                 f'if [ "$last" = "{home}" ]; then\n{lines}\nfi\n'
-                                 f'if [ "$last" = "{keys}" ] && [ -n "{keys_entry}" ]; then '
-                                 f'echo "{keys_entry}"; fi\n'
-                                 f'if [ "$last" = "{overlay}" ] && [ -n "{overlay_entry}" ]; then '
-                                 f'printf "%b\\n" "{overlay_entry}"; fi\necho "other::---"')
-
-        def check():
-            done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
-            out = done.stdout
-            return out[out.index('==> Coordinatore'):]
-        acl([f'user:{FAKE_SUPERVISOR}:--x'])
-        out = check()
-        self.assertIn(f"  ERRORE: manca l'ACL u:{FAKE_COORDINATOR}:--x su {home} "
-                      '(setup-coordinator.sh)\n', out)
-        # #554: the overlay is the operator's, 600: the coordinator reads it through an ACL,
-        # which the check reads with getfacl, and its reading is probed with bash's [ -r ].
-        self.assertIn(f"  ERRORE: manca l'ACL u:{FAKE_COORDINATOR}:r-- su {overlay} "
-                      '(setup-coordinator.sh)\n', out)
-        self.assertIn(f'  [dry-run] sudo -u {FAKE_COORDINATOR} -H -- {READS}{overlay}\n', out)
-        acl([f'user:{FAKE_SUPERVISOR}:--x', f'user:{FAKE_COORDINATOR}:--x'],
-            overlay_entry=overlay_acl)
-        out = check()
-        self.assertIn(f'  ok: ACL user:{FAKE_COORDINATOR}:--x su {home}\n', out)
-        self.assertIn(f'  ok: ACL {overlay_acl} su {overlay}\n', out)
-        self.assertNotIn(f'u:{FAKE_COORDINATOR}', out)
-        # getfacl's #effective comment does not change the entry.
-        acl([f'user:{FAKE_SUPERVISOR}:--x', f'user:{FAKE_COORDINATOR}:--x'],
-            overlay_entry=f'{overlay_acl}\\t#effective:r--')
-        self.assertIn(f'  ok: ACL {overlay_acl} su {overlay}\n', check())
-        # Never more than traversal, never on devloop's keys, never writing the overlay.
-        acl([f'user:{FAKE_SUPERVISOR}:--x', f'user:{FAKE_COORDINATOR}:r-x'],
-            f'user:{FAKE_COORDINATOR}:r--', f'user:{FAKE_COORDINATOR}:rw-')
-        out = check()
-        self.assertIn(f'  ERRORE: ACL user:{FAKE_COORDINATOR}:r-x su {home}: deve essere --x, '
-                      'senza elenco né scrittura\n', out)
-        self.assertIn(f"  ERRORE: {keys} ha un'ACL per {FAKE_COORDINATOR}: deve restare 700 "
-                      'senza eccezioni\n', out)
-        self.assertIn(f'  ERRORE: ACL user:{FAKE_COORDINATOR}:rw- su {overlay}: deve essere r--, '
-                      'senza scrittura\n', out)
-        self.assertEqual(self.mutating_calls(), [])
-
     def test_without_the_mailbox_or_the_supervisors_acl_the_check_fails(self):
         # #543: the supervisor lost the reading of the overlay when it was replaced, and nothing
         # saw it; the mailbox between the roles lived only on the host. With both, no error.
@@ -11229,18 +10443,18 @@ exec "$@"''')
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_group_of_the_mailbox_holds_the_two_roles_only(self):
-        # #543: supervisor and coordinator in the group, devloop and the agent user out of it.
-        self.declare_coordinator()
-        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
+        # #543: the supervisor in the group, devloop and the agent user out of it (the retired
+        # coordinator is no role of the project any more, #966).
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
         # The fake id puts each user in a group of its own: the agent user's is the mailbox's.
         params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
                              AGENT_USER=FAKE_AGENT, COORDINATION_GROUP=FAKE_AGENT)
         done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
         out = done.stdout
         self.assertIn(f'  ok: il gruppo {FAKE_AGENT} esiste\n', out)
-        for user in (FAKE_SUPERVISOR, FAKE_COORDINATOR):
-            self.assertIn(f'  ERRORE: {user} non è nel gruppo {FAKE_AGENT} (setup-supervisor.sh, '
-                          'setup-coordinator.sh)\n', out)
+        for user in (FAKE_SUPERVISOR,):
+            self.assertIn(f'  ERRORE: {user} non è nel gruppo {FAKE_AGENT} (setup-supervisor.sh)\n',
+                          out)
         self.assertIn(f'  ERRORE: {FAKE_AGENT} è nel gruppo {FAKE_AGENT}: deve restarne fuori\n',
                       out)
         self.assertNotIn(f'{ME} è nel gruppo {FAKE_AGENT}', out)
@@ -11257,7 +10471,7 @@ exec "$@"''')
 fi
 [ "$1" = group ] && [ $# -eq 2 ] || exit 2
 case "$2" in
-    {FAKE_AGENT}) echo "$2:x:34567:{FAKE_SUPERVISOR},supervisor-gadget,{FAKE_COORDINATOR}" ;;
+    {FAKE_AGENT}) echo "$2:x:34567:{FAKE_SUPERVISOR},supervisor-gadget" ;;
     opsdry-nogroup) exit 2 ;;
     *) echo "$2:x:1000:" ;;
 esac''')
@@ -11290,49 +10504,6 @@ esac''')
         self.assertIn('  ERRORE: il gruppo opsdry-nogroup non esiste (setup-supervisor.sh)\n',
                       done.stdout)
         self.assertEqual(self.mutating_calls(), [])
-
-    def test_the_copy_holds_every_file_of_ops_check_host_reads(self):
-        # #530: setup-coordinator.sh copies the files of ops/host that check-host.sh renders.
-        lib = (OPS / 'lib.sh').read_text()
-        files = set(re.search(r"^OPS_COORDINATOR_FILES='(.*)'$", lib, re.M).group(1).split())
-        script = (OPS / 'host/check-host.sh').read_text()
-        named = {f'host/{p.name}' for p in (OPS / 'host').iterdir()
-                 if p.is_file() and p.suffix not in ('.sh', '.md', '.example', '.json')
-                 and (p.name in script or f'UNIT_TEMPLATE={p.name}' in lib)}
-        # The units of the watchdog of the roles (#602), which check-host.sh renders by their
-        # names in OPS_WATCHDOG_UNITS, and the scripts it compares with the copies of the roles.
-        named |= {f'host/{unit}' for unit in re.search(
-            r"^OPS_WATCHDOG_UNITS='(.*)'$", lib, re.M).group(1).split()}
-        # So are those of the sentinel of the roles at rest (#684), in OPS_SENTINEL_UNITS.
-        named |= {f'host/{unit}' for unit in re.search(
-            r"^OPS_SENTINEL_UNITS='(.*)'$", lib, re.M).group(1).split()}
-        # And those of the cleanup of done/ of the mailboxes (#707), in OPS_MAILBOX_UNITS.
-        named |= {f'host/{unit}' for unit in re.search(
-            r"^OPS_MAILBOX_UNITS='(.*)'$", lib, re.M).group(1).split()}
-        # And that of the sessions of the roles at the boot of the host (#926).
-        named |= {f'host/{unit}' for unit in re.search(
-            r"^OPS_ROLE_BOOT_UNITS='(.*)'$", lib, re.M).group(1).split()}
-        self.assertIn('host/devloop-role-boot@.service', named)
-        # And the templates that check_turn_file renders (#742), by a literal name or through a
-        # parameter of lib.sh: the helper of the turn units and their slice.
-        params = dict(re.findall(r'^([A-Z_]+)=(\S+)$', lib, re.M))
-        for template in re.findall(r'^check_turn_file \S+ (\S+) \d+$', script, re.M):
-            template = template.strip('"')
-            if template.startswith('$'):
-                template = params[template.strip('${}')]
-            named.add(f'host/{template}')
-        self.assertTrue({'host/turn-unit.sh', 'host/devloop-turns.slice'} <= named)
-        # And the wake-up of the roles (#602; coordinator-wait.sh, #543), which the coordinator
-        # runs from the copy, with its parameters, the watchdog's script, the sentinel's and the
-        # script of the mailboxes (#707), which the timer of the cleanup runs from the copy.
-        self.assertEqual(named | {'lib.sh', 'host/check-host.sh', 'host/coordinator-wait.sh',
-                                  'host/role-wait.sh', 'host/role-watchdog.sh',
-                                  'host/role-sentinel.sh', 'host/mailbox.sh'}, files)
-        self.assertIn('host/devloop@.service', named)
-        self.assertIn('host/role-watchdog-project.conf', named)
-        self.assertIn('host/role-sentinel-project.conf', named)
-        self.assertIn('host/role-boot-project.conf', named)
-        self.assertIn('host/mailbox-prune-project.conf', named)
 
     def real_sudo(self, sudo, env_stderr='', env_status=0):
         """A ``sudo`` whose ``--version`` is that of ``SUDO_FLAVORS``, and whose ``sudo -n -E``
@@ -12058,8 +11229,9 @@ class WakeUpCase(OpsTestCase):
     lines in it, with the time ``STAMP``, and keep its sign of life fresh. The cursors of both
     roles are set at its start: a test of the base removes them."""
 
-    SCRIPT = 'host/coordinator-wait.sh'
-    ROLE_ARGS = ()
+    # coordinator-wait.sh, the wrapper of role-wait.sh --role coordinator, is retired with #966.
+    SCRIPT = 'host/role-wait.sh'
+    ROLE_ARGS = ('--role', 'coordinator')
     # The UTC time of the lines of the stream, as the wake-up prints it before each event.
     STAMP = '12:34 '
 
@@ -12150,8 +11322,9 @@ esac''')
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
 class CoordinatorWaitTests(WakeUpCase):
-    """ops/host/coordinator-wait.sh (#543), the coordinator's wake-up, now a wrapper of
-    role-wait.sh --role coordinator (#602): the same behaviour, from the same command."""
+    """role-wait.sh --role coordinator (#543, #602), the wake-up of the coordinator: its wrapper
+    coordinator-wait.sh is retired with #966 (ADR 0013, step 5), and the branch of role-wait.sh
+    stays until the shared scripts of the roles drop it."""
 
     def test_it_wakes_on_an_event_of_the_coordinator_and_not_on_the_others(self):
         self.publish(['watch baseline: 3 open PRs, 2 open issues',
@@ -12296,7 +11469,7 @@ class CoordinatorWaitTests(WakeUpCase):
         done = self.wait('--period', '1')
         self.assertEqual(done.stdout, f'eventi fermi: il segno di vita {self.state}/events/alive '
                                       "è assente o illeggibile (devloop run non lo scrive, o "
-                                      "manca l'ACL di setup-coordinator.sh)\n")
+                                      "manca l'ACL di lettura del flusso)\n")
         self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
 
     def test_a_stopped_service_or_one_just_started_is_no_stopped_stream(self):
@@ -14186,7 +13359,7 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         copy = re.compile(r'/usr/local/lib/devloop-(?:supervisor|coordinator)/host/mailbox\.sh')
         script = f'{OPS}/host/mailbox.sh --params {self.params_file}'
         users = {'supervisor': FAKE_SUPERVISOR, 'coordinator': FAKE_COORDINATOR}
-        for role, other in (('supervisor', 'coordinator'), ('coordinator', 'supervisor')):
+        for role, other in (('supervisor', 'coordinator'),):
             text = ROLE_RUNBOOKS[role].read_text()
             blocks = [textwrap.dedent(b) for b in re.findall(r'```bash\n(.*?)\n *```', text, re.S)
                       if 'mailbox.sh' in b]
@@ -15559,8 +14732,9 @@ exec {shlex.quote(STAT)} "$@"''',
             self.assertIn(f'User=role-watchdog-{name}\n', units[name])
             self.assertIn(f'ReadWritePaths={self.tmp}/coordination-{name}\n', units[name])
             self.assertNotIn(other, units[name])
-        # What setup-coordinator.sh gives each watchdog: a user of its own, outside the group of
-        # the roles, with ACLs on its own mailbox only, and its own drop-ins.
+        # What setup-supervisor.sh gives each watchdog: a user of its own, outside the group of
+        # the roles, with ACLs on its own mailbox only, and its own drop-ins (the coordinator's
+        # setup, which did the same, is retired with #966).
         copy = self.root_copy()
         (self.home / 'devloop').mkdir(parents=True)
         for name, other in (('alpha', 'beta'), ('beta', 'alpha')):
@@ -15569,15 +14743,15 @@ exec {shlex.quote(STAT)} "$@"''',
                 params.write_text(params.read_text() + f'WATCHDOG_USER=role-watchdog-{name}\n'
                                   f'COORDINATOR_OPS_DIR={copy}\n')
                 (self.tmp / f'state-{name}/config.local.toml').write_text(
-                    '[roles.coordinator]\nname = "codex-coordinator"\n')
-                done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params',
+                    '[roles.supervisor]\nname = "claude-supervisor"\n')
+                done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params',
                                        str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 out = done.stdout
                 # #751: the roles turned on of its own overlay, in its own stream.
                 self.assertIn(f'[dry-run] scriverebbe {self.tmp}/state-{name}/events/roles (mode '
-                              f'640, proprietario {FAKE_DEVLOOP}-{name}): supervisor=off '
-                              'coordinator=on\n', out)
+                              f'640, proprietario {FAKE_DEVLOOP}-{name}): supervisor=on '
+                              'coordinator=off\n', out)
                 self.assertNotIn(f'state-{other}/events/roles', out)
                 self.assertIn('[dry-run] useradd --system --user-group --no-create-home '
                               f'--home-dir / --shell /usr/sbin/nologin role-watchdog-{name}\n',
@@ -15628,7 +14802,7 @@ exec {shlex.quote(STAT)} "$@"''',
                 wants.mkdir(parents=True, exist_ok=True)
                 (wants / f'devloop-role-boot@{name}.service').symlink_to(
                     self.tmp / 'systemd/devloop-role-boot@.service')
-                again = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params',
+                again = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params',
                                         str(params))
                 self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
                 self.assertIn(f'  ok: devloop-role-boot@{name}.service è abilitato\n',
@@ -15646,7 +14820,7 @@ exec {shlex.quote(STAT)} "$@"''',
         dropin.write_text(units['beta'])
         params = self.projects['alpha'][2]
         params.write_text(params.read_text() + 'WATCHDOG_USER=role-watchdog-beta\n')
-        done = self.run_script('host/setup-coordinator.sh', '--dry-run', '--params', str(params))
+        done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(params))
         self.assertEqual(done.returncode, 1)
         self.assertIn("WATCHDOG_USER 'role-watchdog-beta' è già l'utente watchdog di un'altra "
                       f'installazione di devloop dell\'host ({dropin})', done.stderr)
@@ -15655,7 +14829,7 @@ exec {shlex.quote(STAT)} "$@"''',
 
 # The runbooks of the roles (#531), which start-role.sh gives as the first message.
 ROLE_RUNBOOKS = {role: ROOT / 'docs' / 'devloop' / 'roles' / f'{role}.md'
-                 for role in ('supervisor', 'coordinator', 'host')}
+                 for role in ('supervisor', 'host')}
 FAKE_OPERATOR = 'opsdry-operator'
 # The supervisor of a second project of the same host (#629).
 FAKE_SUPERVISOR_2 = 'opsdry-supervisor-2'
@@ -15877,20 +15051,9 @@ echo "$2:x:1000:"''')
                       'docs/devloop/roles/supervisor.md>', done.stdout)
         self.assertNotIn('## Prohibitions', done.stdout)
 
-    def test_the_coordinator_starts_with_the_cli_and_the_model_of_its_table(self):
-        done = self.start('coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # #621: in its clone, as the supervisor, not in its home.
-        name, user, path, args = self.cli_args(self.coordinator_clone)
-        self.assertEqual((name, user), ('codex', FAKE_COORDINATOR))
-        self.assertTrue(path.startswith(f'{self.home}/coordinator/.local/bin:'), path)
-        # The sandbox and the approval the check verifies, imposed over every file of
-        # configuration (findings R1-1 and R2-1 of PR #772).
-        self.assertEqual(args[:-1], ['--model', 'gpt-6.1-sol', '--sandbox', 'workspace-write',
-                                     '--ask-for-approval', 'on-request'])
-        self.assert_prompt(args[-1], 'coordinator')
-        self.assertIn(f'tmux new-session -d -s devloop-coordinator -c {self.coordinator_clone} '
-                      'env', [c.rstrip() for c in self.mutating_calls()])
+    def test_the_retired_coordinator_does_not_start(self):
+        # #966 (ADR 0013, step 5): no session of the coordinator, even with its tables.
+        self.refused('coordinator', says='il coordinatore è ritirato (ADR 0013, passo 5)')
         self.assertFalse((self.home / 'coordinator' / 'cli-args').exists())
 
     def test_claude_code_does_not_stop_the_wake_up_of_the_roles_for_memory(self):
@@ -15906,23 +15069,12 @@ echo "$2:x:1000:"''')
         self.assertIn(f' {reap} sh -c ', done.stdout)
         # The session the processes came from (#753), which devloop role reads in them.
         self.assertIn(' DEVLOOP_ROLE_SESSION=devloop-supervisor ', done.stdout)
-        done = self.start('coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.cli_args(self.coordinator_clone)[0], 'codex')
-        self.assertEqual((self.coordinator_clone / 'cli-reap').read_text(), 'unset')
-        self.assertNotIn(reap, done.stdout)
-        # The coordinator with Claude Code, the supervisor with Antigravity.
+        # The supervisor with Antigravity.
         self.overlay.write_text(
             '[roles.supervisor]\nname = "agy-supervisor"\nkind = "agy"\n'
-            'provider = "google"\nmodel = "gemini-4-argon-high"\n\n'
-            '[roles.coordinator]\nname = "claude-coordinator"\nkind = "claude"\n'
-            'provider = "anthropic"\nmodel = "claude-opus-5-5"\n')
+            'provider = "google"\nmodel = "gemini-4-argon-high"\n')
         # The sessions of before are closed.
         Path(f'{self.calls}.sessions').unlink()
-        done = self.start('coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.cli_args(self.coordinator_clone)[0], 'claude')
-        self.assertEqual((self.coordinator_clone / 'cli-reap').read_text(), '1')
         done = self.start('supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.cli_args(self.clone)[0], 'agy')
@@ -15935,7 +15087,7 @@ echo "$2:x:1000:"''')
         self.assertNotIn(reap, done.stdout)
         # Each session read and removed its first message, wherever it is among the arguments.
         modes = Path(f'{self.calls}.first-message').read_text().splitlines()
-        self.assertEqual(len(modes), 5)
+        self.assertEqual(len(modes), 3)
         for line in modes:
             self.assertTrue(line.startswith('600 '), line)
 
@@ -15947,8 +15099,7 @@ echo "$2:x:1000:"''')
         copy = self.tmp / 'lib/devloop-coordinator'
         supervisor_copy = self.tmp / 'lib/devloop-supervisor'
         for role, directory, inbox, outbox in (
-                ('supervisor', self.clone, 'to-supervisor', 'to-coordinator'),
-                ('coordinator', self.coordinator_clone, 'to-coordinator', 'to-supervisor')):
+                ('supervisor', self.clone, 'to-supervisor', 'to-coordinator'),):
             with self.subTest(role=role):
                 done = self.start(role)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -15977,29 +15128,14 @@ echo "$2:x:1000:"''')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn('mailbox between', self.cli_args(self.checkout)[3][-1])
 
-    def test_the_coordinator_gets_the_key_dir_and_the_clone_of_its_tokens(self):
-        # #565: the coordinator's session gets the key_dir of its app and the clone from which it
-        # runs scripts/coordinator-token.py, as the other values of the installation, so that
-        # its runbook holds no path of a host. #643: the supervisor's too, since it reads GitHub
-        # with its app.
-        key_dir = self.tmp / 'keys-coordinator'
+    def test_the_supervisor_gets_the_key_dir_and_the_clone_of_its_tokens(self):
+        # #565, #643: the supervisor's session gets the key_dir of its app and the clone from
+        # which it runs scripts/supervisor-token.py, so that its runbook holds no path of a host.
         supervisor_keys = self.tmp / 'keys-supervisor'
-        clone = self.coordinator_clone
         self.params_file = self.params(SUPERVISOR_USER=FAKE_SUPERVISOR,
                                        SUPERVISOR_CLONE=str(self.clone),
                                        STATE_DIR=str(self.state),
-                                       COORDINATOR_KEY_DIR=str(key_dir),
                                        SUPERVISOR_KEY_DIR=str(supervisor_keys))
-        done = self.start('coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn('manca il clone', done.stdout)
-        channel = self.cli_args(clone)[3][-1].split('\n\n')[1]
-        self.assertIn(f'For the section "GitHub": the key_dir of your app (DEVLOOP_APP_KEY_DIR) '
-                      f'is {key_dir}; you work in your clone {clone}, and you run '
-                      f'scripts/coordinator-token.py from the clone {clone} (cd there for each '
-                      'command).', channel)
-        self.assertIn('Start now with the section "At startup".', channel)
-        self.assertNotRegex(channel, r'@[A-Z_]+@|\$')
         done = self.start('supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         channel = self.cli_args(self.clone)[3][-1].split('\n\n')[1]
@@ -16008,49 +15144,6 @@ echo "$2:x:1000:"''')
                       f'scripts/supervisor-token.py from the clone {self.clone} (cd there for '
                       'each command).', channel)
         self.assertNotIn('coordinator-token.py', channel)
-        self.assertNotIn(str(key_dir), channel)
-
-    def test_with_a_separate_source_the_coordinator_mints_from_the_clone_of_the_source(self):
-        # #571: the managed repository does not hold scripts/coordinator-token.py; the session
-        # gets the clone of the source that setup-coordinator.sh prepares. #643: the session
-        # starts in the clone of the managed repository, as the supervisor's, and the tokens are
-        # minted from the clone of the source, with a cd.
-        source = self.home / 'coordinator' / 'devloop-source'
-        managed = self.home / 'coordinator' / 'widget'
-        for path in (source, managed):
-            (path / '.git').mkdir(parents=True)
-        self.params_file = self.params(SUPERVISOR_USER=FAKE_SUPERVISOR,
-                                       SUPERVISOR_CLONE=str(self.clone),
-                                       STATE_DIR=str(self.state), REPO='acme/widget',
-                                       SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0')
-        done = self.start('coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn('manca il clone', done.stdout)
-        channel = self.cli_args(managed)[3][-1].split('\n\n')[1]
-        self.assertIn(f'you work in your clone {managed}, and you run '
-                      f'scripts/coordinator-token.py from the clone {source} (cd there for each '
-                      'command).', channel)
-        self.assertIn(f'tmux new-session -d -s devloop-coordinator -c {managed} env',
-                      [c.rstrip() for c in self.mutating_calls()])
-
-    def test_without_its_clone_the_coordinator_does_not_start(self):
-        # #621: the clone is the working directory of the session, never the home; without it,
-        # the script stops with the step to make, setup-coordinator.sh, which clones it (#643).
-        shutil.rmtree(self.coordinator_clone / '.git')
-        self.refused('coordinator', says=f'manca il clone {self.coordinator_clone} di '
-                     f'{FAKE_COORDINATOR}: prima setup-coordinator.sh, che lo clona '
-                     '(ops/README.md, passo 10)')
-        shutil.rmtree(self.coordinator_clone)
-        self.refused('coordinator', says=f'manca il clone {self.coordinator_clone}')
-        # With the source apart, the clone of the source too, which setup-coordinator.sh prepares.
-        (self.home / 'coordinator' / 'widget' / '.git').mkdir(parents=True)
-        self.params_file = self.params(SUPERVISOR_USER=FAKE_SUPERVISOR,
-                                       SUPERVISOR_CLONE=str(self.clone),
-                                       STATE_DIR=str(self.state), REPO='acme/widget',
-                                       SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0')
-        self.refused('coordinator', says=f'manca il clone {self.home}/coordinator/devloop-source '
-                     f'di {FAKE_COORDINATOR}: prima setup-coordinator.sh')
-        self.assertFalse(list((self.home / 'coordinator').glob('.devloop-start-role-*')))
 
     def test_the_sessions_of_the_project_devloop_get_the_paths_of_563(self):
         # #563: PROJECT=devloop with the users of before and the supervisor's clone written. The
@@ -16070,8 +15163,7 @@ echo "$2:x:1000:"''')
             SUPERVISOR_OPS_DIR='')
         self.assertEqual(self.clone, self.home / 'supervisor' / 'devloop')
         box = '/var/lib/devloop-coordination-devloop'
-        for role, directory in (('supervisor', self.clone),
-                                ('coordinator', self.coordinator_clone)):
+        for role, directory in (('supervisor', self.clone),):
             with self.subTest(role=role):
                 # #745: the heartbeat is in the mailbox of the defaults, which the fake CLI does
                 # not write: the wait ends after a second, whatever the host has there.
@@ -16090,14 +15182,6 @@ echo "$2:x:1000:"''')
                               'devloop-coordinator-devloop/host/role-wait.sh --role coordinator'):
                     self.assertIn(value, channel)
                 self.assertNotIn('ssdlc', channel)
-                # #565: the coordinator's key_dir and clone, the defaults of PROJECT; #643: the
-                # key_dir is the set's, ~/.ghapps of the role's user.
-                if role == 'coordinator':
-                    self.assertIn(f'the key_dir of your app (DEVLOOP_APP_KEY_DIR) is '
-                                  f'{self.home}/coordinator/.ghapps; you work in your clone '
-                                  f'{self.home}/coordinator/devloop, and you run '
-                                  'scripts/coordinator-token.py from the clone '
-                                  f'{self.home}/coordinator/devloop (cd there', channel)
 
     def test_the_overlay_sets_the_table_over_the_installation(self):
         # The installation's table, with the overlay's model over it.
@@ -16137,7 +15221,6 @@ echo "$2:x:1000:"''')
             self.assertGreater(len(runbook.read_bytes()), 64 * 1024)
         for role, cli, home, directory, extra in (
                 ('supervisor', 'claude', self.home / 'supervisor', self.clone, ()),
-                ('coordinator', 'codex', self.home / 'coordinator', self.coordinator_clone, ()),
                 ('host', 'agy', self.operator, self.checkout, ('--cli', 'agy', '--model', 'm'))):
             with self.subTest(role=role):
                 for record in (self.calls, Path(f'{self.calls}.tmux-size')):
@@ -16239,7 +15322,6 @@ exit 1''')
         # #745: the script waits for the first heartbeat of the role after the start, or its
         # state of rest, which role-wait.sh writes, and only then says that the session started.
         for role, user, cli in (('supervisor', FAKE_SUPERVISOR, 'beat'),
-                                ('coordinator', FAKE_COORDINATOR, 'beat'),
                                 ('supervisor', FAKE_SUPERVISOR, 'rest')):
             with self.subTest(role=role, cli=cli):
                 Path(f'{self.calls}.sessions').unlink(missing_ok=True)
@@ -16353,13 +15435,13 @@ exit 1''')
     def test_a_role_stopped_elsewhere_and_an_old_heartbeat(self):
         # #745: a heartbeat written before the start is not the role's start; a pane without the
         # question of the trust says to enter the session and see.
-        (self.box / 'heartbeat/coordinator').write_text(f'{int(time.time()) - 5} 3600\n')
-        done = self.start('--startup-timeout', '1', 'coordinator', cli='silent')
+        (self.box / 'heartbeat/supervisor').write_text(f'{int(time.time()) - 5} 3600\n')
+        done = self.start('--startup-timeout', '1', 'supervisor', cli='silent')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn('Le ultime righe del pannello:\n    | Waiting for something else.\n'
                       'Entrare nella sessione per vedere dove la CLI si è fermata', done.stderr)
         self.assertNotIn('fiducia', done.stderr)
-        self.assertIn(f'sudo -u {FAKE_COORDINATOR} -H tmux attach -t devloop-coordinator',
+        self.assertIn(f'sudo -u {FAKE_SUPERVISOR} -H tmux attach -t devloop-supervisor',
                       done.stderr)
 
     def test_a_session_that_closes_before_the_heartbeat_is_an_error(self):
@@ -16384,8 +15466,7 @@ exit 1''')
         self.calls.unlink()
         (self.checkout / 'cli-args').unlink()
         self.refused('host', '--cli', 'claude', '--model', 'm', '--startup-timeout', '5',
-                     sudo_user=FAKE_OPERATOR, says='--startup-timeout vale solo per supervisor e '
-                     'coordinator')
+                     sudo_user=FAKE_OPERATOR, says='--startup-timeout vale solo per supervisor')
 
     def test_the_limit_of_the_start_is_a_positive_number_of_seconds(self):
         for value in ('0', '-1', 'abc', '1.5', ''):
@@ -16407,19 +15488,12 @@ exit 1''')
     def test_without_the_table_nothing_starts(self):
         self.overlay.write_text('')
         self.refused('supervisor', says='manca la tabella [roles.supervisor]')
-        self.refused('coordinator', says='manca la tabella [roles.coordinator]')
 
-    def test_a_coordinator_turned_off_does_not_start(self):
-        # #751: [roles.coordinator] taken out of the overlay, its app kept to turn it on again:
-        # start-role.sh coordinator starts nothing and says that the role is off; the
-        # supervisor starts, and its first message says that the coordinator is off.
+    def test_without_the_coordinator_the_supervisor_is_told_it_is_off(self):
+        # #751, #966: without [roles.coordinator] the supervisor starts, and its first message
+        # says that the coordinator is off.
         supervisor = self.OVERLAY.split('\n\n')[0] + '\n'
-        self.overlay.write_text(supervisor + '\n[apps.coordinator]\napp_id = 7\n'
-                                'slug = "acme-coordinator"\n')
-        self.refused('coordinator', says='manca la tabella [roles.coordinator]')
-        self.refused('coordinator', says='il coordinatore è spento per questo progetto (#751): '
-                     "per accenderlo, [roles.coordinator] nell'overlay a servizio fermo, poi "
-                     'setup-coordinator.sh e check-host.sh')
+        self.overlay.write_text(supervisor)
         done = self.start('supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         prompt = self.cli_args(self.clone)[3][-1]
@@ -16520,54 +15594,6 @@ exit 1''')
         done = self.start('--dry-run', 'supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('==> Sessione tmux devloop-supervisor-widget', done.stdout)
-
-    def test_the_migration_prepares_the_clone_of_the_coordinator_without_source_repo(self):
-        # #629, R1-3: without SOURCE_REPO, setup-coordinator.sh does not clone the managed
-        # repository; the migration clones it in the coordinator's new home, as the new user,
-        # and start-role.sh then starts the coordinator's session there.
-        self.project('widget', FAKE_SUPERVISOR, self.home / 'supervisor-widget')
-        home = self.home / 'coordinator-widget'
-        for cli in ('claude', 'codex', 'agy'):
-            path = home / '.local' / 'bin' / cli
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(FAKE_CLI)
-            path.chmod(0o755)
-        self.params_file.write_text(self.params_file.read_text()
-                                    + f'COORDINATOR_HOME={home}\n')
-        clone = home / 'widget'
-        self.refused('coordinator', says=f'manca il clone {clone}')
-        # The commands of the procedure: leggi of step 1, the clone of step 4.
-        migrate = RootStepsGuideTests().section('## Utenti dei ruoli per progetto (#629)')
-        commands = RootStepsGuideTests.commands(migrate, inline=False)
-        leggi = [c for c in commands if c.startswith('leggi() {')]
-        block = [c for c in commands if 'git clone' in c or c.startswith('repo=$(leggi')
-                 or 'clone pronto' in c]
-        self.assertEqual((len(leggi), len(block)), (1, 3), block)
-        # The fake git records the clone and makes its .git (mkdir is a fake of the tests).
-        self.shim('git', '[ "$1" = clone ] || exit 2\necho "git $* as $OPS_TEST_AS" '
-                         '>> "$OPS_TEST_CALLS"\n'
-                         'python3 -c "import os, sys; os.makedirs(sys.argv[1])" "$3/.git"')
-        script = '\n'.join([f'ops={shlex.quote(str(self.checkout / "ops"))}',
-                            f'params={shlex.quote(str(self.params_file))}', *leggi, *block])
-        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
-                   OPS_TEST_CALLS=str(self.calls), LC_ALL='C.UTF-8')
-        env.pop('OPS_TEST_AS', None)
-        done = subprocess.run([BASH, '-c', script], capture_output=True, text=True, env=env,
-                              stdin=subprocess.DEVNULL, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(done.stdout, 'clone pronto\n')
-        self.assertIn(f'git clone https://github.com/acme/widget.git {clone} as '
-                      f'{FAKE_COORDINATOR}', self.mutating_calls())
-        done = self.start('coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(f'tmux new-session -d -s devloop-coordinator-widget -c {clone} env',
-                      [c.rstrip() for c in self.mutating_calls()])
-        # Run again, the clone is there: nothing is cloned twice.
-        calls = len(self.mutating_calls())
-        done = subprocess.run([BASH, '-c', script], capture_output=True, text=True, env=env,
-                              stdin=subprocess.DEVNULL, timeout=120)
-        self.assertEqual(done.stdout, 'clone pronto\n', done.stderr)
-        self.assertEqual(len(self.mutating_calls()), calls)
 
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
@@ -17225,7 +16251,7 @@ class RoleRunbookTests(unittest.TestCase):
 
     def test_the_runbooks_say_what_to_do_after_a_compaction(self):
         # #949: the section the persistent instructions send the role to.
-        for role in ('supervisor', 'coordinator'):
+        for role in ('supervisor',):
             with self.subTest(role=role):
                 section = docs.plan_section(f'docs/devloop/roles/{role}.md',
                                             'After a compaction (#949)')
@@ -17299,9 +16325,10 @@ class RoleRunbookTests(unittest.TestCase):
             '`events/roles`', '`supervisor=on coordinator=off`',
             'is an error of the installation, never roles turned off',
             'the **rest** of a role turned off holds no work',
-            '`ops/host/start-role.sh coordinator` starts nothing without `[roles.coordinator]`',
-            'and says only that the app stays configured',
-            'a coordinator turned on without its session open is an error',
+            'the coordinator is retired (ADR 0013, step 5, #938, #966): '
+            '`ops/host/start-role.sh` does not start it',
+            'only checks that the overlay declares neither `[apps.coordinator]` nor '
+            '`[roles.coordinator]`',
             'To change the setup, stop the service'))
         self.assertIn('roles/supervisor.md#without-the-coordinator-751',
                       ' '.join(section.text.split()))
@@ -17379,13 +16406,13 @@ class RoleRunbookTests(unittest.TestCase):
             self.assertIn(line, help_text)
         # The runbooks: the new session after a change, the role never changes its CLI, the
         # approval modes admitted.
-        for role in ('supervisor', 'coordinator', 'host'):
+        for role in ('supervisor', 'host'):
             text = ' '.join(ROLE_RUNBOOKS[role].read_text().split())
             with self.subTest(role=role):
                 self.assertIn('does not know the conversation of the session before', text)
                 self.assertIn('Auto-review', text)
                 self.assertIn('changed on 2026-12-01 by #753', text)
-        for role in ('supervisor', 'coordinator'):
+        for role in ('supervisor',):
             text = ' '.join(ROLE_RUNBOOKS[role].read_text().split())
             with self.subTest(role=role):
                 self.assertIn('Never change your own CLI', text)
@@ -17396,8 +16423,9 @@ class RoleRunbookTests(unittest.TestCase):
 
     def test_the_runbooks_describe_the_channel_the_watching_and_the_startup(self):
         # #543: the channel between supervisor and coordinator (GitHub for what is tracked, the
-        # mailbox for quick alerts), how each role watches, and what it does at startup.
-        for role in ('supervisor', 'coordinator'):
+        # mailbox for quick alerts), how each role watches, and what it does at startup. The
+        # runbook of the coordinator is retired with #966.
+        for role in ('supervisor',):
             text = ' '.join(ROLE_RUNBOOKS[role].read_text().split())
             other = 'coordinator' if role == 'supervisor' else 'supervisor'
             with self.subTest(role=role):
@@ -17419,59 +16447,18 @@ class RoleRunbookTests(unittest.TestCase):
                     self.assertIn(phrase, channel)
         supervisor = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
         self.assertIn('You follow the continuous stream', supervisor)
-        coordinator = ' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split())
-        self.assertIn('You do not follow the continuous stream, which is the supervisor\'s: only '
-                      'your events and a periodic check', coordinator)
-        # #602: the wake-up of the roles, for each role, and what to do with a stopped role.
-        self.assertIn('bash /usr/local/lib/devloop-coordinator/host/role-wait.sh --role '
-                      'coordinator', coordinator)
+        # #602: the wake-up of the role, and what to do with a stopped role.
         self.assertIn('bash /usr/local/lib/devloop-supervisor/host/role-wait.sh --role '
                       'supervisor', supervisor)
-        for text in (supervisor, coordinator):
-            self.assertIn('## Stopped roles', text)
-            self.assertIn('devloop-role-watchdog@<project>', text)
+        self.assertIn('## Stopped roles', supervisor)
+        self.assertIn('devloop-role-watchdog@<project>', supervisor)
         host = ' '.join(ROLE_RUNBOOKS['host'].read_text().split())
         self.assertIn('## Channel, watching and startup', host)
         self.assertIn('never read its messages', host)
 
-    def test_the_coordinator_reads_and_writes_github_with_the_tokens_of_its_app(self):
-        # #565: the tokens of the coordinator's app exist (#549): the runbook says how to read and
-        # write with them, with the values of the first message, and no longer that it writes
-        # nothing on GitHub; it cites the reserved merge and grant-round, the table of the guide,
-        # the form of the commands and the attribution header.
-        text = ' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split())
-        self.assertNotIn('write nothing on GitHub and give the operator the text', text)
-        self.assertNotIn('until it exists', text)
-        self.assertNotIn('a later part of the plan of #524', text)
-        github = text.split(' ## GitHub ')[1].split(' ## ')[0]
-        for phrase in ('`scripts/coordinator-token.py`', 'You have no `gh` login of your own',
-                       'every read and every write on GitHub', 'from the clone that holds it',
-                       'You work in your clone of the managed repository',
-                       '`DEVLOOP_APP_KEY_DIR` set to your key_dir', '`--state-dir` on devloop\'s '
-                       '`state_dir`', 'the first message of your session gives the values',
-                       '--perm issues=read --perm pull_requests=read',
-                       '--perm actions=read --perm checks=read',
-                       '`issues=write` and `pull_requests=write`',
-                       'starts with the header of AGENTS.md',
-                       'the first line after the header, as in [The coordinator]'
-                       '(../guide.md#the-coordinator)',
-                       'never print it, never export it in an assignment',
-                       'Never use the operator\'s `gh` login, the supervisor\'s app'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, github)
-        # No path of a host: the values come from the first message.
-        self.assertNotRegex(github, r'/home/|/var/lib/|\.ghapps')
-        privileges = text.split(' ## Privileges ')[1].split(' ## ')[0]
-        self.assertIn('through `scripts/coordinator-token.py`', privileges)
-        tasks = text.split(' ## Tasks ')[1].split(' ## ')[0]
-        for phrase in ('`/devloop merge <sha> <reason>`',
-                       '(../guide.md#the-reserved-merge-of-the-coordinator)', 'daily cap',
-                       '**`grant-round`** on a `round_limit` escalation to the operator, at most '
-                       'one round per PR', '#553', '#529', '(../guide.md#the-coordinator)'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, tasks)
-        # The supervisor never mints the coordinator's tokens. #643 (S2): it reads and writes
-        # GitHub with its own app, as the coordinator does, with no login of gh.
+    def test_the_supervisor_reads_and_writes_github_with_the_tokens_of_its_app(self):
+        # #643 (S2): the supervisor reads and writes GitHub with its own app, with no login of
+        # gh; the token script of the retired coordinator is gone (#966).
         supervisor = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
         self.assertNotIn('coordinator-token.py', supervisor)
         github = supervisor.split(' ## GitHub ')[1].split(' ## ')[0]
@@ -17487,7 +16474,7 @@ class RoleRunbookTests(unittest.TestCase):
     def test_the_runbooks_write_and_read_the_mailbox_with_its_script(self):
         # #707: no command by hand any more; the script of the root copy of each role, and the
         # operator's folder through the same send. MailboxTests runs the commands.
-        for role in ('supervisor', 'coordinator'):
+        for role in ('supervisor',):
             text = ROLE_RUNBOOKS[role].read_text()
             with self.subTest(role=role):
                 self.assertNotIn('mktemp', text)
@@ -17589,14 +16576,6 @@ class RoleRunbookTests(unittest.TestCase):
         self.assertNotIn('capacity', reserved)
         self.assertIn('`grant-budget` stays the operator\'s on the pull requests of your own '
                       'agent', prohibitions)
-        coordinator = ' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split())
-        coordinator_prohibitions = coordinator.split('## Prohibitions')[1]
-        reserved = coordinator_prohibitions.split('the delegated perimeter:')[1]
-        reserved = reserved.split('are the operator\'s in person')[0]
-        self.assertIn('`approve`, `merge-budget`, `reconcile`, `trusted_users` and the keys of '
-                      'trust', reserved)
-        self.assertNotIn('grant-budget', reserved)
-        self.assertNotIn('capacity', reserved)
 
     def test_no_detail_of_the_host_in_public_texts(self):
         # #584: AGENTS.md states the rule for every published text, and each runbook recalls it
@@ -17613,7 +16592,7 @@ class RoleRunbookTests(unittest.TestCase):
                        'percorsi del repository (come `ops/host/` o `tests/`)','i valori di un\'installazione reale',
                        'non lo ripubblica né lo cita', 'le revisioni vecchie le cancella '
                        'l\'operatore', '(docs/devloop/roles/supervisor.md)',
-                       '(docs/devloop/roles/coordinator.md)', '(docs/devloop/roles/host.md)'):
+                       '(docs/devloop/roles/host.md)'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, section)
         link = '](../../../AGENTS.md#dettagli-dellhost-nei-testi-pubblici)'
@@ -17634,18 +16613,6 @@ class RoleRunbookTests(unittest.TestCase):
                        'without quoting its content', 'correct your own texts'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, tasks)
-        coordinator = ' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split())
-        github = part(coordinator, 'GitHub')
-        self.assertIn('**No detail of the host.**', github)
-        self.assertIn(link, github)
-        tasks = part(coordinator, 'Tasks')
-        for phrase in ('**The periodic check of the details of the host**', link,
-                       'at each end of the period (`periodo:`), or in the periodic summary',
-                       'since your last check', 'the visible revisions',
-                       'the decoded markers of devloop', 'what its detection missed, together '
-                       'with the miss itself', 'without quoting its content'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, tasks)
         host = part(' '.join(ROLE_RUNBOOKS['host'].read_text().split()), 'Tasks')
         for phrase in ('a text meant for an issue', 'the names of the parameters', link,
                        'The real values stay in your local report to the operator'):
@@ -17655,89 +16622,6 @@ class RoleRunbookTests(unittest.TestCase):
     @staticmethod
     def part(text, heading):
         return text.split(f' ## {heading} ')[1].split(' ## ')[0]
-
-    def test_the_coordinator_runbook_follows_the_operating_model_of_adr_0002(self):
-        # #603: the tasks of the two precisazioni of 2026-11-23 (#594, #597, points 2, 3, 4 and
-        # 5), what the coordinator decides, does not decide and with whom it talks, the channel
-        # with the operator of 2026-11-24, and the notes on the code still to come.
-        text = ' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split())
-        adr = '(../../adr/0002-ruoli-e-responsabilita.md#'
-        for anchor in ('precisazione-del-2026-11-23-compiti-del-coordinatore-594)',
-                       'seconda-precisazione-del-2026-11-23-modello-operativo-dei-ruoli-597)'):
-            self.assertIn(adr + anchor, text.split(' ## Who you are ')[0])
-        self.assertIn('A part marked "(from #N)" depends on code that issue #N adds', text)
-        who = self.part(text, 'Who you are')
-        for phrase in ('**responsible for the operations**', '**You decide**',
-                       '**You do not decide**', '**You talk with**',
-                       '`/devloop authorize`, from #607', '`open_findings`, #606',
-                       '(`review_level`)', 'in place of an unavailable member (#605)',
-                       '`capacity` and `grant-budget` within the caps (from #595)',
-                       '`[direction] issue`, from #604', 'the issues opened by the supervisor',
-                       'when it does not answer, you put the work in the queue yourself',
-                       'the reserved merges that meet every condition, without a decision of '
-                       'the operator on each PR (#624)',
-                       'the direction, the ADRs, `AGENTS.md`, the trust policy and the powers of '
-                       'the roles', 'the configuration, the caps',
-                       'a merge against a negative verdict', 'only operational interface'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, who)
-        channel = self.part(text, 'Channel with the operator')
-        for phrase in ('**You are the operator\'s interface.**', '`to-coordinator/`',
-                       'with the commands ready', 'within 15 minutes',
-                       'security emergency', '**The operator does not follow the ticks.**',
-                       'you follow its outcome', '`/devloop recheck`, send it to them ready',
-                       'Never ask the operator to check the state of devloop or to wait for a '
-                       'tick', '**Commands verified before you give them.**',
-                       '`/devloop decide` and `/devloop accept-defaults` apply only when the '
-                       'gaps are all `default_available`', 'a plain comment'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, channel)
-        self.assertIn('coordinator-wait.sh --period 3600', self.part(text, 'Watching'))
-        tasks = self.part(text, 'Tasks')
-        for phrase in (
-                # Stalled work (point 2).
-                '**Stalled work in the queue** (point 2 of the second precisazione)',
-                'every hour', 'free slots (`max_open_prs` not reached)', '`to-supervisor/`',
-                'A valid reason you respect', 'take it on as an operational problem',
-                'write in the journal what you decided and why', 'after 15 minutes',
-                'no recent heartbeat', 'put the issues in the queue yourself',
-                'tell the operator what happened and what you did', 'look for the cause',
-                'opening and authorizing the issues that are needed',
-                # Missing independent reviewers (point 3).
-                '**Missing independent reviewers** (`review_level`',
-                'remove `agent:needs-operator` and add `agent:review`',
-                'Never approve with fewer reviewers than the level asks',
-                'never replace a reviewer', 'more than a day',
-                'wait, change the fallback model, a review of the operator',
-                # Parked pull requests (point 4).
-                '**Parked pull requests** (`max_parked_prs`',
-                'those that touch `docs/adr/` or `AGENTS.md`', 'those with a step on the host',
-                'one below the limit, raise to `priority:high`',
-                '`/devloop capacity max_parked_prs <value> <duration> <reason>` (from #595)',
-                '6, at most 24 hours', 'write the reason in the journal',
-                # Steps on the host (point 5).
-                '**Steps on the host while the operator is away**',
-                'do not put it in the queue until the operator is back',
-                'hold the merge with `/devloop hold`', 'Release it (`/devloop release`)',
-                # Authorization and priorities.
-                # Since #607 the command exists: the runbook describes it as it is.
-                '**Authorize the work** (#607', '`/devloop authorize priority:<p>`',
-                'wait for you in `agent:needs-coordinator`, which wakes you',
-                'The authorization holds for the text you read',
-                '`trust_policy` other than `none`',
-                'A priority label the operator put on an issue wins',
-                '**Open findings** (`open_findings`, point 3, #606;',
-                '`/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`',
-                'you close a finding, you never override a verdict',
-                '**The conclave** (point 3, #605)'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, tasks)
-        prohibitions = self.part(text, 'Prohibitions')
-        for phrase in ('Never decide what is the operator\'s',
-                       'Never approve with fewer reviewers than the level asks',
-                       'never give them a command you have not checked in the guide'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, prohibitions)
 
     def test_the_supervisor_runbook_follows_the_operating_model_of_adr_0002(self):
         # #603: the supervisor puts in the queue only authorized work, in the coordinator's
@@ -17785,26 +16669,9 @@ class RoleRunbookTests(unittest.TestCase):
                 self.assertIn(phrase, prohibitions)
 
     def test_the_roles_write_to_the_operator_in_to_operator(self):
-        # #663: the coordinator writes there what it left in the summary of its session, the
-        # supervisor only in the two cases in which it writes to the operator directly; only the
-        # operator reads it. The roles are unchanged: the supervisor still talks with the
-        # coordinator.
-        coordinator = ' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split())
-        channel = self.part(coordinator, 'Channel with the operator')
-        folder = channel.split(" ### The operator's folder (#663) ")[1].split(' ### ')[0]
-        for phrase in ('next to `to-supervisor/` and `to-coordinator/`',
-                       'host/mailbox.sh send --to operator',
-                       'the script refuses `list`, `show` and `read` of `to-operator/`',
-                       'used to leave in the summary of your session',
-                       'a question, a choice with its options, a report',
-                       'your role and the project', 'the issue or the pull request',
-                       'stay on GitHub', 'no token, key or secret, nor the details of a '
-                       'vulnerability', 'only the operator', '`to-operator/done/`',
-                       'You never read it'):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, folder)
-        self.assertIn('report it to the operator in your summary (`to-operator/`)',
-                      self.part(coordinator, 'Other projects'))
+        # #663: the supervisor writes there only in the two cases in which it writes to the
+        # operator directly; only the operator reads it (the runbook of the coordinator, which
+        # wrote there too, is retired with #966).
         supervisor = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
         channel = self.part(supervisor, 'Channel with the coordinator')
         folder = channel.split("**The operator's folder** (#663)")[1]
@@ -17855,7 +16722,7 @@ class RoleRunbookTests(unittest.TestCase):
         self.assertIn(f'(0002-ruoli-e-responsabilita.md#{anchor})',
                       adr6.split('### 3.8 Più progetti sullo stesso host')[1].split('\n### ')[0])
         link = f'(../../adr/0002-ruoli-e-responsabilita.md#{anchor})'
-        for role in ('supervisor', 'coordinator'):
+        for role in ('supervisor',):
             text = ' '.join(ROLE_RUNBOOKS[role].read_text().split())
             with self.subTest(role=role):
                 other = self.part(text, 'Other projects')
@@ -17869,9 +16736,6 @@ class RoleRunbookTests(unittest.TestCase):
                 self.assertIn('Never write to the roles of another project',
                               self.part(text, 'Prohibitions'))
                 self.assertIn(f'with `PROJECT`, `{role}-<project>`', self.part(text, 'Who you are'))
-        self.assertIn('report it to the operator in your summary',
-                      self.part(' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split()),
-                                'Other projects'))
         host = ' '.join(ROLE_RUNBOOKS['host'].read_text().split())
         other = self.part(host, 'Other projects')
         for phrase in (link, 'report it to the operator', "never to the roles of devloop's "
@@ -17986,19 +16850,7 @@ class RoleRunbookTests(unittest.TestCase):
                 self.assertIn(phrase, part)
         self.assertIn('never start, stop or restart the service, nor pin',
                       self.part(supervisor, 'Prohibitions'))
-        coordinator = ' '.join(ROLE_RUNBOOKS['coordinator'].read_text().split())
-        part = self.part(coordinator, 'Maintenance of the host')
-        for phrase in (link, '`manutenzione:`', 'do not diagnose them',
-                       '**At the end** (`finita`), or at the expiry (`scaduta`)',
-                       'the automatic pin resumed', 'the wake-ups active',
-                       '`check-host.sh --read-only`', '`to-operator/`',
-                       '**At the expiry without an end** (`scaduta`)', 'notify --key coordinator:',
-                       'You never end it yourself'):
-            with self.subTest(coordinator=phrase):
-                self.assertIn(phrase, part)
-        self.assertIn('Never open or close the maintenance of the host (#705)',
-                      self.part(coordinator, 'Prohibitions'))
-        for role in ('supervisor', 'coordinator'):
+        for role in ('supervisor',):
             text = ' '.join(ROLE_RUNBOOKS[role].read_text().split())
             with self.subTest(role=role):
                 self.assertIn('- **In maintenance** (#705)', self.part(text, 'Stopped roles'))

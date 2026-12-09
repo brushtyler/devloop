@@ -631,11 +631,8 @@ review_args = ["--allowedTools", "Bash(git diff *)", "Bash(git log *)", "Bash(gi
 #   [roles.supervisor] as a table. devloop never reads its key, which is in the key_dir of the
 #   supervisor's system user; the supervisor mints its tokens with scripts/supervisor-token.py,
 #   and `devloop token` does not expose it.
-# [apps.coordinator]: the coordinator's role app (issue #528), with issues: write and
-#   pull_requests: write, actions, checks and statuses read, and no contents. It counts as the
-#   coordinator only with [roles.coordinator]. devloop never reads its key, which is in the
-#   key_dir of the coordinator's system user; the coordinator mints its tokens with
-#   scripts/coordinator-token.py (issue #549), and `devloop token` does not expose it.
+# [apps.coordinator]: removed with the coordinator role (ADR 0013, step 5, issues #938 and #966):
+#   the table stops devloop at startup, as [roles.coordinator] does.
 # [apps.control-plane]: the app of the control plane (ADR 0013, point 2, issue #937), one for
 #   every project, off by default. With the table devloop watch reports its issues, PRs and
 #   comments as a trusted provenance, never as requests of the operator; none of its commands

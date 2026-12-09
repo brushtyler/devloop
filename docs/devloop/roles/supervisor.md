@@ -718,8 +718,7 @@ coordinator in the mailbox.
 - Never use a command reserved to the operator: `approve`, `merge-budget`, `reconcile`, and no
   change of `trusted_users`, of the overlay or of the trust policy. `grant-budget` and `capacity`
   are the operator's too while their delegation is off, or when one of its conditions does not
-  hold; `grant-budget` stays the operator's on the pull requests of your own agent. (The
-  coordinator uses them within the caps from #595: [coordinator runbook](coordinator.md).)
+  hold; `grant-budget` stays the operator's on the pull requests of your own agent.
 - Never close the findings of an `open_findings` escalation, and never vote in place of a member
   of a conclave: both touch the outcome of the review and are the operator's
   ([ADR 0013](../../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md), point 1,

@@ -24,7 +24,7 @@ divieti:
 | Ruolo | Utente sull'host | Privilegi | Runbook |
 |---|---|---|---|
 | **Operatore** | il suo | tutti: decisioni di persona, credenziali, login delle CLI, GitHub App; lancia l'agent dell'host | — |
-| **Coordinatore** | `coordinator` (`COORDINATOR_USER`, passo 10; con `PROJECT`, `coordinator-<progetto>`) | la sua app; sull'host solo lettura (`sudoers-coordinator`) | [coordinator.md](../docs/devloop/roles/coordinator.md) |
+| **Coordinatore** (ritirato, ADR 0013, passo 5) | nessuno: non si installa più (passo 10) | — | — |
 | **Supervisore** | `supervisor` (`SUPERVISOR_USER`, passo 7; con `PROJECT`, `supervisor-<progetto>`) | la sua app; sull'host i comandi di `sudoers-supervisor` | [supervisor.md](../docs/devloop/roles/supervisor.md) |
 | **Agent dell'host** | quello dell'operatore che lo lancia | `sudo` sull'host; nessuna scrittura su GitHub; legge solo procedure e script di `main`, mai issue, PR o output degli agent | [host.md](../docs/devloop/roles/host.md) |
 
@@ -137,12 +137,8 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
 - Per supervisore e coordinatore, prima del runbook, lo script passa i valori dell'installazione
   per il canale fra i due ruoli (lo `state_dir`, la casella e le sue destinazioni, la sveglia del
   coordinatore) e chiede di cominciare dalla sezione *At startup* del runbook: una sessione
-  nuova, anche di un'altra CLI, li segue senza istruzioni dell'operatore. Al coordinatore passa
-  anche i valori dei token della sua app (#565): la sua `key_dir` (`COORDINATOR_KEY_DIR`, per
-  `DEVLOOP_APP_KEY_DIR`) e il clone da cui lancia `scripts/coordinator-token.py`, cioè
-  `COORDINATOR_HOME/<nome del repository>` (`/home/coordinator/devloop` su questo host) o, con
-  la sorgente a parte, `COORDINATOR_SOURCE_CLONE`. È anche la directory di lavoro della sessione:
-  se il clone manca, lo script si ferma e dice il passo da fare (#621).
+  nuova, anche di un'altra CLI, li segue senza istruzioni dell'operatore. Il coordinatore è
+  ritirato (ADR 0013, passo 5, #966): `start-role.sh coordinator` si ferma e lo dice.
 
 **Canale fra supervisore e coordinatore** (#543). I runbook descrivono come si parlano, come
 sorveglia ciascuno e cosa fa all'avvio:
@@ -461,13 +457,7 @@ ops/
                              lettura su overlay, file di progetto e flusso degli eventi, casella
                              fra i ruoli, sudoers, clone, key_dir 700, impostazioni di Claude Code,
                              copia di root della sveglia e di mailbox.sh, la pulizia di done/
-                             delle caselle se il progetto non ha il coordinatore (#707)
-    setup-coordinator.sh     utente coordinator (facoltativo), ACL di attraversamento su
-                             /home/<devloop> e di lettura su overlay e flusso degli eventi,
-                             casella fra i ruoli,
-                             clone, key_dir 700, copia di root di check-host.sh, della sveglia e
-                             di mailbox.sh, la pulizia di done/ delle caselle (#707),
-                             sudoers in sola lettura, impostazioni di Claude Code
+                             delle caselle (#707)
     setup-project.sh         un progetto con un solo comando: i quattro setup-*.sh nell'ordine,
                              prima tutti con --dry-run, poi con una sola conferma, e i passi a
                              mano rimasti in un solo blocco (#643)
@@ -478,7 +468,6 @@ ops/
                              eventi del flusso degli eventi, su un messaggio nella casella o
                              alla fine del periodo, e a ogni avvio scrive il battito del ruolo;
                              con --rest il riposo del ruolo, fino al segnale della sentinella
-    coordinator-wait.sh      involucro compatibile: role-wait.sh --role coordinator
     mailbox.sh               le caselle fra i ruoli (#707): send, list, show, done per i ruoli,
                              read di to-operator/ e prune delle done/ per root
     devloop-mailbox-prune@.service, devloop-mailbox-prune@.timer  unità template della pulizia
@@ -519,8 +508,6 @@ ops/
     devloop-command-project  il file di un progetto per il comando devloop (con segnaposto)
     sudoers-agent            sudoers con cui devloop avvia CLI e test come utente degli agent
     sudoers-supervisor       sudoers minimale del supervisore (con segnaposto @NOME@)
-    sudoers-coordinator      sudoers del coordinatore, comandi di lettura e l'avviso
-                             all'operatore, devloop-pinned notify (con segnaposto)
     config.local.toml.example  overlay di devloop, tutto commentato
     check-host.sh            verifica utenti, permessi (700/600), chiavi, ACL, sudoers, casella,
                              utente degli agent, coordinatore, servizio, CLI e `devloop apps`;
@@ -692,9 +679,9 @@ possiede).
 un clone del repository gestito (`SUPERVISOR_CLONE`, `COORDINATOR_CLONE`). Per un repository
 pubblico, compreso quello di devloop, il clone si legge senza credenziali e il permesso non serve:
 un insieme di app usato solo per repository pubblici può non averlo. Un insieme che serve un
-repository **privato** deve averlo: `setup-supervisor.sh` e `setup-coordinator.sh` clonano e
-aggiornano il clone del ruolo con un token della sua app limitato a `contents=read`, che
-`scripts/supervisor-token.py` e `scripts/coordinator-token.py` concedono solo con un `--perm
+repository **privato** deve averlo: `setup-supervisor.sh` clona e aggiorna il clone del ruolo
+con un token della sua app limitato a `contents=read`, che `scripts/supervisor-token.py`
+concede solo con un `--perm
 contents=read` esplicito, mai per default e mai in scrittura. Il manifest è uno solo per tutti gli
 insiemi, e lo dichiara. Con un insieme condiviso il permesso vale su tutti i repository
 dell'insieme, ma è sola lettura.
@@ -783,9 +770,9 @@ proprietario del repository (`GITHUB_OWNER_TYPE=org` per un'organizzazione). Per
 **I permessi di un'app che esiste già** (#655): il manifest fa fede. Un'app creata a mano prima
 dei manifest (#402), o da una loro versione più vecchia, può avere permessi che devloop e gli
 script non usano; chi ha la sua chiave può però coniare un token con tutti i permessi
-dell'installazione, senza passare da devloop né da `scripts/supervisor-token.py` o
-`scripts/coordinator-token.py`: i limiti degli script non bastano, conta quello che l'app
-possiede. Per ogni app dell'insieme creata così (coordinatore, implementer, merger, dispatcher,
+dell'installazione, senza passare da devloop né da `scripts/supervisor-token.py`: i limiti
+degli script non bastano, conta quello che l'app possiede. Per ogni app dell'insieme creata così
+(implementer, merger, dispatcher,
 app degli agent, supervisore) si confrontano i permessi con `default_permissions` del suo
 manifest in `ops/github/apps/`:
 
@@ -1387,74 +1374,21 @@ canale. Il canale (un bot Telegram, solo in uscita, con il token in un file 600 
 
 ### 10. Coordinatore (facoltativo)
 
-**Ritirato** (ADR 0013, passo 5, #938): un overlay con `[apps.coordinator]` o
-`[roles.coordinator]` ferma l'avvio di devloop, e il coordinatore non si installa più. Un host che
-lo ha lo toglie con [Il coordinatore tolto (ADR 0013, passo 5,
-#938)](host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938); il resto di questo passo
-descrive il ruolo com'era, finché le issue che seguono #938 non lo tolgono.
+**Ritirato** (ADR 0013, passo 5, #938, #966): un overlay con `[apps.coordinator]` o
+`[roles.coordinator]` ferma l'avvio di devloop, e il coordinatore non si installa più: il suo
+script di setup, il suo involucro della sveglia, il suo sudoers, lo script del token, il manifest
+della sua app e il suo runbook sono tolti (#966). Un host che lo ha lo toglie con [Il coordinatore
+tolto (ADR 0013, passo 5, #938)](host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938), e
+`check-host.sh` verifica solo che l'overlay non lo dichiari più. Le sue funzioni sono del
+supervisore o dell'operatore ([ADR
+0013](../docs/adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione)).
 
-Il coordinatore ([ADR 0002](../docs/adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-22-modello-a-quattro-ruoli-524-527))
-ha sull'host **solo lettura**: un utente di sistema suo, `coordinator` (`COORDINATOR_USER`,
-diverso da `devloop`, `devloop-agent` e `supervisor`), con un sudoers di soli comandi di lettura.
-Si installa quando l'operatore assegna il ruolo; devloop non lo richiede. È facoltativo per
-progetto: un progetto ha il coordinatore quando il suo overlay dichiara `[apps.coordinator]` o
-`[roles.coordinator]` (#571), ed è acceso solo con `[roles.coordinator]`: solo allora
-`check-host.sh` lo verifica; con la sola app è spento, e `check-host.sh` dice solo che l'app resta
-configurata (#751, "I ruoli accesi" qui sotto). Su un host con più
-progetti lo script si esegue con `--params` di ciascun progetto che lo vuole.
-
-```bash
-sudo bash ops/host/setup-coordinator.sh --dry-run
-sudo bash ops/host/setup-coordinator.sh
-```
-
-Lo script crea l'utente e la sua `key_dir` (`COORDINATOR_KEY_DIR`, `/home/coordinator/.ghapps`,
-700, del coordinatore; con `PROJECT`, quella dell'utente dell'insieme di app, #643), gli dà **solo l'attraversamento**
-della home di devloop (`setfacl -m u:coordinator:--x /home/devloop`, come al supervisore: raggiunge
-per percorso l'overlay dello `state_dir`, da cui `scripts/coordinator-token.py` legge `repo` e
-`[apps.coordinator]`, ma non elenca la home, e `~/.ghapps`, `~/.claude` e `~/.codex` di devloop
-restano 700), quello dello `state_dir`, 750 (`setfacl -m u:coordinator:--x <state_dir>`, #573),
-e la **lettura dell'overlay** con un'ACL, se manca (`setfacl -m u:coordinator:r--
-<state_dir>/config.local.toml`, #554: l'overlay dell'operatore è di solito 600; il file di
-progetto no, `coordinator-token.py` non lo legge), la **lettura del flusso degli eventi** del
-progetto, come al supervisore (#683, "Il flusso degli eventi" qui sotto), lo mette nella **casella fra supervisore e
-coordinatore** (il gruppo `devloop-roles` e le directory di `/var/lib/devloop-coordination`, come
-`setup-supervisor.sh`, #543), installa la **copia di root** di
-`check-host.sh` e del risveglio `role-wait.sh` (con `coordinator-wait.sh`, #602), dei file che
-leggono
-(`lib.sh`, i sudoers, le unità e il file di `tmpfiles.d` di `ops/host/`) e dei parametri
-(`params.env`) in `COORDINATOR_OPS_DIR` (`/usr/local/lib/devloop-coordinator`, 755 e 644, di
-root), e il sudoers (`ops/host/sudoers-coordinator`, in `COORDINATOR_SUDOERS_FILE`,
-`/etc/sudoers.d/devloop-coordinator`, 440) dopo averlo validato con `visudo -c`. La copia sta
-fuori dalle home e dallo `state_dir`: il coordinatore la esegue come root, quindi non viene né dal
-clone di devloop, che `devloop` scrive, né dal checkout dell'operatore. Ogni directory sopra la
-copia che esiste già deve essere di root e non scrivibile dal gruppo né dagli altri, e nessuna
-può essere un link: altrimenti chi la scrive potrebbe sostituire la copia, e lo script si ferma
-prima di creare l'utente, la copia e il sudoers. Il file dei parametri
-deve bastare a sé (nessun `.` di un altro file). **Dopo ogni aggiornamento di `ops/`** lo script
-si riesegue: `check-host.sh` avvisa se la copia è diversa dal checkout.
-
-Il **sudoers** permette, ciascun comando con i suoi argomenti esatti, senza caratteri jolly:
-
-- come `devloop`: `scripts/devloop-pinned status` e `scripts/devloop-pinned direction` (la
-  direzione dell'operatore, #604; lo stesso comando dell'unità, come per il supervisore),
-  `/usr/bin/tail -n 200` o `-n 1000` di `<state_dir>/run.log`, e `scripts/devloop-pinned
-  notify` (#593); nessun `devloop-pinned watch` dal #683: la sveglia legge il flusso degli
-  eventi come utente `coordinator`, con la sua ACL;
-- come root: `/usr/bin/journalctl --no-pager -n 200` o `-n 1000 -u devloop`,
-  `/usr/bin/systemctl status --no-pager devloop` e
-  `/usr/bin/bash /usr/local/lib/devloop-coordinator/host/check-host.sh --read-only`.
-
-Niente che modifichi: né `start`, `stop` o `restart` del servizio, né `pin`, `tick` o `watch`,
-né un pager o una shell. Per esempio, come `coordinator`:
-
-```bash
-sudo -u devloop /usr/bin/python3 /home/devloop/devloop/scripts/devloop-pinned status
-sudo -u devloop /usr/bin/tail -n 200 /home/devloop/devloop/.devloop/run.log
-sudo /usr/bin/journalctl --no-pager -n 200 -u devloop
-sudo /usr/bin/systemctl status --no-pager devloop
-sudo /usr/bin/bash /usr/local/lib/devloop-coordinator/host/check-host.sh --read-only
-```
+Restano qui, finché le issue che ritirano i servizi condivisi non li tolgono, i servizi dei ruoli
+che il coordinatore condivideva con il supervisore: il risveglio, il flusso degli eventi, il
+watchdog e la sentinella, il riposo, la pausa, i ruoli spenti, le sessioni all'avvio e la
+manutenzione dell'host. La pulizia di `done/` delle caselle gira dalla copia di root del
+supervisore: una che gira ancora da quella del coordinatore (`COORDINATOR_OPS_DIR`), che nessuno
+script aggiorna più, è un avviso di `check-host.sh`, e `setup-supervisor.sh` la porta sulla sua.
 
 **`check-host.sh --read-only`** fa le verifiche del passo 8 senza avviare nessuna CLI (né
 `--version` né lo strumento di shell: nessun modello, nessuna quota, nessuna scrittura nelle
@@ -1462,17 +1396,9 @@ sessioni o nelle cache delle CLI), senza `devloop apps` e senza scrivere nulla; 
 di stato. Delle CLI verifica che ci siano. Gira dalla directory `/` e con Python isolato, così
 nessun file della directory di chi lo lancia entra nelle verifiche.
 
-**Il risveglio** (#543, #602). Il coordinatore non segue il flusso continuo, che è del
-supervisore: la sua sessione avvia in background, come utente `coordinator`, la copia di root del
-risveglio dei ruoli, che usa i parametri della copia (`coordinator-wait.sh`, la sveglia di prima,
-è lo stesso comando):
-
-```bash
-bash /usr/local/lib/devloop-coordinator/host/role-wait.sh --role coordinator                # un'ora
-bash /usr/local/lib/devloop-coordinator/host/role-wait.sh --role coordinator --period 7200  # due ore
-```
-
-Esce con 0 e una riga per motivo al primo di questi: un messaggio in `to-coordinator/` della
+**Il risveglio** (#543, #602). Il risveglio dei ruoli, `role-wait.sh`, ha ancora il ramo
+`--role coordinator` della sveglia del coordinatore, finché le issue dei servizi condivisi non lo
+tolgono: esce con 0 e una riga per motivo al primo di questi: un messaggio in `to-coordinator/` della
 casella (`casella:`, subito, senza consumarlo), un evento del coordinatore su GitHub (`evento:`:
 `agent:needs-operator` aggiunta, `agent:needs-coordinator` aggiunta (#607), "il merge spetta
 all'operatore", un commento sull'issue degli
@@ -1900,92 +1826,6 @@ Un progetto con `SOURCE_REF` (#687) ha il comando e le sveglie del suo tag: finc
 contiene #705, per quel progetto la manutenzione non c'è, e i passi sull'host si fanno come prima.
 Su un host già attivo: [host/migrate.md](host/migrate.md#la-manutenzione-dellhost-705).
 
-**App del coordinatore** (#549). Il coordinatore firma comandi, commenti e label con un'app sua,
-`<APP_PREFIX>coordinator`, che l'operatore crea come le altre (passo 2), dal manifest
-`ops/github/apps/coordinator.json`: `issues: write`, `pull_requests: write`, `metadata: read` e,
-in sola lettura per la diagnosi della CI, `actions`, `checks` e `statuses`; **nessun accesso ai
-contenuti** in scrittura, e in lettura (`contents: read`) solo per il clone di un repository
-gestito privato (#717, [Quando serve `contents: read` alle app di
-ruolo](#2-github-app)).
-
-1. `bash ops/github/create-apps.sh --dry-run` la elenca (`coordinator` è in `APPS`) con i suoi
-   permessi; la pagina generata ha il suo pulsante. Creata l'app, si completa lo scambio del
-   `code` e la si installa solo sul repository gestito (passo 2, punti 2 e 3).
-2. **La chiave** `<APP_PREFIX>coordinator.<data>.private-key.pem` va **solo** nella `key_dir`
-   del coordinatore, mode 600, proprietario `coordinator`:
-   `sudo install -o coordinator -g coordinator -m 600 "$work"/*.private-key.pem
-   /home/coordinator/.ghapps/`, poi `rm -rf "$work"`. Mai nella `key_dir` di devloop né in quella
-   del supervisore: devloop non la legge.
-3. `app_id` e `slug` vanno in `[apps.coordinator]` dell'overlay dello `state_dir` di devloop
-   ([host/config.local.toml.example](host/config.local.toml.example)). L'app conta come
-   coordinatore solo con `[roles.coordinator]`, decisione dell'operatore
-   ([docs/devloop/guide.md](../docs/devloop/guide.md), "The coordinator").
-4. Il coordinatore, come utente `coordinator` e dal proprio clone, `COORDINATOR_CLONE` (con la
-   sorgente a parte, con un `cd` nel clone della sorgente, `COORDINATOR_SOURCE_CLONE`,
-   `/home/coordinator/devloop-source` o, con `PROJECT`, `~/devloop-source-<progetto>`, che
-   `setup-coordinator.sh` clona al tag `SOURCE_REF`, #571), conia i token con
-   `scripts/coordinator-token.py`, che legge `repo` e `[apps.coordinator]` dall'overlay dello
-   `state_dir` di `--state-dir` e solo la propria chiave dalla `key_dir` di
-   `DEVLOOP_APP_KEY_DIR`; il token arriva al comando solo in `GH_TOKEN`, mai stampato, e il
-   comando agisce sul `repo` dell'overlay, in `GH_REPO`, non sull'origin del clone (#571).
-   **`DEVLOOP_APP_KEY_DIR` va sempre impostata** al valore di `COORDINATOR_KEY_DIR`
-   (`/home/coordinator/.ghapps`; con `PROJECT`, `~/.ghapps` dell'utente dell'insieme): senza,
-   lo script cerca la chiave in `key_dir` di `[apps]` dell'overlay, che è quella di devloop
-   (`DEVLOOP_KEY_DIR`), e non la trova. `setup-coordinator.sh` stampa il comando con i valori
-   dell'installazione. Senza `--perm` il token ha `issues=write` e
-   `pull_requests=write`; si possono chiedere solo `issues` e `pull_requests` (`read` o `write`) e
-   `actions`, `checks`, `statuses` e `metadata` in lettura: ogni altro permesso è rifiutato.
-   `scripts/agent-token.py` non espone l'app.
-
-   ```bash
-   DEVLOOP_APP_KEY_DIR=/home/coordinator/.ghapps python3 scripts/coordinator-token.py \
-       --state-dir /home/devloop/devloop/.devloop -- gh issue comment <ISSUE> --body-file <FILE>
-   DEVLOOP_APP_KEY_DIR=/home/coordinator/.ghapps python3 scripts/coordinator-token.py \
-       --state-dir /home/devloop/devloop/.devloop --perm actions=read -- \
-       gh run view <RUN> --log-failed
-   ```
-
-`check-host.sh` verifica la `key_dir` (700, del coordinatore) e che contenga solo la chiave
-dell'app del coordinatore (600, del coordinatore), l'ACL `user:coordinator:--x` sulla home di
-devloop, nessuna ACL per il coordinatore sulle directory private di devloop, l'ACL
-`user:coordinator:r--` sull'overlay, che il coordinatore legga l'overlay, che sia nel gruppo
-della casella, e che la copia della sveglia coincida con il checkout. Le prove di lettura
-come un altro utente usano il `[ -r ]` di bash, che rispetta le ACL, mai `/usr/bin/test`: quello
-di uutils, il default di Ubuntu 26.04, guarda solo i bit del modo (#554).
-
-**Overlay sostituito.** Un `install -m 600`, un `cp` o un `rsync` che mette un file nuovo al posto
-dell'overlay ne toglie le ACL, quella del coordinatore e quella del supervisore. Dopo ogni
-sostituzione si riesegue `setup-coordinator.sh`, che rimette l'ACL del coordinatore, e
-`setup-supervisor.sh`, che rimette quella del supervisore, e si verifica con `check-host.sh`
-([host/migrate.md](host/migrate.md#acl-delloverlay-e-del-file-di-progetto-543)).
-
-**Clone e CLI** (#643). Lo script clona anche il repository gestito, come `coordinator`, in
-`COORDINATOR_CLONE` (`/home/coordinator/<nome del repository>`), e la sessione del coordinatore
-parte da lì, come quella del supervisore dal suo clone (#621): anche con la sorgente a parte il
-coordinatore lavora nel clone del suo progetto, e conia i token dal clone della sorgente con un
-`cd`. Scrive le impostazioni di Claude Code senza aggiornamenti automatici (`autoUpdates: false`
-e `DISABLE_AUTOUPDATER=1` in `~/.claude/settings.json`), come per il supervisore;
-`check-host.sh` avvisa se mancano, per il supervisore e per il coordinatore, e dà errore se manca
-il clone del coordinatore.
-
-**La fiducia nel clone** (#925). Come per il supervisore, lo script registra una volta la fiducia
-di Claude Code nella sola directory di lavoro del ruolo, il clone: in `~/.claude.json` dell'utente
-del ruolo, `projects["<clone>"].hasTrustDialogAccepted = true`, la stessa risposta della domanda
-di fiducia della cartella, con il percorso reale del clone. Nessun'altra cartella e nessun altro
-permesso (decisione dell'operatore su
-[#925](https://github.com/brushtyler/devloop/issues/925#issuecomment-7511571906)): le altre chiavi
-del file restano com'erano. Scrive come l'utente del ruolo, mai come root nella sua home, in un
-temporaneo accanto che sostituisce il file con il suo modo (600 per un file nuovo). Un
-`~/.claude.json` che non è un file regolare (un link) o non è un JSON con un oggetto non si tocca:
-è un passo a mano, confermare la fiducia nella sessione. Così una sessione riaperta all'avvio
-dell'host (#926) non si ferma su quella domanda; `start-role.sh --check` e `check-host.sh`
-(`ops_cli_readiness`) continuano a verificarla.
-
-Poi, a mano: la CLI dell'agent del coordinatore e il suo login, come utente `coordinator`.
-Nessun token personale per `gh`: il coordinatore legge e scrive GitHub con la sua app
-([github/tokens.md](github/tokens.md)). Su un host già attivo i passi sono in
-[host/migrate.md](host/migrate.md#utente-del-coordinatore-530).
-
 ### Un repository privato
 
 Il repository gestito può essere privato (#716, #718). devloop lo legge con l'app del dispatcher:
@@ -2030,11 +1870,10 @@ Con `--dry-run` nessuno dei due script chiede nulla a GitHub: `setup-devloop.sh`
 di sempre e, sotto, come si clona un repository privato. Un repository pubblico che GitHub non
 raggiunge (la rete assente) sembra privato: i messaggi lo dicono.
 
-**I clone dei ruoli** (`SUPERVISOR_CLONE` e `COORDINATOR_CLONE`, #717). `setup-supervisor.sh` e
-`setup-coordinator.sh` fanno la stessa domanda anonima: un repository che si legge senza
-credenziali si clona come sempre; uno privato si clona, e se il clone c'è già si aggiorna, come
-l'utente del ruolo con un token della sua app limitato a `contents=read`
-(`scripts/supervisor-token.py` o `scripts/coordinator-token.py --perm contents=read`, che esegue
+**I clone dei ruoli** (`SUPERVISOR_CLONE`, #717). `setup-supervisor.sh` fa la stessa domanda
+anonima: un repository che si legge senza credenziali si clona come sempre; uno privato si
+clona, e se il clone c'è già si aggiorna, come l'utente del ruolo con un token della sua app
+limitato a `contents=read` (`scripts/supervisor-token.py --perm contents=read`, che esegue
 `scripts/role-git.py`): il token passa solo nell'ambiente di `git`, mai nella configurazione del
 clone. Servono:
 

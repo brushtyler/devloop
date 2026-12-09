@@ -139,7 +139,7 @@ The codebase consists of `devloop/` (the dispatcher) and `core/` (pure budget va
 |---|---|---|
 | **Operator** | [Operator guide](docs/devloop/guide.md), [Reference](docs/devloop/reference.md), [devloop index](docs/devloop.md) | Daily loop, labels, `/devloop` commands, merge modes, escalations, configuration keys, review levels, identities |
 | **Installer & host ops** | [Quick start](docs/devloop/quickstart.md), [Ops guide](ops/README.md) (IT), [Host migrations](ops/host/migrate.md) (IT) | New project setup, VM installation, multi-project hosts, GitHub Apps, host steps |
-| **Roles** | [Supervisor](docs/devloop/roles/supervisor.md), [Coordinator](docs/devloop/roles/coordinator.md), [Host agent](docs/devloop/roles/host.md), [ADR 0002](docs/adr/0002-ruoli-e-responsabilita.md) (IT) | Role boundaries, responsibilities, and operational runbooks |
+| **Roles** | [Supervisor](docs/devloop/roles/supervisor.md), [Host agent](docs/devloop/roles/host.md), [ADR 0002](docs/adr/0002-ruoli-e-responsabilita.md) (IT) | Role boundaries, responsibilities, and operational runbooks |
 | **Developers** | [Development guide](docs/development.md), [Self-hosting](docs/self-hosting.md), [Architecture](docs/architecture.md), [Protocol](docs/devloop/protocol.md), [AGENTS.md](AGENTS.md) (IT) | Components (`devloop/`, `core/`), self-hosting, ports and adapters, tests, CI, markers and records, agent rules |
 | **Decisions** | [ADR index](docs/adr/README.md) (IT) | Architecture decision records in force |
 

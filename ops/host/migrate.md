@@ -3111,7 +3111,16 @@ della pulizia di `done/` delle caselle (#707), le unità del watchdog e della se
 la casella `to-coordinator/`, i parametri `COORDINATOR_*` di `<parametri>` e gli script
 `setup-coordinator.sh` e `scripts/coordinator-token.py`. **`setup-coordinator.sh` non si riesegue
 più**, e `setup-project.sh` non si lancia con `--coordinator`: ricreerebbero l'utente e il
-sudoers.
+sudoers. Da #966 gli script `setup-coordinator.sh`, `coordinator-wait.sh` e
+`scripts/coordinator-token.py`, il sudoers `sudoers-coordinator`, il manifest della sua app e il
+suo runbook non sono più nel checkout, e `setup-project.sh` rifiuta `--coordinator`: nessun passo
+nuovo sull'host. `check-host.sh` avvisa se la pulizia di `done/` delle caselle gira ancora dalla
+copia `COORDINATOR_OPS_DIR`, che nessuno script aggiorna più; `setup-supervisor.sh --params
+<parametri>`, prima con `--dry-run`, la porta sulla copia del supervisore. I parametri
+`COORDINATOR_HOME`, `COORDINATOR_CLONE`, `COORDINATOR_KEY_DIR`, `COORDINATOR_KEYS`,
+`COORDINATOR_SUDOERS_FILE` e `COORDINATOR_SOURCE_CLONE` rimasti in `<parametri>` non si leggono
+più; restano `COORDINATOR_USER`, `COORDINATOR_OPS_DIR` e `COORDINATOR_WAIT_PERIOD`, finché le
+issue dei servizi condivisi non li tolgono.
 
 Nessuna chiave nuova dell'overlay né del file del progetto, nessuna unità, nessun sudoers e
 nessuna ACL nuovi. devloop mergia la PR di #938 come le altre, ma non fa il pin automatico di quel
