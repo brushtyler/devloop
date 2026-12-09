@@ -2924,21 +2924,30 @@ class SupervisionMixin:
                             remove=sorted(labels & (lb.operator() | {lb.needs_supervisor})))
         return True
 
-    def _control_plane_fix(self, number, comment, login):
-        """Whether the ``FIX_COMMAND`` of ``comment`` by ``login`` on PR ``number`` is a fix of
-        the app of the control plane already admitted on an escalation (#976): the app still
-        counts (``_control_plane_login``), and the journal of the turns recorded the unblock of
-        that comment. Without a journal, or one that cannot be read, it is not."""
+    def _control_plane_fix(self, number, comment, login, comments):
+        """The requests with which the ``FIX_COMMAND`` of ``comment`` by ``login`` on PR
+        ``number`` was admitted as a fix of the app of the control plane on an escalation
+        (#976), a set empty when it was not: the app still counts (``_control_plane_login``),
+        the journal of the turns recorded the unblock of that comment, and the ``supervision``
+        records the dispatcher signed among ``comments`` that applied it carry the request it
+        verified (``reason``). Only that text runs: the comment edited after its admission is
+        not the command admitted (``_fix_requests``). Without a journal, or one that cannot be
+        read, it is not admitted."""
         plane = self._control_plane_login()
         journal = getattr(self.ledger, 'journal', None)
         if not plane or login != plane or journal is None:
-            return False
+            return set()
         try:
-            return any(u.get('command') == FIX_UNBLOCK and u.get('comment') == comment
-                       for u in journal.unblocks(number=number))
+            if not any(u.get('command') == FIX_UNBLOCK and u.get('comment') == comment
+                       for u in journal.unblocks(number=number)):
+                return set()
         except JournalError as exc:
             self.log(f'  the unblocks of the control plane cannot be read: {exc}')
-            return False
+            return set()
+        return {r.get('reason') for _, r in self._dispatcher_records(comments, 'supervision')
+                if r.get('command') == FIX_UNBLOCK and r.get('outcome') == 'applied'
+                and r.get('comment') == comment and r.get('by') == login
+                and isinstance(r.get('reason'), str)}
 
     def _operator_grant_round(self, target, number, labels, fresh, comments, command, trace,
                               refuse):
@@ -3417,7 +3426,8 @@ class SupervisionMixin:
         a hold record does (``_hold_command``); one without the ids spends what precedes it. A
         command counts from a trusted user or the supervisor's identity (``_may_hold``), or from
         the app of the control plane once admitted on an escalation (``_control_plane_fix``,
-        #976), with a request; a command on a head where a requested fix already ran is ignored
+        #976) and only with the request the admission verified, never its comment edited
+        afterwards, with a request; a command on a head where a requested fix already ran is ignored
         until a new commit, so that commands cannot loop on the same head. Every ignored
         command is logged.
         devloop's own records are never commands.
@@ -3448,10 +3458,19 @@ class SupervisionMixin:
             if spent is not None and (not isinstance(ident, int) or ident <= spent):
                 continue
             login = (comment.get('author') or {}).get('login')
-            # The app of the control plane's, only once admitted on an escalation (#976).
-            allowed = self._may_hold(login) or self._control_plane_fix(pr.number, ident, login)
+            # The app of the control plane's, only once admitted on an escalation (#976), and
+            # only with the text the admission verified.
+            trusted = self._may_hold(login)
+            admitted = (set() if trusted
+                        else self._control_plane_fix(pr.number, ident, login, comments))
+            allowed = trusted or bool(admitted)
+            edited = (not trusted and allowed
+                      and (control_plane_command(body) or (None, None))[1] not in admitted)
             why = ('the author is neither the supervisor nor a trusted user'
                    if not allowed
+                   else 'the comment of the app of the control plane changed after its '
+                        'admission on the escalation: only the request it was admitted with runs'
+                   if edited
                    else f'malformed, expected `{FIX_COMMAND}` followed by the request'
                    if not request
                    else f'a fix asked with `{FIX_COMMAND}` already ran on head '
@@ -3461,7 +3480,7 @@ class SupervisionMixin:
                 self.log(f'  PR #{pr.number}: ignored `{FIX_COMMAND}` by {login}: {why}')
                 if (request and pr.head_sha in ran and isinstance(ident, int)
                         and not isinstance(ident, bool) and ident not in answered
-                        and allowed):
+                        and allowed and not edited):
                     unanswered.append({'comment': ident, 'by': login})
                 continue
             # ``url``: the permalink of the command for the fix prompt (#506), not recorded.

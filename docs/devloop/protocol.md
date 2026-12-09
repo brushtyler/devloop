@@ -1938,7 +1938,9 @@ their format does not change. The journal is append-only, one JSON event per lin
   its `/devloop retry <reason>`, `/devloop fix <request>` or `/devloop recheck <reason>` (#976)
   on a technical escalation to the operator, with the `command` (`retry`, `fix` or `recheck`),
   the issue or PR `number`, the id of the command's `comment` and the app's login (`by`). A
-  `/devloop fix` of the app counts as a fix request only with this event of its comment.
+  `/devloop fix` of the app counts as a fix request only with this event of its comment, and
+  only with the request of the `supervision` record of the dispatcher that applied it (its
+  `reason`): the comment edited after its admission is no fix request.
   Written once every other condition of the command holds and before the step runs again,
   under the journal's lock in the same step as the check of the two caps common to every unblock
   of the app, per issue or PR on every day (`max_unblocks_per_pr`) and per UTC day

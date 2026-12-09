@@ -183,6 +183,27 @@ class FixTests(UnblockCase):
         self.assertIn('solo con il link alla run rossa', self.answer())
         self.assertEqual(self.unblocks(d), [])
 
+    def test_its_fix_edited_after_the_admission_does_not_run(self):
+        # The admission binds the text it verified: the comment edited afterwards, to a reason
+        # the admission refuses (point 3.3 of ADR 0013), runs no fix.
+        d = self.make(ON, crash(), dict(fixed(), responses=[]))
+        self.ws.commit_tree = lambda path, commit: 'e' * 40
+        self.assertEqual(self.tick(d), [('review', 100)])
+        self.gh.command(100, FIX, login=LOGIN)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        (decision,) = self.decisions(100)
+        self.assertEqual(decision['outcome'], 'applied')
+        (comment,) = [c for c in self.gh.threads[100] if c.get('id') == decision['comment']]
+        comment['body'] = '/devloop fix rosso anche sulla base'
+        self.assertEqual(d.snapshot().prs[0].fix_requests, [])
+        self.assertEqual(d.snapshot().prs[0].fix_ignored, [])
+        self.assertTrue(any('changed after its admission' in line for line in self.logs))
+        # The text it was admitted with, back as it was, runs.
+        comment['body'] = FIX
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        (fix,) = self.gh.records(100, 'fix')
+        self.assertEqual(fix['requests'][0]['request'], REQUEST)
+
     def test_on_an_escalation_to_the_supervisor_it_is_refused(self):
         d = self.make(dataclasses.replace(
             ON, merge=dataclasses.replace(ON.merge, mode='auto'), supervisor='agy'))

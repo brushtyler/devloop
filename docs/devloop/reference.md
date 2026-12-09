@@ -3665,8 +3665,10 @@ slug = "<slug of the app of the control plane>"
     PR goes back to the label of its step (`agent:review` or `agent:changes`), and the next tick
     runs a fix of its head with the request, before any review, as for a trusted user's
     `/devloop fix`. The app's command counts as a fix request only once its
-    `control_plane_unblock` is in the journal: elsewhere, on a PR in review for example, it is
-    ignored as an untrusted author's;
+    `control_plane_unblock` is in the journal, and only with the request of the dispatcher's
+    `supervision` record that applied it: the comment edited after its admission is ignored,
+    with the reason in the log. Elsewhere, on a PR in review for example, it is ignored as an
+    untrusted author's;
   - `recheck` only on an issue, and only on an escalation of its readiness check (step
     `preflight`): it runs the check again as a retry of that step does, and counts as one of
     its at most 2 retries.

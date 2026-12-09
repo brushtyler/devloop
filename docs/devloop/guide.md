@@ -2798,7 +2798,8 @@ two more unblocks (#976):
   [fix requested by the operator](#fix-requested-by-the-operator-or-the-supervisor). The review
   that follows counts as a round. It is refused on a head where a fix asked with `/devloop fix`
   already ran. Written anywhere else, on a PR in review for example, it is ignored as an
-  untrusted author's: it counts only once admitted on an escalation;
+  untrusted author's: it counts only once admitted on an escalation, and only with the text
+  the admission verified, so that the comment edited afterwards runs no fix;
 - `/devloop recheck <reason>`, only on an issue, and only on an escalation of its readiness
   check (a tool that failed, for example): the check runs again as with a retry, and the
   recheck counts as one of its at most two retries. A failed readiness check itself
