@@ -46,6 +46,27 @@ A new session after the operator moved you to another CLI (`devloop role switch`
 not know the conversation of the session before: it starts here too, from the mailboxes and from
 GitHub, where the state of the work is.
 
+## After a compaction (#949)
+
+A long session compacts its context when it fills up: this runbook, read once at startup, then
+survives only as a summary, and its rules, exceptions and formats can be lost without anyone
+noticing. `ops/host/setup-supervisor.sh` installs two things against it: the persistent
+instructions, a block that the CLI loads at every turn (`CLAUDE.local.md` of your clone for
+Claude Code, `~/.codex/AGENTS.md` for Codex) and that names the stable copy of this runbook in the
+root copy of your scripts; and, for Claude Code, a `SessionStart` hook with matcher `compact`
+that puts that block and this runbook back in your context right after a compaction. After a
+compaction, or whenever you do not remember this runbook exactly:
+
+1. Read again, whole, the stable copy of this runbook that the persistent instructions name,
+   before your next action. Do not rely on the summary for a rule, an exception or a format.
+2. Do not start again from At startup: the work in progress goes on. Check against their sources
+   the facts of the summary you are about to act on: the messages of your mailbox not yet moved
+   to `done/`, the state on GitHub of the issue or the pull request you were handling (its
+   labels, its last comments, the journal), and whether the wake-up is still running (Watching);
+   start it again if it is not.
+3. Check again against this runbook a text you were writing when the compaction came, before you
+   publish it.
+
 ## Channel with the coordinator
 
 Two ways, each for its use:

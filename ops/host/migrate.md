@@ -2939,6 +2939,94 @@ dell'utente lettore di prima (`setfacl -x`); poi il passo 2 dal checkout della v
 rimette le copie di prima, e il pin della versione di prima il codice di prima. La chiave va tolta
 prima di quel pin: una copia di prima non la conosce, e devloop non partirebbe.
 
+## Le istruzioni persistenti dei ruoli (#949)
+
+Il passo sull'host di #949: le sessioni di supervisore e coordinatore, dopo una compattazione del
+contesto, ritrovano le regole del ruolo e la copia del runbook da rileggere
+([ops/README.md](../README.md#le-istruzioni-persistenti-dei-ruoli-949)). `setup-supervisor.sh` e
+`setup-coordinator.sh` installano:
+
+- nella copia di root del ruolo (`SUPERVISOR_OPS_DIR`, `COORDINATOR_OPS_DIR`) la directory
+  `roles/`, con la copia stabile del runbook `roles/<ruolo>.md` e il blocco delle istruzioni
+  `roles/<ruolo>-instructions.md`, di root, 644;
+- come l'utente del ruolo, il blocco del ruolo e del progetto in `CLAUDE.local.md` del clone del
+  ruolo (con `/CLAUDE.local.md` in `.git/info/exclude` del clone) e in `~/.codex/AGENTS.md`, e
+  l'hook `SessionStart` con matcher `compact` in `~/.claude/settings.json`, conservando il resto
+  di ciascun file.
+
+Nessuna chiave nuova dell'overlay né del file del progetto, nessun sudoers, nessuna ACL e nessuna
+unità nuovi, e il codice di devloop non cambia: devloop mergia la PR di #949 come le altre, ma non
+fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano
+([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e
+`git -C <checkout> checkout --detach origin/main`, con il merge di #949), **per ogni progetto
+dell'host** con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF`
+al tag successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)):
+
+1. **il loop fermo**: `systemctl stop <SERVICE_NAME>`. Le sessioni dei ruoli restano;
+
+2. **il supervisore**, prima con `--dry-run`: le azioni nuove, nel passo *Istruzioni persistenti
+   del supervisore e hook dopo la compattazione (#949)*, sono la directory
+   `<SUPERVISOR_OPS_DIR>/roles`, la copia di `docs/devloop/roles/supervisor.md`, la scrittura di
+   `roles/supervisor-instructions.md` e le quattro righe `scriverebbe in …, come <utente>, …`
+   (`CLAUDE.local.md` e `.git/info/exclude` del clone, `~/.claude/settings.json`,
+   `~/.codex/AGENTS.md`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+   Dopo l'esecuzione, nel passo le righe `+ …` (o `ok: …` se c'erano già) dei quattro file. Una
+   riga `da fare a mano` (un file che non si scrive senza rischio, un
+   `~/.codex/AGENTS.override.md`) vuol dire che quel file non è cambiato: ci si ferma e si chiede
+   all'operatore, senza correggerlo da sé;
+
+3. **il coordinatore**, solo se il progetto lo ha, come al passo 2 con `coordinator`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-coordinator.sh --params <parametri>
+   ```
+
+4. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop pin origin/main` (con più progetti
+   `devloop --project <progetto> pin origin/main`). Il pin a mano fa riprendere il pin automatico;
+
+5. **l'avvio e la verifica dei file**: `systemctl start <SERVICE_NAME>`; `systemctl is-active
+   <SERVICE_NAME>` deve dire `active`. Poi, per ogni ruolo, come l'utente del ruolo: il blocco
+   una volta sola in ciascuno dei due file, l'hook in `hooks.SessionStart` e il clone pulito
+   (nessun `CLAUDE.local.md` fra i file non tracciati):
+
+   ```bash
+   sudo -u <utente del ruolo> -H grep -c 'devloop-role-instructions begin <ruolo> ' <clone del ruolo>/CLAUDE.local.md
+   sudo -u <utente del ruolo> -H sh -c 'grep -c "devloop-role-instructions begin <ruolo> " ~/.codex/AGENTS.md'
+   sudo -u <utente del ruolo> -H sh -c 'grep -c "devloop-role-compact <ruolo> " ~/.claude/settings.json'
+   sudo -u <utente del ruolo> -H git -C <clone del ruolo> status --short
+   ```
+
+   I tre `grep -c` devono dare `1`, e `git status --short` non deve elencare `CLAUDE.local.md`.
+
+**La prova con le CLI**, dell'operatore, che la autorizza: le sessioni aperte prima del passo non
+hanno l'hook, che Claude Code legge all'avvio, e non ricaricano le istruzioni nuove. Con
+`devloop --project <progetto> role stop <ruolo>` e `role start <ruolo>` la sessione riparte da
+*At startup*. Poi, in una sessione con Claude Code (`sudo -u <utente del ruolo> -H tmux attach -t
+<sessione>`), `/compact`: subito dopo, la sessione ha nel contesto il blocco del ruolo e il
+runbook, e rilegge la copia stabile come dice la sezione *After a compaction* del runbook; con
+Codex la stessa prova con la sua compattazione, dove il blocco viene da `~/.codex/AGENTS.md`.
+L'agent dell'host non riavvia le sessioni dei ruoli e non scrive nelle loro sessioni.
+
+**Rollback**: il setup della versione di prima non toglie nulla di questo passo. A mano, come
+l'utente del ruolo, si tolgono le righe fra `<!-- devloop-role-instructions begin <ruolo> … -->` e
+`<!-- devloop-role-instructions end <ruolo> … -->` (comprese) da `CLAUDE.local.md` del clone e da
+`~/.codex/AGENTS.md`, la riga `/CLAUDE.local.md` da `.git/info/exclude` del clone e, in
+`~/.claude/settings.json`, l'hook di `hooks.SessionStart` il cui comando comincia con
+`: devloop-role-compact <ruolo> `; come root, la directory `roles/` delle copie di root. Poi il
+pin della versione di prima.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
