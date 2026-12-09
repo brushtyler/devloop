@@ -5,8 +5,7 @@
 # del supervisore, la casella fra supervisore e coordinatore (#543) con l'utente lettore di
 # to-operator/ dell'overlay, se c'è (#955), sudoers minimale, la copia
 # di root del risveglio role-wait.sh e dello script delle caselle mailbox.sh (#707), il watchdog
-# dei ruoli (#602), il timer della pulizia di done/ delle caselle se il progetto non ha il
-# coordinatore (#707), clone (per un repository privato, con un token della sua app limitato a
+# dei ruoli (#602), il timer della pulizia di done/ delle caselle (#707), clone (per un repository privato, con un token della sua app limitato a
 # contents=read, e aggiornato se c'è già, #717),
 # key_dir 700, impostazioni di Claude Code senza aggiornamenti automatici, le istruzioni
 # persistenti del ruolo per Claude Code e Codex con l'hook di Claude Code dopo una compattazione
@@ -138,25 +137,16 @@ ops_root_copy "$SUPERVISOR_OPS_DIR" $OPS_SUPERVISOR_FILES
 
 # Il watchdog dei ruoli (#602): le unità template, una volta per host, e l'istanza del progetto
 # quando il progetto ha ruoli da sorvegliare (role_monitors_wanted): il supervisore acceso, anche
-# da solo (#751), o il coordinatore (l'overlay lo dichiara e l'utente c'è, #571), o un'istanza già
-# installata, che si aggiorna.
+# da solo (#751), o un'istanza già installata, che si aggiorna.
 step "Watchdog dei ruoli ($WATCHDOG_UNIT, #602)"
-HAS_COORDINATOR=0
-if user_exists "$COORDINATOR_USER" && overlay_declares_coordinator "$STATE_PATH/config.local.toml"; then
-    HAS_COORDINATOR=1
-fi
 MONITORS=0
 role_monitors_wanted "$STATE_PATH/config.local.toml" && MONITORS=1
 ensure_role_watchdog "$MONITORS"
 
-# La pulizia di done/ delle caselle (#707): il timer del progetto, dalla copia del supervisore solo
-# se il progetto non ha il coordinatore; altrimenti la installa setup-coordinator.sh, dalla sua.
+# La pulizia di done/ delle caselle (#707): il timer del progetto, dalla copia del supervisore (il
+# coordinatore, che la installava dalla sua, è ritirato: ADR 0013, passo 5, #966).
 step "Pulizia di done/ delle caselle ($MAILBOX_UNIT, #707)"
-if [ "$HAS_COORDINATOR" = 1 ]; then
-    ok "il progetto ha il coordinatore: $MAILBOX_UNIT gira dalla sua copia (setup-coordinator.sh)"
-else
-    ensure_mailbox_prune "$SUPERVISOR_OPS_DIR"
-fi
+ensure_mailbox_prune "$SUPERVISOR_OPS_DIR"
 
 # Il repository gestito di un progetto con la sorgente a parte non contiene devloop, quindi
 # nemmeno scripts/supervisor-token.py (#571): il supervisore lo lancia da un clone della

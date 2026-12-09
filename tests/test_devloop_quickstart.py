@@ -29,7 +29,7 @@ DERIVED = ('REPO', 'APP_PREFIX', 'PROJECT', 'DEFAULT_BRANCH', 'DEVLOOP_USER', 'A
            'DEVLOOP_HOME', 'DEVLOOP_CLONE', 'STATE_PATH', 'SOURCE_REF', 'SOURCE_CLONE',
            'DEVLOOP_KEY_DIR', 'SUPERVISOR_KEY_DIR', 'LAUNCHER', 'LAUNCHER_CMD', 'SERVICE_NAME',
            'REPO_LOCK_DIR', 'DEVLOOP_KEYS', 'SUPERVISOR_KEYS', 'APPS', 'SUPERVISOR_SOURCE_CLONE',
-           'COORDINATOR_KEY_DIR', 'SUPERVISOR_USER')
+           'SUPERVISOR_USER')
 
 
 def text():
@@ -382,18 +382,16 @@ class ParameterTests(QuickstartTestCase):
         self.assertIn('New project in an **existing set**', page)
         self.assertIn('`ops/github/create-apps.html`', page)
 
-    def test_the_coordinator_is_optional_for_the_project(self):
-        # #571: check-host.sh checks the coordinator only if the overlay declares it; the page
-        # says how to add it, with the app, its key_dir and setup-coordinator.sh.
+    def test_the_coordinator_is_retired(self):
+        # #966 (ADR 0013, step 5): the page installs no coordinator, and says that an overlay
+        # with its tables stops devloop.
         p = self.derived()
         page = ' '.join(text().split())
-        self.assertIn('A project has a coordinator only if its overlay declares it, with '
-                      '`[apps.coordinator]` or `[roles.coordinator]`', page)
-        self.assertIn('the app `coordinator` in `APPS`', page)
-        self.assertIn(f'its key in `{p["COORDINATOR_KEY_DIR"]}`', page)
-        # #643: through the single script, which runs setup-coordinator.sh with --coordinator.
-        self.assertIn('`sudo bash ops/host/setup-project.sh --params ops/params-widget.env '
-                      '--coordinator`', page)
+        self.assertIn('**No coordinator.** The coordinator is retired (ADR 0013, step 5)', page)
+        self.assertIn('an overlay that still declares `[apps.coordinator]` or '
+                      '`[roles.coordinator]` stops devloop', page)
+        for gone in ('setup-coordinator.sh', 'coordinator-token.py', '--coordinator'):
+            self.assertNotIn(gone, page)
         # The example has none: the parameters leave out its app, the overlay its tables.
         self.assertNotIn('coordinator', p['APPS'].split())
         self.assertNotIn('coordinator', example('config.local.toml'))

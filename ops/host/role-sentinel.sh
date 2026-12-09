@@ -46,7 +46,7 @@
 # Guarda solo i ruoli accesi (#751): il supervisore con [roles.supervisor] come tabella, il
 # coordinatore con [roles.coordinator]. Non legge l'overlay: i due flag li rilegge a ogni giro dal
 # file roles del flusso degli eventi (ops_enabled_roles), che scrivono devloop run al suo avvio e
-# setup-supervisor.sh o setup-coordinator.sh; un file che manca o non si legge è un errore
+# setup-supervisor.sh; un file che manca o non si legge è un errore
 # dell'installazione (esce con 1), mai dei ruoli spenti. Un ruolo spento non lo sveglia, e non
 # tocca il suo stato di riposo né il suo segnale: lo dice nel journal, una volta, come
 # informazione.
@@ -58,7 +58,7 @@
 # (role-watchdog.sh) segnala la sentinella non attiva con un ruolo a riposo.
 #
 # Va eseguita come SENTINEL_USER, un utente di sistema del solo progetto, fuori dal gruppo dei
-# ruoli, con le ACL di setup-supervisor.sh e setup-coordinator.sh (sentinel_acls ed
+# ruoli, con le ACL di setup-supervisor.sh (sentinel_acls ed
 # ensure_state_reader di lib.sh): sola lettura del flusso, di run.log e delle caselle; la sola
 # scrittura è il segnale di risveglio in rest/. Dalla copia di root WATCHDOG_OPS_DIR, con i
 # parametri del progetto; il suo stato (i cursori del flusso e di run.log, l'ultimo stato del
@@ -317,7 +317,7 @@ daily_check() {
 wake() {
     local role=$1 why=$2 tmp
     tmp=$(mktemp "$REST_DIR/.tmp-XXXXXX" 2>/dev/null) \
-        || { say "errore: non scrivo in $REST_DIR (ACL di $SENTINEL_USER: setup-supervisor.sh, setup-coordinator.sh)" >&2; return 1; }
+        || { say "errore: non scrivo in $REST_DIR (ACL di $SENTINEL_USER: setup-supervisor.sh)" >&2; return 1; }
     if printf '%s %s\n' "$NOW" "$why" >"$tmp" && chmod 644 "$tmp" \
         && mv -f "$tmp" "$REST_DIR/$role.wake"; then
         say "sveglio il $role: $why"
@@ -336,7 +336,7 @@ round() {
     local box count daily pause maintenance enabled off='' roles_off
     # I ruoli accesi (#751): senza, un errore dell'installazione.
     if ! enabled=$(ops_enabled_roles); then
-        say "errore: non leggo i ruoli accesi del progetto in $STREAM/$EVENTS_ROLES (#751): è un errore dell'installazione, non dei ruoli spenti. Li scrivono devloop run al suo avvio e setup-supervisor.sh o setup-coordinator.sh, che danno a $SENTINEL_USER la lettura del flusso degli eventi" >&2
+        say "errore: non leggo i ruoli accesi del progetto in $STREAM/$EVENTS_ROLES (#751): è un errore dell'installazione, non dei ruoli spenti. Li scrivono devloop run al suo avvio e setup-supervisor.sh, che dà a $SENTINEL_USER la lettura del flusso degli eventi" >&2
         exit 1
     fi
     for role in supervisor coordinator; do
@@ -359,7 +359,7 @@ round() {
     events=$(read_events)
     if [ $? -ne 0 ]; then
         [ "$STREAM_FAILED" = 1 ] \
-            || say "avviso: non leggo il flusso degli eventi $STREAM (ACL di setup-supervisor.sh o setup-coordinator.sh)" >&2
+            || say "avviso: non leggo il flusso degli eventi $STREAM (ACL di setup-supervisor.sh)" >&2
         STREAM_FAILED=1
         events=''
     else

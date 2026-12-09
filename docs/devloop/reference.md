@@ -408,7 +408,7 @@ loop's watcher (`run-watch-state.json`) is saved: an interruption in between rep
 the next read, never loses it. A reader takes only the lines that end with a newline; a line left
 half-written by a crash is removed at the next start, and one left by a write that failed (a full
 disk) is cut back at once, or before the next write, so the next line never joins it. The files are created 640, the directory
-750, of devloop's user. `setup-supervisor.sh` and `setup-coordinator.sh` give the user of the
+750, of devloop's user. `setup-supervisor.sh` gives the user of the
 role a read-only ACL on the directory (`r-x`, and the default `r--` that each new segment
 inherits) and on its files, per project: a role user shared by several projects (#643) gets it
 on the stream of each project it serves, from the setup of that project. `check-host.sh` checks
@@ -2748,11 +2748,12 @@ for a private repository (#718): the first, or the second with `--read-only`.
 
 #### The clone of a role
 
-The supervisor and the coordinator work in a clone of the managed repository
-(`SUPERVISOR_CLONE`, `COORDINATOR_CLONE` of `ops/params.env`), where `ops/host/start-role.sh`
-starts their session. A public repository is cloned without credentials, as before. A private one
-(#717) is read with the role's own app, limited to `contents: read`: `ops/host/setup-supervisor.sh`
-and `ops/host/setup-coordinator.sh`, when `https://github.com/<repo>.git` does not read without
+The supervisor works in a clone of the managed repository (`SUPERVISOR_CLONE` of
+`ops/params.env`), where `ops/host/start-role.sh` starts its session; the coordinator, and its
+clone (`COORDINATOR_CLONE`), are retired (ADR 0013, step 5, #966). A public repository is
+cloned without credentials, as before. A private one
+(#717) is read with the role's own app, limited to `contents: read`: `ops/host/setup-supervisor.sh`,
+when `https://github.com/<repo>.git` does not read without
 credentials, clone it, or fetch it when the clone is already there, as the role's system user,
 with
 
@@ -2761,7 +2762,7 @@ DEVLOOP_APP_KEY_DIR=<role key_dir> python3 scripts/supervisor-token.py --state-d
     --perm contents=read -- python3 scripts/role-git.py fetch <clone>
 ```
 
-(`scripts/coordinator-token.py` for the coordinator; `clone <clone>` for the first clone), from the clone
+(`clone <clone>` for the first clone), from the clone
 of the token script (the clone of the source with `SOURCE_REPO`, else the role's clone itself).
 `scripts/role-git.py` takes the repository from `GH_REPO` and the token from `GH_TOKEN`, as the
 token script sets them, and passes it to `git` with the defences of the fetches of devloop
@@ -2777,7 +2778,8 @@ check`, which reads the repository with the token (`git ls-remote`); not with
 managed repository. For a public one, devloop's included, it is not: the clones read without
 credentials. A set of apps used only for public repositories may lack it; a set that serves a
 private repository must have it. The manifest is one, the same for every set, and declares it
-(`ops/github/apps/supervisor.json`, `coordinator.json`). The token scripts grant it only with an
+(`ops/github/apps/supervisor.json`; the coordinator's is retired with the role, #966). The token
+script grants it only with an
 explicit `--perm contents=read`, never by default and never to write. With a shared set it holds
 on every repository of the set, read only; on a public repository the roles already read the
 code.
@@ -2800,8 +2802,8 @@ body published. It covers every visible text: the output of the tests in a `host
 | On the host | In the published text |
 |---|---|
 | the `state_dir`, worktrees included | `$STATE_DIR`, e.g. `$STATE_DIR/worktrees/issue-570` |
-| the key_dirs | `$DEVLOOP_KEY_DIR`, `$SUPERVISOR_KEY_DIR`, `$COORDINATOR_KEY_DIR` |
-| the homes of the roles' users | `$DEVLOOP_HOME`, `$AGENT_HOME`, `$SUPERVISOR_HOME`, `$COORDINATOR_HOME` |
+| the key_dirs | `$DEVLOOP_KEY_DIR`, `$SUPERVISOR_KEY_DIR` |
+| the homes of the roles' users | `$DEVLOOP_HOME`, `$AGENT_HOME`, `$SUPERVISOR_HOME` |
 | the other directories and files of ops | `$COORDINATION_DIR`, `$SUDOERS_FILE`, `$SYSTEMD_DIR`, ... |
 | a role's user, standing alone | `<DEVLOOP_USER>`, `<AGENT_USER>`, ... |
 | the name of the service, alone or in a path or a unit | `$SERVICE_NAME`, e.g. `$SYSTEMD_DIR/$SERVICE_NAME.service` |
@@ -3573,27 +3575,11 @@ model = "gpt-6.1-sol"
   point 1; [Closing findings as the coordinator](guide.md#closing-findings-as-the-coordinator)).
 - devloop never reads the app's key and never writes with it: `python3 -m devloop apps` does not
   list it, the watcher does not count it among the writers of devloop's records, and
-  `devloop token` and `scripts/agent-token.py` refuse it (`unknown actor`). Its key is only in
-  the key_dir of the coordinator's system user (`COORDINATOR_KEY_DIR` of `ops/params.env`, 700,
-  prepared by `ops/host/setup-coordinator.sh` and verified by `ops/host/check-host.sh`), and the
-  coordinator mints its tokens with `scripts/coordinator-token.py` (#549), as the supervisor
-  does with its own script: `repo` and `[apps.coordinator]` from the overlay of the state_dir
-  given with `--state-dir` (reached through the home of devloop with a traversal-only ACL that
-  `setup-coordinator.sh` grants), only its key from `$DEVLOOP_APP_KEY_DIR` or else `[apps]
-  key_dir`, the token only in `GH_TOKEN`, never printed. `[apps] key_dir` of the overlay is
-  devloop's, so the coordinator always sets `DEVLOOP_APP_KEY_DIR` to its own key_dir. Without
-  `--perm` the token gets `issues=write` and `pull_requests=write`; only `issues` and
-  `pull_requests` (read or write) and `actions`, `checks`, `statuses`, `metadata` and `contents`
-  read may be asked for (`contents=read`, #717, only for [the clone of a
-  role](#the-clone-of-a-role)), any other permission is refused
-  ([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo)). A text with a path of the
-  host or a key file is refused as the supervisor's script refuses it, and
-  `--allow-host-details` publishes it anyway, logged (#583):
-
-  ```
-  DEVLOOP_APP_KEY_DIR=<COORDINATOR_KEY_DIR> python3 scripts/coordinator-token.py --state-dir <STATE_DIR> -- gh issue comment <ISSUE> --body-file <FILE>
-  DEVLOOP_APP_KEY_DIR=<COORDINATOR_KEY_DIR> python3 scripts/coordinator-token.py --state-dir <STATE_DIR> --perm actions=read -- gh run view <RUN> --log-failed
-  ```
+  `devloop token` and `scripts/agent-token.py` refuse it (`unknown actor`). The coordinator's
+  own token script, the manifest of its app, its setup on the host (user, key_dir, sudoers, root
+  copy, clone) and its runbook are removed (ADR 0013, step 5, #966): nothing mints its tokens
+  any more, and the operator deletes the app
+  ([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo)).
 - Without the table nothing changes: the app is only declared, and its comments and labels count
   for no role, as anyone else's.
 
@@ -3684,13 +3670,12 @@ slug = "<slug of the app of the control plane>"
 
 ### The permissions of the role apps
 
-`python3 -m devloop apps` does not list the apps of the supervisor and of the coordinator,
-whose keys devloop never reads. Their scripts check them instead (#726), run as the role's user
-with its key:
+`python3 -m devloop apps` does not list the app of the supervisor, whose key devloop never
+reads. Its script checks it instead (#726), run as the role's user with its key (the
+coordinator's script, which did the same, is retired with #966):
 
 ```
 DEVLOOP_APP_KEY_DIR=<SUPERVISOR_KEY_DIR> python3 scripts/supervisor-token.py --state-dir <STATE_DIR> --check
-DEVLOOP_APP_KEY_DIR=<COORDINATOR_KEY_DIR> python3 scripts/coordinator-token.py --state-dir <STATE_DIR> --check
 ```
 
 The [app of the control plane](#the-control-plane-app) has the same `--check` (#937), run by the
@@ -3704,7 +3689,7 @@ DEVLOOP_APP_KEY_DIR=<its key_dir> python3 scripts/control-plane-token.py --state
 - `--check` reads the permissions of the app's installation on the project's `repo`
   (`GET /repos/{repo}/installation` with the app's JWT, `AppAuth.installation_permissions` of
   `devloop/apps.py`) and compares them with `default_permissions` of the role's manifest,
-  `ops/github/apps/supervisor.json` or `coordinator.json` of the clone it runs from. It mints no
+  `ops/github/apps/supervisor.json` of the clone it runs from. It mints no
   installation token, prints none and runs no command; it takes only `--state-dir` beside it
   (no `--perm`, no command).
 - A permission of the manifest missing on the installation, or there at a lower level (not
@@ -3714,10 +3699,11 @@ DEVLOOP_APP_KEY_DIR=<its key_dir> python3 scripts/control-plane-token.py --state
   the script asks GitHub for the repository without credentials (`GET /repos/{repo}`), and its
   absence is a warning for a public repository, an error for a private one (or when GitHub does
   not answer). It exits with 1 on an error, with 0 otherwise.
-- `ops/host/check-host.sh` runs it for the supervisor and, when the project has it, for the
-  coordinator, when the overlay declares the role's app (`[apps.supervisor]`,
-  `[apps.coordinator]`): as the role's user, with its key_dir, from the clone the role takes its
-  tokens from (the source's clone, with `SOURCE_REPO`). `--no-apps` and `--read-only` skip it, as
+- `ops/host/check-host.sh` runs it for the supervisor, when the overlay declares its app
+  (`[apps.supervisor]`): as the role's user, with its key_dir, from the clone the role takes its
+  tokens from (the source's clone, with `SOURCE_REPO`). An overlay that still declares the
+  retired coordinator (`[apps.coordinator]`) is an error of `check-host.sh`, with no check of
+  its app (#966). `--no-apps` and `--read-only` skip it, as
   `devloop apps`; a token script without `--check` is a warning
   ([ops/README.md](../../ops/README.md#8-verifica)).
 

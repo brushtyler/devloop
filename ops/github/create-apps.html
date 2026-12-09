@@ -47,8 +47,7 @@ credenziale letta.</p>
 <h2>App dell'insieme</h2>
 <p>Per un insieme nuovo si lasciano tutte da creare. Per un insieme che esiste già si segnano
 quelle che ha (le si vede nelle impostazioni delle GitHub App del proprietario): la pagina crea
-solo le altre. <code>coordinator</code> solo se il progetto ha il coordinatore (passo 10),
-<code>merger</code> solo se devloop mergia (<code>[merge] mode</code> <code>strict</code> o
+solo le altre. <code>merger</code> solo se devloop mergia (<code>[merge] mode</code> <code>strict</code> o
 <code>auto</code>).</p>
 <table id="roles"><thead><tr><th>Ruolo</th><th>L'insieme l'ha già</th><th>Permessi</th></tr></thead>
 <tbody></tbody></table>
@@ -74,7 +73,6 @@ impostazioni (ops/README.md, «Insieme di app per repository o condiviso»).</p>
  "agy-agent": {"name": "agy-agent", "description": "devloop: l'agent Antigravity. Implementazione, review e commenti.", "url": "https://github.com/@REPO@", "hook_attributes": {"url": "https://github.com/@REPO@", "active": false}, "redirect_url": "https://github.com/@REPO@", "public": false, "request_oauth_on_install": false, "default_permissions": {"actions": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}, "default_events": []},
  "claude-agent": {"name": "claude-agent", "description": "devloop: l'agent Claude Code. Implementazione, review e commenti.", "url": "https://github.com/@REPO@", "hook_attributes": {"url": "https://github.com/@REPO@", "active": false}, "redirect_url": "https://github.com/@REPO@", "public": false, "request_oauth_on_install": false, "default_permissions": {"actions": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}, "default_events": []},
  "codex-agent": {"name": "codex-agent", "description": "devloop: l'agent Codex. Implementazione, review e commenti.", "url": "https://github.com/@REPO@", "hook_attributes": {"url": "https://github.com/@REPO@", "active": false}, "redirect_url": "https://github.com/@REPO@", "public": false, "request_oauth_on_install": false, "default_permissions": {"actions": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}, "default_events": []},
- "coordinator": {"name": "coordinator", "description": "devloop: il coordinatore. Comandi, commenti e label; diagnosi della CI in sola lettura; contenuti in sola lettura, per il clone di un repository privato (#717).", "url": "https://github.com/@REPO@", "hook_attributes": {"url": "https://github.com/@REPO@", "active": false}, "redirect_url": "https://github.com/@REPO@", "public": false, "request_oauth_on_install": false, "default_permissions": {"actions": "read", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}, "default_events": []},
  "dispatcher": {"name": "dispatcher", "description": "devloop: il dispatcher. Letture, label, commenti, escalation, rilancio dei job CI falliti (#200).", "url": "https://github.com/@REPO@", "hook_attributes": {"url": "https://github.com/@REPO@", "active": false}, "redirect_url": "https://github.com/@REPO@", "public": false, "request_oauth_on_install": false, "default_permissions": {"actions": "write", "checks": "read", "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "read"}, "default_events": []},
  "implementer": {"name": "implementer", "description": "devloop: l'implementer come app a sé (ADR 0005). Mai il permesso workflows.", "url": "https://github.com/@REPO@", "hook_attributes": {"url": "https://github.com/@REPO@", "active": false}, "redirect_url": "https://github.com/@REPO@", "public": false, "request_oauth_on_install": false, "default_permissions": {"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write"}, "default_events": []},
  "merger": {"name": "merger", "description": "devloop: solo i merge delle modalità strict e auto (#201). Nient'altro.", "url": "https://github.com/@REPO@", "hook_attributes": {"url": "https://github.com/@REPO@", "active": false}, "redirect_url": "https://github.com/@REPO@", "public": false, "request_oauth_on_install": false, "default_permissions": {"contents": "write", "metadata": "read", "pull_requests": "write"}, "default_events": []},
@@ -90,7 +88,7 @@ const REPO_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 const SET_RE = /^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$/;
 // L'ordine di APPS in ops/params.env.example.
 const ORDER = ['dispatcher', 'merger', 'claude-agent', 'codex-agent', 'agy-agent', 'implementer',
-               'supervisor', 'coordinator'];
+               'supervisor'];
 const MANIFESTS = JSON.parse(document.getElementById('devloop-manifests').textContent);
 const $ = (id) => document.getElementById(id);
 
@@ -138,8 +136,8 @@ function update() {
   const lines = ['APP_PREFIX=' + prefix, 'APPS="' + missing.join(' ') + '"',
                  'GITHUB_OWNER_TYPE=' + owner];
   if (SET_RE.test(appSet)) {
-    lines.push('# Con PROJECT gli utenti dei ruoli sono dell\'insieme (#643): supervisor-' + appSet
-               + ' e coordinator-' + appSet + ' (APP_SET=' + appSet + ', il default).');
+    lines.push('# Con PROJECT l\'utente del supervisore è dell\'insieme (#643): supervisor-' + appSet
+               + ' (APP_SET=' + appSet + ', il default).');
   } else {
     lines.push('# APP_SET=<nome dell\'insieme>  # da scrivere con PROJECT: il prefisso non lo dà'
                + ' (minuscole, cifre e \'-\' interni, al più 20 caratteri)');

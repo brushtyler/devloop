@@ -15,8 +15,8 @@
 # servizio, comando devloop dell'host e file del progetto (#588), CLI degli agent (--version, e un `git --version` con il loro strumento di shell,
 # #494), che i clone dei ruoli si aggiornino (per un repository privato con la loro app, #717), i
 # permessi delle app dei ruoli contro i loro manifest (scripts/<ruolo>-token.py --check, #726) e
-# `devloop apps`, e il coordinatore, se l'overlay del progetto lo dichiara (#571; key_dir e chiave della sua app, ACL e lettura dell'overlay, #549;
-# sudoers e copia di root di questo script, #530; il suo clone, #643), e Claude Code dei ruoli
+# `devloop apps`, che l'overlay non dichiari più il coordinatore ritirato (ADR 0013, passo 5, #938,
+# #966), e Claude Code dei ruoli
 # senza aggiornamenti automatici (#643), la sentinella dei ruoli a riposo (unità, utente, ACL) e la
 # directory rest/ della casella (3770, #684), che [run] rest_dir dell'overlay la nomini (un errore
 # senza, #729), se il repository gestito è privato e, in quel caso,
@@ -41,7 +41,7 @@
 # da sudo o dalla rete (git --version di devloop, --version e strumento di shell delle CLI,
 # lettura del log come supervisore, visudo, sudo -E verso l'utente degli agent, devloop apps, il --check delle app dei
 # ruoli, la lettura anonima del repository gestito e il fetch autenticato).
-# --read-only: la verifica del coordinatore (#530): nessuna CLI avviata (né --version né lo
+# --read-only: la verifica in sola lettura (#530): nessuna CLI avviata (né --version né lo
 # strumento di shell: nessun modello, nessuna quota, nessuna scrittura nelle sessioni o nelle
 # cache), niente `devloop apps`, nessuna scrittura (di un repository privato, `devloop fetch
 # --check` al posto del fetch, #718); solo righe di stato.
@@ -68,8 +68,7 @@ usage() {
     say
     say '  --no-apps       non esegue `devloop apps` né le verifiche dei clone e dei permessi'
     say '                  delle app dei ruoli (che interrogano GitHub)'
-    say '  --read-only     nessuna CLI avviata, niente `devloop apps`, nessuna scrittura (il'
-    say '                  coordinatore, #530)'
+    say '  --read-only     nessuna CLI avviata, niente `devloop apps`, nessuna scrittura (#530)'
     say '  --verbose       i percorsi reali dell'"'"'host, per la diagnosi locale: senza, l'"'"'output'
     say '                  nomina i parametri ($STATE_DIR, ...) e si può citare (#583)'
     say "$OPS_COMMON_HELP"
@@ -126,7 +125,7 @@ if [ "$VERBOSE" = 0 ]; then
     done <"$LOAD_OUT" >&2
     rm -f "$LOAD_OUT"
 fi
-# Come root, anche dal sudoers del coordinatore: nessun file della directory di chi lo lancia
+# Come root: nessun file della directory di chi lo lancia
 # (per esempio un modulo che python importerebbe) entra nelle verifiche.
 PARAMS_FILE=$(cd "$(dirname "$PARAMS_FILE")" && pwd)/$(basename "$PARAMS_FILE")
 cd / || exit 1
@@ -214,7 +213,7 @@ check_keys() {
     done
 }
 
-# Le key_dir di default del supervisore o del coordinatore, con la home HOME: ~/.ghapps e, con
+# Le key_dir di default del supervisore, con la home HOME: ~/.ghapps e, con
 # PROJECT, ~/.ghapps-<progetto>. Con PROJECT, ~/.ghapps è anche la key_dir di default di
 # un'installazione senza PROJECT dello stesso host (un'unità devloop*.service che non è quella di
 # questo progetto): se c'è, le chiavi che vi stanno possono essere sue (un insieme di app
@@ -243,13 +242,13 @@ default_key_dirs() {
 }
 
 # project_apps OVERLAY: le app del progetto, una per riga: quelle di APPS, delle chiavi dei ruoli
-# (DEVLOOP_KEYS, SUPERVISOR_KEYS, COORDINATOR_KEYS) e delle tabelle [apps.<ruolo>] dell'overlay
+# (DEVLOOP_KEYS, SUPERVISOR_KEYS) e delle tabelle [apps.<ruolo>] dell'overlay
 # OVERLAY. APPS da solo non basta: con un insieme condiviso elenca soltanto le app da creare
 # (ops/README.md).
 project_apps() {
     local overlay=$1 app
     {
-        for app in $APPS $DEVLOOP_KEYS $SUPERVISOR_KEYS $COORDINATOR_KEYS; do
+        for app in $APPS $DEVLOOP_KEYS $SUPERVISOR_KEYS; do
             printf '%s\n' "$app"
         done
         [ -f "$overlay" ] && python3 -I -B - "$overlay" <<'EOF'
@@ -268,7 +267,7 @@ EOF
 }
 
 # Le chiavi dimenticate nel vecchio posto (#582): quando il parametro PARAM (DEVLOOP_KEY_DIR,
-# SUPERVISOR_KEY_DIR, COORDINATOR_KEY_DIR) indica una key_dir che non è quella di default, nessuna
+# SUPERVISOR_KEY_DIR) indica una key_dir che non è quella di default, nessuna
 # chiave di un'app del progetto (project_apps) resta nelle key_dir di default OLD... del ruolo: le
 # chiavi si spostano, non si copiano (ops/host/migrate.md, "Spostare una key_dir"). Le righe
 # nominano il parametro, non la key_dir nuova, che non va pubblicata.
@@ -301,7 +300,7 @@ check_left_keys() {
 # Il checkout da cui gira questo script, per un progetto con la sorgente a un tag (#687): le copie
 # di root di ops/ si confrontano con quelle di questo checkout, e per quel progetto valgono solo
 # se è al tag SOURCE_REF fissato. Un avviso se non lo è, o se non ha il tag. Nessun checkout di
-# git (la copia di root del coordinatore): nessun confronto. Il git del sistema, non quello del
+# git: nessun confronto. Il git del sistema, non quello del
 # PATH; nessun percorso nell'output.
 if [ -n "$SOURCE_REPO" ]; then
     step "Checkout di check-host.sh e tag SOURCE_REF $SOURCE_REF (#687)"
@@ -347,8 +346,7 @@ installed_path() {
 }
 for entry in "$DEVLOOP_PROJECT_FILE|^DEVLOOP_PATH=(.*)$" \
     "$UNIT_FILE|^Environment=PATH=(.*)$" "$DROPIN_FILE|^Environment=PATH=(.*)$" \
-    "$SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*" "$AGENT_SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*" \
-    "$COORDINATOR_SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*"; do
+    "$SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*" "$AGENT_SUDOERS_FILE|.*secure_path=\"([^\"]*)\".*"; do
     file=${entry%%|*}
     [ -n "$file" ] || continue
     while IFS= read -r value; do
@@ -576,30 +574,23 @@ if getent group "$COORDINATION_GROUP" >/dev/null; then
 else
     fail "il gruppo $COORDINATION_GROUP non esiste (setup-supervisor.sh)"
 fi
-# Il coordinatore è facoltativo per progetto, non per host (#571): fa parte di questo progetto solo
-# se l'overlay ne dichiara l'app ([apps.coordinator]) o il ruolo ([roles.coordinator]). Un utente
-# coordinator che l'host ha per un altro progetto non lo rende obbligatorio qui.
 OVERLAY_FILE="$STATE_PATH/config.local.toml"
+# Il coordinatore è ritirato (ADR 0013, passo 5, #938, #966): un overlay che ne dichiara ancora
+# l'app ([apps.coordinator]) o il ruolo ([roles.coordinator]) ferma devloop, e lo dice il passo
+# "Coordinatore ritirato", sotto.
 PROJECT_COORDINATOR=0
 overlay_declares_coordinator "$OVERLAY_FILE" && PROJECT_COORDINATOR=1
-# Il coordinatore acceso (#751): [roles.coordinator] nell'overlay. Dichiarato solo con la sua app
-# ([apps.coordinator]) è spento: i requisiti e le prove del ruolo (l'utente, la chiave, l'overlay,
-# il sudoers, il clone, la copia, l'app su GitHub, la sessione) si saltano, e la sua app resta
-# configurata per riaccenderlo.
-COORDINATOR_ON=0
-[ "$PROJECT_COORDINATOR" = 1 ] && overlay_coordinator_on "$OVERLAY_FILE" && COORDINATOR_ON=1
 # Il watchdog e la sentinella dei ruoli (#602, #684), con le regole dei setup
-# (role_monitors_wanted): il supervisore acceso, anche da solo (#751), o il coordinatore
-# dichiarato con il suo utente, o un'istanza già installata.
+# (role_monitors_wanted): il supervisore acceso, anche da solo (#751), o un'istanza già
+# installata.
 MONITORS=0
 role_monitors_wanted "$OVERLAY_FILE" && MONITORS=1
 roles=$SUPERVISOR_USER
-[ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER" && roles="$roles $COORDINATOR_USER"
 for user in $roles; do
     if in_group "$user"; then
         ok "$user è nel gruppo $COORDINATION_GROUP"
     else
-        fail "$user non è nel gruppo $COORDINATION_GROUP (setup-supervisor.sh, setup-coordinator.sh)"
+        fail "$user non è nel gruppo $COORDINATION_GROUP (setup-supervisor.sh)"
     fi
 done
 for user in "$DEVLOOP_USER" "$AGENT_USER"; do
@@ -623,7 +614,7 @@ for user in $members; do
     case "$box_listed" in *" $user "*) continue ;; esac
     box_listed="$box_listed$user "
     # Gli utenti devloop, degli agent, del watchdog e della sentinella hanno già la loro riga.
-    case " $SUPERVISOR_USER $COORDINATOR_USER $DEVLOOP_USER $AGENT_USER $WATCHDOG_USER $SENTINEL_USER " in
+    case " $SUPERVISOR_USER $DEVLOOP_USER $AGENT_USER $WATCHDOG_USER $SENTINEL_USER " in
         *" $user "*) continue ;;
     esac
     # Il nome di un utente estraneo non è un parametro del progetto, e il filtro non lo
@@ -654,12 +645,12 @@ for dir in $(coordination_dirs); do
 done
 
 # PATH e ogni directory sopra: di root e non scrivibili dal gruppo né dagli altri, così nessun
-# altro utente cambia ciò che il coordinatore esegue come root.
+# altro utente cambia ciò che root esegue dalle copie di root.
 check_root_path() {
     local path=$1 q=$1 owner mode bad=0
     while :; do
         if ! [ -e "$q" ] || [ -L "$q" ]; then
-            fail "$q non esiste o è un link (setup-coordinator.sh)"
+            fail "$q non esiste o è un link"
             return
         fi
         read -r owner mode < <(stat -c '%U %a' "$q")
@@ -685,60 +676,15 @@ else
     check_root_files "$SUPERVISOR_OPS_DIR" setup-supervisor.sh warn $OPS_SUPERVISOR_FILES
 fi
 
-# Il coordinatore (#530), facoltativo per progetto (#571): la key_dir della sua app e la lettura
-# dell'overlay, con il solo attraversamento della home di devloop (#549), il suo sudoers in sola
-# lettura e la copia di root di check-host.sh, dei file che legge e dei parametri, da cui esegue
-# `check-host.sh --read-only`. Solo se l'overlay del progetto lo dichiara.
-step "Coordinatore $COORDINATOR_USER (facoltativo per progetto, #530, #571)"
+# Il coordinatore è ritirato (ADR 0013, passo 5, #938, #966): nessuno script lo installa più, e
+# un overlay che ne dichiara ancora l'app o il ruolo ferma devloop. Qui solo che l'overlay non lo
+# dichiari; le parti dell'host del ruolo si tolgono con ops/host/migrate.md, "Il coordinatore
+# tolto (ADR 0013, passo 5, #938)".
+step "Coordinatore ritirato (ADR 0013, passo 5)"
 if [ "$PROJECT_COORDINATOR" != 1 ]; then
-    ok "$OVERLAY_FILE non dichiara né [apps.coordinator] né [roles.coordinator]: nessun coordinatore per questo progetto (per aggiungerlo, setup-coordinator.sh)"
-elif [ "$COORDINATOR_ON" != 1 ]; then
-    ok "il coordinatore è spento: $OVERLAY_FILE non ha [roles.coordinator], e la sua app ([apps.coordinator]) resta configurata; i controlli del ruolo (utente, chiave, overlay, sudoers, clone, copia, app su GitHub, sessione) si saltano finché non torna acceso (#751; per riaccenderlo, [roles.coordinator] nell'overlay a servizio fermo, poi setup-coordinator.sh)"
-elif ! user_exists "$COORDINATOR_USER"; then
-    fail "$OVERLAY_FILE dichiara il coordinatore, ma l'utente $COORDINATOR_USER non esiste (setup-coordinator.sh)"
+    ok "$OVERLAY_FILE non dichiara né [apps.coordinator] né [roles.coordinator]: nessun coordinatore per questo progetto"
 else
-    ok "l'utente $COORDINATOR_USER esiste"
-    # La key_dir della sua app (#549): 700, solo la chiave del coordinatore, 600.
-    check_dir "$COORDINATOR_KEY_DIR" 700 "$COORDINATOR_USER"
-    check_keys "$COORDINATOR_KEY_DIR" "$COORDINATOR_USER" "$COORDINATOR_KEYS" 1
-    # shellcheck disable=SC2046  # percorsi senza spazi (ops_load_params)
-    check_left_keys COORDINATOR_KEY_DIR $(default_key_dirs "$COORDINATOR_HOME")
-    # L'overlay di devloop, da cui scripts/coordinator-token.py legge repo e [apps.coordinator]
-    # (#549): solo l'attraversamento della home di devloop, l'ACL di sola lettura sull'overlay
-    # (#554), e che il coordinatore lo legga.
-    if command -v getfacl >/dev/null && [ -d "$DEVLOOP_HOME" ]; then
-        check_traverse "$COORDINATOR_USER" setup-coordinator.sh
-    fi
-    check_read_acl "$COORDINATOR_USER" "$OVERLAY_FILE" setup-coordinator.sh
-    check_as "$COORDINATOR_USER" "$COORDINATOR_USER legge $OVERLAY_FILE" \
-        /usr/bin/bash -c '[ -r "$1" ]' _ "$OVERLAY_FILE"
-    check_sudoers "$COORDINATOR_SUDOERS_FILE" sudoers-coordinator setup-coordinator.sh
-    # Il clone del repository gestito, da cui parte la sua sessione (#643), e Claude Code senza
-    # aggiornamenti automatici, come per il supervisore.
-    if [ -d "$COORDINATOR_CLONE/.git" ]; then
-        ok "$COORDINATOR_CLONE è un clone"
-    else
-        fail "$COORDINATOR_CLONE non è un clone: la sessione del coordinatore parte da lì (setup-coordinator.sh)"
-    fi
-    check_claude_settings "$COORDINATOR_USER" "$COORDINATOR_HOME" setup-coordinator.sh
-    check_root_path "$COORDINATOR_OPS_DIR/host"
-    for name in $OPS_COORDINATOR_FILES params.env; do
-        copy=$COORDINATOR_OPS_DIR/$name
-        [ "$name" = params.env ] && source_file=$PARAMS_FILE || source_file=$OPS_DIR/$name
-        if ! [ -f "$copy" ] || [ -L "$copy" ]; then
-            fail "$copy non esiste (setup-coordinator.sh)"
-            continue
-        fi
-        actual=$(stat -c '%a %U' "$copy")
-        [ "$actual" = '644 root' ] || fail "$copy è $actual, deve essere 644 root"
-        # Da questa stessa copia (il coordinatore) non c'è altro con cui confrontarla.
-        [ "$copy" -ef "$source_file" ] && continue
-        if cmp -s "$copy" "$source_file"; then
-            ok "$copy coincide con $source_file"
-        else
-            warn "$copy è diverso da $source_file: rieseguire setup-coordinator.sh"
-        fi
-    done
+    fail "$OVERLAY_FILE dichiara ancora [apps.coordinator] o [roles.coordinator], che fermano devloop: il coordinatore è ritirato, toglierli con ops/host/migrate.md, \"Il coordinatore tolto (ADR 0013, passo 5, #938)\""
 fi
 
 # check_acls USER PRODUTTORE: le ACL "<directory> <permessi>" che PRODUTTORE (watchdog_acls,
@@ -752,7 +698,7 @@ check_acls() {
         if [ "$entry" = "user:$user:$perms" ]; then
             ok "ACL $entry su $dir"
         else
-            fail "su $dir serve l'ACL u:$user:$perms, non '${entry:-nessuna}' (setup-supervisor.sh, setup-coordinator.sh)"
+            fail "su $dir serve l'ACL u:$user:$perms, non '${entry:-nessuna}' (setup-supervisor.sh)"
         fi
     done < <("$2")
 }
@@ -762,11 +708,11 @@ check_acls() {
 # dal gruppo dei ruoli e con le sole ACL sulla casella del progetto, e la copia di root.
 step "Watchdog dei ruoli: $WATCHDOG_UNIT (#602)"
 if [ "$MONITORS" != 1 ]; then
-    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessun watchdog dei ruoli"
+    ok "il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] come tabella): nessun watchdog dei ruoli"
 else
     for unit in $OPS_WATCHDOG_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
-            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh)"
         elif cmp -s "$SYSTEMD_DIR/$unit" <(render "$OPS_DIR/host/$unit"); then
             ok "$SYSTEMD_DIR/$unit coincide con ops/host/$unit"
         else
@@ -775,7 +721,7 @@ else
     done
     for dropin in "$WATCHDOG_DROPIN" "$WATCHDOG_FAILED_DROPIN"; do
         if ! [ -f "$dropin" ]; then
-            fail "$dropin non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+            fail "$dropin non esiste (setup-supervisor.sh)"
         elif cmp -s "$dropin" <(render "$OPS_DIR/host/role-watchdog-project.conf"); then
             ok "$dropin coincide con ops/host/role-watchdog-project.conf"
         else
@@ -786,10 +732,10 @@ else
     if [ "$enabled" = enabled ]; then
         ok "$WATCHDOG_UNIT.timer è abilitato"
     else
-        fail "$WATCHDOG_UNIT.timer non è abilitato (${enabled:-sconosciuto}): setup-supervisor.sh o setup-coordinator.sh"
+        fail "$WATCHDOG_UNIT.timer non è abilitato (${enabled:-sconosciuto}): setup-supervisor.sh"
     fi
     if ! user_exists "$WATCHDOG_USER"; then
-        fail "l'utente $WATCHDOG_USER non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+        fail "l'utente $WATCHDOG_USER non esiste (setup-supervisor.sh)"
     else
         ok "l'utente $WATCHDOG_USER esiste"
         if in_group "$WATCHDOG_USER"; then
@@ -799,7 +745,7 @@ else
     fi
     check_root_path "$WATCHDOG_OPS_DIR/host"
     # shellcheck disable=SC2086  # nomi di file senza spazi
-    check_root_files "$WATCHDOG_OPS_DIR" 'setup-supervisor.sh o setup-coordinator.sh' fail \
+    check_root_files "$WATCHDOG_OPS_DIR" setup-supervisor.sh fail \
         $OPS_WATCHDOG_FILES
     # I ruoli accesi (#751), che il watchdog e la sentinella leggono nel flusso degli eventi al
     # posto dell'overlay: il file c'è, e dice i ruoli dell'overlay.
@@ -808,7 +754,7 @@ else
     if ! roles_expected=$(overlay_role_flags "$OVERLAY_FILE"); then
         warn "non leggo $OVERLAY_FILE: i ruoli accesi in $roles_file non si confrontano con l'overlay (#751)"
     elif ! [ -f "$roles_file" ] || ! IFS= read -r roles_now <"$roles_file" 2>/dev/null; then
-        fail "$roles_file non esiste o non si legge: il watchdog e la sentinella dei ruoli non sanno quali ruoli sono accesi, e si fermano (#751; lo scrivono setup-supervisor.sh o setup-coordinator.sh, e devloop run al suo avvio)"
+        fail "$roles_file non esiste o non si legge: il watchdog e la sentinella dei ruoli non sanno quali ruoli sono accesi, e si fermano (#751; lo scrivono setup-supervisor.sh e devloop run al suo avvio)"
     elif [ "$roles_now" = "$roles_expected" ]; then
         ok "i ruoli accesi in $roles_file sono quelli dell'overlay: $roles_now"
     else
@@ -822,11 +768,11 @@ fi
 # casella e di rest/ per devloop, che legge lo stato di riposo dei ruoli.
 step "Sentinella dei ruoli a riposo: $SENTINEL_UNIT (#684)"
 if [ "$MONITORS" != 1 ]; then
-    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessuna sentinella dei ruoli"
+    ok "il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] come tabella): nessuna sentinella dei ruoli"
 else
     for unit in $OPS_SENTINEL_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
-            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, \"Il riposo dei ruoli (#684)\")"
+            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh; ops/host/migrate.md, \"Il riposo dei ruoli (#684)\")"
         elif cmp -s "$SYSTEMD_DIR/$unit" <(render "$OPS_DIR/host/$unit"); then
             ok "$SYSTEMD_DIR/$unit coincide con ops/host/$unit"
         else
@@ -834,7 +780,7 @@ else
         fi
     done
     if ! [ -f "$SENTINEL_DROPIN" ]; then
-        fail "$SENTINEL_DROPIN non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+        fail "$SENTINEL_DROPIN non esiste (setup-supervisor.sh)"
     elif cmp -s "$SENTINEL_DROPIN" <(render "$OPS_DIR/host/role-sentinel-project.conf"); then
         ok "$SENTINEL_DROPIN coincide con ops/host/role-sentinel-project.conf"
     else
@@ -844,7 +790,7 @@ else
     if [ "$enabled" = enabled ]; then
         ok "$SENTINEL_UNIT.service è abilitato"
     else
-        fail "$SENTINEL_UNIT.service non è abilitato (${enabled:-sconosciuto}): setup-supervisor.sh o setup-coordinator.sh"
+        fail "$SENTINEL_UNIT.service non è abilitato (${enabled:-sconosciuto}): setup-supervisor.sh"
     fi
     active=$(systemctl is-active "$SENTINEL_UNIT.service" 2>/dev/null)
     if [ "$active" = active ]; then
@@ -853,7 +799,7 @@ else
         fail "$SENTINEL_UNIT.service non è attivo (${active:-sconosciuto}): i ruoli a riposo non si svegliano (journalctl -u $SENTINEL_UNIT)"
     fi
     if ! user_exists "$SENTINEL_USER"; then
-        fail "l'utente $SENTINEL_USER non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+        fail "l'utente $SENTINEL_USER non esiste (setup-supervisor.sh)"
     else
         ok "l'utente $SENTINEL_USER esiste"
         if in_group "$SENTINEL_USER"; then
@@ -869,11 +815,11 @@ fi
 # dei ruoli accesi. Non si avvia fuori dall'avvio dell'host: il suo stato attivo non si verifica.
 step "Riapertura dei ruoli all'avvio dell'host: $ROLE_BOOT_UNIT (#926)"
 if [ "$MONITORS" != 1 ]; then
-    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessuna sessione da riaprire all'avvio"
+    ok "il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] come tabella): nessuna sessione da riaprire all'avvio"
 else
     for unit in $OPS_ROLE_BOOT_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
-            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, \"Le sessioni dei ruoli all'avvio dell'host (#926)\")"
+            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh; ops/host/migrate.md, \"Le sessioni dei ruoli all'avvio dell'host (#926)\")"
         elif cmp -s "$SYSTEMD_DIR/$unit" <(render "$OPS_DIR/host/$unit"); then
             ok "$SYSTEMD_DIR/$unit coincide con ops/host/$unit"
         else
@@ -881,7 +827,7 @@ else
         fi
     done
     if ! [ -f "$ROLE_BOOT_DROPIN" ]; then
-        fail "$ROLE_BOOT_DROPIN non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+        fail "$ROLE_BOOT_DROPIN non esiste (setup-supervisor.sh)"
     elif cmp -s "$ROLE_BOOT_DROPIN" <(render "$OPS_DIR/host/role-boot-project.conf"); then
         ok "$ROLE_BOOT_DROPIN coincide con ops/host/role-boot-project.conf"
     else
@@ -891,7 +837,7 @@ else
     if [ "$enabled" = enabled ]; then
         ok "$ROLE_BOOT_UNIT.service è abilitato"
     else
-        fail "$ROLE_BOOT_UNIT.service non è abilitato (${enabled:-sconosciuto}): dopo un riavvio dell'host le sessioni dei ruoli non si riaprono (setup-supervisor.sh o setup-coordinator.sh)"
+        fail "$ROLE_BOOT_UNIT.service non è abilitato (${enabled:-sconosciuto}): dopo un riavvio dell'host le sessioni dei ruoli non si riaprono (setup-supervisor.sh)"
     fi
     if [ -z "$ROLES_CHECKOUT" ]; then
         warn "manca ROLES_CHECKOUT: all'avvio dell'host $ROLE_BOOT_UNIT non riapre le sessioni dei ruoli"
@@ -905,16 +851,16 @@ step "Riavvio periodico delle sessioni dei ruoli: $ROLE_RESTART_UNIT (#950)"
 enabled=$(systemctl is-enabled "$ROLE_RESTART_UNIT.timer" 2>/dev/null)
 if [ -z "$ROLE_RESTART_HOUR" ]; then
     if [ "$enabled" = enabled ]; then
-        warn "$ROLE_RESTART_UNIT.timer è abilitato, ma ROLE_RESTART_HOUR è vuoto: setup-supervisor.sh o setup-coordinator.sh lo spengono"
+        warn "$ROLE_RESTART_UNIT.timer è abilitato, ma ROLE_RESTART_HOUR è vuoto: setup-supervisor.sh lo spegne"
     else
         ok "riavvio periodico spento (ROLE_RESTART_HOUR vuoto, il default)"
     fi
 elif [ "$MONITORS" != 1 ]; then
-    ok "il progetto non ha ruoli da sorvegliare (né [roles.supervisor] come tabella né il coordinatore): nessuna sessione da riavviare"
+    ok "il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] come tabella): nessuna sessione da riavviare"
 else
     for unit in $OPS_ROLE_RESTART_UNITS; do
         if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
-            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh, setup-coordinator.sh; ops/host/migrate.md, \"Il riavvio periodico delle sessioni dei ruoli (#950)\")"
+            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh; ops/host/migrate.md, \"Il riavvio periodico delle sessioni dei ruoli (#950)\")"
         elif cmp -s "$SYSTEMD_DIR/$unit" <(render "$OPS_DIR/host/$unit"); then
             ok "$SYSTEMD_DIR/$unit coincide con ops/host/$unit"
         else
@@ -925,7 +871,7 @@ else
         "$ROLE_RESTART_TIMER_DROPIN:role-restart-timer-project.conf"; do
         dropin=${pair%%:*} model=${pair#*:}
         if ! [ -f "$dropin" ]; then
-            fail "$dropin non esiste (setup-supervisor.sh, setup-coordinator.sh)"
+            fail "$dropin non esiste (setup-supervisor.sh)"
         elif cmp -s "$dropin" <(render "$OPS_DIR/host/$model"); then
             ok "$dropin coincide con ops/host/$model"
         else
@@ -935,47 +881,38 @@ else
     if [ "$enabled" = enabled ]; then
         ok "$ROLE_RESTART_UNIT.timer è abilitato"
     else
-        fail "$ROLE_RESTART_UNIT.timer non è abilitato (${enabled:-sconosciuto}): con ROLE_RESTART_HOUR le sessioni dei ruoli non si riavviano (setup-supervisor.sh o setup-coordinator.sh)"
+        fail "$ROLE_RESTART_UNIT.timer non è abilitato (${enabled:-sconosciuto}): con ROLE_RESTART_HOUR le sessioni dei ruoli non si riavviano (setup-supervisor.sh)"
     fi
     active=$(systemctl is-active "$ROLE_RESTART_UNIT.timer" 2>/dev/null)
     if [ "$active" = active ]; then
         ok "$ROLE_RESTART_UNIT.timer è attivo"
     else
-        fail "$ROLE_RESTART_UNIT.timer non è attivo (${active:-sconosciuto}): setup-supervisor.sh o setup-coordinator.sh"
+        fail "$ROLE_RESTART_UNIT.timer non è attivo (${active:-sconosciuto}): setup-supervisor.sh"
     fi
 fi
 
 # La pulizia di done/ delle caselle (#707): le unità template dell'host, la drop-in dell'istanza
-# del progetto, con la copia di root da cui gira mailbox.sh prune (quella del coordinatore, o del
-# supervisore se il progetto non ha il coordinatore), e il timer abilitato e attivo. La copia di
+# del progetto, con la copia di root da cui gira mailbox.sh prune (quella del supervisore; quella
+# del coordinatore ritirato, ADR 0013, passo 5, è un avviso), e il timer abilitato e attivo. La copia di
 # mailbox.sh si verifica con le copie di root, sopra.
 step "Pulizia di done/ delle caselle: $MAILBOX_UNIT (#707)"
 for unit in $OPS_MAILBOX_UNITS; do
     if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
-        fail "$SYSTEMD_DIR/$unit non esiste (setup-coordinator.sh, o setup-supervisor.sh senza coordinatore)"
+        fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh)"
     elif cmp -s "$SYSTEMD_DIR/$unit" <(render "$OPS_DIR/host/$unit"); then
         ok "$SYSTEMD_DIR/$unit coincide con ops/host/$unit"
     else
         warn "$SYSTEMD_DIR/$unit è diverso da ops/host/$unit"
     fi
 done
-if [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER"; then
-    expected=$COORDINATOR_OPS_DIR other=$SUPERVISOR_OPS_DIR
-else
-    expected=$SUPERVISOR_OPS_DIR other=$COORDINATOR_OPS_DIR
-fi
 if ! [ -f "$MAILBOX_DROPIN" ]; then
-    fail "$MAILBOX_DROPIN non esiste (setup-coordinator.sh, o setup-supervisor.sh senza coordinatore)"
-elif MAILBOX_OPS_DIR=$expected \
+    fail "$MAILBOX_DROPIN non esiste (setup-supervisor.sh)"
+elif MAILBOX_OPS_DIR=$SUPERVISOR_OPS_DIR \
     && cmp -s "$MAILBOX_DROPIN" <(render "$OPS_DIR/host/mailbox-prune-project.conf"); then
-    ok "$MAILBOX_DROPIN coincide con ops/host/mailbox-prune-project.conf, dalla copia $expected"
-elif MAILBOX_OPS_DIR=$other \
+    ok "$MAILBOX_DROPIN coincide con ops/host/mailbox-prune-project.conf, dalla copia $SUPERVISOR_OPS_DIR"
+elif MAILBOX_OPS_DIR=$COORDINATOR_OPS_DIR \
     && cmp -s "$MAILBOX_DROPIN" <(render "$OPS_DIR/host/mailbox-prune-project.conf"); then
-    if [ "$other" = "$COORDINATOR_OPS_DIR" ]; then
-        ok "$MAILBOX_DROPIN coincide con ops/host/mailbox-prune-project.conf, dalla copia $other"
-    else
-        warn "$MAILBOX_DROPIN usa la copia del supervisore, $other: il progetto ha il coordinatore, rieseguire setup-coordinator.sh"
-    fi
+    warn "$MAILBOX_DROPIN usa la copia del coordinatore ritirato, $COORDINATOR_OPS_DIR, che nessuno script aggiorna più (ADR 0013, passo 5): rieseguire setup-supervisor.sh, che la porta sulla sua copia"
 else
     warn "$MAILBOX_DROPIN è diverso da ops/host/mailbox-prune-project.conf con questi parametri"
 fi
@@ -983,7 +920,7 @@ enabled=$(systemctl is-enabled "$MAILBOX_UNIT.timer" 2>/dev/null)
 if [ "$enabled" = enabled ]; then
     ok "$MAILBOX_UNIT.timer è abilitato"
 else
-    fail "$MAILBOX_UNIT.timer non è abilitato (${enabled:-sconosciuto}): setup-coordinator.sh o setup-supervisor.sh"
+    fail "$MAILBOX_UNIT.timer non è abilitato (${enabled:-sconosciuto}): setup-supervisor.sh"
 fi
 active=$(systemctl is-active "$MAILBOX_UNIT.timer" 2>/dev/null)
 if [ "$active" = active ]; then
@@ -995,7 +932,7 @@ fi
 # Il flusso degli eventi (#683): devloop run lo scrive nello state_dir, le sveglie dei ruoli lo
 # leggono come sé stesse. Scrivibile solo da devloop (di DEVLOOP_USER, nessuna scrittura per il
 # gruppo, gli altri o un'ACL), leggibile dai ruoli del progetto con le ACL di sola lettura di
-# setup-supervisor.sh e setup-coordinator.sh, anche di default per i segmenti nuovi.
+# setup-supervisor.sh, anche di default per i segmenti nuovi.
 step "Flusso degli eventi: $STATE_PATH/$EVENTS_DIR (#683)"
 EVENTS_PATH=$STATE_PATH/$EVENTS_DIR
 # check_events_writer PATH: PATH di DEVLOOP_USER, senza scrittura per altri, nemmeno con un'ACL.
@@ -1020,7 +957,7 @@ check_events_writer() {
 if [ -L "$EVENTS_PATH" ] || { [ -e "$EVENTS_PATH" ] && ! [ -d "$EVENTS_PATH" ]; }; then
     fail "$EVENTS_PATH non è una directory: le sveglie dei ruoli non leggono gli eventi"
 elif ! [ -d "$EVENTS_PATH" ]; then
-    warn "$EVENTS_PATH non esiste: le sveglie dei ruoli non hanno eventi finché setup-supervisor.sh (o setup-coordinator.sh) non lo crea e devloop run non lo scrive"
+    warn "$EVENTS_PATH non esiste: le sveglie dei ruoli non hanno eventi finché setup-supervisor.sh non lo crea e devloop run non lo scrive"
 else
     check_events_writer "$EVENTS_PATH"
     for file in "$EVENTS_PATH"/*; do
@@ -1028,8 +965,6 @@ else
         check_events_writer "$file"
     done
     readers="$SUPERVISOR_USER:setup-supervisor.sh"
-    [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER" \
-        && readers="$readers $COORDINATOR_USER:setup-coordinator.sh"
     # Il watchdog e la sentinella dei ruoli (#684): il lavoro trattenuto da devloop run, e la
     # sentinella anche gli eventi.
     for user in "$WATCHDOG_USER" "$SENTINEL_USER"; do
@@ -1061,7 +996,7 @@ else
 fi
 # La regola dei sudoers dei ruoli per devloop-pinned watch (#683) non c'è più: le sveglie leggono
 # il flusso. Un sudoers che la contiene ancora è di prima: si riesegue lo script del ruolo.
-for installed in "$SUDOERS_FILE:setup-supervisor.sh" "$COORDINATOR_SUDOERS_FILE:setup-coordinator.sh"; do
+for installed in "$SUDOERS_FILE:setup-supervisor.sh"; do
     file=${installed%:*}
     [ -f "$file" ] && [ -r "$file" ] || continue
     if grep -Eq 'devloop-pinned[^,]* watch([ ,]|$)' "$file"; then
@@ -1240,7 +1175,7 @@ fi
 # i turni. Una home intera, o una directory fuori dallo state_dir, è un avviso.
 AGY_SETTINGS="$AGENT_HOME/.gemini/antigravity-cli/settings.json"
 if agy_why=$(agy_trusted_workspaces check "$AGY_SETTINGS" "$STATE" "$DEVLOOP_HOME" \
-        "$SUPERVISOR_HOME" "$AGENT_HOME" "$COORDINATOR_HOME"); then
+        "$SUPERVISOR_HOME" "$AGENT_HOME"); then
     ok "$AGY_SETTINGS: trustedWorkspaces non nomina home né directory fuori da $STATE"
 else
     while IFS= read -r line; do
@@ -2077,12 +2012,6 @@ if [ "$CHECK_APPS" = 1 ]; then
     [ -z "$SOURCE_REPO" ] || token_clone=$SUPERVISOR_SOURCE_CLONE
     check_role_clone supervisor "$SUPERVISOR_USER" "$SUPERVISOR_CLONE" "$SUPERVISOR_KEY_DIR" \
         "$token_clone"
-    if [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER"; then
-        token_clone=$COORDINATOR_CLONE
-        [ -z "$SOURCE_REPO" ] || token_clone=$COORDINATOR_SOURCE_CLONE
-        check_role_clone coordinator "$COORDINATOR_USER" "$COORDINATOR_CLONE" \
-            "$COORDINATOR_KEY_DIR" "$token_clone"
-    fi
 elif [ "$READ_ONLY" = 1 ]; then
     say '  saltato (--read-only)'
 else
@@ -2117,11 +2046,6 @@ if [ "$CHECK_APPS" = 1 ]; then
     token_clone=$SUPERVISOR_CLONE
     [ -z "$SOURCE_REPO" ] || token_clone=$SUPERVISOR_SOURCE_CLONE
     check_role_app supervisor "$SUPERVISOR_USER" "$SUPERVISOR_KEY_DIR" "$token_clone"
-    if [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER"; then
-        token_clone=$COORDINATOR_CLONE
-        [ -z "$SOURCE_REPO" ] || token_clone=$COORDINATOR_SOURCE_CLONE
-        check_role_app coordinator "$COORDINATOR_USER" "$COORDINATOR_KEY_DIR" "$token_clone"
-    fi
 elif [ "$READ_ONLY" = 1 ]; then
     say '  saltato (--read-only)'
 else
@@ -2195,18 +2119,12 @@ if user_exists "$SUPERVISOR_USER"; then
     check_role_clis supervisor "$SUPERVISOR_USER" "$SUPERVISOR_HOME" "$SUPERVISOR_CLONE" \
         "$token_clone"
 fi
-if [ "$PROJECT_COORDINATOR" = 1 ] && user_exists "$COORDINATOR_USER"; then
-    token_clone=$COORDINATOR_CLONE
-    [ -z "$SOURCE_REPO" ] || token_clone=$COORDINATOR_SOURCE_CLONE
-    check_role_clis coordinator "$COORDINATOR_USER" "$COORDINATOR_HOME" "$COORDINATOR_CLONE" \
-        "$token_clone"
-fi
 
 # check_role_session RUOLO UTENTE [ACCESO]: la sessione tmux del ruolo che start-role.sh avvia
 # (devloop-<ruolo>-<progetto>, devloop-<ruolo> senza PROJECT) e il suo battito (#745). Una sessione
 # aperta senza battito recente (più vecchio di due periodi, come per il watchdog dei ruoli) né
 # riposo vivo (check_role_rest) è un avviso: la CLI può essere ferma, per esempio sulla domanda di fiducia della
-# cartella. Senza la sessione, una riga; con ACCESO=1 (il coordinatore acceso, #751) un errore:
+# cartella. Senza la sessione, una riga; con ACCESO=1 (un ruolo acceso che deve girare, #751) un errore:
 # il ruolo è configurato per girare, ma non gira; con i ruoli spenti per ordine dell'operatore
 # (#748, ops_roles_off), o con il ruolo fermato dall'operatore con `devloop role stop` (#753,
 # role_stopped_since), è lo stato, non un errore. Come l'utente del ruolo, solo
@@ -2311,11 +2229,6 @@ check_role_session() {
 step "Sessioni dei ruoli e battiti (#745)"
 if user_exists "$SUPERVISOR_USER"; then
     check_role_session supervisor "$SUPERVISOR_USER"
-fi
-if [ "$COORDINATOR_ON" = 1 ] && user_exists "$COORDINATOR_USER"; then
-    check_role_session coordinator "$COORDINATOR_USER" 1
-elif [ "$PROJECT_COORDINATOR" = 1 ]; then
-    say "  il coordinatore è spento ([roles.coordinator] non è nell'overlay, #751): la sua sessione non si verifica"
 fi
 
 step 'Esito'

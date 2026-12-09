@@ -33,7 +33,7 @@ The stream is the directory ``events/`` of the state_dir (``Stream``):
   be read is an error of the installation, never roles turned off.
 
 The files are created ``FILE_MODE`` (640) and the directory ``DIR_MODE`` (750), so the
-read-only ACL that setup-supervisor.sh and setup-coordinator.sh give the roles on the directory,
+read-only ACL that setup-supervisor.sh gives the roles on the directory,
 with its default for the new files, holds for each new segment (the mode of a new file bounds
 the mask of its ACL). The producer knows no reader, and the readers cannot write the stream.
 A stream that cannot be written is logged, and the loop goes on: the read is not confirmed (the

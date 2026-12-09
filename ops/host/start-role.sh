@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
 # Avvia la sessione di un ruolo di devloop (ADR 0002, precisazione del 2026-11-22; #531): il
-# supervisore, il coordinatore o l'agent dell'host, ciascuno in una sessione tmux, con l'utente
-# del ruolo, la CLI e il modello del ruolo, e il suo runbook (docs/devloop/roles/<ruolo>.md di
-# questo checkout) come istruzioni iniziali; per supervisore e coordinatore, prima del runbook, i
-# valori dell'installazione per il canale fra i due ruoli e il comando di risveglio di ciascuno
-# (role-wait.sh, #602) e,
-# per il coordinatore, la key_dir della sua app e il suo clone (#565).
+# supervisore o l'agent dell'host, ciascuno in una sessione tmux, con l'utente del ruolo, la CLI e
+# il modello del ruolo, e il suo runbook (docs/devloop/roles/<ruolo>.md di questo checkout) come
+# istruzioni iniziali; per il supervisore, prima del runbook, i valori dell'installazione per la
+# casella fra i ruoli e il comando di risveglio (role-wait.sh, #602). Il coordinatore è ritirato
+# (ADR 0013, passo 5, #966): non si avvia più.
 #
-# - supervisor, coordinator: CLI (kind) e modello dalla tabella [roles.<ruolo>] della
-#   configurazione di devloop: devloop/config.toml di questo checkout con sopra l'overlay
-#   <state_dir>/config.local.toml, come devloop li compone. Senza la tabella si ferma: senza
-#   [roles.coordinator] il coordinatore è spento (#751), anche con [apps.coordinator], e
-#   `start-role.sh coordinator` non avvia nulla; il primo messaggio del supervisore lo dice.
+# - supervisor: CLI (kind) e modello dalla tabella [roles.supervisor] della configurazione di
+#   devloop: devloop/config.toml di questo checkout con sopra l'overlay
+#   <state_dir>/config.local.toml, come devloop li compone. Senza la tabella si ferma.
 # - host: CLI e modello li sceglie l'operatore al lancio (--cli, --model); la sessione gira con
 #   l'utente dell'operatore che lancia lo script con sudo, quello che ha sudo sull'host.
 #
-# Supervisore e coordinatore partono dal loro clone del repository gestito: SUPERVISOR_CLONE e
-# COORDINATOR_CLONE (#621, #643); senza, o senza il clone da cui coniano i token, lo script si
-# ferma. Servono un solo progetto (ADR 0002, precisazione del 2026-11-24; #629), con un utente per
+# Il supervisore parte dal suo clone del repository gestito, SUPERVISOR_CLONE (#621, #643);
+# senza, lo script si ferma. Serve un solo progetto (ADR 0002, precisazione del 2026-11-24; #629), con un utente per
 # insieme di app (#643): la sessione si chiama devloop-<ruolo>-<progetto> con PROJECT,
 # devloop-<ruolo> senza, e il primo messaggio dice che il ruolo serve solo quel progetto.
 #
@@ -55,9 +51,9 @@ ROOT_DIR=$(cd "$OPS_DIR/.." && pwd)
 ROLE_CLIS='claude codex agy'
 
 usage() {
-    say "Uso: sudo bash $0 [opzioni] supervisor|coordinator"
+    say "Uso: sudo bash $0 [opzioni] supervisor"
     say "     sudo bash $0 [opzioni] host --cli claude|codex|agy --model MODELLO"
-    say "     sudo bash $0 [opzioni] --check [--cli CLI] supervisor|coordinator|host"
+    say "     sudo bash $0 [opzioni] --check [--cli CLI] supervisor|host"
     say
     say 'Avvia la sessione tmux del ruolo, con il suo utente, la sua CLI e il suo modello, e il'
     say 'runbook docs/devloop/roles/<ruolo>.md come istruzioni iniziali.'
@@ -67,7 +63,7 @@ usage() {
     say '                   ruolo (installata, login, fiducia, approvazione), senza usarla'
     say '  --model MODELLO  solo per host: il modello della CLI'
     say '  --startup-timeout SECONDI'
-    say '                   solo per supervisor e coordinator: quanto aspettare il primo battito'
+    say '                   solo per supervisor: quanto aspettare il primo battito'
     say '                   del ruolo dopo l'"'"'avvio (default: 300)'
     say
     say "$OPS_COMMON_HELP"
@@ -99,13 +95,14 @@ while [ $# -gt 0 ]; do
             MODEL=$2
             shift 2
             ;;
-        supervisor | coordinator | host)
+        supervisor | host)
             [ -z "$ROLE" ] || die "un solo ruolo per volta: $ROLE e $1"
             ROLE=$1
             shift
             ;;
+        coordinator) die "il coordinatore è ritirato (ADR 0013, passo 5): non si avvia più" ;;
         -*) ops_common_arg "$@" || exit 2; shift "$OPS_SHIFT" ;;
-        *) die "ruolo sconosciuto: '$1' (supervisor, coordinator o host)" ;;
+        *) die "ruolo sconosciuto: '$1' (supervisor o host)" ;;
     esac
 done
 [ -n "$ROLE" ] || { usage >&2; exit 2; }
@@ -114,16 +111,13 @@ if [ "$CHECK" = 1 ]; then
     [ "$ROLE" != host ] || [ -n "$CLI" ] || die "--check host vuole --cli claude|codex|agy"
 elif [ "$ROLE" = host ]; then
     [ "$TIMEOUT_GIVEN" = 0 ] \
-        || die "--startup-timeout vale solo per supervisor e coordinator: l'agent dell'host non scrive battiti"
+        || die "--startup-timeout vale solo per supervisor: l'agent dell'host non scrive battiti"
 else
     [ "$TIMEOUT_GIVEN" = 1 ] || STARTUP_TIMEOUT=300
     [[ $STARTUP_TIMEOUT =~ ^[1-9][0-9]{0,5}$ ]] \
         || die "--startup-timeout vuole un numero intero positivo di secondi: '$STARTUP_TIMEOUT'"
 fi
 
-# Il coordinatore che si avvia si verifica fra gli utenti dell'host anche se l'overlay non lo
-# dichiara (ops_check_host_users).
-[ "$ROLE" = coordinator ] && OPS_WITH_COORDINATOR=1
 ops_load_params
 ops_check_platform
 
@@ -156,14 +150,8 @@ for path in (installation, overlay):
                  f'modello solo dalla tabella [roles.{role}] (kind, model)')
     table.update(value)
 if not table:
-    off = ''
-    if role == 'coordinator':
-        # #751: senza la tabella il coordinatore è spento, anche con [apps.coordinator].
-        off = ('; il coordinatore è spento per questo progetto (#751): per accenderlo, '
-               '[roles.coordinator] nell\'overlay a servizio fermo, poi setup-coordinator.sh e '
-               'check-host.sh')
     sys.exit(f'manca la tabella [roles.{role}] (in {overlay} o in {installation}): il ruolo '
-             f'non è assegnato, e la sua CLI e il suo modello non sono configurati{off}')
+             f'non è assegnato, e la sua CLI e il suo modello non sono configurati')
 kind, model = table.get('kind'), table.get('model')
 if not isinstance(kind, str) or not isinstance(model, str):
     sys.exit(f'[roles.{role}]: servono kind e model, come stringhe')
@@ -173,7 +161,7 @@ PY
 
 step "Ruolo $ROLE"
 case $ROLE in
-    supervisor | coordinator)
+    supervisor)
         if [ "$CHECK" = 1 ] && [ -n "$CLI" ]; then
             # La CLI verso cui l'operatore vuole passare (#753): la tabella può non esserci.
             [ -z "$MODEL" ] || die '--model non vale con --check: si verifica la CLI, non il modello'
@@ -189,22 +177,13 @@ case $ROLE in
         # della CLI, la home non lo è (#621, decisione dell'operatore del 2026-11-24). I token
         # dell'app del ruolo si coniano dal clone che contiene gli script dei token (#565): lo
         # stesso clone o, con la sorgente a parte, il clone della sorgente che prepara lo script
-        # di setup del ruolo (#571), con un cd. Supervisore e coordinatore sono simmetrici (#643).
-        if [ "$ROLE" = supervisor ]; then
-            ROLE_USER=$SUPERVISOR_USER
-            ROLE_HOME=$SUPERVISOR_HOME
-            ROLE_DIR=$SUPERVISOR_CLONE
-            ROLE_KEY_DIR=$SUPERVISOR_KEY_DIR
-            TOKEN_CLONE=$SUPERVISOR_CLONE
-            [ -z "$SOURCE_REPO" ] || TOKEN_CLONE=$SUPERVISOR_SOURCE_CLONE
-        else
-            ROLE_USER=$COORDINATOR_USER
-            ROLE_HOME=$COORDINATOR_HOME
-            ROLE_DIR=$COORDINATOR_CLONE
-            ROLE_KEY_DIR=$COORDINATOR_KEY_DIR
-            TOKEN_CLONE=$COORDINATOR_CLONE
-            [ -z "$SOURCE_REPO" ] || TOKEN_CLONE=$COORDINATOR_SOURCE_CLONE
-        fi
+        # di setup del ruolo (#571), con un cd.
+        ROLE_USER=$SUPERVISOR_USER
+        ROLE_HOME=$SUPERVISOR_HOME
+        ROLE_DIR=$SUPERVISOR_CLONE
+        ROLE_KEY_DIR=$SUPERVISOR_KEY_DIR
+        TOKEN_CLONE=$SUPERVISOR_CLONE
+        [ -z "$SOURCE_REPO" ] || TOKEN_CLONE=$SUPERVISOR_SOURCE_CLONE
         ;;
     host)
         [ -n "$CLI" ] && { [ -n "$MODEL" ] || [ "$CHECK" = 1 ]; } \
@@ -243,12 +222,6 @@ if [ -z "$ROLE_HOME" ]; then
     ROLE_HOME=$(getent passwd "$ROLE_USER" | cut -d: -f6) || true
     [[ $ROLE_HOME =~ ^/[A-Za-z0-9._/-]*$ ]] || die "non trovo la home di $ROLE_USER: '$ROLE_HOME'"
 fi
-if [ "$ROLE" = coordinator ]; then
-    for clone in "$ROLE_DIR" "$TOKEN_CLONE"; do
-        [ -d "$clone/.git" ] \
-            || die "manca il clone $clone di $ROLE_USER: prima setup-coordinator.sh, che lo clona (ops/README.md, passo 10)"
-    done
-fi
 [ -d "$ROLE_DIR" ] || die "manca la directory di lavoro $ROLE_DIR"
 ok "$ROLE_USER, directory di lavoro $ROLE_DIR"
 if [ "$CHECK" = 1 ]; then
@@ -275,7 +248,6 @@ command -v tmux >/dev/null 2>&1 || die 'manca tmux: installarlo (apt-get install
 CHANNEL=''
 case $ROLE in
     supervisor) INBOX=to-supervisor OUTBOX=to-coordinator ROLE_OPS=$SUPERVISOR_OPS_DIR ;;
-    coordinator) INBOX=to-coordinator OUTBOX=to-supervisor ROLE_OPS=$COORDINATOR_OPS_DIR ;;
     host) INBOX='' ;;
 esac
 # Per supervisore e coordinatore anche i valori dei token della loro app (#565; il supervisore

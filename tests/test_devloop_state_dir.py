@@ -63,7 +63,7 @@ class DefaultTests(unittest.TestCase):
         self.assertEqual(launcher.OLD_STATE, Path('.ssdlc') / 'devloop')
         wrapper = load(ROOT / 'scripts' / 'agent-token.py', 'agent_token_563')
         self.assertEqual(wrapper.STATE, Path('.devloop'))
-        for name in ('supervisor-token.py', 'coordinator-token.py'):
+        for name in ('supervisor-token.py',):
             with self.subTest(script=name):
                 text = (ROOT / 'scripts' / name).read_text(encoding='utf-8')
                 self.assertIn("STATE = REPO_ROOT / '.devloop'\n", text)

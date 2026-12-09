@@ -51,7 +51,7 @@ home and user and the agent user's fill what the map lacks. Without the map, tho
 values alone are replaced.
 
 ``host_details`` is the last check of the role scripts that publish on their own
-(``scripts/supervisor-token.py``, ``scripts/coordinator-token.py``): a body that still holds an
+(``scripts/supervisor-token.py``, ``scripts/control-plane-token.py``): a body that still holds an
 absolute path of the host or the name of a key file is refused, unless the caller passes
 ``ALLOW_OPTION``, whose every use is logged (``publication_check``).
 """

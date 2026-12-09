@@ -616,7 +616,7 @@ class HostTests(unittest.TestCase):
         self.assertFalse([line for line in directives if line.startswith('OnFailure')])
 
     def test_the_roles_send_only_through_devloop_notify(self):
-        for name in ('sudoers-supervisor', 'sudoers-coordinator'):
+        for name in ('sudoers-supervisor',):
             with self.subTest(name=name):
                 lines = [line.strip() for line in self.read(name).splitlines()]
                 self.assertIn('@LAUNCHER_CMD@ notify *', ' '.join(lines))
@@ -636,12 +636,11 @@ class DocumentTests(unittest.TestCase):
             self.assertIn(phrase, guide)
 
     def test_the_runbooks_of_the_roles(self):
-        for name in ('supervisor.md', 'coordinator.md', 'host.md'):
+        # The runbook of the coordinator is retired with #966.
+        for name in ('supervisor.md', 'host.md'):
             with self.subTest(name=name):
                 text = (ROOT / 'docs' / 'devloop' / 'roles' / name).read_text()
                 self.assertIn('#593', text)
-        coordinator = (ROOT / 'docs' / 'devloop' / 'roles' / 'coordinator.md').read_text()
-        self.assertIn('advisory', coordinator)
 
     def test_the_migration_has_its_section(self):
         self.assertIn('## Avvisi all\'operatore (#593)',

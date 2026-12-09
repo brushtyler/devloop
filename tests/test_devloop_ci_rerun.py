@@ -165,7 +165,7 @@ class RerunTests(unittest.TestCase):
         # #615: with this repository's project file, tests/test_ops.py checks ops/ and the
         # runbooks of the roles, so its failure on a PR that changes them is a round at once,
         # without a re-run.
-        for path in ('ops/host/check-host.sh', 'docs/devloop/roles/coordinator.md'):
+        for path in ('ops/host/check-host.sh', 'docs/devloop/roles/supervisor.md'):
             with self.subTest(path=path):
                 gh = CIGH()
                 gh.logs[(RUN, 1)] = suite_log('test_ops')

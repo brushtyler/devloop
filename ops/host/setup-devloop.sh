@@ -151,8 +151,8 @@ fi
 step 'state_dir, log e overlay'
 STATE=$STATE_PATH
 # Lo state_dir è 750 e l'overlay 600 (#573): nessun altro utente dell'host li legge. I ruoli che
-# li usano li raggiungono con le loro ACL: l'utente degli agent (setup-agent-user.sh), il
-# supervisore (setup-supervisor.sh) e il coordinatore (setup-coordinator.sh).
+# li usano li raggiungono con le loro ACL: l'utente degli agent (setup-agent-user.sh) e il
+# supervisore (setup-supervisor.sh).
 if [ -d "$STATE" ]; then
     ok "$STATE esiste"
 elif [[ $STATE_DIR == /* ]]; then

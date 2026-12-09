@@ -1,4 +1,4 @@
-"""``--check`` of ``scripts/supervisor-token.py`` and ``scripts/coordinator-token.py`` (#726).
+"""``--check`` of ``scripts/supervisor-token.py`` (#726).
 
 Run as the role's user with its key, the check reads the permissions of the installation of the
 role app on the project's repository (``GET /repos/{repo}/installation`` with the app's JWT) and
@@ -24,9 +24,10 @@ from devloop.github import GitHubError
 from helpers import devloop_project
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_IDS = {'supervisor': 5824243, 'coordinator': 7777777}
-# The roles whose app the overlay may still declare: [apps.coordinator] is refused since #938
-# (ADR 0013, step 5), so the coordinator's script reads no installation.
+APP_IDS = {'supervisor': 5824243}
+# The app of the retired coordinator: [apps.coordinator] is refused since #938 (ADR 0013, step 5),
+# and its token script is gone since #966.
+RETIRED_COORDINATOR_APP_ID = 7777777
 CHECKED = ('supervisor',)
 
 
@@ -251,11 +252,11 @@ class RoleScriptCheckTests(unittest.TestCase):
                     module.main(['--state-dir', str(self.state), '--check'])
 
     def test_the_overlay_with_the_app_of_the_retired_coordinator_stops_the_check(self):
-        # #938 (ADR 0013, step 5): the check of either script stops on [apps.coordinator],
-        # naming the section of migrate.md, before it reads a key or an installation.
+        # #938 (ADR 0013, step 5): the check stops on [apps.coordinator], naming the section of
+        # migrate.md, before it reads a key or an installation.
         overlay = self.state / 'config.local.toml'
         overlay.write_text(overlay.read_text(encoding='utf-8')
-                           + f'\n[apps.coordinator]\napp_id = {APP_IDS["coordinator"]}\n'
+                           + f'\n[apps.coordinator]\napp_id = {RETIRED_COORDINATOR_APP_ID}\n'
                            'slug = "brushtyler-devloop-coordinator"\n', encoding='utf-8')
         for role in APP_IDS:
             module = script(role)
@@ -292,6 +293,11 @@ class RoleScriptCheckTests(unittest.TestCase):
                 self.assertEqual(module.MANIFEST, ROOT / 'ops/github/apps' / f'{role}.json')
                 self.assertTrue(module.MANIFEST.is_file())
 
+    def test_the_retired_coordinator_has_no_script_and_no_manifest(self):
+        # #966 (ADR 0013, step 5): the token script and the manifest of the coordinator are gone.
+        self.assertFalse((ROOT / 'scripts/coordinator-token.py').exists())
+        self.assertFalse((ROOT / 'ops/github/apps/coordinator.json').exists())
+
 
 class DocumentationTests(unittest.TestCase):
     """The reference of the role apps and ops/README.md describe ``--check`` (#726)."""
@@ -301,7 +307,6 @@ class DocumentationTests(unittest.TestCase):
                                     '### The permissions of the role apps')
         docs.assert_documented(self, section, phrases=(
             'scripts/supervisor-token.py --state-dir <STATE_DIR> --check',
-            'scripts/coordinator-token.py --state-dir <STATE_DIR> --check',
             "run as the role's user with its key",
             "`GET /repos/{repo}/installation` with the app's JWT",
             'It mints no installation token, prints none and runs no command',
@@ -327,7 +332,7 @@ class DocumentationTests(unittest.TestCase):
         ), issues=(726,))
         apps_step = docs.plan_section('ops/README.md', '### 2. GitHub App')
         docs.assert_documented(self, apps_step, phrases=(
-            '`--check` dei loro script dei token',
+            '`--check` del suo script dei token',
             "legge i permessi dell'installazione e li confronta con il manifest",
         ), issues=(726,))
 
