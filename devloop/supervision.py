@@ -231,6 +231,11 @@ RAISE_MAX_FACTOR = 3
 MAX_DELEGATED_MERGES = 10
 MAX_RAISED_MERGES = RAISE_MAX_FACTOR * MAX_DELEGATED_MERGES
 MAX_MERGE_BUDGET = MAX_RAISED_MERGES - MAX_DELEGATED_MERGES
+# The authorizations of the supervisor (#943, ADR 0013, point 1): without ``[roles.coordinator]``
+# its ``agent:ready`` on an issue it opened, with its reason in a comment, admits at most so many
+# issues per UTC day. Under the rule of the caps above: ``[delegations]
+# max_authorizations_per_day`` lowers it, or raises it with ``max_authorizations_per_day_until``.
+MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # The reserved merges of the coordinator (#529, ADR 0002, precision of 2026-11-22): at most so
 # many per UTC day, a cap of their own, apart from the delegated merges of the supervisor. A
 # constant of the code: ``[roles.coordinator] max_merges_per_day`` may only lower it, and no

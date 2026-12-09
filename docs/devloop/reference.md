@@ -256,14 +256,22 @@ expiry the cap is 10 again, with no restart; an expiry already past still loads.
 operator's, in the local overlay only: `max_merges_per_day_until` in the installation's
 `config.toml` is refused, and the project file has no `[delegations]`. `/devloop merge-budget
 <N> <until> <reason>` of a trusted user on `[report] issue` adds `N` until its expiry, at most 7
-days after the command, and never takes the cap in force beyond 30. `merge_trust_paths` (a list of paths, files or directories ending in `/`,
+days after the command, and never takes the cap in force beyond 30.
+`max_authorizations_per_day` (default 10, `MAX_SUPERVISOR_AUTHORIZATIONS` in
+`devloop/supervision.py`, #943, ADR 0013, point 1) is the daily cap of the authorizations of the
+supervisor: without `[roles.coordinator]`, the issues it opened that its own `agent:ready`, with
+its reason in a comment, starts in a UTC day
+([guide](guide.md#authorization-by-the-supervisor)). It has no switch, and follows the same
+rule of the caps: from 0 to 10 lowers it, from 11 to 30 raises it with
+`max_authorizations_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
+`merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
 `devloop/supervision.py`, whose paths a delegated merge never touches. A value that is not a
 whole number from 0 (from 1 for the `capacity_` keys) to its cap, a `rounds`, `retry_own_prs`,
 `budget`, `capacity` or `merge` that is not a boolean, a `merge_trust_paths` that is not a list
 of paths, `capacity` on without `[report] issue`, `merge` on without
-`review_policy.advisory_reviewer`, a raise of `max_merges_per_day` that breaks the rule of the
-caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
+`review_policy.advisory_reviewer`, a raise of `max_merges_per_day` or of
+`max_authorizations_per_day` that breaks the rule of the caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
 configuration stays.
 `[review_policy]` sets the
 [review level](#review-level-and-policy-receipt): `default_level` (1 or 2, default 1), the level

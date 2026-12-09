@@ -16675,18 +16675,25 @@ class RoleRunbookTests(unittest.TestCase):
             '**Queue and priorities are yours.** You decide which issue goes in the queue and in '
             'which order, with the criteria of this runbook',
             'A priority label of the operator always wins',
-            '**The issues you propose wait for the operator.**',
-            'stays without `agent:ready` until the operator puts it in the queue',
+            # #943: the issues it opens are its to authorize, within limits.
+            '**You authorize the issues you open** (#943',
+            'coherent with the operator\'s direction (case 1 of the rule of the three cases)',
+            'write your reason in a comment on the issue',
+            '**What is not yours stays with the operator.**',
+            'waits without `agent:ready` until the operator queues it',
+            'an issue that changes the trust policy or the powers of a role: do not queue it',
+            '**10 a day.**', 'queue it again the next UTC day',
             'An urgent case', 'tell the operator at once in `to-operator/`',
             '**A daily summary to the operator**, once a day',
             'the merges of the day', 'the work stopped, each with its reason',
             'the decisions waiting for the operator',
-            'never authorize, never write `/devloop authorize`',
+            'never authorize beyond your own issues as above, never write `/devloop authorize`',
             'Role setups of a project'))
         # The runbook points there from the parts that send something to the coordinator.
         runbook = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
         self.assertIn('the section Without the coordinator changes these three points', runbook)
-        self.assertIn('your own issues wait for the operator (Without the coordinator)', runbook)
+        self.assertIn('you authorize your own issues coherent with the direction, with the reason '
+                      'in a comment and within 10 a day (#943, Without the coordinator)', runbook)
 
     def test_the_guide_says_when_each_setup_of_the_roles_fits(self):
         # #751: the setups of the roles of a project, with the criteria to choose one, and what
@@ -16700,7 +16707,9 @@ class RoleRunbookTests(unittest.TestCase):
             '**The supervisor alone**: the operator decides the backlog and the merge is '
             'automatic (`auto`)',
             '**No role**: merge mode `strict` or `off`, or a project for trials.',
-            'the issues it proposes wait for the operator\'s `agent:ready`',
+            'queues the issues it proposes only when coherent with the direction, with its '
+            'reason in a comment and within 10 a day',
+            'wait for the operator\'s `agent:ready`',
             'a daily summary in `to-operator/`',
             'watch and wake only the roles turned on',
             'the watchdog alerts the operator directly',

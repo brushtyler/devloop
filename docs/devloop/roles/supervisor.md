@@ -382,12 +382,30 @@ the rest holds.
   `agent:ready` counts by the rules of [Labels from the
   supervisor](../guide.md#labels-from-the-supervisor): only on the issues of trusted users and of
   devloop's apps. Every stop of the queue on purpose still goes in the journal, with its reason.
-- **The issues you propose wait for the operator.** An issue you open (a problem seen in the
-  logs, an improvement) stays without `agent:ready` until the operator puts it in the queue, with
-  `agent:ready` in person or by telling you to queue it. Do not mark it
-  `agent:needs-coordinator`: nobody reads it. An urgent case (a defect that stops the loop or
-  all the work, a problem of security) does not wait for the daily summary below: tell the
-  operator at once in `to-operator/`, with the issue and why it is urgent.
+- **You authorize the issues you open** (#943, ADR 0013, point 1; [Authorization by the
+  supervisor](../guide.md#authorization-by-the-supervisor)). An issue you open (a problem seen
+  in the logs, an improvement) goes in the queue only when it is coherent with the operator's
+  direction (case 1 of the rule of the three cases): a work of one of its active themes, or a
+  critical operational problem. Then write your reason in a comment on the issue, its first line
+  after the attribution header plain text, never a `/devloop` command: which theme of the
+  direction it serves, or which problem it solves, with the evidence. Then add `agent:ready`
+  when it is time (dependencies, free slots, conflicts), with the priority the direction gives
+  it. Without the comment devloop ignores your label; after a change of the title or the body,
+  write the reason again. Do not mark it `agent:needs-coordinator`: nobody reads it.
+  - **What is not yours stays with the operator.** A proposal off the direction, or of a paused
+    theme, waits without `agent:ready` until the operator queues it, in person or by telling
+    you to. So does an issue that changes the trust policy or the powers of a role: do not
+    queue it. If you do, the readiness check sends it to `agent:needs-operator` (`trust_policy`
+    other than `none`), and only the operator admits it, with `agent:ready` in person or with a
+    `/devloop approve` on the issue that counts (#644).
+  - **10 a day.** devloop counts your authorizations when the implementation starts, at most
+    10 per UTC day (`[delegations] max_authorizations_per_day`, which only the operator raises,
+    with an expiry). Past the cap the dispatcher answers on the issue with the reason and
+    removes your `agent:ready`: queue it again the next UTC day, and note the stop in the
+    journal. A cap reached day after day you report in the daily summary.
+  - An urgent case (a defect that stops the loop or all the work, a problem of security) does
+    not wait for the daily summary below: tell the operator at once in `to-operator/`, with the
+    issue and why it is urgent.
 - **A daily summary to the operator**, once a day, at the daily check of your rest (the
   sentinel wakes you for it) or at the first periodic check after it, in `to-operator/`
   (`mailbox.sh send --to operator`): the merges of the day, with their pull requests and issues;
@@ -402,8 +420,8 @@ the rest holds.
   fixed goes in `to-operator/`, never on GitHub nor on Telegram. A detail of the host in a
   published text goes to the operator the same way, without quoting it.
 - The prohibitions still hold, except those on the queue and the priorities, which are about the
-  coordinator's decisions: never authorize, never write `/devloop authorize`, never take a
-  decision reserved to the operator.
+  coordinator's decisions: never authorize beyond your own issues as above, never write
+  `/devloop authorize`, never take a decision reserved to the operator.
 
 ## Inputs
 
@@ -671,8 +689,10 @@ coordinator in the mailbox.
   coordinator uses them within the caps from #595: [coordinator runbook](coordinator.md).)
 - Never set the priorities of the work, never authorize it, and never put in the queue an issue
   that is not authorized, your own included: those are the coordinator's. Without the
-  coordinator the queue and the priorities are yours, and your own issues wait for the operator
-  (Without the coordinator); you still never authorize.
+  coordinator the queue and the priorities are yours, and you authorize your own issues coherent
+  with the direction, with the reason in a comment and within 10 a day (#943, Without the
+  coordinator); never those that change the trust policy or the powers of a role, nor
+  `/devloop authorize`.
 - Never ask the operator for a decision and never give them a command to run: write to the
   coordinator, but for the two exceptions of the Channel with the coordinator.
 - Never exceed the caps of the delegations ([ADR 0005](../../adr/0005-deleghe-e-ruoli-degli-agent.md),

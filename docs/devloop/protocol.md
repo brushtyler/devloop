@@ -883,6 +883,15 @@ restart after a `basebroken` record (#459) that no authorization admits is the `
 action, with no slot and no readiness check, which moves the issue from `agent:working` to
 `agent:needs-coordinator`.
 
+Without `[roles.coordinator]` (#943) no `authorize` record is written, and on an issue the
+supervisor opened its `agent:ready` admits the issue only with a readiness check and with a
+comment of its identity written after the latest change of the title and the body, neither a
+record nor a `/devloop` command: its reason. The start of the implementation counts it, as a
+`supervisor_authorization` event of the [journal of the turns](#turn-journal), within its daily
+cap; the `unauthorized` action only removes `agent:working`. The refusal past the cap is a
+comment of the dispatcher with no marker ("Authorization of the supervisor refused", in Italian
+"Autorizzazione del supervisore rifiutata").
+
 ## Agent choice records
 
 Since P12-2 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) the choice of
@@ -1939,7 +1948,16 @@ their format does not change. The journal is append-only, one JSON event per lin
   coordinator's identity, with the data of a `delegated_merge`, written in the same way within
   the coordinator's own daily cap
   ([The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)). It
-  never counts against the cap of the delegated merges nor of the `grant` events. The events of the
+  never counts against the cap of the delegated merges nor of the `grant` events.
+- `supervisor_authorization` (#943): an issue the supervisor opened and started with its own
+  `agent:ready`, without `[roles.coordinator]`, with the issue `number`, the `hash` of its title
+  and body (`authorization.text_hash`) and the supervisor's login (`by`). Written at the start
+  of the implementation, after the readiness check, under the journal's lock in the same step
+  as the check of the daily cap of the authorizations of the supervisor
+  (`max_authorizations_per_day`): past it nothing is written, the issue does not start, and the
+  dispatcher answers on the issue with the reason and removes `agent:ready`
+  ([Authorization by the supervisor](guide.md#authorization-by-the-supervisor)). The same issue
+  and text is written once, whatever the day: a start again counts nothing. The events of the
   [publication outbox](#publication-outbox) start with `publication`.
 - `agent_default` (ADR 0012, P12-5): a change of the runtime default of the implementer or of
   the reviewers of the project ([Agent default records](#agent-default-records)), recorded as a
