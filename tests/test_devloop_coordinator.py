@@ -508,6 +508,51 @@ class ReservedTests(unittest.TestCase):
         self.assertTrue(self.logged('ignored `/devloop veto`'))
 
 
+class ReportTests(unittest.TestCase):
+    """The daily summary (#316) no longer lists the reserved merges of the coordinator (#529):
+    its records written before #964, with ``role: coordinator``, are not delegated merges
+    either, while those of the supervisor stay."""
+
+    def test_the_old_merges_of_the_coordinator_are_not_listed(self):
+        from devloop import report
+        from test_devloop_report import CFG as RCFG, DISPATCHER, ReportGH, TRUST
+        gh = ReportGH()
+        day = '2026-11-22'
+        merged, refused, delegated = '1' * 40, '2' * 40, '3' * 40
+        supervisor = 'agy-agent[bot]'
+
+        def record(number, at, **fields):
+            gh.add(number, DISPATCHER, markdown.render_supervision(
+                dict({'comment': 1}, **fields), 'testo'), at)
+
+        record(100, f'{day}T09:00:00Z', command='merge', by=COORDINATOR, role='coordinator',
+               outcome='merged', reason=f'{merged} La regola di fiducia, approvata.',
+               head=merged, daily=1, daily_cap=10, daily_left=9)
+        record(101, f'{day}T10:00:00Z', command='merge', by=COORDINATOR, role='coordinator',
+               outcome='refused', reason=f'{refused} altro')
+        record(102, f'{day}T11:00:00Z', command='merge', by=supervisor, outcome='merged',
+               reason=f'{delegated} delega', head=delegated, daily=1, daily_cap=5,
+               daily_left=4)
+        when = report.parse_day(day)
+        s = report.Records(gh, TRUST, when, when, RCFG.agents, 'Italian').summary(when)
+        self.assertFalse(hasattr(s, 'coordinator'))
+        self.assertEqual(s.delegated, [
+            ('11:00', 102, 'merge', supervisor, f'{delegated} delega', 'mergiata',
+             'giorno: 1 di 5')])
+        text = report.render_text(s)
+        self.assertIn('### Merge delegati al supervisore', text)
+        self.assertIn(f'| 11:00 | #102 | `merge` | `{supervisor}` | {delegated} delega '
+                      '| mergiata | giorno: 1 di 5 |', text)
+        self.assertNotIn('Merge riservati del coordinatore', text)
+        for sha in (merged, refused):
+            self.assertNotIn(sha, text)
+        self.assertNotIn(COORDINATOR, text)
+        # In English as well.
+        english = report.Records(gh, TRUST, when, when, RCFG.agents).summary(when)
+        self.assertNotIn('Reserved merges of the coordinator', report.render_text(english))
+        self.assertEqual([row[1] for row in english.delegated], [102])
+
+
 class DocsTests(unittest.TestCase):
     def test_the_docs_describe_the_perimeter_removed(self):
         base = Path(__file__).resolve().parents[1] / 'docs' / 'devloop'
