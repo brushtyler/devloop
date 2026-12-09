@@ -1,19 +1,20 @@
 """devloop: the readiness check's prompt says who added the latest ``agent:ready`` (#883).
 
 A trusted user's label is the operator's decision to queue the issue: a sentence of the issue
-that asks to wait for the operator is then satisfied, not a gap. The supervisor's and the
-coordinator's labels are not a decision of the operator, and no label stands for the decisions
-reserved to the operator (the trust policy, #595, #607, #644, and the ADRs).
+that asks to wait for the operator is then satisfied, not a gap. The supervisor's label is not a
+decision of the operator, and no label stands for the decisions reserved to the operator (the
+trust policy, #595, #607, #644, and the ADRs). The coordinator's role in the prompt left with
+the coordinator (ADR 0013, step 5, #963).
 """
 
 import unittest
 
-from devloop.dispatch_preflight import (COORDINATOR_ROLE, OTHER_ROLE, SUPERVISOR_ROLE,
-                                        TRUSTED_ROLE, format_ready_label)
+from devloop import dispatch_preflight
+from devloop.dispatch_preflight import (OTHER_ROLE, SUPERVISOR_ROLE, TRUSTED_ROLE,
+                                        format_ready_label)
 import test_devloop_preflight as preflight_tests
 import test_devloop_preflight_recheck as recheck_tests
 import test_devloop_supervisor_authorization as authorization_tests
-from test_devloop_coordinator import COORDINATOR, coordinated
 from test_devloop_preflight import checked
 from test_devloop_supervision import SUPERVISOR_LOGIN
 
@@ -42,14 +43,18 @@ class FormatTests(unittest.TestCase):
 
     def test_the_labels_of_the_roles_and_of_others_are_not(self):
         for role, who in ((SUPERVISOR_ROLE, "the supervisor's identity"),
-                          (COORDINATOR_ROLE, "the coordinator's identity"),
-                          (OTHER_ROLE, 'neither a trusted user')):
+                          (OTHER_ROLE, 'neither a trusted user nor the supervisor')):
             with self.subTest(role=role):
                 text = flat(format_ready_label(READY, ('someone[bot]', AT, role)))
                 self.assertIn(f'added by someone[bot], {who}', text)
                 self.assertIn(NOT_OPERATOR, text)
                 self.assertIn('is not satisfied by this label', text)
                 self.assertNotIn(OPERATOR_DECISION, text)
+                self.assertNotIn('coordinator', text)
+
+    def test_the_coordinators_role_is_gone(self):
+        # #963: the coordinator's identity is anyone else's, never a role of the label.
+        self.assertFalse(hasattr(dispatch_preflight, 'COORDINATOR_ROLE'))
 
     def test_without_a_label_no_decision_is_recorded(self):
         text = flat(format_ready_label(READY, None))
@@ -74,8 +79,7 @@ class TrustedLabelTests(unittest.TestCase):
         for words in ('A trusted user\'s label is the decision of the operator to queue the issue',
                       'asks to wait for the operator before it is queued is then satisfied, and '
                       'is not a gap',
-                      'The label of the supervisor or of the coordinator is not a decision of the '
-                      'operator',
+                      'The label of the supervisor is not a decision of the operator',
                       'the decisions reserved to the operator above, the trust policy and the ADRs '
                       'still need their own decision of the operator'):
             self.assertIn(words, gaps)
@@ -86,7 +90,7 @@ class RoleLabelTests(authorization_tests.Case):
     the prompt names that role, and never presents its label as the operator's."""
 
     def prompt_after_ready(self, login):
-        d = self.make(coordinated(recheck_tests.CFG))
+        d = self.make(recheck_tests.CFG)
         self.reason()
         self.gh.ready(login)
         self.check(d)
@@ -98,12 +102,6 @@ class RoleLabelTests(authorization_tests.Case):
         self.assertIn(NOT_OPERATOR, text)
         self.assertNotIn(OPERATOR_DECISION, text)
         self.assertNotIn('a trusted user, at', text)
-
-    def test_the_coordinators_label_is_not_the_operators_decision(self):
-        text = section(self.prompt_after_ready(COORDINATOR))
-        self.assertIn(f'added by {COORDINATOR}, the coordinator\'s identity, at', text)
-        self.assertIn(NOT_OPERATOR, text)
-        self.assertNotIn(OPERATOR_DECISION, text)
 
     def test_the_operators_label_on_a_proposal_of_the_supervisor_is_its_decision(self):
         # #869: the supervisor's proposal waits for the operator, who adds agent:ready.

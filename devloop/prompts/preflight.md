@@ -46,7 +46,7 @@ that show the gap, or none. Use `proposed_default: ""` when there is no default 
 "Who queued the issue" below says who added the label that queued it. A trusted user's label is
 the decision of the operator to queue the issue as it was when the label was added: a sentence of
 the issue that asks to wait for the operator before it is queued is then satisfied, and is not a
-gap. The label of the supervisor or of the coordinator is not a decision of the operator. No
+gap. The label of the supervisor is not a decision of the operator. No
 label decides anything else: the decisions reserved to the operator above, the trust policy and
 the ADRs still need their own decision of the operator.
 

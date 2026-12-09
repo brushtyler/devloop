@@ -107,9 +107,7 @@ class CommandTests(unittest.TestCase):
     def test_only_the_trusted_users_change_it(self):
         for who in (SUPERVISOR, COORDINATOR, 'stranger'):
             with self.subTest(who=who), \
-                    mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR), \
-                    mock.patch.object(Dispatcher, '_coordinator_login',
-                                      return_value=COORDINATOR):
+                    mock.patch.object(Dispatcher, '_supervisor_login', return_value=SUPERVISOR):
                 gh = PRGH()
                 d = make(gh)
                 change = the_pr(gh)

@@ -16,10 +16,11 @@ changed into lines ``HH:MM <type> #N <detail>`` (UTC):
   ``operator comment``, or ``operator reply`` (#676) when the first line after the attribution
   header is a ``/devloop`` command or the issue or PR has ``agent:needs-operator`` (at the
   previous read or now; read from GitHub for one outside the open listings, closed or beyond
-  their limit): the coordinator's wake-up wakes on a reply, not on every note; ledger records
-  (#133) are left out. By author, never by text (#682): a comment of a role app is a
-  ``supervisor comment`` (only with ``[roles.supervisor]`` as a table) or a ``coordinator
-  comment``, one of the app of the control plane (#937, with ``[apps.control-plane]``) a
+  their limit): the roles' wake-up wakes on a reply, not on every note; ledger records
+  (#133) are left out. By author, never by text (#682): a comment of the supervisor's role app
+  is a ``supervisor comment`` (only with ``[roles.supervisor]`` as a table; the ``coordinator
+  comment`` left with the coordinator role, ADR 0013, step 5, #963), one of the app of the
+  control plane (#937, with ``[apps.control-plane]``) a
   ``control-plane comment``, and the archive of a day of the daily summary, its ``report``
   record written by the dispatcher's identity, is a ``report``: the roles' wake-up skips its
   own comments and the routine ones;
@@ -34,11 +35,11 @@ Trust follows AGENTS.md. An issue or PR counts if its author is in ``trusted_use
 devloop's apps. Anyone else's produces only ``new <type> #N by an untrusted author (ignored)``
 and nothing after it, except an issue that the dispatcher admits (#623): its latest
 ``agent:ready``, still there or replaced since, comes from one of the dispatcher's admitters for
-its author (``Trust.ready_admitters``), a trusted user's always. While so its labels, closure and trusted comments are reported, never its title. With
-``[roles.coordinator]`` the coordinator's app is one of devloop's apps for its issues, PRs and
-comments (#648): they are reported as the agents' are, its ``/devloop`` commands included; it
-still writes no record of devloop's. With ``[apps.control-plane]`` the same holds for the app of
-the control plane (ADR 0013, point 2, #937), a trusted provenance only: its issues admit only
+its author (``Trust.ready_admitters``), a trusted user's always. While so its labels, closure and trusted comments are reported, never its title. The
+coordinator's app, trusted for its issues, PRs and comments with ``[roles.coordinator]`` (#648),
+left with the coordinator role (ADR 0013, step 5, #963): it is an author like any other. With
+``[apps.control-plane]`` the app of the control plane (ADR 0013, point 2, #937) is trusted for
+its issues, PRs and comments, and writes no record of devloop's: a provenance only, its issues admit only
 with a trusted user's ``agent:ready``, as the dispatcher reads them, and none of its commands
 counts there. Labels, heads, CI and closures of trusted objects are
 reported whoever changed them; comments and reviews only when their author is trusted or one of
@@ -46,8 +47,9 @@ devloop's apps. A trusted comment on an
 issue or PR outside the open listings (closed before the baseline) is reported too: its author
 is read once; on an external issue the latest ``agent:ready`` is read again in each round
 with a new trusted comment on it, since the admission can change while the issue stays closed.
-The state records the trusted authors (``Trust.authors``): when they change (the coordinator's
-app added with ``[roles.coordinator]``, or a state of a version that did not record them), the
+The state records the trusted authors (``Trust.authors``): when they change (the app of the
+control plane added with ``[apps.control-plane]``, or a state of a version that did not record
+them), the
 types and authors read for the issues and PRs outside the open listings are forgotten and read
 again, and an open issue or PR whose author has become trusted is reported as ``<type> #N author
 now trusted`` with its labels and title, its reviews as new.
@@ -150,19 +152,18 @@ class Trust:
     """Who counts for the watcher: ``users`` (``trusted_users``) and ``writers``, the app login
     of each actor that has one (agents and the dispatcher). The ``merger`` app (#201) only
     merges: it is never a writer, so its comments and records are not trusted. ``apps``, the
-    logins whose issues, PRs and comments are trusted as devloop's: the writers', the
-    ``coordinator``'s (#648), which writes no record of devloop's, so it is never a writer, and
-    the ``control_plane``'s (#937), the login of ``[apps.control-plane]``, a trusted provenance
-    only, which is never a writer nor one of ``devloop``.
+    logins whose issues, PRs and comments are trusted as devloop's: the writers' and the
+    ``control_plane``'s (#937), the login of ``[apps.control-plane]``, a trusted provenance
+    only, which is never a writer nor one of ``devloop``. The coordinator's (#648) left with the
+    coordinator role (ADR 0013, step 5, #963).
 
-    Who admits an issue as the dispatcher does (#623, ``ready_admitters``): ``supervisor`` and
-    ``coordinator``, the logins of their identities (None without one), ``devloop``, the logins
-    of devloop's apps whose issues count as devloop's (``Dispatcher._devloop_logins``), and
-    ``preflight``, whether a readiness check is configured. They decide only which issues of
-    authors outside the trusted ones are followed."""
+    Who admits an issue as the dispatcher does (#623, ``ready_admitters``): ``supervisor``, the
+    login of its identity (None without one), and ``devloop``, the logins of devloop's apps
+    whose issues count as devloop's (``Dispatcher._devloop_logins``). They decide only which
+    issues of authors outside the trusted ones are followed."""
 
-    def __init__(self, users, writers, ready_label, *, supervisor=None, coordinator=None,
-                 devloop=(), preflight=False, operator_labels=Labels().operator(),
+    def __init__(self, users, writers, ready_label, *, supervisor=None, devloop=(),
+                 operator_labels=Labels().operator(),
                  working_label='agent:working', branch_prefix='agent/issue-',
                  supervisor_app=False, control_plane=None):
         self.working_label = working_label
@@ -170,28 +171,24 @@ class Trust:
         self.users = frozenset(users)
         self.writers = {actor: login for actor, login in dict(writers).items() if actor != MERGER}
         # The app of the control plane (ADR 0013, point 2, #937), with ``[apps.control-plane]``:
-        # a trusted provenance, as the coordinator's, never a writer of devloop's records nor
-        # one of devloop's apps (``devloop``), so it admits nothing.
+        # a trusted provenance, never a writer of devloop's records nor one of devloop's apps
+        # (``devloop``), so it admits nothing.
         self.control_plane = control_plane
         self.apps = (frozenset(self.writers.values())
-                     | frozenset(login for login in (coordinator, control_plane) if login))
+                     | frozenset(login for login in (control_plane,) if login))
         self.ready_label = ready_label
         self.supervisor = supervisor
-        self.coordinator = coordinator
         self.devloop = frozenset(devloop)
-        self.preflight = bool(preflight)
         # The labels that hand an issue or a PR to the operator (#676, ``Labels.operator``): a
         # comment of the operator on one is a reply.
         self.operator_labels = frozenset(operator_labels)
         # The role apps (#682): the login of each role that signs with an app of its own, the
         # supervisor's only with ``supervisor_app`` (``[roles.supervisor]`` as a table: without
         # it the supervisor signs with its agent's app, which the agents' turns share), the
-        # coordinator's with ``[roles.coordinator]``, the control plane's with
-        # ``[apps.control-plane]`` (#937). Their comments are reported as ``supervisor
-        # comment``, ``coordinator comment`` and ``control-plane comment``.
+        # control plane's with ``[apps.control-plane]`` (#937). Their comments are reported as
+        # ``supervisor comment`` and ``control-plane comment``.
         self.roles = {login: role for role, login in ((SUPERVISOR, supervisor if supervisor_app
                                                         else None),
-                                                       (COORDINATOR, coordinator),
                                                        (CONTROL_PLANE, control_plane)) if login}
 
     @classmethod
@@ -200,13 +197,11 @@ class Trust:
         dispatcher derives them (``Identities.login``); not the ``merger``'s, which writes
         nothing, nor the supervisor's role app (#408) unless ``[roles.supervisor]`` is the
         supervisor actor that signs with it, nor the implementer's (#407) unless an agent
-        declares it, nor the coordinator's (#528), which writes no record of devloop's. Each
-        agent key writes with the app it declares (``Config.app_of``). The identities of the
-        supervisor and of the coordinator, for ``ready_admitters``, as the dispatcher derives
-        them (``Dispatcher._supervisor_login``, ``_coordinator_login``): with
-        ``[roles.coordinator]`` the coordinator's is a trusted author too (#648), and with
-        ``[apps.control-plane]`` the control plane's (#937). Only slugs are needed: no private
-        key is read."""
+        declares it, nor the coordinator's (#528), whose role is retired (ADR 0013, step 5).
+        Each agent key writes with the app it declares (``Config.app_of``). The identity of the
+        supervisor, for ``ready_admitters``, as the dispatcher derives it
+        (``Dispatcher._supervisor_login``), and with ``[apps.control-plane]`` the control
+        plane's, a trusted author too (#937). Only slugs are needed: no private key is read."""
         identities = Identities(cfg.repo, {actor: AppAuth(app.app_id, app.slug, None, cfg.repo)
                                            for actor, app in cfg.apps.items()
                                            if actor not in (MERGER, COORDINATOR, CONTROL_PLANE)
@@ -223,13 +218,11 @@ class Trust:
             supervisor = app_login(cfg.apps[SUPERVISOR].slug)
         else:
             supervisor = identities.login(cfg.app_of(cfg.supervisor)) if cfg.supervisor else None
-        coordinator = (app_login(cfg.apps[COORDINATOR].slug) if cfg.coordinator is not None
-                       else None)
         devloop = ({identities.login(cfg.app_of(actor)) for actor in (*cfg.agents, DISPATCHER)}
-                   | {supervisor, coordinator}) - {None}
+                   | {supervisor}) - {None}
         control_plane = cfg.apps.get(CONTROL_PLANE)
         return cls(cfg.trusted_users, writers, cfg.labels.ready, supervisor=supervisor,
-                   coordinator=coordinator, devloop=devloop, preflight=bool(cfg.preflight),
+                   devloop=devloop,
                    operator_labels=cfg.labels.operator(), working_label=cfg.labels.working,
                    branch_prefix=cfg.branch_prefix,
                    supervisor_app=cfg.supervisor_actor is not None,
@@ -237,25 +230,16 @@ class Trust:
 
     def ready_admitters(self, author):
         """The logins whose ``agent:ready`` admits an issue opened by ``author``, as the
-        dispatcher reads them (``Dispatcher._admitters`` with ``coordinator``): the trusted
-        users; the supervisor and the coordinator on issues of trusted users or of devloop's
-        apps, on the coordinator's own only with a readiness check."""
-        if self.coordinator and author == self.coordinator and not self.preflight:
-            return set(self.users)
-        admitters = (label_admitters(author, self.users, self.supervisor, self.devloop)
-                     if self.supervisor else set(self.users))
-        if self.coordinator:
-            admitters |= label_admitters(author, self.users, self.coordinator, self.devloop)
-        return admitters
+        dispatcher reads them (``Dispatcher._admitters``): the trusted users, and the
+        supervisor on issues of trusted users or of devloop's apps."""
+        return (label_admitters(author, self.users, self.supervisor, self.devloop)
+                if self.supervisor else set(self.users))
 
     def block_admitters(self, author):
         """The logins whose "blocked by" counts on an issue opened by ``author`` (#277, #671),
-        as the dispatcher reads them (``Dispatcher._admitters`` without ``coordinator``): the
-        trusted users, and the supervisor on issues of trusted users or of devloop's apps."""
-        if self.coordinator and author == self.coordinator and not self.preflight:
-            return set(self.users)
-        return (label_admitters(author, self.users, self.supervisor, self.devloop)
-                if self.supervisor else set(self.users))
+        as the dispatcher reads them (``Dispatcher._admitters``): the same as
+        ``ready_admitters``."""
+        return self.ready_admitters(author)
 
     def trusted(self, login):
         return bool(login) and (login in self.users or login in self.apps)
@@ -602,10 +586,10 @@ class Watcher:
         """``(login, at)`` of whoever added the latest ``agent:ready`` of issue ``number`` when
         the dispatcher admits the issue with that label (#623), or None: a trusted user, or
         another of the dispatcher's admitters for the issue's author (``Trust.ready_admitters``).
-        The author is read only for a label of the supervisor or of the coordinator."""
+        The author is read only for a label of the supervisor."""
         events = self.gh.labeled_events(int(number))
         labeled = [(e.get('label'), e.get('by'), e.get('at')) for e in events]
-        roles = {self.trust.supervisor, self.trust.coordinator} - {None}
+        roles = {self.trust.supervisor} - {None}
         latest = ready_approval(labeled, self.trust.ready_label, self.trust.users | roles)
         if latest is None or latest[0] in self.trust.users:
             return latest

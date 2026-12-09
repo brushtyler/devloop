@@ -159,7 +159,7 @@ class DefaultMixin:
             if command is None:
                 continue
             by = (comment.get('author') or {}).get('login') or ''
-            if by not in cfg.trusted_users or self._is_coordinator(by):
+            if by not in cfg.trusted_users:
                 if ident not in self._choice_ignored:
                     self._choice_ignored.add(ident)
                     self.log(f'agent defaults: #{issue}: ignored `/devloop agent` by {by}: only a '
