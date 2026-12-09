@@ -455,9 +455,8 @@ dispatcher writes a `notice` escalation with `to: supervisor` after it, adds
 `blocked` and the block stays with the operator.
 
 On a request of a person (#468), `/devloop recheck` from a trusted user or `agent:ready` added
-again by one of the issue's admitters, the check runs; with `[roles.coordinator]` (#528) the
-coordinator's `agent:ready` counts too, only on an issue opened by a trusted user or by a devloop
-app, while its `/devloop recheck` counts no more since #964
+again by one of the issue's admitters, the check runs; the coordinator's `agent:ready` (#528)
+counts no more since #963, nor its `/devloop recheck` since #964
 ([The coordinator](guide.md#the-coordinator)). The check runs, and owns the block it then records, if the
 block is still the issue's latest: the label has one name only, the latest record is `blocked`
 with `class` `operator_decision` or `preflight_default`, no `notice` of another class (or
@@ -1703,12 +1702,8 @@ stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose
 labels count are the supervisor's, on the issues described in
 [Labels from the supervisor](guide.md#labels-from-the-supervisor) (on an issue it opened, its
-`agent:ready` only with its reason, #943), and, with
-`[roles.coordinator]` in the local overlay (#528, off by default), the coordinator's: only its
-`agent:ready` added again, and only on the issues opened by a trusted user or by a devloop app,
-never its priority, dependency or implementer labels
-([The coordinator](guide.md#the-coordinator)). Without that table the coordinator's app is
-anyone else's.
+`agent:ready` only with its reason, #943). The coordinator's (#528, #595) left with the
+coordinator role (ADR 0013, step 5, #963): its app is anyone else's.
 
 For an agent with an app the review record is the body of its native review, which also mirrors
 the verdict for GitHub and branch protection; for an agent without an app it is the review

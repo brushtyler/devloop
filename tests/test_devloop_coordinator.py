@@ -8,9 +8,12 @@ as a trusted user's. ADR 0013 retires the role; its step 5 (#938, part 4 #964) r
 perimeter of its commands and its reserved merges with their cap: even with the table on, the
 coordinator's ``retry``, ``rereview``, ``recheck``, ``fix``, ``hold``, ``release``,
 ``grant-round``, ``grant-budget``, ``capacity``, ``accept-defaults``, ``decide`` and ``merge``
-are anyone else's, ignored, and so are the commands reserved to the operator. What the other
-parts of step 5 remove (its labels, its ``authorize``, its ``finding``, its substitute ``vote``)
-is tested where it is.
+are anyone else's, ignored, and so are the commands reserved to the operator. Part 3 (#963)
+removes its identity from the admission of the issues, the priorities, the readiness check and
+the watch: its ``agent:ready`` and priority labels count no more (#528, #595), its app is no
+longer one of devloop's, so an issue it opened is an untrusted author's (#595), and the watch
+no longer trusts it (#648). What the other parts of step 5 remove (its ``authorize``, its
+``finding``, its substitute ``vote``) is tested where it is.
 """
 
 import dataclasses
@@ -31,14 +34,16 @@ from devloop.planning import plan
 from devloop.review import finding_state
 from devloop.watch import Trust
 from helpers import devloop_project
-from test_devloop import CFG, REV_NAME, FakeRunner, SnapshotGH, norm, pr, raw_review
+from test_devloop import (CFG, REV_NAME, FakeIdentities, FakeRunner, SnapshotGH, norm, pr,
+                          raw_review)
 from test_devloop_capacity import NOW, WRITTEN, CapacityCase
 from test_devloop_capacity import ON as CAPACITY_ON
 from test_devloop_capacity import REASON as CAPACITY_REASON
 from test_devloop_grant_round import ON, REASON, GrantCase, ci_round, granted_record
 from test_devloop_preflight import checked, gap
 from test_devloop_supervision import (AUTO, HUMAN, PREFLIGHT_AUTO, READY, REVIEW, STRICT, SUPER,
-                                      Case, crash)
+                                      SUPERVISOR_LOGIN, Case, crash)
+from test_devloop_supervisor_labels import HIGH, SCFG, QueueGH, added
 
 DATA = devloop_project.data()
 SLUG = 'brushtyler-devloop-coordinator'
@@ -154,8 +159,10 @@ class IdentityTests(unittest.TestCase):
     def test_devloop_never_acts_as_the_coordinator(self):
         cfg = coordinated(CFG)
         self.assertFalse(apps.used(cfg, apps.COORDINATOR))
-        # The watch trusts its issues and comments (#648), but it writes no record of devloop's.
+        # The watch no longer trusts its issues and comments (#648, #963), and it writes no
+        # record of devloop's.
         trust = Trust.from_config(cfg)
+        self.assertFalse(trust.trusted(COORDINATOR))
         self.assertNotIn(COORDINATOR, trust.writers.values())
         self.assertFalse(any(trust.wrote(COORDINATOR, actor)
                              for actor in (*cfg.agents, 'dispatcher', 'coordinator')))
@@ -167,21 +174,24 @@ class IdentityTests(unittest.TestCase):
             load.assert_not_called()
             run.assert_not_called()
 
-    def test_the_identity_is_the_role_app(self):
-        d = self.make(coordinated(CFG))
-        self.assertEqual(d._coordinator_login(), COORDINATOR)
-        self.assertTrue(d._is_coordinator(COORDINATOR))
-        self.assertFalse(d._is_coordinator('stranger'))
-        # Never a trusted user nor the supervisor; one of devloop's apps since #595.
-        self.assertFalse(d._may_hold(COORDINATOR))
-        self.assertNotIn(COORDINATOR, d.cfg.trusted_users)
-        self.assertIn(COORDINATOR, d._devloop_logins())
-        self.assertNotIn(COORDINATOR, self.make(declared(CFG))._devloop_logins())
+    def test_the_identity_counts_for_nothing(self):
+        # #963: devloop no longer derives the coordinator's identity: with the table on too, its
+        # app is never a trusted user, the supervisor, nor one of devloop's apps (#595).
+        for name in ('_coordinator_login', '_is_coordinator', '_coordinator_gate'):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(Dispatcher, name))
+        for cfg in (coordinated(CFG), declared(CFG)):
+            with self.subTest(coordinated=cfg.coordinator is not None):
+                d = self.make(cfg)
+                self.assertFalse(d._may_hold(COORDINATOR))
+                self.assertNotIn(COORDINATOR, d.cfg.trusted_users)
+                self.assertNotIn(COORDINATOR, d._devloop_logins())
+                self.assertEqual(d._devloop_logins(), self.make(CFG)._devloop_logins())
 
     def test_the_watch_admits_with_the_dispatchers_admitters(self):
         # #623: the watch follows an issue of an untrusted author when the dispatcher admits it,
-        # with the same admitters. With [roles.coordinator] the coordinator's app is one of its
-        # trusted authors (#648), never a writer of records; off, it is not.
+        # with the same admitters. The coordinator's app, one of its trusted authors with
+        # [roles.coordinator] until #963 (#648), is never trusted nor an admitter.
         checked_cfg = recheck_tests.CFG  # a supervisor with its agent's app, a readiness check
         role = dataclasses.replace(supervisor_tests.ROLE, preflight=checked_cfg.preflight)
         self.assertIsNotNone(checked_cfg.preflight)
@@ -199,33 +209,33 @@ class IdentityTests(unittest.TestCase):
                 d = Dispatcher(cfg, SnapshotGH([]), fix_tests.FakeWS(), FakeRunner(),
                                log=lambda m: None, identities=keyless)
                 trust = Trust.from_config(cfg)
+                self.assertFalse(hasattr(trust, 'coordinator'))
                 self.assertEqual(trust.supervisor, d._supervisor_login())
-                self.assertEqual(trust.coordinator, d._coordinator_login())
                 self.assertEqual(trust.devloop, d._devloop_logins())
-                self.assertEqual(trust.trusted(COORDINATOR), name not in ('off', 'declared'))
+                self.assertFalse(trust.trusted(COORDINATOR))
+                self.assertNotIn(COORDINATOR, trust.roles)
                 self.assertNotIn(COORDINATOR, trust.writers.values())
                 for author in ('brushtyler', 'stranger', None, COORDINATOR,
                                d._supervisor_login(), *sorted(d._devloop_logins())):
-                    self.assertEqual(trust.ready_admitters(author),
-                                     d._admitters(author, coordinator=True), author)
-                if name in ('coordinated', 'supervisor role app'):
-                    # The case of #620: the supervisor queues a coordinator's issue.
-                    self.assertIn(trust.supervisor, trust.ready_admitters(COORDINATOR))
+                    self.assertEqual(trust.ready_admitters(author), d._admitters(author), author)
+                    self.assertEqual(trust.block_admitters(author), d._admitters(author), author)
+                    self.assertNotIn(COORDINATOR, trust.ready_admitters(author))
+                # The case of #620 no more: the supervisor does not queue a coordinator's issue.
+                self.assertEqual(trust.ready_admitters(COORDINATOR), set(cfg.trusted_users))
 
 
 class OffByDefaultTests(Case):
-    """With ``[roles.coordinator]`` off nothing changes, even with its app declared."""
+    """With ``[roles.coordinator]`` off nothing changes, even with its app declared; since #963
+    nothing changes with it on either."""
 
-    def test_the_app_alone_has_no_power(self):
-        for cfg in (AUTO, declared(AUTO)):
-            with self.subTest(declared='coordinator' in cfg.apps):
+    def test_the_app_has_no_power(self):
+        for cfg in (AUTO, declared(AUTO), coordinated(AUTO)):
+            with self.subTest(coordinated=cfg.coordinator is not None,
+                              declared='coordinator' in cfg.apps):
                 d = self.make(cfg)
-                self.assertIsNone(d._coordinator_login())
-                self.assertFalse(d._is_coordinator(COORDINATOR))
-                for author in ('brushtyler', 'stranger'):
-                    self.assertEqual(d._admitters(author, coordinator=True),
-                                     d._admitters(author))
-                    self.assertNotIn(COORDINATOR, d._admitters(author, coordinator=True))
+                for author in ('brushtyler', 'stranger', COORDINATOR):
+                    self.assertEqual(d._admitters(author), self.make(AUTO)._admitters(author))
+                    self.assertNotIn(COORDINATOR, d._admitters(author))
 
 
 class EscalationTests(Case):
@@ -379,8 +389,8 @@ class RereviewTests(unittest.TestCase):
 
 
 class RecheckTests(recheck_tests.Case):
-    """``recheck`` is ignored; the resume with ``agent:ready`` added again is a label (#528),
-    outside the perimeter of the commands."""
+    """``recheck`` is ignored; the resume with ``agent:ready`` added again (#528), a label
+    outside the perimeter of the commands, is ignored too since #963."""
 
     def test_the_coordinators_recheck_is_ignored(self):
         for cfg in (coordinated(recheck_tests.CFG), declared(recheck_tests.CFG)):
@@ -390,31 +400,77 @@ class RecheckTests(recheck_tests.Case):
                 self.gh.say(7, COORDINATOR, header() + '/devloop recheck')
                 self.assertEqual(self.planned(d, cfg), [])
 
-    def test_the_coordinators_agent_ready_resumes_the_issue(self):
-        cfg = coordinated(recheck_tests.CFG)
-        d = self.make(cfg=cfg)
-        self.blocked(d, gap())
-        self.gh.relabel(COORDINATOR)
-        self.assertEqual(self.planned(d, cfg), [('preflight', 7)])
-        self.runner.outputs.append(checked(True))
-        self.assertEqual([a.kind for a in d.tick()], ['preflight'])
-        self.assertEqual(self.planned(d, cfg), [('implement', 7)])
+    def test_its_agent_ready_is_ignored(self):
+        # #963: with the table on too, its agent:ready resumes no issue, a trusted user's does.
+        for cfg in (coordinated(recheck_tests.CFG), declared(recheck_tests.CFG)):
+            with self.subTest(coordinated=cfg.coordinator is not None):
+                d = self.make(cfg=cfg)
+                self.blocked(d, gap())
+                self.gh.relabel(COORDINATOR)
+                self.assertEqual(self.planned(d, cfg), [])
+                self.gh.relabel('brushtyler')
+                self.assertEqual(self.planned(d, cfg), [('preflight', 7)])
 
-    def test_off_its_agent_ready_is_ignored(self):
-        cfg = declared(recheck_tests.CFG)
-        d = self.make(cfg=cfg)
-        self.blocked(d, gap())
-        self.gh.relabel(COORDINATOR)
-        self.assertEqual(self.planned(d, cfg), [])
-
-    def test_only_agent_ready_and_priority_and_only_on_issues_of_trusted_authors(self):
+    def test_none_of_its_labels_counts(self):
+        # Its agent:ready and priority labels (#528, #595) as its dependency and implementer
+        # labels: on an issue of a trusted user, of an untrusted author, and on its own.
         d = self.make(cfg=coordinated(recheck_tests.CFG))
-        # agent:ready and, since #595, the priority labels.
-        self.assertIn(COORDINATOR, d._admitters('brushtyler', coordinator=True))
-        # Its dependency and implementer labels never count.
-        self.assertNotIn(COORDINATOR, d._admitters('brushtyler'))
-        # Never on an issue of an untrusted author.
-        self.assertNotIn(COORDINATOR, d._admitters('stranger', coordinator=True))
+        for author in ('brushtyler', 'stranger', COORDINATOR):
+            with self.subTest(author=author):
+                self.assertNotIn(COORDINATOR, d._admitters(author))
+
+
+class PriorityTests(unittest.TestCase):
+    """The coordinator's priority labels count no more (#595, #963)."""
+
+    def test_its_priority_does_not_count(self):
+        for cfg in (coordinated(SCFG), declared(SCFG)):
+            with self.subTest(coordinated=cfg.coordinator is not None):
+                gh = QueueGH({
+                    1: ('brushtyler', {READY}, [added(READY, 1, by='brushtyler')]),
+                    2: ('brushtyler', {READY, HIGH},
+                        [added(READY, 2, by='brushtyler'), added(HIGH, 3, by=COORDINATOR)]),
+                    3: ('brushtyler', {READY, HIGH},
+                        [added(READY, 3, by='brushtyler'), added(HIGH, 4, by='brushtyler')]),
+                })
+                d = Dispatcher(cfg, gh, fix_tests.FakeWS(), FakeRunner(), log=lambda m: None,
+                               identities=FakeIdentities(gh))
+                snap = d.snapshot()
+                self.assertEqual({i['number']: i['priority'] for i in snap.ready_issues},
+                                 {1: 'normal', 2: 'normal', 3: 'high'})
+                self.assertEqual([a.number for a in plan(snap, cfg) if a.kind == 'implement'],
+                                 [3, 1, 2])
+
+
+ISSUE_CFG = coordinated(recheck_tests.CFG)
+
+
+class CoordinatorIssueTests(recheck_tests.Case):
+    """The coordinator's issues are an untrusted author's (#963): neither the supervisor nor the
+    coordinator queues them, only a trusted user does, and the readiness check no longer holds
+    them for the operator (#595): a trusted user's ``agent:ready`` is the operator's request."""
+
+    def issue(self, ready_by):
+        d = self.make(cfg=ISSUE_CFG)
+        self.gh.author = COORDINATOR
+        self.gh.ready_events = [(ready_by, self.gh.now())]
+        return d
+
+    def test_the_labels_of_the_roles_do_not_queue_it(self):
+        for ready_by in (COORDINATOR, SUPERVISOR_LOGIN):
+            with self.subTest(ready_by=ready_by):
+                d = self.issue(ready_by)
+                self.assertEqual(self.planned(d, ISSUE_CFG), [])
+
+    def test_a_trusted_users_label_queues_it_without_the_gate(self):
+        d = self.issue('brushtyler')
+        self.assertEqual(self.planned(d, ISSUE_CFG), [('preflight', 7)])
+        self.runner.outputs.append(checked(True, trust='covered', reason='punto 1'))
+        self.assertEqual([a.kind for a in d.tick()], ['preflight'])
+        record = self.records()[-1]
+        self.assertTrue(record['ready'])
+        self.assertEqual(record['gaps'], [])
+        self.assertEqual(self.planned(d, ISSUE_CFG), [('implement', 7)])
 
 
 class FixTests(fix_tests.Case):

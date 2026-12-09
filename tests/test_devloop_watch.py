@@ -545,7 +545,7 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(self.news(), [])  # the same comments, read again, are not repeated
 
     def test_an_operator_reply_a_command_or_a_comment_in_needs_operator(self):
-        # #676: the coordinator's wake-up wakes on a reply of the operator, not on every note.
+        # #676: the roles' wake-up wakes on a reply of the operator, not on every note.
         gh = self.h.gh
         gh.add_issue(7, labels=('agent:needs-operator',))
         gh.add_issue(8, labels=(LEGACY_NEEDS_OPERATOR,))  # its name before #248
@@ -855,7 +855,9 @@ class UntrustedTest(unittest.TestCase):
         self.assertEqual(gh.calls.count('labeled_events'), 1)
 
 
-SUP, COORD = 'dl-supervisor[bot]', 'dl-coordinator[bot]'
+# COORD: the app of the retired coordinator (#963), an author like any other. CP: the app of the
+# control plane (#937), a trusted author that is not one of devloop's apps.
+SUP, COORD, CP = 'dl-supervisor[bot]', 'dl-coordinator[bot]', 'dl-control-plane[bot]'
 WRITERS = {'claude': CLAUDE, 'codex': CODEX, 'dispatcher': DISPATCH}
 TEXT = ('Escalation non viste', 'La watch ignora le issue del coordinatore.')
 # One of devloop's apps for the dispatcher's admission, outside the watch's trusted authors: the
@@ -863,21 +865,23 @@ TEXT = ('Escalation non viste', 'La watch ignora le issue del coordinatore.')
 ELSEWHERE = 'dl-elsewhere[bot]'
 
 
-def roles_trust(preflight=True):
-    """A watcher's trust with the supervisor's and the coordinator's identities (#623)."""
-    return watch.Trust({OPERATOR}, WRITERS, 'agent:ready', supervisor=SUP, coordinator=COORD,
-                       devloop={CLAUDE, CODEX, DISPATCH, SUP, COORD, ELSEWHERE},
-                       preflight=preflight)
+def roles_trust(control_plane=None):
+    """A watcher's trust with the supervisor's identity (#623) and, with ``control_plane``, the
+    app of the control plane (#937)."""
+    return watch.Trust({OPERATOR}, WRITERS, 'agent:ready', supervisor=SUP,
+                       devloop={CLAUDE, CODEX, DISPATCH, SUP, ELSEWHERE},
+                       control_plane=control_plane)
 
 
 class DispatcherAdmissionTest(unittest.TestCase):
     """The watch follows an issue of an untrusted author when the dispatcher admits it, with the
     same admitters (#623): the supervisor's ``agent:ready`` included, on an issue of one of
     devloop's apps outside the trusted authors. The coordinator's ``/devloop authorize`` (#607),
-    whose records the watch read for it, left with the coordinator role (#962)."""
+    whose records the watch read for it, left with the coordinator role (#962), and so did its
+    ``agent:ready`` (#963)."""
 
-    def harness(self, author=ELSEWHERE, preflight=True, edited=None):
-        h = Harness(self, trust=roles_trust(preflight))
+    def harness(self, author=ELSEWHERE, edited=None):
+        h = Harness(self, trust=roles_trust())
         h.gh.add_issue(5)
         h.run(timeout=1)
         h.out.clear()
@@ -917,7 +921,7 @@ class DispatcherAdmissionTest(unittest.TestCase):
         self.assertNotIn(SECRET, '\n'.join(h.out))
 
     def test_the_agent_ready_of_the_roles_and_of_the_operator_reads_no_comment(self):
-        for login in (SUP, COORD, OPERATOR):
+        for login in (SUP, OPERATOR):
             with self.subTest(login):
                 h = self.harness()
                 h.run(timeout=1)
@@ -929,6 +933,18 @@ class DispatcherAdmissionTest(unittest.TestCase):
                 self.assertNotIn('issue_comments', h.gh.calls)
                 # The trusted user's label needs no other read.
                 self.assertEqual('issue_history' in h.gh.calls, login != OPERATOR)
+
+    def test_the_coordinators_agent_ready_admits_nothing(self):
+        # #963: on an issue of one of devloop's apps too, the retired coordinator's label is
+        # anyone else's: the issue stays ignored, and not even its author is read.
+        h = self.harness()
+        h.run(timeout=1)
+        h.out.clear()
+        self.ready(h, COORD)
+        self.assertEqual(h.run(timeout=1)[0], 3)
+        self.assertEqual(h.lines(), [])
+        self.assertNotIn('issue_history', h.gh.calls)
+        self.assertFalse(json.loads(h.path.read_text())['issues']['620']['admitted'])
 
     def test_the_supervisor_never_admits_a_strangers_issue(self):
         h = self.harness(author=STRANGER)
@@ -955,9 +971,9 @@ class DispatcherAdmissionTest(unittest.TestCase):
 
 
 class CoordinatorAuthorTest(unittest.TestCase):
-    """With ``[roles.coordinator]`` the coordinator's app is one of devloop's apps for the watch
-    (#648): its issues and its comments, its ``/devloop`` commands included, are reported as an
-    agent's are. It writes no record of devloop's. Without, nothing changes."""
+    """The coordinator's app, one of devloop's apps for the watch with ``[roles.coordinator]``
+    (#648), is an author like any other since #963: its issues and its comments, its
+    ``/devloop`` commands included, are not reported, and no ``coordinator comment`` is."""
 
     def news(self, trust):
         h = Harness(self, trust=trust)
@@ -972,49 +988,34 @@ class CoordinatorAuthorTest(unittest.TestCase):
         code = h.run(timeout=1)[0]
         return h, code
 
-    def test_with_the_coordinator_its_issue_and_comments_are_reported(self):
-        h, code = self.news(roles_trust())
-        self.assertEqual(code, 0)
-        # Its comments are marked as the coordinator's (#682).
-        self.assertEqual(h.lines(), [f'new issue #620 [agent:needs-supervisor] {TEXT[0]}',
-                                     f'issue #620 coordinator comment by {COORD}: /devloop '
-                                     'recheck',
-                                     f'PR #10 coordinator comment by {COORD}: /devloop retry',
-                                     f'PR #10 coordinator comment by {COORD}: ## Review'])
-        self.assertTrue(h.trust.trusted(COORD))
-        # Its issue is followed as a trusted one: no admission is read.
-        self.assertNotIn('labeled_events', h.gh.calls)
-        h.out.clear()
-        h.gh.set_labels(620, 'agent:ready')
-        self.assertEqual(h.run(timeout=1)[0], 0)
-        self.assertEqual(h.lines(), ['issue #620 labels +agent:ready -agent:needs-supervisor'])
-        # Never a writer of devloop's records.
-        self.assertNotIn(COORD, h.trust.writers.values())
-        for actor in ('coordinator', 'claude', DISPATCHER):
-            self.assertFalse(h.trust.wrote(COORD, actor), actor)
-
-    def test_without_the_coordinator_nothing_changes(self):
-        trust = watch.Trust({OPERATOR}, WRITERS, 'agent:ready', supervisor=SUP,
-                            devloop={CLAUDE, CODEX, DISPATCH, SUP})
+    def test_its_issue_and_comments_are_an_untrusted_authors(self):
+        with self.assertRaises(TypeError):
+            watch.Trust({OPERATOR}, WRITERS, 'agent:ready', coordinator=COORD)
+        trust = roles_trust()
         h, code = self.news(trust)
         self.assertEqual(code, 0)
         self.assertEqual(h.lines(), ['new issue #620 by an untrusted author (ignored)'])
+        self.assertNotIn('coordinator comment', '\n'.join(h.out))
         self.assertFalse(trust.trusted(COORD))
+        self.assertNotIn(COORD, trust.roles)
         self.assertNotIn(TEXT[0], '\n'.join(h.out) + h.path.read_text())
+        # Never a writer of devloop's records.
+        for actor in ('coordinator', 'claude', DISPATCHER):
+            self.assertFalse(trust.wrote(COORD, actor), actor)
 
 
 class RoutineTest(unittest.TestCase):
     """The routine of the roles (#682), marked by the author the watch verifies, never by the
     text: the archive of the daily summary from the dispatcher's identity is a ``report``, the
-    comments of the role apps are a ``supervisor comment`` or a ``coordinator comment``."""
+    comment of the supervisor's role app is a ``supervisor comment``; the ``coordinator comment``
+    left with the coordinator role (#963)."""
 
     REPORT = marker('report', {'event': 'archive', 'day': '2026-11-25', 'open': False})
     SUMMARY = f'> [!NOTE]\n> **Agent:** devloop\n\n## Riepilogo del 2026-11-25\n\n{REPORT}'
 
     def trust(self, supervisor_app=True):
         return watch.Trust({OPERATOR}, dict(WRITERS, supervisor=SUP), 'agent:ready',
-                           supervisor=SUP, coordinator=COORD,
-                           devloop={CLAUDE, CODEX, DISPATCH, SUP, COORD},
+                           supervisor=SUP, devloop={CLAUDE, CODEX, DISPATCH, SUP},
                            supervisor_app=supervisor_app)
 
     def news(self, trust, comments):
@@ -1032,12 +1033,12 @@ class RoutineTest(unittest.TestCase):
         self.assertEqual(self.news(self.trust(), [
             (316, DISPATCH, self.SUMMARY),
             (76, SUP, '> [!NOTE]\n> **Agent:** supervisor\n\n## Diario del 2026-11-26'),
+            # The retired coordinator's: an untrusted author's, not reported (#963).
             (76, COORD, '> [!NOTE]\n> **Agent:** coordinator\n\n## Diario del 2026-11-26'),
             (76, DISPATCH, "> [!NOTE]\n\n## Passo sull'host da fare prima del pin"),
         ]), [
             f'issue #316 report by {DISPATCH}: ## Riepilogo del 2026-11-25',
             f'issue #76 supervisor comment by {SUP}: ## Diario del 2026-11-26',
-            f'issue #76 coordinator comment by {COORD}: ## Diario del 2026-11-26',
             # Any other comment of the dispatcher, its alerts, is a comment as before.
             f"issue #76 comment by {DISPATCH}: ## Passo sull'host da fare prima del pin",
         ])
@@ -1054,48 +1055,61 @@ class RoutineTest(unittest.TestCase):
         ]), [
             f'issue #316 comment by {CLAUDE}: ## Riepilogo del 2026-11-25',
             f'issue #316 operator comment by {OPERATOR}: ## Riepilogo del 2026-11-25',
-            f'issue #316 coordinator comment by {COORD}: ## Riepilogo del 2026-11-25',
             f'issue #316 comment by {DISPATCH}: ## Riepilogo del 2026-11-25',
         ])
 
     def test_without_its_role_app_the_supervisor_is_no_role(self):
         # It signs with its agent's app, which the agents' turns share: a comment as before.
         trust = self.trust(supervisor_app=False)
-        self.assertEqual(trust.roles, {COORD: 'coordinator'})
+        self.assertEqual(trust.roles, {})
         self.assertEqual(self.news(trust, [(76, SUP, '## Diario del 2026-11-26')]),
                          [f'issue #76 comment by {SUP}: ## Diario del 2026-11-26'])
         self.assertEqual(watch.Trust({OPERATOR}, WRITERS, 'agent:ready').roles, {})
 
 
 def previous_trust():
-    """The trust of the watch before #648: the coordinator admits, but is not trusted."""
-    trust = roles_trust()
-    trust.apps = trust.apps - {COORD}
-    return trust
+    """The trust of the watch without ``[apps.control-plane]``: its app is not trusted."""
+    return roles_trust()
 
 
 class TrustChangeTest(unittest.TestCase):
-    """A state written with other trusted authors (#648): by the version before the coordinator's
-    app was trusted, which did not record them, or before ``[roles.coordinator]``."""
+    """A state written with other trusted authors (#648): by a version that did not record them,
+    or before the app of the control plane was declared with ``[apps.control-plane]`` (#937).
+    The coordinator's app, the case of #648, left with the coordinator role (#963)."""
 
     def upgrade(self, h, versioned):
-        """Run the watch again on the state of ``h`` with the coordinator trusted: the state as
-        the previous version wrote it (no ``authors``), or as this one did with other authors."""
+        """Run the watch again on the state of ``h`` with the control plane trusted: the state
+        as a previous version wrote it (no ``authors``), or as this one did with other authors."""
         state = json.loads(h.path.read_text())
         if not versioned:
             del state['authors']
         h.path.write_text(json.dumps(state))
         self.assertTrue(watch.valid_state(state))
-        h.trust = roles_trust()
+        h.trust = roles_trust(CP)
         h.out.clear()
 
-    def test_an_open_issue_of_the_coordinator_becomes_trusted(self):
+    def test_the_coordinators_app_no_longer_trusted_is_read_again(self):
+        # #963: a state written while the coordinator's app was trusted records other authors.
+        h = Harness(self, trust=roles_trust())
+        h.run(timeout=1)
+        state = json.loads(h.path.read_text())
+        state['authors'] = sorted({*state['authors'], COORD})
+        h.path.write_text(json.dumps(state))
+        h.gh.authors[620] = (COORD, False)
+        h.gh.comment(801, 620, COORD, '/devloop retry')
+        h.out.clear()
+        self.assertEqual(h.run(timeout=1)[0], 3)
+        self.assertEqual(h.err, [])
+        self.assertEqual(json.loads(h.path.read_text())['authors'], h.trust.authors)
+        self.assertNotIn(COORD, h.trust.authors)
+
+    def test_an_open_issue_of_the_control_plane_becomes_trusted(self):
         for versioned in (False, True):
             with self.subTest(versioned=versioned):
                 h = Harness(self, trust=previous_trust())
-                h.gh.add_issue(620, author=COORD, labels=('agent:needs-supervisor',),
+                h.gh.add_issue(620, author=CP, labels=('agent:needs-supervisor',),
                                title=TEXT[0])
-                h.gh.add_pr(11, author=COORD, labels=())
+                h.gh.add_pr(11, author=CP, labels=())
                 h.run(timeout=1)
                 saved = json.loads(h.path.read_text())
                 self.assertFalse(saved['issues']['620']['trusted'])
@@ -1110,41 +1124,41 @@ class TrustChangeTest(unittest.TestCase):
                 # From then on it is followed as a trusted one.
                 h.out.clear()
                 h.gh.set_labels(620, 'agent:ready')
-                h.gh.comment(801, 620, COORD, '/devloop recheck')
+                h.gh.comment(801, 620, CP, '/devloop recheck')
                 self.assertEqual(h.run(timeout=1)[0], 0)
                 self.assertEqual(h.lines(), [
                     'issue #620 labels +agent:ready -agent:needs-supervisor',
-                    f'issue #620 coordinator comment by {COORD}: /devloop recheck'])
+                    f'issue #620 control-plane comment by {CP}: /devloop recheck'])
 
-    def test_a_closed_issue_of_the_coordinator_is_read_again(self):
+    def test_a_closed_issue_of_the_control_plane_is_read_again(self):
         for versioned in (False, True):
             with self.subTest(versioned=versioned):
                 h = Harness(self, trust=previous_trust())
                 h.run(timeout=1)
                 # Closed before the baseline: an operator's comment caches it as external.
-                h.gh.authors[620] = (COORD, False)
+                h.gh.authors[620] = (CP, False)
                 h.gh.comment(801, 620, OPERATOR, 'ok')
                 self.assertEqual(h.run(timeout=1)[0], 3)
                 self.assertEqual(json.loads(h.path.read_text())['closed']['620'],
                                  watch.EXTERNAL)
                 self.upgrade(h, versioned)
-                h.gh.comment(802, 620, COORD, '/devloop retry')
+                h.gh.comment(802, 620, CP, '/devloop retry')
                 self.assertEqual(h.run(timeout=1)[0], 0)
                 self.assertEqual(h.lines(),
-                                 [f'issue #620 coordinator comment by {COORD}: /devloop retry'])
+                                 [f'issue #620 control-plane comment by {CP}: /devloop retry'])
                 self.assertEqual(json.loads(h.path.read_text())['closed']['620'], 'issue')
 
     def test_an_issue_closed_in_the_round_of_the_change_is_read_again(self):
         h = Harness(self, trust=previous_trust())
-        h.gh.add_issue(620, author=COORD)
+        h.gh.add_issue(620, author=CP)
         h.run(timeout=1)
         self.upgrade(h, versioned=False)
         del h.gh.issues[620]
-        h.gh.authors[620] = (COORD, False)
-        h.gh.comment(801, 620, COORD, '/devloop retry')
+        h.gh.authors[620] = (CP, False)
+        h.gh.comment(801, 620, CP, '/devloop retry')
         self.assertEqual(h.run(timeout=1)[0], 0)
         self.assertEqual(h.lines(),
-                         [f'issue #620 coordinator comment by {COORD}: /devloop retry'])
+                         [f'issue #620 control-plane comment by {CP}: /devloop retry'])
 
     def test_an_admitted_issue_closed_in_the_round_of_the_change_is_read_again(self):
         # Admitted under the previous trust and closed during the upgrade: not cached as external,
@@ -1152,7 +1166,7 @@ class TrustChangeTest(unittest.TestCase):
         for versioned in (False, True):
             with self.subTest(versioned=versioned):
                 h = Harness(self, trust=previous_trust())
-                h.gh.add_issue(620, author=COORD, labels=('agent:ready',))
+                h.gh.add_issue(620, author=CP, labels=('agent:ready',))
                 h.gh.events[620] = [{'label': 'agent:ready', 'by': OPERATOR,
                                      'at': '2026-11-16T09:00:00Z'}]
                 h.run(timeout=1)
@@ -1160,17 +1174,17 @@ class TrustChangeTest(unittest.TestCase):
                 self.upgrade(h, versioned)
                 del h.gh.issues[620]
                 h.gh.states[620] = {'state': 'CLOSED', 'stateReason': 'COMPLETED'}
-                h.gh.authors[620] = (COORD, False)
+                h.gh.authors[620] = (CP, False)
                 self.assertEqual(h.run(timeout=1)[0], 0)
                 self.assertEqual(h.lines(), ['issue #620 closed (completed)'])
                 self.assertNotIn('620', json.loads(h.path.read_text())['closed'])
                 h.out.clear()
                 h.gh.events[620].append({'label': 'agent:ready', 'by': STRANGER,
                                          'at': '2026-11-16T10:00:00Z'})
-                h.gh.comment(801, 620, COORD, '/devloop retry')
+                h.gh.comment(801, 620, CP, '/devloop retry')
                 self.assertEqual(h.run(timeout=1)[0], 0)
                 self.assertEqual(h.lines(),
-                                 [f'issue #620 coordinator comment by {COORD}: /devloop retry'])
+                                 [f'issue #620 control-plane comment by {CP}: /devloop retry'])
                 self.assertEqual(json.loads(h.path.read_text())['closed']['620'], 'issue')
 
     def test_the_same_authors_keep_what_was_read(self):
@@ -1246,9 +1260,10 @@ class OrphanTest(unittest.TestCase):
         gh.linked = {9: [{'number': 23, 'author': STRANGER}]}
         self.assertEqual(w.round(), [ORPHAN])
 
-    def test_with_the_coordinator_it_reads_no_comment_of_the_prerequisite(self):
+    def test_with_the_roles_it_reads_no_comment_of_the_prerequisite(self):
         # The coordinator's authorization (#607) made it no orphan; it left with the role
-        # (#962): the prerequisite's comments and text are not read.
+        # (#962), and so did its identity (#963): the prerequisite's comments and text are not
+        # read.
         h = self.harness(trust=roles_trust())
         gh = h.gh
         w = h.watcher(Clock())

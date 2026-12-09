@@ -791,44 +791,19 @@ With `[roles].supervisor` set and a GitHub App for that agent in `[apps]`, or wi
 issues and sets their priority with its own identity (#178): `agent:ready`, the `priority:*`
 labels and those in `priority_labels` count also when the supervisor's app added them, but
 **only on issues opened by a user in `trusted_users` or by one of devloop's apps** (the agents',
-the dispatcher's, the supervisor's and, with `[roles.coordinator]`, the coordinator's). On an issue opened by anyone else only a trusted user's label counts, as
+the dispatcher's and the supervisor's). On an issue opened by anyone else only a trusted user's label counts, as
 in [AGENTS.md](../../AGENTS.md) ("Contenuti di autori non fidati").
 
-With `[roles.coordinator]` ([The coordinator](#the-coordinator)) the coordinator's `agent:ready`
-and priority labels count on the same issues as the supervisor's (#595); its dependency and
-implementer labels never do, nor its `/devloop agent implementer` (ADR 0012, D8 (a)): the
-dispatcher removes its `impl:` label and ignores its command; the same for its `rev:` labels and
-its `/devloop agent reviewers`. The supervisor chooses the implementer and the reviewers of an
-issue where its labels count, with the labels or with the commands, never those of a PR, which
-only the trusted users choose
-([Choose who works on an issue or a PR](#choose-who-works-on-an-issue-or-a-pr)). The issues the coordinator opens are devloop's: the supervisor and
-the coordinator may queue them. One exception holds them for the operator: when the
-[readiness check](#readiness-check-before-implementation) of an issue the coordinator opened
-declares the trust policy touched (`trust_policy` other than `none`, or not declared) and the
-latest `agent:ready` is not a trusted user's, the check fails with a gap of kind
-`operator_decision` and the issue goes to `agent:needs-operator` without starting. The operator
-admits it by adding `agent:ready` again in person: a new check runs, and the gap is gone. The
-rule holds for a passed check reused too: if the coordinator or the supervisor adds `agent:ready`
-again after the operator's, the passed check reads as failed with that gap, and the issue goes
-back to `agent:needs-operator` before the implementation.
+The supervisor chooses the implementer and the reviewers of an issue where its labels count,
+with the labels or with the commands, never those of a PR, which only the trusted users choose
+([Choose who works on an issue or a PR](#choose-who-works-on-an-issue-or-a-pr)).
 
-The operator's `/devloop approve` admits it too (#644), without the `agent:ready` in person, when
-all of these hold: the check declares `trust_policy: covered`; at least one `/devloop approve` on
-the issue counts by the rules of #483 ("Approval with `/devloop approve`" in
-[Changes to the trust policy](#changes-to-the-trust-policy): a trusted user in person, without
-the attribution header, after the latest change of the title or the body, not changed after the
-takeover); and the latest `agent:ready` is the coordinator's or the supervisor's, and on an issue
-the supervisor opened its reason holds for the current text, whoever added the label (#943). The
-approve is
-the operator's own decision on the text of that moment, and falls with any change of it: only
-the moment of the start is left to the roles, which the operator can still stop
-(`/devloop hold`, or removing the label). A `covered` that rests only on an ADR or on the body
-of the issue, without a `/devloop approve`, stays as above: the admission is the operator's. An
-`uncovered` issue stays not ready, and point 3 of the rule and `operator_only_paths` stay the
-operator's at the merge. An approve written after the block changes the hash of the request, so
-the check runs again and admits the issue. Without
-a readiness check (`preflight` not set) nothing would say whether such an issue touches the trust
-policy, so on the coordinator's issues only the trusted users' labels count.
+The coordinator's labels and issues (#528, #595) left with the coordinator role (#963, step 5 of
+[ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione)):
+its `agent:ready` and priority labels no longer count, its app is no longer one of devloop's,
+and an issue it opened is an untrusted author's, which only a trusted user's `agent:ready`
+admits. The readiness check no longer holds its issues for the operator: the same gate holds on
+the issues the supervisor opens ([Authorization by the supervisor](#authorization-by-the-supervisor)).
 
 The issues the supervisor proposes wait without `agent:ready` for the operator, and their body
 often says so, unless the supervisor queues them itself, within the limits of
@@ -837,10 +812,10 @@ often says so, unless the supervisor queues them itself, within the limits of
 such a proposal is the operator's decision to queue it, on its title and body of that moment, as
 for any issue opened by others ([AGENTS.md](../../AGENTS.md)) (#883). The prompt of the
 [readiness check](#readiness-check-before-implementation) says, under "Who queued the issue", who
-added the latest `agent:ready` and with which role (a trusted user, the supervisor's identity, the
-coordinator's identity or anyone else), and its rules say that a trusted user's label satisfies
+added the latest `agent:ready` and with which role (a trusted user, the supervisor's identity or
+anyone else), and its rules say that a trusted user's label satisfies
 a sentence of the issue that asks to wait for the operator: the check no longer reports it as a
-gap. The supervisor's or the coordinator's `agent:ready` is not a decision of the operator, and
+gap. The supervisor's `agent:ready` is not a decision of the operator, and
 the prompt never presents it as one. No label decides anything else: the decisions reserved to the
 operator, the trust policy (the gates above, #595, #943, #644) and the ADRs still need their own
 decision, as before.
@@ -891,11 +866,26 @@ Its `agent:ready` on such an issue is its authorization, and devloop holds it to
 3. **The trust policy and the powers of a role stay the operator's** (#595). When the readiness
    check declares `trust_policy` other than `none` and the latest `agent:ready` is not a trusted
    user's, the check fails with a gap of kind `operator_decision` and the issue goes to
-   `agent:needs-operator` without starting, as for the coordinator's issues
-   ([Labels from the supervisor](#labels-from-the-supervisor)). The operator admits it with
-   `agent:ready` in person, or with a `/devloop approve` that counts on a check that declares
-   `trust_policy: covered` (#644): then the supervisor's `agent:ready` starts it, while its
-   reason holds.
+   `agent:needs-operator` without starting. The operator admits it by adding `agent:ready` again
+   in person: a new check runs, and the gap is gone. The rule holds for a passed check reused
+   too: if the supervisor adds `agent:ready` again after the operator's, the passed check reads
+   as failed with that gap, and the issue goes back to `agent:needs-operator` before the
+   implementation.
+
+   The operator's `/devloop approve` admits it too (#644), without the `agent:ready` in person,
+   when all of these hold: the check declares `trust_policy: covered`; at least one
+   `/devloop approve` on the issue counts by the rules of #483 ("Approval with `/devloop
+   approve`" in [Changes to the trust policy](#changes-to-the-trust-policy): a trusted user in
+   person, without the attribution header, after the latest change of the title or the body,
+   not changed after the takeover); the supervisor's reason holds for the current text, whoever
+   added the label; and the latest `agent:ready` is the supervisor's. The approve is the
+   operator's own decision on the text of that moment, and falls with any change of it: only the
+   moment of the start is left to the supervisor, which the operator can still stop
+   (`/devloop hold`, or removing the label). A `covered` that rests only on an ADR or on the
+   body of the issue, without a `/devloop approve`, stays as above: the admission is the
+   operator's. An `uncovered` issue stays not ready, and point 3 of the rule and
+   `operator_only_paths` stay the operator's at the merge. An approve written after the block
+   changes the hash of the request, so the check runs again and admits the issue.
 4. **10 authorizations per UTC day.** The start of the implementation counts the authorization
    in the [turn journal](protocol.md#turn-journal), once per issue and text: a start again, even
    on another day, counts nothing. `[delegations] max_authorizations_per_day` lowers the cap, and
@@ -2907,9 +2897,9 @@ user's (#528, #595, #611): `retry`, `rereview`, `recheck`, `fix`, `hold`, `relea
 `decide` and its reserved `merge`. Now, with the table on too, these commands of its identity
 count as anyone else's: on an escalation they are ignored and logged, never answered nor
 recorded, and so are the commands reserved to the operator (`approve`, `merge-budget`,
-`reconcile`) and any other. The `capacity` limits it granted before stop applying. What the other parts of step 5 remove
-still reads its identity: its labels ([Labels from the supervisor](#labels-from-the-supervisor)).
-Its `authorize` ([Authorization by the coordinator](#authorization-by-the-coordinator)) was
+`reconcile`) and any other. The `capacity` limits it granted before stop applying. Its labels,
+its issues as devloop's and its comments in the watch were removed with #963 ([Labels from the
+supervisor](#labels-from-the-supervisor)). Its `authorize` ([Authorization by the coordinator](#authorization-by-the-coordinator)) was
 removed with #962; its `finding` ([Closing findings as the
 coordinator](#closing-findings-as-the-coordinator)) and its substitute `vote` ([Conclave on a
 block](#conclave-on-a-block)) were removed with #965.
@@ -3444,8 +3434,8 @@ comment text are cut short and control characters removed. What it reports:
 | devloop review in the body of the native review of an agent with its own app (#325), from that app | `PR #N review by brushtyler-devloop-codex-agent[bot]: approve round 2 @abc1234` |
 | Native `APPROVED` or `CHANGES_REQUESTED` review of a trusted user | `PR #N review by brushtyler: APPROVED @abc1234` |
 | Comment of a trusted user or of a devloop app; one a trusted user wrote in person (no attribution header) is an `operator comment` | `issue #N operator comment by brushtyler: first line` |
-| An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The coordinator's wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
-| Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments), or the coordinator's, with `[roles.coordinator]` | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line`, `issue #N coordinator comment by brushtyler-devloop-coordinator[bot]: first line` |
+| An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The roles' wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
+| Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments). The `coordinator comment` left with the coordinator role (#963) | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line` |
 | Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
@@ -3454,15 +3444,15 @@ The [ledger](protocol.md#evidence-and-telemetry) records (`## devloop ledger`, o
 in Italian, whatever the [language](reference.md#language-of-the-texts) of the project today) are not
 reported: they are too frequent. Trust follows [AGENTS.md](../../AGENTS.md): an issue or PR counts if its author is in
 `trusted_users` or is one of devloop's apps (the `[apps]` logins of the agents and the
-dispatcher, and with `[roles.coordinator]` the [coordinator's](reference.md#the-coordinator-app),
-#648; not the [merger app](reference.md#the-merger-app), which only merges: its comments and the
-`review` records naming it are ignored). The coordinator's issues and comments, its `/devloop`
-commands included, are reported as the agents' are, its comments as `coordinator comment`
-(#682), but it writes no record of devloop's: a `review` record in its comment is reported as a
-plain `coordinator comment`. With `[apps.control-plane]` the same holds for the [app of the
-control plane](reference.md#the-control-plane-app) (#937), its comments as `control-plane
-comment`; it is never one of devloop's apps, so on its issues only a trusted user's
-`agent:ready` counts. The marks of the role apps and of the summary come from the author
+dispatcher; not the [merger app](reference.md#the-merger-app), which only merges: its comments and the
+`review` records naming it are ignored). The [coordinator's app](reference.md#the-coordinator-app),
+trusted with `[roles.coordinator]` until #963 (#648), left with the coordinator role: its
+issues, PRs and comments are an untrusted author's, and its `agent:ready` admits nothing. With
+`[apps.control-plane]` the [app of the
+control plane](reference.md#the-control-plane-app) (#937) is a trusted author: its issues and
+comments are reported as the agents' are, its comments as `control-plane
+comment`, but it writes no record of devloop's; it is never one of devloop's apps, so on its
+issues only a trusted user's `agent:ready` counts. The marks of the role apps and of the summary come from the author
 the watcher verifies, never from the text: the [wake-up of the
 roles](../../ops/README.md#10-coordinatore-facoltativo) skips each role's own comments, the other
 role's on `[run].alert_issue` (the issue of the diary) and the archives of the summary. Anyone else's issue or PR
@@ -3471,19 +3461,19 @@ content, and nothing after it. The exception is an issue that the dispatcher adm
 latest `agent:ready`, whether the label is still there or the dispatcher already replaced it with
 `agent:working`, was added by one of the logins whose `agent:ready` the dispatcher accepts on an
 issue of that author. A user in `trusted_users` always; on an issue of one of devloop's apps,
-the supervisor's identity and the coordinator's too. While so it is reported
+the supervisor's identity too. While so it is reported
 (`issue #N admitted with agent:ready by <login>`), its labels, closure and trusted comments, never
 its title. A later `agent:ready` added by anyone else ends the admission. The labeled events of an
 external issue are read when it is first seen and whenever its labels change, with its author
-when the label is the supervisor's or the coordinator's.
+when the label is the supervisor's.
 Labels, heads, CI and closures of a trusted issue or PR are
 reported whoever changed them; comments and reviews only when their author is trusted or a
 devloop app. A trusted comment on an issue or PR outside the open listings (closed before the
 baseline, say) is reported too: the watcher reads its author once and remembers it. On such an
 external issue the admission can change while it stays closed, so the watcher reads its latest
 `agent:ready` again in every round with a new trusted comment on it. The state records the
-trusted authors: when they change (`trusted_users`, `[roles.coordinator]` added or removed, or a
-state written before #648), the authors read for the objects outside the open listings are read
+trusted authors: when they change (`trusted_users`, `[apps.control-plane]` added or removed, or
+a state written before #648 or with the coordinator's app trusted, before #963), the authors read for the objects outside the open listings are read
 again, and an open issue or PR whose author has become trusted is reported once as `issue #N
 author now trusted [labels] title` (or `PR #N`, with its reviews), then followed as any trusted
 one.
