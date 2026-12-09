@@ -17032,8 +17032,8 @@ class RoleInstructionsTests(unittest.TestCase):
         local = self.clone / 'CLAUDE.local.md'
         lines = block.splitlines()
         with_import = '\n'.join(lines[:-1]) + (
-            '\n\nThe versioned instructions of the project, which Claude Code no longer loads\n'
-            'by itself once this file exists, stay in force:\n\n@AGENTS.md\n') + lines[-1] + '\n'
+            '\n\nThe instructions that Claude Code loaded before this file existed, and no\n'
+            'longer loads by itself, stay in force:\n\n@AGENTS.md\n') + lines[-1] + '\n'
         self.assertEqual(local.read_text(), with_import)
         self.assertIn('\n@AGENTS.md\n', local.read_text())
         # Codex reads AGENTS.md of the clone anyway: its global block has no import.
@@ -17060,6 +17060,60 @@ class RoleInstructionsTests(unittest.TestCase):
         (self.clone / 'AGENTS.md').unlink()
         self.install()
         self.assertEqual(local.read_text(), block)
+
+    def test_the_imports_keep_the_whole_chain_of_agents_md_claude_code_loaded(self):
+        # Claude Code reads by itself AGENTS.md and .claude/AGENTS.md of the working directory and
+        # of the directories above it, and stops once CLAUDE.local.md exists: the block imports
+        # those of every level without instructions of Claude Code, from the farthest one.
+        (self.clone / 'CLAUDE.md').unlink()
+        (self.clone / 'AGENTS.md').unlink()
+        (self.clone / '.claude').mkdir()
+        (self.clone / '.claude/AGENTS.md').write_text('# hidden AGENTS.md\n')
+        local = self.clone / 'CLAUDE.local.md'
+        block = self.text()
+        lines = block.splitlines()
+
+        def with_imports(*imports):
+            return '\n'.join(lines[:-1]) + (
+                '\n\nThe instructions that Claude Code loaded before this file existed, and no\n'
+                'longer loads by itself, stay in force:\n\n') + ''.join(
+                    f'@{path}\n' for path in imports) + lines[-1] + '\n'
+
+        self.install()
+        self.assertEqual(local.read_text(), with_imports('.claude/AGENTS.md'))
+        # An AGENTS.md of the directory above the clone, and one two levels up in .claude/.
+        (self.home / 'AGENTS.md').write_text('# above the clone\n')
+        (self.tmp / '.claude').mkdir()
+        (self.tmp / '.claude/AGENTS.md').write_text('# two levels up\n')
+        (self.clone / 'AGENTS.md').write_text('# versioned AGENTS.md\n')
+        self.install()
+        chain = ('../../.claude/AGENTS.md', '../AGENTS.md', 'AGENTS.md', '.claude/AGENTS.md')
+        self.assertEqual(local.read_text(), with_imports(*chain))
+        # Every import names a file that is there, from the directory of CLAUDE.local.md.
+        for path in chain:
+            self.assertTrue((self.clone / path).is_file(), path)
+        # A rerun changes nothing.
+        before = (local.stat().st_ino, local.stat().st_mtime_ns)
+        self.assertIn(f'  ok: {local}: ', self.install())
+        self.assertEqual((local.stat().st_ino, local.stat().st_mtime_ns), before)
+        # A level with instructions of Claude Code keeps them, and its AGENTS.md stays out; the
+        # other levels keep their imports. CLAUDE.local.md counts above the clone only.
+        for name in ('CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'):
+            with self.subTest(name=name):
+                path = self.home / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('# the user\n')
+                self.install()
+                self.assertEqual(local.read_text(), with_imports(chain[0], *chain[2:]))
+                path.unlink()
+        (self.clone / 'CLAUDE.md').write_text('# the project\n')
+        self.install()
+        self.assertEqual(local.read_text(), with_imports(*chain[:2]))
+        # The files of the chain stay as they were, and Codex gets the block without imports.
+        self.assertEqual((self.clone / '.claude/AGENTS.md').read_text(), '# hidden AGENTS.md\n')
+        self.assertEqual((self.home / 'AGENTS.md').read_text(), '# above the clone\n')
+        self.assertEqual((self.tmp / '.claude/AGENTS.md').read_text(), '# two levels up\n')
+        self.assertEqual((self.home / '.codex/AGENTS.md').read_text(), block)
 
     def test_the_setup_keeps_the_instructions_and_the_hooks_already_there(self):
         local = self.clone / 'CLAUDE.local.md'

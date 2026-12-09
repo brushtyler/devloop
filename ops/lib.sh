@@ -1759,13 +1759,49 @@ ensure_claude_folder_trust() {
 # rimette nel contesto dopo una compattazione, con il runbook.
 ROLE_INSTRUCTIONS_MODEL=host/role-instructions.md
 ROLE_COMPACT_MARK=devloop-role-compact
-# Le righe che il blocco di CLAUDE.local.md del clone aggiunge prima della sua riga di fine quando
-# il clone ha AGENTS.md e non CLAUDE.md: con CLAUDE.local.md Claude Code smette di leggere da sé
-# AGENTS.md, e l'import ve lo rimette (install_role_instructions).
-ROLE_AGENTS_IMPORT='The versioned instructions of the project, which Claude Code no longer loads
-by itself once this file exists, stay in force:
+# L'intestazione degli import che il blocco di CLAUDE.local.md del clone aggiunge prima della sua
+# riga di fine (role_agents_imports): con CLAUDE.local.md Claude Code smette di leggere da sé
+# AGENTS.md e .claude/AGENTS.md, e gli import ve li rimettono (install_role_instructions).
+ROLE_AGENTS_IMPORT='The instructions that Claude Code loaded before this file existed, and no
+longer loads by itself, stay in force:'
 
-@AGENTS.md'
+# role_agents_imports DIR (#949): gli import (`@PERCORSO`, uno per riga, relativi a DIR, dal
+# livello più lontano a DIR) degli AGENTS.md e .claude/AGENTS.md che Claude Code legge da sé nella
+# directory di lavoro DIR e nelle sue superiori, fino alla radice, quando non trova le istruzioni
+# sue (CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md) e che smette di leggere quando il setup crea
+# DIR/CLAUDE.local.md. Si importano quelli di ogni livello senza CLAUDE.md né .claude/CLAUDE.md
+# (né, sopra DIR, CLAUDE.local.md; quello di DIR è del setup): così nessuna istruzione che la CLI
+# caricava prima esce dal contesto, sia che legga AGENTS.md livello per livello sia che lo legga
+# solo quando nell'intera catena non c'è nessun CLAUDE.md. Il percorso è relativo (`@AGENTS.md`,
+# `@../.claude/AGENTS.md`) e quindi senza i nomi delle directory, né i loro spazi; DIR si risolve
+# nel percorso reale, come la directory di lavoro della CLI. Nulla se non c'è nulla da importare.
+role_agents_imports() {
+    local level up='' name skip imports=''
+    level=$(realpath -m -- "$1")
+    while :; do
+        skip=0
+        for name in CLAUDE.md .claude/CLAUDE.md; do
+            if [ -e "${level%/}/$name" ] || [ -L "${level%/}/$name" ]; then
+                skip=1
+            fi
+        done
+        if [ -n "$up" ] && { [ -e "${level%/}/CLAUDE.local.md" ] \
+                || [ -L "${level%/}/CLAUDE.local.md" ]; }; then
+            skip=1
+        fi
+        if [ "$skip" = 0 ]; then
+            for name in .claude/AGENTS.md AGENTS.md; do
+                if [ -e "${level%/}/$name" ] || [ -L "${level%/}/$name" ]; then
+                    imports="@$up$name"$'\n'$imports
+                fi
+            done
+        fi
+        [ "$level" != / ] || break
+        level=$(dirname -- "$level")
+        up+=../
+    done
+    printf '%s' "$imports"
+}
 
 # role_instructions_text ROLE DIR RUNBOOK (#949): il blocco delle istruzioni persistenti del ruolo
 # ROLE del progetto di REPO, dal modello ROLE_INSTRUCTIONS_MODEL, con la sua directory di lavoro
@@ -1957,9 +1993,9 @@ _role_instructions_put() {
 #   directory di lavoro DIR (il clone), escluso da git con DIR/.git/info/exclude: CLAUDE.md e
 #   AGENTS.md versionati restano come sono; e in HOME/.claude/settings.json l'hook SessionStart con
 #   matcher compact che rimette nel contesto INSTRUCTIONS e RUNBOOK dopo una compattazione. Claude
-#   Code legge da sé AGENTS.md della directory solo se non trova CLAUDE.md né CLAUDE.local.md: se
-#   DIR ha AGENTS.md e non CLAUDE.md (né .claude/CLAUDE.md), il blocco di CLAUDE.local.md lo importa
-#   (ROLE_AGENTS_IMPORT), perché le istruzioni del progetto restino nel contesto;
+#   Code legge da sé AGENTS.md e .claude/AGENTS.md di DIR e delle superiori solo se non trova
+#   CLAUDE.md né CLAUDE.local.md: il blocco di CLAUDE.local.md li importa (role_agents_imports,
+#   dopo ROLE_AGENTS_IMPORT), perché le istruzioni che la CLI caricava restino nel contesto;
 # - Codex: lo stesso blocco in HOME/.codex/AGENTS.md, le istruzioni globali della CLI, che si
 #   aggiungono a quelle del progetto: nella directory di lavoro Codex legge un solo file
 #   (AGENTS.md, versionato). Codex non ha un hook di questo tipo: basta il blocco.
@@ -1970,14 +2006,10 @@ install_role_instructions() {
     text=$(role_instructions_text "$role" "$dir" "$runbook") \
         || die "non riesco a comporre $ROLE_INSTRUCTIONS_MODEL"
     if [ -d "$dir" ] || [ "$DRY_RUN" = 1 ]; then
-        local claude_text=$text name
-        if [ -e "$dir/AGENTS.md" ] || [ -L "$dir/AGENTS.md" ]; then
-            claude_text=${text%$'\n'*}$'\n\n'$ROLE_AGENTS_IMPORT$'\n'${text##*$'\n'}
-            for name in CLAUDE.md .claude/CLAUDE.md; do
-                if [ -e "$dir/$name" ] || [ -L "$dir/$name" ]; then
-                    claude_text=$text
-                fi
-            done
+        local claude_text=$text imports
+        imports=$(role_agents_imports "$dir")
+        if [ -n "$imports" ]; then
+            claude_text=${text%$'\n'*}$'\n\n'$ROLE_AGENTS_IMPORT$'\n\n'$imports$'\n'${text##*$'\n'}
         fi
         _role_instructions_put block "$dir/CLAUDE.local.md" "$key" "$claude_text" "$user" \
             "il blocco delle istruzioni persistenti di $key per Claude Code"
