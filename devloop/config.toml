@@ -381,10 +381,15 @@ enabled = false
 # merger's app, only when every condition holds on sha (its head, approved by the quorum with no
 # trust_policy, no open finding, CI green, an advisory review ok or dubbi, no host_step, no path of
 # the trust rule nor of the delegations, under docs/adr/ only added lines that link a comment of
-# a trusted user); it needs review_policy.advisory_reviewer. max_merges_per_day may only lower
-# the cap of the code (5 per UTC day, a cap of its own outside max_grants_per_day);
-# `/devloop merge-budget <N> <reason>` of a trusted user on [report] issue adds N for that day.
-# merge_trust_paths may only add paths to the trust rule of the code.
+# a trusted user); it needs review_policy.advisory_reviewer. The cap of the code is 10 per UTC
+# day, one for every merge of the supervisor, outside max_grants_per_day. Under the rule of the
+# caps of ADR 0013 (issue #941) max_merges_per_day lowers it with no expiry; only the operator
+# raises it, in the local overlay alone, up to 30 (3 times the default) and with
+# max_merges_per_day_until, a day (2026-12-12) or an instant in UTC (2026-12-12T18:00Z) at most
+# 7 days ahead; at the expiry the cap is 10 again, with no restart. `/devloop merge-budget <N>
+# <until> <reason>` of a trusted user on [report] issue adds N per day until that expiry, at most
+# 7 days ahead, and never takes the cap beyond 30. merge_trust_paths may only add paths to the
+# trust rule of the code.
 [delegations]
 rounds = false
 retry_own_prs = false

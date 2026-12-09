@@ -25,6 +25,11 @@ is shown as no longer in force, until someone closes it.
 With #845 ``active`` also joins the holds, the capacity limits and the rounds granted that
 ``github_measures.read`` finds on GitHub (``OBSERVED``): their why and their end come from their
 own record, the registry completes them, and their state is known only when GitHub was read.
+With #941 it also joins the raises of a cap in the overlay in force (``raise:<key>``, ADR 0013,
+point 1): their value and their end come from the configuration, and they leave the list at
+their expiry, when the cap is the default again. The extensions of the cap of the delegated
+merges granted with ``/devloop merge-budget`` are a family of ``OBSERVED``
+(``merge-budget:<comment>``), in force with the rules of the cap of a tick.
 
 The end is a date (``YYYY-MM-DD``, the last day, in UTC, or ``YYYY-MM-DDTHH:MMZ``), a condition
 devloop verifies (#846, ``CONDITION``), or a condition written in words ("until the merge of #N").
@@ -61,6 +66,7 @@ from pathlib import Path
 from .i18n import ENGLISH, Catalog
 from .pin import held, merge_known
 from .rest import _root_file, operator_pause
+from .supervision import until_text
 
 REGISTRY = 'measures.json'
 LOCK_FILE = 'measures.lock'
@@ -95,14 +101,24 @@ BUILTIN = {
 }
 # The measures devloop reads on GitHub (#845, ``github_measures.read``), one key per measure: a
 # PR in ``agent:merge-hold`` (``merge-hold:<PR>``), a temporary capacity limit in force
-# (``capacity:<key>``), the n-th review round granted to an open PR (``grant-round:<PR>.<n>``).
+# (``capacity:<key>``), the n-th review round granted to an open PR (``grant-round:<PR>.<n>``),
+# an extension of the cap of the delegated merges in force (``merge-budget:<comment>``, #941).
 # Their what and how they are removed are known, as for ``BUILTIN``; their why and their end
 # come from the record each already writes, or from the registry.
 OBSERVED = {
     'merge-hold': re.compile(r'merge-hold:([0-9]{1,9})'),
     'capacity': re.compile(r'capacity:([a-z][a-z0-9_]{0,30})'),
     'grant-round': re.compile(r'grant-round:([0-9]{1,9})\.([0-9]{1,4})'),
+    # #941: an extension of the cap of the delegated merges in force, granted with ``/devloop
+    # merge-budget``, by the id of the comment of its command, with its value and its end.
+    'merge-budget': re.compile(r'merge-budget:([0-9]{1,20})'),
 }
+# The raises of a cap in the overlay (#941, ADR 0013, point 1): ``raise:<key>`` while the cap
+# ``<key>`` of ``[delegations]`` is above the default of the code, until its expiry. devloop reads
+# them from the configuration (``DelegationPolicy.raises``): their value, their default and
+# their end are known, their why only from the registry.
+RAISE = 'raise'
+RAISED = re.compile(r'raise:([a-z][a-z0-9_]{0,30})')
 # The stop of a role by the operator (#753): ``<rest_dir>/<role>.stopped``, a file of root.
 STOPPED_LINE = re.compile(r'([0-9]{1,12}) fermato ?([^\n]*)\n?')
 # The copies of the overlay the host command saves (#753): ``config.local.toml.role-<UTC>-
@@ -124,6 +140,13 @@ TEXTS = Catalog(
                           'key replaces it, turning its delegation off revokes it'),
         'what_grant-round': 'one more review round granted to PR #{number} (grant-round {n})',
         'undo_grant-round': 'it leaves the list when PR #{number} is closed',
+        'what_merge-budget': ('an extension of the daily cap of the delegated merges{value} '
+                              '(`/devloop merge-budget`)'),
+        'undo_merge-budget': 'it ends by itself at its expiry, with no restart',
+        'what_raise': ('the cap `{setting}` raised to {value} (default {default}) in the local '
+                       'overlay'),
+        'undo_raise': ('it ends by itself at its expiry, with no restart; removing the raise and '
+                       '`{setting}_until` from the overlay ends it earlier'),
         'heading': '### Temporary measures in force',
         'intro': ('Recorded with `devloop measure add`, or by the devloop command of the host; '
                   'they stay until the operator removes them: an end that is past only brings a '
@@ -167,6 +190,13 @@ TEXTS = Catalog(
         'what_grant-round': ('un round di review in più concesso alla PR #{number} '
                              '(grant-round {n})'),
         'undo_grant-round': "esce dall'elenco alla chiusura della PR #{number}",
+        'what_merge-budget': ('un\'estensione del tetto giornaliero dei merge delegati{value} '
+                              '(`/devloop merge-budget`)'),
+        'undo_merge-budget': 'finisce da sé alla sua scadenza, senza riavvio',
+        'what_raise': ("il tetto `{setting}` alzato a {value} (default {default}) nell'overlay "
+                       'locale'),
+        'undo_raise': ('finisce da sé alla sua scadenza, senza riavvio; togliere dall\'overlay '
+                       "l'aumento e `{setting}_until` lo finisce prima"),
         'heading': '### Misure temporanee attive',
         'intro': ("Registrate con `devloop measure add`, o dal comando devloop dell'host; "
                   "restano finché l'operatore non le toglie: una fine passata porta solo un "
@@ -258,8 +288,20 @@ def family(key):
     if not OBSERVED[name].fullmatch(key):
         raise MeasureError(f'{key}: a measure of {name} has the key '
                            + {'merge-hold': 'merge-hold:<PR>', 'capacity': 'capacity:<key>',
-                              'grant-round': 'grant-round:<PR>.<n>'}[name])
+                              'grant-round': 'grant-round:<PR>.<n>',
+                              'merge-budget': 'merge-budget:<comment>'}[name])
     return name
+
+
+def raised(key):
+    """The cap of a raise ``raise:<key>`` (#941), or None for another key. A key ``raise:``
+    without the name of a cap is a ``MeasureError``."""
+    if key.split(':', 1)[0] != RAISE or ':' not in key:
+        return None
+    match = RAISED.fullmatch(key)
+    if match is None:
+        raise MeasureError(f'{key}: a raise of a cap has the key raise:<key>')
+    return match.group(1)
 
 
 class Registry:
@@ -326,15 +368,15 @@ class Registry:
             fields['reason'] = check_text(reason, 'reason')
         if until is not None:
             fields['until'], fields['until_at'] = parse_until(until)
-        known = key in BUILTIN or family(key) is not None
+        known = key in BUILTIN or family(key) is not None or raised(key) is not None
         if key in BUILTIN:
             if what is not None or undo is not None:
                 raise MeasureError(f'{key} is a measure of the devloop command of the host: '
                                    'its what and how it is removed are known')
         elif known:
             if what is not None or undo is not None:
-                raise MeasureError(f'{key} is a measure devloop reads on GitHub: its what and '
-                                   'how it is removed are known')
+                raise MeasureError(f'{key} is a measure devloop reads on GitHub or in the '
+                                   'configuration: its what and how it is removed are known')
         else:
             if what is not None:
                 fields['what'] = check_text(what, 'what')
@@ -409,6 +451,8 @@ class Measure:
     # ``UNVERIFIED``), and why it is not verified (a key of ``TEXTS``: ``note_<note>``).
     condition: str | None = None
     note: str | None = None
+    # A raise of a cap (#941): the default of the code it goes back to at its end.
+    default: int | None = None
 
     def past(self, now):
         """Whether its end is a date already past."""
@@ -432,13 +476,18 @@ class Measure:
         """The text ``kind`` (``what`` or ``undo``) of a measure of ``OBSERVED``, in Markdown;
         None for another key."""
         name = self.key.split(':', 1)[0]
+        if name == RAISE and RAISED.fullmatch(self.key):
+            return TEXTS.texts(language)(f'{kind}_{RAISE}', setting=self.key.split(':', 1)[1],
+                                         value=self.value, default=self.default)
         match = OBSERVED[name].fullmatch(self.key) if name in OBSERVED else None
         if match is None:
             return None
         fields = {'merge-hold': lambda: {'number': match.group(1)},
                   'capacity': lambda: {'setting': match.group(1),
                                        'value': '' if self.value is None else f' = {self.value}'},
-                  'grant-round': lambda: {'number': match.group(1), 'n': match.group(2)}}[name]()
+                  'grant-round': lambda: {'number': match.group(1), 'n': match.group(2)},
+                  'merge-budget': lambda: {
+                      'value': '' if self.value is None else f' +{self.value}'}}[name]()
         return TEXTS.texts(language)(f'{kind}_{name}', **fields)
 
     def what_text(self, language=ENGLISH, markdown=False):
@@ -497,7 +546,7 @@ def effective(cfg, state_dir):
     return found, known
 
 
-def active(cfg, state_dir, entries=None, observed=None):
+def active(cfg, state_dir, entries=None, observed=None, now=None):
     """The measures to show, oldest first: those of the registry (``entries``, default: read from
     ``state_dir``) and those devloop sees in force without a record. A measure devloop sees in
     force starts when its state says, not when its record was written: completing its why and its
@@ -508,11 +557,22 @@ def active(cfg, state_dir, entries=None, observed=None):
     and the families it could read; None when GitHub was not read. The why and the end their
     own record gives come first, those of the registry complete them. A record of a family read
     whose measure is no longer on GitHub is no longer in force; of a family not read, its state
-    is not known."""
+    is not known.
+
+    The raises of a cap in the overlay in force at ``now`` (#941, default: the current time,
+    ``DelegationPolicy.raises``) are read from ``cfg``, as a family always read: with their
+    value, their default and their end; their why only from the registry."""
     if entries is None:
         entries = Registry(state_dir).entries()
     found, known = effective(cfg, state_dir)
     seen, families = observed if observed is not None else ({}, set())
+    now = time.time() if now is None else now
+    in_force = getattr(getattr(cfg, 'delegations', None), 'raises', None)
+    raises = {f'{RAISE}:{key}': raise_ for key, raise_
+              in (in_force(now) if in_force is not None else {}).items()}
+    seen = {**seen, **{key: {'until': until_text(until), 'value': value}
+                       for key, (value, _, until) in raises.items()}}
+    families = families | {RAISE}
     measures = []
     for key, record in entries.items():
         until, until_at = _str(record.get('until')), _int(record.get('until_at'))
@@ -542,6 +602,9 @@ def active(cfg, state_dir, entries=None, observed=None):
                                     reason=obs.get('reason'), until=until, until_at=until_at,
                                     what=None, undo=None, registered=False, in_force=True,
                                     value=obs.get('value')))
+    for m in measures:
+        if m.key in raises:
+            m.default = raises[m.key][1]
     return sorted(measures, key=lambda m: (m.since or 0, m.key))
 
 

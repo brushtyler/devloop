@@ -245,16 +245,26 @@ only, while the coordinator's limits stay within the caps of the code (#611,
 <reason>`, when every condition of the delegation holds; it needs
 `review_policy.advisory_reviewer`. A PR that creates a file under `docs/adr/`, a new ADR, is
 never a delegated merge, whatever links its blocks carry: approving an ADR stays the operator's
-(#886, ADR 0013, point 1b). `max_merges_per_day` (default 5) may only lower the cap of the
-code, `MAX_DELEGATED_MERGES` in `devloop/supervision.py`: a cap of its own, outside
-`max_grants_per_day`, that `/devloop merge-budget` of a trusted user on `[report] issue` raises
-for one UTC day. `merge_trust_paths` (a list of paths, files or directories ending in `/`,
+(#886, ADR 0013, point 1b). `max_merges_per_day` (default 10) is the cap of the code,
+`MAX_DELEGATED_MERGES` in `devloop/supervision.py`: a cap of its own for every merge of the
+supervisor, outside `max_grants_per_day`, under the rule of the caps of ADR 0013 (#941,
+[guide](guide.md#delegated-merge)). A value from 0 to 10 lowers it, with no expiry; a value
+from 11 to 30 (3 times the default) raises it and needs `max_merges_per_day_until`, its expiry,
+a TOML date and time with its offset or a day (`2026-12-12`, the last one, in UTC), or the same
+as a string (`2026-12-12T18:00Z`), at most 7 days after the configuration is loaded. At the
+expiry the cap is 10 again, with no restart; an expiry already past still loads. A raise is the
+operator's, in the local overlay only: `max_merges_per_day_until` in the installation's
+`config.toml` is refused, and the project file has no `[delegations]`. `/devloop merge-budget
+<N> <until> <reason>` of a trusted user on `[report] issue` adds `N` until its expiry, at most 7
+days after the command, and never takes the cap in force beyond 30. `merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
 `devloop/supervision.py`, whose paths a delegated merge never touches. A value that is not a
 whole number from 0 (from 1 for the `capacity_` keys) to its cap, a `rounds`, `retry_own_prs`,
 `budget`, `capacity` or `merge` that is not a boolean, a `merge_trust_paths` that is not a list
 of paths, `capacity` on without `[report] issue`, `merge` on without
-`review_policy.advisory_reviewer`, or an unknown key, stops devloop at startup.
+`review_policy.advisory_reviewer`, a raise of `max_merges_per_day` that breaks the rule of the
+caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
+configuration stays.
 `[review_policy]` sets the
 [review level](#review-level-and-policy-receipt): `default_level` (1 or 2, default 1), the level
 `label` (default `reviews:2`), `sensitive_paths` and `sensitive_path_lists`; changing any of them,

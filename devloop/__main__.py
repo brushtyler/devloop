@@ -1017,7 +1017,7 @@ def measure_lines(cfg, state, now=None, gh=None):
     observed = (None if gh is None else
                 github_measures.read(cfg, gh, watch.Trust.from_config(cfg), now, log=log))
     try:
-        found = measures.active(cfg, state, observed=observed)
+        found = measures.active(cfg, state, observed=observed, now=now)
     except measures.MeasureError as exc:
         return [f'measures: {exc}']
     measures.verify(found, measures.pending_in(state),

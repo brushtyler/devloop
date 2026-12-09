@@ -16,9 +16,10 @@ from unittest import mock
 
 import devloop.__main__ as cli
 from devloop import measures, notify, pin, report, rest
-from devloop.config import NotifyPolicy, ReportPolicy, RunPolicy
+from devloop.config import DelegationPolicy, NotifyPolicy, ReportPolicy, RunPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.measures import MeasureError, Registry
+from devloop.supervision import until_text
 
 from helpers import devloop_project
 from test_devloop import FakeGH, FakeRunner, FakeWS
@@ -619,6 +620,77 @@ class StatusTest(Case):
             cli.main(['status'])
         (line,) = [line for line in lines if line.startswith('measure ')]
         self.assertIn('until: pr-merged:7 (the merge of PR #7: not met yet)', line)
+
+
+class RaiseTest(Case):
+    """#941, ADR 0013, point 1: a cap raised in the overlay is a measure, with its end, while it
+    is in force, in ``devloop status`` and in the summary; at its expiry it leaves the list."""
+
+    def raised(self, until):
+        return dataclasses.replace(self.cfg, delegations=DelegationPolicy(
+            merge=True, max_merges_per_day=20, max_merges_per_day_until=until))
+
+    def test_the_raise_in_force_and_its_end_with_the_simulated_clock(self):
+        until = epoch('2026-12-05T18:00:00Z')
+        cfg = self.raised(until)
+        (m,) = measures.active(cfg, self.state, now=epoch('2026-12-03T10:00:00Z'))
+        self.assertEqual((m.key, m.value, m.default, m.until, m.until_at, m.in_force),
+                         ('raise:max_merges_per_day', 20, 10, '2026-12-05T18:00Z', until, True))
+        (line,) = measures.status_lines([m], epoch('2026-12-03T10:00:00Z'))
+        self.assertIn('measure raise:max_merges_per_day: the cap max_merges_per_day raised to 20 '
+                      '(default 10) in the local overlay, since unknown; why: to complete; '
+                      'until: 2026-12-05T18:00Z; removed with: it ends by itself at its expiry',
+                      line)
+        text = measures.markdown([m], 'Italian', epoch('2026-12-03T10:00:00Z'))
+        self.assertIn("| il tetto `max_merges_per_day` alzato a 20 (default 10) nell'overlay "
+                      'locale | — | *da completare* | 2026-12-05T18:00Z | finisce da sé alla sua '
+                      'scadenza, senza riavvio', text)
+        # At the expiry it leaves the list: the cap is the default again.
+        self.assertEqual(measures.active(cfg, self.state, now=until), [])
+        self.assertEqual(measures.active(self.cfg, self.state, now=until - 1), [])
+
+    def test_its_why_from_the_registry(self):
+        until = epoch('2026-12-05T18:00:00Z')
+        self.registry.add('raise:max_merges_per_day', reason='molte PR di documentazione')
+        with self.assertRaisesRegex(MeasureError, 'its what and how it is removed are known'):
+            self.registry.add('raise:max_merges_per_day', what='x')
+        with self.assertRaisesRegex(MeasureError, 'raise:<key>'):
+            self.registry.add('raise:max-merges', reason='x')
+        (m,) = measures.active(self.raised(until), self.state, now=until - 60)
+        self.assertEqual((m.reason, m.until, m.in_force), ('molte PR di documentazione',
+                                                          '2026-12-05T18:00Z', True))
+        (m,) = measures.active(self.raised(until), self.state, now=until)
+        self.assertIs(m.in_force, False)  # its record stays until it is closed
+
+    def test_status_and_the_summary_show_the_raise_in_force(self):
+        until = time.time() + 2 * 86400
+        cfg = dataclasses.replace(self.raised(until), report=ReportPolicy(issue=ISSUE))
+        dispatcher = Dispatcher(cfg, FakeGH(), FakeWS(), FakeRunner(), log=lambda m: None)
+        lines = []
+        with mock.patch.object(cli, 'build', return_value=(cfg, self.state, dispatcher)), \
+                mock.patch.object(cli, 'log', lines.append):
+            cli.main(['status'])
+        (line,) = [line for line in lines if line.startswith('measure ')]
+        self.assertIn('measure raise:max_merges_per_day: the cap max_merges_per_day raised to 20',
+                      line)
+        # Its end to the second, as the cap goes back (#941).
+        self.assertIn(f'until: {until_text(until)};', line)
+        gh = ReportGH(self.clock)
+        simulated_day(gh)
+        publisher = report.build(cfg, gh, TRUST, self.state, log=lambda line: None)
+        publisher._clock = self.clock
+        publisher.publish()
+        self.assertIn('### Misure temporanee attive', gh.body)
+        self.assertIn(f"alzato a 20 (default 10) nell'overlay locale | — | *da completare* | "
+                      f'{until_text(until)} |', gh.body)
+        # Expired: neither shows it.
+        expired = dataclasses.replace(cfg, delegations=dataclasses.replace(
+            cfg.delegations, max_merges_per_day_until=time.time() - 1))
+        lines = []
+        with mock.patch.object(cli, 'build', return_value=(expired, self.state, dispatcher)), \
+                mock.patch.object(cli, 'log', lines.append):
+            cli.main(['status'])
+        self.assertEqual([line for line in lines if line.startswith('measure ')], [])
 
 
 if __name__ == '__main__':

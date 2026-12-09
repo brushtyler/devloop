@@ -2655,27 +2655,54 @@ supervisor writes a new one once the cause is gone. A `/devloop merge` from a tr
 answered as not applicable (the operator merges by hand); from anyone else, an agent's app
 included, it is ignored and only logged; on an escalation to the supervisor it is refused.
 
-**Daily cap.** At most **5** delegated merges per UTC day (`MAX_DELEGATED_MERGES` in
-`devloop/supervision.py`; `[delegations] max_merges_per_day` may only lower it). It is a cap of
-its own: delegated merges do not take the common daily cap of the grants (`max_grants_per_day`,
-3, for rounds, budget and capacity), a deliberate exception decided by the operator. The cap is
-checked and the merge recorded in the [turn journal](protocol.md#turn-journal) in one step,
-before the merge: without a journal that can be read no delegated merge runs. A trusted user, and
-only a trusted user, extends the cap of the current UTC day with a comment on `[report] issue`
+**Daily cap.** At most **10** delegated merges per UTC day, one cap for every merge of the
+supervisor (`MAX_DELEGATED_MERGES` in `devloop/supervision.py`, ADR 0013, point 1b). It is a cap
+of its own: delegated merges do not take the common daily cap of the grants
+(`max_grants_per_day`, 3, for rounds, budget and capacity), a deliberate exception decided by the
+operator. The cap is checked and the merge recorded in the [turn journal](protocol.md#turn-journal)
+in one step, before the merge: without a journal that can be read no delegated merge runs.
+
+**The rule of the caps (#941, ADR 0013, point 1).** The cap is a constant of the code.
+`[delegations] max_merges_per_day` lowers it, with no expiry. Only the operator raises it, in the
+local overlay, never in the installation's configuration nor in the project file, with an
+**expiry required, at most 7 days ahead**, and up to **3 times the default** (30):
+
+```toml
+[delegations]
+max_merges_per_day = 20
+max_merges_per_day_until = 2026-12-12T18:00:00Z   # or a day, 2026-12-12 (the last one), in UTC
+```
+
+A raise with no expiry, an expiry more than 7 days ahead, a value above 30, or an expiry with no
+raise is a configuration error, with the rule in the message. At the expiry the cap is 10 again
+by itself, with no restart: devloop compares the expiry with the clock at each merge. An expiry
+already past still loads. While the raise is in force, `devloop status` and today's summary
+show it among the [temporary measures](#temporary-measures), with its end.
+
+A trusted user, and only a trusted user, extends the cap with a comment on `[report] issue`
 whose first line is
 
 ```text
-/devloop merge-budget <N> <reason>
+/devloop merge-budget <N> <until> <reason>
 ```
 
-with `N` from 1 to 20 and a reason. The commands of the same day add up; the next day the cap is
-the configured one again. The dispatcher answers each one at the next tick with a `supervision`
-record on that issue, `granted` with `N`, the day and the cap of the day, or `refused`: from the
-supervisor's identity, with the delegation off, malformed, or written on a day that is over. The
-command of an app other than the supervisor's is ignored and only logged. When `[report] issue`
-cannot be read, the cap of the configuration applies, never more. The
+with `N` from 1 to 20, a required expiry `<until>`, a day `YYYY-MM-DD` (the last one) or an
+instant `YYYY-MM-DDTHH:MMZ`, in UTC, at most 7 days after the command, and a reason. The
+extension adds `N` to the cap of every UTC day from the command until its expiry; the extensions
+in force add up, and at the expiry of each the cap goes back by its `N`, with no restart. The cap
+in force with every extension never goes beyond 3 times the default (30), the raise of the
+overlay included. The dispatcher answers each command at the next tick with a `supervision`
+record on that issue, `granted` with `N`, the expiry and the cap with it, or `refused` with why:
+from the supervisor's identity, with the delegation off, malformed, with no expiry, an expiry
+past or more than 7 days after the command, or a cap that would go beyond 30. An extension
+recorded before #941, with no expiry, counted only on its UTC day, and never counts again (the
+[operator's decision](https://github.com/brushtyler/devloop/issues/941#issuecomment-7533866736)).
+The command of an app other than the supervisor's is ignored and only logged. When `[report]
+issue` cannot be read, the cap of the configuration applies, never more. The
 [daily summary](#daily-summary) lists every delegated merge with its reason, and every extension
-with its author and reason.
+with its author, its reason and its expiry. Every extension in force, also on the days after its
+command, is among the [temporary measures](#temporary-measures) of `devloop status` and of the
+summary, `merge-budget:<comment>`, with the merges it adds and its end, until its expiry.
 
 **Revocation.** `merge = false` revokes the delegation from the next tick: a command waiting is
 refused as not applicable.
@@ -3942,7 +3969,7 @@ All the measures of this registry are the operator's, and their notices go to th
 step on the host is in [ops/host/migrate.md, "Le misure temporanee
 (#838)"](../../ops/host/migrate.md#le-misure-temporanee-838).
 
-**The measures read on GitHub (#845).** Three more measures keep their own state and records, and
+**The measures read on GitHub (#845).** Four more measures keep their own state and records, and
 `devloop status` and today's summary read them on GitHub, with the dispatcher's client, beside
 those of the registry; only the records the dispatcher signed count:
 
@@ -3951,6 +3978,7 @@ those of the registry; only the records the dispatcher signed count:
 | A PR held with `/devloop hold`: its merge, its new reviews and its fixes (#877) | `merge-hold:<PR>` | the open PR has `agent:merge-hold`: `/devloop release` or removing the label takes it out | the latest `hold` record of the PR, when it is a hold; a label added by hand has none |
 | A temporary capacity limit | `capacity:<key>` | a tick plans with it: the latest grant of the key, until its end, with its delegation on and within the caps, the rules of the tick | the `supervision` record of the grant on `[report] issue`, its end included |
 | A review round granted with `/devloop grant-round` | `grant-round:<PR>.<n>` | the PR is open, also once the round is used: closing the PR takes it out | the `supervision` record of the grant |
+| An extension of the cap of the delegated merges granted with `/devloop merge-budget` (#941) | `merge-budget:<comment>`, the id of the comment of the command | the cap of a tick counts it: from its command until its expiry, or only on its UTC day for one recorded before #941, the rules of the tick | the `supervision` record of the grant on `[report] issue`: the merges it adds per day and its expiry |
 
 What their records do not give, the end of a hold or of a round for one, shows *to complete*:
 `devloop measure add <key> --reason "<why>" --until "<end>"` completes it, without `--what` and
@@ -3958,9 +3986,18 @@ What their records do not give, the end of a hold or of a round for one, shows *
 one whose measure is no longer on GitHub shows *no longer in force* until `devloop measure close
 <key>`. They are informative only: the registry grants and revokes nothing, and a hold, a capacity
 limit and a round keep their own rules, expiries, caps and grants. `devloop measure list` and
-`devloop measure check` do not read these three on GitHub: they show and tell only the records of
+`devloop measure check` do not read these four on GitHub: they show and tell only the records of
 the registry, with their state not known (`measure check` reads only the PRs of the ends
 `pr-merged:<PR>`).
+
+**The raises of a cap (#941).** A cap the operator raised in the overlay under the
+[rule of the caps](#delegated-merge) (`[delegations] max_merges_per_day` with
+`max_merges_per_day_until`) is a measure too, `raise:<key>` (`raise:max_merges_per_day`), that
+`devloop status`, `devloop measure list` and today's summary read from the configuration: the cap
+raised, its default, and its end, the expiry. It leaves the list at the expiry, when the cap is
+the default again, with nothing to remove. Its why is only in the registry: `devloop measure add
+raise:max_merges_per_day --reason "<why>"` writes it; a record whose raise has expired shows *no
+longer in force* until `devloop measure close`.
 
 ### The maintenance of the host
 
@@ -4099,7 +4136,7 @@ and writes nothing without `--publish`. The summary lists:
   every `/devloop merge` the dispatcher answered that day, merged or refused, with its author and
   the first line of its reason (which starts with the sha) and, once merged, how many of the
   day's cap it took; and every `/devloop merge-budget`, with its author, its reason and, once
-  granted, the delegated merges it adds and the cap of its day;
+  granted, the delegated merges it adds per day, its expiry and the cap with it;
 - the reserved merges of the coordinator (#529,
   [The reserved merge of the coordinator](#the-reserved-merge-of-the-coordinator)), in a table
   of their own with the same columns: every `/devloop merge` of the coordinator's identity the

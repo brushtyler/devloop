@@ -33,7 +33,9 @@ not know in ``unavailable_patterns``, #763, which change the policy version too;
 ``agent_user.turn_helper`` of #742, none by default; the ``integrity`` of #820, nothing added
 to the built-in rules by default; the ``reuse_local_tests`` of #863, on by default; the
 ``ci.final_workflow`` of #882, none by default; the ``refusal_patterns`` of the agents, #777,
-the message of codex's safety filter by default). A change of the project's own
+the message of codex's safety filter by default; the ``max_merges_per_day`` of #941, 10 by
+default instead of 5, and its ``max_merges_per_day_until``, none by default). A change of the
+project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
 which change the policy version too; the entries ``ops/`` and ``docs/devloop/roles/`` of

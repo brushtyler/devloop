@@ -236,7 +236,7 @@ class RegistryTests(StateCase):
         lines = []
         observed = github_measures.read(merge.AUTO, Broken(), ambient(merge.AUTO), 0,
                                         log=lines.append)
-        self.assertEqual(observed, ({}, {'capacity'}))
+        self.assertEqual(observed, ({}, {'capacity', 'merge-budget'}))
         self.assertIn('the holds and the rounds granted on the open PRs cannot be read', lines[0])
         (found,) = measures.active(merge.AUTO, self.state, observed=observed)
         self.assertIsNone(found.in_force)
@@ -258,6 +258,31 @@ class SummaryTests(StateCase):
         self.assertIn('| il merge, le nuove review e le correzioni della PR #12 trattenuti '
                       '(`/devloop hold`) | 2026-12-03T09:00Z '
                       '| GHSA | *da completare* |', gh.body)
+
+    def test_the_summary_shows_an_extension_of_merge_budget_until_its_expiry(self):
+        # #941, acceptance 4: an extension granted on a day before is in the summary of the
+        # days after, with its value and its end, until its expiry.
+        # The summary reads the measures at the current time: the grant is of yesterday.
+        cfg = dataclasses.replace(merge.CFG, report=ReportPolicy(issue=900))
+        now = time.time()
+        since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 86400))
+        until = time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime(now + 2 * 86400))
+        clock = Clock(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)))
+        gh = ReportGH(clock)
+        gh.add(900, DISPATCHER_LOGIN, markdown.render_supervision(
+            {'command': 'merge-budget', 'by': 'brushtyler', 'comment': 4242, 'outcome': 'granted',
+             'reason': 'Molte PR.', 'value': 2, 'day': since[:10], 'since': since,
+             'until': until, 'cap': 12}, 'testo'), since)
+        publisher = report.build(cfg, gh, TRUST, self.state, log=lambda line: None)
+        publisher._clock = clock
+        publisher.publish()
+        self.assertIn("| un'estensione del tetto giornaliero dei merge delegati +2 (`/devloop "
+                      f'merge-budget`) | {since[:16]}Z | Molte PR. | {until} | finisce da sé '
+                      'alla sua scadenza, senza riavvio |', gh.body)
+        # At its expiry it is no longer in force: out of the list.
+        observed = github_measures.read(cfg, gh, TRUST, now + 3 * 86400)
+        self.assertEqual(observed[0], {})
+        self.assertIn('merge-budget', observed[1])
 
     def test_github_that_fails_leaves_the_measures_of_the_state_dir(self):
         cfg = dataclasses.replace(merge.CFG, report=ReportPolicy(issue=900))
