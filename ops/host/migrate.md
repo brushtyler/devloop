@@ -3235,6 +3235,125 @@ spento, #751): le tabelle non si rimettono, e la copia dell'overlay del passo 3 
 ricreano: il ruolo è ritirato e la sua app cancellata. Riportarli, con `setup-coordinator.sh` dal
 checkout della versione di prima, è una decisione dell'operatore.
 
+## Il riavvio periodico delle sessioni dei ruoli (#950)
+
+Una sessione lunga di un ruolo compatta il suo contesto molte volte (#949). Con #950 l'operatore
+può farla riavviare una volta al giorno, **spento per default**: il parametro `ROLE_RESTART_HOUR`
+di `<parametri>`, un'ora UTC da 0 a 23, accende il timer di root
+`devloop-role-restart@<progetto>.timer`, che a quell'ora esegue `devloop --project <progetto> role
+restart`. Il comando riavvia solo le sessioni aperte dei ruoli a riposo (lo stato `riposo` con il
+lock della sveglia tenuto), rinvia al giorno dopo un ruolo occupato o con uno stato incerto, non
+riavvia nulla durante la manutenzione, la pausa, né un ruolo spento o fermato dall'operatore, e
+un ruolo che non scrive il primo battito non si riprova: l'unità resta `failed` con cosa fare
+([ops/README.md](../README.md#10-coordinatore-facoltativo), "Il riavvio periodico delle sessioni
+dei ruoli"). Servono:
+
+- il comando `devloop` nuovo, con `role restart` (versione 3 di `host/devloop-command`), da
+  `setup-devloop.sh`;
+- `setup-supervisor.sh` dal checkout nuovo, che con `ROLE_RESTART_HOUR` vuoto non installa nulla
+  del riavvio e lo dice; acceso, installa le unità template `devloop-role-restart@.service` e
+  `.timer` in `SYSTEMD_DIR`, una volta per host, le drop-in del progetto
+  `SYSTEMD_DIR/devloop-role-restart@<progetto>.service.d/project.conf` (il comando) e
+  `SYSTEMD_DIR/devloop-role-restart@<progetto>.timer.d/project.conf` (l'ora), e abilita e avvia
+  il timer.
+
+Il passo dell'agent dell'host installa il comando con il riavvio **spento**: l'accensione è
+dell'operatore, più sotto. Nessuna chiave nuova dell'overlay né del file del progetto, nessun
+sudoers e nessuna ACL nuovi; un parametro nuovo di `<parametri>`, vuoto per default, che
+`apply-params.sh` non applica (accende un timer: si applica con `setup-supervisor.sh`). Il codice
+di devloop non cambia: devloop mergia la PR di #950 come le altre, ma non fa il pin automatico di
+quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 5.
+
+### Comandi
+
+Come root, con `sudo` dall'utente dell'operatore (quello che possiede `ROLES_CHECKOUT`, se non è
+di root), dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #950), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **il riavvio spento**: `grep '^ROLE_RESTART_HOUR=' <parametri>` non deve dare righe, o solo
+   `ROLE_RESTART_HOUR=` vuoto. Con un'ora ci si ferma e si chiede all'operatore: l'accensione è
+   sua, e l'agent dell'host non scrive né toglie il parametro;
+
+2. **la manutenzione**: `devloop --project <progetto> maintenance start "Il riavvio periodico delle
+   sessioni dei ruoli (#950)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+3. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`devloop-shared-version: 3`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri, e una riga `ATTENZIONE: … ha la versione N, più recente …` che il
+   checkout non è il più nuovo dell'host: in entrambi i casi ci si ferma e si chiede
+   all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+4. **il supervisore**, prima con `--dry-run`: la riga nuova è `ok: riavvio periodico delle
+   sessioni dei ruoli spento (ROLE_RESTART_HOUR vuoto, il default; …)`, e nessuna azione su
+   `devloop-role-restart`. Il coordinatore: nessuno, il ruolo è tolto ([Il coordinatore tolto
+   (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938)) e `setup-coordinator.sh` non si riesegue:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+5. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+6. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nel passo *Riavvio
+   periodico delle sessioni dei ruoli* la riga `ok: riavvio periodico spento (ROLE_RESTART_HOUR
+   vuoto, il default)`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+7. **la prova reale del comando, che non riavvia nulla**, ancora con la manutenzione aperta:
+   `devloop --project <progetto> role status`, poi `devloop --project <progetto> role restart
+   --operator-uid 0`, che deve uscire con 0 e la riga `role restart: il progetto <progetto> è in
+   manutenzione (…): nessuna sessione dei ruoli si riavvia`, poi di nuovo `role status`, che deve
+   dire le stesse sessioni aperte di prima. Senza la manutenzione il comando riavvierebbe le
+   sessioni a riposo: si esegue solo durante la manutenzione, e altrimenti ci si ferma e si chiede
+   all'operatore;
+
+8. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`.
+
+### L'accensione, dell'operatore
+
+L'operatore la decide e la esegue, per ogni progetto in cui la vuole, dopo i passi qui sopra:
+
+1. sceglie l'ora UTC, lontana dal riepilogo giornaliero e dal controllo giornaliero dei ruoli a
+   riposo (`REST_DAILY_CHECK`), e scrive `ROLE_RESTART_HOUR=<ora>` in `<parametri>`;
+2. esegue `setup-supervisor.sh --params <parametri> --dry-run`, che deve avere come azioni nuove le
+   due unità template, le due drop-in (con `After=<SERVICE_NAME>.service`, `role restart
+   --operator-uid <uid>` e `OnCalendar=*-*-* <ora>:00:00 UTC`), `systemctl daemon-reload` e
+   `systemctl enable --now devloop-role-restart@<progetto>.timer`; poi lo esegue senza
+   `--dry-run`;
+3. verifica: nessun `ERRORE` di `check-host.sh --params <parametri> --no-apps`, e nel passo
+   *Riavvio periodico delle sessioni dei ruoli* le righe `ok: … coincide con …` delle due unità e
+   delle due drop-in, `ok: devloop-role-restart@<progetto>.timer è abilitato` e `… è attivo`;
+   `systemctl list-timers 'devloop-role-restart@*'` dice il prossimo tentativo all'ora scelta.
+   Dopo il primo tentativo, `journalctl -u devloop-role-restart@<progetto>` ha la riga `role
+   restart: progetto <progetto>, sessioni riavviate: …; rinviate a domani: …`, `systemctl
+   is-failed devloop-role-restart@<progetto>.service` non dice `failed`, `devloop --project
+   <progetto> role status` dice le sessioni aperte, e il watchdog dei ruoli non avvisa.
+
+**Lo spegnimento**: `ROLE_RESTART_HOUR` di nuovo vuoto in `<parametri>`, poi
+`setup-supervisor.sh --params <parametri>`, che esegue `systemctl disable --now
+devloop-role-restart@<progetto>.timer`; le sessioni restano come sono.
+
+**Rollback**: lo spegnimento qui sopra, poi, come root, la rimozione delle drop-in
+`SYSTEMD_DIR/devloop-role-restart@<progetto>.service.d/` e `.timer.d/` e, quando nessun progetto
+dell'host le usa più, delle unità `SYSTEMD_DIR/devloop-role-restart@.service` e `.timer`, e
+`systemctl daemon-reload`; il comando `devloop` di prima con `setup-devloop.sh` dal checkout della
+versione di prima e `--replace-newer` ([Le versioni dei file condivisi
+dell'host](#le-versioni-dei-file-condivisi-dellhost-916)), e il pin della versione di prima.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

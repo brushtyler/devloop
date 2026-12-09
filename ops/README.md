@@ -205,6 +205,10 @@ sorveglia ciascuno e cosa fa all'avvio:
 - **il riavvio dell'host** (#926): l'unità `devloop-role-boot@<progetto>` riapre le sessioni dei
   ruoli accesi dopo il servizio, salvo la pausa, la manutenzione e un ruolo fermato dall'operatore
   (passo 10, "Le sessioni dei ruoli all'avvio dell'host");
+- **il riavvio periodico** (#950, spento per default): con `ROLE_RESTART_HOUR` l'unità
+  `devloop-role-restart@<progetto>` riavvia una volta al giorno le sole sessioni dei ruoli a
+  riposo, e rinvia al giorno dopo un ruolo occupato (passo 10, "Il riavvio periodico delle
+  sessioni dei ruoli");
 - **la manutenzione dell'host** (#705): un passo sull'host si apre con `devloop --project
   <progetto> maintenance start "<sezioni>"` e si chiude con `maintenance end`; nel frattempo
   `devloop run` non fa tick, `devloop pin` si rifiuta e i ruoli aspettano in manutenzione (passo
@@ -245,7 +249,8 @@ devloop --project <progetto> role enable coordinator [--cli codex --model gpt-6.
 
 `role boot` non è dell'operatore: lo esegue l'unità `devloop-role-boot@<progetto>` all'avvio
 dell'host, per riaprire le sessioni dei ruoli accesi (#926, passo 10, "Le sessioni dei ruoli
-all'avvio dell'host").
+all'avvio dell'host"). Neanche `role restart`: lo esegue l'unità `devloop-role-restart@<progetto>`,
+solo con `ROLE_RESTART_HOUR` (#950, passo 10, "Il riavvio periodico delle sessioni dei ruoli").
 
 ### Preparare una CLI per un ruolo
 
@@ -490,6 +495,11 @@ ops/
     devloop-role-boot@.service  unità template di root delle sessioni dei ruoli all'avvio
                              dell'host, una istanza per progetto: devloop role boot (#926)
     role-boot-project.conf   drop-in di un progetto per l'istanza delle sessioni all'avvio
+    devloop-role-restart@.service, devloop-role-restart@.timer  unità template di root del
+                             riavvio periodico delle sessioni dei ruoli, una istanza per
+                             progetto, spento per default: devloop role restart (#950)
+    role-restart-project.conf, role-restart-timer-project.conf  drop-in di un progetto per il
+                             servizio e per il timer (l'ora ROLE_RESTART_HOUR) del riavvio
     devloop.service          unità systemd (con segnaposto @NOME@)
     devloop@.service         unità template, per più progetti sullo stesso host (PROJECT)
     devloop-project.conf     drop-in di un progetto per devloop@<progetto> (con segnaposto)
@@ -889,8 +899,9 @@ progetto ha anche il nome del servizio (`SERVICE_NAME`), la casella fra i ruoli
 manutenzione (`MAINTENANCE_TIMEOUT`) e l'attesa delle conferme dei ruoli
 (`MAINTENANCE_ACK_TIMEOUT`), e per i ruoli spenti (`pause --roles-off`, #748) gli utenti dei ruoli
 (`SUPERVISOR_USER`, `COORDINATOR_USER`), la copia di root dei parametri (`WATCHDOG_OPS_DIR`) e il
-checkout dell'operatore (`ROLES_CHECKOUT`), che usano anche `role` (#753) e `role boot`, le
-sessioni dei ruoli all'avvio dell'host (#926); ogni altro sottocomando è di devloop. Durante la
+checkout dell'operatore (`ROLES_CHECKOUT`), che usano anche `role` (#753), `role boot`, le
+sessioni dei ruoli all'avvio dell'host (#926), e `role restart`, il loro riavvio periodico (#950);
+ogni altro sottocomando è di devloop. Durante la
 manutenzione il suo `pin` passa a devloop l'inizio della manutenzione: è il pin del passo
 sull'host, l'unico che devloop accetta finché la manutenzione c'è.
 
@@ -1746,6 +1757,45 @@ il servizio del progetto, ed esegue `devloop --project <progetto> role boot`. Il
 
 `check-host.sh` verifica l'unità, la drop-in e che l'istanza sia abilitata. Su un host già attivo:
 [host/migrate.md](host/migrate.md#le-sessioni-dei-ruoli-allavvio-dellhost-926).
+
+**Il riavvio periodico delle sessioni dei ruoli** (#950), **spento per default**. Una sessione
+lunga compatta il suo contesto molte volte (#949); l'operatore può farla riavviare una volta al
+giorno, scrivendo in `params.env` `ROLE_RESTART_HOUR`, un'ora UTC da 0 a 23, e rieseguendo
+`setup-supervisor.sh`, che installa le unità template
+`ops/host/devloop-role-restart@.service` e `.timer`, una volta per host, le drop-in del progetto
+per il servizio (`ops/host/role-restart-project.conf`, il comando) e per il timer
+(`ops/host/role-restart-timer-project.conf`, l'ora), e abilita e avvia il timer
+`devloop-role-restart@<progetto>.timer`; con `ROLE_RESTART_HOUR` di nuovo vuoto lo spegne
+(`systemctl disable --now`). Il timer esegue, a quell'ora, `devloop --project <progetto> role
+restart`, che:
+
+- prende il lock dell'host di `role boot` (gli avvii restano uno per volta), poi il lock del
+  riavvio del progetto (`/run/devloop-role-restart-<progetto>.lock`), che tiene fino alla
+  riapertura delle sessioni: `pause`, `maintenance start`, `role stop` e `role disable` lo
+  prendono prima di scrivere il loro blocco, e se un riavvio è in corso aspettano che finisca (al
+  più 900 secondi, poi si rifiutano senza modifiche). Non riavvia nulla durante la manutenzione o
+  la pausa (anche con i ruoli spenti), né un ruolo spento nell'overlay (`role disable`) o fermato
+  con `role stop`, né una sessione chiusa: riavvia solo una sessione esistente;
+- riavvia una sessione solo **a riposo**, il punto sicuro provato da uno stato verificabile: lo
+  stato `riposo` in `rest/<ruolo>` con il lock della sua sveglia tenuto. Lo ricontrolla dopo aver
+  fermato (`SIGSTOP`) i processi attribuibili alla sessione, fra cui la sveglia: fermi fino alla
+  chiusura, non escono dal riposo fra il controllo e la chiusura. Un ruolo occupato, o con uno
+  stato incerto (un altro stato, il lock non tenuto, `[roles.<ruolo>]` senza la CLI leggibile, un
+  processo della sua CLI fuori dalla sessione senza la sessione da cui viene), o che si è svegliato
+  prima di essere fermato, **si rinvia al tentativo del giorno dopo**, senza chiudere la sessione
+  (i processi fermati ripartono);
+- chiude la sessione e termina i soli processi attribuibili (quelli della sessione e quelli della
+  sua CLI venuti da lei, come `role switch`), poi la riapre con `ops/host/start-role.sh` di
+  `ROLES_CHECKOUT` e i parametri della copia di root, come `role boot`, aspettando il primo battito;
+  senza un checkout utilizzabile non chiude nulla;
+- se il ruolo non scrive il primo battito, **non riprova**: dice cosa fare ed esce con 2, l'unità
+  resta `failed` (`journalctl -u devloop-role-restart@<progetto>`) e il watchdog dei ruoli segnala
+  il ruolo fermo. La sessione nuova riparte da "At startup" del suo runbook: le caselle e lo stato
+  su GitHub.
+
+`check-host.sh` verifica che, spento, il timer non sia abilitato e, acceso, le unità, le due
+drop-in e il timer abilitato e attivo. L'installazione e l'accensione:
+[host/migrate.md](host/migrate.md#il-riavvio-periodico-delle-sessioni-dei-ruoli-950).
 
 **La manutenzione dell'host** (#705). Durante un passo sull'host (le sezioni di
 [host/migrate.md](host/migrate.md)) i ruoli vedrebbero il servizio fermo o fallito senza sapere che

@@ -440,9 +440,8 @@ was removed and applied again, if a comment starting with the attribution header
 identity allowed to write devloop records, came after the check (another escalation, or
 anything that may be one, marker or not; the dispatcher's [ledger records](#evidence-and-telemetry),
 such as the turn of a recheck, and its [supervision traces](#supervision-trace), such as the
-answer to a command that does not apply, its `recheck` and (#483) `approve` answers and (#722)
-its `authorize` records of a `/devloop authorize`, so that a text the coordinator changes and
-authorizes again is checked again, do not count, nor, since #468,
+answer to a command that does not apply, and its `recheck` and (#483) `approve` answers do not
+count, nor, since #468,
 a comment of the supervisor's identity that carries neither a `notice` nor a `preflight`
 marker), or if the attribution is uncertain. A comment from
 anyone else, header or not, never touches the attribution. A label already present when the
@@ -847,44 +846,26 @@ supervisor's `/devloop retry` waits for the blocks it adds. Its key does not bin
 
 ## Authorization by the coordinator
 
-With `[roles.coordinator]` (#607,
-[Authorization by the coordinator](guide.md#authorization-by-the-coordinator)), the `authorize`
-action records each `/devloop authorize [priority:<p>]` of an issue once (planned for the issues
-in `agent:needs-coordinator`, for the ready ones whose `agent:ready` is the supervisor's and, since
-#656, for any open issue where the coordinator's identity wrote one, whatever its labels, found
-in the threads of the open issues at the first snapshot of the process, then among the comments
-written since the previous snapshot, and again at each snapshot until recorded): a dispatcher comment
-("Work authorized by the coordinator", or "`/devloop authorize` refused"; in Italian "Lavoro
-autorizzato dal coordinatore", "`/devloop authorize` rifiutato") ending with an
-`authorize` marker, with `comment` (the id of the command), `by` and `at` (its author and time),
-`priority` (`high`, `normal`, `low`, or empty without one) and `outcome`:
+Removed with the coordinator role (#962,
+[Authorization by the coordinator](guide.md#authorization-by-the-coordinator)). The `authorize`
+action, which recorded the coordinator's `/devloop authorize [priority:<p>]` (#607) with a
+dispatcher comment ending with an `authorize` marker ("Work authorized by the coordinator", or
+"`/devloop authorize` refused"; in Italian "Lavoro autorizzato dal coordinatore",
+"`/devloop authorize` rifiutato"), and the label `agent:needs-coordinator` are gone: the
+dispatcher no longer plans the action, reads the command or writes the record, and `authorize`
+is no longer a kind of devloop record. A record already on an issue authorizes nothing; after a
+readiness check that blocked the issue it counts as any other text devloop may have published,
+and leaves the block to the operator ([readiness check records](#readiness-check-records)).
 
-- `authorized`, with `hash`: the SHA-256 of the issue's title and body
-  (`authorization.text_hash`) as the dispatcher reads them, when the command comes from the
-  coordinator's identity, its arguments are well formed, the issue was opened by a trusted user
-  or by a devloop app, and neither the title nor the body changed at or after the command
-  (GitHub's times have one-second granularity: a change in the same second counts as after);
-- `refused`, with `reason` and without `hash`, otherwise.
-
-The action reads the comments and the history again first, and leaves alone the commands
-recorded since the snapshot; once an authorization holds for the current text it removes
-`agent:needs-coordinator`. An `authorize` record counts only from the dispatcher's identity. The
-supervisor's `agent:ready` admits the issue only while the latest `authorized` record carries the
-hash of the current title and body, and neither changed at or after its `at`
-(`authorization.valid_authorization`): any change of the text voids it, even one restored
-afterwards. A command not recorded yet does not admit the issue: the action records it first,
-and the issue starts on a later tick. The same holds at every start of the implementation: a
-restart after a `basebroken` record (#459) that no authorization admits is the `unauthorized`
-action, with no slot and no readiness check, which moves the issue from `agent:working` to
-`agent:needs-coordinator`.
-
-Without `[roles.coordinator]` (#943) no `authorize` record is written, and on an issue the
-supervisor opened its `agent:ready` admits the issue only with a readiness check and with a
-comment of its identity written after the latest change of the title and the body, neither a
-record nor a `/devloop` command: its reason. The start of the implementation counts it, as a
-`supervisor_authorization` event of the [journal of the turns](#turn-journal), within its daily
-cap; the `unauthorized` action only removes `agent:working`. The refusal past the cap is a
-comment of the dispatcher with no marker ("Authorization of the supervisor refused", in Italian
+On an issue the supervisor opened (#943) its `agent:ready` admits the issue only with a readiness
+check and with a comment of its identity written after the latest change of the title and the
+body (`authorization.changed_since`; GitHub's times have one-second granularity: a change in the
+same second counts as after), neither a record nor a `/devloop` command: its reason. The start of
+the implementation counts it, as a `supervisor_authorization` event of the
+[journal of the turns](#turn-journal), within its daily cap. A restart after a `basebroken`
+record (#459) whose reason no longer holds is the `unauthorized` action, with no slot and no
+readiness check, which only removes `agent:working`. The refusal past the cap is a comment of
+the dispatcher with no marker ("Authorization of the supervisor refused", in Italian
 "Autorizzazione del supervisore rifiutata").
 
 ## Agent choice records
@@ -1721,8 +1702,8 @@ without the form it accepts ([Commands almost in their form](guide.md#commands-a
 stays for people: it
 decides who can start work with `agent:ready`, and it cannot contain bots. The only apps whose
 labels count are the supervisor's, on the issues described in
-[Labels from the supervisor](guide.md#labels-from-the-supervisor) (with `[roles.coordinator]`
-its `agent:ready` only on an issue the coordinator authorized, #607), and, with
+[Labels from the supervisor](guide.md#labels-from-the-supervisor) (on an issue it opened, its
+`agent:ready` only with its reason, #943), and, with
 `[roles.coordinator]` in the local overlay (#528, off by default), the coordinator's: only its
 `agent:ready` added again, and only on the issues opened by a trusted user or by a devloop app,
 never its priority, dependency or implementer labels
@@ -1933,7 +1914,7 @@ their format does not change. The journal is append-only, one JSON event per lin
   ([The reserved merge of the coordinator](guide.md#the-reserved-merge-of-the-coordinator)).
   devloop no longer writes it, and an event still in the journal counts against no cap.
 - `supervisor_authorization` (#943): an issue the supervisor opened and started with its own
-  `agent:ready`, without `[roles.coordinator]`, with the issue `number`, the `hash` of its title
+  `agent:ready`, with the issue `number`, the `hash` of its title
   and body (`authorization.text_hash`) and the supervisor's login (`by`). Written at the start
   of the implementation, after the readiness check, under the journal's lock in the same step
   as the check of the daily cap of the authorizations of the supervisor

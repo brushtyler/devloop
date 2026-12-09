@@ -59,7 +59,6 @@ Keep the existing error message when the project file is missing.
 | `agent:needs-operator` | Work stopped for an operator decision or escalation |
 | `agent:merge-hold` | Blocks automatic or delegated merge, and new reviews and fixes, until released ([Holding a merge](docs/devloop/guide.md#holding-a-merge)) |
 | `agent:needs-supervisor` | Non-critical escalation routed to the supervisor in `auto` mode ([Escalations to the supervisor](docs/devloop/guide.md#escalations-to-the-supervisor)) |
-| `agent:needs-coordinator` | Issue waiting for coordinator authorization ([The coordinator](docs/devloop/guide.md#the-coordinator)) |
 
 ### Commands
 

@@ -31,7 +31,7 @@ VERIFIED_ARCH=aarch64
 OPS_STATE_DIR=.devloop
 
 # I segnaposto @NOME@ che `render` sostituisce nei file dichiarativi (unità, sudoers).
-OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX ROLE_BOOT_UID'
+OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX ROLE_BOOT_UID ROLE_RESTART_HOUR'
 
 # I turni nelle unità systemd temporanee (ADR 0011, #742): la slice di tutti i turni dell'host,
 # in SYSTEMD_DIR, il suo cgroup, il prefisso delle unità del progetto (devloop-turn-<istanza>-) e
@@ -71,6 +71,12 @@ OPS_SENTINEL_UNITS='devloop-role-sentinel@.service devloop-role-sentinel-failed@
 # drop-in (host/role-boot-project.conf), abilitata e non avviata: parte all'avvio dell'host, dopo
 # il servizio del progetto, ed esegue `devloop --project <progetto> role boot`.
 OPS_ROLE_BOOT_UNITS='devloop-role-boot@.service'
+# Il riavvio periodico delle sessioni dei ruoli (#950), spento per default: con ROLE_RESTART_HOUR,
+# l'istanza devloop-role-restart@<progetto>, di root, con le sue unità template
+# (OPS_ROLE_RESTART_UNITS) e le drop-in del servizio (host/role-restart-project.conf) e del timer
+# (host/role-restart-timer-project.conf); il timer, abilitato e avviato, la esegue una volta al
+# giorno all'ora UTC ROLE_RESTART_HOUR: `devloop --project <progetto> role restart`.
+OPS_ROLE_RESTART_UNITS='devloop-role-restart@.service devloop-role-restart@.timer'
 
 # La casella fra supervisore e coordinatore (#543): sotto COORDINATION_DIR una directory di
 # messaggi per destinatario, ciascuna con la sua done/ per i messaggi letti. Tutte di root, del
@@ -1054,8 +1060,8 @@ name_re = re.compile(r"(?<![\w.@-])(" + alt(names) + r")(?![\w@-])") if names el
 key_re = re.compile(r"(?<![\w.-])([A-Za-z0-9][A-Za-z0-9-]*)\.\d{4}-\d{2}-\d{2}\.private-key\.pem\b")
 turn_re = re.compile(r"(?<![\w.@-])devloop-turn-(?:_default|[a-z0-9][a-z0-9-]*)-[0-9a-f]{12}(?![\w@-])")
 units = ("devloop-failed", "devloop-mailbox-prune", "devloop-maintenance", "devloop-role-boot",
-         "devloop-role-sentinel", "devloop-role-sentinel-failed", "devloop-role-watchdog",
-         "devloop-role-watchdog-failed", "devloop-role-watchdog-notify")
+         "devloop-role-restart", "devloop-role-sentinel", "devloop-role-sentinel-failed",
+         "devloop-role-watchdog", "devloop-role-watchdog-failed", "devloop-role-watchdog-notify")
 unit_re = re.compile(r"(?<![\w.@-])(" + "|".join(re.escape(u) for u in units)
                      + r")@[a-z0-9][a-z0-9-]*(?![\w@-])")
 def key(m):
@@ -1307,6 +1313,9 @@ ops_load_params() {
     # cui `devloop resume` riavvia, come root, le sessioni dei ruoli spenti con
     # ops/host/start-role.sh. Vuoto: resume non le riavvia, e dice il comando per farlo.
     : "${ROLES_CHECKOUT:=}"
+    # Il riavvio periodico delle sessioni dei ruoli (#950): l'ora UTC (0-23) del tentativo
+    # giornaliero. Vuoto, il default: spento.
+    : "${ROLE_RESTART_HOUR:=}"
     # La pulizia di done/ delle caselle (#707): i giorni oltre cui mailbox.sh prune toglie un
     # messaggio già letto (scelta dell'operatore: 30).
     : "${MAILBOX_DONE_DAYS:=30}"
@@ -1337,6 +1346,10 @@ ops_load_params() {
     # Le sessioni dei ruoli all'avvio dell'host (#926), della stessa istanza.
     ROLE_BOOT_UNIT=devloop-role-boot@$WATCHDOG_INSTANCE
     ROLE_BOOT_DROPIN=$SYSTEMD_DIR/$ROLE_BOOT_UNIT.service.d/project.conf
+    # Il riavvio periodico delle sessioni dei ruoli (#950), della stessa istanza.
+    ROLE_RESTART_UNIT=devloop-role-restart@$WATCHDOG_INSTANCE
+    ROLE_RESTART_DROPIN=$SYSTEMD_DIR/$ROLE_RESTART_UNIT.service.d/project.conf
+    ROLE_RESTART_TIMER_DROPIN=$SYSTEMD_DIR/$ROLE_RESTART_UNIT.timer.d/project.conf
     # La pulizia di done/ delle caselle (#707), della stessa istanza.
     MAILBOX_UNIT=devloop-mailbox-prune@$OPS_INSTANCE
     MAILBOX_DROPIN=$SYSTEMD_DIR/$MAILBOX_UNIT.service.d/project.conf
@@ -1513,6 +1526,10 @@ ops_load_params() {
         && [ "$boot_owner" = "$SUDO_UID" ]; then
         ROLE_BOOT_UID=$boot_owner
     fi
+    # Il riavvio periodico (#950): vuoto (spento) o un'ora UTC da 0 a 23, che va nella drop-in del
+    # suo timer (OnCalendar).
+    [[ $ROLE_RESTART_HOUR =~ ^(|[0-9]|[01][0-9]|2[0-3])$ ]] \
+        || die "ROLE_RESTART_HOUR è vuoto (riavvio periodico spento) o un'ora UTC da 0 a 23: '$ROLE_RESTART_HOUR'"
     # L'helper dei turni (ADR 0011, #742), che root esegue dal sudoers dell'utente devloop: fuori
     # dalle home, dallo state_dir e dal clone, come le copie di root qui sopra.
     [[ $TURN_HELPER =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]] && ! [[ $TURN_HELPER/ =~ /\.\.?/ ]] \
@@ -1543,11 +1560,12 @@ _ops_host_users() {
         [ -f "$file" ] && [ -r "$file" ] || continue
         [ "$file" = "$UNIT_FILE" ] || [ "$file" = "$DROPIN_FILE" ] && continue
         # Le unità del watchdog dei ruoli (#602), dell'avviso di un servizio caduto (#593), della
-        # scadenza della manutenzione (#705), della pulizia delle caselle (#707) e delle sessioni
-        # dei ruoli all'avvio (#926) non sono il servizio di un progetto.
+        # scadenza della manutenzione (#705), della pulizia delle caselle (#707), delle sessioni
+        # dei ruoli all'avvio (#926) e del loro riavvio periodico (#950) non sono il servizio di
+        # un progetto.
         case $(basename "$file") in
             devloop-role-watchdog* | devloop-role-sentinel* | devloop-role-boot@* \
-                | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
+                | devloop-role-restart@* | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
         esac
         sed -n "s|^User=\([a-z_][a-z0-9_-]*\)\$|\1 devloop $file|p" "$file"
     done
@@ -2055,7 +2073,8 @@ _ops_unit_overlay() {
         [ -f "$file" ] && [ -r "$file" ] || continue
         case $(basename "$file") in
             devloop-role-watchdog* | devloop-role-sentinel* | devloop-role-boot@* \
-                | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
+                | devloop-role-restart@* | devloop-failed@* | devloop-maintenance@* \
+                | devloop-mailbox-prune@*) continue ;;
         esac
         grep -qxF "User=$1" "$file" || continue
         sed -n 's|^StandardOutput=append:\(/.*\)/run\.log$|\1/config.local.toml|p' "$file" | head -n 1
@@ -2994,6 +3013,8 @@ ensure_role_watchdog() {
     [ "$SENTINEL_CHANGED" = 0 ] || changed=1
     ensure_role_boot
     [ "$ROLE_BOOT_CHANGED" = 0 ] || changed=1
+    ensure_role_restart
+    [ "$ROLE_RESTART_CHANGED" = 0 ] || changed=1
     # I ruoli accesi (#751), che il watchdog e la sentinella leggono al posto dell'overlay.
     ensure_role_flags
     [ "$changed" = 0 ] || run systemctl daemon-reload
@@ -3005,6 +3026,39 @@ ensure_role_watchdog() {
     else
         run systemctl enable "$ROLE_BOOT_UNIT.service"
     fi
+    # Il riavvio periodico (#950): il timer acceso solo con ROLE_RESTART_HOUR; senza, spento
+    # anche se un setup di prima l'aveva acceso.
+    if [ -n "$ROLE_RESTART_HOUR" ]; then
+        run systemctl enable --now "$ROLE_RESTART_UNIT.timer"
+    elif [ -L "$SYSTEMD_DIR/timers.target.wants/$ROLE_RESTART_UNIT.timer" ]; then
+        run systemctl disable --now "$ROLE_RESTART_UNIT.timer"
+    fi
+}
+
+# ensure_role_restart: il riavvio periodico delle sessioni dei ruoli (#950), spento per default.
+# Con ROLE_RESTART_HOUR le unità template in SYSTEMD_DIR, una volta per host, e le drop-in del
+# servizio (il comando, con l'operatore di cui role restart accetta il checkout, ROLE_BOOT_UID)
+# e del timer (l'ora UTC) dell'istanza del progetto; senza, nulla. ROLE_RESTART_CHANGED=1 se ha
+# scritto (o scriverebbe) un'unità o una drop-in.
+ROLE_RESTART_CHANGED=0
+ensure_role_restart() {
+    local unit
+    ROLE_RESTART_CHANGED=0
+    if [ -z "$ROLE_RESTART_HOUR" ]; then
+        ok "riavvio periodico delle sessioni dei ruoli spento (ROLE_RESTART_HOUR vuoto, il default; ops/host/migrate.md, \"Il riavvio periodico delle sessioni dei ruoli (#950)\")"
+        return 0
+    fi
+    for unit in $OPS_ROLE_RESTART_UNITS; do
+        put_template "$SYSTEMD_DIR/$unit" 644 root "$unit" && ROLE_RESTART_CHANGED=1
+    done
+    ensure_dir "$(dirname "$ROLE_RESTART_DROPIN")" 755 root
+    put_template "$ROLE_RESTART_DROPIN" 644 root role-restart-project.conf && ROLE_RESTART_CHANGED=1
+    ensure_dir "$(dirname "$ROLE_RESTART_TIMER_DROPIN")" 755 root
+    put_template "$ROLE_RESTART_TIMER_DROPIN" 644 root role-restart-timer-project.conf \
+        && ROLE_RESTART_CHANGED=1
+    [ -n "$ROLES_CHECKOUT" ] \
+        || warn "manca ROLES_CHECKOUT: $ROLE_RESTART_UNIT non riapre le sessioni che chiuderebbe, e non ne chiude nessuna"
+    return 0
 }
 
 # ensure_role_boot: le sessioni dei ruoli all'avvio dell'host (#926), con il watchdog: l'unità

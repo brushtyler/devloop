@@ -226,11 +226,12 @@ default_key_dirs() {
     fi
     for other in "$SYSTEMD_DIR"/devloop*.service; do
         # Le unità del watchdog dei ruoli (#602), dell'avviso di un servizio caduto (#593), della
-        # scadenza della manutenzione (#705), della pulizia delle caselle (#707) e delle sessioni
-        # dei ruoli all'avvio (#926) non sono un'installazione.
+        # scadenza della manutenzione (#705), della pulizia delle caselle (#707), delle sessioni
+        # dei ruoli all'avvio (#926) e del loro riavvio periodico (#950) non sono
+        # un'installazione.
         case $(basename "$other") in
             devloop-role-watchdog* | devloop-role-sentinel* | devloop-role-boot@* \
-                | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
+                | devloop-role-restart@* | devloop-failed@* | devloop-maintenance@* | devloop-mailbox-prune@*) continue ;;
         esac
         if [ -f "$other" ] && [ "$other" != "$UNIT_FILE" ]; then
             printf '%s\n' "$home/.ghapps-$PROJECT"
@@ -840,6 +841,53 @@ else
     fi
     if [ -z "$ROLES_CHECKOUT" ]; then
         warn "manca ROLES_CHECKOUT: all'avvio dell'host $ROLE_BOOT_UNIT non riapre le sessioni dei ruoli"
+    fi
+fi
+
+# Il riavvio periodico delle sessioni dei ruoli (#950), spento per default: senza
+# ROLE_RESTART_HOUR il suo timer non deve essere abilitato; con, le unità template dell'host, le
+# drop-in del servizio e del timer dell'istanza del progetto, e il timer abilitato e attivo.
+step "Riavvio periodico delle sessioni dei ruoli: $ROLE_RESTART_UNIT (#950)"
+enabled=$(systemctl is-enabled "$ROLE_RESTART_UNIT.timer" 2>/dev/null)
+if [ -z "$ROLE_RESTART_HOUR" ]; then
+    if [ "$enabled" = enabled ]; then
+        warn "$ROLE_RESTART_UNIT.timer è abilitato, ma ROLE_RESTART_HOUR è vuoto: setup-supervisor.sh lo spegne"
+    else
+        ok "riavvio periodico spento (ROLE_RESTART_HOUR vuoto, il default)"
+    fi
+elif [ "$MONITORS" != 1 ]; then
+    ok "il progetto non ha ruoli da sorvegliare (nessun [roles.supervisor] come tabella): nessuna sessione da riavviare"
+else
+    for unit in $OPS_ROLE_RESTART_UNITS; do
+        if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
+            fail "$SYSTEMD_DIR/$unit non esiste (setup-supervisor.sh; ops/host/migrate.md, \"Il riavvio periodico delle sessioni dei ruoli (#950)\")"
+        elif cmp -s "$SYSTEMD_DIR/$unit" <(render "$OPS_DIR/host/$unit"); then
+            ok "$SYSTEMD_DIR/$unit coincide con ops/host/$unit"
+        else
+            warn "$SYSTEMD_DIR/$unit è diverso da ops/host/$unit"
+        fi
+    done
+    for pair in "$ROLE_RESTART_DROPIN:role-restart-project.conf" \
+        "$ROLE_RESTART_TIMER_DROPIN:role-restart-timer-project.conf"; do
+        dropin=${pair%%:*} model=${pair#*:}
+        if ! [ -f "$dropin" ]; then
+            fail "$dropin non esiste (setup-supervisor.sh)"
+        elif cmp -s "$dropin" <(render "$OPS_DIR/host/$model"); then
+            ok "$dropin coincide con ops/host/$model"
+        else
+            warn "$dropin è diverso da ops/host/$model con questi parametri"
+        fi
+    done
+    if [ "$enabled" = enabled ]; then
+        ok "$ROLE_RESTART_UNIT.timer è abilitato"
+    else
+        fail "$ROLE_RESTART_UNIT.timer non è abilitato (${enabled:-sconosciuto}): con ROLE_RESTART_HOUR le sessioni dei ruoli non si riavviano (setup-supervisor.sh)"
+    fi
+    active=$(systemctl is-active "$ROLE_RESTART_UNIT.timer" 2>/dev/null)
+    if [ "$active" = active ]; then
+        ok "$ROLE_RESTART_UNIT.timer è attivo"
+    else
+        fail "$ROLE_RESTART_UNIT.timer non è attivo (${active:-sconosciuto}): setup-supervisor.sh"
     fi
 fi
 

@@ -2,6 +2,11 @@
 project file, that still has ``[roles.coordinator]`` or ``[apps.coordinator]`` stops devloop at
 startup, with a message that names the section of ``ops/host/migrate.md`` that removes them
 (the operator's choice (a) of the issue's point 5): a clear error, never a role believed active.
+
+``/devloop authorize`` (#607), the dispatcher's record of it ("Lavoro autorizzato dal
+coordinatore") and the label ``agent:needs-coordinator`` left with the role (#962): the
+dispatcher neither reads the command nor writes the record, ``devloop setup`` no longer creates
+the label, and nothing reads it.
 """
 
 import shutil
@@ -9,8 +14,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from devloop import config
+import test_devloop_preflight_recheck as recheck_tests
+import test_devloop_supervisor_authorization as authorization_tests
+from devloop import authorization, config, context, markdown
 from helpers import devloop_project
+from test_devloop_coordinator import COORDINATOR, coordinated, header
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATE = ROOT / 'ops' / 'host' / 'migrate.md'
@@ -95,6 +103,57 @@ class RetiredCoordinatorTablesTest(unittest.TestCase):
                        'userdel', 'check-host.sh', 'pin origin/main', 'Rollback'):
             with self.subTest(needed=needed):
                 self.assertIn(needed, section)
+
+
+NEEDS_COORDINATOR = 'agent:needs-coordinator'
+
+
+class AuthorizeRemovedTest(authorization_tests.Case):
+    """#962: ``/devloop authorize``, its record and ``agent:needs-coordinator`` are gone, even
+    with a coordinator actor built in the code (the overlay can no longer declare one)."""
+
+    def test_the_command_is_neither_read_nor_recorded(self):
+        d = self.make(coordinated(recheck_tests.CFG))
+        self.gh.labels[7] = {NEEDS_COORDINATOR}
+        self.gh.say(7, COORDINATOR, header() + '\n/devloop authorize priority:high\n\nMotivo.')
+        thread = len(self.gh.threads[7])
+        # No ``authorize`` action, no record of the dispatcher, the label left alone.
+        self.assertEqual(self.ticked(d), [])
+        self.assertEqual(len(self.gh.threads[7]), thread)
+        self.assertEqual(self.gh.labels[7], {NEEDS_COORDINATOR})
+        self.assertFalse(hasattr(d, '_do_authorize'))
+
+    def test_the_supervisors_ready_on_its_issue_needs_its_reason_not_the_coordinators(self):
+        # With a coordinator actor too, the supervisor's agent:ready on an issue it opened is
+        # its own authorization (#943): its reason admits it, no command of the coordinator.
+        d = self.make(coordinated(recheck_tests.CFG))
+        self.gh.ready()
+        self.gh.say(7, COORDINATOR, header() + '\n/devloop authorize')
+        self.assertEqual(self.planned(d), [])
+        self.reason()
+        self.assertEqual(self.planned(d), [('preflight', 7)])
+
+    def test_the_label_the_marker_and_the_command_are_gone(self):
+        self.assertNotIn(NEEDS_COORDINATOR, config.Labels().all())
+        self.assertFalse(hasattr(config.Labels(), 'needs_coordinator'))
+        self.assertNotIn('needs_coordinator', context.LABEL_STYLE)
+        self.assertNotIn('authorize', markdown._VALID)
+        self.assertFalse(hasattr(markdown, 'render_authorize'))
+        for name in ('AUTHORIZE_COMMAND', 'authorize_arguments', 'valid_authorization'):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(authorization, name))
+        # The helpers the supervisor's authorization uses stay (#943).
+        self.assertTrue(callable(authorization.text_hash))
+        self.assertTrue(callable(authorization.changed_since))
+
+    def test_the_docs_no_longer_list_the_label(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        self.assertNotIn(f'| `{NEEDS_COORDINATOR}` |', readme)
+        for path in ('docs/devloop/guide.md', 'docs/devloop/reference.md',
+                     'docs/devloop/protocol.md', 'docs/devloop/roles/supervisor.md'):
+            with self.subTest(path=path):
+                text = ' '.join((ROOT / path).read_text(encoding='utf-8').split())
+                self.assertIn('#962', text)
 
 
 if __name__ == '__main__':
