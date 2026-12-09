@@ -13,7 +13,9 @@
 # il clone del repository gestito, da cui parte la sessione (#643; per un repository privato, con
 # un token della sua app limitato a contents=read, e aggiornato se c'è già, #717), e con SOURCE_REPO anche un
 # clone della sorgente al tag SOURCE_REF, da cui lanciare scripts/coordinator-token.py (#571);
-# le impostazioni di Claude Code senza aggiornamenti automatici, come per il supervisore (#643).
+# le impostazioni di Claude Code senza aggiornamenti automatici, come per il supervisore (#643);
+# le istruzioni persistenti del ruolo per Claude Code e Codex, con l'hook di Claude Code dopo una
+# compattazione (#949).
 # Idempotente: si può rieseguire, fa solo ciò che manca; va rieseguito dopo ogni aggiornamento di
 # ops/, perché la copia resti uguale al checkout (check-host.sh avvisa se non lo è). Non scrive
 # segreti. La chiave dell'app, la CLI dell'agent del coordinatore e il suo login restano passi
@@ -201,6 +203,13 @@ ensure_claude_no_autoupdate "$COORDINATOR_USER" "$COORDINATOR_HOME"
 # La fiducia nella sola directory di lavoro della sessione, il clone, una volta qui: una sessione
 # riaperta all'avvio dell'host non si ferma sulla domanda di fiducia della cartella (#925).
 ensure_claude_folder_trust "$COORDINATOR_USER" "$COORDINATOR_HOME" "$COORDINATOR_CLONE"
+
+# Le istruzioni persistenti del ruolo (#949), come per il supervisore: la copia stabile del
+# runbook e il blocco del ruolo e del progetto per Claude Code e Codex, più l'hook di Claude Code
+# dopo una compattazione.
+step 'Istruzioni persistenti del coordinatore e hook dopo la compattazione (#949)'
+ensure_role_instructions coordinator "$COORDINATOR_USER" "$COORDINATOR_HOME" \
+    "$COORDINATOR_CLONE" "$COORDINATOR_OPS_DIR"
 
 # Il coordinatore legge e scrive GitHub con i token della sua app (#549): nessun token personale
 # di gh (#643).

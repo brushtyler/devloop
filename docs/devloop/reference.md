@@ -3597,6 +3597,54 @@ model = "gpt-6.1-sol"
 - Without the table nothing changes: the app is only declared, and its comments and labels count
   for no role, as anyone else's.
 
+### The control plane app
+
+The control plane, a private project apart from devloop ([ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#2-lapp-del-piano-di-controllo),
+point 2, #937), has **one app for every project**, created by the operator and installed on the
+repositories of the projects: an exception declared to the sets of apps per project of ADR 0006.
+The local overlay of each project declares it, off by default:
+
+```toml
+[apps.control-plane]
+app_id = ...
+slug = "<slug of the app of the control plane>"
+```
+
+- **Recognition.** The table, `app_id` and `slug` as the other `[apps.*]`, is all: the app's
+  identity is the login of its slug (`<slug>[bot]`). `control-plane` is reserved to it, as
+  `dispatcher` and the role apps are: no agent may be called so. The table needs a restart, as
+  every key of `[apps]`.
+- **A trusted provenance, never a request of the operator** ([AGENTS.md](../../AGENTS.md)).
+  With the table, `devloop watch` and the stream of the events report its issues, PRs and
+  comments as they report the coordinator's, its comments as `control-plane comment`
+  ([guide](guide.md#waking-the-supervising-agent)). It is never one of devloop's apps: on an issue it opens only
+  a trusted user's `agent:ready` counts, and no label of its counts anywhere. It never writes a
+  record of devloop's.
+- **No command of it counts**, with the table or without: its `/devloop grant-round`, `fix`,
+  `retry`, `recheck` and `resume` are ignored as an untrusted author's. The technical unblocks
+  of point 3 of the ADR come with their perimeter and caps (#953, #954); until then they stay
+  the operator's.
+- devloop never reads the app's key and never writes with it: `python3 -m devloop apps` does not
+  list it, and `devloop token` and `scripts/agent-token.py` refuse it (`unknown actor`). The
+  control plane mints its tokens with `scripts/control-plane-token.py`, as the supervisor does
+  with its own script: `repo` and `[apps.control-plane]` from the overlay of the state_dir given
+  with `--state-dir`, only its key from `$DEVLOOP_APP_KEY_DIR` (its own key_dir: `[apps]
+  key_dir` of the overlay is devloop's), the token only in `GH_TOKEN`, never printed, and
+  `GH_REPO` set to the project's `repo`. Without `--perm` the token gets `issues=write` and
+  `pull_requests=write`; `actions`, `checks`, `statuses` and `contents` are read only, and only
+  with an explicit `--perm`; `contents` and `actions` are never granted in writing, and any other
+  permission is refused. Without the table the script refuses. A text with a path of the host or
+  a key file is refused as the supervisor's script refuses it, and `--allow-host-details`
+  publishes it anyway, logged (#583):
+
+  ```
+  DEVLOOP_APP_KEY_DIR=<its key_dir> python3 scripts/control-plane-token.py --state-dir <STATE_DIR> -- gh issue comment <ISSUE> --body-file <FILE>
+  DEVLOOP_APP_KEY_DIR=<its key_dir> python3 scripts/control-plane-token.py --state-dir <STATE_DIR> --perm actions=read --perm checks=read -- gh pr checks <PR>
+  ```
+- Its manifest is `ops/github/control-plane.json`: `Issues` and `Pull requests` read and write,
+  `Actions`, `Checks`, `Commit statuses`, `Contents` and `Metadata` read-only. It is not in
+  `ops/github/apps/`, whose manifests are those of the set of apps of a project.
+
 ### The permissions of the role apps
 
 `python3 -m devloop apps` does not list the apps of the supervisor and of the coordinator,
@@ -3606,6 +3654,14 @@ with its key:
 ```
 DEVLOOP_APP_KEY_DIR=<SUPERVISOR_KEY_DIR> python3 scripts/supervisor-token.py --state-dir <STATE_DIR> --check
 DEVLOOP_APP_KEY_DIR=<COORDINATOR_KEY_DIR> python3 scripts/coordinator-token.py --state-dir <STATE_DIR> --check
+```
+
+The [app of the control plane](#the-control-plane-app) has the same `--check` (#937), run by the
+control plane with its key against `ops/github/control-plane.json`; `check-host.sh` does not run
+it, since the control plane has no user of devloop's on the host:
+
+```
+DEVLOOP_APP_KEY_DIR=<its key_dir> python3 scripts/control-plane-token.py --state-dir <STATE_DIR> --check
 ```
 
 - `--check` reads the permissions of the app's installation on the project's `repo`

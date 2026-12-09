@@ -3022,7 +3022,9 @@ class DeclarativeFileTests(unittest.TestCase):
         example = (OPS / 'host/config.local.toml.example').read_text()
         # Every commented key and table, uncommented, is accepted by devloop's config.
         active = '\n'.join(line[2:] for line in example.splitlines()
-                           if re.match(r'# (\[[a-z_.]+\]|[a-z_]+ = )', line))
+                           if re.match(r'# (\[[a-z_.-]+\]|[a-z_]+ = )', line))
+        # The table of the app of the control plane (#937), whose name has a hyphen, included.
+        self.assertIn('[apps.control-plane]', active)
         self.assertIn('[merge]', active)
         self.assertEqual(tomllib.loads(example), {})
         with tempfile.TemporaryDirectory() as tmp:
@@ -3290,6 +3292,10 @@ class DryRunTests(OpsTestCase):
         self.assertIn(f'[dry-run] registrerebbe in {self.home}/supervisor/.claude.json, come '
                       'opsdry-nosup, la fiducia di Claude Code nella sola directory '
                       f'{self.home}/supervisor/devloop\n', out)
+        # #949: the persistent instructions and the hook after a compaction.
+        copy = re.search(r'install -d -m 755 -o root -g root (\S+)/roles\n', out).group(1)
+        RoleInstructionsTests.assert_dry_run(self, out, 'supervisor', 'opsdry-nosup',
+                                             self.home / 'supervisor', copy)
         self.assertNotRegex(out, r'@[A-Z_]+@')
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(self.tree(), before)
@@ -3345,6 +3351,10 @@ class DryRunTests(OpsTestCase):
                 self.assertIn(f'[dry-run] registrerebbe in {self.home}/coordinator/.claude.json, '
                               f'come {FAKE_COORDINATOR}, la fiducia di Claude Code nella sola '
                               f'directory {self.home}/coordinator/devloop\n', out)
+                # #949: the stable copy of the runbook and the persistent instructions in the
+                # root copy, then the files of the coordinator, written as the coordinator.
+                RoleInstructionsTests.assert_dry_run(
+                    self, out, 'coordinator', FAKE_COORDINATOR, self.home / 'coordinator', copy)
                 # #549: the key_dir of its app, 700 and its own, and its key a manual step.
                 self.assertIn(f'[dry-run] install -d -m 700 -o {FAKE_COORDINATOR} -g '
                               f'{FAKE_COORDINATOR} {self.home}/coordinator/.ghapps\n', out)
@@ -16879,8 +16889,353 @@ class CliReadinessTests(unittest.TestCase):
         self.assertEqual(target.read_text(), '{}')
 
 
+class RoleInstructionsTests(unittest.TestCase):
+    """The persistent instructions of the roles (#949): the setup of the role writes, as the user
+    of the role, the block of the role and of the project in the file of instructions that each
+    admitted CLI loads at every turn (CLAUDE.local.md of the clone for Claude Code,
+    ~/.codex/AGENTS.md for Codex) and, for Claude Code, the SessionStart hook with matcher compact
+    that puts the instructions and the runbook back in the context, keeping everything else."""
+
+    REPO = 'owner/widget'
+
+    def setUp(self):
+        # The real path: the hook compares CLAUDE_PROJECT_DIR with the real path of the clone.
+        self.tmp = Path(tempfile.mkdtemp(prefix='ops-instructions-')).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / 'home'
+        self.clone = self.home / 'widget'
+        (self.clone / '.git/info').mkdir(parents=True)
+        (self.clone / '.git/info/exclude').write_text('# git ls-files --others --exclude-from\n')
+        (self.clone / 'AGENTS.md').write_text('# versioned AGENTS.md\n')
+        (self.clone / 'CLAUDE.md').write_text('@AGENTS.md\n')
+        self.copy = self.tmp / 'lib/devloop-supervisor-widget/roles'
+        self.copy.mkdir(parents=True)
+        self.instructions = self.copy / 'supervisor-instructions.md'
+        self.runbook = self.copy / 'supervisor.md'
+        self.runbook.write_text('# Runbook: supervisor\nRUNBOOK-BODY\n')
+
+    def lib(self, script, *args, repo=None):
+        return subprocess.run(
+            [BASH, '-c', 'set -euo pipefail; . "$1"; shift; DRY_RUN=0; REPO=$1; shift; '
+             + script, '_', str(OPS / 'lib.sh'), repo or self.REPO, *map(str, args)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
+            env=dict(os.environ, LC_ALL='C.UTF-8'))
+
+    def text(self, role='supervisor', clone=None, repo=None):
+        done = self.lib('role_instructions_text "$@"', role, clone or self.clone, self.runbook,
+                        repo=repo)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def install(self, clone=None, repo=None):
+        done = self.lib('install_role_instructions supervisor "$@"; echo dopo', ME, self.home,
+                        clone or self.clone, self.instructions, self.runbook, repo=repo)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(done.stdout.endswith('dopo\n'), done.stdout)
+        return done.stdout
+
+    def settings(self):
+        return json.loads((self.home / '.claude/settings.json').read_text())
+
+    def hook_output(self, command, project_dir):
+        done = subprocess.run([BASH, '-c', command], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=60,
+                              env=dict(os.environ, CLAUDE_PROJECT_DIR=str(project_dir)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    @staticmethod
+    def assert_dry_run(test, out, role, user, home, copy):
+        """What the dry run of the setup of ROLE says about its persistent instructions."""
+        runbook = f'{copy}/roles/{role}.md'
+        test.assertIn(f'[dry-run] install -m 644 -o root -g root {ROOT}/docs/devloop/roles/'
+                      f'{role}.md {runbook}\n', out)
+        test.assertIn(f'[dry-run] scriverebbe {copy}/roles/{role}-instructions.md (mode 644, '
+                      'proprietario root)', out)
+        test.assertIn(f'    | <!-- devloop-role-instructions begin {role} ', out)
+        test.assertIn(f'copy, installed by the setup of your role, is {runbook}.\n', out)
+        for path, what in (
+                (f'{home}/devloop/CLAUDE.local.md', 'il blocco delle istruzioni persistenti di '
+                 f'{role} brushtyler/devloop per Claude Code'),
+                (f'{home}/devloop/.git/info/exclude', '/CLAUDE.local.md, fuori da git'),
+                (f'{home}/.claude/settings.json', "l'hook SessionStart (matcher compact) che "
+                 f'rimette nel contesto le istruzioni e il runbook di {role} brushtyler/devloop'),
+                (f'{home}/.codex/AGENTS.md', 'il blocco delle istruzioni persistenti di '
+                 f'{role} brushtyler/devloop per Codex')):
+            test.assertIn(f'  [dry-run] scriverebbe in {path}, come {user}, {what}\n', out)
+
+    def test_the_block_names_the_role_the_project_the_runbook_and_the_rule(self):
+        for role in ('supervisor', 'coordinator'):
+            with self.subTest(role=role):
+                text = self.text(role)
+                lines = text.splitlines()
+                self.assertTrue(lines[0].startswith(
+                    f'<!-- devloop-role-instructions begin {role} {self.REPO} (#949)'), lines[0])
+                self.assertEqual(lines[-1],
+                                 f'<!-- devloop-role-instructions end {role} {self.REPO} -->')
+                flat = ' '.join(text.split())
+                for phrase in (f'the role "{role}" of devloop for {self.REPO}',
+                               f'in the working directory {self.clone}.',
+                               f'Its stable copy, installed by the setup of your role, is '
+                               f'{self.runbook}.',
+                               'After a compaction of your context, or whenever you do not '
+                               'remember the runbook exactly',
+                               'read that copy again, whole, before your next action',
+                               'as its section "After a compaction" says',
+                               f'You serve only {self.REPO}.', 'never print a token'):
+                    self.assertIn(phrase, flat)
+                self.assertNotRegex(text, r'@[A-Z_]+@')
+
+    def test_the_setup_installs_the_files_of_both_clis_and_the_hook(self):
+        self.instructions.write_text(self.text())
+        out = self.install()
+        block = self.text()
+        local = self.clone / 'CLAUDE.local.md'
+        codex = self.home / '.codex/AGENTS.md'
+        self.assertEqual(local.read_text(), block)
+        self.assertEqual(codex.read_text(), block)
+        for path in (local, codex, self.home / '.claude/settings.json'):
+            self.assertEqual(oct(path.stat().st_mode & 0o777), oct(0o600), path)
+            self.assertIn(f'  + {path}: ', out)
+        self.assertEqual(oct((self.home / '.codex').stat().st_mode & 0o777), oct(0o700))
+        # The versioned instructions of the clone stay as they were, and the local file is out
+        # of git.
+        self.assertEqual((self.clone / 'AGENTS.md').read_text(), '# versioned AGENTS.md\n')
+        self.assertEqual((self.clone / 'CLAUDE.md').read_text(), '@AGENTS.md\n')
+        self.assertEqual((self.clone / '.git/info/exclude').read_text(),
+                         '# git ls-files --others --exclude-from\n/CLAUDE.local.md\n')
+        # The hook: SessionStart, matcher compact, a command that prints the instructions and the
+        # runbook in the session of this clone only.
+        [group] = self.settings()['hooks']['SessionStart']
+        self.assertEqual(group['matcher'], 'compact')
+        [hook] = group['hooks']
+        self.assertEqual(hook['type'], 'command')
+        self.assertTrue(hook['command'].startswith(
+            f': devloop-role-compact supervisor {self.REPO};'), hook['command'])
+        self.assertEqual(self.hook_output(hook['command'], self.clone),
+                         block + '# Runbook: supervisor\nRUNBOOK-BODY\n')
+        self.assertEqual(self.hook_output(hook['command'], self.tmp / 'other'), '')
+        # A rerun changes nothing.
+        files = (local, codex, self.home / '.claude/settings.json',
+                 self.clone / '.git/info/exclude')
+        before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in files]
+        out = self.install()
+        self.assertEqual([(p.stat().st_ino, p.stat().st_mtime_ns) for p in files], before)
+        for path in files:
+            self.assertIn(f'  ok: {path}: ', out)
+        self.assertNotIn('  + ', out)
+
+    def test_a_clone_with_agents_md_only_keeps_it_in_the_context_of_claude_code(self):
+        # Claude Code reads AGENTS.md of the directory by itself only without CLAUDE.md and
+        # CLAUDE.local.md: once the setup writes CLAUDE.local.md, its block imports AGENTS.md.
+        (self.clone / 'CLAUDE.md').unlink()
+        self.install()
+        block = self.text()
+        local = self.clone / 'CLAUDE.local.md'
+        lines = block.splitlines()
+        with_import = '\n'.join(lines[:-1]) + (
+            '\n\nThe instructions that Claude Code loaded before this file existed, and no\n'
+            'longer loads by itself, stay in force:\n\n@AGENTS.md\n') + lines[-1] + '\n'
+        self.assertEqual(local.read_text(), with_import)
+        self.assertIn('\n@AGENTS.md\n', local.read_text())
+        # Codex reads AGENTS.md of the clone anyway: its global block has no import.
+        self.assertEqual((self.home / '.codex/AGENTS.md').read_text(), block)
+        self.assertEqual((self.clone / 'AGENTS.md').read_text(), '# versioned AGENTS.md\n')
+        self.assertFalse((self.clone / 'CLAUDE.md').exists())
+        # A rerun changes nothing.
+        before = (local.stat().st_ino, local.stat().st_mtime_ns)
+        self.assertIn(f'  ok: {local}: ', self.install())
+        self.assertEqual((local.stat().st_ino, local.stat().st_mtime_ns), before)
+        # With a CLAUDE.md of the project, in the clone or in .claude/, Claude Code reads that
+        # one, as before the setup: the block goes back to no import.
+        for name in ('CLAUDE.md', '.claude/CLAUDE.md'):
+            with self.subTest(name=name):
+                path = self.clone / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('# the project\n')
+                self.install()
+                self.assertEqual(local.read_text(), block)
+                path.unlink()
+                self.install()
+                self.assertEqual(local.read_text(), with_import)
+        # Without AGENTS.md there is nothing to import.
+        (self.clone / 'AGENTS.md').unlink()
+        self.install()
+        self.assertEqual(local.read_text(), block)
+
+    def test_the_imports_keep_the_whole_chain_of_agents_md_claude_code_loaded(self):
+        # Claude Code reads by itself AGENTS.md and .claude/AGENTS.md of the working directory and
+        # of the directories above it, and stops once CLAUDE.local.md exists: the block imports
+        # those of every level without instructions of Claude Code, from the farthest one.
+        (self.clone / 'CLAUDE.md').unlink()
+        (self.clone / 'AGENTS.md').unlink()
+        (self.clone / '.claude').mkdir()
+        (self.clone / '.claude/AGENTS.md').write_text('# hidden AGENTS.md\n')
+        local = self.clone / 'CLAUDE.local.md'
+        block = self.text()
+        lines = block.splitlines()
+
+        def with_imports(*imports):
+            return '\n'.join(lines[:-1]) + (
+                '\n\nThe instructions that Claude Code loaded before this file existed, and no\n'
+                'longer loads by itself, stay in force:\n\n') + ''.join(
+                    f'@{path}\n' for path in imports) + lines[-1] + '\n'
+
+        self.install()
+        self.assertEqual(local.read_text(), with_imports('.claude/AGENTS.md'))
+        # An AGENTS.md of the directory above the clone, and one two levels up in .claude/.
+        (self.home / 'AGENTS.md').write_text('# above the clone\n')
+        (self.tmp / '.claude').mkdir()
+        (self.tmp / '.claude/AGENTS.md').write_text('# two levels up\n')
+        (self.clone / 'AGENTS.md').write_text('# versioned AGENTS.md\n')
+        self.install()
+        chain = ('../../.claude/AGENTS.md', '../AGENTS.md', 'AGENTS.md', '.claude/AGENTS.md')
+        self.assertEqual(local.read_text(), with_imports(*chain))
+        # Every import names a file that is there, from the directory of CLAUDE.local.md.
+        for path in chain:
+            self.assertTrue((self.clone / path).is_file(), path)
+        # A rerun changes nothing.
+        before = (local.stat().st_ino, local.stat().st_mtime_ns)
+        self.assertIn(f'  ok: {local}: ', self.install())
+        self.assertEqual((local.stat().st_ino, local.stat().st_mtime_ns), before)
+        # A level with instructions of Claude Code keeps them, and its AGENTS.md stays out; the
+        # other levels keep their imports. CLAUDE.local.md counts above the clone only.
+        for name in ('CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'):
+            with self.subTest(name=name):
+                path = self.home / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('# the user\n')
+                self.install()
+                self.assertEqual(local.read_text(), with_imports(chain[0], *chain[2:]))
+                path.unlink()
+        (self.clone / 'CLAUDE.md').write_text('# the project\n')
+        self.install()
+        self.assertEqual(local.read_text(), with_imports(*chain[:2]))
+        # The files of the chain stay as they were, and Codex gets the block without imports.
+        self.assertEqual((self.clone / '.claude/AGENTS.md').read_text(), '# hidden AGENTS.md\n')
+        self.assertEqual((self.home / 'AGENTS.md').read_text(), '# above the clone\n')
+        self.assertEqual((self.tmp / '.claude/AGENTS.md').read_text(), '# two levels up\n')
+        self.assertEqual((self.home / '.codex/AGENTS.md').read_text(), block)
+
+    def test_the_setup_keeps_the_instructions_and_the_hooks_already_there(self):
+        local = self.clone / 'CLAUDE.local.md'
+        codex = self.home / '.codex/AGENTS.md'
+        codex.parent.mkdir(parents=True)
+        codex.parent.chmod(0o750)
+        local.write_text('# notes of the operator\nkeep me\n')
+        codex.write_text('# global instructions\nkeep me too')
+        codex.chmod(0o644)
+        settings = self.home / '.claude/settings.json'
+        settings.parent.mkdir(parents=True)
+        other = {'matcher': 'startup', 'hooks': [{'type': 'command', 'command': 'echo hi'}]}
+        stale = f': devloop-role-compact supervisor {self.REPO}; cat -- /old/path'
+        settings.write_text(json.dumps({
+            'autoUpdates': False, 'env': {'DISABLE_AUTOUPDATER': '1'},
+            'permissions': {'defaultMode': 'auto'},
+            'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [
+                          {'type': 'command', 'command': 'true'}]}],
+                      'SessionStart': [other, {'matcher': 'compact', 'hooks': [
+                          {'type': 'command', 'command': stale},
+                          {'type': 'command', 'command': 'echo mine'}]}]}}))
+        self.install()
+        block = self.text()
+        self.assertEqual(local.read_text(), '# notes of the operator\nkeep me\n\n' + block)
+        self.assertEqual(codex.read_text(), '# global instructions\nkeep me too\n\n' + block)
+        self.assertEqual(oct(codex.stat().st_mode & 0o777), oct(0o644))
+        # An existing ~/.codex keeps its mode.
+        self.assertEqual(oct(codex.parent.stat().st_mode & 0o777), oct(0o750))
+        data = self.settings()
+        self.assertEqual(data['permissions'], {'defaultMode': 'auto'})
+        self.assertEqual(data['autoUpdates'], False)
+        self.assertEqual(data['hooks']['PreToolUse'][0]['hooks'][0]['command'], 'true')
+        groups = data['hooks']['SessionStart']
+        self.assertEqual(groups[0], other)
+        # The stale hook of the same role and project goes, the other hook of its group stays.
+        self.assertEqual(groups[1], {'matcher': 'compact', 'hooks': [
+            {'type': 'command', 'command': 'echo mine'}]})
+        self.assertEqual(len(groups), 3)
+        self.assertNotIn('/old/path', groups[2]['hooks'][0]['command'])
+        # A block of an older template is replaced in place: the rest stays where it was.
+        old = block.replace('read that copy again', 'read it again')
+        local.write_text('# before\n' + old + '# after\n')
+        self.install()
+        self.assertEqual(local.read_text(), '# before\n' + block + '# after\n')
+        # A second project of the same user of the role: its own block and hook next to these;
+        # each hook prints only in the session of its own clone.
+        second = self.home / 'gadget'
+        (second / '.git/info').mkdir(parents=True)
+        self.install(clone=second, repo='owner/gadget')
+        other_block = self.text(clone=second, repo='owner/gadget')
+        self.assertEqual(codex.read_text(), '# global instructions\nkeep me too\n\n' + block
+                         + '\n' + other_block)
+        self.assertEqual((second / 'CLAUDE.local.md').read_text(), other_block)
+        groups = self.settings()['hooks']['SessionStart']
+        self.assertEqual(len(groups), 4)
+        widget, gadget = groups[2]['hooks'][0]['command'], groups[3]['hooks'][0]['command']
+        self.assertTrue(gadget.startswith(': devloop-role-compact supervisor owner/gadget;'))
+        self.instructions.write_text('INSTRUCTIONS\n')
+        self.assertEqual(self.hook_output(widget, second), '')
+        self.assertEqual(self.hook_output(gadget, self.clone), '')
+        self.assertTrue(self.hook_output(gadget, second).startswith('INSTRUCTIONS\n'))
+
+    def test_a_file_not_safe_to_write_is_a_manual_step(self):
+        local = self.clone / 'CLAUDE.local.md'
+        settings = self.home / '.claude/settings.json'
+        settings.parent.mkdir(parents=True)
+        target = self.tmp / 'elsewhere.md'
+        target.write_text('elsewhere\n')
+        begin = f'<!-- devloop-role-instructions begin supervisor {self.REPO} (#949) -->\n'
+        for path, setup, why in (
+                (local, lambda: local.symlink_to(target), 'non è un file regolare'),
+                (local, lambda: local.write_text(begin + 'half\n'), 'è a metà o ripetuto'),
+                (local, lambda: local.write_bytes(b'\xff\xfe'), 'non è un testo UTF-8'),
+                (settings, lambda: settings.write_text('{"hooks": '), 'non è un JSON valido'),
+                (settings, lambda: settings.write_text('[]'), 'non è un oggetto JSON'),
+                (settings, lambda: settings.write_text('{"hooks": []}'), 'hooks non è un oggetto'),
+                (settings, lambda: settings.write_text('{"hooks": {"SessionStart": {}}}'),
+                 'hooks.SessionStart non è una lista')):
+            with self.subTest(why=why):
+                for name in (local, settings):
+                    if name.exists() or name.is_symlink():
+                        name.unlink()
+                setup()
+                before = path.read_bytes()
+                out = self.install()
+                self.assertIn(f'  da fare a mano: {path}', out)
+                self.assertIn(why, out)
+                self.assertIn("(ops/README.md, «Le istruzioni persistenti dei ruoli (#949)»)", out)
+                self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(target.read_text(), 'elsewhere\n')
+
+    def test_an_override_of_codex_and_a_missing_clone_are_manual_steps(self):
+        (self.home / '.codex').mkdir(parents=True)
+        (self.home / '.codex/AGENTS.override.md').write_text('# override\n')
+        out = self.install()
+        self.assertIn(f"  da fare a mano: {self.home}/.codex/AGENTS.override.md c'è: Codex legge "
+                      'quello al posto di AGENTS.md', out)
+        missing = self.home / 'not-cloned'
+        out = self.install(clone=missing)
+        self.assertIn(f"  da fare a mano: {missing} non c'è ancora: rieseguire questo script dopo "
+                      'il clone', out)
+        self.assertFalse(missing.exists())
+
+
 class RoleRunbookTests(unittest.TestCase):
     """The runbooks of the roles (#531) and the documents that cite them."""
+
+    def test_the_runbooks_say_what_to_do_after_a_compaction(self):
+        # #949: the section the persistent instructions send the role to.
+        for role in ('supervisor', 'coordinator'):
+            with self.subTest(role=role):
+                section = docs.plan_section(f'docs/devloop/roles/{role}.md',
+                                            'After a compaction (#949)')
+                docs.assert_documented(self, section, phrases=(
+                    'read again, whole, the stable copy of this runbook',
+                    'do not start again from At startup',
+                    'the messages of your mailbox not yet moved to `done/`',
+                    'whether the wake-up is still running',
+                    f'`ops/host/setup-{role}.sh`',
+                    '`CLAUDE.local.md`', '`~/.codex/AGENTS.md`', 'matcher `compact`'))
 
     def test_the_runbooks_exist_with_inputs_privileges_tasks_and_prohibitions(self):
         for role, path in ROLE_RUNBOOKS.items():

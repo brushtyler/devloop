@@ -1754,6 +1754,302 @@ ensure_claude_folder_trust() {
     esac
 }
 
+# Le istruzioni persistenti dei ruoli (#949): il modello del blocco che il setup del ruolo mette
+# nei file di istruzioni che la CLI ricarica sempre, e il segno dell'hook di Claude Code che lo
+# rimette nel contesto dopo una compattazione, con il runbook.
+ROLE_INSTRUCTIONS_MODEL=host/role-instructions.md
+ROLE_COMPACT_MARK=devloop-role-compact
+# L'intestazione degli import che il blocco di CLAUDE.local.md del clone aggiunge prima della sua
+# riga di fine (role_agents_imports): con CLAUDE.local.md Claude Code smette di leggere da sé
+# AGENTS.md e .claude/AGENTS.md, e gli import ve li rimettono (install_role_instructions).
+ROLE_AGENTS_IMPORT='The instructions that Claude Code loaded before this file existed, and no
+longer loads by itself, stay in force:'
+
+# role_agents_imports DIR (#949): gli import (`@PERCORSO`, uno per riga, relativi a DIR, dal
+# livello più lontano a DIR) degli AGENTS.md e .claude/AGENTS.md che Claude Code legge da sé nella
+# directory di lavoro DIR e nelle sue superiori, fino alla radice, quando non trova le istruzioni
+# sue (CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md) e che smette di leggere quando il setup crea
+# DIR/CLAUDE.local.md. Si importano quelli di ogni livello senza CLAUDE.md né .claude/CLAUDE.md
+# (né, sopra DIR, CLAUDE.local.md; quello di DIR è del setup): così nessuna istruzione che la CLI
+# caricava prima esce dal contesto, sia che legga AGENTS.md livello per livello sia che lo legga
+# solo quando nell'intera catena non c'è nessun CLAUDE.md. Il percorso è relativo (`@AGENTS.md`,
+# `@../.claude/AGENTS.md`) e quindi senza i nomi delle directory, né i loro spazi; DIR si risolve
+# nel percorso reale, come la directory di lavoro della CLI. Nulla se non c'è nulla da importare.
+role_agents_imports() {
+    local level up='' name skip imports=''
+    level=$(realpath -m -- "$1")
+    while :; do
+        skip=0
+        for name in CLAUDE.md .claude/CLAUDE.md; do
+            if [ -e "${level%/}/$name" ] || [ -L "${level%/}/$name" ]; then
+                skip=1
+            fi
+        done
+        if [ -n "$up" ] && { [ -e "${level%/}/CLAUDE.local.md" ] \
+                || [ -L "${level%/}/CLAUDE.local.md" ]; }; then
+            skip=1
+        fi
+        if [ "$skip" = 0 ]; then
+            for name in .claude/AGENTS.md AGENTS.md; do
+                if [ -e "${level%/}/$name" ] || [ -L "${level%/}/$name" ]; then
+                    imports="@$up$name"$'\n'$imports
+                fi
+            done
+        fi
+        [ "$level" != / ] || break
+        level=$(dirname -- "$level")
+        up+=../
+    done
+    printf '%s' "$imports"
+}
+
+# role_instructions_text ROLE DIR RUNBOOK (#949): il blocco delle istruzioni persistenti del ruolo
+# ROLE del progetto di REPO, dal modello ROLE_INSTRUCTIONS_MODEL, con la sua directory di lavoro
+# DIR e la copia stabile del suo runbook RUNBOOK.
+role_instructions_text() {
+    local text
+    text=$(<"$OPS_DIR/$ROLE_INSTRUCTIONS_MODEL") || return 1
+    text=${text//@ROLE@/$1}
+    text=${text//@REPO@/$REPO}
+    text=${text//@ROLE_DIR@/$2}
+    text=${text//@RUNBOOK@/$3}
+    if [[ $text =~ @[A-Z_]+@ ]]; then
+        printf '%s: segnaposto non risolto %s\n' "$ROLE_INSTRUCTIONS_MODEL" "${BASH_REMATCH[0]}" >&2
+        return 1
+    fi
+    printf '%s\n' "$text"
+}
+
+# role_compact_hook ROLE DIR FILE...: il comando dell'hook SessionStart con matcher compact di
+# Claude Code (#949) per il ruolo ROLE del progetto di REPO: stampa i FILE, che la CLI rimette nel
+# contesto, solo nella sessione che lavora nella directory DIR (CLAUDE_PROJECT_DIR, il percorso
+# reale), perché l'utente di un ruolo può servire più progetti; altrove non stampa nulla. Il primo
+# comando, `: devloop-role-compact ROLE REPO;`, non fa nulla: è il segno con cui il setup ritrova
+# l'hook che ha scritto.
+role_compact_hook() {
+    local role=$1 real file files=''
+    real=$(realpath -m -- "$2")
+    shift 2
+    for file in "$@"; do
+        files+=" $(printf '%q' "$file")"
+    done
+    printf ': %s %s %s; [ "$CLAUDE_PROJECT_DIR" = %q ] && cat --%s || :' \
+        "$ROLE_COMPACT_MARK" "$role" "$REPO" "$real" "$files"
+}
+
+# role_instructions_edit MODE FILE KEY TEXT [USER] (#949): aggiunge a FILE la parte di devloop
+# per KEY, lasciando com'è il resto del file. MODE:
+# - block: TEXT è il blocco di role_instructions_text, dalla riga d'inizio alla riga di fine; un
+#   blocco per KEY che c'è già (fra «<!-- devloop-role-instructions begin KEY » e
+#   «<!-- devloop-role-instructions end KEY -->») si sostituisce, altrimenti TEXT si aggiunge in
+#   fondo;
+# - hook: FILE sono le impostazioni di Claude Code (settings.json) e TEXT il comando di
+#   role_compact_hook; in hooks.SessionStart resta un solo gruppo con matcher compact e quel
+#   comando, gli hook che cominciano con «: KEY;» si tolgono, ogni altro hook resta;
+# - line: TEXT è una riga, che si aggiunge in fondo se FILE non la ha.
+# Torna 0 se FILE era già così, 3 se l'ha scritto (un file nuovo, 600, se non c'era; la directory
+# deve esserci), 1 con il motivo su stdout se FILE non si scrive senza rischio (un link, non un
+# file regolare, non UTF-8, un JSON che non è un oggetto, un blocco a metà o ripetuto): allora non
+# lo cambia. Scrive in un temporaneo accanto, con il modo di FILE, e lo sostituisce. Python
+# isolato; con USER, se lo script non gira già come USER, si esegue come USER (sudo -u USER -H),
+# come claude_folder_trust: mai come root nella home del ruolo.
+role_instructions_edit() {
+    local runner=()
+    [ -z "${5:-}" ] || [ "$(id -un)" = "$5" ] || runner=(sudo -u "$5" -H --)
+    "${runner[@]}" python3 -I -B - "$1" "$2" "$3" "$4" <<'EOF'
+import json, os, stat, sys, tempfile
+mode, path, key, text = sys.argv[1:]
+LIMIT = 1 << 24
+
+
+def fail(why):
+    print(why)
+    sys.exit(1)
+
+
+try:
+    info = os.lstat(path)
+except FileNotFoundError:
+    info = None
+except OSError as exc:
+    fail(f'{path} non si legge ({exc.strerror})')
+raw, perms = b'', 0o600
+if info is not None:
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        fail(f'{path} non è un file regolare')
+    perms = stat.S_IMODE(info.st_mode)
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(LIMIT + 1)
+    except OSError as exc:
+        fail(f'{path} non si legge ({exc.strerror})')
+    if len(raw) > LIMIT:
+        fail(f'{path} supera {LIMIT} byte')
+try:
+    old = raw.decode('utf-8')
+except UnicodeDecodeError:
+    fail(f'{path} non è un testo UTF-8')
+
+if mode == 'block':
+    begin = f'<!-- devloop-role-instructions begin {key} '
+    end = f'<!-- devloop-role-instructions end {key} -->'
+    lines = old.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith(begin)]
+    ends = [i for i, line in enumerate(lines) if line.rstrip() == end]
+    if not starts and not ends:
+        new = (old.rstrip('\n') + '\n\n' if old.strip() else '') + text + '\n'
+    elif len(starts) == 1 and len(ends) == 1 and starts[0] < ends[0]:
+        new = '\n'.join(lines[:starts[0]] + text.split('\n') + lines[ends[0] + 1:]) + '\n'
+    else:
+        fail(f'{path}: il blocco di devloop per {key} è a metà o ripetuto')
+elif mode == 'hook':
+    try:
+        data = json.loads(old) if old.strip() else {}
+    except ValueError as exc:
+        fail(f'{path} non è un JSON valido ({type(exc).__name__})')
+    if not isinstance(data, dict):
+        fail(f'{path} non è un oggetto JSON')
+    hooks = data.setdefault('hooks', {})
+    if not isinstance(hooks, dict):
+        fail(f'{path}: hooks non è un oggetto')
+    groups = hooks.setdefault('SessionStart', [])
+    if not isinstance(groups, list):
+        fail(f'{path}: hooks.SessionStart non è una lista')
+    ours = {'matcher': 'compact', 'hooks': [{'type': 'command', 'command': text}]}
+    mark = f': {key};'
+
+    def marked(hook):
+        return (isinstance(hook, dict) and isinstance(hook.get('command'), str)
+                and hook['command'].startswith(mark))
+
+    found = [(g, h) for g, group in enumerate(groups)
+             if isinstance(group, dict) and isinstance(group.get('hooks'), list)
+             for h, hook in enumerate(group['hooks']) if marked(hook)]
+    if len(found) == 1 and groups[found[0][0]] == ours:
+        sys.exit(0)
+    kept = []
+    for group in groups:
+        if isinstance(group, dict) and isinstance(group.get('hooks'), list) \
+                and any(marked(hook) for hook in group['hooks']):
+            rest = [hook for hook in group['hooks'] if not marked(hook)]
+            if not rest:
+                continue
+            group = dict(group, hooks=rest)
+        kept.append(group)
+    hooks['SessionStart'] = kept + [ours]
+    new = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+elif mode == 'line':
+    if text in old.splitlines():
+        sys.exit(0)
+    new = (old if not old or old.endswith('\n') else old + '\n') + text + '\n'
+else:
+    fail(f'modo sconosciuto: {mode}')
+
+if new == old:
+    sys.exit(0)
+folder = os.path.dirname(os.path.abspath(path))
+try:
+    fd, tmp = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', dir=folder)
+except OSError as exc:
+    fail(f'{path} non si scrive ({exc.strerror})')
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+        fh.write(new)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, perms)
+    os.replace(tmp, path)
+except OSError as exc:
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fail(f'{path} non si scrive ({exc.strerror})')
+sys.exit(3)
+EOF
+}
+
+# _role_instructions_put MODE FILE KEY TEXT USER WHAT: role_instructions_edit, con l'esito
+# nell'output dello script; WHAT dice che cosa si scrive. Un FILE che non si scrive senza rischio
+# è un passo a mano.
+_role_instructions_put() {
+    local why code=0
+    if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] scriverebbe in $2, come $5, $6"
+        return 0
+    fi
+    why=$(role_instructions_edit "$1" "$2" "$3" "$4" "$5") || code=$?
+    case $code in
+        0) ok "$2: $6" ;;
+        3) say "  + $2: $6" ;;
+        *) todo "${why:-$2 non si aggiorna}: aggiungere a mano $6 (ops/README.md, «Le istruzioni persistenti dei ruoli (#949)»)" ;;
+    esac
+}
+
+# install_role_instructions ROLE USER HOME DIR INSTRUCTIONS RUNBOOK (#949): come USER, l'utente
+# del ruolo ROLE, le istruzioni persistenti nei file che ciascuna CLI ammessa per il ruolo ricarica
+# sempre, per tutte e due, perché l'operatore può spostare il ruolo dall'una all'altra:
+# - Claude Code: il blocco del ruolo e del progetto in DIR/CLAUDE.local.md, il file locale della
+#   directory di lavoro DIR (il clone), escluso da git con DIR/.git/info/exclude: CLAUDE.md e
+#   AGENTS.md versionati restano come sono; e in HOME/.claude/settings.json l'hook SessionStart con
+#   matcher compact che rimette nel contesto INSTRUCTIONS e RUNBOOK dopo una compattazione. Claude
+#   Code legge da sé AGENTS.md e .claude/AGENTS.md di DIR e delle superiori solo se non trova
+#   CLAUDE.md né CLAUDE.local.md: il blocco di CLAUDE.local.md li importa (role_agents_imports,
+#   dopo ROLE_AGENTS_IMPORT), perché le istruzioni che la CLI caricava restino nel contesto;
+# - Codex: lo stesso blocco in HOME/.codex/AGENTS.md, le istruzioni globali della CLI, che si
+#   aggiungono a quelle del progetto: nella directory di lavoro Codex legge un solo file
+#   (AGENTS.md, versionato). Codex non ha un hook di questo tipo: basta il blocco.
+# Il resto di ogni file resta com'è; rieseguire non cambia nulla.
+install_role_instructions() {
+    local role=$1 user=$2 home=$3 dir=$4 instructions=$5 runbook=$6 text key
+    key="$role $REPO"
+    text=$(role_instructions_text "$role" "$dir" "$runbook") \
+        || die "non riesco a comporre $ROLE_INSTRUCTIONS_MODEL"
+    if [ -d "$dir" ] || [ "$DRY_RUN" = 1 ]; then
+        local claude_text=$text imports
+        imports=$(role_agents_imports "$dir")
+        if [ -n "$imports" ]; then
+            claude_text=${text%$'\n'*}$'\n\n'$ROLE_AGENTS_IMPORT$'\n\n'$imports$'\n'${text##*$'\n'}
+        fi
+        _role_instructions_put block "$dir/CLAUDE.local.md" "$key" "$claude_text" "$user" \
+            "il blocco delle istruzioni persistenti di $key per Claude Code"
+        if [ -d "$dir/.git/info" ] || [ "$DRY_RUN" = 1 ]; then
+            _role_instructions_put line "$dir/.git/info/exclude" "$key" /CLAUDE.local.md "$user" \
+                "/CLAUDE.local.md, fuori da git"
+        fi
+    else
+        todo "$dir non c'è ancora: rieseguire questo script dopo il clone, per le istruzioni persistenti di Claude Code"
+    fi
+    [ -d "$home/.claude" ] || ensure_dir "$home/.claude" 700 "$user"
+    _role_instructions_put hook "$home/.claude/settings.json" "$ROLE_COMPACT_MARK $key" \
+        "$(role_compact_hook "$role" "$dir" "$instructions" "$runbook")" "$user" \
+        "l'hook SessionStart (matcher compact) che rimette nel contesto le istruzioni e il runbook di $key"
+    [ -d "$home/.codex" ] || ensure_dir "$home/.codex" 700 "$user"
+    _role_instructions_put block "$home/.codex/AGENTS.md" "$key" "$text" "$user" \
+        "il blocco delle istruzioni persistenti di $key per Codex"
+    if [ -e "$home/.codex/AGENTS.override.md" ] || [ -L "$home/.codex/AGENTS.override.md" ]; then
+        todo "$home/.codex/AGENTS.override.md c'è: Codex legge quello al posto di AGENTS.md; spostarvi a mano il blocco di $key, o toglierlo"
+    fi
+}
+
+# ensure_role_instructions ROLE USER HOME DIR COPY (#949): le istruzioni persistenti del ruolo
+# ROLE. Nella copia di root COPY del ruolo (SUPERVISOR_OPS_DIR, COORDINATOR_OPS_DIR), che il ruolo
+# legge e non scrive, la copia stabile del suo runbook, COPY/roles/ROLE.md, da questo checkout come
+# quello che start-role.sh gli dà, e il blocco delle istruzioni, COPY/roles/ROLE-instructions.md,
+# che l'hook di Claude Code stampa; poi i file dell'utente del ruolo (install_role_instructions).
+ensure_role_instructions() {
+    local role=$1 user=$2 home=$3 dir=$4 copy=$5 text top
+    top=$(cd "$OPS_DIR/.." && pwd)
+    ensure_dir "$copy/roles" 755 root
+    ops_copy_file "$top/docs/devloop/roles/$role.md" "$copy/roles/$role.md"
+    text=$(role_instructions_text "$role" "$dir" "$copy/roles/$role.md") \
+        || die "non riesco a comporre $ROLE_INSTRUCTIONS_MODEL"
+    put_file "$copy/roles/$role-instructions.md" 644 root "$text" \
+        "$OPS_DIR/$ROLE_INSTRUCTIONS_MODEL" || true
+    install_role_instructions "$role" "$user" "$home" "$dir" \
+        "$copy/roles/$role-instructions.md" "$copy/roles/$role.md"
+}
+
 # overlay_app_id FILE ROLE: l'app_id di [apps.ROLE] dell'overlay FILE, o nulla se l'overlay manca,
 # non si legge o non dichiara quell'app.
 overlay_app_id() {
