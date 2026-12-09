@@ -964,7 +964,8 @@ Its `agent:ready` on such an issue is its authorization, and devloop holds it to
    only the operator raises it, with `max_authorizations_per_day_until`, under the
    [rule of the caps](#delegated-merge) of ADR 0013. Past the cap the issue does not start: the
    dispatcher answers on the issue with the reason ("Autorizzazione del supervisore rifiutata",
-   with the day and the cap) and removes `agent:ready`. The next UTC day the count starts again,
+   with the day and the cap) and removes `agent:ready`, or `agent:working` on an implementation
+   that waited for the base branch and starts again. The next UTC day the count starts again,
    and the supervisor queues the issue again. Without a journal that can be written the cap
    cannot be verified, and the issue does not start (the label stays, for the next tick).
 

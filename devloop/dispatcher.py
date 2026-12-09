@@ -1925,9 +1925,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ADR 0013), once per issue and text, so a start again does not count twice.
 
         The eleventh of a UTC day, with the default cap, is refused with its reason: a comment
-        of the dispatcher on the issue, and the label removed; the next UTC day the count starts
-        again. Without a journal, or one that cannot be written, the cap cannot be verified and
-        the issue does not start (it fails closed), with the label kept for the next tick."""
+        of the dispatcher on the issue, and its label removed (``agent:ready``, or
+        ``agent:working`` on a restart after the wait for the base branch); the next UTC day the
+        count starts again. Without a journal, or one that cannot be written, the cap cannot be
+        verified and the issue does not start (it fails closed), with the label kept for the
+        next tick."""
         lb = self.cfg.labels
         supervisor = self._supervisor_login()
         if self._coordinator_login() is not None or not supervisor:
@@ -1965,7 +1967,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  f'the supervisor of {day} reached their daily cap ({cap}); label removed')
         self.gh.comment(number, dispatcher_header() + f'\n## {t("supervisor_cap_title")}\n\n'
                         + t('supervisor_cap', label=lb.ready, by=supervisor, day=day, cap=cap))
-        self.gh.edit_labels(number, remove=[lb.ready])
+        # A restart after the wait for the base branch (#459, #672) holds agent:working, not
+        # agent:ready: it leaves it too, or the restart would be planned, and refused, again
+        # at every tick until the next UTC day.
+        self.gh.edit_labels(number, remove=[lb.ready, lb.working])
         return False
 
     def _do_unauthorized(self, number):

@@ -11,8 +11,8 @@ authorization:
   ``agent:needs-operator`` (``supervisor_gap``), and only the operator admits it;
 - at the start of the implementation the journal counts it, once per issue and text, within
   the daily cap (10 per UTC day, the rule of the caps of ADR 0013): the eleventh is refused with
-  its reason, a comment of the dispatcher, and its label removed; the next UTC day the count
-  starts again.
+  its reason, a comment of the dispatcher, and its label removed (``agent:working`` too, on a
+  restart after the wait for the base branch); the next UTC day the count starts again.
 
 With ``[roles.coordinator]`` the coordinator's ``/devloop authorize`` stays as it is
 (``test_devloop_authorize``).
@@ -26,10 +26,12 @@ from pathlib import Path
 import test_devloop_preflight_recheck as recheck_tests
 from devloop import config, supervision
 from devloop.config import ConfigError, parse_delegations
+from devloop.dispatch_base import BaseBroken
 from devloop.dispatch_preflight import GAP_TEXTS
 from devloop.journal import AUTHORIZATION
 from devloop.ledger import Ledger
-from test_devloop_authorize import Case, TextGH
+from test_devloop import implemented
+from test_devloop_authorize import WORKING, Case, TextGH
 from test_devloop_coordinator import header
 from test_devloop_preflight import checked
 from test_devloop_supervision import HUMAN, READY, SUPERVISOR_LOGIN
@@ -49,11 +51,25 @@ class OwnGH(TextGH):
         self.labels[7] = set()
 
 
+class TreeWS(recheck_tests.CountingWS):
+    """A workspace whose trees the verifications of the ledger read: always the same one."""
+
+    def tree(self, path):
+        return 't1'
+
+    def tree_changes(self, path, old, new):
+        return []
+
+    def commit_tree(self, path, commit):
+        return 't1'
+
+
 class OwnCase(Case):
     GH = OwnGH
 
     def make(self, cfg=CFG, journal=True):
         d = super().make(cfg)
+        self.ws = d.ws = TreeWS()
         self.now = DAY
         d.clock = lambda: self.now
         if journal:
@@ -79,14 +95,18 @@ class AdmissionTests(OwnCase):
         self.assertEqual(self.planned(d), [('preflight', 7)])
         self.assertTrue(self.check(d)['ready'])
         self.assertEqual(self.planned(d), [('implement', 7)])
-        # At the start the journal counts it, once.
-        self.assertTrue(d._supervisor_authorization(7))
+        # At the start of the implementation the journal counts it, once.
+        turns = len(self.runner.calls)
+        self.runner.outputs.append(implemented())
+        self.assertEqual(self.ticked(d), [('implement', 7)])
+        self.assertEqual(len(self.runner.calls), turns + 1)
+        self.assertEqual(len(self.gh.created), 1)
         self.assertEqual(self.counted(d), [7])
         self.assertTrue(any('authorized by the supervisor (1 of 10 today, UTC)' in m
                             for m in self.logs))
+        # A start again of the same text counts nothing.
         self.assertTrue(d._supervisor_authorization(7))
         self.assertEqual(self.counted(d), [7])
-        self.assertEqual(self.gh.labels[7], {READY})
 
     def test_a_command_is_no_reason(self):
         d = self.make()
@@ -174,32 +194,74 @@ class CapTests(OwnCase):
         title = 'Autorizzazione del supervisore rifiutata'
         return [c for c in self.gh.threads.get(7, []) if title in c['body']]
 
+    def checked_ready(self, d):
+        """Issue 7 queued by the supervisor with its reason, and its readiness check passed:
+        the next tick implements it."""
+        self.ready_with_reason()
+        self.assertTrue(self.check(d)['ready'])
+        self.assertEqual(self.planned(d), [('implement', 7)])
+
     def test_the_eleventh_of_the_utc_day_is_refused_and_the_next_day_counts_again(self):
         d = self.make()
         self.fill(d, 10)
-        self.ready_with_reason()
-        self.assertFalse(d._supervisor_authorization(7))
-        # Refused with its reason: a comment of the dispatcher, the label removed.
+        self.checked_ready(d)
+        turns = len(self.runner.calls)
+        self.assertEqual(self.ticked(d), [('implement', 7)])
+        # No turn and no pull request: refused with its reason, a comment of the dispatcher,
+        # and the label removed.
+        self.assertEqual(len(self.runner.calls), turns)
+        self.assertEqual(self.gh.created, [])
         (refusal,) = self.refusals()
         self.assertIn('2026-12-09', refusal['body'])
         self.assertIn('max_authorizations_per_day', refusal['body'])
         self.assertIn('10', refusal['body'])
-        self.assertNotIn(READY, self.gh.labels[7])
+        self.assertEqual(self.gh.labels[7], set())
         self.assertEqual(len(d.ledger.journal.authorizations()), 10)
         self.assertTrue(any('reached their daily cap (10)' in m for m in self.logs))
+        self.assertEqual(self.planned(d), [])
         # The next UTC day the count starts again: the supervisor queues it again.
         self.now += 86400
         self.gh.ready()
-        self.assertTrue(d._supervisor_authorization(7))
+        self.assertTrue(self.check(d)['ready'])
+        self.assertEqual(self.planned(d), [('implement', 7)])
+        turns = len(self.runner.calls)
+        self.runner.outputs.append(implemented())
+        self.assertEqual(self.ticked(d), [('implement', 7)])
+        self.assertEqual(len(self.runner.calls), turns + 1)
+        self.assertEqual(len(self.gh.created), 1)
         self.assertEqual(self.counted(d), [7])
+        self.assertEqual(len(self.refusals()), 1)
+
+    def test_a_restart_past_the_cap_leaves_agent_working_and_is_refused_once(self):
+        d = self.make()
+        self.checked_ready(d)
+        # Its implementation waits for a base branch that has already moved on (#459): it
+        # holds agent:working, and its text is not counted yet (a text changed meanwhile, with
+        # a new reason, or a start before the journal counted it).
+        self.gh.labels[7] = {WORKING}
+        d._wait_base(7, 'implement', BaseBroken('f' * 40, ['test_x.Case.test_a']), 'f' * 40)
+        self.fill(d, 10)
+        self.assertEqual(self.planned(d), [('implement', 7)])
+        turns = len(self.runner.calls)
+        self.assertEqual(self.ticked(d), [('implement', 7)])
+        self.assertEqual(len(self.runner.calls), turns)
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(len(self.refusals()), 1)
+        self.assertEqual(self.gh.labels[7], set())
+        # Neither planned nor refused again at the next tick.
+        self.assertEqual(self.planned(d), [])
+        self.assertEqual(self.ticked(d), [])
         self.assertEqual(len(self.refusals()), 1)
 
     def test_the_tenth_of_the_day_starts(self):
         d = self.make()
         self.fill(d, 9)
-        self.ready_with_reason()
-        self.assertTrue(d._supervisor_authorization(7))
+        self.checked_ready(d)
+        self.runner.outputs.append(implemented())
+        self.assertEqual(self.ticked(d), [('implement', 7)])
+        self.assertEqual(len(self.gh.created), 1)
         self.assertEqual(len(d.ledger.journal.authorizations()), 10)
+        self.assertEqual(self.refusals(), [])
 
     def test_a_lowered_cap_holds(self):
         cfg = dataclasses.replace(CFG, delegations=parse_delegations(

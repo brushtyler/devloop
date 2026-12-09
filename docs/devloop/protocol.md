@@ -1960,7 +1960,8 @@ their format does not change. The journal is append-only, one JSON event per lin
   of the implementation, after the readiness check, under the journal's lock in the same step
   as the check of the daily cap of the authorizations of the supervisor
   (`max_authorizations_per_day`): past it nothing is written, the issue does not start, and the
-  dispatcher answers on the issue with the reason and removes `agent:ready`
+  dispatcher answers on the issue with the reason and removes `agent:ready` (or
+  `agent:working`, on a restart after the wait for the base branch)
   ([Authorization by the supervisor](guide.md#authorization-by-the-supervisor)). The same issue
   and text is written once, whatever the day: a start again counts nothing. The events of the
   [publication outbox](#publication-outbox) start with `publication`.
