@@ -167,6 +167,14 @@ between two automatic publications of `devloop run`; an `issue` that is not an i
 operator's [direction of the project](guide.md#project-direction), which `devloop direction` and
 `devloop status` read and no prompt holds; an `issue` that is not an issue number, or an unknown
 key, stops devloop at startup, as for `[report]`. Unset, there is no direction.
+`[mailbox]` (`operator_reader`, unset by default, a key of the overlay only, #955, ADR 0013 point 8)
+names the system user that, besides the operator as root, reads and archives the messages of
+`to-operator/` of the mailbox between the roles: with `ops/host/mailbox.sh` it may `list`, `show`
+and `done` that box, and nothing else; any other user stays refused. devloop only checks it: a value
+that is not the name of a system user other than root, or an unknown key, stops devloop at
+startup. `setup-supervisor.sh` publishes the name in the mailbox and gives that user its ACLs
+([ops/host/migrate.md](../../ops/host/migrate.md#lutente-lettore-di-to-operator-955)). Unset,
+`to-operator/` stays root's alone.
 `[notify]` and `operator_mentions` (keys of the overlay only, #593) set the
 [notices to the operator](#notify). `[gc]` sets the [cleanup of the state directory](guide.md#cleanup-of-the-state-directory)
 (#380): `pins` (default `true`) with `keep_pins` (default 5, the pinned copies kept besides

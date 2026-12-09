@@ -14207,6 +14207,122 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
                 self.assertIn('per te\n', outputs[1])
                 self.assertTrue((self.box / f'to-{role}/done' / mine.name).exists())
 
+    def test_the_reader_works_with_only_the_permissions_of_its_acls(self):
+        # #955: the reader has only the ACLs of operator_reader_acls (ops/lib.sh): --x on
+        # COORDINATION_DIR, rwx on to-operator/ and -wx on to-operator/done/. The same bits on
+        # the owner of the temporary mailbox give the script the reader's effective permissions:
+        # list, show and done must not need to read COORDINATION_DIR nor to-operator/done/.
+        reader = 'opsdry-reader'
+        (self.box / 'operator-reader').write_text(f'{reader}\n')
+        message = self.write('to-operator', '20261127T090000Z-a1b2c3.txt',
+                             'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
+        operator = self.box / 'to-operator'
+        modes = ((self.box, 0o100), (operator, 0o700), (operator / 'done', 0o300))
+        self.addCleanup(lambda: [path.chmod(0o3770 if path == self.box else 0o2770)
+                                 for path, _ in reversed(modes)])
+        for path, mode in modes:
+            path.chmod(mode)
+        done = self.mailbox(reader, 'list')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f'{message.name}  proprietario {ME}  ', done.stdout)
+        done = self.mailbox(reader, 'show', message.name)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('una scelta\n', done.stdout)
+        self.assertTrue(message.exists())
+        done = self.mailbox(reader, 'done', message.name)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('spostato in to-operator/done/', done.stdout)
+        self.assertFalse(message.exists())
+        # The same message again in done/ is refused, as before: the check on the name reads
+        # done/ only by name, which -wx allows.
+        again = self.write('to-operator', message.name, 'di nuovo\n')
+        done = self.mailbox(reader, 'done', again.name)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('esiste già', done.stderr)
+        self.assertTrue(again.exists())
+        for path, _ in reversed(modes):
+            path.chmod(0o3770 if path == self.box else 0o2770)
+        self.assertEqual((operator / 'done' / message.name).read_text(),
+                         'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
+
+    def test_the_reader_of_the_overlay_reads_and_archives_to_operator(self):
+        # #955 (ADR 0013, point 8): the user that setup-supervisor.sh publishes in the mailbox
+        # from [mailbox] operator_reader of the overlay reads and archives to-operator/ with
+        # list, show and done; nothing else, and no other user.
+        reader = 'opsdry-reader'
+        published = self.box / 'operator-reader'
+        message = self.write('to-operator', '20261127T090000Z-a1b2c3.txt',
+                             'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
+        # Without the published name nothing changes: the user is no one for the script.
+        for args in (('list',), ('show', message.name), ('done', message.name)):
+            with self.subTest(published=False, args=args):
+                done = self.mailbox(reader, *args)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('va eseguito come', done.stderr)
+                self.assertNotIn('una scelta', done.stdout)
+                self.assertTrue(message.exists())
+        published.write_text(f'{reader}\n')
+        # Another user is still refused, whatever it asks.
+        for args in (('list', '--box', 'operator'), ('show', '--box', 'operator', message.name),
+                     ('done', '--box', 'operator', message.name), ('read',)):
+            with self.subTest(other=True, args=args):
+                done = self.mailbox('somebody', *args)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('va eseguito come', done.stderr)
+                self.assertNotIn('una scelta', done.stdout)
+                self.assertTrue(message.exists())
+        # The reader: nothing outside list, show and done of to-operator/.
+        other = self.write('to-supervisor', '20261127T091000Z-d4e5f6.txt', 'del ruolo\n')
+        for args, why in ((('list', '--box', 'supervisor'), 'solo to-operator/'),
+                          (('show', '--box', 'supervisor', other.name), 'solo to-operator/'),
+                          (('done', '--box', 'coordinator', other.name), 'solo to-operator/'),
+                          (('send', '--to', 'supervisor'), 'non scrive nelle caselle'),
+                          (('send', '--to', 'operator'), 'non scrive nelle caselle'),
+                          (('read',), "read è dell'operatore"),
+                          (('prune',), 'prune va eseguito come root')):
+            with self.subTest(reader=True, args=args):
+                done = self.mailbox(reader, *args, text='x\n')
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(why, done.stderr)
+                self.assertNotIn('del ruolo', done.stdout)
+                self.assertTrue(message.exists())
+                self.assertTrue(other.exists())
+        self.assertEqual(len(self.messages('to-supervisor')), 1)
+        self.assertEqual(self.messages('to-operator'), [message])
+        # list, show (to-operator/ by default) and done, as a role on its own box.
+        done = self.mailbox(reader, 'list')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f'{message.name}  proprietario {ME}  ', done.stdout)
+        done = self.mailbox(reader, 'show', '--box', 'operator', message.name)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('una scelta\n', done.stdout)
+        self.assertTrue(message.exists())
+        done = self.mailbox(reader, 'done', message.name)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(message.exists())
+        self.assertEqual((self.box / 'to-operator/done' / message.name).read_text(),
+                         'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
+        # The roles keep their rule: to-operator/ is not theirs.
+        again = self.write('to-operator', '20261127T092000Z-g7h8i9.txt', 'ancora\n')
+        done = self.mailbox('supervisor', 'done', '--box', 'operator', again.name)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('(#663)', done.stderr)
+        self.assertTrue(again.exists())
+        # A published file that is a link, names root, or is not a user name admits no one.
+        target = self.tmp / 'elsewhere'
+        target.write_text(f'{reader}\n')
+        published.unlink()
+        published.symlink_to(target)
+        for content in (None, 'root\n', f'{reader} x\n', '\n'):
+            if content is not None:
+                published.unlink()
+                published.write_text(content)
+            with self.subTest(content=content):
+                done = self.mailbox(reader, 'done', again.name)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('va eseguito come', done.stderr)
+                self.assertTrue(again.exists())
+
     def env(self):
         return dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                     OPS_TEST_CALLS=str(self.calls), LC_ALL='C.UTF-8')
@@ -14247,6 +14363,118 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.assertIn('ReadWritePaths=/x/box\n', dropin)
         self.assertIn('ExecStart=/usr/bin/bash /x/copy/host/mailbox.sh --params '
                       '/x/copy/params.env prune\n', dropin)
+
+
+FAKE_READER = 'opsdry-reader'
+
+
+class OperatorReaderSetupTests(OpsTestCase):
+    """ensure_operator_reader of ops/lib.sh (#955), the step of setup-supervisor.sh that gives
+    to-operator/ its reader user from [mailbox] operator_reader of the overlay: on the temporary
+    mailbox, with the fakes of the host; setfacl, chown and chmod are only recorded."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake_host('classic sudo', users=(FAKE_READER, 'opsdry-old'))
+        self.box = self.tmp / 'coordination'
+        for name in ('to-supervisor', 'to-coordinator', 'to-operator'):
+            (self.box / name / 'done').mkdir(parents=True)
+        self.state = self.tmp / 'state'
+        self.state.mkdir()
+        self.overlay = self.state / 'config.local.toml'
+        self.params_file = self.params(STATE_DIR=str(self.state),
+                                       SUPERVISOR_USER=FAKE_SUPERVISOR)
+        self.published = self.box / 'operator-reader'
+
+    def ensure(self, dry_run=False):
+        if self.calls.exists():
+            self.calls.unlink()
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   OPS_TEST_CALLS=str(self.calls), LC_ALL='C.UTF-8')
+        done = subprocess.run(
+            [BASH, '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; '
+             f'PARAMS_FILE={shlex.quote(str(self.params_file))}; ops_load_params; '
+             f'DRY_RUN={int(dry_run)}; ensure_operator_reader'],
+            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout + done.stderr
+
+    def test_without_the_key_of_the_overlay_nothing_changes(self):
+        for overlay in ('repo = "brushtyler/devloop"\n', '[mailbox]\n'):
+            with self.subTest(overlay=overlay):
+                self.overlay.write_text(overlay)
+                out = self.ensure()
+                self.assertIn('nessun utente lettore di to-operator/', out)
+                self.assertFalse(self.published.exists())
+                self.assertEqual(self.mutating_calls(), [])
+
+    def test_the_reader_is_published_with_its_acls(self):
+        message = self.box / 'to-operator/20261127T090000Z-a1b2c3.txt'
+        message.write_text('una scelta\n')
+        self.overlay.write_text(f'[mailbox]\noperator_reader = "{FAKE_READER}"\n')
+        out = self.ensure(dry_run=True)
+        self.assertIn(f'[dry-run] scriverebbe {self.published}', out)
+        self.assertFalse(self.published.exists())
+        out = self.ensure()
+        self.assertEqual(self.published.read_text(), f'{FAKE_READER}\n')
+        operator = self.box / 'to-operator'
+        calls = self.mutating_calls()
+        for call in (f'setfacl -m u:{FAKE_READER}:--x {self.box}',
+                     f'setfacl -m u:{FAKE_READER}:rwx {operator}',
+                     f'setfacl -m u:{FAKE_READER}:-wx {operator}/done',
+                     f'setfacl -m d:u:{FAKE_READER}:r-- {operator}',
+                     f'setfacl -m u:{FAKE_READER}:r-- {message}'):
+            self.assertIn(call, calls)
+        self.assertIn('chown root:root', ' '.join(calls))
+        # No ACL on the boxes of the roles, nor on done/ of to-operator/ beyond -wx.
+        self.assertEqual([c for c in calls if 'to-supervisor' in c or 'to-coordinator' in c], [])
+        # Published again: the file is not rewritten.
+        out = self.ensure()
+        self.assertIn(f'nomina già l\'utente lettore {FAKE_READER}', out)
+        self.assertNotIn('chown', ' '.join(self.mutating_calls()))
+
+    def test_a_reader_removed_from_the_overlay_loses_the_file_and_the_acls(self):
+        self.published.write_text('opsdry-old\n')
+        self.overlay.write_text('repo = "brushtyler/devloop"\n')
+        out = self.ensure()
+        self.assertFalse(self.published.exists())
+        self.assertIn("l'utente lettore di to-operator/ non è più opsdry-old", out)
+        operator = self.box / 'to-operator'
+        self.assertEqual(sorted(self.mutating_calls()), sorted([
+            f'setfacl -x u:opsdry-old {self.box}', f'setfacl -x u:opsdry-old {operator}',
+            f'setfacl -x u:opsdry-old {operator}/done',
+            f'setfacl -x d:u:opsdry-old {operator}']))
+
+    def test_the_migration_guide_has_the_step_on_the_host(self):
+        # The section the host_step of #955 names: the copies, the pin, the key only on the
+        # operator's word, the proof as the reader and as another user, the rollback.
+        step = RootStepsGuideTests().section("## L'utente lettore di to-operator/ (#955)")
+        commands = RootStepsGuideTests.commands(step, inline=False)
+        for dry in (' --dry-run', ''):
+            self.assertIn('sudo bash <checkout>/ops/host/setup-supervisor.sh --params '
+                          f'<parametri>{dry}', commands)
+        self.assertIn('sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps',
+                      commands)
+        flat = ' '.join(step.split())
+        for phrase in ('operator_reader = "<utente>"', 'il pin a mano',
+                       "l'agent dell'host non aggiunge la chiave da sé", '**La prova**',
+                       '`va eseguito come …`', '**Rollback**', 'La chiave si scrive dopo il pin'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
+        self.assertIn('(host/migrate.md#lutente-lettore-di-to-operator-955)',
+                      (OPS / 'README.md').read_text())
+
+    def test_a_user_that_is_not_a_reader_changes_nothing(self):
+        for value, why in (('opsdry-missing', 'non esiste'),
+                           (FAKE_SUPERVISOR, "un utente di devloop o di un ruolo"),
+                           ('root', 'non è il nome di un utente'),
+                           ('Not A User', 'non è il nome di un utente')):
+            with self.subTest(value=value):
+                self.overlay.write_text(f'[mailbox]\noperator_reader = "{value}"\n')
+                out = self.ensure()
+                self.assertIn(why, out)
+                self.assertFalse(self.published.exists())
+                self.assertEqual(self.mutating_calls(), [])
 
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
