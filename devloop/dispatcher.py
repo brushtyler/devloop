@@ -228,7 +228,8 @@ from pathlib import Path
 from . import agentlabels
 from .agentchoice import (in_effect, mismatch_lines, pr_changes, pr_implementer,
                           pr_implementers, replaced_profiles)
-from .agents import (TAIL_LINES, AgentError, ModelsUnavailable, ModelUnavailable, NoOutput,
+from .agents import (TAIL_LINES, AgentError, AgentRunner, ModelsUnavailable, ModelUnavailable,
+                     NoOutput,
                      PermissionDenied, TurnCancelled, background_unfinished, denied_retry_note,
                      turn_effort)
 from .apps import CONTROL_PLANE, DISPATCHER, ISSUE_COMMENT, PR_COMMENT, SUPERVISOR, app_login
@@ -1259,11 +1260,25 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     ``gh``. ``activity`` (``activity.Activity``) records the running action for ``devloop
     status``. ``ledger`` (``ledger.Ledger``) records evidence and telemetry of each step (#133)."""
 
+    @property
+    def cfg(self):
+        """The configuration: ``devloop run`` gives a new one before each tick (#278, #980). In
+        the thread of an action of the continuous mode, the one the action started with: the
+        action keeps its limits to its end."""
+        held = getattr(self.__dict__.get('_held'), 'cfg', None)
+        return held if held is not None else self.__dict__['_cfg']
+
+    @cfg.setter
+    def cfg(self, value):
+        self.__dict__['_cfg'] = value
+
     def __init__(self, cfg, gh: Backend, ws, runner, log=print, identities=None, activity=None,
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None):
+        # The configuration an action of the continuous mode started with, in its thread (#980).
+        self._held = threading.local()
         self.cfg = cfg
         # The runtime defaults of the implementer and of the reviewers of the project (ADR
         # 0012, P12-5, ``agentdefault.Store``): in ``state_dir`` from ``devloop``, in memory
@@ -2971,8 +2986,25 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  + (', '.join(f'{a.kind} #{a.number}' for a, _ in running) or 'none'))
         for action in started:
             workers.start(action, numbers_of(action.number, issue_of),
-                          lambda action=action: self._run_started(action, prs))
+                          self._held_job(action, prs))
         return started
+
+    def _held_job(self, action, prs):
+        """The job of ``action`` in its worker thread (#980): it runs with the configuration and
+        the limits of the turns of now, also after ``devloop run`` reads new ones for the next
+        ticks."""
+        cfg = self.cfg
+        runner = self.runner if isinstance(self.runner, AgentRunner) else None
+        limits = runner.limits() if runner is not None else None
+
+        def job():
+            self._held.cfg = cfg
+            try:
+                with runner.holding(limits) if runner is not None else nullcontext():
+                    self._run_started(action, prs)
+            finally:
+                self._held.cfg = None
+        return job
 
     def _restart_wait_over(self, running):
         """Whether the pending restart waited ``[pin] restart_max_wait_minutes`` or more for the

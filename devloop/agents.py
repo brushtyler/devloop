@@ -1208,6 +1208,39 @@ class AgentRunner:
             return [end for start, end in self._deadlines.values()
                     if started_by is None or start <= started_by]
 
+    def configure(self, timeout, stall_seconds, stall_action, env):
+        """The limits of the turns that start from now (#980, ``devloop run`` reads them again
+        before each tick): ``timeout``, the inactivity of the stall check (a new watch: the turns
+        running keep theirs) and the variables ``env`` of the environment. A turn running keeps
+        the limits it started with."""
+        self.timeout = timeout
+        if self._stall is not None and (self._stall.seconds, self._stall.action) != (
+                stall_seconds, stall_action):
+            self._stall = self._stall.with_limits(stall_seconds, stall_action)
+        if self._env is not None:
+            self._env.update(env)
+
+    def limits(self):
+        """The limits a turn starting now gets: for ``holding``."""
+        return (self.timeout, self._stall, None if self._env is None else dict(self._env))
+
+    @contextmanager
+    def holding(self, limits):
+        """The turns this thread runs inside the block have ``limits`` (of ``limits()``), not
+        those ``configure`` sets meanwhile (#980): an action of the continuous mode keeps the
+        limits it started with."""
+        previous = getattr(self._local, 'limits', None)
+        self._local.limits = limits
+        try:
+            yield
+        finally:
+            self._local.limits = previous
+
+    def _limits(self):
+        """``(timeout, stall, env)`` of a turn starting now in this thread."""
+        held = getattr(self._local, 'limits', None)
+        return held if held is not None else (self.timeout, self._stall, self._env)
+
     @contextmanager
     def _timed(self, timeout):
         """The block runs a turn with the limit ``timeout``: its end is in ``deadlines``."""
@@ -1519,7 +1552,9 @@ class AgentRunner:
         if self._on_turn:
             self._on_turn(agent, prompt_file)
         log = stem.with_suffix('.log')
-        env = self._env
+        # The limits of this turn, to its end (#978, #980): those of now, or those its action
+        # holds.
+        limit, stall, env = self._limits()
         if self.agent_user is not None:  # git trusts the worktree of the turn, not ours (#500)
             env = self.agent_user.git_env(os.environ if env is None else env, workdir)
         kwargs = {'env': env} if env is not None else {}
@@ -1527,7 +1562,7 @@ class AgentRunner:
             kwargs['env'] = {**(os.environ if env is None else env), **CLAUDE_TURN_ENV}
         # Its own process group: a timeout also stops the commands the CLI left in the background.
         run = self._run
-        watched = run is subprocess.run and self._stall is not None
+        watched = run is subprocess.run and stall is not None
         if run is subprocess.run:
             run = run_in_group
 
@@ -1535,14 +1570,14 @@ class AgentRunner:
             self._check_worktree(agent, workdir)  # each start, after any wait
             extra = dict(kwargs)
             if watched:  # each start its own watch: a pause before it is no inactivity
-                extra.update(watch=self._stall.turn(agent.key, workdir),
-                             watch_interval=self._stall.interval)
+                extra.update(watch=stall.turn(agent.key, workdir),
+                             watch_interval=stall.interval)
             if run is run_in_group and self.agent_user is not None:
                 extra['kill'] = self.agent_user.kill_group  # its processes, not ours (#415)
             cancel = getattr(self._local, 'cancel', None)
             if run is run_in_group and cancel is not None:
                 extra['cancel'] = cancel  # stopped once no longer needed (#521)
-            timeout = self.timeout  # the limit the turn starts with, to its end (#978)
+            timeout = limit  # the limit the turn starts with, to its end (#978)
             if units is None:
                 with self._timed(timeout):
                     return run(argv, input=stdin, cwd=workdir, capture_output=True, text=True,
@@ -1610,7 +1645,7 @@ class AgentRunner:
             raise TurnCancelled(message, log) from None
         except subprocess.TimeoutExpired as exc:
             out, err = partial_text(exc.output), partial_text(exc.stderr)
-            message = f'{agent.key} timed out after {self.timeout}s'
+            message = f'{agent.key} timed out after {limit}s'
             stopped_log(message, out, err)
             self.last_command = public_command(agent.kind, out, workdir, self._env)
             error = AgentError(message, log)

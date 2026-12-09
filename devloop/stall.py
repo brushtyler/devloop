@@ -89,12 +89,19 @@ class StallWatch:
             raise ValueError(action)
         self.seconds = seconds
         self.action = action
+        self._interval = interval
         self.interval = interval if interval is not None else min(30.0, max(seconds / 10, 1.0))
         self.log = log
         self.activity = activity
         self.home = Path.home() if home is None else Path(home)
         self.clock = clock
         self.cpu = cpu
+
+    def with_limits(self, seconds, action):
+        """A watch like this one with ``seconds`` and ``action`` (#980): for the turns that start
+        from now, while those running keep this one."""
+        return StallWatch(seconds, action, log=self.log, activity=self.activity, home=self.home,
+                          clock=self.clock, cpu=self.cpu, interval=self._interval)
 
     def turn(self, agent, workdir):
         return _Turn(self, agent, Path(workdir))
