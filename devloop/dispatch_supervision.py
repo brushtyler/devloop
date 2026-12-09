@@ -42,6 +42,7 @@ from .review import (FINDING_COMMAND, current_round, current_verdict, finding_co
                      finding_state, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED,
                           CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS, DECIDE, DESIGN_LABEL,
+                          control_plane_refused, red_on_base_unproven,
                           ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
                           MAX_CAPACITY,
                           MAX_DELEGATED_MERGES, MAX_MERGE_BUDGET, MAX_RAISED_MERGES,
@@ -418,6 +419,10 @@ TEXTS = Catalog(
         'control_plane_class': ('the app of the control plane runs a step again only on an '
                                 'escalation of a technical class ({classes}), and what brought '
                                 'the item here is {cls}: the operator decides'),
+        'control_plane_red_base': ('"red on the base too" is a reason of the app of the '
+                                   'control plane only with the link to the red run on the base '
+                                   '(`https://github.com/{repo}/actions/runs/<run>`, ADR 0013, '
+                                   'point 3.3)'),
         'control_plane_no_journal': ('the caps of the unblocks of the control plane cannot be '
                                      'verified: the journal of the turns is not available or '
                                      'cannot be written'),
@@ -805,6 +810,10 @@ TEXTS = Catalog(
         'control_plane_class': ('l\'app del piano di controllo ripete un passo solo su '
                                 'un\'escalation di una classe tecnica ({classes}), e quello che '
                                 'ha portato qui l\'elemento è {cls}: decide l\'operatore'),
+        'control_plane_red_base': ('«rosso anche sulla base» vale come motivo dell\'app del '
+                                   'piano di controllo solo con il link alla run rossa sulla '
+                                   'base (`https://github.com/{repo}/actions/runs/<run>`, '
+                                   'ADR 0013, punto 3.3)'),
         'control_plane_no_journal': ('i tetti degli sblocchi del piano di controllo non sono '
                                      'verificabili: il journal dei turni non è disponibile o '
                                      'non si può scrivere'),
@@ -1336,7 +1345,8 @@ class SupervisionMixin:
         otherwise it is anyone else's: its ``/devloop retry <reason>`` on an escalation to the
         operator is a command to apply (``_control_plane_retry``), after a trusted user's still
         waiting; on an escalation to the supervisor, without the reason, or any other of its
-        commands, is only answered with the reason."""
+        commands, its ``/devloop push``, ``workflow`` and ``commit`` included
+        (``control_plane_refused``), is only answered with the reason."""
         if operator:
             start, anchor = self._operator_anchor(comments)
             latest = anchor['record']
@@ -1365,6 +1375,10 @@ class SupervisionMixin:
                 # The supervisor's closure of findings on an escalation (#945, ADR 0013, point
                 # 1): the operator's, never the supervisor's; refused below, with the reason.
                 parsed = (FINDING, command_line(body)[len(FINDING_COMMAND):].strip())
+            if parsed is None and plane and login == plane and not carries_record(body):
+                # A command out of the perimeter of the app that is none of the escalations'
+                # (#953, ADR 0013, point 3.4): answered with the reason below, never applied.
+                parsed = control_plane_refused(body)
             if parsed is None:
                 continue
             ident = comment.get('id')
@@ -1389,11 +1403,11 @@ class SupervisionMixin:
                 # escalation to the operator (``_control_plane_retry`` checks the class and the
                 # caps); any other command of it is answered with the reason.
                 why, refusal = (
-                    ('the escalation is the supervisor\'s, not the operator\'s',
-                     t('control_plane_supervisor')) if not operator
-                    else (f'`/devloop {command}` is out of the perimeter of the control plane',
-                          t('control_plane_perimeter', command=command, retry=RETRY))
+                    (f'`/devloop {command}` is out of the perimeter of the control plane',
+                     t('control_plane_perimeter', command=command, retry=RETRY))
                     if command not in CONTROL_PLANE_COMMANDS
+                    else ('the escalation is the supervisor\'s, not the operator\'s',
+                          t('control_plane_supervisor')) if not operator
                     else (f'malformed, expected `/devloop {command} <reason>`',
                           t('missing_text', command=command, arguments=t('reason_arg')))
                     if not reason
@@ -2769,9 +2783,12 @@ class SupervisionMixin:
         It applies only on an escalation of the dispatcher of a technical class
         (``CONTROL_PLANE_CLASSES``), never on a failed readiness check, a policy record, an
         escalation the supervisor handed to the operator or one whose labels were changed by
-        hand (#915); then as a trusted user's retry (``_operator_command``), with every check
-        of it, and, right before the step runs again, within the caps of the unblocks of the app
-        (``DelegationPolicy.unblocks_caps``), recorded in the journal of the turns
+        hand (#915); with a reason that, when it says the step is red on the base too, links the
+        red run (``red_on_base_unproven``, ADR 0013, point 3.3); then as a trusted user's retry
+        (``_operator_command``), with every check of it, and, right before the step runs again,
+        within the caps of the unblocks of the app (``DelegationPolicy.unblocks_caps``, read at
+        that moment, so that a raise expired meanwhile no longer holds), recorded in the
+        journal of the turns
         (``TurnJournal.unblock``): per issue or PR, then the item is the operator's alone, and
         per project per UTC day. Without a journal, or one that cannot be written, the caps
         cannot be verified and the retry does not apply (it fails closed)."""
@@ -2794,10 +2811,15 @@ class SupervisionMixin:
             return refuse(t('control_plane_class',
                             cls=f'`{cls}`' if isinstance(cls, str) else t('control_plane_none'),
                             classes=', '.join(f'`{c}`' for c in CONTROL_PLANE_CLASSES)))
-        per_pr, per_day = self.cfg.delegations.unblocks_caps(self.clock())
+        if red_on_base_unproven(command['reason'], (self.cfg.repo, *self.cfg.repo_aliases)):
+            return refuse(t('control_plane_red_base', repo=self.cfg.repo))
         where = self._where(is_pr)
 
         def admit():
+            # The caps of now, right before the check and the record: a raise that expired
+            # during the checks of the retry, which read the remote, no longer holds (ADR 0013,
+            # point 1, «Tetti»).
+            per_pr, per_day = self.cfg.delegations.unblocks_caps(self.clock())
             journal = getattr(self.ledger, 'journal', None)
             try:
                 counted = (None if journal is None else

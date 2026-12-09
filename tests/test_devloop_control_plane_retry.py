@@ -188,6 +188,64 @@ class RetryTests(UnblockCase):
                 self.assertIn('push, merge, workflow', body)
                 self.assertEqual(self.unblocks(d), [])
 
+    def test_its_push_workflow_and_commit_are_refused_with_the_reason(self):
+        # None of them is a command of the escalations: read from the app alone, and refused.
+        for name in supervision.CONTROL_PLANE_REFUSED:
+            with self.subTest(command=name):
+                d = self.make(ON)
+                self.escalate(d, 'tool_failure')
+                self.gh.command(100, f'/devloop {name} ' + REASON, login=LOGIN)
+                self.assertEqual(self.tick(d), [('supervise', 100)])
+                body = self.answer()
+                self.assertEqual(self.decisions(100)[-1]['command'], name)
+                self.assertIn(f'`/devloop {name}` è fuori dal perimetro', body)
+                self.assertEqual(self.unblocks(d), [])
+                self.assertEqual(self.runner.calls, [])
+                # The refusal spent it.
+                self.assertNotIn(('supervise', 100), self.tick(d))
+                self.assertEqual(len(self.decisions(100)), 1)
+
+    def test_its_push_on_an_escalation_to_the_supervisor_is_out_of_the_perimeter(self):
+        d = self.make(dataclasses.replace(AUTO, apps=ON.apps, delegations=ON.delegations))
+        self.escalate(d, 'tool_failure', to='supervisor')
+        self.gh.command(100, '/devloop push ' + REASON, login=LOGIN)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'refused')
+        self.assertIn('fuori dal perimetro', self.gh.threads[100][-1]['body'])
+        self.assertEqual(self.gh.labels[100], {SUPER})
+
+    def test_anyone_elses_push_is_no_command(self):
+        d = self.make(ON)
+        self.escalate(d, 'tool_failure')
+        self.gh.command(100, '/devloop push ' + REASON, login='brushtyler')
+        self.tick(d)
+        self.assertEqual(self.decisions(100), [])
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+
+    def test_red_on_the_base_too_needs_the_link_to_the_run(self):
+        for reason in ('rosso anche sulla base', 'Rosso anche sulla base, come ieri',
+                       'red on the base too',
+                       'rosso anche sulla base: https://github.com/someone/else/actions/runs/7'):
+            with self.subTest(reason=reason):
+                d = self.make(ON)
+                self.escalate(d, 'ci_infrastructure')
+                self.gh.command(100, '/devloop retry ' + reason, login=LOGIN)
+                self.assertEqual(self.tick(d), [('supervise', 100)])
+                body = self.answer()
+                self.assertIn('solo con il link alla run rossa', body)
+                self.assertEqual(self.unblocks(d), [])
+                self.assertEqual(self.runner.calls, [])
+
+    def test_red_on_the_base_too_with_the_link_applies(self):
+        d = self.make(ON)
+        self.escalate(d, 'ci_infrastructure')
+        link = f'https://github.com/{ON.repo}/actions/runs/123456'
+        self.gh.command(100, f'/devloop retry rosso anche sulla base, {link}', login=LOGIN)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'applied')
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(len(self.unblocks(d)), 1)
+
     def test_on_an_escalation_to_the_supervisor_it_is_refused(self):
         d = self.make(dataclasses.replace(AUTO, apps=ON.apps, delegations=ON.delegations))
         self.escalate(d, 'tool_failure', to='supervisor')
@@ -285,6 +343,29 @@ class CapTests(UnblockCase):
         self.assertEqual(self.tick(d), [('supervise', 100)])
         self.assertEqual(self.decisions(100)[-1]['outcome'], 'applied')
         self.assertEqual(len(self.unblocks(d)), 11)
+
+    def test_a_raise_that_expires_during_the_checks_no_longer_holds(self):
+        # The caps are read right before the check and the record of the unblock, not before
+        # the checks of the retry that read the remote (ADR 0013, point 1, «Tetti»).
+        now = time.time()
+        raised = DelegationPolicy(control_plane=True, max_unblocks_per_day=12,
+                                  max_unblocks_per_day_until=now + 3600)
+        d = self.make(dataclasses.replace(ON, delegations=raised))
+        d.clock = lambda: now
+        self.fill(d, lambda i: 200 + i, supervision.MAX_UNBLOCKS_PER_DAY)
+        self.escalate(d, 'tool_failure')
+        self.gh.command(100, RETRY, login=LOGIN)
+        current_key = d._current_key
+
+        def expiring(*args, **kwargs):
+            d.clock = lambda: now + 7200
+            return current_key(*args, **kwargs)
+
+        d._current_key = expiring
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertIn('`[delegations] max_unblocks_per_day` = 10', self.answer())
+        self.assertEqual(len(self.unblocks(d)), 10)
+        self.assertEqual(self.runner.calls, [])
 
     def test_the_rule_of_the_caps(self):
         now = time.time()

@@ -673,7 +673,7 @@ spends its command; devloop no longer writes it, since the perimeter is removed.
 plane leaves the record of a trusted user's retry, its login in `by` and its reason in
 `reason`, `applied` only after its `control_plane_unblock` event in the
 [turn journal](#turn-journal); any other command of the app on an escalation is `refused`, with
-the reason in the text. A new round asked by the supervisor with `/devloop rereview
+the reason in the text, its `push`, `workflow` and `commit` too, recorded under those names. A new round asked by the supervisor with `/devloop rereview
 <reason>` (#491) records the round without a verdict it replaces (`round`) and the reviewers of
 its quorum that gave none (`reviewers`); `applied` and written after the latest review record of
 the PR, it voids that round as the `/devloop rereview` of a trusted user does: the next review

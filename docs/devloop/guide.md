@@ -2771,14 +2771,21 @@ operator as a trusted user's retry, with every condition above, and only:
   the operator's alone, and **10 per project per UTC day**. `[delegations]
   max_unblocks_per_pr` and `max_unblocks_per_day` lower them; only the operator raises them,
   with `max_unblocks_per_pr_until` or `max_unblocks_per_day_until`, under the rule of the caps
-  of [Delegated merge](#delegated-merge). devloop counts them in the journal of the turns.
+  of [Delegated merge](#delegated-merge). devloop counts them in the journal of the turns,
+  and reads the caps right before it records the unblock: a raise that expires while the retry
+  is checked no longer holds.
+
+A reason that says the step is red on the base too («rosso anche sulla base», "red on the base
+too") counts only with the link to the red run, `https://github.com/<repo>/actions/runs/<run>`
+of the project (ADR 0013, point 3.3); without it the retry is refused.
 
 Anything else of the app that reads as a command of an escalation (`accept-defaults`, `decide`,
 `escalate`, `merge`, `grant-round`, `grant-budget`, `rereview`, a retry without the reason, on
-an escalation to the supervisor, of another class or beyond a cap) gets a dispatcher comment
-with the reason, and the escalation stays with the operator (or the supervisor). Push, merge,
-workflows and commits are outside its perimeter. A trusted user's command waiting on the same
-item wins over the app's retry.
+an escalation to the supervisor, of another class or beyond a cap), and its `/devloop push`,
+`/devloop workflow` and `/devloop commit`, gets a dispatcher comment with the reason, and the
+escalation stays with the operator (or the supervisor). Push, merge, workflows and commits are
+outside its perimeter. A trusted user's command waiting on the same item wins over the app's
+retry.
 
 A turn left without an outcome, because devloop stopped while it ran, becomes `uncertain` in the
 [turn journal](protocol.md#turn-journal) and is never run again automatically. With

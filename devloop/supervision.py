@@ -246,6 +246,16 @@ MAX_SUPERVISOR_AUTHORIZATIONS = 10
 CONTROL_PLANE_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, CI_INFRASTRUCTURE, 'failure',
                          'inconsistent')
 CONTROL_PLANE_COMMANDS = ('retry',)
+# The commands out of the perimeter of the app that are none of ``COMMANDS``
+# (``control_plane_refused``): read only from the app, so that they too are answered with the
+# reason (ADR 0013, point 3.4), never applied.
+CONTROL_PLANE_REFUSED = ('push', 'workflow', 'commit')
+# «Rosso anche sulla base» (red on the base too) is a reason of the app only with the link to
+# the red run on the base (ADR 0013, point 3.3): its words, and the link to a run of GitHub
+# Actions, ``https://github.com/<owner>/<repo>/actions/runs/<run>``.
+RED_ON_BASE = re.compile(r'\bross[oa]\s+anche\s+su(?:lla\s+base|\s+main)\b'
+                         r'|\bred\s+(?:also\s+|too\s+)?on\s+(?:the\s+base|main)\b', re.I)
+RUN_LINK = re.compile(r'https?://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)', re.I)
 MAX_UNBLOCKS_PER_PR = 3
 MAX_UNBLOCKS_PER_DAY = 10
 # The trust rule itself (#486, the operator's decision of 2026-11-21): this file included, since
@@ -307,7 +317,8 @@ LONG_TEXT = (DECIDE, GRANT_ROUND, GRANT_BUDGET, CAPACITY, MERGE, MERGE_BUDGET, R
 # The name of a command a ``supervision`` record carries outside ``COMMANDS``: those of the
 # coordinator's identity refused on an escalation (#528), such as ``reconcile`` or ``veto``,
 # recorded before its perimeter was removed (ADR 0013, step 5, #964), a plain word that fits a
-# code span.
+# code span; and those out of the perimeter of the app of the control plane refused on an
+# escalation (``CONTROL_PLANE_REFUSED``, #953).
 COMMAND_NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 # What a supervision record says happened to a command.
 # ``closed``: the coordinator's closure of findings (#606), removed by #965; the records written
@@ -484,6 +495,27 @@ def supervisor_command(body):
     if tokens[1] in NEEDS_TEXT:
         return tokens[1], reason or None
     return tokens[1], reason
+
+
+def control_plane_refused(body):
+    """The command out of the perimeter of the app of the control plane that a comment of the
+    app writes and that is none of ``COMMANDS`` (#953, ADR 0013, point 3.4): ``(command,
+    text)`` when the first line after the attribution header is ``/devloop push``, ``/devloop
+    workflow`` or ``/devloop commit``, with the rest of the line as text; None otherwise."""
+    tokens = command_line(body).split(None, 2)
+    if len(tokens) < 2 or tokens[0] != '/devloop' or tokens[1] not in CONTROL_PLANE_REFUSED:
+        return None
+    return tokens[1], tokens[2].strip() if len(tokens) > 2 else ''
+
+
+def red_on_base_unproven(reason, repos):
+    """Whether the ``reason`` of an unblock of the app of the control plane says the step is red
+    on the base too (``RED_ON_BASE``) without the link to a run of GitHub Actions of the
+    project, under one of the names ``repos`` (ADR 0013, point 3.3): then it is no reason."""
+    if not RED_ON_BASE.search(reason or ''):
+        return False
+    names = {name.lower() for name in repos}
+    return not any(m.group(1).lower() in names for m in RUN_LINK.finditer(reason))
 
 
 # Far more than any cap or duration of a capacity command needs (#412).
