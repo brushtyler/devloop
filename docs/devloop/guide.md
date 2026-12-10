@@ -2017,6 +2017,13 @@ next to the review; one for the trust policy gets none (#434, see
 
 Any other class, or none (escalations written before #182), is critical.
 
+The classes of this table are a contract (#956, [ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#interfaccia-stabile-verso-il-piano-di-controllo)):
+their codes, their severity and the fields of resumption an escalation records, read by the
+control plane in [`devloop status --json`](reference.md#devloop-status---json), change only with
+a change of that ADR ([Escalation classes as a contract](reference.md#escalation-classes-as-a-contract)).
+`tests/test_devloop_status_json.py` checks that this table lists every class of the code with
+its severity.
+
 #### Transient errors of the push
 
 The push of the branch of a step, an implementation, a fix or a sync, goes to GitHub after the
@@ -3330,6 +3337,7 @@ on the host. Telegram takes the details of the host, never a secret nor a vulner
 devloop="python3 -m devloop --project-config .devloop/project.toml --local-config .devloop/config.local.toml"
 $devloop setup            # create the agent:* labels, the priority:* labels, the review level labels (reviews:0 only when level 0 is on) and the impl:<kind> and rev:<kind> labels of the admitted agents (see Choose who works on an issue or a PR)
 $devloop status           # running action, devloop PRs (with rounds counted on max_review_rounds, merge state and conflicts), ready issues in start order with their priority, planned actions; with [budget] on, the budget of the stories in progress; a pinned copy behind origin/main in the files of the installation; the operator's direction in force; the channel of the notices and operator_mentions; the label tracking:attiva of the tracking issues in use (see Tracking issues in use); an agent that does not admit test_cmd or prompts.module_test_cmd (reference, "Test commands of the agents"); the missing labels of the admitted agents and the open issues and PRs whose choice names an agent no longer configured (reference, "The labels of the agents")
+$devloop status --json    # the same reading as one JSON object of schema v1 on stdout, the diagnostics on stderr, for the control plane (reference, "devloop status --json")
 $devloop apps             # check the GitHub App of each actor, on the project's repo and with its key_dir
 $devloop tick --dry-run   # print the ready issues in start order and the plan, change nothing (no lock: it runs beside a dispatcher)
 $devloop tick             # run one round

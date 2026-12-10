@@ -12,12 +12,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
-               measures, notify, pin, redact, report, rest, runloop, stopextend, testcost, token,
-               unavailability, watch)
+               measures, notify, pin, redact, report, rest, runloop, statusjson, stopextend,
+               testcost, token, unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
 from .agentuser import check as check_isolation
@@ -1382,8 +1382,11 @@ def main(argv=None):
                              'devloop-pinned passes it when it exists)')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('setup', help='create or update the agent:* labels')
-    sub.add_parser('status', help='show the running action, devloop PRs, ready issues and the '
-                                  'planned actions')
+    status_cmd = sub.add_parser('status', help='show the running action, devloop PRs, ready '
+                                               'issues and the planned actions')
+    status_cmd.add_argument('--json', action='store_true',
+                            help=f'print one JSON object of schema v{statusjson.SCHEMA_VERSION} '
+                                 'on stdout, the diagnostics on stderr')
     sub.add_parser('apps', help='check the GitHub App of each actor and its installation')
     tick = sub.add_parser('tick', help='plan and run one round of actions')
     tick.add_argument('--dry-run', action='store_true', help='only print the planned actions')
@@ -1600,7 +1603,53 @@ def check_git_version():
         sys.exit(f'{requirement} (found {version})')
 
 
+@contextmanager
+def stdout_to_stderr():
+    """Everything written on stdout goes to stderr while it holds (#956): the lines of
+    ``log`` and of the dispatcher, and those of a child process that inherits the descriptor
+    of stdout too, when stdout has one."""
+    sys.stdout.flush()
+    try:
+        out, err = sys.stdout.fileno(), sys.stderr.fileno()
+    except (AttributeError, OSError, ValueError):  # no descriptor: a stream of a test
+        saved = None
+    else:
+        sys.stderr.flush()
+        saved = os.dup(out)
+        os.dup2(err, out)
+    try:
+        with redirect_stdout(sys.stderr):
+            yield
+    finally:
+        if saved is not None:
+            os.dup2(saved, out)
+            os.close(saved)
+
+
+def run_status_json(args):
+    """``devloop status --json`` (#956): one JSON object of schema v1 on stdout, everything
+    else on stderr, each diagnostic of the object among it, ``<code>: <message>``. On a
+    failure nothing goes on stdout: the message goes on stderr and the exit code is 1."""
+    with stdout_to_stderr():
+        try:
+            cfg, state, dispatcher = build(args)
+        except ConfigError as exc:
+            sys.exit(f'devloop: invalid config: {exc}')
+        try:
+            data = statusjson.collect(cfg, state, dispatcher)
+        except (GitHubError, WorkspaceError, OSError) as exc:
+            sys.exit(f'devloop: status --json: {exc}')
+        for found in data['diagnostics']:  # in the object, and on stderr for a person
+            print(f'devloop: status --json: {found["code"]}: {found["message"]}',
+                  file=sys.stderr)
+        text = json.dumps(data, ensure_ascii=False)
+    sys.stdout.write(text + '\n')
+    sys.stdout.flush()
+
+
 def _command(parser, args, argv, command, timeout):
+    if args.command == 'status' and args.json:
+        return run_status_json(args)
     if args.command == 'notify':
         sys.exit(run_notify(parser, args))
     if args.command == 'pin':
