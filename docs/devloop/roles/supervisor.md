@@ -188,7 +188,7 @@ saw. The operator decides whether to open an issue on devloop's repository.
 ## Watching
 
 You follow the continuous stream: every event that devloop reads on GitHub, the escalations,
-`run.log`, and your mailbox `to-supervisor/`. Run the wake-up of the roles as a background command (for
+`run.log`, and your mailbox `to-supervisor/`. Run your wake-up as a background command (for
 Claude Code, a Bash command with `run_in_background`), from the root copy that
 `setup-supervisor.sh` installs:
 
@@ -205,12 +205,11 @@ consuming it, at once), any event of the stream of the events (`evento:`) but th
 jump of the stream (`flusso:`), the service not active (`servizio:`), or the end of the period,
 one hour by default (`periodo:`, `--period <seconds>`). Read its lines, act, then start it
 again. The routine does not wake you (#682): your own comments (`supervisor comment`, which
-devloop marks only when you sign with your role app, `[roles.supervisor]` as a table), the
-coordinator's on the issue of the alarms `[run].alert_issue`, the issue of the diary
-(`coordinator comment`), and the archive of the daily summary (`report`). Devloop marks them by
-the author it verifies, never by the text. The coordinator's other comments, the dispatcher's
-alerts, the operator's comments and the labels wake you as
-before. You read the diary of the coordinator at the periodic check.
+devloop marks only when you sign with your role app, `[roles.supervisor]` as a table) and the
+archive of the daily summary (`report`). Devloop marks them by the author it verifies, never by
+the text. The dispatcher's alerts, the operator's comments and the labels wake you as before. The
+wake-up serves you only (#991): the coordinator is retired (ADR 0013, step 5), and with it its
+wake-up, which also watched `run.log` and the stopped stream; `--role coordinator` is refused.
 
 The wake-up does not read GitHub, and runs nothing as devloop's user (#683). `devloop run` reads
 GitHub every minute, during a long action too, and writes what changed, the lines of `devloop
@@ -218,7 +217,7 @@ watch`, to the stream of the events of the project, `events/` of the `state_dir`
 ([reference](../reference.md#the-stream-of-the-events)). Your wake-up reads it as you, with the
 read-only ACL that `setup-supervisor.sh` gives you, from a cursor of yours in
 `~/.local/state/devloop-supervisor-wait/<project>/`: one per project, so the events of a project
-never wake you for another, and the coordinator has its own. At its first start for a project it
+never wake you for another. At its first start for a project it
 makes a base at the end of the stream and says so in a `flusso: base …` line, without waking. If
 the stream was replaced, or the events after your cursor are no longer kept (the stream keeps two
 segments of 10 MiB), a `flusso:` line says so and the wake-up goes on from the first event still
@@ -251,9 +250,9 @@ It declares your rest in `rest/supervisor` of the mailbox, holds the lock `rest/
 already has a message, or the stream an event for you, it does not rest: it prints the lines and
 writes your heartbeat, as any wake-up. Otherwise it waits only for the signal of the sentinel of
 the roles (`devloop-role-sentinel@<project>`, a service of the host without a model or keys),
-which reads the stream of the events, `run.log`, the service and the mailboxes for you, and
-wakes only the role concerned: it ends with a `sentinella: …` line that says why (a message, an
-event, the service, the work `devloop run` holds for the roles at rest, the daily check).
+which serves you only (#991) and reads the stream of the events, the service and your mailbox for
+you: it ends with a `sentinella: …` line that says why (a message, an event, the service, the
+work `devloop run` holds for the roles at rest, the daily check).
 
 At once, then, start the usual wake-up again, without `--rest`: it ends your rest, writes your
 heartbeat, and gives you the events after your cursor (the sentinel only woke you; read the

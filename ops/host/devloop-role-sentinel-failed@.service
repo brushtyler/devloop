@@ -3,9 +3,8 @@
 # (#593): esegue come root il comando devloop dell'host (ops/host/devloop-command), che passa
 # all'utente devloop del progetto `devloop notify --sentinel-failed <progetto>`, con il canale di
 # [notify] dell'overlay del progetto e lo stesso avviso al più una volta per intervallo. Senza
-# [notify] resta solo una riga nel journal. Comune ai progetti dell'host: setup-supervisor.sh e
-# setup-coordinator.sh la installano in SYSTEMD_DIR, con la sentinella. Non si abilita: la avvia
-# l'OnFailure=.
+# [notify] resta solo una riga nel journal. Comune ai progetti dell'host: setup-supervisor.sh la
+# installa in SYSTEMD_DIR, con la sentinella. Non si abilita: la avvia l'OnFailure=.
 [Unit]
 Description=devloop role sentinel failed, notice to the operator (%i)
 

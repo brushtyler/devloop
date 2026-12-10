@@ -11729,17 +11729,17 @@ FAKE_DEVLOOP = 'opsdry-devloop'
 
 
 class WakeUpCase(OpsTestCase):
-    """The wake-up of the roles run as the role (the user of the tests) with simulated commands:
-    ``sudo`` runs only the ``tail`` of run.log (any other call exits 97 and is recorded);
-    ``systemctl is-active`` says the state of ``service``, ``systemctl show`` the start of the
-    service from ``service-since`` (none without it). The stream of the events (#683) is the one
-    devloop run writes, with ``devloop.events.Stream`` in the state_dir: the tests publish their
-    lines in it, with the time ``STAMP``, and keep its sign of life fresh. The cursors of both
-    roles are set at its start: a test of the base removes them."""
+    """The wake-up of the supervisor run as the supervisor (the user of the tests) with simulated
+    commands: ``sudo`` is only recorded (the wake-up runs nothing as another user, #991, and
+    any call exits 97); ``systemctl is-active`` says the state of ``service``, ``systemctl
+    show`` the start of the service from ``service-since`` (none without it). The stream of the
+    events (#683) is the one devloop run writes, with ``devloop.events.Stream`` in the state_dir:
+    the tests publish their lines in it, with the time ``STAMP``, and keep its sign of life
+    fresh. The cursor of the supervisor is set at its start: a test of the base removes it."""
 
-    # coordinator-wait.sh, the wrapper of role-wait.sh --role coordinator, is retired with #966.
+    # The wake-up of the supervisor only (#991): the coordinator is retired (ADR 0013, step 5).
     SCRIPT = 'host/role-wait.sh'
-    ROLE_ARGS = ('--role', 'coordinator')
+    ROLE_ARGS = ('--role', 'supervisor')
     # The UTC time of the lines of the stream, as the wake-up prints it before each event.
     STAMP = '12:34 '
 
@@ -11752,9 +11752,6 @@ class WakeUpCase(OpsTestCase):
         self.log = self.tmp / 'run.log'
         self.log.write_text('10:00:00 tick ok\n')
         self.shim('sudo', f'''echo "sudo $*" >> {shlex.quote(str(self.sudo_log))}
-[ "$1" = -n ] && [ "$2" = -u ] && [ "$3" = {FAKE_DEVLOOP} ] && [ "$4" = -- ] || exit 97
-shift 4
-if [ "$1" = /usr/bin/tail ]; then cat {shlex.quote(str(self.log))}; exit 0; fi
 exit 97''')
         self.service_state = self.tmp / 'service'
         self.service_state.write_text('active\n')
@@ -11770,14 +11767,12 @@ esac''')
         self.state.mkdir()
         (self.state / 'config.local.toml').write_text('[run]\nalert_issue = 76\n')
         self.stream = self.make_stream(self.state)
-        self.box = self.tmp / 'coordination/to-coordinator'
+        self.box = self.tmp / 'coordination/to-supervisor'
         (self.box / 'done').mkdir(parents=True)
-        self.coordinator_home = self.home / 'coordinator'
-        self.params_file = self.params(DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                                       AGENT_USER=FAKE_AGENT, COORDINATOR_USER=ME,
-                                       STATE_DIR=str(self.state))
-        for role in ('supervisor', 'coordinator'):
-            self.prime(role)
+        self.role_home = self.home / 'supervisor'
+        self.params_file = self.params(DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=ME,
+                                       AGENT_USER=FAKE_AGENT, STATE_DIR=str(self.state))
+        self.prime('supervisor')
 
     def make_stream(self, state, **kwargs):
         """The stream of the events of ``state``, written as devloop run writes it, alive."""
@@ -11794,7 +11789,7 @@ esac''')
         (Path(state or self.state) / 'events/alive').write_text(f'{int(time.time()) - age}\n')
 
     def cursor(self, role, instance='_default'):
-        return self.coordinator_home / f'.local/state/devloop-{role}-wait/{instance}/events.cursor'
+        return self.role_home / f'.local/state/devloop-{role}-wait/{instance}/events.cursor'
 
     def prime(self, role, instance='_default', stream=None):
         """The cursor of ``role`` at the end of the stream, as a first start leaves it."""
@@ -11810,7 +11805,7 @@ esac''')
     def wait_command(self, *args):
         """The command of the wake-up and its environment."""
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
-                   OPS_TEST_CALLS=str(self.calls), HOME=str(self.coordinator_home),
+                   OPS_TEST_CALLS=str(self.calls), HOME=str(self.role_home),
                    LC_ALL='C.UTF-8')
         return [BASH, str(OPS / self.SCRIPT), *self.ROLE_ARGS, '--params',
                 str(self.params_file), *args], env
@@ -11820,73 +11815,51 @@ esac''')
         return subprocess.run(command, capture_output=True, text=True, env=env,
                               stdin=subprocess.DEVNULL, timeout=120)
 
-    def sudo_calls(self):
-        """The calls of sudo other than the tail of run.log: none, since #683."""
-        if not self.sudo_log.exists():
-            return []
-        return [line for line in self.sudo_log.read_text().splitlines()
-                if ' -- /usr/bin/tail -n 200 ' not in line]
-
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
-class CoordinatorWaitTests(WakeUpCase):
-    """role-wait.sh --role coordinator (#543, #602), the wake-up of the coordinator: its wrapper
-    coordinator-wait.sh is retired with #966 (ADR 0013, step 5), and the branch of role-wait.sh
-    stays until the shared scripts of the roles drop it."""
+class RoleWaitTests(WakeUpCase):
+    """ops/host/role-wait.sh (#602), the wake-up of the supervisor only (#991): its mailbox,
+    every event but the routine, and the heartbeat at each start; the stream of the events read
+    as the supervisor, with a cursor per project (#683)."""
 
-    def test_it_wakes_on_an_event_of_the_coordinator_and_not_on_the_others(self):
-        self.publish(['watch baseline: 3 open PRs, 2 open issues',
-                      'PR #5 CI pass @abc1234',
-                      'issue #7 labels +agent:ready -agent:needs-operator',
-                      'new issue #10 [agent:ready] Fix the docs',
-                      'issue #11 operator comment by brushtyler: about agent:needs-operator',
-                      # Any other note of the operator (#676), even one that names a reply.
-                      'issue #12 operator comment by brushtyler: /devloopapprove',
-                      'issue #13 operator comment by brushtyler: operator reply by brushtyler',
-                      'issue #14 comment by brushtyler: /devloop approve',
-                      'issue #77 comment by brushtyler-devloop-dispatcher[bot]: ## Allarme'])
+    def setUp(self):
+        super().setUp()
+        # The heartbeat is the role's file, 664 (#602).
+        (self.bin / 'chmod').unlink()
+        self.heartbeats = self.tmp / 'coordination/heartbeat'
+        self.heartbeats.mkdir()
+        # The rest of the roles (#684).
+        self.rest = self.tmp / 'coordination/rest'
+        self.rest.mkdir()
+
+    def test_the_coordinator_is_refused(self):
+        # #991: the wake-up serves the supervisor only; the retired coordinator is a wrong
+        # role, refused before anything is read or written.
+        self.ROLE_ARGS = ('--role', 'coordinator')
+        (self.tmp / 'coordination/to-coordinator').mkdir()
+        self.params_file = self.params(DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=FAKE_SUPERVISOR,
+                                       AGENT_USER=FAKE_AGENT, COORDINATOR_USER=ME,
+                                       STATE_DIR=str(self.state))
+        done = self.wait('--period', '1')
+        self.assertEqual((done.returncode, done.stdout), (2, ''), done.stderr)
+        self.assertIn('--role vuole supervisor (il coordinatore è ritirato, ADR 0013)',
+                      done.stderr)
+        self.assertEqual(list(self.heartbeats.iterdir()), [])
+        self.assertFalse((self.role_home / '.local/state/devloop-coordinator-wait').exists())
+
+    def test_neither_run_log_nor_a_stopped_stream_wakes_the_supervisor(self):
+        # #991: the errors of run.log and the stopped stream were the coordinator's wake-up:
+        # the supervisor reads neither, and runs nothing as devloop.
+        self.wait('--period', '1')
+        with self.log.open('a') as fh:
+            fh.write('11:00:00 Traceback (most recent call last):\n'
+                     '11:00:01 ALERT: 3 consecutive ticks failed (network): the loop stops\n')
+        self.alive(age=4000)
         done = self.wait('--period', '1')
         self.assertEqual((done.returncode, done.stdout),
-                         (0, 'periodo: 1s senza eventi del coordinatore: il controllo '
+                         (0, 'periodo: 1s senza eventi del supervisore: il controllo '
                              'periodico\n'), done.stderr)
-        self.publish(['PR #12 labels +agent:needs-operator -agent:review',
-                      'PR #13 CI fail @def5678'])
-        done = self.wait()
-        self.assertEqual((done.returncode, done.stdout),
-                         (0, f'evento: {self.STAMP}PR #12 labels +agent:needs-operator '
-                             '-agent:review\n'),
-                         done.stderr)
-        # #683: the stream read as the coordinator: no devloop watch, nothing run as devloop
-        # but the tail of run.log of its sudoers.
-        self.assertEqual(self.sudo_calls(), [])
-        self.assertIn(f'sudo -n -u {FAKE_DEVLOOP} -- /usr/bin/tail -n 200 {self.state}/run.log',
-                      self.sudo_log.read_text())
-        self.assertEqual(self.mutating_calls(), [])
-        # The cursor is the coordinator's, in its own state: the stream is not written.
-        self.assertEqual(self.cursor('coordinator').read_text().split()[1], '11')
-        self.assertEqual(sorted(p.name for p in (self.state / 'events').iterdir()),
-                         ['alive', 'events.log', 'id', 'roles'])
-
-    def test_the_events_of_the_coordinator(self):
-        for line in ('new PR #14 [agent:review,agent:needs-operator] Bump',
-                     # An issue that waits for its /devloop authorize (#607).
-                     'issue #20 labels +agent:needs-coordinator',
-                     'new issue #21 [agent:needs-coordinator] Log rumoroso',
-                     "PR #15 comment by brushtyler-devloop-dispatcher[bot]: ## Il merge spetta "
-                     "all'operatore",
-                     'issue #76 comment by brushtyler-devloop-dispatcher[bot]: ## Agent senza '
-                     'utente dedicato',
-                     # A reply of the operator (#676): a /devloop command, or a comment on an
-                     # issue or PR in agent:needs-operator, as devloop run marks it.
-                     'issue #672 operator reply by brushtyler: /devloop approve',
-                     'PR #16 operator reply by brushtyler: sì, procedi',
-                     'watch error: 3 consecutive rounds could not read GitHub, the last valid '
-                     'state is kept'):
-            with self.subTest(line=line):
-                self.publish(['PR #5 CI pass @abc1234', line])
-                done = self.wait()
-                self.assertEqual((done.returncode, done.stdout),
-                                 (0, f'evento: {self.STAMP}{line}\n'), done.stderr)
+        self.assertFalse(self.sudo_log.exists())
 
     def test_a_message_in_the_mailbox_wakes_it_without_consuming_it(self):
         message = self.box / '20261122T101500Z-a1b2c3.txt'
@@ -11899,50 +11872,6 @@ class CoordinatorWaitTests(WakeUpCase):
                              (0, f'casella: 1 messaggi in {self.box}: {message.name}\n'))
         self.assertTrue(message.exists())
 
-    def test_the_end_of_the_period_wakes_it(self):
-        # Events that are not the coordinator's do not wake it: the period does.
-        self.publish(['PR #5 CI pass @abc1234', 'issue #7 labels +agent:ready'])
-        done = self.wait('--period', '2')
-        self.assertEqual((done.returncode, done.stdout),
-                         (0, 'periodo: 2s senza eventi del coordinatore: il controllo '
-                             'periodico\n'), done.stderr)
-
-    def test_a_new_error_in_the_log_wakes_it_once(self):
-        # The lines of run.log at the first run are the base, not events.
-        self.log.write_text('09:00:00 Traceback (most recent call last):\n10:00:00 tick ok\n')
-        done = self.wait('--period', '1')
-        self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
-        with self.log.open('a') as fh:
-            fh.write('11:00:00 ALERT: 3 consecutive ticks failed (network): the loop stops\n'
-                     '11:00:01 waiting for news failed (authentication): HTTP 401\n'
-                     'devloop: agent user root can read the keys\n'
-                     '11:00:02 tick ok, 2 actions\n')
-        done = self.wait('--period', '1')
-        self.assertEqual(done.stdout.splitlines(), [
-            'log: 11:00:00 ALERT: 3 consecutive ticks failed (network): the loop stops',
-            'log: 11:00:01 waiting for news failed (authentication): HTTP 401',
-            'log: devloop: agent user root can read the keys'])
-        done = self.wait('--period', '1')
-        self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
-
-    def test_a_line_equal_to_one_already_seen_is_new_when_appended(self):
-        # The new lines are those after the window already seen, not those whose text is new.
-        self.log.write_text('Traceback (most recent call last):\n')
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-        with self.log.open('a') as fh:
-            fh.write('Traceback (most recent call last):\n')
-        done = self.wait('--period', '1')
-        self.assertEqual(done.stdout, 'log: Traceback (most recent call last):\n', done.stderr)
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-        # A full window that moves on: its first line goes out, a line equal to it comes in.
-        ticks = [f'10:00:{i:03} tick ok\n' for i in range(200)]
-        self.log.write_text(''.join(ticks))
-        self.wait('--period', '1')
-        self.log.write_text(''.join(ticks[1:] + ticks[:1]))
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-        self.log.write_text(''.join(ticks[2:] + ticks[:1]) + '10:05:00 HTTP 401\n')
-        self.assertEqual(self.wait('--period', '1').stdout, 'log: 10:05:00 HTTP 401\n')
-
     def test_a_stopped_service_wakes_it_once_per_change(self):
         self.service_state.write_text('failed\n')
         done = self.wait('--period', '1')
@@ -11954,211 +11883,79 @@ class CoordinatorWaitTests(WakeUpCase):
         self.service_state.write_text('inactive\n')
         self.assertEqual(self.wait('--period', '1').stdout, 'servizio: devloop è inactive\n')
 
-    def test_a_stopped_stream_wakes_it_once_per_episode(self):
-        # #683: the service active, the sign of life older than EVENTS_STALE_AFTER (300).
-        # The age as the wake-up reads it: 400 seconds, or a little more on a slow host.
-        stale = (r"^eventi fermi: l'ultima lettura di GitHub riuscita di devloop run è di 40\ds "
-                 r'fa \(soglia EVENTS_STALE_AFTER, 300s\), con devloop attivo\n\Z')
-        self.alive(age=400)
-        done = self.wait('--period', '1')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertRegex(done.stdout, stale)
-        # Once per episode.
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-        # Back to fresh: the warning is armed again.
-        self.alive(age=10)
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-        self.alive(age=400)
-        self.assertRegex(self.wait('--period', '1').stdout, stale)
-        # Missing, or unreadable: a line of its own, once.
-        self.alive(age=10)
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-        (self.state / 'events/alive').unlink()
-        done = self.wait('--period', '1')
-        self.assertEqual(done.stdout, f'eventi fermi: il segno di vita {self.state}/events/alive '
-                                      "è assente o illeggibile (devloop run non lo scrive, o "
-                                      "manca l'ACL di lettura del flusso)\n")
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-
-    def test_a_stopped_service_or_one_just_started_is_no_stopped_stream(self):
-        # The service stopped stays "servizio:" (#683).
-        self.alive(age=4000)
-        self.service_state.write_text('inactive\n')
-        self.assertEqual(self.wait('--period', '1').stdout, 'servizio: devloop è inactive\n')
-        # Started again a minute ago: the first read of GitHub has its time.
-        self.service_state.write_text('active\n')
-        started = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=60)
-        self.service_since.write_text(started.strftime('%a %Y-%m-%d %H:%M:%S UTC\n'))
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-        # Ten minutes ago: stopped.
-        started -= datetime.timedelta(seconds=540)
-        self.service_since.write_text(started.strftime('%a %Y-%m-%d %H:%M:%S UTC\n'))
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('eventi fermi: '))
-        # A larger EVENTS_STALE_AFTER of the parameters: not stopped yet.
-        (self.coordinator_home / '.local/state/devloop-coordinator-wait/_default/'
-         'events.stale').unlink()
-        self.params_file = self.params(DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                                       AGENT_USER=FAKE_AGENT, COORDINATOR_USER=ME,
-                                       STATE_DIR=str(self.state), EVENTS_STALE_AFTER='5000')
-        self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
-
     def test_another_user_is_an_error(self):
         self.params_file = self.params(DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=FAKE_SUPERVISOR,
                                        AGENT_USER=FAKE_AGENT, STATE_DIR=str(self.state))
         done = self.wait()
         self.assertEqual(done.returncode, 1)
-        self.assertIn(f'va eseguito come {FAKE_COORDINATOR}', done.stderr)
-
-
-@unittest.skipIf(BASH is None, 'bash is not installed')
-class RoleWaitTests(WakeUpCase):
-    """ops/host/role-wait.sh (#602), the wake-up of supervisor and coordinator: the mailbox of
-    each role, every event for the supervisor, and the heartbeat at each start; the stream of the
-    events read as the role, with a cursor per role and per project (#683)."""
-
-    SCRIPT = 'host/role-wait.sh'
-
-    def setUp(self):
-        super().setUp()
-        # The heartbeat is the role's file, 664 (#602).
-        (self.bin / 'chmod').unlink()
-        self.heartbeats = self.tmp / 'coordination/heartbeat'
-        self.heartbeats.mkdir()
-        (self.tmp / 'coordination/to-supervisor/done').mkdir(parents=True)
-        # The rest of the roles (#684).
-        self.rest = self.tmp / 'coordination/rest'
-        self.rest.mkdir()
-
-    def as_role(self, role):
-        """role-wait.sh --role ROLE, with the user of the tests as that role."""
-        self.ROLE_ARGS = ('--role', role)
-        users = dict(DEVLOOP_USER=FAKE_DEVLOOP, AGENT_USER=FAKE_AGENT, STATE_DIR=str(self.state))
-        if role == 'supervisor':
-            users.update(SUPERVISOR_USER=ME, COORDINATOR_USER=FAKE_COORDINATOR)
-        else:
-            users.update(SUPERVISOR_USER=FAKE_SUPERVISOR, COORDINATOR_USER=ME)
-        self.params_file = self.params(**users)
-
-    def test_a_message_in_its_mailbox_wakes_each_role_at_once(self):
-        for role, other in (('supervisor', 'coordinator'), ('coordinator', 'supervisor')):
-            with self.subTest(role=role):
-                self.as_role(role)
-                box = self.tmp / f'coordination/to-{role}'
-                # A message for the other role does not wake it.
-                (self.tmp / f'coordination/to-{other}/20261124T090000Z-other.txt').write_text('x\n')
-                message = box / '20261124T101500Z-a1b2c3.txt'
-                message.write_text('il coordinatore chiede perché #12 è ferma\n')
-                (box / '.tmp-x9y8z7').write_text('not published yet\n')
-                done = self.wait()
-                self.assertEqual((done.returncode, done.stdout),
-                                 (0, f'casella: 1 messaggi in {box}: {message.name}\n'),
-                                 done.stderr)
-                self.assertTrue(message.exists())
-                message.unlink()
-                (self.tmp / f'coordination/to-{other}/20261124T090000Z-other.txt').unlink()
+        self.assertIn(f'va eseguito come {FAKE_SUPERVISOR}', done.stderr)
 
     def test_a_message_leaves_the_events_of_the_stream_to_the_next_wake_up(self):
-        # A message wakes the role at once; the events written meanwhile stay after its cursor,
-        # and the next wake-up reports them.
-        for role, line in (('supervisor', 'PR #5 CI pass @abc1234'),
-                           ('coordinator', 'PR #12 labels +agent:needs-operator')):
-            with self.subTest(role=role):
-                self.as_role(role)
-                self.prime(role)
-                self.publish([line])
-                message = self.tmp / f'coordination/to-{role}/20261124T101500Z-a1b2c3.txt'
-                message.write_text('un messaggio\n')
-                done = self.wait()
-                self.assertEqual((done.returncode, done.stdout),
-                                 (0, f'casella: 1 messaggi in {message.parent}: {message.name}\n'),
-                                 done.stderr)
-                message.unlink()
-                done = self.wait()
-                self.assertEqual((done.returncode, done.stdout),
-                                 (0, f'evento: {self.STAMP}{line}\n'), done.stderr)
+        # A message wakes the supervisor at once; the events written meanwhile stay after its
+        # cursor, and the next wake-up reports them.
+        line = 'PR #5 CI pass @abc1234'
+        self.publish([line])
+        message = self.box / '20261124T101500Z-a1b2c3.txt'
+        message.write_text('un messaggio\n')
+        done = self.wait()
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, f'casella: 1 messaggi in {message.parent}: {message.name}\n'),
+                         done.stderr)
+        message.unlink()
+        done = self.wait()
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, f'evento: {self.STAMP}{line}\n'), done.stderr)
 
     def test_every_event_wakes_the_supervisor_without_any_command_as_devloop(self):
-        self.as_role('supervisor')
         self.publish(['watch baseline: 3 open PRs, 2 open issues'])
         self.publish(['PR #5 CI pass @abc1234', 'issue #7 labels +agent:ready'])
         done = self.wait()
         self.assertEqual((done.returncode, done.stdout),
                          (0, f'evento: {self.STAMP}PR #5 CI pass @abc1234\n'
                              f'evento: {self.STAMP}issue #7 labels +agent:ready\n'), done.stderr)
-        # #683: the supervisor runs nothing as devloop (the log is the coordinator's).
+        # #683: the supervisor runs nothing as devloop.
         self.assertFalse(self.sudo_log.exists())
         self.assertEqual(self.mutating_calls(), [])
         # Read once: the events are behind its cursor now.
         self.assertTrue(self.wait('--period', '1').stdout.startswith('periodo:'))
 
-    def test_the_two_roles_have_their_own_cursors(self):
-        self.publish(['issue #7 labels +agent:needs-operator'])
-        for role in ('coordinator', 'supervisor'):
-            with self.subTest(role=role):
-                self.as_role(role)
-                self.assertEqual(self.wait().stdout,
-                                 f'evento: {self.STAMP}issue #7 labels +agent:needs-operator\n')
-
-    # The routine of the roles (#682), as devloop run marks it by the author it verifies: the
-    # archive of the daily summary, the comments of each role app. The issue of the alarms of
-    # the tests, #76, is the issue of the diary.
+    # The routine of the supervisor (#682), as devloop run marks it by the author it verifies:
+    # the archive of the daily summary, the comments of its role app.
     REPORT = ('issue #316 report by brushtyler-devloop-dispatcher[bot]: ## Riepilogo devloop '
               'del 2026-11-25')
     SUPERVISOR_DIARY = ('issue #76 supervisor comment by brushtyler-devloop-supervisor[bot]: '
                         '## Diario del 2026-11-26')
-    COORDINATOR_DIARY = ('issue #76 coordinator comment by brushtyler-devloop-coordinator[bot]: '
-                         '## Diario del 2026-11-26')
 
     def test_the_routine_wakes_no_role(self):
-        own = {'supervisor': ('PR #12 supervisor comment by '
-                              'brushtyler-devloop-supervisor[bot]: /devloop grant-round'),
-               'coordinator': ('issue #620 coordinator comment by '
-                               'brushtyler-devloop-coordinator[bot]: /devloop authorize')}
-        diary = {'supervisor': self.COORDINATOR_DIARY, 'coordinator': self.SUPERVISOR_DIARY}
-        for role in ('supervisor', 'coordinator'):
-            with self.subTest(role=role):
-                self.as_role(role)
-                self.prime(role)
-                wake = 'issue #7 labels +agent:needs-operator'
-                self.publish([self.REPORT, own[role], diary[role],
-                              self.REPORT.replace('#316', '#76')])
-                done = self.wait('--period', '1')
-                self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
-                self.publish([wake])
-                done = self.wait()
-                self.assertEqual((done.returncode, done.stdout),
-                                 (0, f'evento: {self.STAMP}{wake}\n'), done.stderr)
+        wake = 'issue #7 labels +agent:needs-operator'
+        self.publish([self.REPORT, 'PR #12 supervisor comment by '
+                      'brushtyler-devloop-supervisor[bot]: /devloop grant-round',
+                      self.SUPERVISOR_DIARY, self.REPORT.replace('#316', '#76')])
+        done = self.wait('--period', '1')
+        self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
+        self.publish([wake])
+        done = self.wait()
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, f'evento: {self.STAMP}{wake}\n'), done.stderr)
 
-    def test_what_is_not_routine_still_wakes_each_role(self):
-        for role, line in (
+    def test_what_is_not_routine_still_wakes_the_supervisor(self):
+        for line in (
                 # An alert of the dispatcher on the issue of the alarms: only the summary is
                 # routine, not every comment of the dispatcher.
-                ('supervisor', 'issue #76 comment by brushtyler-devloop-dispatcher[bot]: ## Passo '
-                               "sull'host da fare prima del pin"),
-                ('coordinator', 'issue #76 comment by brushtyler-devloop-dispatcher[bot]: ## Passo '
-                                "sull'host da fare prima del pin"),
-                ('supervisor', 'issue #12 operator comment by brushtyler: guarda qui'),
-                ('coordinator', 'issue #672 operator reply by brushtyler: /devloop approve'),
-                ('supervisor', 'issue #7 labels +agent:needs-operator'),
-                ('coordinator', 'issue #7 labels +agent:needs-operator'),
-                ('coordinator', 'issue #20 labels +agent:needs-coordinator'),
+                'issue #76 comment by brushtyler-devloop-dispatcher[bot]: ## Passo '
+                "sull'host da fare prima del pin",
+                'issue #12 operator comment by brushtyler: guarda qui',
+                'issue #672 operator reply by brushtyler: /devloop approve',
+                'issue #7 labels +agent:needs-operator',
                 # A comment that copies the summary from anyone but the dispatcher's identity is
                 # a comment as the others: devloop run never marks it "report".
-                ('supervisor', 'issue #316 comment by brushtyler-devloop-claude-agent[bot]: '
-                               '## Riepilogo devloop del 2026-11-25'),
-                ('coordinator', 'issue #76 comment by brushtyler-devloop-claude-agent[bot]: '
-                                '## Riepilogo devloop del 2026-11-25'),
-                ('coordinator', 'issue #76 operator comment by brushtyler: ## Riepilogo devloop '
-                                'del 2026-11-25'),
-                # The other role's comment outside the issue of the diary.
-                ('supervisor', 'issue #620 coordinator comment by '
-                               'brushtyler-devloop-coordinator[bot]: /devloop authorize'),
+                'issue #316 comment by brushtyler-devloop-claude-agent[bot]: '
+                '## Riepilogo devloop del 2026-11-25',
                 # Without its role app the supervisor signs with its agent's app: a comment.
-                ('coordinator', 'issue #76 comment by brushtyler-devloop-claude-agent[bot]: '
-                                '## Diario del 2026-11-26')):
-            with self.subTest(role=role, line=line):
-                self.as_role(role)
-                self.prime(role)
+                'issue #76 comment by brushtyler-devloop-claude-agent[bot]: '
+                '## Diario del 2026-11-26'):
+            with self.subTest(line=line):
+                self.prime('supervisor')
                 self.publish([self.REPORT, line])
                 done = self.wait()
                 self.assertEqual((done.returncode, done.stdout),
@@ -12166,7 +11963,6 @@ class RoleWaitTests(WakeUpCase):
 
     def test_the_first_start_makes_a_base_at_the_end_of_the_stream(self):
         # #683: without a cursor the events already written wake nobody; a line says so.
-        self.as_role('supervisor')
         self.cursor('supervisor').unlink()
         self.publish(['PR #5 CI pass @abc1234', 'issue #7 labels +agent:ready'])
         done = self.wait('--period', '1')
@@ -12180,7 +11976,6 @@ class RoleWaitTests(WakeUpCase):
     def test_events_no_longer_kept_are_told_and_it_resumes_from_the_first_kept(self):
         # #683: a rotation past the cursor (here a segment of 200 bytes): the lost events are
         # named, and the wake-up goes on from the first one the stream still keeps.
-        self.as_role('supervisor')
         shutil.rmtree(self.state / 'events')
         self.stream = self.make_stream(self.state, max_bytes=200)
         self.prime('supervisor')
@@ -12264,7 +12059,6 @@ class RoleWaitTests(WakeUpCase):
         self.assertEqual(self.cursor('supervisor').read_text(), f'{identity} 3 0 0\n')
 
     def test_a_replaced_stream_is_told_and_read_from_its_first_event(self):
-        self.as_role('supervisor')
         self.publish(['PR #5 CI pass @abc1234'])
         self.assertEqual(self.wait().stdout, f'evento: {self.STAMP}PR #5 CI pass @abc1234\n')
         shutil.rmtree(self.state / 'events')
@@ -12276,30 +12070,28 @@ class RoleWaitTests(WakeUpCase):
             f'evento: {self.STAMP}issue #9 labels +agent:ready'])
 
     def test_a_stream_it_cannot_read_is_told_and_the_wait_goes_on(self):
-        self.as_role('supervisor')
         shutil.rmtree(self.state / 'events')
         done = self.wait('--period', '1')
         self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
         self.assertEqual(done.stderr.count('role-wait: non leggo il flusso degli eventi '
                                            f'{self.state}/events'), 1, done.stderr)
-        # The supervisor has no warning of a stopped stream: that is the coordinator's.
+        # No warning of a stopped stream: that was the retired coordinator's (#991).
         self.assertNotIn('eventi fermi', done.stdout)
 
     def test_the_same_role_user_on_two_projects_keeps_their_events_apart(self):
         # #683, with a set of apps shared by two projects (#643): one role user, one stream per
         # project, one cursor per project; no event of a project in the other's wake-up.
-        self.as_role('supervisor')
         projects = {}
         for name in ('alpha', 'beta'):
             box = self.tmp / f'coordination-{name}'
-            for sub in ('heartbeat', 'to-supervisor/done', 'to-coordinator/done'):
+            for sub in ('heartbeat', 'to-supervisor/done'):
                 (box / sub).mkdir(parents=True)
             state = self.tmp / f'state-{name}'
             state.mkdir()
             stream = self.make_stream(state)
             params = self.params(PROJECT=name, REPO=f'brushtyler/{name}',
                                  DEVLOOP_USER=FAKE_DEVLOOP, AGENT_USER=FAKE_AGENT,
-                                 SUPERVISOR_USER=ME, COORDINATOR_USER=FAKE_COORDINATOR,
+                                 SUPERVISOR_USER=ME,
                                  COORDINATION_DIR=str(box), STATE_DIR=str(state),
                                  SUPERVISOR_KEY_DIR=str(self.tmp / f'keys-{name}'))
             shutil.move(params, self.tmp / f'params-{name}.env')
@@ -12325,7 +12117,6 @@ class RoleWaitTests(WakeUpCase):
         self.assertEqual(self.wait().stdout, f'evento: {self.STAMP}PR #4 CI pass @ccccccc\n')
 
     def test_the_period_and_the_service_wake_the_supervisor(self):
-        self.as_role('supervisor')
         done = self.wait('--period', '1')
         self.assertEqual(done.stdout, 'periodo: 1s senza eventi del supervisore: il controllo '
                                       'periodico\n')
@@ -12333,14 +12124,13 @@ class RoleWaitTests(WakeUpCase):
         self.assertEqual(self.wait('--period', '1').stdout, 'servizio: devloop è failed\n')
 
     def test_each_start_writes_the_heartbeat_of_the_role(self):
-        for role, period in (('supervisor', None), ('coordinator', '1')):
-            with self.subTest(role=role):
-                self.as_role(role)
-                (self.tmp / f'coordination/to-{role}/m.txt').write_text('wake up\n')
+        for period in (None, '1'):
+            with self.subTest(period=period):
+                (self.box / 'm.txt').write_text('wake up\n')
                 before = int(time.time())
                 done = self.wait(*(('--period', period) if period else ()))
                 self.assertEqual(done.returncode, 0, done.stderr)
-                beat = self.heartbeats / role
+                beat = self.heartbeats / 'supervisor'
                 at, written = beat.read_text().split()
                 self.assertLessEqual(before, int(at))
                 self.assertLessEqual(int(at), int(time.time()))
@@ -12350,10 +12140,9 @@ class RoleWaitTests(WakeUpCase):
                 # Written atomically: no temporary file left.
                 self.assertEqual([p.name for p in self.heartbeats.iterdir()
                                   if p.name.startswith('.')], [])
-                (self.tmp / f'coordination/to-{role}/m.txt').unlink()
+                (self.box / 'm.txt').unlink()
 
     def test_without_the_heartbeat_directory_it_warns_and_still_waits(self):
-        self.as_role('supervisor')
         self.heartbeats.rmdir()
         done = self.wait('--period', '1')
         self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
@@ -12363,7 +12152,7 @@ class RoleWaitTests(WakeUpCase):
         self.ROLE_ARGS = ('--role', 'operator')
         done = self.wait()
         self.assertEqual(done.returncode, 2)
-        self.assertIn('--role vuole supervisor o coordinator', done.stderr)
+        self.assertIn('--role vuole supervisor', done.stderr)
 
     # The rest of the roles (#684) ---------------------------------------------------------
 
@@ -12410,68 +12199,57 @@ class RoleWaitTests(WakeUpCase):
         return proc
 
     def test_the_rest_is_declared_with_its_lock_and_ends_on_the_signal_of_the_sentinel(self):
-        for role in ('supervisor', 'coordinator'):
-            with self.subTest(role=role):
-                self.as_role(role)
-                before = int(time.time())
-                proc = self.resting(role)
-                state = self.rest / role
-                start, reason = state.read_text().split()
-                self.assertLessEqual(before, int(start))
-                self.assertEqual(reason, 'riposo')
-                self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o664)
-                # At rest a role writes no heartbeat.
-                self.assertFalse((self.heartbeats / role).exists())
-                # A signal of a rest of before does not wake it; one after its start does.
-                wake = self.rest / f'{role}.wake'
-                wake.write_text(f'{int(start) - 10} controllo giornaliero delle 00:30 UTC\n')
-                time.sleep(1.5)
-                self.assertIsNone(proc.poll())
-                # Nor does a message in the box: the sentinel watches it, not the wait.
-                message = self.tmp / f'coordination/to-{role}/20261126T101500Z-a1b2c3.txt'
-                message.write_text('un messaggio\n')
-                time.sleep(1.5)
-                self.assertIsNone(proc.poll())
-                wake.write_text(f'{int(start)} casella: 1 messaggi in {message.parent}\n')
-                out, err = proc.communicate(timeout=20)
-                self.assertEqual((proc.returncode, out),
-                                 (0, f'sentinella: casella: 1 messaggi in {message.parent}\n'), err)
-                # The state stays until the role resumes its heartbeats with role-wait.sh.
-                self.assertTrue(state.exists())
-                self.assertFalse(self.lock_held(role))
-                done = self.wait()
-                self.assertEqual(done.stdout, f'casella: 1 messaggi in {message.parent}: '
-                                              f'{message.name}\n', done.stderr)
-                self.assertFalse(state.exists())
-                self.assertTrue((self.heartbeats / role).exists())
-                message.unlink()
-                wake.unlink()
-                (self.heartbeats / role).unlink()
+        role = 'supervisor'
+        before = int(time.time())
+        proc = self.resting(role)
+        state = self.rest / role
+        start, reason = state.read_text().split()
+        self.assertLessEqual(before, int(start))
+        self.assertEqual(reason, 'riposo')
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o664)
+        # At rest a role writes no heartbeat.
+        self.assertFalse((self.heartbeats / role).exists())
+        # A signal of a rest of before does not wake it; one after its start does.
+        wake = self.rest / f'{role}.wake'
+        wake.write_text(f'{int(start) - 10} controllo giornaliero delle 00:30 UTC\n')
+        time.sleep(1.5)
+        self.assertIsNone(proc.poll())
+        # Nor does a message in the box: the sentinel watches it, not the wait.
+        message = self.box / '20261126T101500Z-a1b2c3.txt'
+        message.write_text('un messaggio\n')
+        time.sleep(1.5)
+        self.assertIsNone(proc.poll())
+        wake.write_text(f'{int(start)} casella: 1 messaggi in {message.parent}\n')
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, out),
+                         (0, f'sentinella: casella: 1 messaggi in {message.parent}\n'), err)
+        # The state stays until the role resumes its heartbeats with role-wait.sh.
+        self.assertTrue(state.exists())
+        self.assertFalse(self.lock_held(role))
+        done = self.wait()
+        self.assertEqual(done.stdout, f'casella: 1 messaggi in {message.parent}: '
+                                      f'{message.name}\n', done.stderr)
+        self.assertFalse(state.exists())
+        self.assertTrue((self.heartbeats / role).exists())
         self.assertEqual(self.mutating_calls(), [])
 
     def test_with_something_to_do_the_role_does_not_rest(self):
         # A message, or an event of the stream after its cursor: a wake-up as any other, with
         # the heartbeat, and no rest.
-        for role, line in (('supervisor', 'PR #5 CI pass @abc1234'),
-                           ('coordinator', 'issue #7 labels +agent:needs-operator')):
-            with self.subTest(role=role):
-                self.as_role(role)
-                self.prime(role)
-                self.publish([line])
-                done = self.wait('--rest')
-                self.assertEqual((done.returncode, done.stdout),
-                                 (0, f'evento: {self.STAMP}{line}\n'), done.stderr)
-                self.assertFalse((self.rest / role).exists())
-                self.assertTrue((self.heartbeats / role).exists())
-                message = self.tmp / f'coordination/to-{role}/m.txt'
-                message.write_text('x\n')
-                done = self.wait('--rest')
-                self.assertTrue(done.stdout.startswith('casella: 1 messaggi'), done.stdout)
-                self.assertFalse((self.rest / role).exists())
-                message.unlink()
+        line = 'PR #5 CI pass @abc1234'
+        self.publish([line])
+        done = self.wait('--rest')
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, f'evento: {self.STAMP}{line}\n'), done.stderr)
+        self.assertFalse((self.rest / 'supervisor').exists())
+        self.assertTrue((self.heartbeats / 'supervisor').exists())
+        message = self.box / 'm.txt'
+        message.write_text('x\n')
+        done = self.wait('--rest')
+        self.assertTrue(done.stdout.startswith('casella: 1 messaggi'), done.stdout)
+        self.assertFalse((self.rest / 'supervisor').exists())
 
     def test_a_second_rest_of_the_same_role_is_refused(self):
-        self.as_role('supervisor')
         proc = self.resting('supervisor')
         done = self.wait('--rest')
         self.assertEqual(done.returncode, 1)
@@ -12482,16 +12260,14 @@ class RoleWaitTests(WakeUpCase):
         self.assertTrue(self.lock_held('supervisor'))
 
     def test_a_rest_whose_state_is_removed_ends(self):
-        self.as_role('coordinator')
-        proc = self.resting('coordinator')
-        (self.rest / 'coordinator').unlink()
+        proc = self.resting('supervisor')
+        (self.rest / 'supervisor').unlink()
         out, err = proc.communicate(timeout=20)
         self.assertEqual((proc.returncode, out),
-                         (0, f'riposo: lo stato {self.rest}/coordinator è stato tolto: il '
-                             'coordinatore riprende\n'), err)
+                         (0, f'riposo: lo stato {self.rest}/supervisor è stato tolto: il '
+                             'supervisore riprende\n'), err)
 
     def test_without_the_directory_of_the_rest_the_role_does_not_rest(self):
-        self.as_role('supervisor')
         self.rest.rmdir()
         done = self.wait('--rest')
         self.assertEqual(done.returncode, 1)
@@ -12520,58 +12296,54 @@ class RoleWaitTests(WakeUpCase):
                 and state.read_text().split()[1:] == ['pausa'])
 
     def test_in_pause_the_wait_waits_only_for_the_sentinel_and_the_resume(self):
-        for role, line in (('supervisor', 'PR #5 CI pass @abc1234'),
-                           ('coordinator', 'PR #12 labels +agent:needs-operator')):
-            for args in ((), ('--rest',)):
-                with self.subTest(role=role, args=args):
-                    self.as_role(role)
-                    self.prime(role)
-                    pause = operator_pause(self, self.rest, int(time.time()) - 60)
-                    proc = self.background(*args)
-                    self.until(lambda: self.in_pause(role), 'the wait in pause')
-                    # The stream does not wake a role in pause, nor the service stopped by the
-                    # operator.
-                    self.publish([line])
-                    self.service_state.write_text('inactive\n')
-                    time.sleep(1.5)
-                    self.assertIsNone(proc.poll())
-                    # The operator resumes: the role wakes up, out of the pause, with its
-                    # heartbeat.
-                    (self.heartbeats / role).unlink(missing_ok=True)
-                    pause.unlink()
-                    self.service_state.write_text('active\n')
-                    out, err = proc.communicate(timeout=20)
-                    self.assertEqual((proc.returncode, out), (
-                        0, "ripresa: l'operatore ha tolto la pausa: il "
-                           f"{'supervisore' if role == 'supervisor' else 'coordinatore'} "
-                           'riprende, con la sveglia normale\n'), err)
-                    self.assertFalse((self.rest / role).exists())
-                    self.assertTrue((self.heartbeats / role).exists())
-                    self.assertFalse(self.lock_held(role))
-                    # The event is still after its cursor, for the usual wake-up.
-                    done = self.wait()
-                    self.assertEqual(done.stdout, f'evento: {self.STAMP}{line}\n', done.stderr)
+        role, line = 'supervisor', 'PR #5 CI pass @abc1234'
+        for args in ((), ('--rest',)):
+            with self.subTest(args=args):
+                self.prime(role)
+                pause = operator_pause(self, self.rest, int(time.time()) - 60)
+                proc = self.background(*args)
+                self.until(lambda: self.in_pause(role), 'the wait in pause')
+                # The stream does not wake a role in pause, nor the service stopped by the
+                # operator.
+                self.publish([line])
+                self.service_state.write_text('inactive\n')
+                time.sleep(1.5)
+                self.assertIsNone(proc.poll())
+                # The operator resumes: the role wakes up, out of the pause, with its
+                # heartbeat.
+                (self.heartbeats / role).unlink(missing_ok=True)
+                pause.unlink()
+                self.service_state.write_text('active\n')
+                out, err = proc.communicate(timeout=20)
+                self.assertEqual((proc.returncode, out), (
+                    0, "ripresa: l'operatore ha tolto la pausa: il supervisore riprende, con la "
+                       'sveglia normale\n'), err)
+                self.assertFalse((self.rest / role).exists())
+                self.assertTrue((self.heartbeats / role).exists())
+                self.assertFalse(self.lock_held(role))
+                # The event is still after its cursor, for the usual wake-up.
+                done = self.wait()
+                self.assertEqual(done.stdout, f'evento: {self.STAMP}{line}\n', done.stderr)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_a_wait_in_progress_enters_the_pause_when_it_begins(self):
-        self.as_role('coordinator')
         proc = self.background()
         time.sleep(1.5)
         self.assertIsNone(proc.poll())
-        self.assertFalse((self.rest / 'coordinator').exists())
+        self.assertFalse((self.rest / 'supervisor').exists())
         pause = operator_pause(self, self.rest, int(time.time()))
-        self.until(lambda: self.in_pause('coordinator'), 'the wait in pause')
+        self.until(lambda: self.in_pause('supervisor'), 'the wait in pause')
         # Woken by the sentinel in pause (a message, an alarm): out of the pause at once, with
         # its heartbeat; the pause of the operator stays.
-        start = int((self.rest / 'coordinator').read_text().split()[0])
-        (self.heartbeats / 'coordinator').unlink()
-        (self.rest / 'coordinator.wake').write_text(
+        start = int((self.rest / 'supervisor').read_text().split()[0])
+        (self.heartbeats / 'supervisor').unlink()
+        (self.rest / 'supervisor.wake').write_text(
             f'{start} casella: 1 messaggi in {self.box}\n')
         out, err = proc.communicate(timeout=20)
         self.assertEqual((proc.returncode, out),
                          (0, f'sentinella: casella: 1 messaggi in {self.box}\n'), err)
-        self.assertFalse((self.rest / 'coordinator').exists())
-        self.assertTrue((self.heartbeats / 'coordinator').exists())
+        self.assertFalse((self.rest / 'supervisor').exists())
+        self.assertTrue((self.heartbeats / 'supervisor').exists())
         self.assertTrue(pause.exists())
         # A message waiting: the wake-up gives it at once, still in pause, and does not wait.
         message = self.box / '20261126T101500Z-a1b2c3.txt'
@@ -12579,11 +12351,10 @@ class RoleWaitTests(WakeUpCase):
         done = self.wait('--rest')
         self.assertEqual(done.stdout, f'casella: 1 messaggi in {self.box}: {message.name}\n',
                          done.stderr)
-        self.assertFalse((self.rest / 'coordinator').exists())
+        self.assertFalse((self.rest / 'supervisor').exists())
         self.assertTrue(pause.exists())
 
     def test_a_rest_that_sees_a_pause_wakes_at_the_resume(self):
-        self.as_role('supervisor')
         proc = self.resting('supervisor')
         pause = operator_pause(self, self.rest, int(time.time()))
         time.sleep(1.5)
@@ -12594,7 +12365,6 @@ class RoleWaitTests(WakeUpCase):
         self.assertFalse((self.rest / 'supervisor').exists())
 
     def test_a_rest_that_enters_the_pause_says_pausa_and_ignores_the_signals_of_before(self):
-        self.as_role('supervisor')
         proc = self.resting('supervisor')
         rest_start = int((self.rest / 'supervisor').read_text().split()[0])
         pause = operator_pause(self, self.rest, int(time.time()))
@@ -12619,19 +12389,16 @@ class RoleWaitTests(WakeUpCase):
         self.assertTrue(pause.exists())
 
     def test_an_alarm_of_the_sentinel_while_the_rest_enters_the_pause_wakes_the_role(self):
-        # The real sentinel, as its own user, on the same mailbox, rest/ and run.log.
+        # The real sentinel, as its own user, on the same mailbox and rest/.
         sentinel_state = self.tmp / 'sentinel-state'
         sentinel_state.mkdir()
-        log = self.state / 'run.log'
-        log.write_text('10:00:00 tick ok\n')
-        # params() writes one file: the sentinel's is a copy, before the role's replaces it.
+        # params() writes one file: the sentinel's is a copy, before the role's is written again.
         sentinel_params = self.tmp / 'sentinel-params.env'
         shutil.copy(self.params(
             DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=FAKE_SUPERVISOR, AGENT_USER=FAKE_AGENT,
-            COORDINATOR_USER=FAKE_COORDINATOR, SENTINEL_USER=ME, STATE_DIR=str(self.state)),
-            sentinel_params)
-        self.as_role('coordinator')
-        self.prime('coordinator')
+            SENTINEL_USER=ME, STATE_DIR=str(self.state)), sentinel_params)
+        self.params_file = self.params(DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=ME,
+                                       AGENT_USER=FAKE_AGENT, STATE_DIR=str(self.state))
 
         def sentinel():
             environ = dict(os.environ,
@@ -12644,23 +12411,27 @@ class RoleWaitTests(WakeUpCase):
                                   text=True, env=environ, stdin=subprocess.DEVNULL, timeout=120)
             self.assertEqual(done.returncode, 0, done.stderr)
             return done
-        sentinel()  # the base of the stream and of run.log
-        proc = self.resting('coordinator')
-        # The rest has not seen the pause yet when the sentinel, in pause, writes its alarm: the
-        # cursor of run.log goes past the error, and no later round writes it again.
+        # The base of the stream, with the service stopped before the rest.
+        self.service_state.write_text('inactive\n')
+        sentinel()
+        proc = self.resting('supervisor')
+        # The rest has not seen the pause yet when the sentinel, in pause, writes its alarm (the
+        # service active again, not by the resume): the state of the service of the sentinel
+        # goes past the change, and no later round writes it again.
         os.kill(proc.pid, signal.SIGSTOP)
         try:
             pause = operator_pause(self, self.rest, int(time.time()))
-            with log.open('a') as fh:
-                fh.write('Traceback (most recent call last):\n')
-            self.assertIn('sveglio il coordinator: log: Traceback', sentinel().stdout)
+            self.service_state.write_text('active\n')
+            self.assertIn('sveglio il supervisor: allarme: devloop è di nuovo attivo',
+                          sentinel().stdout)
             time.sleep(1.1)  # the new start of the pause, a second later than the alarm
         finally:
             os.kill(proc.pid, signal.SIGCONT)
         out, err = proc.communicate(timeout=20)
-        self.assertEqual((proc.returncode, out),
-                         (0, 'sentinella: log: Traceback (most recent call last):\n'), err)
-        self.assertFalse((self.rest / 'coordinator').exists())
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertTrue(out.startswith('sentinella: allarme: devloop è di nuovo attivo durante '
+                                       "la pausa dell'operatore"), out + err)
+        self.assertFalse((self.rest / 'supervisor').exists())
         self.assertTrue(pause.exists())
 
     def short_rest_limit(self):
@@ -12676,8 +12447,6 @@ class RoleWaitTests(WakeUpCase):
 
     def test_in_pause_the_limit_of_the_rest_does_not_end_the_wait(self):
         copy = self.short_rest_limit()
-        self.as_role('coordinator')
-        self.prime('coordinator')
         command, env = self.wait_command('--rest')
         command[1] = str(copy / self.SCRIPT)
         # Out of the pause the limit holds: the rest ends after 2s without a signal.
@@ -12685,7 +12454,7 @@ class RoleWaitTests(WakeUpCase):
                               stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(done.stdout, 'riposo: nessun segnale della sentinella in 2s, il '
                          'controllo giornaliero è mancato: il controllo periodico\n', done.stderr)
-        (self.rest / 'coordinator').unlink()
+        (self.rest / 'supervisor').unlink()
         # In pause it does not: only a message, an alarm of the sentinel or the resume.
         pause = operator_pause(self, self.rest, int(time.time()))
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -12696,18 +12465,17 @@ class RoleWaitTests(WakeUpCase):
                 proc.kill()
             proc.communicate()
         self.addCleanup(stop)
-        self.until(lambda: self.in_pause('coordinator'), 'the wait in pause')
+        self.until(lambda: self.in_pause('supervisor'), 'the wait in pause')
         time.sleep(4)
         self.assertIsNone(proc.poll())
-        self.assertTrue(self.in_pause('coordinator'))
+        self.assertTrue(self.in_pause('supervisor'))
         pause.unlink()
         out, err = proc.communicate(timeout=20)
         self.assertTrue(out.startswith("ripresa: l'operatore ha tolto la pausa"), out + err)
-        self.assertFalse((self.rest / 'coordinator').exists())
+        self.assertFalse((self.rest / 'supervisor').exists())
 
     def test_a_role_neither_opens_nor_closes_the_pause(self):
         # A file of the role (or of anyone but root) is no pause: the wake-up goes on as usual.
-        self.as_role('supervisor')
         self.prime('supervisor')
         fake = operator_pause(self, self.rest, int(time.time()), root=False)
         self.publish(['PR #5 CI pass @abc1234'])
@@ -12738,16 +12506,12 @@ class RoleWaitTests(WakeUpCase):
     def test_without_a_maintenance_ever_seen_the_wait_writes_nothing_on_stderr(self):
         # #711: the state of the maintenance seen by the role is missing until its first
         # maintenance; each round of the wait, with the mailbox empty, reads it without an error.
-        for role in ('supervisor', 'coordinator'):
-            with self.subTest(role=role):
-                self.as_role(role)
-                seen = (self.coordinator_home
-                        / f'.local/state/devloop-{role}-wait/_default/maintenance')
-                done = self.wait('--period', '3')
-                self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertTrue(done.stdout.startswith('periodo: 3s'), done.stdout)
-                self.assertEqual(done.stderr, '')
-                self.assertFalse(seen.exists())
+        seen = self.role_home / '.local/state/devloop-supervisor-wait/_default/maintenance'
+        done = self.wait('--period', '3')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith('periodo: 3s'), done.stdout)
+        self.assertEqual(done.stderr, '')
+        self.assertFalse(seen.exists())
 
     def test_the_migration_guide_has_the_step_on_the_host_of_711(self):
         # #711: the section the host_step names: the root copies again, then the pin by hand.
@@ -12770,14 +12534,13 @@ class RoleWaitTests(WakeUpCase):
         for name, args, pause in (('normal', (), False), ('rest', ('--rest',), False),
                                   ('pause', (), True)):
             with self.subTest(wait=name):
-                self.as_role('coordinator')
                 if pause:
                     paused = operator_pause(self, self.rest, int(time.time()) - 60)
                 proc = self.background(*args)
                 time.sleep(1.5)
                 self.assertIsNone(proc.poll())
                 start = int(time.time()) + 1
-                (self.heartbeats / 'coordinator').unlink(missing_ok=True)
+                (self.heartbeats / 'supervisor').unlink(missing_ok=True)
                 maintenance = host_maintenance(self, self.rest, start, '-',
                                                'Il riposo dei ruoli (#684)')
                 out, err = proc.communicate(timeout=20)
@@ -12788,17 +12551,13 @@ class RoleWaitTests(WakeUpCase):
                     'non ancora fissata: parte dallo stop del servizio; devloop run non fa tick '
                     'e devloop pin si rifiuta finché non finisce: rilanciare la sveglia, che '
                     'aspetta in manutenzione\n')), err)
-                self.assertFalse((self.rest / 'coordinator').exists())
-                self.assertTrue((self.heartbeats / 'coordinator').exists())
+                self.assertFalse((self.rest / 'supervisor').exists())
+                self.assertTrue((self.heartbeats / 'supervisor').exists())
                 # Launched again, it waits in maintenance: the state and the lock, the ok that
-                # maintenance start reads; the stopped service, the stale stream and an error
-                # of run.log do not wake it.
+                # maintenance start reads; the stopped service and the stream do not wake it.
                 proc = self.background(*args)
-                self.until(lambda: self.in_maintenance('coordinator'), 'the wait in maintenance')
+                self.until(lambda: self.in_maintenance('supervisor'), 'the wait in maintenance')
                 self.service_state.write_text('inactive\n')
-                self.alive(age=3600)
-                with self.log.open('a') as fh:
-                    fh.write('Traceback (most recent call last):\n')
                 self.publish(['PR #12 labels +agent:needs-operator'])
                 time.sleep(2.5)
                 self.assertIsNone(proc.poll())
@@ -12807,31 +12566,29 @@ class RoleWaitTests(WakeUpCase):
                 message.write_text('x\n')
                 out, err = proc.communicate(timeout=20)
                 self.assertEqual(out, f'casella: 1 messaggi in {self.box}: m.txt\n', err)
-                self.assertFalse((self.rest / 'coordinator').exists())
+                self.assertFalse((self.rest / 'supervisor').exists())
                 message.unlink()
                 # Launched again, it waits; the end of the maintenance wakes it, once.
                 proc = self.background(*args)
-                self.until(lambda: self.in_maintenance('coordinator'), 'the wait in maintenance')
+                self.until(lambda: self.in_maintenance('supervisor'), 'the wait in maintenance')
                 maintenance.unlink()
                 self.service_state.write_text('active\n')
                 out, err = proc.communicate(timeout=20)
                 self.assertEqual(out, (
                     'manutenzione: finita: la manutenzione dell\'host cominciata alle '
-                    f'{when:%Y-%m-%dT%H:%M:%SZ} è chiusa: il coordinatore riprende, con la '
+                    f'{when:%Y-%m-%dT%H:%M:%SZ} è chiusa: il supervisore riprende, con la '
                     'sveglia normale\n'), err)
-                self.assertFalse((self.rest / 'coordinator').exists())
-                self.assertFalse(self.lock_held('coordinator'))
+                self.assertFalse((self.rest / 'supervisor').exists())
+                self.assertFalse(self.lock_held('supervisor'))
                 if pause:
                     paused.unlink()
-                self.prime('coordinator')
-                self.alive()
-                self.log.write_text('10:00:00 tick ok\n')
+                self.prime('supervisor')
         self.assertEqual(self.mutating_calls(), [])
 
     def test_a_wait_launched_during_the_maintenance_leaves_at_once_then_waits(self):
-        for role, args in (('supervisor', ()), ('coordinator', ('--rest',))):
-            with self.subTest(role=role):
-                self.as_role(role)
+        role = 'supervisor'
+        for args in ((), ('--rest',)):
+            with self.subTest(args=args):
                 now = int(time.time())
                 maintenance = host_maintenance(self, self.rest, now - 600, now + 6600,
                                                'Comando devloop (#588)')
@@ -12868,7 +12625,6 @@ class RoleWaitTests(WakeUpCase):
     def test_the_expiry_set_after_a_slow_stop_reaches_the_role(self):
         # The start came while the service was stopping ("scadenza non ancora fissata"): once
         # maintenance start writes the expiry, the role has it, once.
-        self.as_role('supervisor')
         now = int(time.time())
         maintenance = host_maintenance(self, self.rest, now - 5, '-', 'Comando devloop (#588)')
         done = self.wait()
@@ -12896,7 +12652,6 @@ class RoleWaitTests(WakeUpCase):
         proc.communicate()
 
     def test_a_maintenance_not_of_root_is_no_maintenance(self):
-        self.as_role('supervisor')
         self.prime('supervisor')
         host_maintenance(self, self.rest, int(time.time()), root=False)
         self.publish(['PR #5 CI pass @abc1234'])
@@ -12983,15 +12738,14 @@ FAKE_SENTINEL = 'opsdry-sentinel'
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleSentinelTests(WakeUpCase):
-    """ops/host/role-sentinel.sh (#684), the sentinel of the roles at rest, run as its user (the
-    user of the tests) for one round (--once), on the stream of the events, run.log, the
+    """ops/host/role-sentinel.sh (#684), the sentinel of the supervisor at rest (#991), run as its
+    user (the user of the tests) for one round (--once), on the stream of the events, the
     service and the mailbox of WakeUpCase, with STATE_DIRECTORY as systemd sets it."""
 
     def setUp(self):
         super().setUp()
         (self.bin / 'chmod').unlink()  # the signal of the sentinel, 644
         self.box_dir = self.tmp / 'coordination'
-        (self.box_dir / 'to-supervisor/done').mkdir(parents=True)
         self.rest = self.box_dir / 'rest'
         self.rest.mkdir()
         self.sentinel_state = self.tmp / 'sentinel-state'
@@ -13004,20 +12758,17 @@ class RoleSentinelTests(WakeUpCase):
         shutil.rmtree(self.state / 'events')
         self.stream = events.Stream(self.state, now=lambda: written)
         self.stream.open()
-        self.stream.roles(events.ROLE_NAMES)  # #751: both turned on
+        # #751: both flags on, as devloop run writes them; the coordinator's does not count.
+        self.stream.roles(events.ROLE_NAMES)
         self.alive()
         self.daily = time.strftime('%H:%M', time.gmtime(self.STREAM_AT + 1800))
-        # The sentinel reads run.log itself, with its ACL, not with the tail of the coordinator.
-        self.log = self.state / 'run.log'
-        self.log.write_text('10:00:00 tick ok\n')
         self.params_file = self.sentinel_params()
-        # The first round makes the base of the stream and of run.log: what is already there is
-        # not new.
+        # The first round makes the base of the stream: what is already there is not new.
         self.assertEqual(self.sentinel().returncode, 0)
 
     def sentinel_params(self, **overrides):
         values = dict(DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                      AGENT_USER=FAKE_AGENT, COORDINATOR_USER=FAKE_COORDINATOR, SENTINEL_USER=ME,
+                      AGENT_USER=FAKE_AGENT, SENTINEL_USER=ME,
                       STATE_DIR=str(self.state), REST_DAILY_CHECK=self.daily)
         values.update(overrides)
         return self.params(**values)
@@ -13038,7 +12789,8 @@ class RoleSentinelTests(WakeUpCase):
         return start
 
     def woken(self):
-        """The signals of the sentinel: {role: reason}."""
+        """The signals of the sentinel: {role: reason}. The coordinator's too, which the
+        sentinel never writes since #991."""
         found = {}
         for role in ('supervisor', 'coordinator'):
             path = self.rest / f'{role}.wake'
@@ -13048,22 +12800,21 @@ class RoleSentinelTests(WakeUpCase):
 
     def test_nobody_at_rest_nobody_is_woken(self):
         self.publish(['PR #5 CI pass @abc1234'])
-        (self.box_dir / 'to-coordinator/m.txt').write_text('x\n')
+        (self.box / 'm.txt').write_text('x\n')
         done = self.sentinel()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.woken(), {})
         self.assertEqual(self.mutating_calls(), [])
 
-    def test_a_message_wakes_only_the_role_of_its_mailbox(self):
+    def test_a_message_wakes_the_supervisor_once_per_rest(self):
         self.at_rest('supervisor')
-        self.at_rest('coordinator')
-        (self.box_dir / 'to-coordinator/20261126T101500Z-a1b2c3.txt').write_text('x\n')
+        (self.box / '20261126T101500Z-a1b2c3.txt').write_text('x\n')
         done = self.sentinel()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.woken(),
-                         {'coordinator': f'casella: 1 messaggi in {self.box_dir}/to-coordinator'})
-        self.assertIn('sveglio il coordinator: casella:', done.stdout)
-        wake = self.rest / 'coordinator.wake'
+                         {'supervisor': f'casella: 1 messaggi in {self.box}'})
+        self.assertIn('sveglio il supervisor: casella:', done.stdout)
+        wake = self.rest / 'supervisor.wake'
         at = int(wake.read_text().split()[0])
         self.assertLessEqual(at, int(time.time()))
         self.assertEqual(stat.S_IMODE(wake.stat().st_mode), 0o644)
@@ -13073,66 +12824,72 @@ class RoleSentinelTests(WakeUpCase):
         self.sentinel()
         self.assertEqual(wake.read_text(), before)
         # The role left its rest: the signal goes.
-        (self.rest / 'coordinator').unlink()
+        (self.rest / 'supervisor').unlink()
         self.sentinel()
         self.assertFalse(wake.exists())
         self.assertEqual(self.mutating_calls(), [])
 
-    def test_an_event_wakes_only_the_roles_whose_wake_up_it_would_end(self):
+    def test_every_event_but_the_routine_wakes_the_supervisor(self):
         self.at_rest('supervisor')
-        self.at_rest('coordinator')
-        # Every event wakes the supervisor; the routine nobody.
-        self.publish(['issue #316 report by brushtyler-devloop-dispatcher[bot]: ## Riepilogo'])
+        self.publish(['issue #316 report by brushtyler-devloop-dispatcher[bot]: ## Riepilogo',
+                      'issue #76 supervisor comment by brushtyler-devloop-supervisor[bot]: x'])
         self.sentinel()
         self.assertEqual(self.woken(), {})
         self.publish(['PR #5 CI pass @abc1234'])
         self.sentinel()
         self.assertEqual(self.woken(), {'supervisor': f'evento: {self.STAMP}PR #5 CI pass '
                                                       '@abc1234'})
-        # The coordinator only on its own events.
-        self.publish(['issue #7 labels +agent:needs-operator'])
-        self.sentinel()
-        self.assertEqual(self.woken()['coordinator'],
-                         f'evento: {self.STAMP}issue #7 labels +agent:needs-operator')
 
-    def test_a_coordinator_turned_off_is_never_woken(self):
-        # #751: [roles.coordinator] taken out of the overlay. The state of rest the coordinator
-        # left, a message in its mailbox, its events, an error of run.log, the service stopped
-        # and the work held wake only the supervisor, as before; the coordinator gets no signal,
-        # and its state stays where it is. A line of information says so.
-        self.stream.roles(('supervisor',))
-        self.at_rest('supervisor')
+    def test_the_coordinator_is_never_woken(self):
+        # #991: the sentinel serves the supervisor only. The coordinator's flag on in the
+        # stream, a state of rest it left, a message in its mailbox, its events, an error of
+        # run.log, the service stopped and the work held: no signal for it, and its state stays
+        # where it is; nor a line of information about it.
+        (self.box_dir / 'to-coordinator').mkdir()
         self.at_rest('coordinator')
         (self.box_dir / 'to-coordinator/20261126T101500Z-a1b2c3.txt').write_text('x\n')
         self.publish(['issue #7 labels +agent:needs-operator'])
-        with self.log.open('a') as fh:
+        with (self.state / 'run.log').open('a') as fh:
             fh.write('11:00:01 Traceback (most recent call last):\n')
-        (self.state / 'events/hold').write_text(f'{self.STREAM_AT} supervisor queue: issue #7\n')
+        (self.state / 'events/hold').write_text(f'{self.STREAM_AT} coordinator queue: issue #7\n')
+        self.service_state.write_text('failed\n')
         done = self.sentinel()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.woken(), {'supervisor': f'evento: {self.STAMP}issue #7 labels '
-                                                      '+agent:needs-operator'})
-        self.assertIn("informazione: il coordinator è spento (l'overlay non ha "
-                      '[roles.coordinator]): la sentinella non lo sveglia finché non torna '
-                      'acceso', done.stdout)
+        self.assertEqual(self.woken(), {})
+        self.assertNotIn('coordinator', done.stdout + done.stderr)
         self.assertTrue((self.rest / 'coordinator').exists())
-        self.service_state.write_text('failed\n')
+        # The supervisor at rest beside it: woken alone.
+        self.at_rest('supervisor')
+        self.publish(['PR #5 CI pass @abc1234'])
         self.sentinel()
-        self.assertNotIn('coordinator', self.woken())
+        self.assertEqual(set(self.woken()), {'supervisor'})
         self.assertEqual(self.mutating_calls(), [])
+
+    def test_a_supervisor_turned_off_is_never_woken(self):
+        # #751: [roles.supervisor] taken out of the overlay. Its state of rest stays where it
+        # is, and gets no signal; a line of information says so, once.
+        self.stream.roles(())
+        self.at_rest('supervisor')
+        (self.box / 'm.txt').write_text('x\n')
+        done = self.sentinel()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.woken(), {})
+        self.assertIn("informazione: il supervisor è spento (l'overlay non ha "
+                      '[roles.supervisor] come tabella): la sentinella non lo sveglia finché non '
+                      'torna acceso', done.stdout)
+        self.assertTrue((self.rest / 'supervisor').exists())
         # Turned on again: its mailbox wakes it, as before.
         self.stream.roles(events.ROLE_NAMES)
         done = self.sentinel()
         self.assertNotIn('informazione:', done.stdout)
-        self.assertEqual(self.woken()['coordinator'],
-                         f'casella: 1 messaggi in {self.box_dir}/to-coordinator')
+        self.assertEqual(self.woken(), {'supervisor': f'casella: 1 messaggi in {self.box}'})
 
     def test_without_the_roles_turned_on_the_sentinel_stops(self):
         # #751: the file missing, or not in its form, is an error of the installation, never
         # roles turned off: the sentinel exits with 1 (systemd restarts it, and its OnFailure=
         # tells the operator), and wakes nobody.
         self.at_rest('supervisor')
-        (self.box_dir / 'to-supervisor/20261126T101500Z-a1b2c3.txt').write_text('x\n')
+        (self.box / '20261126T101500Z-a1b2c3.txt').write_text('x\n')
         path = self.state / 'events/roles'
         for content in (None, 'coordinator=on supervisor=on\n'):
             with self.subTest(content=content):
@@ -13152,61 +12909,27 @@ class RoleSentinelTests(WakeUpCase):
         self.sentinel()
         self.assertEqual(self.woken(), {})
 
-    def test_an_error_of_run_log_wakes_only_the_coordinator(self):
+    def test_a_stopped_service_wakes_the_supervisor_once_per_change(self):
         self.at_rest('supervisor')
-        self.at_rest('coordinator')
-        with self.log.open('a') as fh:
-            fh.write('11:00:00 tick ok\n11:00:01 Traceback (most recent call last):\n')
-        done = self.sentinel()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.woken(),
-                         {'coordinator': 'log: 11:00:01 Traceback (most recent call last):'})
-
-    def test_a_stopped_service_wakes_both_roles_once_per_change(self):
-        self.at_rest('supervisor')
-        self.at_rest('coordinator')
         self.service_state.write_text('failed\n')
         self.sentinel()
-        self.assertEqual(self.woken(), {'supervisor': 'servizio: devloop è failed',
-                                        'coordinator': 'servizio: devloop è failed'})
-        for role in ('supervisor', 'coordinator'):
-            (self.rest / role).unlink()
+        self.assertEqual(self.woken(), {'supervisor': 'servizio: devloop è failed'})
+        (self.rest / 'supervisor').unlink()
         self.sentinel()
         self.at_rest('supervisor', start=int(time.time()))
         self.sentinel()
         self.assertEqual(self.woken(), {})
 
-    def test_the_work_held_by_devloop_run_wakes_every_role_at_rest(self):
-        self.at_rest('coordinator')
+    def test_the_work_held_by_devloop_run_wakes_the_supervisor_at_rest(self):
+        self.at_rest('supervisor')
         (self.state / 'events/hold').write_text(
-            '1764115200 coordinator held: implement #12; queue: issue #12\n')
+            '1764115200 supervisor held: implement #12; queue: issue #12\n')
         self.sentinel()
         self.assertEqual(self.woken(), {
-            'coordinator': "lavoro: c'è lavoro con un ruolo a riposo, e devloop run non avvia un "
-                           "controllo di prontezza né un'implementazione finché i ruoli non "
-                           'escono dal riposo (1764115200 coordinator held: implement #12; queue: '
-                           'issue #12)'})
-
-    @unittest.skipIf(os.geteuid() == 0, 'root reads any file')
-    def test_the_issue_of_the_alerts_comes_from_the_stream_not_from_the_overlay(self):
-        # #684: the overlay holds the secrets of the project, and the sentinel cannot read it;
-        # devloop run writes the issue of the alerts in the stream at its start.
-        overlay = self.state / 'config.local.toml'
-        overlay.chmod(0)
-        self.addCleanup(overlay.chmod, 0o600)
-        self.stream.alert_issue(76)
-        self.at_rest('supervisor')
-        self.at_rest('coordinator')
-        # The diary of the coordinator on the issue of the alerts wakes nobody.
-        self.publish(['issue #76 coordinator comment by brushtyler-devloop-coordinator[bot]: x'])
-        done = self.sentinel()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.woken(), {})
-        # A comment of the dispatcher on it wakes both roles.
-        self.publish(['issue #76 comment by brushtyler-devloop-dispatcher[bot]: ALERT'])
-        self.sentinel()
-        self.assertEqual(set(self.woken()), {'supervisor', 'coordinator'})
-        self.assertIn('issue #76 comment by', self.woken()['coordinator'])
+            'supervisor': "lavoro: c'è lavoro con un ruolo a riposo, e devloop run non avvia un "
+                          "controllo di prontezza né un'implementazione finché i ruoli non "
+                          'escono dal riposo (1764115200 supervisor held: implement #12; queue: '
+                          'issue #12)'})
 
     def test_a_rotation_during_the_read_does_not_skip_events(self):
         # #684: the reader of the sentinel, run alone, with the current segment rotated between
@@ -13249,14 +12972,16 @@ class RoleSentinelTests(WakeUpCase):
         self.assertEqual(read(), [])
         self.assertEqual(cursor.read_text().split()[1], '3')
 
-    def test_the_daily_check_wakes_both_roles_at_a_fixed_hour(self):
-        # The hour of the daily check two minutes ago: a rest begun before it ends, one begun
-        # after it does not.
+    def test_the_daily_check_wakes_the_supervisor_at_a_fixed_hour(self):
+        # The hour of the daily check two minutes ago: a rest begun after it does not end, one
+        # begun before it does.
         now = int(time.time())
         hour = time.strftime('%H:%M', time.gmtime(now - 120))
         self.params_file = self.sentinel_params(REST_DAILY_CHECK=hour)
+        self.at_rest('supervisor', start=now - 30)
+        self.sentinel()
+        self.assertEqual(self.woken(), {})
         self.at_rest('supervisor', start=now - 3600)
-        self.at_rest('coordinator', start=now - 30)
         self.sentinel()
         self.assertEqual(self.woken(),
                          {'supervisor': f'controllo giornaliero delle {hour} UTC'})
@@ -13304,35 +13029,26 @@ class RoleSentinelTests(WakeUpCase):
 
     # The pause of the operator (#685) -----------------------------------------------------
 
-    def test_in_pause_only_a_message_or_an_alarm_wakes_a_role(self):
-        # Rests that began before the last daily check: out of the pause, it would wake them.
+    def test_in_pause_only_a_message_or_an_alarm_wakes_the_supervisor(self):
+        # A rest that began before the last daily check: out of the pause, it would wake it.
         old = self.STREAM_AT - 3 * 86400
         self.at_rest('supervisor', start=old)
-        self.at_rest('coordinator', start=old)
         operator_pause(self, self.rest, self.STREAM_AT - 120)
         # Neither the events, nor the service stopped by the operator, nor the work held.
         self.publish(['PR #5 CI pass @abc1234', 'PR #12 labels +agent:needs-operator'])
         self.service_state.write_text('inactive\n')
         (self.state / 'events/hold').write_text(
-            '1764115200 supervisor,coordinator held: implement #12; queue: issue #12\n')
+            '1764115200 supervisor held: implement #12; queue: issue #12\n')
         done = self.sentinel()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.woken(), {})
-        # A message wakes the role of its mailbox.
-        (self.box_dir / 'to-supervisor/m.txt').write_text('x\n')
+        # A message wakes it.
+        (self.box / 'm.txt').write_text('x\n')
         self.sentinel()
-        self.assertEqual(self.woken(),
-                         {'supervisor': f'casella: 1 messaggi in {self.box_dir}/to-supervisor'})
-        # An error of the loop is an alarm for the coordinator.
-        with self.log.open('a') as fh:
-            fh.write('Traceback (most recent call last):\n')
-        self.sentinel()
-        self.assertEqual(self.woken()['coordinator'],
-                         'log: Traceback (most recent call last):')
+        self.assertEqual(self.woken(), {'supervisor': f'casella: 1 messaggi in {self.box}'})
 
-    def test_in_pause_the_service_active_again_is_an_alarm_for_both(self):
+    def test_in_pause_the_service_active_again_is_an_alarm(self):
         self.at_rest('supervisor')
-        self.at_rest('coordinator')
         operator_pause(self, self.rest, self.STREAM_AT - 120)
         self.service_state.write_text('inactive\n')
         self.sentinel()
@@ -13341,7 +13057,7 @@ class RoleSentinelTests(WakeUpCase):
         self.service_state.write_text('active\n')
         self.sentinel()
         woken = self.woken()
-        self.assertEqual(set(woken), {'supervisor', 'coordinator'})
+        self.assertEqual(set(woken), {'supervisor'})
         self.assertTrue(woken['supervisor'].startswith(
             'allarme: devloop è di nuovo attivo durante la pausa dell\'operatore'),
             woken['supervisor'])
@@ -13358,13 +13074,9 @@ class RoleSentinelTests(WakeUpCase):
         # #748: the sessions of the roles are closed; the messages stay in the mailboxes until
         # the resume, and the alarms of the pause wake nobody.
         start = self.STREAM_AT - 120
-        for role in ('supervisor', 'coordinator'):
-            (self.rest / role).write_text(f'{start} pausa\n')
-        roles_off(self, self.rest, start)
-        (self.box_dir / 'to-supervisor/m.txt').write_text('x\n')
-        (self.box_dir / 'to-coordinator/m.txt').write_text('x\n')
-        with self.log.open('a') as fh:
-            fh.write('Traceback (most recent call last):\n')
+        (self.rest / 'supervisor').write_text(f'{start} pausa\n')
+        roles_off(self, self.rest, start, roles='supervisor')
+        (self.box / 'm.txt').write_text('x\n')
         self.service_state.write_text('inactive\n')
         done = self.sentinel()
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -13373,40 +13085,34 @@ class RoleSentinelTests(WakeUpCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.woken(), {})
         self.assertNotIn('sveglio', done.stdout)
-        # The pause alone, as before #748: a message wakes the role of its mailbox.
+        # The pause alone, as before #748: a message wakes the supervisor.
         (self.rest / 'roles-off').unlink()
         self.sentinel()
-        self.assertEqual(set(self.woken()), {'supervisor', 'coordinator'})
+        self.assertEqual(set(self.woken()), {'supervisor'})
         # A roles off not of root is no such state.
-        for role in ('supervisor', 'coordinator'):
-            (self.rest / f'{role}.wake').unlink()
-        roles_off(self, self.rest, start, root=False)
+        (self.rest / 'supervisor.wake').unlink()
+        roles_off(self, self.rest, start, roles='supervisor', root=False)
         self.sentinel()
-        self.assertEqual(set(self.woken()), {'supervisor', 'coordinator'})
+        self.assertEqual(set(self.woken()), {'supervisor'})
 
-    def test_in_maintenance_only_a_message_wakes_a_role(self):
-        # #705: neither the events, the service stopped, an error of the loop, the work held nor
-        # the daily check.
+    def test_in_maintenance_only_a_message_wakes_the_supervisor(self):
+        # #705: neither the events, the service stopped, the work held nor the daily check.
         old = self.STREAM_AT - 3 * 86400
         self.at_rest('supervisor', start=old)
-        self.at_rest('coordinator', start=old)
         host_maintenance(self, self.rest, self.STREAM_AT - 120)
         self.publish(['PR #5 CI pass @abc1234', 'PR #12 labels +agent:needs-operator'])
         self.service_state.write_text('inactive\n')
-        with self.log.open('a') as fh:
-            fh.write('Traceback (most recent call last):\n')
         (self.state / 'events/hold').write_text(
-            '1764115200 supervisor,coordinator held: implement #12; queue: issue #12\n')
+            '1764115200 supervisor held: implement #12; queue: issue #12\n')
         done = self.sentinel()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.woken(), {})
         self.service_state.write_text('active\n')
         self.sentinel()
         self.assertEqual(self.woken(), {})
-        (self.box_dir / 'to-coordinator/m.txt').write_text('x\n')
+        (self.box / 'm.txt').write_text('x\n')
         self.sentinel()
-        self.assertEqual(self.woken(),
-                         {'coordinator': f'casella: 1 messaggi in {self.box_dir}/to-coordinator'})
+        self.assertEqual(self.woken(), {'supervisor': f'casella: 1 messaggi in {self.box}'})
 
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
@@ -16698,7 +16404,7 @@ class RoleRunbookTests(unittest.TestCase):
             'reason in a comment and within 10 a day',
             'wait for the operator\'s `agent:ready`',
             'a daily summary in `to-operator/`',
-            'watch and wake only the roles turned on',
+            'watch and wake only the supervisor, when it is turned on',
             'the watchdog alerts the operator directly',
             '`events/roles`', '`supervisor=on coordinator=off`',
             'is an error of the installation, never roles turned off',

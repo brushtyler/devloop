@@ -466,7 +466,7 @@ ops/
     apply-params.sh          un parametro cambiato senza rieseguire i setup: rigenera solo i file
                              che dipendono dai parametri, dalla revisione registrata da cui sono
                              installati; --adopt registra quella di un file di prima (#740)
-    role-wait.sh             il risveglio di supervisore e coordinatore (--role): esce sui loro
+    role-wait.sh             il risveglio del solo supervisore (--role supervisor, #991): esce sui
                              eventi del flusso degli eventi, su un messaggio nella casella o
                              alla fine del periodo, e a ogni avvio scrive il battito del ruolo;
                              con --rest il riposo del ruolo, fino al segnale della sentinella
@@ -1407,34 +1407,21 @@ sessioni o nelle cache delle CLI), senza `devloop apps` e senza scrivere nulla; 
 di stato. Delle CLI verifica che ci siano. Gira dalla directory `/` e con Python isolato, così
 nessun file della directory di chi lo lancia entra nelle verifiche.
 
-**Il risveglio** (#543, #602). Il risveglio dei ruoli, `role-wait.sh`, ha ancora il ramo
-`--role coordinator` della sveglia del coordinatore, finché le issue dei servizi condivisi non lo
-tolgono: esce con 0 e una riga per motivo al primo di questi: un messaggio in `to-coordinator/` della
-casella (`casella:`, subito, senza consumarlo), un evento del coordinatore su GitHub (`evento:`:
-`agent:needs-operator` aggiunta, `agent:needs-coordinator` aggiunta (#607), "il merge spetta
-all'operatore", un commento sull'issue degli
-allarmi `[run].alert_issue`, una risposta dell'operatore (`operator reply`, #676: un suo commento
-di persona che comincia con un comando `/devloop` o su un'issue o una PR in
-`agent:needs-operator`), tre letture di GitHub fallite di fila (`watch error:`); gli altri
-eventi li salta, anche gli altri commenti dell'operatore e la routine, sotto), un salto del
-flusso degli eventi (`flusso:`, sotto), una riga nuova di
-`run.log` con un `Traceback`, un `ALERT:`, un `401` o il rifiuto dell'avvio (`log:`), il flusso
-fermo (`eventi fermi:`, sotto), il servizio
-non attivo (`servizio:`, una volta per cambio di stato), o la fine del periodo
-(`COORDINATOR_WAIT_PERIOD`, per default `ROLE_WAIT_PERIOD`, 3600 secondi, o `--period`;
-`periodo:`). Legge la casella ogni secondo, il flusso ogni 5 secondi, `run.log`, il servizio e
-il segno di vita del flusso ogni minuto. Tiene il suo stato (il cursore del flusso, le righe di
-`run.log` già viste, l'ultimo stato del servizio, l'episodio del flusso fermo) in
-`~/.local/state/devloop-coordinator-wait/<progetto>/` del coordinatore (`_default` senza
-`PROJECT`).
-
-Il supervisore usa lo stesso script dalla sua copia di root, che `setup-supervisor.sh` installa in
-`SUPERVISOR_OPS_DIR` (`/usr/local/lib/devloop-supervisor`; con `PROJECT`,
-`/usr/local/lib/devloop-supervisor-<progetto>`): `bash
-/usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor`. Per lui ogni evento del
-flusso è un risveglio (non la riga della base di `devloop watch`, né la routine, sotto), con il
-suo cursore; non legge `run.log`, che non è nel suo sudoers, né il segno di vita. Il suo stato sta
-in `~/.local/state/devloop-supervisor-wait/<progetto>/`.
+**Il risveglio** (#543, #602). Il risveglio, `role-wait.sh`, serve il **solo supervisore**
+(#991): il coordinatore è ritirato (ADR 0013, passo 5), e `--role coordinator` è un'opzione
+sbagliata (esce con 2), come il suo filtro degli eventi, il tail di `run.log` e l'avviso del
+flusso fermo, tolti con lui. Il supervisore lo esegue dalla sua copia di root, che
+`setup-supervisor.sh` installa in `SUPERVISOR_OPS_DIR` (`/usr/local/lib/devloop-supervisor`; con
+`PROJECT`, `/usr/local/lib/devloop-supervisor-<progetto>`): `bash
+/usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor`. Esce con 0 e una riga per
+motivo al primo di questi: un messaggio in `to-supervisor/` della casella (`casella:`, subito,
+senza consumarlo), un evento del flusso (`evento:`: ogni evento, non la riga della base di
+`devloop watch` né la routine, sotto), un salto del flusso degli eventi (`flusso:`, sotto), il
+servizio non attivo (`servizio:`, una volta per cambio di stato), o la fine del periodo
+(`ROLE_WAIT_PERIOD`, 3600 secondi, o `--period`; `periodo:`). Legge la casella ogni secondo, il
+flusso ogni 5 secondi e il servizio ogni minuto; non esegue nulla come `devloop`. Tiene il suo
+stato (il cursore del flusso, l'ultimo stato del servizio, l'ultimo cambio della manutenzione) in
+`~/.local/state/devloop-supervisor-wait/<progetto>/` (`_default` senza `PROJECT`).
 
 **Il flusso degli eventi** (#683). GitHub lo legge solo `devloop run`: un suo thread, ogni 60
 secondi, anche durante un'azione lunga, scrive gli eventi che `devloop watch` stamperebbe, con le
@@ -1464,25 +1451,20 @@ in una riga (`flusso: base …`), senza svegliarsi. **Dopo la sostituzione del f
 che sveglia il ruolo, e riprende dal primo evento ancora conservato: nessun evento si perde in
 silenzio. Un flusso che non si legge (manca, o manca l'ACL) è un avviso su stderr, una volta.
 
-**Il flusso fermo**, solo per il coordinatore: con il servizio attivo, se il segno di vita è più
-vecchio di `EVENTS_STALE_AFTER` secondi (un parametro dell'host, `params.env`, default **300**),
-contati dal più recente fra il segno di vita e l'avvio del servizio (`systemctl show`), o è
-assente o illeggibile, il risveglio esce con una riga distinta, `eventi fermi:`, una volta per
-episodio: l'avviso si riarma quando il segno di vita torna recente. Il servizio fermo resta
-`servizio:`. `devloop watch` interattivo resta su GitHub, con le sue opzioni e il suo file di
-stato: il flusso serve solo le sveglie dei ruoli.
+Il risveglio non segnala il **flusso fermo** (`eventi fermi:`, il segno di vita più vecchio di
+`EVENTS_STALE_AFTER` secondi): era della sveglia del coordinatore, ed è tolto con il suo ramo
+(#991). `devloop watch` interattivo resta su GitHub, con le sue opzioni e il suo file di stato: il
+flusso serve solo la sveglia e la sentinella del supervisore.
 
-**La routine non sveglia nessuno dei due ruoli** (#682). `devloop run` la riconosce per l'autore
-che verifica, mai per il testo: l'archivio di un giorno del riepilogo giornaliero (`report by`, il
+**La routine non sveglia il supervisore** (#682). `devloop run` la riconosce per l'autore che
+verifica, mai per il testo: l'archivio di un giorno del riepilogo giornaliero (`report by`, il
 record `report` di `devloop report` scritto dall'identità del dispatcher; l'aggiornamento del
-corpo dell'issue del riepilogo non è un evento), i commenti delle app di ruolo
-(`supervisor comment`, solo con `[roles.supervisor]` come tabella, e `coordinator comment`, con
-`[roles.coordinator]`). Il risveglio salta l'archivio del riepilogo, i commenti del ruolo stesso e
-quelli dell'altro ruolo sull'issue degli allarmi, l'issue del diario. Restano risvegli, come
-prima, gli altri commenti del dispatcher sull'issue degli allarmi (i suoi avvisi), i commenti
-dell'operatore, le label e ogni commento che devloop non attribuisce a un ruolo: un supervisore
-senza la sua app di ruolo firma con l'app del suo agent, e i suoi commenti svegliano come prima; un
-diario tenuto su un'altra issue sveglia ancora il supervisore.
+corpo dell'issue del riepilogo non è un evento) e i commenti della sua app di ruolo
+(`supervisor comment`, solo con `[roles.supervisor]` come tabella). Il risveglio salta l'archivio
+del riepilogo e i commenti del supervisore stesso. Restano risvegli, come prima, i commenti del
+dispatcher sull'issue degli allarmi (i suoi avvisi), i commenti dell'operatore, le label e ogni
+commento che devloop non attribuisce a un ruolo: un supervisore senza la sua app di ruolo firma
+con l'app del suo agent, e i suoi commenti svegliano come prima.
 
 A ogni avvio lo script scrive il **battito** del ruolo, `COORDINATION_DIR/heartbeat/<ruolo>`:
 l'ora (secondi dall'epoca) e il periodo, 664 del gruppo dei ruoli. Un battito che non si scrive è
@@ -1585,18 +1567,17 @@ usa la sveglia normale, come prima (la prova delle CLI è nel passo sull'host,
 
 La **sentinella** è un servizio per progetto, `devloop-role-sentinel@<progetto>.service`
 (`ops/host/role-sentinel.sh`, dalla copia di root del watchdog, `WATCHDOG_OPS_DIR`), senza
-modello, senza chiavi e senza battiti per nessuno. Un giro ogni 5 secondi: mentre un ruolo è a
-riposo sveglia **solo il ruolo interessato**, con gli stessi filtri della sua sveglia, una volta per
-riposo: un messaggio nella sua casella; un evento del flusso scritto dopo l'inizio del riposo (ogni
-evento per il supervisore, i suoi per il coordinatore), letto con un cursore della sentinella; per
-il coordinatore, una riga nuova di `run.log` con un errore; per entrambi, il servizio di devloop
-non attivo (a ogni cambio di stato) e il **lavoro** che `devloop run` trova con un ruolo a riposo
-(sotto). L'issue degli allarmi del filtro la legge dal file `alert_issue` che `devloop run` scrive
-nel flusso al suo avvio: la sentinella non legge l'overlay, che ha i segreti del progetto. Il
-**controllo giornaliero**: all'ora fissa UTC `REST_DAILY_CHECK` (default **00:30**, dopo l'ora
-consueta del riepilogo giornaliero, ma indipendente dalla sua pubblicazione) sveglia ogni ruolo il
-cui riposo è cominciato prima: il coordinatore per il controllo dei testi pubblicati e del lavoro
-fermo, il supervisore che, senza niente da fare, torna a riposo. L'attesa a riposo dura così al
+modello, senza chiavi e senza battiti per nessuno, che serve il **solo supervisore** (#991): il
+flag del coordinatore nel file dei ruoli accesi non conta, e il suo stato di riposo, la sua casella
+e `run.log` non si leggono più. Un giro ogni 5 secondi: mentre il supervisore è a riposo lo
+sveglia, con lo stesso filtro della sua sveglia, una volta per riposo: un messaggio nella sua
+casella; un evento del flusso scritto dopo l'inizio del riposo (ogni evento, tranne la routine),
+letto con un cursore della sentinella; il servizio di devloop non attivo (a ogni cambio di stato);
+il **lavoro** che `devloop run` trova con il supervisore a riposo (sotto). La sentinella non legge
+l'overlay, che ha i segreti del progetto. Il **controllo giornaliero**: all'ora fissa UTC
+`REST_DAILY_CHECK` (default **00:30**, dopo l'ora consueta del riepilogo giornaliero, ma
+indipendente dalla sua pubblicazione) sveglia il supervisore se il riposo è cominciato prima:
+senza niente da fare, torna a riposo. L'attesa a riposo dura così al
 più un giorno (`role-wait.sh --rest` stesso esce dopo 25 ore senza segnale). La sentinella toglie
 il suo segnale quando il ruolo non è più a riposo. Contro il blocco, l'unità è `Type=notify` con
 `WatchdogSec=120` (un segno di vita a ogni giro, `systemd-notify WATCHDOG=1`), `Restart=on-failure`
@@ -1606,9 +1587,10 @@ notify --sentinel-failed <progetto>`, come per il servizio di devloop (#593). Gi
 del solo progetto, fuori dal gruppo dei ruoli, con privilegi minimi: `--x` su `COORDINATION_DIR`,
 `-wx` su `rest/` (la sola scrittura, il segnale di risveglio, `ReadWritePaths=` della drop-in
 `ops/host/role-sentinel-project.conf`), `r-x` su `to-supervisor/` e `to-coordinator/`, la sola
-lettura del flusso degli eventi e l'attraversamento della home di devloop e dello `state_dir`, per
-`run.log`; il suo stato (i cursori, l'ultimo stato del servizio) in
-`/var/lib/devloop-role-sentinel/<progetto>` (`StateDirectory=`).
+lettura del flusso degli eventi e l'attraversamento della home di devloop e dello `state_dir` (la
+lettura di `run.log` e di `to-coordinator/` resta nelle ACL, inutilizzata dal #991); il suo stato (il cursore del flusso, l'ultimo stato del servizio) in
+`/var/lib/devloop-role-sentinel/<progetto>` (`StateDirectory=`). Su un host già attivo:
+[host/migrate.md](host/migrate.md#la-sveglia-e-la-sentinella-del-solo-supervisore-991).
 
 **Il loop e il riposo.** Con `rest_dir` in `[run]` dell'overlay (il percorso di
 `COORDINATION_DIR/rest`, letto da `DEVLOOP_USER` con l'attraversamento `--x` della casella e di
@@ -1860,8 +1842,8 @@ runbook e nell'[ADR 0002, precisazione del
   se il ruolo ha avuto l'inizio mentre il servizio si fermava («scadenza non ancora fissata»),
   `manutenzione: scaduta …` alla scadenza e `manutenzione: finita …` alla fine. Rilanciata durante
   la manutenzione, aspetta in manutenzione: lo stato `rest/<ruolo>` "<inizio> manutenzione" e il
-  lock, senza battiti; sveglia solo per un messaggio nella casella, non per il servizio fermo, il
-  flusso fermo o gli errori del log.
+  lock, senza battiti; sveglia solo per un messaggio nella casella, non per il servizio fermo o
+  gli eventi del flusso.
 - **La sentinella** sveglia un ruolo solo per un messaggio nella sua casella.
 - **Il watchdog dei ruoli** vede **in manutenzione** un ruolo che aspetta con il suo stato e il suo
   lock: il lavoro in attesa, la sentinella non attiva e i suoi segnali non sono anomalie; il lock
