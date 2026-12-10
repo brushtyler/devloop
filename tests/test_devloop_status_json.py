@@ -15,16 +15,28 @@ from types import SimpleNamespace
 from unittest import mock
 
 import doc_contracts as docs
-from devloop import activity, budget, markdown, measures, pin, statusjson, unavailability
+from devloop import (activity, agentdefault, agentlabels, budget, markdown, measures, pin,
+                     statusjson, unavailability)
 from devloop.config import BudgetPolicy, ConfigError
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.journal import JournalError, TurnJournal
 from devloop.planning import Action, PullRequest
 from devloop.supervision import CONTROL_PLANE_CLASSES, CRITICAL, NON_CRITICAL, critical
+from devloop.agentdefault import Store
+from devloop.choice import IMPLEMENTER, REVIEWERS
+from devloop.planning import Snapshot
 from helpers.devloop_fakes import META, SHA1
-from test_devloop import CFG, FakeRunner, FakeWS
+from test_devloop import CFG, FakeRunner, FakeWS, ready
+from test_devloop_agent_choice import TRUSTED
+from test_devloop_agent_default import CFG as DEFAULT_CFG
+from test_devloop_agent_default import REPORT, DefaultGH
+from test_devloop_agent_default import dispatcher as default_dispatcher
+from test_devloop_agent_labels import without
 from test_devloop_priority import QueueGH, added, at
+from test_devloop_reviewer_choice import AGY, CODEX, IMPL, PRGH, round_record, the_pr
+from test_devloop_reviewer_choice import CFG as PR_CFG
+from test_devloop_reviewer_choice import make as pr_dispatcher
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / 'docs' / 'devloop' / 'guide.md'
@@ -39,7 +51,20 @@ V1_TYPES = {'schema_version': int, 'generated_at': str, 'project': dict, 'activi
             'prs': list, 'issues': list, 'queue': list, 'escalations': list, 'capacity': dict,
             'next': list, 'diagnostics': list}
 PARITY_TYPES = {'pin': dict, 'unavailable_models': list, 'measures': list, 'budget': dict}
-TOP_TYPES = {**V1_TYPES, **PARITY_TYPES}
+# Those #1002 added: the runtime defaults and the choices of the agents.
+CHOICE_TYPES = {'runtime_defaults': dict, 'choices': dict}
+TOP_TYPES = {**V1_TYPES, **PARITY_TYPES, **CHOICE_TYPES}
+RUNTIME_DEFAULTS_KEYS = {'enabled', 'implementer', 'reviewers'}
+DEFAULT_KEYS = {'keys', 'scope', 'state', 'cause', 'cause_text', 'by', 'at', 'issue', 'reason',
+                'replaces'}
+CHOICES_KEYS = {'issues', 'prs', 'others', 'missing_labels'}
+ISSUE_CHOICE_KEYS = {'number', 'implementer', 'problem', 'reviewers', 'pending_reviewers',
+                     'labels', 'unconfigured'}
+PR_CHOICE_KEYS = {'number', 'issue', 'implementer', 'marker_implementer', 'implementer_changes',
+                  'latest_round', 'reviewers', 'pending_reviewers', 'labels', 'unconfigured'}
+REVIEWER_SET_KEYS = {'keys', 'source', 'scope', 'target', 'number'}
+LABEL_KEYS = {'label', 'role', 'state'}
+UNCONFIGURED_KEYS = {'implementer', 'reviewers'}
 PIN_KEYS = {'behind', 'failed', 'held'}
 BEHIND_KEYS = {'copy', 'commit', 'base_commit', 'ancestor', 'changed_files'}
 FAILED_KEYS = {'sha', 'ref', 'reason', 'step', 'at'}
@@ -103,6 +128,13 @@ class SchemaTests(StatusCase):
         self.assertEqual(data['unavailable_models'], [])
         self.assertEqual(data['measures'], [])
         self.assertEqual(data['budget'], {'enabled': False, 'stories': [], 'no_story': []})
+        # #1002: no runtime default, no choice; only the labels of the admitted agents, which
+        # the fake repository lacks.
+        self.assertEqual(data['runtime_defaults'], {'enabled': bool(CFG.report.issue),
+                                                    'implementer': None, 'reviewers': None})
+        self.assertEqual(data['choices'], {'issues': [], 'prs': [], 'others': [],
+                                           'missing_labels': list(agentlabels.admitted_labels(
+                                               CFG))})
 
     def test_the_queue_and_the_next_actions(self):
         d = self.make({1: ({READY}, [added(READY, 2)]), 2: ({READY}, [added(READY, 1)])})
@@ -199,6 +231,10 @@ class SchemaTests(StatusCase):
             {'code': 'escalation_unreadable', 'message': '#100: HTTP 502'}])
         [pr] = data['prs']
         self.assertIsNone(pr['rounds'])
+        # #1002: its choice is not deduced from a thread not read; its marker is read.
+        [choice] = data['choices']['prs']
+        self.assertEqual(choice, dict.fromkeys(statusjson.PR_THREAD_FIELDS)
+                         | {'number': 100, 'issue': 7, 'marker_implementer': META['implementer']})
         [entry] = data['escalations']
         self.assertEqual((entry['item'], entry['number'], entry['class'], entry['critical']),
                          ('pr', 100, None, True))
@@ -379,7 +415,8 @@ class CliTests(StatusCase):
 
 FAR = 4102444800  # 2100-01-01T00:00:00Z: an end still to come for the clock of the text too
 # The sections of the text of ``devloop status`` that #998 covers, each with the key of the JSON
-# that holds it; a line of one of them is matched by its pattern. ``#1002`` adds the others.
+# that holds it; a line of one of them is matched by its pattern. #1002 adds those of the
+# choices of the agents (``CHOICE_COVERED``), #1005 the remaining diagnostics.
 COVERED = (
     ('pin.behind', re.compile(r'pinned copy: (?!not compared)')),
     ('pin.failed', re.compile(r'auto-pin failed')),
@@ -392,6 +429,55 @@ COVERED = (
     ('pin_unreadable', re.compile(r'pinned copy: not compared ')),
     ('measures_unreadable', re.compile(r'measures: ')),
     ('budget_unreadable', re.compile(r'budget: the journal cannot be read')),
+)
+
+
+def _choice_items(data, others=False):
+    found = data['choices']['issues'] + data['choices']['prs']
+    return found + data['choices']['others'] if others else found
+
+
+def _diagnostics(code):
+    return lambda data: [f for f in data['diagnostics'] if f['code'] == code]
+
+
+# #1002: the sections of the text on the choices of the agents and their runtime defaults, each
+# with its pattern and the elements of the JSON that hold it, a line each.
+CHOICE_COVERED = (
+    ('runtime_defaults.enabled',
+     re.compile(r'runtime defaults: none, scope whole project: the command'),
+     lambda data: [] if data['runtime_defaults']['enabled'] else [False]),
+    ('runtime_defaults.implementer', re.compile(r'runtime default of the implementer: (?!none,)'),
+     lambda data: [e for e in [data['runtime_defaults']['implementer']] if e is not None]),
+    ('runtime_defaults.reviewers', re.compile(r'runtime default of the reviewers: (?!none,)'),
+     lambda data: [e for e in [data['runtime_defaults']['reviewers']] if e is not None]),
+    ('choices.issues', re.compile(r'agents of issue #\d+: '),
+     lambda data: data['choices']['issues']),
+    ('choices.prs', re.compile(r'agents of PR #\d+ '), lambda data: data['choices']['prs']),
+    # The set chosen for the issue or the PR, or carried into the PR's marker.
+    ('choices.reviewers', re.compile(r'reviewers of (issue|PR) #\d+: (?!set )'),
+     lambda data: [e for e in _choice_items(data) if (e['reviewers'] or {}).get('target')]),
+    ('choices.pending_reviewers', re.compile(r'reviewers of (issue|PR) #\d+: set '),
+     lambda data: [e for e in _choice_items(data) if e['pending_reviewers']]),
+    ('choices.labels',
+     re.compile(r'(issue|PR) #\d+: (label (impl|rev):|the agent-choice record)'),
+     lambda data: [label for e in _choice_items(data) for label in e['labels'] or ()]),
+    ('choices.unconfigured.implementer',
+     re.compile(r'(issue|PR) #\d+: its choice names the implementer '),
+     lambda data: [e for e in _choice_items(data, others=True)
+                   if (e['unconfigured'] or {}).get('implementer')]),
+    ('choices.unconfigured.reviewers',
+     re.compile(r'(issue|PR) #\d+: its choice names the reviewers '),
+     lambda data: [e for e in _choice_items(data, others=True)
+                   if (e['unconfigured'] or {}).get('reviewers')]),
+    ('choices.missing_labels', re.compile(r'agent labels: missing '),
+     lambda data: [data['choices']['missing_labels']] if data['choices']['missing_labels']
+     else []),
+    # The parts that cannot be read: a line of the text, a diagnostic of the JSON.
+    ('runtime_defaults_unreadable', re.compile(r'runtime defaults: \S+ cannot be read '),
+     _diagnostics('runtime_defaults_unreadable')),
+    ('agent_labels_unreadable', re.compile(r'agent labels: not checked: '),
+     _diagnostics('agent_labels_unreadable')),
 )
 
 
@@ -521,6 +607,11 @@ class ParityTests(StatusCase):
         for name, _ in COVERED:
             self.assertEqual(len(sections[name]), len(json_entries(data, name)),
                              (name, sections[name], json_entries(data, name)))
+        # #1002: the choices of the agents and their runtime defaults, in every fixture.
+        for name, pattern, entries in CHOICE_COVERED:
+            sections[name] = [line for line in lines if pattern.match(line)]
+            self.assertEqual(len(sections[name]), len(entries(data)),
+                             (name, sections[name], entries(data)))
         return sections, data
 
     def test_every_covered_section_of_the_text_has_its_field(self):
@@ -641,7 +732,8 @@ class ParityTests(StatusCase):
         d = self.make()
         self.pinner(d)  # a pinned copy at the head of the branch: nothing to say
         sections, data = self.compare(d)
-        self.assertEqual(sections, {name: [] for name, _ in COVERED})
+        self.assertEqual({name: sections[name] for name, _ in COVERED},
+                         {name: [] for name, _ in COVERED})
         self.assertEqual(data['pin'], {'behind': None, 'failed': None, 'held': []})
         self.assertEqual((data['unavailable_models'], data['measures'], data['diagnostics']),
                          ([], [], []))
@@ -664,8 +756,241 @@ class ParityTests(StatusCase):
         v1_reader(self, data)
 
 
+class ChoiceParityTests(StatusCase):
+    """#1002: each information of the sections of the text on the choices of the agents (the
+    runtime defaults, the implementer and the reviewers of each ready issue and open PR, the
+    labels that do not show the records, the agents no longer admitted, the labels the
+    repository lacks) has its field in the JSON, read from the same fixture, offline."""
+
+    text = ParityTests.text
+    compare = ParityTests.compare
+
+    def issues(self, cfg=DEFAULT_CFG, ready_issues=True):
+        """Issue 7 ready, with the implementer and the reviewers chosen by command, an
+        ``impl:claude`` label without its record and the labels of the records missing; the
+        runtime default of the implementer in force, that of the reviewers lapsing."""
+        self.cfg = cfg
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gh = DefaultGH()
+        store = Store(self.state)
+        gh.report_command('/devloop agent implementer codex the default has no quota left')
+        default_dispatcher(gh, store)._agent_defaults()
+        gh.command('/devloop agent implementer codex')
+        gh.command('/devloop agent reviewers agy')
+        default_dispatcher(gh, store)._settle_choice(7)
+        entries, _ = store.read()
+        entries[REVIEWERS] = agentdefault.entry(
+            DEFAULT_CFG, REVIEWERS, [AGY], TRUSTED, '2026-12-01T00:00:00Z', 900,
+            'agy for a week', REPORT, replaces={'default': ['gone-reviewer']})
+        store.write(entries)
+        d = default_dispatcher(gh, store, cfg=cfg)
+        snap = Snapshot(prs=[], working_issues=[],
+                        ready_issues=[ready(7, {'impl:claude'})] if ready_issues else [])
+        d.snapshot = lambda: snap
+        return d
+
+    def test_the_runtime_defaults_and_the_choices_of_a_ready_issue(self):
+        sections, data = self.compare(self.issues())
+        for name in ('runtime_defaults.implementer', 'runtime_defaults.reviewers',
+                     'choices.issues', 'choices.reviewers', 'choices.labels',
+                     'choices.missing_labels'):
+            self.assertTrue(sections[name], name)  # the fixture shows every section
+        v1_reader(self, data)
+        self.assertEqual(data['diagnostics'], [])
+        # The runtime defaults: one in force, one that lapses at the next tick.
+        part = data['runtime_defaults']
+        self.assertEqual(set(part), RUNTIME_DEFAULTS_KEYS)
+        self.assertTrue(part['enabled'])
+        implementer, reviewers = part['implementer'], part['reviewers']
+        self.assertEqual(set(implementer), DEFAULT_KEYS)
+        self.assertEqual(dict(implementer, at=None), {
+            'keys': ['codex-implementer'], 'scope': 'project', 'state': 'in_force', 'cause': None,
+            'cause_text': None, 'by': TRUSTED, 'at': None, 'issue': REPORT,
+            'reason': 'the default has no quota left',
+            'replaces': {'default': ['claude-implementer'], 'areas': [
+                {'label': label, 'key': key} for label, key in DEFAULT_CFG.implementers]}})
+        [line] = sections['runtime_defaults.implementer']
+        for value in ('codex-implementer', implementer['by'], implementer['at'], f'#{REPORT}',
+                      'replaces roles.implementer claude-implementer',
+                      *(f'{a["label"]} → {a["key"]}' for a in implementer['replaces']['areas'])):
+            self.assertIn(value, line)
+        self.assertEqual((reviewers['keys'], reviewers['state'], reviewers['cause'],
+                          reviewers['replaces'], reviewers['issue']),
+                         ([AGY], 'lapsing', 'default_changed',
+                          {'default': ['gone-reviewer'], 'areas': []}, REPORT))
+        [line] = sections['runtime_defaults.reviewers']
+        self.assertEqual(line, f'runtime default of the reviewers: {AGY}, scope whole project, '
+                               f'lapses at the next tick: {reviewers["cause_text"]}')
+        # The ready issue.
+        [issue] = data['choices']['issues']
+        self.assertEqual(set(issue), ISSUE_CHOICE_KEYS)
+        self.assertEqual(issue, {
+            'number': 7,
+            'implementer': {'key': 'codex-implementer', 'source': 'command', 'scope': 'issue'},
+            'problem': None,
+            'reviewers': {'keys': [AGY], 'source': 'command', 'scope': 'issue',
+                          'target': 'issue', 'number': 7},
+            'pending_reviewers': None,
+            'labels': [{'label': 'impl:claude', 'role': 'implementer', 'state': 'without_record'},
+                       {'label': 'impl:codex', 'role': 'implementer', 'state': 'missing'},
+                       {'label': 'rev:agy', 'role': 'reviewers', 'state': 'missing'}],
+            'unconfigured': {'implementer': None, 'reviewers': []}})
+        [line] = sections['choices.issues']
+        self.assertEqual(line, 'agents of issue #7: implementer codex-implementer, source '
+                               'command, scope only #7; reviewers from the set agy-reviewer, '
+                               'source command, scope only #7: each round of the PR chooses '
+                               'among them')
+        self.assertEqual(sections['choices.reviewers'],
+                         ['reviewers of issue #7: agy-reviewer, source command, scope only #7'])
+        for label, line in zip(issue['labels'], sections['choices.labels']):
+            self.assertIn(label['label'], line)
+            self.assertIn('the next tick adds it' if label['state'] == 'missing'
+                          else 'without', line)
+        [line] = sections['choices.missing_labels']
+        for name in data['choices']['missing_labels']:
+            self.assertIn(name, line)
+
+    def test_the_choices_that_name_an_agent_no_longer_admitted(self):
+        cfg = without(DEFAULT_CFG, 'codex-implementer')
+        # A ready issue: its implementer goes to the operator, and its choice is listed.
+        sections, data = self.compare(self.issues(cfg))
+        [issue] = data['choices']['issues']
+        self.assertIsNone(issue['implementer'])
+        [line] = sections['choices.issues']
+        self.assertIn(f'to the operator at the takeover: {issue["problem"]}', line)
+        self.assertEqual(issue['unconfigured'],
+                         {'implementer': 'codex-implementer', 'reviewers': []})
+        self.assertEqual(len(sections['choices.unconfigured.implementer']), 1)
+        self.assertEqual(data['choices']['others'], [])
+        # Not ready: one of the other open issues.
+        sections, data = self.compare(self.issues(cfg, ready_issues=False))
+        self.assertEqual(data['choices']['issues'], [])
+        self.assertEqual(data['choices']['others'], [
+            {'number': 7, 'unconfigured': {'implementer': 'codex-implementer',
+                                           'reviewers': []}}])
+        [line] = sections['choices.unconfigured.implementer']
+        self.assertTrue(line.startswith('issue #7: its choice names the implementer '
+                                        'codex-implementer, which is not configured'), line)
+        # A reviewer no longer admitted.
+        sections, data = self.compare(self.issues(without(DEFAULT_CFG, AGY),
+                                                  ready_issues=False))
+        self.assertEqual(data['choices']['others'][0]['unconfigured'],
+                         {'implementer': None, 'reviewers': [AGY]})
+        self.assertEqual(len(sections['choices.unconfigured.reviewers']), 1)
+
+    def pr(self, reviews=()):
+        """PR #100 of issue 7, its reviewers chosen on the PR by command, with a ``rev:codex``
+        label without its record and the ``rev:agy`` of the record missing."""
+        self.cfg = PR_CFG
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gh = PRGH()
+        change = the_pr(gh, reviews)
+        gh.command('/devloop agent reviewers agy')
+        d = pr_dispatcher(gh)
+        d._settle_pr_reviewers(change)
+        change.labels = {'agent:review', 'rev:codex'}
+        snap = Snapshot(prs=[change], working_issues=[], ready_issues=[])
+        d.snapshot = lambda: snap
+        return d, change
+
+    def test_the_choices_of_an_open_pr(self):
+        d, change = self.pr([round_record(CODEX, SHA1)])
+        sections, data = self.compare(d)
+        v1_reader(self, data)
+        for name in ('runtime_defaults.enabled', 'choices.prs', 'choices.reviewers',
+                     'choices.labels'):
+            self.assertTrue(sections[name], name)
+        self.assertEqual(data['runtime_defaults'], {'enabled': False, 'implementer': None,
+                                                    'reviewers': None})
+        [entry] = data['choices']['prs']
+        self.assertEqual(set(entry), PR_CHOICE_KEYS)
+        self.assertEqual(entry, {
+            'number': 100, 'issue': 7,
+            'implementer': {'key': IMPL, 'source': None, 'scope': None},
+            'marker_implementer': IMPL, 'implementer_changes': 0,
+            'latest_round': {'reviewers': [CODEX], 'level': 1, 'round': 1},
+            'reviewers': {'keys': [AGY], 'source': 'command', 'scope': 'issue', 'target': 'pr',
+                          'number': 100},
+            'pending_reviewers': None,
+            'labels': [{'label': 'rev:codex', 'role': 'reviewers', 'state': 'without_record'},
+                       {'label': 'rev:agy', 'role': 'reviewers', 'state': 'missing'}],
+            'unconfigured': {'implementer': None, 'reviewers': []}})
+        [line] = sections['choices.prs']
+        self.assertEqual(line, f'agents of PR #100 (issue #7): implementer {IMPL}, source not '
+                               f'available; reviewers {CODEX} (level 1, round 1); next round: '
+                               f'reviewers from the set {AGY}, source command, scope only #100')
+        self.assertEqual(sections['choices.reviewers'],
+                         [f'reviewers of PR #100: {AGY}, source command, scope only #100'])
+
+    def test_a_pr_before_its_first_round_with_the_set_of_its_issue(self):
+        d, change = self.pr()
+        change.meta = dict(change.meta, implementer_choice={'source': 'area', 'scope': 'project'},
+                           reviewer_choice={'keys': [CODEX], 'source': 'label', 'scope': 'issue',
+                                            'number': 7})
+        d.gh.comments.clear()  # no record of the PR: the set of its issue holds
+        change.labels = {'agent:review', 'rev:codex'}
+        sections, data = self.compare(d)
+        [entry] = data['choices']['prs']
+        self.assertEqual((entry['implementer'], entry['latest_round'], entry['reviewers'],
+                          entry['labels']),
+                         ({'key': IMPL, 'source': 'area', 'scope': 'project'}, None,
+                          {'keys': [CODEX], 'source': 'label', 'scope': 'issue',
+                           'target': 'issue', 'number': 7}, []))
+        self.assertEqual(sections['choices.reviewers'], [
+            f'reviewers of PR #100: {CODEX}, source label on issue #7, carried into the PR\'s '
+            'marker, scope only #7 and its PR'])
+
+    def test_the_parts_not_read_are_diagnostics(self):
+        d = self.issues()
+        (self.state / agentdefault.FILE).write_text('{', encoding='utf-8')
+        d.gh.open_issue_numbers = mock.Mock(side_effect=GitHubError('HTTP 502'))
+        sections, data = self.compare(d)
+        self.assertEqual([f['code'] for f in data['diagnostics']],
+                         ['runtime_defaults_unreadable', 'agent_labels_unreadable'])
+        for found in data['diagnostics']:
+            [line] = sections[found['code']]
+            self.assertEqual(found['message'], line)
+        # The configured defaults hold; nothing is listed of what was not read.
+        self.assertEqual(data['runtime_defaults'], {'enabled': True, 'implementer': None,
+                                                    'reviewers': None})
+        self.assertEqual((data['choices']['others'], data['choices']['missing_labels']),
+                         ([], []))
+        v1_reader(self, data)
+
+
+class ChoiceTests(unittest.TestCase):
+    """#1002: the parts of the choices the fixtures of the text do not reach."""
+
+    def test_a_runtime_default_lapsed_and_not_recorded_yet(self):
+        found = agentdefault.lapsing(
+            agentdefault.entry(DEFAULT_CFG, IMPLEMENTER, ['codex-implementer'], TRUSTED,
+                               '2026-12-01T00:00:00Z', 900, '', REPORT),
+            'areas_changed', 'the area map changed')
+        entry = statusjson.default_entry(DEFAULT_CFG, found)
+        self.assertEqual((entry['state'], entry['cause'], entry['cause_text'], entry['reason']),
+                         ('lapsed', 'areas_changed', 'the area map changed', None))
+        line = agentdefault.status_lines(DEFAULT_CFG, {IMPLEMENTER: found})[0]
+        self.assertIn('lapsed (areas_changed): no longer in force', line)
+
+    def test_a_pending_set_of_reviewers(self):
+        records = [{'outcome': 'pending', 'keys': [AGY], 'missing': 'level 2 requires 2'}]
+        self.assertEqual(statusjson.pending_reviewers(records),
+                         {'keys': [AGY], 'missing': 'level 2 requires 2'})
+        self.assertIsNone(statusjson.pending_reviewers([]))
+        self.assertIsNone(statusjson.pending_reviewers(
+            records + [{'outcome': 'chosen', 'keys': [CODEX], 'source': 'command'}]))
+
+    def test_an_item_whose_thread_was_not_read_has_its_choice_null(self):
+        issue = {'number': 7, 'key': 'claude-implementer', 'problem': '', 'source': 'default',
+                 'records': [], 'reviewers': [], 'chosen': None, 'labels': set(), 'named': [],
+                 'implementer_choice': None, 'reviewer_keys': []}
+        found = statusjson.choices_section(DEFAULT_CFG, (None, [issue], []), unreadable={7})
+        [entry] = found['issues']
+        self.assertEqual(entry, dict.fromkeys(ISSUE_CHOICE_KEYS, None) | {'number': 7})
+
+
 class CompatibilityTests(StatusCase):
-    """#998 only adds to v1 (#956): a reader of v1 still reads the object."""
+    """#998 and #1002 only add to v1 (#956): a reader of v1 still reads the object."""
 
     def test_a_reader_of_v1_reads_the_object(self):
         key = {'step': 'implement', 'base': 'b' * 40}
@@ -676,10 +1001,15 @@ class CompatibilityTests(StatusCase):
         self.assertEqual(data['schema_version'], statusjson.SCHEMA_VERSION)
         self.assertEqual(statusjson.KEYS[:len(V1_TYPES)], tuple(V1_TYPES))
         self.assertTrue(data['queue'] and data['escalations'] and data['next'])
+        # #1002 adds after the keys of #998, which keep their place and their type.
+        self.assertEqual(statusjson.KEYS, (*V1_TYPES, *PARITY_TYPES, *CHOICE_TYPES))
+        self.assertEqual({k: type(data[k]) for k in PARITY_TYPES}, PARITY_TYPES)
 
     def test_the_codes_of_v1_stay(self):
         self.assertEqual(statusjson.DIAGNOSTIC_CODES[:2],
                          ('activity_unreadable', 'escalation_unreadable'))
+        self.assertEqual(statusjson.DIAGNOSTIC_CODES[2:5],
+                         ('pin_unreadable', 'measures_unreadable', 'budget_unreadable'))
         self.assertEqual(statusjson.ACTION_STATES, ('running', 'stalled', 'interrupted'))
 
 
@@ -760,7 +1090,12 @@ class EscalationContractTests(unittest.TestCase):
                     *statusjson.DIAGNOSTIC_CODES, *statusjson.ACTION_STATES,
                     *PIN_KEYS, *BEHIND_KEYS, *FAILED_KEYS, *HELD_KEYS, *UNAVAILABLE_KEYS,
                     *MEASURE_KEYS, *CONDITION_KEYS, *BUDGET_KEYS, *STORY_KEYS,
-                    *statusjson.MEASURE_FAMILIES):
+                    *statusjson.MEASURE_FAMILIES,
+                    # #1002.
+                    *RUNTIME_DEFAULTS_KEYS, *DEFAULT_KEYS, *CHOICES_KEYS, *ISSUE_CHOICE_KEYS,
+                    *PR_CHOICE_KEYS, *REVIEWER_SET_KEYS, *LABEL_KEYS, *UNCONFIGURED_KEYS,
+                    *statusjson.DEFAULT_STATES, *statusjson.LABEL_STATES,
+                    *agentdefault.CAUSES):
             self.assertIn(f'`{key}`', text, key)
 
 

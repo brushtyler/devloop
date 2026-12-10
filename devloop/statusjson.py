@@ -5,7 +5,9 @@ project, the actions running, the open devloop PRs, the issues in progress, the 
 ready issues, the escalations with their class and the state of resumption they recorded, the
 counters of the open PRs, the next actions and the diagnostics; with #998 also the state of the
 pin, the models temporarily unavailable, the temporary measures (the raises of a cap and their
-expiry among them) and the budget of the stories. Its codes are those of devloop,
+expiry among them) and the budget of the stories; with #1002 the runtime defaults of the
+implementer and of the reviewers, the choices of the agents of each ready issue and open PR,
+and the warnings on the labels of the agents. Its codes are those of devloop,
 never translated; a value devloop does not have is ``null``, the absence of elements an empty
 list. The contract, its compatibility and its errors are in ``docs/devloop/reference.md``
 («devloop status --json»).
@@ -19,12 +21,17 @@ import json
 import time
 from pathlib import Path
 
-from . import activity, budget, github_measures, measures, pin, unavailability, watch
-from .config import LEGACY_NEEDS_OPERATOR
+from . import (activity, agentchoice, agentdefault, agentlabels, budget, github_measures,
+               measures, pin, reviewerchoice, unavailability, watch)
+from .choice import (CHOICE_FIELD, COMMAND, DEFAULT, IMPLEMENTER, ISSUE_SCOPE, PROJECT_SCOPE,
+                     SOURCE_SCOPES)
+from .config import IMPLEMENTER_LABEL, LEGACY_NEEDS_OPERATOR, REVIEWER_LABEL
 from .dispatcher import pr_rounds
 from .github import GitHubError
 from .journal import JournalError
 from .planning import parked, plan, pr_counts, start_order
+from .policy import receipt_of
+from .review import current_round
 from .supervision import CONTROL_PLANE_CLASSES, CRITICAL, NON_CRITICAL, critical
 
 SCHEMA_VERSION = 1
@@ -32,7 +39,9 @@ SCHEMA_VERSION = 1
 KEYS = ('schema_version', 'generated_at', 'project', 'activity', 'prs', 'issues', 'queue',
         'escalations', 'capacity', 'next', 'diagnostics',
         # #998, added to v1: the rest of the text of ``devloop status``, first part.
-        'pin', 'unavailable_models', 'measures', 'budget')
+        'pin', 'unavailable_models', 'measures', 'budget',
+        # #1002, added to v1: the choices of the agents and the runtime defaults.
+        'runtime_defaults', 'choices')
 # The states of an action (``activity``), as the text of ``devloop status`` names them.
 ACTION_STATES = ('running', 'stalled', 'interrupted')
 # Where an escalation waits: its label, ``agent:needs-operator`` or ``agent:needs-supervisor``.
@@ -47,8 +56,19 @@ ESCALATION_UNREADABLE = 'escalation_unreadable'
 PIN_UNREADABLE = 'pin_unreadable'
 MEASURES_UNREADABLE = 'measures_unreadable'
 BUDGET_UNREADABLE = 'budget_unreadable'
+# #1002: the state of the runtime defaults, and the labels of the repository with the open
+# issues whose choice names an agent no longer admitted, not read.
+RUNTIME_DEFAULTS_UNREADABLE = 'runtime_defaults_unreadable'
+AGENT_LABELS_UNREADABLE = 'agent_labels_unreadable'
 DIAGNOSTIC_CODES = (ACTIVITY_UNREADABLE, ESCALATION_UNREADABLE, PIN_UNREADABLE,
-                    MEASURES_UNREADABLE, BUDGET_UNREADABLE)
+                    MEASURES_UNREADABLE, BUDGET_UNREADABLE, RUNTIME_DEFAULTS_UNREADABLE,
+                    AGENT_LABELS_UNREADABLE)
+# #1002: the states of a runtime default: in force, lapsing at the next tick, lapsed with its
+# comment or its journal event not recorded yet.
+DEFAULT_STATES = ('in_force', 'lapsing', 'lapsed')
+# #1002: an ``impl:`` or ``rev:`` label that does not show the records: on the item without a
+# record that chooses it, or shown by the records and missing from the item.
+LABEL_STATES = ('without_record', 'missing')
 # The families of the temporary measures (``measures``): those of the host command, those read
 # on GitHub, the raises of a cap; a measure recorded by hand has none (``null``).
 MEASURE_FAMILIES = (measures.PAUSE, measures.ROLE_STOP.rstrip(':'),
@@ -265,11 +285,183 @@ def budget_section(cfg, ledger, issues):
     return part, []
 
 
+def default_entry(cfg, found):
+    """The runtime default ``found`` of a role (``agentdefault.Store``, ADR 0012, P12-5) as
+    ``devloop status`` shows it (#1002): in force, lapsing at the next tick, or lapsed."""
+    pending = agentdefault.pending_lapse(found)
+    if pending:
+        state, cause, text = 'lapsed', pending.get('cause'), pending.get('text')
+    else:
+        cause, text = agentdefault.lapse(cfg, found)
+        state = 'lapsing' if cause else 'in_force'
+    replaces = found.get('replaces') or {}
+    default = replaces.get('default')
+    return {'keys': list(found['keys']), 'scope': PROJECT_SCOPE, 'state': state,
+            'cause': _text(cause), 'cause_text': _text(text), 'by': _text(found.get('by')),
+            'at': _text(found.get('at')), 'issue': _int(found.get('issue')),
+            'reason': _text(found.get('reason')),
+            'replaces': {'default': list(default) if isinstance(default, list)
+                         else [default] if isinstance(default, str) else [],
+                         'areas': [{'label': label, 'key': key}
+                                   for label, key in replaces.get('areas') or ()]}}
+
+
+def runtime_defaults_section(cfg, dispatcher):
+    """``({enabled, implementer, reviewers}, diagnostics)``: the runtime default of each role,
+    as ``devloop status`` shows it (#1002); ``enabled`` with ``[report] issue``, without which
+    no runtime default applies. A state that cannot be read is a diagnostic, and the configured
+    defaults hold."""
+    part = {'enabled': bool(cfg.report.issue), 'implementer': None, 'reviewers': None}
+    if not cfg.report.issue:
+        return part, []
+    entries, error = dispatcher._read_defaults()
+    for role in agentdefault.ROLES:
+        if entries.get(role) is not None:
+            part[role] = default_entry(cfg, entries[role])
+    if not error:
+        return part, []
+    return part, [diagnostic(RUNTIME_DEFAULTS_UNREADABLE,
+                             f'runtime defaults: {agentdefault.FILE} cannot be read ({error}): '
+                             'the configured defaults hold')]
+
+
+def reviewer_set(cfg, chosen, runtime, target):
+    """The set of reviewers each round chooses among: ``chosen`` for the issue or the PR (its
+    item ``target``), or the runtime default of the project (``runtime``), or the pool."""
+    if chosen:
+        return {'keys': list(chosen['keys']), 'source': chosen['source'],
+                'scope': chosen['scope'], 'target': target, 'number': _int(chosen.get('number'))}
+    keys, source = (runtime['keys'], runtime['source']) if runtime else (cfg.pool(), DEFAULT)
+    return {'keys': list(keys), 'source': source, 'scope': PROJECT_SCOPE, 'target': None,
+            'number': None}
+
+
+def pending_reviewers(records):
+    """The set of reviewers pending (``reviewerchoice.pending_set``) with what it lacks."""
+    keys = reviewerchoice.pending_set(records)
+    if keys is None:
+        return None
+    why = next((r.get('missing') for r in reversed(records)
+                if r.get('outcome') == reviewerchoice.PENDING), None)
+    return {'keys': list(keys), 'missing': _text(why)}
+
+
+def label_states(role, prefix, want, labels):
+    """The labels of ``role`` (``prefix``) among ``labels`` that the records (``want``, their
+    projection) do not show, and those they show that are missing."""
+    present = {name for name in labels if name.startswith(prefix)}
+    return ([{'label': n, 'role': role, 'state': 'without_record'}
+             for n in sorted(present - want)]
+            + [{'label': n, 'role': role, 'state': 'missing'} for n in sorted(want - present)])
+
+
+def unconfigured(cfg, implementer, reviewers):
+    """The agents a choice in effect names that are no longer admitted (ADR 0012, P12-4)."""
+    keys = agentlabels.unconfigured_keys(cfg, agentchoice.ROLE,
+                                         [implementer] if implementer else [])
+    return {'implementer': keys[0] if keys else None,
+            'reviewers': agentlabels.unconfigured_keys(cfg, reviewerchoice.ROLE, reviewers)}
+
+
+def issue_choice(cfg, c, runtime):
+    """A ready issue of ``Dispatcher.agent_choices`` as ``devloop status`` shows it."""
+    implementer = None if c['problem'] else {
+        'key': c['key'], 'source': c['source'], 'scope': SOURCE_SCOPES[c['source']]}
+    return {'number': c['number'], 'implementer': implementer, 'problem': _text(c['problem']),
+            'reviewers': reviewer_set(cfg, c['chosen'], runtime, reviewerchoice.ISSUE),
+            'pending_reviewers': pending_reviewers(c['reviewers']),
+            'labels': (label_states(IMPLEMENTER, IMPLEMENTER_LABEL,
+                                    agentchoice.projection(c['records']), c['labels'])
+                       + label_states(reviewerchoice.ROLE, REVIEWER_LABEL,
+                                      reviewerchoice.projection(c['reviewers']), c['labels'])),
+            'unconfigured': unconfigured(cfg, c['implementer_choice'], c['reviewer_keys'])}
+
+
+def pr_choice(cfg, c, runtime):
+    """An open PR of ``Dispatcher.agent_choices`` as ``devloop status`` shows it: the
+    implementer of its marker, with the source and the scope the marker records (``null``
+    before P12-1), or that of its latest change; the reviewers of its latest round; the set
+    its next round chooses among."""
+    pr = c['pr']
+    meta = pr.meta or {}
+    record = meta.get(CHOICE_FIELD)
+    known = (isinstance(record, dict) and record.get('source') in SOURCE_SCOPES
+             and record.get('scope') in (ISSUE_SCOPE, PROJECT_SCOPE))
+    marker = _text(meta.get('implementer'))
+    changes = [r for r in getattr(pr, 'implementer_records', None) or ()
+               if r.get('outcome') == agentchoice.CHOSEN]
+    if changes:
+        implementer = {'key': _text(changes[-1].get('key')), 'source': COMMAND,
+                       'scope': ISSUE_SCOPE}
+    else:
+        implementer = {'key': marker, 'source': record['source'] if known else None,
+                       'scope': record['scope'] if known else None}
+    records = [r for r in current_round(c['reviews']) if r.get('source') == 'agent']
+    receipt = receipt_of(records[0]) if records else None
+    latest = None
+    if receipt is not None and receipt['reviewers']:
+        latest = {'reviewers': list(receipt['reviewers']), 'level': receipt['level'],
+                  'round': _int(records[0].get('round'))}
+    target = (reviewerchoice.PR if reviewerchoice.in_effect(c['reviewers']) is not None
+              else reviewerchoice.ISSUE)
+    return {'number': pr.number, 'issue': _int(pr.issue), 'implementer': implementer,
+            'marker_implementer': marker, 'implementer_changes': len(changes),
+            'latest_round': latest,
+            'reviewers': reviewer_set(cfg, getattr(pr, 'reviewer_choice', None), runtime,
+                                      target),
+            'pending_reviewers': pending_reviewers(c['reviewers']),
+            'labels': (label_states(reviewerchoice.ROLE, REVIEWER_LABEL,
+                                    reviewerchoice.projection(c['reviewers'], c['base']),
+                                    pr.labels) if pr.meta else []),
+            'unconfigured': unconfigured(cfg, c['implementer_choice'], c['reviewer_keys'])}
+
+
+# The fields of a choice read from the thread of its item: ``null`` when it was not read.
+ISSUE_THREAD_FIELDS = ('implementer', 'problem', 'reviewers', 'pending_reviewers', 'labels',
+                       'unconfigured')
+PR_THREAD_FIELDS = ('implementer', 'implementer_changes', 'latest_round', 'reviewers',
+                    'pending_reviewers', 'labels', 'unconfigured')
+
+
+def choices_section(cfg, chosen, unreadable=()):
+    """``{issues, prs}``: the implementer and the reviewers in effect of each ready issue and
+    of each open PR (``Dispatcher.agent_choices``, ADR 0012, P12-1 to P12-6), as ``devloop
+    status`` shows them (#1002). An item of ``unreadable`` has the fields read from its thread
+    ``null``: nothing is deduced from a thread not read."""
+    runtime, issues, prs = chosen
+    found = {'issues': [issue_choice(cfg, c, runtime) for c in issues],
+             'prs': [pr_choice(cfg, c, runtime) for c in prs]}
+    for name, fields in (('issues', ISSUE_THREAD_FIELDS), ('prs', PR_THREAD_FIELDS)):
+        found[name] = [dict(entry, **dict.fromkeys(fields)) if entry['number'] in unreadable
+                       else entry for entry in found[name]]
+    return found
+
+
+def agent_labels_section(cfg, dispatcher, snap):
+    """``({others, missing_labels}, diagnostics)``, the warnings of ``devloop status`` on the
+    labels of the agents (ADR 0012, P12-4, #1002): the open issues other than the ready ones
+    whose choice in effect names an agent no longer admitted, and the labels of the admitted
+    agents the repository lacks. Not read, both empty, with a diagnostic."""
+    try:
+        names = dispatcher.gh.repo_labels()
+        others = dispatcher.unconfigured_choices([i['number'] for i in snap.ready_issues])
+    except GitHubError as exc:
+        return {'others': [], 'missing_labels': []}, [
+            diagnostic(AGENT_LABELS_UNREADABLE, f'agent labels: not checked: {exc}')]
+    return {'others': [{'number': o['number'],
+                        'unconfigured': unconfigured(cfg, o['implementer_choice'],
+                                                     o['reviewer_keys'])} for o in others],
+            'missing_labels': agentlabels.missing_labels(cfg, names)}, []
+
+
 def empty_parity(cfg):
-    """The keys of #998 with nothing to show: ``null`` and empty lists."""
+    """The keys of #998 and #1002 with nothing to show: ``null`` and empty lists."""
     return {'pin': {'behind': None, 'failed': None, 'held': []}, 'unavailable_models': [],
             'measures': [],
-            'budget': {'enabled': cfg.budget.enabled, 'stories': [], 'no_story': []}}
+            'budget': {'enabled': cfg.budget.enabled, 'stories': [], 'no_story': []},
+            'runtime_defaults': {'enabled': bool(cfg.report.issue), 'implementer': None,
+                                 'reviewers': None},
+            'choices': {'issues': [], 'prs': [], 'others': [], 'missing_labels': []}}
 
 
 def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diagnostics,
@@ -280,7 +472,8 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
     ``diagnostics`` and ``now`` (epoch). ``unreadable``: the escalated items whose thread could
     not be read; nothing is deduced from it, so a PR among them has ``rounds`` ``null`` and no
     next action on one of them is listed. ``parity``: the keys of #998 (``pin``,
-    ``unavailable_models``, ``measures``, ``budget``), each ``null`` or empty without it."""
+    ``unavailable_models``, ``measures``, ``budget``) and of #1002 (``runtime_defaults``,
+    ``choices``), each ``null`` or empty without it."""
     unreadable = set(unreadable)
     working, held = pr_counts(snap, planned)
     return {
@@ -380,6 +573,8 @@ def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
         comments = {number: (threads.pr_comments(number) if kind == 'pr'
                              else threads.issue_comments(number))
                     for kind, number, _ in items}
+        # #1002: the implementer and the reviewers of each ready issue and open PR.
+        chosen = dispatcher.agent_choices(snap, reviews)
     finally:
         dispatcher.gh = threads.gh
     escalated = {number for _, number, _ in items}
@@ -397,6 +592,13 @@ def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
     parity['budget'], found = budget_section(
         cfg, getattr(dispatcher, 'ledger', None),
         list(snap.working_issues) + [pr.issue for pr in snap.prs])
+    diagnostics += found
+    # #1002: the runtime defaults, the choices of the agents and the warnings on their labels.
+    parity['runtime_defaults'], found = runtime_defaults_section(cfg, dispatcher)
+    diagnostics += found
+    parity['choices'] = choices_section(cfg, chosen, threads.failed)
+    labels_part, found = agent_labels_section(cfg, dispatcher, snap)
+    parity['choices'].update(labels_part)
     diagnostics += found
     escalations = []
     for kind, number, labels in items:

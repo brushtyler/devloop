@@ -3764,6 +3764,8 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `unavailable_models` | the models an agent skips until their time ([fallback models](#fallback-models)): `agent`, `model`, `since`, `until` and `reason` (#998) |
 | `measures` | the temporary measures in force, with the raises of a cap and their expiry ([temporary measures](guide.md#temporary-measures)) (#998) |
 | `budget` | the budget of the stories in progress (#998): `enabled` (`[budget] enabled`), `stories` and `no_story`, below |
+| `runtime_defaults` | the [runtime default](#the-runtime-default-of-the-project) of each role (#1002): `enabled` (`[report] issue` is set: without it no runtime default applies), `implementer` and `reviewers`, below |
+| `choices` | the [choices of the agents](#implementer-and-reviewers-in-devloop-status) (#1002): `issues` (each ready issue, in start order), `prs` (each open devloop PR), `others` and `missing_labels`, below |
 
 - An action: `state` (`running`, `stalled`, or `interrupted` when no live dispatcher holds the
   lock), `kind`, `number`, `agent`, `fallback_model`, `started_at`, and `stalled_since` and
@@ -3814,6 +3816,38 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   (`{started_at, deadline_at, cap, consumed, available}`) and `extension` (the one granted, or
   `null`); a value not attested is `null`, never 0. `no_story`: the issues of no story, whose
   turns are refused. With the budget off, both empty.
+- `runtime_defaults` (#1002): `implementer` and `reviewers`, each `null` without a runtime
+  default (and always without `[report] issue`), or `keys`, `scope` (`project`), `state`
+  (`in_force`; `lapsing`, at the next tick; `lapsed`, its comment or its journal event not
+  recorded yet), `cause` (`default_changed`, `areas_changed` or `not_admitted`, `null` in force)
+  and `cause_text` (its words), `by`, `at`, `issue` (where it was chosen), `reason`, and
+  `replaces`: `default` (the keys of `roles.implementer` or of the pool) and `areas` (the area
+  map it takes the place of, `{label, key}`).
+- A choice of a ready issue (`choices.issues`, #1002): `number`; `implementer`, the one its
+  takeover would choose now, `{key, source, scope}` (`source` `command`, `label`, `area`,
+  `runtime default` or `default`; `scope` `issue` or `project`), or `null` with `problem`, why
+  the takeover would send it to the operator (in the project's language), else `null`;
+  `reviewers`, the set each round of its PR chooses among: `keys`, `source` (`command`, `label`,
+  `runtime default` or `default`, the pool), `scope`, and `target` and `number`, the issue or the
+  PR it was chosen on (`null` for the whole project); `pending_reviewers`, the set pending with
+  what it lacks, `{keys, missing}`, or `null`; `labels`, the `impl:` and `rev:` labels that do
+  not show the records, each with `label`, `role` (`implementer` or `reviewers`) and `state`
+  (`without_record`: the next tick reads it as a request or removes it; `missing`: the next
+  tick adds it); `unconfigured`, the agents its
+  choice in effect names that are no longer admitted, `{implementer, reviewers}` (`null` and an
+  empty list without any).
+- A choice of an open PR (`choices.prs`, #1002): `number`, `issue`; `implementer`, `{key, source,
+  scope}`, the key of its marker with the source and the scope it records (`null` both for a
+  PR opened before P12-1), or the one of its latest change, source `command`;
+  `marker_implementer` and `implementer_changes` (how many changes); `latest_round`, the
+  reviewers of the receipt of its latest round, `{reviewers, level, round}`, or `null` before
+  its first; `reviewers`, the set its next round chooses among, as for an issue (`target` `pr`
+  for a set chosen on the PR, `issue` for the one carried into its marker); `pending_reviewers`,
+  `labels` (its `rev:` labels) and `unconfigured`, as for an issue. An item whose thread could
+  not be read (`escalation_unreadable`) has the fields read from it `null`.
+- `choices.others` (#1002): the open issues other than the ready ones whose choice in effect
+  names an agent no longer admitted, `{number, unconfigured}`; `choices.missing_labels`: the
+  labels of the admitted agents the repository lacks.
 - The codes of the diagnostics: `activity_unreadable` (the record of the actions),
   `escalation_unreadable` (the thread of an escalated item, wherever it is read, by the
   snapshot too: its fields are `null`, the `rounds` of such a PR too, and `next` lists no
@@ -3821,9 +3855,12 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   `pin_unreadable` (the pinned copy not compared with the branch: `behind` is `null`),
   `measures_unreadable` (the registry of the measures, and `measures` is empty, or a family
   of those read on GitHub, whose measures have `in_force` `null`) and `budget_unreadable` (the
-  journal: `stories` and `no_story` are empty). Each diagnostic is in the object and on
-  stderr too, as a line `devloop: status --json: <code>: <message>`; that of #998 is the line
-  `devloop status` prints for it.
+  journal: `stories` and `no_story` are empty) and, with #1002,
+  `runtime_defaults_unreadable` (the state of the runtime defaults: the configured defaults
+  hold) and `agent_labels_unreadable` (the labels of the repository or the open issues:
+  `others` and `missing_labels` are empty). Each diagnostic is in the object and on
+  stderr too, as a line `devloop: status --json: <code>: <message>`; that of #998 and #1002 is
+  the line `devloop status` prints for it.
 
 **Values.** The codes (labels, classes, states, kinds of action) are devloop's, never
 translated, whatever the `language` of the project. A value devloop does not have is `null`,
@@ -3844,9 +3881,10 @@ changing its type or its meaning, or turning a list into `null`, raises `schema_
 is a change of ADR 0013. #998 added `pin`, `unavailable_models`, `measures` and `budget` and
 three codes of diagnostic to v1, with only added keys; `tests/test_devloop_status_json.py`
 checks that a reader of the v1 of #956 still reads the object, and that each line of those
-sections of the text of `devloop status` has its field. The choices of the agents, their
-runtime defaults and the remaining diagnostics come later in the same schema (#1002), with
-only added keys.
+sections of the text of `devloop status` has its field. #1002 added `runtime_defaults` and
+`choices` and two codes of diagnostic, with only added keys, under the same checks. The
+remaining diagnostics (direction, notifications, tracking, admitted commands, transition of the
+labels, findings of integrity) come later in the same schema (#1005), with only added keys.
 
 ### Escalation classes as a contract
 

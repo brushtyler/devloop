@@ -86,10 +86,16 @@ def ensure(gh, cfg, language=ENGLISH):
     return list(stale)
 
 
+def missing_labels(cfg, names):
+    """The labels of the admitted agents that are not among ``names``, in their order."""
+    names = set(names)
+    return [name for name in admitted_labels(cfg) if name not in names]
+
+
 def missing_lines(cfg, names):
     """The lines of ``devloop status`` of the labels of the admitted agents that are not among
     ``names``, the labels of the repository: one line, or none."""
-    missing = [name for name in admitted_labels(cfg) if name not in set(names)]
+    missing = missing_labels(cfg, names)
     if not missing:
         return []
     return [f'agent labels: missing {", ".join(missing)}, of the admitted agents: `devloop '
