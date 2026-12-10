@@ -1,8 +1,8 @@
 # Il timer del riavvio periodico delle sessioni dei ruoli (ops/host/devloop-role-restart@.timer,
 # #950): avvia devloop-role-restart@<progetto>.service una volta al giorno, all'ora UTC della
 # drop-in della sua istanza (OnCalendar=, ops/host/role-restart-timer-project.conf).
-# setup-supervisor.sh e setup-coordinator.sh lo installano in SYSTEMD_DIR, una volta per host, e
-# abilitano e avviano l'istanza del progetto solo con ROLE_RESTART_HOUR; senza, la spengono.
+# setup-supervisor.sh lo installa in SYSTEMD_DIR, una volta per host, e abilita e avvia l'istanza
+# del progetto solo con ROLE_RESTART_HOUR; senza, la spegne.
 [Unit]
 Description=devloop periodic restart of the role sessions, once a day (%i)
 

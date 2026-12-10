@@ -7669,7 +7669,7 @@ esac''')
     def started(self):
         return [call for call in self.mutating_calls() if call.startswith('start-role ')]
 
-    def test_role_boot_opens_the_roles_turned_on_the_supervisor_first(self):
+    def test_role_boot_opens_the_supervisor_turned_on(self):
         self.boot_project()
         done = self.boot()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -7877,6 +7877,17 @@ esac''')
         self.assertIn('\nExecStart=/usr/local/bin/devloop --project widget role boot '
                       '--operator-uid 1000\n', dropin)
         self.assertNotRegex(dropin, r'@[A-Z_]+@')
+        # #993: the supervisor alone; setup-supervisor.sh installs them, and the retired
+        # coordinator (ADR 0013, step 5) and its setup script are no longer named.
+        self.assert_supervisor_only('devloop-role-boot@.service', 'role-boot-project.conf')
+
+    def assert_supervisor_only(self, *names):
+        for name in names:
+            text = ' '.join(re.sub(r'(?m)^#', '', (OPS / 'host' / name).read_text()).split())
+            with self.subTest(file=name):
+                self.assertRegex(text, r'setup-supervisor\.sh l[ao] installa')
+                self.assertNotIn('setup-coordinator.sh', text)
+                self.assertNotRegex(text, r'(?i)coordinator\b|coordinatore(?! è ritirato)')
 
     # The periodic restart of the sessions of the roles (#950) ---------------------------------
 
@@ -8218,6 +8229,49 @@ esac''')
         self.assertNotRegex(dropin, r'@[A-Z_]+@')
         timer_dropin = render('host/role-restart-timer-project.conf', {'ROLE_RESTART_HOUR': '4'})
         self.assertIn('\nOnCalendar=*-*-* 4:00:00 UTC\n', timer_dropin)
+        # #993: the supervisor alone, installed by setup-supervisor.sh only.
+        self.assert_supervisor_only('devloop-role-restart@.service', 'devloop-role-restart@.timer',
+                                    'role-restart-project.conf',
+                                    'role-restart-timer-project.conf')
+
+    def test_the_guides_of_boot_restart_pause_and_resume_name_the_supervisor_alone(self):
+        # #993 (ADR 0013, step 5, part 4): the reopening at the boot of the host (#926), the
+        # periodic restart (#950), the pause with the roles off and the resume treat the
+        # supervisor alone, as the command of #992 already does; the guides no longer describe
+        # a session of the coordinator, nor role disable (gone with #992).
+        readme = ' '.join((OPS / 'README.md').read_text().split())
+        start = readme.index('**I ruoli spenti per ordine dell\'operatore** (#748)')
+        section = readme[start:readme.index('**La manutenzione dell\'host** (#705)', start)]
+        for gone in ('poi il coordinatore', '[roles.coordinator]', 'role disable',
+                     'coordinatore acceso', 'due sessioni dell\'agent'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, section)
+        for phrase in ('la sessione aperta del supervisore (`devloop-supervisor-<progetto>`',
+                       'la sessione del supervisore acceso (`[roles.supervisor]` come tabella)',
+                       'riavvia solo la sessione esistente del supervisore',
+                       'il coordinatore non riparte',
+                       'migrate.md#la-riapertura-e-il-riavvio-del-solo-supervisore-993'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
+        pause = readme[readme.index('**La pausa dell\'operatore** (#685'):start]
+        self.assertNotIn('per il coordinatore una riga di `run.log`', pause)
+        section = docs.plan_section('docs/devloop/guide.md', 'The pause of the operator')
+        docs.assert_documented(self, section, issues=(748, 950, 993), phrases=(
+            'the open session of the supervisor to wait in pause',
+            'the reopening at the boot of the host, the periodic restart, the roles off and the '
+            'resume neither start nor close a session of it'))
+        self.assertEqual(section.missing(['two sessions of the agent']),
+                         ['two sessions of the agent'])
+        # The step on the host: the units and the drop-ins rewritten by setup-supervisor.sh.
+        section = docs.plan_section(
+            'ops/host/migrate.md', 'La riapertura e il riavvio del solo supervisore (#993)')
+        docs.assert_documented(self, section, phrases=(
+            '### Comandi', 'maintenance start "La riapertura e il riavvio del solo supervisore '
+            '(#993)"', 'sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> '
+            '--dry-run', '`devloop-role-boot@.service`', '`devloop-role-restart@.timer`',
+            '**il pin a mano**', 'non esegue `role boot` né `role restart`', '**Rollback**'))
+        self.assertEqual(section.missing(['setup-coordinator.sh --params']),
+                         ['setup-coordinator.sh --params'])
 
 
 class PutFileTests(unittest.TestCase):

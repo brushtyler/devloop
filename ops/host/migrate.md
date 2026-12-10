@@ -3756,6 +3756,85 @@ setup lascia la versione 4, più recente, con una riga `ATTENZIONE`), e `setup-s
 della versione di prima. Il comando di prima ritrova `role disable` ed `enable`, che però non
 vanno usati: un `[roles.coordinator]` nell'overlay ferma devloop (#938).
 
+## La riapertura e il riavvio del solo supervisore (#993)
+
+Il coordinatore è ritirato ([Il coordinatore tolto (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938)).
+Con #993, quarta parte dei servizi dell'host senza il coordinatore (ADR 0013, passo 5, dopo [I
+comandi dei ruoli senza il coordinatore (#992)](#i-comandi-dei-ruoli-senza-il-coordinatore-992)),
+la riapertura delle sessioni all'avvio dell'host ([#926](#le-sessioni-dei-ruoli-allavvio-dellhost-926)),
+il riavvio periodico ([#950](#il-riavvio-periodico-delle-sessioni-dei-ruoli-950)), la pausa (anche
+con i ruoli spenti) e la ripresa trattano il **solo supervisore**. Il comportamento è già quello
+del comando `devloop` di #992 (`role boot`, `role restart`, `pause --roles-off` e `resume` non
+avviano, non chiudono e non aspettano il coordinatore): con #993 lo dicono anche le unità e le
+drop-in che li eseguono, che non nominano più il coordinatore né `setup-coordinator.sh`, e
+`ops/README.md` e la guida ([ops/README.md](../README.md#10-coordinatore-facoltativo), «Le
+sessioni dei ruoli all'avvio dell'host», «Il riavvio periodico delle sessioni dei ruoli» e «I
+ruoli spenti per ordine dell'operatore»).
+
+Le unità e le drop-in installate sono copie di root in `SYSTEMD_DIR`, che il pin non aggiorna:
+serve `setup-supervisor.sh` dal checkout nuovo, che riscrive l'unità template
+`devloop-role-boot@.service` (una volta per host) e la drop-in del progetto
+`devloop-role-boot@<progetto>.service.d/project.conf`; con `ROLE_RESTART_HOUR` anche le unità
+template `devloop-role-restart@.service` e `devloop-role-restart@.timer` (una volta per host) e le
+due drop-in del progetto, del servizio e del timer. Cambiano solo nei commenti. Il comando
+`devloop` (`DEVLOOP_COMMAND`), `lib.sh` e gli script delle copie di root non cambiano; nessuna
+chiave nuova dell'overlay né del file del progetto, nessun parametro, sudoers o ACL nuovi. Senza il
+passo le unità di prima continuano come prima, e `check-host.sh` avvisa che sono diverse dal
+checkout. Il codice di devloop non cambia: devloop mergia la PR di #993 come le altre, ma non fa il
+pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni
+cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #993), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "La riapertura e il
+   riavvio del solo supervisore (#993)"`, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura della drop-in
+   `SYSTEMD_DIR/devloop-role-boot@<progetto>.service.d/project.conf`, con `ROLE_RESTART_HOUR`
+   anche delle drop-in `SYSTEMD_DIR/devloop-role-restart@<progetto>.service.d/project.conf` e
+   `SYSTEMD_DIR/devloop-role-restart@<progetto>.timer.d/project.conf`, e, per il primo progetto
+   dell'host, delle unità template `devloop-role-boot@.service` e, con `ROLE_RESTART_HOUR`,
+   `devloop-role-restart@.service` e `devloop-role-restart@.timer`, poi `systemctl
+   daemon-reload`; le righe `systemctl enable --now` del watchdog e della sentinella ci sono a ogni
+   esecuzione, e con `ROLE_RESTART_HOUR` anche quella del timer del riavvio periodico. Un'altra
+   azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si ferma e
+   si chiede all'operatore. Il coordinatore: nessuno, e `setup-coordinator.sh` non c'è più:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nei passi
+   *Riapertura dei ruoli all'avvio dell'host* e *Riavvio periodico delle sessioni dei ruoli*
+   nessun avviso sulle unità o sulle drop-in diverse dal checkout; l'istanza
+   `devloop-role-boot@<progetto>.service` resta abilitata (`systemctl is-enabled` dice
+   `enabled`). L'agent dell'host non la avvia, e non esegue `role boot` né `role restart` per
+   provarli: riaprirebbero o chiuderebbero la sessione del supervisore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   systemctl is-enabled devloop-role-boot@<progetto>.service
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`).
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette le unità e le drop-in di prima e fa `systemctl daemon-reload`, e il pin della versione di
+prima. Le unità di prima eseguono lo stesso comando `devloop`, che tratta comunque il solo
+supervisore.
+
 ## I runbook dei ruoli fra le directory di lavoro (#1001)
 
 Con #1001 `start-role.sh` avvia il supervisore con Claude Code con `--add-dir
