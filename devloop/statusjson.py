@@ -9,7 +9,9 @@ expiry among them) and the budget of the stories; with #1002 the runtime default
 implementer and of the reviewers, the choices of the agents of each ready issue and open PR,
 and the warnings on the labels of the agents; with #1005 the operator's direction, the
 channel of the notices with the logins the requests for a decision mention, and the label of
-the tracking issues. Its codes are those of devloop,
+the tracking issues; with #1012 the test commands the turns of each agent admit, the transition
+of the operator label from its old name, and the open findings of the integrity check of each
+PR, so that every section of the text has its field. Its codes are those of devloop,
 never translated; a value devloop does not have is ``null``, the absence of elements an empty
 list. The contract, its compatibility and its errors are in ``docs/devloop/reference.md``
 («devloop status --json»).
@@ -22,12 +24,16 @@ text of ``devloop status`` does, and writes nothing.
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import (activity, agentchoice, agentdefault, agentlabels, budget, direction,
                github_measures, measures, pin, reviewerchoice, tracking, unavailability, watch)
+from .agents import checked_commands, command_checks
 from .choice import (CHOICE_FIELD, COMMAND, DEFAULT, IMPLEMENTER, ISSUE_SCOPE, PROJECT_SCOPE,
                      SOURCE_SCOPES)
 from .config import IMPLEMENTER_LABEL, LEGACY_NEEDS_OPERATOR, REVIEWER_LABEL
+from .context import label_transition
+from .dispatch_integrity import open_integrity
 from .dispatcher import pr_rounds
 from .github import GitHubError
 from .journal import JournalError
@@ -45,7 +51,10 @@ KEYS = ('schema_version', 'generated_at', 'project', 'activity', 'prs', 'issues'
         # #1002, added to v1: the choices of the agents and the runtime defaults.
         'runtime_defaults', 'choices',
         # #1005, added to v1: the direction, the notices and the tracking issues.
-        'direction', 'notify', 'tracking')
+        'direction', 'notify', 'tracking',
+        # #1012, added to v1: the admitted commands and the transition of the labels (the open
+        # findings of integrity are ``integrity_findings`` of each PR).
+        'commands', 'label_transition')
 # The states of an action (``activity``), as the text of ``devloop status`` names them.
 ACTION_STATES = ('running', 'stalled', 'interrupted')
 # Where an escalation waits: its label, ``agent:needs-operator`` or ``agent:needs-supervisor``.
@@ -67,9 +76,16 @@ AGENT_LABELS_UNREADABLE = 'agent_labels_unreadable'
 # #1005: the issue of the direction, and the label of the tracking issues, not read.
 DIRECTION_UNREADABLE = 'direction_unreadable'
 TRACKING_UNREADABLE = 'tracking_unreadable'
+# #1012: the labels of the repository, for the transition of the operator label, not read.
+LABEL_TRANSITION_UNREADABLE = 'label_transition_unreadable'
 DIAGNOSTIC_CODES = (ACTIVITY_UNREADABLE, ESCALATION_UNREADABLE, PIN_UNREADABLE,
                     MEASURES_UNREADABLE, BUDGET_UNREADABLE, RUNTIME_DEFAULTS_UNREADABLE,
-                    AGENT_LABELS_UNREADABLE, DIRECTION_UNREADABLE, TRACKING_UNREADABLE)
+                    AGENT_LABELS_UNREADABLE, DIRECTION_UNREADABLE, TRACKING_UNREADABLE,
+                    LABEL_TRANSITION_UNREADABLE)
+# #1012: where the repository stands in the rename of the operator label from its old name
+# (``context.label_transition``): only the old one exists, or both; ``null`` when the old one is
+# gone, or the labels were not read.
+TRANSITION_STATES = ('rename', 'both')
 # #1002: the states of a runtime default: in force, lapsing at the next tick, lapsed with its
 # comment or its journal event not recorded yet.
 DEFAULT_STATES = ('in_force', 'lapsing', 'lapsed')
@@ -172,12 +188,22 @@ def escalation(kind, number, labels, cfg, record_kind=None, record=None, origin=
         'head': _text(head)}
 
 
+def integrity_entry(finding):
+    """An open finding of the integrity check (#820) as ``devloop status`` shows it under its
+    PR (#1012): its ``key``, its ``rule``, its ``file`` and its ``line``."""
+    return {'key': finding['key'], 'rule': _text(finding.get('rule')),
+            'file': _text(finding.get('file')), 'line': _int(finding.get('line'))}
+
+
 def pr_entry(pr, cfg, reviews=None):
+    found = open_integrity(pr.reviews if reviews is None else reviews, pr.closures)
     return {'number': pr.number, 'issue': _int(pr.issue), 'title': pr.title,
             'head_sha': _text(pr.head_sha),
             'labels': sorted(l for l in pr.labels if l.startswith('agent:')),
             'rounds': pr_rounds(pr, cfg, reviews), 'ci': _text(pr.checks),
-            'merge_state': _text(pr.merge_state), 'parked': parked(pr, cfg)}
+            'merge_state': _text(pr.merge_state), 'parked': parked(pr, cfg),
+            # #1012, added to v1.
+            'integrity_findings': [integrity_entry(f) for f in found]}
 
 
 def queue_entry(position, issue):
@@ -517,8 +543,44 @@ def tracking_section(cfg, gh):
             'not_configured': sorted((labelled or set()) - set(configured))}, found
 
 
+def commands_section(cfg):
+    """``{test_cmd, module_test_cmd, turns}``, the test commands the turns of each agent admit,
+    as ``devloop status`` checks them (#697, #1012): the two commands (``null`` when not set)
+    and, for each agent and mode of its turns, the key that says it (``null`` for an agent with
+    no list, codex) and whether each command is admitted (``null``: not set, or no list)."""
+    values = checked_commands(cfg)
+    return {'test_cmd': _text(values['test_cmd']),
+            'module_test_cmd': _text(values['module_test_cmd']),
+            'turns': [{'agent': turn['agent'], 'mode': turn['mode'], 'key': _text(turn['key']),
+                       **turn['admitted']} for turn in command_checks(cfg)]}
+
+
+def empty_transition(cfg):
+    """``label_transition`` with the labels not read: the flags and ``state`` ``null``."""
+    return {'old': LEGACY_NEEDS_OPERATOR, 'new': cfg.labels.needs_operator, 'old_exists': None,
+            'new_exists': None, 'state': None}
+
+
+def label_transition_section(cfg, gh):
+    """``({old, new, old_exists, new_exists, state}, diagnostics)``, where the repository
+    stands in the rename of the operator label from its name before #248, as ``devloop setup``
+    and ``devloop status`` read it (#1012): ``state`` ``rename`` (only the old name: the next
+    setup or tick renames it), ``both`` (``devloop status`` warns), or ``null`` (the old name
+    is gone). Not read: the flags and ``state`` ``null``, with a diagnostic."""
+    part = empty_transition(cfg)
+    try:
+        names = set(gh.repo_labels())
+    except GitHubError as exc:
+        return part, [diagnostic(LABEL_TRANSITION_UNREADABLE, f'labels: not checked: {exc}')]
+    part.update(old_exists=LEGACY_NEEDS_OPERATOR in names,
+                new_exists=cfg.labels.needs_operator in names,
+                state=label_transition(SimpleNamespace(repo_labels=lambda: names), cfg.labels))
+    return part, []
+
+
 def empty_parity(cfg):
-    """The keys of #998, #1002 and #1005 with nothing to show: ``null`` and empty lists."""
+    """The keys of #998, #1002, #1005 and #1012 with nothing to show: ``null`` and empty
+    lists."""
     return {'pin': {'behind': None, 'failed': None, 'held': []}, 'unavailable_models': [],
             'measures': [],
             'budget': {'enabled': cfg.budget.enabled, 'stories': [], 'no_story': []},
@@ -530,7 +592,8 @@ def empty_parity(cfg):
             'tracking': {'label': tracking.TRACKING_ACTIVE, 'label_exists': None,
                          'issues': [{'number': n, 'keys': list(keys), 'labelled': None}
                                     for n, keys in tracking.tracking_issues(cfg).items()],
-                         'not_configured': []}}
+                         'not_configured': []},
+            'commands': commands_section(cfg), 'label_transition': empty_transition(cfg)}
 
 
 def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diagnostics,
@@ -539,11 +602,11 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
     of its PRs by number, the configuration it ``planned`` with, the next ``actions``,
     ``activity_part`` (``activity_section``), the ``escalations`` (``escalation``), the
     ``diagnostics`` and ``now`` (epoch). ``unreadable``: the escalated items whose thread could
-    not be read; nothing is deduced from it, so a PR among them has ``rounds`` ``null`` and no
-    next action on one of them is listed. ``parity``: the keys of #998 (``pin``,
-    ``unavailable_models``, ``measures``, ``budget``), of #1002 (``runtime_defaults``,
-    ``choices``) and of #1005 (``direction``, ``notify``, ``tracking``), each ``null`` or empty
-    without it."""
+    not be read; nothing is deduced from it, so a PR among them has ``rounds`` and
+    ``integrity_findings`` ``null`` and no next action on one of them is listed. ``parity``:
+    the keys of #998 (``pin``, ``unavailable_models``, ``measures``, ``budget``), of #1002
+    (``runtime_defaults``, ``choices``), of #1005 (``direction``, ``notify``, ``tracking``) and
+    of #1012 (``commands``, ``label_transition``), each ``null`` or empty without it."""
     unreadable = set(unreadable)
     working, held = pr_counts(snap, planned)
     return {
@@ -552,7 +615,8 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
         'project': {'repo': cfg.repo, 'base_branch': cfg.base_branch,
                     'merge_mode': cfg.merge.mode, 'language': cfg.language},
         'activity': activity_part,
-        'prs': [dict(pr_entry(pr, cfg, reviews.get(pr.number)), rounds=None)
+        'prs': [dict(pr_entry(pr, cfg, reviews.get(pr.number)), rounds=None,
+                     integrity_findings=None)
                 if pr.number in unreadable else pr_entry(pr, cfg, reviews.get(pr.number))
                 for pr in sorted(snap.prs, key=lambda p: p.number)],
         'issues': [{'number': n, 'state': 'working'} for n in sorted(set(snap.working_issues))],
@@ -675,6 +739,10 @@ def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
     diagnostics += found
     parity['notify'] = notify_section(cfg)
     parity['tracking'], found = tracking_section(cfg, dispatcher.gh)
+    diagnostics += found
+    # #1012: the admitted commands and the transition of the operator label.
+    parity['commands'] = commands_section(cfg)
+    parity['label_transition'], found = label_transition_section(cfg, dispatcher.gh)
     diagnostics += found
     escalations = []
     for kind, number, labels in items:

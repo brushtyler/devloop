@@ -2031,7 +2031,8 @@ agent: the recipe, with an npm example, is in the quick start,
 `<kind>-implementer`; `review` for the reviewers of the pool, every `<kind>-reviewer`,
 `preflight`, `conclave`, the advisory and the findings-only reviewer), it checks `test_cmd` and
 `[prompts] module_test_cmd`, as the prompts give it, against what the agent admits, and prints
-one line for each agent that does not admit one of them:
+one line for each agent that does not admit one of them (`devloop status --json` gives the
+outcome of each check, admitted or not, in [`commands`](#devloop-status---json), #1012):
 
 ```text
 agent commands: claude-reviewer: test_cmd `npm test` and prompts.module_test_cmd `npx vitest run src/name.test.ts` not admitted in its review turns (agents.claude-reviewer.review_args (--allowedTools))
@@ -3767,6 +3768,8 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `direction` | the [direction of the project](guide.md#project-direction) (#1005): `issue`, `in_force` and `ignored`, below |
 | `notify` | how the operator is warned (#1005): `backend` and `interval` of the [channel of the notices](guide.md#notices-to-the-operator), both `null` without `[notify]`, and `operator_mentions`, the logins the requests for a decision mention (an empty list without any) |
 | `tracking` | the label of the tracking issues in use (#1005): `label`, `label_exists`, `issues` and `not_configured`, below |
+| `commands` | the test commands the turns of each agent admit (#697, #1012): `test_cmd`, `module_test_cmd` and `turns`, below |
+| `label_transition` | the rename of `agent:needs-operator` from its name before #248 (#1012): `old`, `new`, `old_exists`, `new_exists` and `state`, below |
 
 - An action: `state` (`running`, `stalled`, or `interrupted` when no live dispatcher holds the
   lock), `kind`, `number`, `agent`, `fallback_model`, `started_at`, and `stalled_since` and
@@ -3775,7 +3778,11 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   `rounds` (`counted` against `limit`, `max_review_rounds` plus the `granted` rounds, and
   `not_counted`, as in the text, or `null` for an escalated PR whose thread could not be read),
   `ci` (`pass`, `fail`, `pending`, `none`), `merge_state`
-  (`clean`, `conflict`, `unknown`) and `parked` (it counts against `max_parked_prs`).
+  (`clean`, `conflict`, `unknown`) and `parked` (it counts against `max_parked_prs`); with
+  #1012, `integrity_findings`, the open findings of the
+  [integrity check](#integrity-check-of-the-diff) that `devloop status` lists under the PR, oldest
+  first, each with its `key`, `rule`, `file` and `line` (an empty list without any, `null`
+  like `rounds` for an escalated PR whose thread could not be read).
 - A ready issue: `position`, `number`, `title`, `priority` (`high`, `normal`, `low`),
   `ready_at` and `labeled_by` (the latest `agent:ready`), `blocked_by` and `cycle` (references
   `#N` or `owner/name#N`), `blocks` and `orphans` (numbers), and `dropped`, the prerequisites
@@ -3860,6 +3867,21 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   and `labelled`, whether it has the label (false for each when the repository lacks it); `not_configured`, the issues and PRs
   with the label that no key names. When the label could not be read, `label_exists` and each
   `labelled` are `null` and `not_configured` is empty.
+- `commands` (#1012), the check of the [test commands of the agents](#test-commands-of-the-agents):
+  `test_cmd` and `module_test_cmd` (`[prompts] module_test_cmd`), each `null` when not set;
+  `turns`, one per configured agent and mode of its turns, in the order of the agents: `agent`,
+  `mode` (`write` or `review`), `key`, the key of the configuration that says what it admits
+  (`null` for an agent with no list, codex), and `test_cmd` and `module_test_cmd`, whether it
+  admits each: `true`, `false` (the text prints a line `agent commands:` for the agent), or
+  `null` (the command is not set, or the agent has no list). An agent of no role runs no
+  turn, and has none.
+- `label_transition` (#1012), the rename of the operator label from its
+  name before #248 (the guide, *Usage*, the section on the rename): `old` (that name) and
+  `new` (the operator label of the configuration), `old_exists` and
+  `new_exists`, whether the repository has them, and `state`: `rename` (only the old name: the
+  next `devloop setup` or tick renames it), `both` (the text warns, with a line `labels:`), or
+  `null` (the old name is gone). When the labels could not be read, both flags and `state` are
+  `null`.
 - The codes of the diagnostics: `activity_unreadable` (the record of the actions),
   `escalation_unreadable` (the thread of an escalated item, wherever it is read, by the
   snapshot too: its fields are `null`, the `rounds` of such a PR too, and `next` lists no
@@ -3872,10 +3894,13 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   hold) and `agent_labels_unreadable` (the labels of the repository or the open issues:
   `others` and `missing_labels` are empty) and, with #1005, `direction_unreadable` (the
   comments of the issue of the direction: `in_force` is `null`, `ignored` empty) and
-  `tracking_unreadable` (the labels of the repository or the issues with the label). Each
+  `tracking_unreadable` (the labels of the repository or the issues with the label) and, with
+  #1012, `label_transition_unreadable` (the labels of the repository: `old_exists`,
+  `new_exists` and `state` are `null`). Each
   diagnostic is in the object and on stderr too, as a line
   `devloop: status --json: <code>: <message>`; that of #998, #1002 and #1005 is the line
-  `devloop status` prints for it.
+  `devloop status` prints for it. Without the labels of the repository `devloop status` fails
+  instead, before it reads the rest: `label_transition_unreadable` has no line of the text.
 
 **Values.** The codes (labels, classes, states, kinds of action) are devloop's, never
 translated, whatever the `language` of the project. A value devloop does not have is `null`,
@@ -3899,9 +3924,11 @@ checks that a reader of the v1 of #956 still reads the object, and that each lin
 sections of the text of `devloop status` has its field. #1002 added `runtime_defaults` and
 `choices` and two codes of diagnostic, with only added keys, under the same checks. #1005
 added `direction`, `notify` and `tracking` and two codes of diagnostic, with only added keys,
-under the same checks. The remaining diagnostics (admitted commands, transition of the labels,
-findings of integrity), with the comparison of every section of the text, come later in the
-same schema (#1012), with only added keys.
+under the same checks. #1012 added `commands` and `label_transition`, the key
+`integrity_findings` of each PR and one code of diagnostic, with only added keys, and
+completed the comparison: in each fixture of the test, every line of the text of `devloop
+status`, those of the sections of v1 too, belongs to a section whose lines are as many as the
+elements of its field in the JSON.
 
 ### Escalation classes as a contract
 
