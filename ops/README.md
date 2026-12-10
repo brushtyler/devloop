@@ -713,7 +713,7 @@ dell'insieme, ma è sola lettura.
 
 Nessuna app ha `workflows` o permessi di amministrazione. I permessi che devloop chiede per ogni
 azione sono in `devloop/apps.py` (`IMPLEMENT`, `REVIEW`, `PR_COMMENT`, `ISSUE_COMMENT`, `MERGE`,
-`RERUN`); un test (`tests/test_ops.py`) controlla che i manifest li coprano.
+`RERUN`); un test (`tests/test_ops_files.py`) controlla che i manifest li coprano.
 
 **La pagina delle app** (#643) è [`github/create-apps.html`](github/create-apps.html): una pagina
 statica del repository, che si apre nel browser del computer dell'operatore (scaricata dal
