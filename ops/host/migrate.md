@@ -3469,6 +3469,93 @@ versione di prima, che riscrive l'unità senza `NotifyAccess=main` e fa `systemc
 daemon-reload`, e il pin della versione di prima. Senza `NotifyAccess` il codice nuovo non chiede
 nulla, e lo stop torna limitato da `TimeoutStopSec`.
 
+## Il watchdog del solo supervisore (#967)
+
+Il coordinatore è ritirato ([Il coordinatore tolto (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938)).
+Con #967, prima parte dei servizi condivisi dell'host senza il coordinatore (ADR 0013, passo 5),
+il watchdog dei ruoli (`host/role-watchdog.sh`) controlla il **solo supervisore**: non legge più
+il battito, il riposo né lo stop del coordinatore, anche se il file dei ruoli accesi del flusso
+degli eventi lo dice ancora acceso, e non scrive più in `to-coordinator/`. Il supervisore fermo,
+o a riposo con un'anomalia, è un avviso all'operatore (`to-operator/`, il journal del watchdog e
+`devloop notify` con `[notify]`, #744) e un messaggio in `to-supervisor/`, per quando riparte; il
+fallimento del watchdog va in `to-supervisor/`, o in `to-operator/` con il supervisore spento
+([ops/README.md](../README.md#10-coordinatore-facoltativo), "Watchdog dei ruoli"). Lo stato
+salvato del watchdog (`/var/lib/devloop-role-watchdog/<progetto>/last`) perde la parte del
+coordinatore al primo controllo: un avviso del coordinatore ancora aperto finisce, senza
+ripetersi; un supervisore già fermo che il watchdog di prima diceva al solo coordinatore è un
+avviso all'operatore, una volta.
+
+Il watchdog gira dalla copia di root `WATCHDOG_OPS_DIR`, che il pin non aggiorna: serve
+`setup-supervisor.sh` dal checkout nuovo, che riscrive la copia di `host/role-watchdog.sh`, le
+quattro unità template del watchdog (`devloop-role-watchdog@.service`, `@.timer`,
+`-failed@.service` e `-notify@.service`, in `SYSTEMD_DIR`, una volta per host) e le due drop-in
+del progetto (`role-watchdog-project.conf`), che cambiano solo nei commenti. Senza il passo il
+watchdog di prima continua a girare come prima, con il coordinatore spento, e `check-host.sh`
+avvisa che la copia e le unità sono diverse dal checkout. Nessuna chiave nuova dell'overlay né del
+file del progetto, nessun parametro, sudoers o ACL nuovi: le ACL del watchdog su `to-coordinator/`
+restano finché la casella non si toglie, con la sua issue (#994). Il codice di devloop non cambia:
+devloop mergia la PR di #967 come le altre, ma non fa il pin automatico di quel commit né dei
+successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #967), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Il watchdog del solo
+   supervisore (#967)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura di
+   `WATCHDOG_OPS_DIR/host/role-watchdog.sh`, delle due drop-in
+   `SYSTEMD_DIR/devloop-role-watchdog@<progetto>.service.d/project.conf` e
+   `SYSTEMD_DIR/devloop-role-watchdog-failed@<progetto>.service.d/project.conf`, e, per il primo
+   progetto dell'host, delle quattro unità template del watchdog, poi `systemctl daemon-reload`;
+   le righe `systemctl enable --now` del watchdog e della sentinella ci sono a ogni esecuzione.
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci
+   si ferma e si chiede all'operatore. Il coordinatore: nessuno, e `setup-coordinator.sh` non c'è
+   più:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nel passo *Watchdog
+   dei ruoli* nessun avviso sulla copia, sulle unità o sulle drop-in diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la prova del watchdog**, ancora con la manutenzione aperta: un controllo subito, poi il suo
+   journal e il suo stato. Il controllo deve uscire con 0 (`systemctl is-failed
+   devloop-role-watchdog@<progetto>.service` non dice `failed`); l'ultima riga di stato del
+   journal è `progetto …: supervisore <stato> (…)`, senza `coordinatore`, e `last` comincia con
+   `supervisor=`, senza `coordinator=`. Con il supervisore in manutenzione o attivo nessuna riga
+   `avviso all'operatore:`; una riga così, con il supervisore fermo, è un avviso vero: lo si dice
+   all'operatore:
+
+   ```bash
+   systemctl start devloop-role-watchdog@<progetto>.service
+   journalctl -u devloop-role-watchdog@<progetto> -n 5 --no-pager
+   cat /var/lib/devloop-role-watchdog/<progetto>/last
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`).
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette la copia, le unità e le drop-in di prima e fa `systemctl daemon-reload`, e il pin della
+versione di prima. Il watchdog di prima legge lo stato salvato senza la parte del coordinatore: con
+il supervisore fermo ripete l'avviso all'operatore una volta, poi torna come prima.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
