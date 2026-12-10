@@ -3874,8 +3874,8 @@ operator since when, with the work waiting: the queue of the latest tick, which 
 to `events/queue` ([reference](reference.md#the-roles-at-rest)). The procedure is in
 [ops/README.md](../../ops/README.md#10-coordinatore-facoltativo), "La pausa dell'operatore".
 
-In pause the sessions of the roles stay open. For a project with nothing to do that should not
-hold two sessions of the agent for days (#748), the operator pauses it with the roles off:
+In pause the session of the supervisor stays open. For a project with nothing to do that should
+not hold the session of the agent for days (#748), the operator pauses it with the roles off:
 
 ```bash
 devloop --project <project> pause --roles-off   # the pause, then the sessions of the roles closed
@@ -3883,10 +3883,12 @@ devloop --project <project> resume              # the sessions started again, th
 ```
 
 `pause --roles-off`, also with a pause already open, writes the pause and stops the service as
-`pause`, then waits up to 300 seconds for each open session of the roles to wait in pause (the
-state `pausa` of its wake-up, and its lock), checking them all again until the last ok (a role
-the sentinel wakes meanwhile is awaited again), and closes the sessions of the project with `tmux
-kill-session`, checking the ok of each just before; an absent session is already closed. Before
+`pause`, then waits up to 300 seconds for the open session of the supervisor to wait in pause
+(the state `pausa` of its wake-up, and its lock), checking it again until the ok (a supervisor
+the sentinel wakes meanwhile is awaited again), and closes it with `tmux kill-session`, checking
+the ok just before; an absent session is already closed. The supervisor alone (#992, #993): the
+coordinator is retired (ADR 0013, step 5), and the reopening at the boot of the host, the
+periodic restart, the roles off and the resume neither start nor close a session of it. Before
 the first close it writes a record of the close in `$COORDINATION_DIR/rest/roles-off`, root's,
 which nobody takes for the roles off; only once they are all closed does it write there the state
 of the roles off, which holds only with the pause. Without the ok of a role, or with a session
@@ -3897,7 +3899,7 @@ watchdog of the roles reports no anomaly nor notice for the closed sessions and 
 held, and tells once, in its journal, that the roles are off by order of the operator since
 when; the sentinel writes no wake-up signal, and the messages stay in the mailboxes until the
 resume. `resume` first starts again, with `ops/host/start-role.sh` (which waits for the first
-heartbeat), the sessions that the roles off closed, then removes the state and the pause and
+heartbeat), the session that the roles off closed, then removes the state and the pause and
 starts the service; when a role does not start, it says so with the command to retry. It runs
 `start-role.sh` from the operator's checkout, `ROLES_CHECKOUT` of the parameters. As the pause,
 only the operator turns the roles off and on.

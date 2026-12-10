@@ -2,10 +2,11 @@
 # #950), spento per default. L'istanza è il progetto: devloop-role-restart@<progetto> (_default
 # senza PROJECT), come le sessioni all'avvio dell'host. La avvia il suo timer, una volta al giorno
 # all'ora UTC ROLE_RESTART_HOUR, ed esegue come root `devloop --project <progetto> role restart`
-# (ops/host/devloop-command): riavvia, con start-role.sh, le sole sessioni dei ruoli accesi che
-# sono aperte e a riposo, salvo la manutenzione, la pausa e un ruolo fermato dall'operatore; un
-# ruolo occupato o con uno stato incerto si rinvia al giorno dopo. setup-supervisor.sh e
-# setup-coordinator.sh la installano in SYSTEMD_DIR, una volta per host, solo con
+# (ops/host/devloop-command): riavvia, con start-role.sh, la sola sessione del supervisore acceso
+# se è aperta e a riposo, salvo la manutenzione, la pausa e il supervisore fermato dall'operatore;
+# un supervisore occupato o con uno stato incerto si rinvia al giorno dopo. Il solo supervisore
+# (#993): il coordinatore è ritirato (ADR 0013, passo 5). setup-supervisor.sh la installa in
+# SYSTEMD_DIR, una volta per host, solo con
 # ROLE_RESTART_HOUR, e i parametri del progetto (il comando) in una drop-in della sua istanza,
 # SYSTEMD_DIR/devloop-role-restart@<progetto>.service.d/project.conf
 # (ops/host/role-restart-project.conf). Un'istanza senza drop-in non parte: manca ExecStart.

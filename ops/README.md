@@ -1689,10 +1689,9 @@ chiude la pausa. In pausa:
   sé, e un segnale della sentinella di prima non li sveglia. Esce con `sentinella: <motivo>`
   al segnale della sentinella, togliendo lo stato e scrivendo il battito, e con `ripresa:` quando
   l'operatore toglie la pausa;
-- **la sentinella** sveglia un ruolo solo per un messaggio nella sua casella o per un suo allarme:
-  per il coordinatore una riga di `run.log` con un errore, e per entrambi il servizio di devloop di
-  nuovo attivo durante la pausa (`allarme:`). Non per gli eventi del flusso, il servizio fermo, il
-  lavoro trattenuto né il controllo giornaliero;
+- **la sentinella** sveglia il supervisore solo per un messaggio nella sua casella o per un suo
+  allarme, il servizio di devloop di nuovo attivo durante la pausa (`allarme:`). Non per gli
+  eventi del flusso, il servizio fermo, il lavoro trattenuto né il controllo giornaliero;
 - **il watchdog dei ruoli** vede in **pausa** un ruolo che aspetta con il suo stato e il suo lock:
   il lavoro in attesa non è un'anomalia, le altre anomalie del riposo restano (la sentinella non
   attiva, il lock non tenuto, un messaggio vecchio nella casella), e il ruolo svegliato che non
@@ -1703,16 +1702,17 @@ chiude la pausa. In pausa:
 
 Su un host già attivo: [host/migrate.md](host/migrate.md#la-pausa-delloperatore-685).
 
-**I ruoli spenti per ordine dell'operatore** (#748). In pausa le sessioni dei ruoli restano
-aperte. Per un progetto senza lavoro che non deve tenere per giorni due sessioni dell'agent,
+**I ruoli spenti per ordine dell'operatore** (#748). In pausa la sessione del supervisore resta
+aperta. Per un progetto senza lavoro che non deve tenere per giorni la sessione dell'agent,
 l'operatore lo mette in pausa con i ruoli spenti, come root: `devloop --project <progetto> pause
 --roles-off`, anche con una pausa già aperta, che resta; `pause` senza opzioni non cambia. Il
-comando scrive la pausa e ferma il servizio come `pause`, poi aspetta al più 300 secondi che ogni
-sessione aperta dei ruoli (`devloop-<ruolo>-<progetto>`, degli utenti dei ruoli) aspetti in pausa
-(lo stato `pausa` della sua sveglia e il suo lock), ricontrollandole tutte fino all'ultima conferma
-(un ruolo svegliato dalla sentinella mentre si aspetta l'altro si aspetta di nuovo), e chiude le
-sessioni del progetto con `tmux kill-session`, ricontrollando la conferma di ciascuna subito prima;
-una sessione assente è già chiusa. Prima della prima chiusura scrive in
+comando scrive la pausa e ferma il servizio come `pause`, poi aspetta al più 300 secondi che la
+sessione aperta del supervisore (`devloop-supervisor-<progetto>`, dell'utente `SUPERVISOR_USER`)
+aspetti in pausa (lo stato `pausa` della sua sveglia e il suo lock), ricontrollandola fino alla
+conferma (un supervisore svegliato dalla sentinella si aspetta di nuovo), e la chiude con `tmux
+kill-session`, ricontrollando la conferma subito prima; una sessione assente è già chiusa. Il
+solo supervisore (#992, #993): il coordinatore è ritirato (ADR 0013, passo 5), e una sua sessione
+rimasta sull'host non è del comando. Prima della prima chiusura scrive in
 `COORDINATION_DIR/rest/roles-off` il registro della chiusura ("<inizio> ruoli-in-chiusura <ruoli>",
 644 di root), che nessuno prende per i ruoli spenti; a chiusura completata lo stato ("<inizio>
 ruoli-spenti <ruoli chiusi>"), che vale solo con la pausa e solo il file di root, come la pausa.
@@ -1726,11 +1726,12 @@ manutenzione dell'host. Con i ruoli spenti:
   progetto scrive nel journal, una volta per stato, «ruoli spenti per ordine dell'operatore dal …»;
 - **la sentinella** non scrive segnali di risveglio: i messaggi restano nelle caselle, e i ruoli li
   leggono alla ripresa;
-- **`check-host.sh`** dice lo stato, e le sessioni chiuse non sono un avviso né un errore, anche
-  quella del coordinatore acceso.
+- **`check-host.sh`** dice lo stato, e la sessione chiusa non è un avviso né un errore.
 
 `devloop --project <progetto> resume` chiude entrambe le modalità: con i ruoli spenti riavvia
-prima, come root, le sessioni che `pause --roles-off` ha chiuso, con `ops/host/start-role.sh` del
+prima, come root, la sessione del supervisore che `pause --roles-off` ha chiuso (uno stato scritto
+prima di #992 che nomina anche il coordinatore vale ancora, e il coordinatore non riparte), con
+`ops/host/start-role.sh` del
 checkout dell'operatore (`ROLES_CHECKOUT` di `params.env`, di root o dell'operatore che esegue il
 comando con sudo, non scrivibile dal gruppo né da altri) e i parametri della copia di root
 `WATCHDOG_OPS_DIR/params.env`; `start-role.sh` aspetta il primo battito (#745), e i ruoli ripartono
@@ -1741,8 +1742,8 @@ pausa, lo stato lo apre e lo chiude solo l'operatore: nessun ruolo ha una regola
 comando `devloop`, e un file `roles-off` di un ruolo non conta e non riavvia nulla. Su un host già
 attivo: [host/migrate.md](host/migrate.md#i-ruoli-spenti-per-ordine-delloperatore-748).
 
-**Le sessioni dei ruoli all'avvio dell'host** (#926). Un riavvio dell'host chiude le sessioni tmux
-dei ruoli; il servizio, la sentinella, il watchdog e i timer ripartono da soli. Le riapre l'unità di
+**Le sessioni dei ruoli all'avvio dell'host** (#926). Un riavvio dell'host chiude la sessione tmux
+del supervisore; il servizio, la sentinella, il watchdog e i timer ripartono da soli. La riapre l'unità di
 root `devloop-role-boot@<progetto>.service` (`_default` senza `PROJECT`), che
 `setup-supervisor.sh` installa con il watchdog
 (`ops/host/devloop-role-boot@.service`, una volta per host, e la drop-in del progetto
@@ -1751,14 +1752,15 @@ il servizio del progetto, ed esegue `devloop --project <progetto> role boot`. Il
 `resume`:
 
 - non fa nulla se il servizio del progetto non è abilitato, durante la manutenzione o la pausa
-  (anche con i ruoli spenti), e per un ruolo fermato con `role stop`: in quei casi le sessioni
-  restano chiuse, come prima, e il comando dice nel journal come riaprirle;
+  (anche con i ruoli spenti), e per il supervisore fermato con `role stop`: in quei casi la
+  sessione resta chiusa, come prima, e il comando dice nel journal come riaprirla;
 - riapre, con `ops/host/start-role.sh` del checkout dell'operatore (`ROLES_CHECKOUT`) e i
-  parametri della copia di root `WATCHDOG_OPS_DIR/params.env`, le sessioni dei ruoli accesi
-  (`[roles.supervisor]` come tabella, `[roles.coordinator]`) che non sono aperte: prima il
-  supervisore, poi il coordinatore, ciascuno aspettando il primo battito (`--startup-timeout`,
-  300 secondi). Gli avvii sono **uno per volta sull'intero host**: un progetto aspetta che
-  l'altro abbia finito (il lock `/run/devloop-role-boot.lock`);
+  parametri della copia di root `WATCHDOG_OPS_DIR/params.env`, la sessione del supervisore acceso
+  (`[roles.supervisor]` come tabella) se non è aperta, aspettando il primo battito
+  (`--startup-timeout`, 300 secondi). Il solo supervisore (#992, #993): il coordinatore è ritirato
+  (ADR 0013, passo 5), e le sue tabelle rimaste nell'overlay non si guardano. Gli avvii sono
+  **uno per volta sull'intero host**: un progetto aspetta che l'altro abbia finito (il lock
+  `/run/devloop-role-boot.lock`);
 - accetta il checkout se è di root o dell'operatore che ha eseguito lo script di setup con sudo
   (il suo uid, `--operator-uid` della drop-in, al posto di `SUDO_UID`), e non scrivibile dal
   gruppo né da altri;
@@ -1786,11 +1788,13 @@ restart`, che:
 
 - prende il lock dell'host di `role boot` (gli avvii restano uno per volta), poi il lock del
   riavvio del progetto (`/run/devloop-role-restart-<progetto>.lock`), che tiene fino alla
-  riapertura delle sessioni: `pause`, `maintenance start`, `role stop` e `role disable` lo
-  prendono prima di scrivere il loro blocco, e se un riavvio è in corso aspettano che finisca (al
-  più 900 secondi, poi si rifiutano senza modifiche). Non riavvia nulla durante la manutenzione o
-  la pausa (anche con i ruoli spenti), né un ruolo spento nell'overlay (`role disable`) o fermato
-  con `role stop`, né una sessione chiusa: riavvia solo una sessione esistente;
+  riapertura della sessione: `pause`, `maintenance start` e `role stop` lo prendono prima di
+  scrivere il loro blocco, e se un riavvio è in corso aspettano che finisca (al più 900 secondi,
+  poi si rifiutano senza modifiche). Non riavvia nulla durante la manutenzione o la pausa (anche
+  con i ruoli spenti), né il supervisore spento nell'overlay (senza `[roles.supervisor]` come
+  tabella) o fermato con `role stop`, né una sessione chiusa: riavvia solo la sessione esistente
+  del supervisore. Il solo supervisore (#992, #993): il coordinatore è ritirato (ADR 0013, passo
+  5), e una sua sessione rimasta sull'host non si tocca;
 - riavvia una sessione solo **a riposo**, il punto sicuro provato da uno stato verificabile: lo
   stato `riposo` in `rest/<ruolo>` con il lock della sua sveglia tenuto. Lo ricontrolla dopo aver
   fermato (`SIGSTOP`) i processi attribuibili alla sessione, fra cui la sveglia: fermi fino alla
@@ -1810,7 +1814,9 @@ restart`, che:
 
 `check-host.sh` verifica che, spento, il timer non sia abilitato e, acceso, le unità, le due
 drop-in e il timer abilitato e attivo. L'installazione e l'accensione:
-[host/migrate.md](host/migrate.md#il-riavvio-periodico-delle-sessioni-dei-ruoli-950).
+[host/migrate.md](host/migrate.md#il-riavvio-periodico-delle-sessioni-dei-ruoli-950). Le unità e
+le drop-in della riapertura all'avvio e del riavvio periodico senza il coordinatore, su un host
+già attivo: [host/migrate.md](host/migrate.md#la-riapertura-e-il-riavvio-del-solo-supervisore-993).
 
 **La manutenzione dell'host** (#705). Durante un passo sull'host (le sezioni di
 [host/migrate.md](host/migrate.md)) i ruoli vedrebbero il servizio fermo o fallito senza sapere che

@@ -1,10 +1,11 @@
 # Unità template delle sessioni dei ruoli all'avvio dell'host (ops/host/devloop-role-boot@.service,
 # #926). L'istanza è il progetto: devloop-role-boot@<progetto> (_default senza PROJECT), come il
 # watchdog e la sentinella dei ruoli. Esegue come root `devloop --project <progetto> role boot`
-# (ops/host/devloop-command): con il servizio del progetto abilitato riapre, con start-role.sh, le
-# sessioni tmux dei ruoli accesi che un riavvio ha chiuso, salvo la manutenzione, la pausa (anche
-# con i ruoli spenti) e un ruolo fermato dall'operatore. setup-supervisor.sh e setup-coordinator.sh
-# la installano in SYSTEMD_DIR, una volta per host, con il watchdog, e i parametri del progetto
+# (ops/host/devloop-command): con il servizio del progetto abilitato riapre, con start-role.sh, la
+# sessione tmux del supervisore acceso che un riavvio ha chiuso, salvo la manutenzione, la pausa
+# (anche con i ruoli spenti) e il supervisore fermato dall'operatore. Il solo supervisore (#993):
+# il coordinatore è ritirato (ADR 0013, passo 5). setup-supervisor.sh la installa in
+# SYSTEMD_DIR, una volta per host, con il watchdog, e i parametri del progetto
 # (l'ordine dopo il suo servizio, il comando) in una drop-in della sua istanza,
 # SYSTEMD_DIR/devloop-role-boot@<progetto>.service.d/project.conf (ops/host/role-boot-project.conf);
 # la abilitano senza avviarla: parte all'avvio dell'host. Un'istanza senza drop-in non parte:
