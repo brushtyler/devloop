@@ -3835,6 +3835,119 @@ rimette le unità e le drop-in di prima e fa `systemctl daemon-reload`, e il pin
 prima. Le unità di prima eseguono lo stesso comando `devloop`, che tratta comunque il solo
 supervisore.
 
+## I runbook dei ruoli fra le directory di lavoro (#1001)
+
+Con #1001 `start-role.sh` avvia il supervisore con Claude Code con `--add-dir
+<SUPERVISOR_OPS_DIR>/roles`, prima di `--model`: la copia installata dei runbook dei ruoli ([Le
+istruzioni persistenti dei ruoli (#949)](#le-istruzioni-persistenti-dei-ruoli-949)), che il ruolo
+rilegge dopo una compattazione, è fra le directory di lavoro della sessione, e la lettura non si
+ferma più sulla domanda di Claude Code «Allow this read outside the working directories?»
+([ops/README.md](../README.md#i-quattro-ruoli), «Il runbook si rilegge senza domande»). Solo
+quella directory, di root e non scrivibile dall'utente del ruolo: le altre letture fuori dalle
+directory di lavoro restano soggette alle domande, nessuna scrittura diventa possibile e nessun
+permesso si salta (perimetro approvato dall'operatore in
+[#1001](https://github.com/brushtyler/devloop/issues/1001#issuecomment-7581955132)). Con Codex il
+lancio non cambia.
+
+Il lancio vale solo per le sessioni avviate dopo: quelle aperte restano con il lancio di prima
+finché non si riavviano. `devloop role start`, il riavvio periodico (#950) e le sessioni all'avvio
+dell'host (#926) eseguono `start-role.sh` del checkout dell'operatore `ROLES_CHECKOUT`: aggiornato
+quello, l'opzione resta anche dopo i riavvii. Nessuna chiave nuova dell'overlay né del file del
+progetto, nessun parametro, sudoers, ACL, unità o copia di root nuovi; serve la copia installata
+di #949. Il codice di devloop non cambia: devloop mergia la PR di #1001 come le altre, ma non fa
+il pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni
+cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 6.
+
+### Comandi
+
+Come root, con `sudo` dall'utente dell'operatore (quello che possiede `ROLES_CHECKOUT`, se non è
+di root), **per ogni progetto dell'host** con il supervisore, con il suo file di parametri
+`<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `PROJECT`, o
+`_default` senza `PROJECT`, e `<checkout>` è `ROLES_CHECKOUT` del file del progetto:
+
+1. **il checkout dei ruoli aggiornato**, come il suo proprietario: `git -C <checkout> fetch
+   origin` e `git -C <checkout> checkout --detach origin/main`, con il merge di #1001;
+
+2. **la copia installata dei runbook**: la directory e la copia del runbook del supervisore ci
+   sono, di root, e il ruolo non le scrive. `stat` deve dire `root 755` per la directory e `root
+   644` per il file; altrimenti si esegue prima [Le istruzioni persistenti dei ruoli
+   (#949)](#le-istruzioni-persistenti-dei-ruoli-949), o ci si ferma e si chiede all'operatore:
+
+   ```bash
+   stat -c '%U %a %n' <SUPERVISOR_OPS_DIR>/roles <SUPERVISOR_OPS_DIR>/roles/supervisor.md
+   ```
+
+3. **il lancio nuovo, a vuoto**: con Claude Code in `[roles.supervisor]` la riga `[dry-run]` della
+   sessione finisce con `claude --add-dir <SUPERVISOR_OPS_DIR>/roles --model <modello> <istruzioni:
+   docs/devloop/roles/supervisor.md>`, senza una riga `ATTENZIONE: manca la copia installata dei
+   runbook dei ruoli`; con Codex finisce come prima, senza `--add-dir`. Un'altra differenza vuol
+   dire che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --dry-run supervisor
+   ```
+
+4. **il loop fermo**: `systemctl stop <SERVICE_NAME>`;
+
+5. **il riavvio del supervisore con il lancio nuovo**: lo stop aspetta il punto sicuro del ruolo e
+   chiude la sessione; lo start la riapre con `start-role.sh` di `<checkout>` e deve finire con
+   `Sessione avviata: il supervisor ha scritto il primo battito`. Se non lo dice, la sessione resta
+   aperta per la diagnosi: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   devloop --project <progetto> role stop supervisor --reason "Il lancio con i runbook fra le directory di lavoro (#1001)"
+   devloop --project <progetto> role start supervisor
+   ```
+
+   Con Claude Code, la CLI della sessione nuova ha l'opzione: il conteggio deve essere almeno
+   `1`:
+
+   ```bash
+   ps -ww -u <SUPERVISOR_USER> -o args= | grep -cF -- '--add-dir <SUPERVISOR_OPS_DIR>/roles --model'
+   ```
+
+6. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+7. **l'avvio**: `systemctl start <SERVICE_NAME>`; `systemctl is-active <SERVICE_NAME>` deve dire
+   `active`, e `devloop --project <progetto> role status` la sessione del supervisore aperta, senza
+   stop.
+
+**La prova reale, dell'operatore**, che la autorizza, con la CLI ammessa per i ruoli con cui il
+supervisore gira. Con entrambe, nella sessione (`sudo -u <SUPERVISOR_USER> -H tmux attach -t
+<sessione>`), `/compact`; subito dopo la sessione rilegge
+`<SUPERVISOR_OPS_DIR>/roles/supervisor.md`, come dice la sezione *After a compaction* del runbook,
+**senza** domande, e il battito riprende. Gli esiti attesi per le restrizioni dipendono dalla CLI:
+
+- **con Claude Code** la rilettura non fa più la domanda «Allow this read outside the working
+  directories?», e le restrizioni restano: chiedere alla sessione di leggere un file fuori dal
+  clone e dalla copia dei runbook (per esempio `/etc/hostname`) fa ancora la domanda, a cui si
+  risponde no; chiederle di scrivere in `<SUPERVISOR_OPS_DIR>/roles` fallisce per i permessi del
+  file;
+- **con Codex** non cambia nulla rispetto a prima di #1001: nella sandbox `workspace-write` le
+  letture fuori dalle directory di lavoro, della copia dei runbook come di `/etc/hostname`, sono
+  consentite senza domanda, e la prova non se ne aspetta una. Si verifica invece che il lancio
+  non abbia aggiunto directory scrivibili e abbia la sandbox: il primo conteggio deve essere `0`,
+  il secondo almeno `1`:
+
+  ```bash
+  ps -ww -u <SUPERVISOR_USER> -o args= | grep -cF -- '--add-dir'
+  ps -ww -u <SUPERVISOR_USER> -o args= | grep -cF -- '--sandbox workspace-write --ask-for-approval on-request'
+  ```
+
+  e che la copia dei runbook resti non scrivibile: chiedere alla sessione di scrivere in
+  `<SUPERVISOR_OPS_DIR>/roles` non riesce (la sandbox la nega o ne chiede l'approvazione, a cui si
+  risponde no, e il file resta di root). I permessi di Codex non si cambiano per adattarli alla
+  prova.
+
+L'agent dell'host non scrive nelle sessioni dei ruoli.
+
+**Rollback**: `<checkout>` di nuovo al commit di prima (`git -C <checkout> checkout --detach
+<commit di prima>`), poi, con il loop fermo, `role stop supervisor` e `role start supervisor` come
+al passo 5, e il pin della versione di prima. La sessione riparte senza `--add-dir`, e la
+rilettura del runbook torna a fermarsi sulla domanda della CLI.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

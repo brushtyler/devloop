@@ -78,6 +78,20 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   quello del kernel per un argomento (128 KiB con pagine di 4 KiB), l'unico modo in cui le CLI
   ricevono il primo messaggio di una sessione interattiva: oltre, lo script si ferma prima di
   avviare e lo dice.
+- **Il runbook si rilegge senza domande (#1001).** Il supervisore con Claude Code parte con
+  `claude --add-dir <SUPERVISOR_OPS_DIR>/roles --model <modello> <runbook>`: la copia installata
+  dei runbook dei ruoli ([Le istruzioni persistenti dei
+  ruoli](#le-istruzioni-persistenti-dei-ruoli-949)), che il ruolo rilegge dopo una compattazione,
+  è fra le directory di lavoro della sessione, e la lettura non si ferma sulla domanda di Claude
+  Code per le letture fuori dalle directory di lavoro («Allow this read outside the working
+  directories?»). Solo quella directory: le altre letture fuori restano soggette alle domande,
+  la copia resta di root e non scrivibile dall'utente del ruolo, e nessun permesso si salta.
+  L'opzione precede `--model`, perché la sua lista di directory non prenda il primo messaggio.
+  Senza la copia (un setup del ruolo di prima di #949) la sessione parte senza l'opzione, e lo
+  script lo dice con un avviso: si riesegue `setup-supervisor.sh`. Codex non la riceve: nella sua
+  sandbox `--add-dir` renderebbe la directory scrivibile, e `workspace-write` non chiede per le
+  letture; l'agent dell'host nemmeno, perché lavora nel checkout che contiene i runbook. Il passo
+  sull'host è in [host/migrate.md](host/migrate.md#i-runbook-dei-ruoli-fra-le-directory-di-lavoro-1001).
 - **Il risveglio non si ferma per la memoria (#746).** Quando la memoria dell'host scarseggia,
   Claude Code ferma i comandi in background delle sue sessioni; in quella del supervisore quel
   comando è il risveglio (`role-wait.sh`), anche a riposo, e senza di esso il ruolo resta fermo
