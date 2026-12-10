@@ -199,8 +199,8 @@ end_rest() {
             "$REST_STATE" >&2
 }
 # Le sveglie consegnate (#1003): il registro della sveglia di prima tolto a ogni avvio, prima del
-# battito (il ruolo ha risposto rilanciando la sveglia); scritto a ogni uscita con 0, con le righe
-# per il ruolo. Atomico, come il battito.
+# battito (il ruolo ha risposto rilanciando la sveglia); scritto da woke, a ogni uscita con 0
+# dopo le righe per il ruolo. Atomico, come il battito.
 DELIVERED=$HEARTBEAT.delivered
 answered() {
     [ -e "$DELIVERED" ] || return 0
@@ -220,12 +220,18 @@ delivered() {
     printf 'role-wait: non registro la sveglia consegnata %s: il watchdog dei ruoli non vedrà un %s che non risponde (setup-supervisor.sh)\n' \
         "$DELIVERED" "$ROLE_NAME" >&2
 }
+# L'uscita con 0 dopo le righe per il ruolo: la sveglia consegnata. Solo qui, non in una trap
+# EXIT: un'uscita per un segnale (la sessione chiusa, SIGHUP; l'attesa fermata, SIGTERM) può
+# arrivarci con $? a 0, senza righe stampate.
+woke() {
+    delivered
+    exit 0
+}
 answered
 if [ "$REST" = 0 ]; then
     beat_or_warn
     end_rest
 fi
-trap '[ $? -ne 0 ] || delivered' EXIT
 
 BOX=$COORDINATION_DIR/$INBOX
 [ -d "$BOX" ] && [ -r "$BOX" ] && [ -x "$BOX" ] \
@@ -518,7 +524,7 @@ rest_wait() {
         end_rest
         beat_or_warn
         printf '%s' "$EVENTS"
-        exit 0
+        woke
     fi
     SECONDS=0
     while :; do
@@ -546,12 +552,12 @@ rest_wait() {
                 end_rest
                 beat_or_warn
                 say "ripresa: l'operatore ha tolto la pausa: il $ROLE_NAME riprende, con la sveglia normale"
-                exit 0
+                woke
             fi
         fi
         if ! [ -e "$REST_STATE" ]; then
             say "riposo: lo stato $REST_STATE è stato tolto: il $ROLE_NAME riprende"
-            exit 0
+            woke
         fi
         wake=$(ops_rest_wake "$ROLE")
         if [ -n "$wake" ] && { [ "${wake%% *}" -ge "$START" ] \
@@ -563,13 +569,13 @@ rest_wait() {
                 beat_or_warn
             fi
             say "sentinella: ${wake#* }"
-            exit 0
+            woke
         fi
         # Il limite del riposo, solo fuori dalla pausa: in pausa svegliano il ruolo solo i
         # messaggi, gli allarmi della sentinella e la fine della pausa.
         if [ "$paused" = 0 ] && [ "$SECONDS" -ge "$REST_MAX_WAIT" ]; then
             say "riposo: nessun segnale della sentinella in ${REST_MAX_WAIT}s, il controllo giornaliero è mancato: il controllo periodico"
-            exit 0
+            woke
         fi
         sleep "$POLL"
     done
@@ -589,7 +595,7 @@ maintenance_exit() {
     end_rest
     beat_or_warn
     say "manutenzione: $3"
-    exit 0
+    woke
 }
 
 # maintenance_check: esce, con maintenance_exit, su un cambio della manutenzione che il ruolo non
@@ -647,7 +653,7 @@ maintenance_wait() {
             end_rest
             beat_or_warn
             printf '%s' "$EVENTS"
-            exit 0
+            woke
         fi
         maintenance_check || maintenance_exit finita "$START" "finita: il $ROLE_NAME riprende, con la sveglia normale"
         sleep "$POLL"
@@ -689,11 +695,11 @@ while :; do
     fi
     if [ -n "$EVENTS" ]; then
         printf '%s' "$EVENTS"
-        exit 0
+        woke
     fi
     if [ "$SECONDS" -ge "$PERIOD" ]; then
         say "periodo: ${PERIOD}s senza eventi del $ROLE_NAME: il controllo periodico"
-        exit 0
+        woke
     fi
     sleep "$POLL"
 done

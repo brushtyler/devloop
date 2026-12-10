@@ -12140,6 +12140,41 @@ class RoleWaitTests(WakeUpCase):
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertFalse(record.exists())
 
+    def test_a_wait_ended_by_a_signal_delivers_no_wake(self):
+        # #1003: the session of the role closed (SIGHUP) or the wait stopped (SIGTERM) prints no
+        # line for the role: no wake delivered, from the normal wait or from the rest. Signalled
+        # to the process group, as the close of the session does.
+        record = self.heartbeats / 'supervisor.delivered'
+        for args in (('--period', '3600'), ('--rest',)):
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(args=args, signal=sig.name):
+                    record.unlink(missing_ok=True)
+                    (self.rest / 'supervisor').unlink(missing_ok=True)
+                    command, env = self.wait_command(*args)
+                    proc = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, text=True, env=env,
+                                            stdin=subprocess.DEVNULL, start_new_session=True)
+
+                    def stop(proc=proc):
+                        if proc.poll() is None:
+                            proc.kill()
+                        proc.communicate()
+                    self.addCleanup(stop)
+                    if args == ('--rest',):
+                        self.until(lambda: self.lock_held('supervisor')
+                                   and (self.rest / 'supervisor').exists(),
+                                   'the lock of the rest held and the state written')
+                    else:
+                        self.until(lambda: (self.heartbeats / 'supervisor').exists(),
+                                   'the heartbeat written')
+                    time.sleep(1.5)
+                    self.assertIsNone(proc.poll())
+                    os.killpg(proc.pid, sig)
+                    out, _ = proc.communicate(timeout=30)
+                    self.assertEqual(proc.returncode, -sig, out)
+                    self.assertEqual(out, '')
+                    self.assertFalse(record.exists())
+
     def test_without_the_heartbeat_directory_it_warns_and_still_waits(self):
         self.heartbeats.rmdir()
         done = self.wait('--period', '1')
