@@ -3556,6 +3556,97 @@ rimette la copia, le unità e le drop-in di prima e fa `systemctl daemon-reload`
 versione di prima. Il watchdog di prima legge lo stato salvato senza la parte del coordinatore: con
 il supervisore fermo ripete l'avviso all'operatore una volta, poi torna come prima.
 
+## La sveglia e la sentinella del solo supervisore (#991)
+
+Il coordinatore è ritirato ([Il coordinatore tolto (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938)).
+Con #991, seconda parte dei servizi condivisi dell'host senza il coordinatore (ADR 0013, passo 5,
+dopo [Il watchdog del solo supervisore (#967)](#il-watchdog-del-solo-supervisore-967)), la sveglia
+(`host/role-wait.sh`) e la sentinella dei ruoli a riposo (`host/role-sentinel.sh`) servono il
+**solo supervisore**: `role-wait.sh --role coordinator` esce con 2, e con il ramo del coordinatore
+se ne vanno il tail di `run.log`, l'avviso del flusso fermo (`eventi fermi:`) e il suo filtro degli
+eventi; la sentinella non guarda più lo stato di riposo, la casella `to-coordinator/` né `run.log`,
+anche se il file dei ruoli accesi del flusso degli eventi dice ancora acceso il coordinatore, e
+non scrive più `rest/coordinator.wake`. La sveglia e la sentinella del supervisore restano come
+prima ([ops/README.md](../README.md#10-coordinatore-facoltativo), "Il risveglio" e "Il riposo dei
+ruoli").
+
+Le due copie di root si aggiornano insieme, in un solo passo, perché sveglia e sentinella non
+discordino sui ruoli serviti: la sveglia gira dalla copia `SUPERVISOR_OPS_DIR` e la sentinella
+dalla copia `WATCHDOG_OPS_DIR`, che il pin non aggiorna. Serve `setup-supervisor.sh` dal checkout
+nuovo, che riscrive in entrambe `lib.sh` e lo script, le due unità template della sentinella
+(`devloop-role-sentinel@.service` e `devloop-role-sentinel-failed@.service`, in `SYSTEMD_DIR`,
+una volta per host) e la sua drop-in del progetto (`role-sentinel-project.conf`), che cambiano
+solo nei commenti; poi la sentinella riavviata, che altrimenti gira ancora la copia di prima. Una
+sessione del supervisore prende la sveglia nuova al suo prossimo avvio della sveglia, senza
+riavvio. Senza il passo la sveglia e la sentinella di prima continuano come prima, e
+`check-host.sh` avvisa che le copie e le unità sono diverse dal checkout. Nessuna chiave nuova
+dell'overlay né del file del progetto, nessun parametro, sudoers o ACL nuovi: le ACL della
+sentinella su `to-coordinator/` restano finché la casella non si toglie, con la sua issue (#994),
+e la sua lettura di `run.log` resta, inutilizzata; il cursore di `run.log` della sentinella
+(`/var/lib/devloop-role-sentinel/<progetto>/log.cursor`) e lo stato della sveglia del coordinatore
+restano, senza effetto. Il codice di devloop non cambia: devloop mergia la PR di #991 come le
+altre, ma non fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il
+pin a mano ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il
+passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #991), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "La sveglia e la
+   sentinella del solo supervisore (#991)"`, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura di
+   `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+   `WATCHDOG_OPS_DIR/lib.sh`, `WATCHDOG_OPS_DIR/host/role-sentinel.sh` e della drop-in
+   `SYSTEMD_DIR/devloop-role-sentinel@<progetto>.service.d/project.conf`, e, per il primo progetto
+   dell'host, delle due unità template della sentinella, poi `systemctl daemon-reload`; le righe
+   `systemctl enable --now` del watchdog e della sentinella ci sono a ogni esecuzione. Un'altra
+   azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si ferma e
+   si chiede all'operatore. Poi la sentinella riavviata sulla copia nuova:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo systemctl restart devloop-role-sentinel@<progetto>.service
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nei passi del
+   supervisore e della *Sentinella dei ruoli* nessun avviso sulle copie, sulle unità o sulla
+   drop-in diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la prova della sentinella**, ancora con la manutenzione aperta: la sentinella attiva
+   (`systemctl is-active devloop-role-sentinel@<progetto>.service` dice `active`), e nel suo
+   journal, dopo il riavvio, nessuna riga `errore:` né `sveglio il coordinator`, né una riga
+   `informazione: il coordinator è spento`:
+
+   ```bash
+   journalctl -u devloop-role-sentinel@<progetto> -n 5 --no-pager
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`). La
+   sessione del supervisore riceve `manutenzione: finita` e rilancia la sveglia, ora dalla copia
+   nuova.
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette le copie, le unità e la drop-in di prima e fa `systemctl daemon-reload`, poi la sentinella
+riavviata e il pin della versione di prima. Con il coordinatore spento nel file dei ruoli accesi
+(un overlay con `[roles.coordinator]` ferma devloop, #938), la sveglia e la sentinella di prima non
+lo servono comunque.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

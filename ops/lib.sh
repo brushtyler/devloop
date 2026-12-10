@@ -136,10 +136,6 @@ EVENTS_ALIVE=alive
 # "unknown" al posto dei ruoli se non legge il riposo), e lo toglie quando non c'è più. La
 # sentinella sveglia i ruoli a riposo; il watchdog lo segnala dopo REST_WAKE_TIMEOUT.
 EVENTS_HOLD=hold
-# L'issue degli allarmi del loop (#684, ALERT_ISSUE di devloop/events.py), che devloop run scrive
-# nella directory del flusso al suo avvio: la legge chi legge il flusso ma non l'overlay, la
-# sentinella dei ruoli a riposo (ops_alert_issue).
-EVENTS_ALERT_ISSUE=alert_issue
 # I ruoli accesi del progetto (#751, ROLES di devloop/events.py), "supervisor=on|off
 # coordinator=on|off": il supervisore con [roles.supervisor] come tabella, il coordinatore con
 # [roles.coordinator]. Li scrivono devloop run al suo avvio e setup-supervisor.sh
@@ -1289,12 +1285,11 @@ ops_load_params() {
     # Il registro dell'installazione (#740): per ogni file che gli script installano, la
     # revisione del checkout da cui l'hanno installato (ops_record). Uno per host, di root.
     : "${INSTALL_RECORD:=/var/lib/devloop-install/installed.tsv}"
-    # Il periodo del risveglio dei ruoli (#602), un'ora; per il coordinatore
-    # COORDINATOR_WAIT_PERIOD, se params.env lo scrive (#543).
+    # Il periodo del risveglio del supervisore (#602), un'ora.
     : "${ROLE_WAIT_PERIOD:=3600}"
+    # Il periodo (#543) e il flusso fermo (#683) della sveglia del coordinatore ritirato: nessuno
+    # script li legge più dal #991; restano, con i loro default, per un params.env che li scrive.
     : "${COORDINATOR_WAIT_PERIOD:=$ROLE_WAIT_PERIOD}"
-    # Il flusso fermo (#683): la sveglia del coordinatore lo dice quando il segno di vita del
-    # flusso degli eventi è più vecchio di tanti secondi, con il servizio attivo.
     : "${EVENTS_STALE_AFTER:=300}"
     # Il riposo dei ruoli (#684): l'ora fissa UTC (HH:MM) del controllo giornaliero, a cui la
     # sentinella sveglia i ruoli a riposo; i secondi entro cui un ruolo svegliato toglie il suo
@@ -2428,25 +2423,6 @@ ensure_events_acl() {
     done
 }
 
-# ops_alert_issue: l'issue degli allarmi del loop. Quella che devloop run ha scritto nel flusso
-# degli eventi al suo avvio (EVENTS_ALERT_ISSUE, una riga vuota senza issue), se si legge: la
-# sentinella dei ruoli a riposo non legge l'overlay, che ha i segreti del progetto (#684); se no
-# [run].alert_issue dell'overlay dello state_dir, se si legge; nulla altrimenti.
-ops_alert_issue() {
-    local file=$STATE_PATH/$EVENTS_DIR/$EVENTS_ALERT_ISSUE value
-    if [ -f "$file" ] && [ -r "$file" ] && IFS= read -r value <"$file" 2>/dev/null; then
-        [[ $value =~ ^[1-9][0-9]{0,11}$ ]] && printf '%s\n' "$value"
-        return 0
-    fi
-    python3 -I -B - "$STATE_PATH/config.local.toml" 2>/dev/null <<'EOF'
-import sys, tomllib
-with open(sys.argv[1], 'rb') as fh:
-    value = (tomllib.load(fh).get('run') or {}).get('alert_issue')
-if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-    print(value)
-EOF
-}
-
 # ops_enabled_roles: i ruoli accesi del progetto (#751), "supervisor", "coordinator", entrambi
 # ("supervisor coordinator") o nessuno (una riga vuota), dal file EVENTS_ROLES che devloop run e
 # gli script di setup dei ruoli scrivono nel flusso degli eventi. Il watchdog e la sentinella dei
@@ -2466,47 +2442,22 @@ ops_enabled_roles() {
     printf '%s\n' "$out"
 }
 
-# ops_role_event ROLE LINE: LINE, una riga del flusso degli eventi, sveglia ROLE (supervisor o
-# coordinator; docs/devloop/guide.md, "Waking the supervising agent"). LINE può avere l'ora
-# ("HH:MM ") davanti, come la stampa devloop watch: i filtri la saltano. ALERT_ISSUE è l'issue
-# degli allarmi (ops_alert_issue). Il filtro della sveglia dei ruoli (role-wait.sh, #602) e della
-# sentinella dei ruoli a riposo (role-sentinel.sh, #684). La riga della base di devloop watch non
-# è un evento per nessuno.
+# ops_role_event ROLE LINE: LINE, una riga del flusso degli eventi, sveglia ROLE, il supervisore
+# (docs/devloop/guide.md, "Waking the supervising agent"): ogni evento, tranne la routine. Un
+# altro ruolo non ha eventi: il coordinatore è ritirato (ADR 0013, passo 5, #991). LINE può avere
+# l'ora ("HH:MM ") davanti, come la stampa devloop watch: il filtro la salta. Il filtro della
+# sveglia del supervisore (role-wait.sh, #602) e della sentinella dei ruoli a riposo
+# (role-sentinel.sh, #684). La riga della base di devloop watch non è un evento.
 ops_role_event() {
-    local role=$1 line=$2 other=supervisor
-    local operator=agent:needs-operator coordinator=agent:needs-coordinator
-    [ "$role" = supervisor ] && other=coordinator
+    local role=$1 line=$2
+    [ "$role" = supervisor ] || return 1
     [[ $line =~ ^[0-9]{2}:[0-9]{2}\ (.*)$ ]] && line=${BASH_REMATCH[1]}
     [ -n "$line" ] || return 1
     [[ $line == 'watch baseline:'* ]] && return 1
     # La routine (#682), riconosciuta da devloop run per l'autore, mai per il testo: l'archivio
-    # del riepilogo giornaliero ("report by"), i commenti del ruolo stesso, il diario dell'altro
-    # ruolo (un suo commento sull'issue degli allarmi).
+    # del riepilogo giornaliero ("report by") e i commenti del supervisore stesso.
     [[ $line =~ ^(PR|issue)\ \#[0-9]+\ (report|$role\ comment)\ by\  ]] && return 1
-    [ -n "${ALERT_ISSUE:-}" ] && [[ $line =~ ^issue\ \#$ALERT_ISSUE\ $other\ comment\ by\  ]] \
-        && return 1
-    [ "$role" = supervisor ] && return 0
-    # Una delle due label aggiunta, o fra quelle di un'issue o di una PR nuova ("new PR #N [a,b]
-    # titolo").
-    [[ $line == *" +$operator"* || $line == *" +$coordinator"* ]] && return 0
-    if [[ $line =~ ^new\ (PR|issue)\ \#[0-9]+\ \[([^]]*)\] ]]; then
-        case ",${BASH_REMATCH[2]}," in
-            *",$operator,"* | *",$coordinator,"*) return 0 ;;
-        esac
-    fi
-    [[ ${line,,} == *"merge spetta all'operatore"* ]] && return 0
-    [[ $line == 'watch error:'* ]] && return 0
-    # Una risposta dell'operatore (#676): devloop run la distingue da un commento qualunque.
-    [[ $line =~ ^(PR|issue)\ \#[0-9]+\ operator\ reply\ by\  ]] && return 0
-    [ -n "${ALERT_ISSUE:-}" ] && [[ $line =~ ^issue\ \#$ALERT_ISSUE\ (operator\ )?comment\ by\  ]] \
-        && return 0
-    return 1
-}
-
-# ops_log_error LINE: LINE, una riga di run.log, è un errore che sveglia il coordinatore: un
-# Traceback, un allarme (ALERT:), un 401 o "Bad credentials", il rifiuto dell'avvio ("devloop:").
-ops_log_error() {
-    grep -Eq 'Traceback|ALERT:|(^|[^0-9])401([^0-9]|$)|[Bb]ad credentials|^devloop: ' <<<"$1"
+    return 0
 }
 
 # ops_rest_start ROLE: l'inizio (secondi dall'epoca) del riposo dichiarato di ROLE (#684), da
