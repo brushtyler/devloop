@@ -505,18 +505,31 @@ def status_lines(budget, journal, repo, issues):
     numbers of the issues in progress and of those of the open PRs), each story once, and for
     an issue of no story the reason its turns are refused (``no_story``, #396); nothing with
     the budget off."""
-    if not budget.enabled:
-        return []
-    lines, seen = [], set()
-    for issue in dict.fromkeys(i for i in issues if i is not None):
-        found = of_issue(budget, journal, repo, issue)
+    lines = []
+    for issue, found in status(budget, journal, repo, issues):
         if found is None:
             lines.append(f'budget #{issue}: {no_story(issue, ITALIAN)}')
-        elif found['story'] not in seen:
-            seen.add(found['story'])
+        else:
             lines.append(f'budget {found["story"]} (radice #{found["issue"]}, al '
                          f'{found["at"]}): {describe(found, ITALIAN)}')
     return lines
+
+
+def status(budget, journal, repo, issues):
+    """What ``status_lines`` shows, as data (#998, ``devloop status --json``): ``(issue,
+    view)`` for each story of ``issues`` once, with the first of its issues, and ``(issue,
+    None)`` for an issue of no story; nothing with the budget off."""
+    if not budget.enabled:
+        return []
+    found, seen = [], set()
+    for issue in dict.fromkeys(i for i in issues if i is not None):
+        view_ = of_issue(budget, journal, repo, issue)
+        if view_ is None:
+            found.append((issue, None))
+        elif view_['story'] not in seen:
+            seen.add(view_['story'])
+            found.append((issue, view_))
+    return found
 
 
 def reserve(budget, journal, *, repo, issue, kind, agent, extension=None, check_only=False,

@@ -1379,6 +1379,21 @@ class AutoPin:
         process runs from) differs from ``origin/<branch>``, as last fetched, in the files
         ``touches`` counts (#430); None when it does not, or when ``copy`` is not a pinned
         copy. Raises ``PinError`` when git cannot read the branch or compare the commits."""
+        found = self.drift(branch, touches, copy)
+        if found is None:
+            return None
+        how = 'behind' if found['ancestor'] else 'not an ancestor of'
+        changed = found['changed']
+        return (f'pinned copy: {found["copy"]} ({found["commit"][:12]}) is {how} origin/{branch} '
+                f'({found["head"][:12]}, as last fetched) in {len(changed)} files of the '
+                'installation: ' + ', '.join(changed[:5]) + (', …' if len(changed) > 5 else ''))
+
+    def drift(self, branch, touches, copy=None):
+        """What ``behind`` says, as data (#998, ``devloop status --json``): ``{copy, commit,
+        head, ancestor, changed}``, the name of the pinned ``copy`` and its commit, the head of
+        ``origin/<branch>`` as last fetched, whether the commit is its ancestor, and the files of
+        the installation that differ; None when they do not differ, or when ``copy`` is not a
+        pinned copy. Raises ``PinError`` as ``behind`` does."""
         copy = INSTALL_ROOT if copy is None else copy
         running = copy_commit(copy)
         if running is None:
@@ -1391,12 +1406,11 @@ class AutoPin:
             return None
         try:
             _git(self.root, 'merge-base', '--is-ancestor', running, head)
-            how = 'behind'
+            ancestor = True
         except PinError:
-            how = 'not an ancestor of'
-        return (f'pinned copy: {Path(copy).name} ({running[:12]}) is {how} origin/{branch} '
-                f'({head[:12]}, as last fetched) in {len(changed)} files of the installation: '
-                + ', '.join(changed[:5]) + (', …' if len(changed) > 5 else ''))
+            ancestor = False
+        return {'copy': Path(copy).name, 'commit': running, 'head': head, 'ancestor': ancestor,
+                'changed': list(changed)}
 
     def pin(self, ref, lookup=None):
         """The auto-pin of ``ref``. The hold of a step on the host (#462) is read again once the

@@ -3758,6 +3758,10 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `capacity` | `open_prs` of `max_open_prs`, `parked_prs` of `max_parked_prs`, with the temporary limits in force |
 | `next` | the next actions, `{kind, number, reason}`, as `devloop status` lists them |
 | `diagnostics` | what could not be read without failing the command, `{code, message}` |
+| `pin` | the state of the pin (#998): `behind`, `failed` and `held`, below |
+| `unavailable_models` | the models an agent skips until their time ([fallback models](#fallback-models)): `agent`, `model`, `since`, `until` and `reason` (#998) |
+| `measures` | the temporary measures in force, with the raises of a cap and their expiry ([temporary measures](guide.md#temporary-measures)) (#998) |
+| `budget` | the budget of the stories in progress (#998): `enabled` (`[budget] enabled`), `stories` and `no_story`, below |
 
 - An action: `state` (`running`, `stalled`, or `interrupted` when no live dispatcher holds the
   lock), `kind`, `number`, `agent`, `fallback_model`, `started_at`, and `stalled_since` and
@@ -3778,11 +3782,46 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   `supervisor_refused`), `record` (`notice`, `policy` or `preflight`: the record that put the
   item there, read as the dispatcher reads it to answer a command there) and its `event`, and
   the state of resumption it recorded: `step`, `resume` (the label a PR resumes from) and `head`.
-- The codes of the diagnostics: `activity_unreadable` (the record of the actions) and
+- `pin` (#998): `behind`, the pinned copy that differs from `origin/<base_branch>`, as last
+  fetched, in the files of the installation, or `null`: `copy` (its name), `commit`,
+  `base_commit` (the head of the branch), `ancestor` (false when its commit is not an
+  ancestor of the branch) and `changed_files`; `failed`, the last auto-pin that failed the
+  checks, or `null`: `sha`, `ref`, `reason`, `step` (of the smoke test that refused it, or
+  `null`) and `at`; `held`, the steps on the
+  host that hold the auto-pin until a pin by hand, one per PR: `pr`, `issue`, `head`, `merge`
+  (its merge commit, `null` while not known), `outside` (merged outside devloop), `uncertain`
+  (its merge outcome not known yet), `alerted` (its alert published) and `step` (its text,
+  `null` when not readable; a record that cannot be read is one hold with `pr` `null`).
+- A measure (#998), as `devloop measure list` shows it: `key`, `family` (`pause`,
+  `role-stop`, `role-disable`, `merge-hold`, `capacity`, `grant-round`, `merge-budget`,
+  `raise`, or `null` for a measure recorded by hand), `what`, `since`, `by`, `reason`, `until`
+  (its end as written, a date or a condition) and `until_at` (a date as ISO 8601 UTC), `past`
+  (its date is past), `condition` (an end devloop verifies: `kind` `pr-merged` or
+  `host-step`, the PR `number`, `state` `met`, `waiting`, `closed` or `unverified`, and
+  `note`, why not verified; `null` for another end), `value` (a capacity limit, an extension of
+  the merges, a raised cap) and `default` (the default of the code a raised cap goes back to at
+  its expiry), `undo` (how it is removed), `registered` (it has a record) and `in_force`
+  (`null` when devloop cannot read its state). The caps of `[delegations]` raised with an
+  expiry are the measures `raise:<key>`, with their `value`, `default` and `until_at`; the
+  temporary capacity limits are `capacity:<key>`.
+- `budget` (#998), with `[budget] enabled` and a ledger: `stories`, the
+  [state of the budget](#state-of-the-budget) of each story of the issues in progress and of
+  the open PRs, once: `story`, `issue` (its root), `at` (the time of the reading), `turns`,
+  `roles` and `phases` (by name; each `{consumed, reserved, cap, available}`), `usd` (by
+  kind; each `{consumed, unattested, uncovered, reserved, cap, available}`), `time`
+  (`{started_at, deadline_at, cap, consumed, available}`) and `extension` (the one granted, or
+  `null`); a value not attested is `null`, never 0. `no_story`: the issues of no story, whose
+  turns are refused. With the budget off, both empty.
+- The codes of the diagnostics: `activity_unreadable` (the record of the actions),
   `escalation_unreadable` (the thread of an escalated item, wherever it is read, by the
   snapshot too: its fields are `null`, the `rounds` of such a PR too, and `next` lists no
-  action on it, since nothing is deduced from a thread not read). Each diagnostic is in the
-  object and on stderr too, as a line `devloop: status --json: <code>: <message>`.
+  action on it, since nothing is deduced from a thread not read) and, with #998,
+  `pin_unreadable` (the pinned copy not compared with the branch: `behind` is `null`),
+  `measures_unreadable` (the registry of the measures, and `measures` is empty, or a family
+  of those read on GitHub, whose measures have `in_force` `null`) and `budget_unreadable` (the
+  journal: `stories` and `no_story` are empty). Each diagnostic is in the object and on
+  stderr too, as a line `devloop: status --json: <code>: <message>`; that of #998 is the line
+  `devloop status` prints for it.
 
 **Values.** The codes (labels, classes, states, kinds of action) are devloop's, never
 translated, whatever the `language` of the project. A value devloop does not have is `null`,
@@ -3800,9 +3839,12 @@ thread of any other item that cannot be read fails the reading.
 diagnostic, new states or values of a code. A reader ignores the keys it does not know and
 treats a code it does not know as unknown, not as an error. Removing or renaming a key,
 changing its type or its meaning, or turning a list into `null`, raises `schema_version`, and
-is a change of ADR 0013. The parity with the text of `devloop status` (caps and their raises,
-temporary measures, budget, pins, choices of the agents, the remaining diagnostics) comes in a
-later version of the same schema (#998), with only added keys.
+is a change of ADR 0013. #998 added `pin`, `unavailable_models`, `measures` and `budget` and
+three codes of diagnostic to v1, with only added keys; `tests/test_devloop_status_json.py`
+checks that a reader of the v1 of #956 still reads the object, and that each line of those
+sections of the text of `devloop status` has its field. The choices of the agents, their
+runtime defaults and the remaining diagnostics come later in the same schema (#1002), with
+only added keys.
 
 ### Escalation classes as a contract
 
