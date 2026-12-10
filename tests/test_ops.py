@@ -11866,11 +11866,19 @@ class RoleWaitTests(WakeUpCase):
         message.write_text('CI di main rossa: vedi #560\n')
         (self.box / '.tmp-x9y8z7').write_text('not published yet\n')
         (self.box / 'done/20261121T090000Z-ffffff.txt').write_text('read\n')
+        # A message left in the mailbox of the retired coordinator does not wake it (#991).
+        other = self.tmp / 'coordination/to-coordinator/20261124T090000Z-other.txt'
+        other.parent.mkdir()
+        other.write_text('x\n')
         for _ in range(2):
             done = self.wait()
             self.assertEqual((done.returncode, done.stdout),
                              (0, f'casella: 1 messaggi in {self.box}: {message.name}\n'))
         self.assertTrue(message.exists())
+        message.unlink()
+        done = self.wait('--period', '1')
+        self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
+        self.assertTrue(other.exists())
 
     def test_a_stopped_service_wakes_it_once_per_change(self):
         self.service_state.write_text('failed\n')
