@@ -3181,16 +3181,39 @@ def fingerprint(sources, data=None):
 # The keys ``devloop run`` reads again before each tick (#278): the operating limits. Any other
 # key, merge modes, pin, roles, trust, identities and ``state_dir`` included, needs a restart.
 # ``delegations`` (#405) too, so that the operator revokes a delegation from the next tick.
-LIVE_KEYS = ('max_open_prs', 'max_parked_prs', 'max_review_rounds', 'delegations')
+# Since #980 the times of the turns and of the tests, the limits of attempts and of actions and
+# the size of the journal too: a new value holds for the actions that start from the next tick.
+OPERATING_KEYS = ('agent_timeout_seconds', 'test_timeout_seconds',
+                  'agent_command_timeout_seconds', 'agent_stall_seconds', 'agent_stall_action',
+                  'conclave_substitute_timeout_seconds', 'max_requested_fix_rounds',
+                  'max_actions_per_tick', 'implement_test_retries', 'journal_max_mib')
+LIVE_KEYS = ('max_open_prs', 'max_parked_prs', 'max_review_rounds', 'delegations',
+             *OPERATING_KEYS)
+# The keys of tables ``devloop run`` reads again before each tick (#980): the wait for the CI,
+# that for the restart of the pin, the cleanup and the rhythms of the summary and of the
+# notices. The other keys of these tables (``[pin] auto`` and ``paths``, ``[ci]
+# final_workflow``, ``[report] issue``, the channel of ``[notify]``) need a restart.
+LIVE_TABLE_KEYS = {
+    'ci': ('grace_minutes', 'required_timeout_minutes'),
+    'pin': ('restart_max_wait_minutes',),
+    'gc': tuple(f.name for f in dataclasses.fields(GCPolicy)),
+    'report': ('interval',),
+    'notify': ('interval',),
+}
+# What an action of the continuous mode keeps, to its end, of the configuration it started with
+# (#980): the operating limits of #980 only. The keys of #278, ``delegations`` among them, are
+# those of the current tick in a running action too: a delegation turned off is revoked from the
+# next tick, also for an action already running.
+ACTION_KEYS = (*OPERATING_KEYS, *LIVE_TABLE_KEYS)
 
 
 class Reloader:
     """``devloop run`` (#278): before each tick, ``refresh()`` reads ``path`` (default:
     config.toml of this installation) and the overlay ``local`` again and, when the content of
     one of them changed (its hash: an mtime may not change for a quick rewrite), returns the
-    configuration of the tick: ``cfg`` with the ``LIVE_KEYS`` of the files. A change of any other
-    key is logged and waits for a restart; a configuration that does not load is logged and the
-    previous one stays. Either way the files are loaded again only after their next change.
+    configuration of the tick: ``cfg`` with the ``LIVE_KEYS`` and the ``LIVE_TABLE_KEYS`` of the
+    files, each change in the log. A change of any other key is logged and waits for a restart;
+    a configuration that does not load is logged and the previous one stays. Either way the files are loaded again only after their next change.
     The first ``refresh()`` loads them in any case: they may have changed between the load of
     ``cfg`` and the creation of the reloader, and a fingerprint taken here would hide that.
 
@@ -3279,15 +3302,35 @@ class Reloader:
             except Exception as exc:  # the warning failed: said, and the tick goes on
                 self.log(f'config: the check of the project tables failed: '
                          f'{type(exc).__name__}: {exc}')
-        restart = [f.name for f in dataclasses.fields(Config) if f.name not in LIVE_KEYS
-                   and getattr(new, f.name) != getattr(self.cfg, f.name)]
+        restart, live, lines = [], {}, []
+        for f in dataclasses.fields(Config):
+            before, value = getattr(self.cfg, f.name), getattr(new, f.name)
+            if value == before:
+                continue
+            if f.name in LIVE_KEYS:
+                live[f.name] = value
+                lines.append(f'config: {f.name} {before} -> {value} from this tick')
+                continue
+            keys = LIVE_TABLE_KEYS.get(f.name, ())
+            changed = {}
+            for g in dataclasses.fields(before) if keys else ():
+                old, now = getattr(before, g.name), getattr(value, g.name)
+                if now == old:
+                    continue
+                if g.name in keys:
+                    changed[g.name] = now
+                    lines.append(f'config: {f.name}.{g.name} {old} -> {now} from this tick')
+                else:
+                    restart.append(f'{f.name}.{g.name}')
+            if not keys:
+                restart.append(f.name)
+            if changed:
+                live[f.name] = dataclasses.replace(before, **changed)
         if restart:
             self.log(f'config: {", ".join(restart)} changed: the change applies only after a '
                      'restart, the running values stay in use')
-        live = {key: getattr(new, key) for key in LIVE_KEYS
-                if getattr(new, key) != getattr(self.cfg, key)}
-        for key, value in live.items():
-            self.log(f'config: {key} {getattr(self.cfg, key)} -> {value} from this tick')
+        for line in lines:
+            self.log(line)
         if live:
             self.cfg = dataclasses.replace(self.cfg, **live)
         return self.cfg

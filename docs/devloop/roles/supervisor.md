@@ -370,22 +370,16 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
   «fermato dall'operatore», with the time and the author, instead of a role that fell. Outside the
   pause it is still an anomaly: tell the operator if it does not come back.
 
-- When the coordinator is stopped, or at rest with an anomaly, it leaves a message in
-  `to-supervisor/` that names the project and alerts the operator (#744): the same text in
-  `to-operator/` and in its journal, and with `devloop notify` when the overlay has `[notify]`,
-  sent again at each interval of `[notify]` while the coordinator stays stopped. Tell the
-  operator on GitHub (`agent:needs-operator` on the journal of the project) if the coordinator
-  does not come back; you do not start its session. If you are resting, the message wakes you
-  through the sentinel.
-- When you were stopped too, the message is in both mailboxes, and the operator was alerted in
-  the same way: read it at startup.
-- When only you were stopped, the active coordinator handles it: no alert to the operator.
-- Its messages to the roles come again only when the state changes. If the watchdog itself
-  fails, a message in both mailboxes says so: tell the operator.
-- The watchdog watches only the roles turned on (#751). With the coordinator turned off it
-  does not watch it, and when you are stopped, the only role turned on, it alerts the operator
-  directly (in `to-operator/`, in its journal and with `devloop notify`) and leaves the message
-  in `to-supervisor/` for when you start again. Its own failure is then in your mailbox only.
+- The watchdog watches you alone (#967): the coordinator is retired, and the watchdog neither
+  watches it nor writes to `to-coordinator/`. When you are stopped, or at rest with an anomaly,
+  nobody else handles it: the watchdog alerts the operator directly (#744: in `to-operator/`, in
+  its journal, and with `devloop notify` when the overlay has `[notify]`, sent again at each
+  interval of `[notify]` while you stay stopped) and leaves the same text, with this section, in
+  `to-supervisor/`, for when you start again: read it at startup.
+- Its messages come again only when the state changes. If the watchdog itself fails, a message
+  in your mailbox says so: tell the operator.
+- The watchdog watches only the roles turned on (#751): with `[roles.supervisor]` out of the
+  overlay it does not watch you, and its own failure goes to `to-operator/`.
 
 ## Without the coordinator (#751)
 

@@ -1,7 +1,7 @@
 # Il timer del watchdog dei ruoli di devloop (ops/host/devloop-role-watchdog@.timer, #602): avvia
-# devloop-role-watchdog@<progetto>.service ogni 5 minuti. setup-supervisor.sh e
-# setup-coordinator.sh lo installano in SYSTEMD_DIR, una volta per host, e abilitano e avviano
-# l'istanza del progetto quando il progetto ha sia il supervisore sia il coordinatore.
+# devloop-role-watchdog@<progetto>.service ogni 5 minuti. setup-supervisor.sh lo installa in
+# SYSTEMD_DIR, una volta per host, e abilita e avvia l'istanza del progetto con il supervisore
+# acceso.
 [Unit]
 Description=devloop role watchdog every 5 minutes (%i)
 

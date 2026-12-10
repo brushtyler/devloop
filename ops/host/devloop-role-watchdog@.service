@@ -1,9 +1,9 @@
 # Unità template del watchdog dei ruoli di devloop (ops/host/devloop-role-watchdog@.service,
 # #602; ADR 0002, seconda precisazione del 2026-11-23, punto 6). L'istanza è il progetto:
 # devloop-role-watchdog@<progetto> (_default senza PROJECT), come devloop@<progetto>. La avvia il
-# timer devloop-role-watchdog@<progetto>.timer, ogni 5 minuti: controlla i battiti di supervisore
-# e coordinatore (ops/host/role-watchdog.sh), rileva e non agisce, senza chiavi GitHub.
-# setup-supervisor.sh e setup-coordinator.sh la installano in SYSTEMD_DIR, una volta per host, e
+# timer devloop-role-watchdog@<progetto>.timer, ogni 5 minuti: controlla il battito del
+# supervisore (ops/host/role-watchdog.sh), rileva e non agisce, senza chiavi GitHub.
+# setup-supervisor.sh la installa in SYSTEMD_DIR, una volta per host, e
 # i parametri del progetto (utente, copia di root, casella) in una drop-in della sua istanza,
 # SYSTEMD_DIR/devloop-role-watchdog@<progetto>.service.d/project.conf
 # (ops/host/role-watchdog-project.conf). Un'istanza senza drop-in non parte: manca ExecStart.

@@ -14171,7 +14171,8 @@ class OperatorReaderSetupTests(OpsTestCase):
 @unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleWatchdogTests(OpsTestCase):
     """ops/host/role-watchdog.sh (#602), run as the watchdog of the project (the user of the
-    tests) on a mailbox under the temporary directory, with STATE_DIRECTORY as systemd sets it."""
+    tests) on a mailbox under the temporary directory, with STATE_DIRECTORY as systemd sets it.
+    Since #967 it watches the supervisor alone: the coordinator is retired (ADR 0013, step 5)."""
 
     def setUp(self):
         super().setUp()
@@ -14192,8 +14193,9 @@ class RoleWatchdogTests(OpsTestCase):
         # The state_dir of devloop of the project, with the stream of the events (#684: the
         # work held by devloop run).
         (self.tmp / f'state-{name}/events').mkdir(parents=True)
-        # #751: the roles turned on, both, as devloop run writes them.
-        self.turn_on(name, 'supervisor', 'coordinator')
+        # #751: the roles turned on, as devloop run writes them since the coordinator is retired
+        # (#938): the supervisor alone.
+        self.turn_on(name, 'supervisor')
         params = self.params(PROJECT=name, REPO=f'brushtyler/{name}',
                              DEVLOOP_USER=f'{FAKE_DEVLOOP}-{name}', AGENT_USER=FAKE_AGENT,
                              SUPERVISOR_USER=FAKE_SUPERVISOR, COORDINATOR_USER=FAKE_COORDINATOR,
@@ -14316,10 +14318,12 @@ exec {shlex.quote(STAT)} "$@"''',
     def test_fresh_heartbeats_give_no_alert(self):
         self.project('alpha')
         self.beat('alpha', 'supervisor', 60)
-        self.beat('alpha', 'coordinator', 7000)  # less than two periods
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('progetto alpha (brushtyler/alpha): supervisore ok (battito di 1 minuti '
+                      'fa)\n', done.stdout)
         self.assertIn('stato invariato: nessun avviso nuovo', done.stdout)
+        self.assertNotIn('coordinatore', done.stdout)
         for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
             self.assertEqual(self.messages('alpha', box), [], box)
         self.assertNotIn("avviso all'operatore", done.stdout)
@@ -14329,152 +14333,122 @@ exec {shlex.quote(STAT)} "$@"''',
         done, args = self.alarm('alpha')
         self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
 
-    def test_an_old_supervisor_is_told_to_the_coordinator_once(self):
+    def test_a_stopped_supervisor_is_told_to_the_operator_and_in_its_mailbox_once(self):
+        # #967: with the coordinator retired nobody else handles a stopped supervisor: the
+        # notice goes to the operator (#744: in to-operator/, in the journal, for devloop
+        # notify), and the message in to-supervisor/, for when it starts again; nothing in
+        # to-coordinator/.
         self.project('alpha')
         self.beat('alpha', 'supervisor', 7300)  # more than two periods of an hour
-        self.beat('alpha', 'coordinator', 60)
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        sent = self.messages('alpha', 'to-coordinator')
-        self.assertEqual(len(sent), 1)
-        self.assertIn('progetto alpha (brushtyler/alpha): il supervisore è fermo (ultimo '
-                      'battito ', sent[0])
-        self.assertEqual(self.messages('alpha', 'to-supervisor'), [])
-        # The active coordinator handles it (its runbook, "Stopped roles"): no notice to the
-        # operator, neither in to-operator/ nor with devloop notify (#744).
-        self.assertNotIn("avviso all'operatore", done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-operator'), [])
-        self.assertIsNone(self.operator_alarm('alpha'))
-        done, args = self.alarm('alpha')
-        self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
-        name = next(p for p in (self.projects['alpha'][0] / 'to-coordinator').iterdir()
-                    if p.is_file())
-        self.assertRegex(name.name, r'^\d{8}T\d{6}Z-watchdog-[A-Za-z0-9]{6}\.txt$')
-        self.assertEqual(stat.S_IMODE(name.stat().st_mode), 0o640)
-        # The same state: no new message.
-        done = self.watchdog('alpha')
-        self.assertIn('stato invariato', done.stdout)
-        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
-        # Its own period: a supervisor that waits four hours is not stopped after two.
-        self.beat('alpha', 'supervisor', 7300, period=14400)
-        done = self.watchdog('alpha')
-        self.assertIn('supervisore e coordinatore di nuovo attivi', done.stdout)
-        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
-
-    def test_a_missing_coordinator_is_told_to_the_supervisor_and_the_operator(self):
-        self.project('alpha')
-        self.beat('alpha', 'supervisor', 60)
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        sent = self.messages('alpha', 'to-supervisor')
-        self.assertEqual(len(sent), 1)
-        self.assertIn('progetto alpha (brushtyler/alpha): il coordinatore è fermo (nessun '
-                      'battito in ', sent[0])
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
-        alerts = [line for line in done.stdout.splitlines()
-                  if line.startswith("avviso all'operatore:")]
-        self.assertEqual(len(alerts), 1)
-        self.assertIn('progetto alpha (brushtyler/alpha)', alerts[0])
-        self.assertNotIn('#593', alerts[0])
-        self.assertIn('(in to-operator/ e nel journal; con [notify] dell\'overlay anche con '
-                      'devloop notify, dall\'unità devloop-role-watchdog-notify@alpha)', alerts[0])
-        # The notice to the operator (#744): in to-operator/, and left for devloop notify. Its
-        # text is the one of the message to the supervisor, without the runbook: no detail of
-        # the host beyond those the watchdog already writes in the mailboxes.
         notices = self.messages('alpha', 'to-operator')
         self.assertEqual(len(notices), 1)
         text = notices[0].rstrip('\n')
-        self.assertEqual(sent[0], f'{text} Vedere il runbook, "Stopped roles".\n')
         self.assertTrue(text.startswith('watchdog dei ruoli, progetto alpha (brushtyler/alpha): '
-                                        'il coordinatore è fermo (nessun battito in '), text)
+                                        'il supervisore è fermo (ultimo battito '), text)
+        self.assertTrue(text.endswith(', più di due periodi di 3600s).'), text)
+        self.assertNotIn('coordinatore', done.stdout)
+        alerts = [line for line in done.stdout.splitlines()
+                  if line.startswith("avviso all'operatore:")]
+        self.assertEqual(alerts, [f"avviso all'operatore: {text} (in to-operator/ e nel journal; "
+                                  "con [notify] dell'overlay anche con devloop notify, dall'unità "
+                                  'devloop-role-watchdog-notify@alpha)'])
+        # The message to the supervisor: the same text, with its runbook.
+        self.assertEqual(self.messages('alpha', 'to-supervisor'),
+                         [f'{text} Vedere il runbook, "Stopped roles".\n'])
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        name = next(p for p in (self.projects['alpha'][0] / 'to-supervisor').iterdir()
+                    if p.is_file())
+        self.assertRegex(name.name, r'^\d{8}T\d{6}Z-watchdog-[A-Za-z0-9]{6}\.txt$')
+        self.assertEqual(stat.S_IMODE(name.stat().st_mode), 0o640)
         since, alarm = self.operator_alarm('alpha')
         self.assertEqual(alarm, text)
         self.assertLessEqual(abs(since - time.time()), 60)
         self.assert_notified('alpha', since, text)
         # The same state: no new message, the same notice, and the same key, which devloop
-        # notify repeats once per interval of [notify] while the coordinator stays stopped.
+        # notify repeats once per interval of [notify] while the supervisor stays stopped.
         done = self.watchdog('alpha')
+        self.assertIn('stato invariato', done.stdout)
         self.assertNotIn("avviso all'operatore", done.stdout)
         self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
         self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
         self.assertEqual(self.operator_alarm('alpha'), (since, text))
         self.assert_notified('alpha', since, text)
-        # The coordinator back: the notice is gone, nothing more to send.
-        self.beat('alpha', 'coordinator', 0)
+        # Its own period: a supervisor that waits four hours is not stopped after two. Back:
+        # the notice is gone, nothing more to send.
+        self.beat('alpha', 'supervisor', 7300, period=14400)
         done = self.watchdog('alpha')
-        self.assertIn('supervisore e coordinatore di nuovo attivi', done.stdout)
+        self.assertIn('progetto alpha (brushtyler/alpha): il supervisore non è più fermo né in '
+                      'anomalia', done.stdout)
         self.assertIsNone(self.operator_alarm('alpha'))
         done, args = self.alarm('alpha')
         self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
         self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
 
-    def test_both_stopped_alert_the_operator_and_both_mailboxes(self):
+    def test_a_change_of_the_state_of_the_supervisor_is_a_new_notice(self):
+        # #744: deduplicated while the state stays, with the same key; a change of state (here
+        # from stopped to at rest with an anomaly) is a new notice, with a new key, sent at once.
+        self.sentinel_state('active')
         self.project('alpha')
-        self.beat('alpha', 'coordinator', 90000)
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
-                      '(brushtyler/alpha): supervisore e coordinatore sono fermi', done.stdout)
-        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
-            self.assertEqual(len(self.messages('alpha', box)), 1, box)
-        # The same text in the three mailboxes and for devloop notify (#744).
+        self.assertEqual(self.watchdog('alpha').returncode, 0)  # no heartbeat: stopped
         text = self.messages('alpha', 'to-operator')[0].rstrip('\n')
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [f'{text}\n'])
-        self.assertEqual(self.messages('alpha', 'to-supervisor'), [f'{text}\n'])
-        since, alarm = self.operator_alarm('alpha')
-        self.assertEqual(alarm, text)
-        self.assert_notified('alpha', since, text)
-        # Deduplicated: the same state, nothing new, the same key; a change of state, a new
-        # alert with a new key, sent at once.
-        state = self.projects['alpha'][1] / 'operator'
-        state.write_text(f'12345 {text}\n')
+        self.assertIn('il supervisore è fermo (nessun battito in ', text)
+        (self.projects['alpha'][1] / 'operator').write_text(f'12345 {text}\n')
         self.assertIn('stato invariato', self.watchdog('alpha').stdout)
         self.assertEqual(self.operator_alarm('alpha'), (12345, text))
         self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
-        self.beat('alpha', 'supervisor', 0)
+        self.at_rest('alpha', 'supervisor', lock=False)
         done = self.watchdog('alpha')
         self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
-                      '(brushtyler/alpha): il coordinatore è fermo', done.stdout)
-        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
-        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
+                      '(brushtyler/alpha): il supervisore è a riposo dal ', done.stdout)
         self.assertEqual(len(self.messages('alpha', 'to-operator')), 2)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
         since, alarm = self.operator_alarm('alpha')
         self.assertNotEqual(since, 12345)
-        self.assertIn('il coordinatore è fermo', alarm)
+        self.assertIn('il lock', alarm)
         self.assert_notified('alpha', since, alarm)
-        # Only the supervisor stopped now: the coordinator handles it, no notice (#744).
-        self.beat('alpha', 'coordinator', 0)
-        self.beat('alpha', 'supervisor', 90000)
-        done = self.watchdog('alpha')
-        self.assertNotIn("avviso all'operatore", done.stdout)
-        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 2)
-        self.assertEqual(len(self.messages('alpha', 'to-operator')), 2)
-        self.assertIsNone(self.operator_alarm('alpha'))
-        done, args = self.alarm('alpha')
-        self.assertEqual((done.returncode, done.stdout, args), (0, '', None), done.stderr)
 
-    def test_a_role_already_stopped_before_the_notice_is_told_to_the_operator_once(self):
-        # #744, R1-2: the state saved by a watchdog of before #744, with the coordinator already
-        # stopped. The messages to the roles stay deduplicated, but the notice to the operator
-        # has never been in to-operator/: the first check writes it there, once, and leaves it
-        # for devloop notify.
-        for old, supervisor in (('supervisor=ok coordinator=fermo', 0),
-                                ('supervisor=fermo coordinator=fermo', None)):
+    def test_a_state_saved_before_the_retirement_of_the_coordinator(self):
+        # #967: the state saved by a watchdog that still watched the coordinator. Its key of the
+        # coordinator is no alarm any more: the notice of a stopped coordinator ends, and is not
+        # repeated, nor does a new one start.
+        self.project('coo')
+        state = self.projects['coo'][1]
+        self.beat('coo', 'supervisor', 0)
+        (state / 'last').write_text('supervisor=ok coordinator=fermo\n')
+        (state / 'operator').write_text('12345 watchdog dei ruoli, progetto coo (brushtyler/coo): '
+                                        'il coordinatore è fermo (nessun battito).\n')
+        done = self.watchdog('coo')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        self.assertNotIn('coordinatore', done.stdout)
+        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('coo', box), [], box)
+        self.assertIsNone(self.operator_alarm('coo'))
+        self.assertEqual((state / 'last').read_text(), 'supervisor=ok\n')
+        self.assertIn('stato invariato', self.watchdog('coo').stdout)
+        # #744, R1-2, and #967: a supervisor already stopped, which the watchdog of before told
+        # only to the coordinator, or before #744 to nobody. The notice to the operator has never
+        # been in to-operator/: the first check writes it there, once, and leaves it for devloop
+        # notify; nothing in the mailboxes of the roles, deduplicated as before.
+        for old in ('supervisor=fermo coordinator=ok', 'supervisor=fermo coordinator=fermo'):
             with self.subTest(old=old):
-                name = 'one' if supervisor is not None else 'both'
+                name = 'one' if old.endswith('=ok') else 'both'
                 box = self.project(name)
-                if supervisor is not None:
-                    self.beat(name, 'supervisor', supervisor)
                 (self.projects[name][1] / 'last').write_text(f'{old}\n')
                 done = self.watchdog(name)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertIn('stato invariato', done.stdout)
                 self.assertEqual(self.messages(name, 'to-supervisor'), [])
                 self.assertEqual(self.messages(name, 'to-coordinator'), [])
                 notices = self.messages(name, 'to-operator')
                 self.assertEqual(len(notices), 1)
                 text = notices[0].rstrip('\n')
-                self.assertIn(f'watchdog dei ruoli, progetto {name} (brushtyler/{name}): ', text)
+                self.assertTrue(text.startswith(f'watchdog dei ruoli, progetto {name} '
+                                                f'(brushtyler/{name}): il supervisore è fermo '
+                                                '(nessun battito in '), text)
                 self.assertEqual(len([line for line in done.stdout.splitlines()
                                       if line.startswith("avviso all'operatore:")]), 1)
                 since, alarm = self.operator_alarm(name)
@@ -14483,26 +14457,16 @@ exec {shlex.quote(STAT)} "$@"''',
                 # Then deduplicated as usual: nothing new in to-operator/, the same key.
                 done = self.watchdog(name)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('stato invariato', done.stdout)
                 self.assertNotIn("avviso all'operatore", done.stdout)
                 self.assertEqual(len(self.messages(name, 'to-operator')), 1)
                 self.assertEqual(self.operator_alarm(name), (since, text))
                 self.assertFalse(any((box / 'to-operator').glob('.*')))
-        # Only the supervisor stopped before: the coordinator handles it, no notice.
-        self.project('sup')
-        self.beat('sup', 'coordinator', 0)
-        (self.projects['sup'][1] / 'last').write_text('supervisor=fermo coordinator=ok\n')
-        done = self.watchdog('sup')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn("avviso all'operatore", done.stdout)
-        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
-            self.assertEqual(self.messages('sup', box), [], box)
-        self.assertIsNone(self.operator_alarm('sup'))
 
     def test_a_notice_to_the_operator_it_cannot_write_fails_the_check(self):
-        # Without its ACL on to-operator/ (#744) the check fails, its OnFailure= says so in
-        # both mailboxes, and the state is not saved: the next check tries again.
+        # Without its ACL on to-operator/ (#744) the check fails, its OnFailure= says so in the
+        # mailbox of the supervisor, and the state is not saved: the next check tries again.
         box = self.project('alpha')
-        self.beat('alpha', 'supervisor', 0)
         shutil.rmtree(box / 'to-operator')
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 1)
@@ -14510,145 +14474,139 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertFalse((self.projects['alpha'][1] / 'last').exists())
         self.assertIsNone(self.operator_alarm('alpha'))
 
-    def test_a_failed_check_is_told_once_in_both_mailboxes(self):
+    def test_a_failed_check_is_told_once_in_the_mailbox_of_the_supervisor(self):
         self.project('alpha')
+        state = self.projects['alpha'][1]
         # The roles turned on, as the last check that read them saved them (#751).
         self.beat('alpha', 'supervisor', 0)
-        self.beat('alpha', 'coordinator', 0)
         self.assertEqual(self.watchdog('alpha').returncode, 0)
-        self.assertEqual((self.projects['alpha'][1] / 'roles').read_text(),
-                         'supervisor coordinator\n')
+        self.assertEqual((state / 'roles').read_text(), 'supervisor\n')
         for _ in range(2):
             done = self.watchdog('alpha', mode='failed')
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        for box in ('to-coordinator', 'to-supervisor'):
-            sent = self.messages('alpha', box)
-            self.assertEqual(len(sent), 1, box)
-            self.assertIn('progetto alpha (brushtyler/alpha): il controllo dei battiti è '
-                          'fallito', sent[0])
-            self.assertIn('journalctl -u devloop-role-watchdog@alpha.service', sent[0])
+        sent = self.messages('alpha', 'to-supervisor')
+        self.assertEqual(len(sent), 1)
+        self.assertIn('progetto alpha (brushtyler/alpha): il controllo dei battiti è fallito',
+                      sent[0])
+        self.assertIn('journalctl -u devloop-role-watchdog@alpha.service', sent[0])
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
         # A check that succeeds clears it: the next failure is told again.
-        self.beat('alpha', 'supervisor', 0)
-        self.beat('alpha', 'coordinator', 0)
         self.assertEqual(self.watchdog('alpha').returncode, 0)
         self.watchdog('alpha', mode='failed')
-        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 2)
-
-    def test_a_coordinator_turned_off_is_not_watched(self):
-        # #751: [roles.coordinator] taken out of the overlay. The coordinator, with no
-        # heartbeat and a state of rest it left, is neither stopped nor at rest: no message, no
-        # notice to the operator, a line of information in the journal once; the supervisor is
-        # watched as before.
-        box = self.project('alpha')
-        self.turn_on('alpha', 'supervisor')
-        (box / 'rest/coordinator').write_text(f'{int(time.time()) - 86400} riposo\n')
-        self.beat('alpha', 'supervisor', 60)
-        info = ("informazione: progetto alpha (brushtyler/alpha): il coordinatore è spento "
-                "(l'overlay non ha [roles.coordinator]): il watchdog non lo controlla e non gli "
-                'scrive finché non torna acceso')
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(info, done.stdout)
-        self.assertIn('supervisore ok (battito di 1 minuti fa), coordinatore spento', done.stdout)
-        for name in ('to-coordinator', 'to-supervisor', 'to-operator'):
-            self.assertEqual(self.messages('alpha', name), [], name)
-        self.assertIsNone(self.operator_alarm('alpha'))
-        self.assertEqual((self.projects['alpha'][1] / 'last').read_text(),
-                         'supervisor=ok coordinator=spento\n')
-        self.assertTrue((box / 'rest/coordinator').exists())
-        done = self.watchdog('alpha')
-        self.assertIn('stato invariato: nessun avviso nuovo', done.stdout)
-        self.assertNotIn('informazione:', done.stdout)
-        # The supervisor stopped is now the only role turned on: the operator is told (in
-        # to-operator/, in the journal, for devloop notify), and its mailbox has the message for
-        # when it starts again; nothing in to-coordinator/.
-        self.beat('alpha', 'supervisor', 7300)
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        notices = self.messages('alpha', 'to-operator')
-        self.assertEqual(len(notices), 1)
-        text = notices[0].rstrip('\n')
-        self.assertTrue(text.startswith('watchdog dei ruoli, progetto alpha (brushtyler/alpha): '
-                                        'il supervisore è fermo (ultimo battito '), text)
-        self.assertTrue(text.endswith(", ed è l'unico ruolo acceso (il coordinatore è spento)."),
-                        text)
-        self.assertIn(f"avviso all'operatore: {text}", done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-supervisor'),
-                         [f'{text} Vedere il runbook, "Stopped roles".\n'])
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
-        since, alarm = self.operator_alarm('alpha')
-        self.assertEqual(alarm, text)
-        self.assert_notified('alpha', since, text)
-        # Back: the notice for devloop notify goes.
-        self.beat('alpha', 'supervisor', 60)
-        done = self.watchdog('alpha')
-        self.assertIn('progetto alpha (brushtyler/alpha): nessun ruolo acceso è fermo o in '
-                      'anomalia', done.stdout)
-        self.assertIsNone(self.operator_alarm('alpha'))
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
-        # The failure of the watchdog goes only to the mailbox of the role turned on.
-        self.watchdog('alpha', mode='failed')
         self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
+        # #967: the roles saved by a watchdog of before. The coordinator does not count: with the
+        # supervisor the failure goes to its mailbox, without it to the operator.
+        for saved, box in (('supervisor coordinator', 'to-supervisor'),
+                           ('coordinator', 'to-operator')):
+            with self.subTest(saved=saved):
+                (state / 'roles').write_text(f'{saved}\n')
+                (state / 'failed').unlink(missing_ok=True)
+                before = len(self.messages('alpha', box))
+                done = self.watchdog('alpha', mode='failed')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(len(self.messages('alpha', box)), before + 1)
         self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
-        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
 
-    def test_a_role_stopped_by_the_operator_is_stopped_with_its_cause(self):
-        # #753: devloop role stop leaves the configuration as it is: the role is still expected,
-        # so it is stopped, told to the other role and, for the coordinator, to the operator, as
-        # before; the notice says it was the operator, with the time and the author.
+    def test_the_coordinator_is_not_watched_even_turned_on_in_the_roles(self):
+        # #967: the coordinator is retired. A file of the roles turned on that still says it on
+        # (written before #938), its old heartbeat, its rest and its stop by the operator: the
+        # watchdog reads none of them and writes nothing to it; only the supervisor counts.
         box = self.project('alpha')
         now = int(time.time())
+        self.turn_on('alpha', 'supervisor', 'coordinator')
         self.beat('alpha', 'supervisor', 60)
-        self.beat('alpha', 'coordinator', 7300)
+        self.beat('alpha', 'coordinator', 90000)
+        (box / 'rest/coordinator').write_text(f'{now - 86400} riposo\n')
         operator_stop(self, box / 'rest', 'coordinator', now - 60)
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('progetto alpha (brushtyler/alpha): supervisore ok (battito di 1 minuti '
+                      'fa)\n', done.stdout)
+        self.assertNotIn('coordinatore', done.stdout)
+        for name in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('alpha', name), [], name)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        self.assertTrue((box / 'rest/coordinator').exists())
+        # The supervisor stopped: told to the operator and in its own mailbox only.
+        self.beat('alpha', 'supervisor', 7300)
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn('coordinatore', done.stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        # Its failure as well: not in to-coordinator/.
+        self.watchdog('alpha', mode='failed')
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+
+    def test_a_supervisor_turned_off_is_not_watched(self):
+        # #751: [roles.supervisor] taken out of the overlay. The supervisor, stopped before, with
+        # a state of rest it left, is neither stopped nor at rest: the notice to the operator
+        # ends, no message, a line of information in the journal once.
+        box = self.project('alpha')
+        self.assertEqual(self.watchdog('alpha').returncode, 0)  # no heartbeat: stopped
+        self.assertIsNotNone(self.operator_alarm('alpha'))
+        self.turn_on('alpha')
+        (box / 'rest/supervisor').write_text(f'{int(time.time()) - 86400} riposo\n')
+        info = ("informazione: progetto alpha (brushtyler/alpha): il supervisore è spento "
+                "(l'overlay non ha [roles.supervisor] come tabella): il watchdog non lo controlla "
+                'e non gli scrive finché non torna acceso\n')
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(info, done.stdout)
+        self.assertNotIn('non è più fermo', done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
+        self.assertEqual((self.projects['alpha'][1] / 'last').read_text(), 'supervisor=spento\n')
+        done = self.watchdog('alpha')
+        self.assertIn('stato invariato: nessun avviso nuovo', done.stdout)
+        self.assertNotIn('informazione:', done.stdout)
+        # Its failure goes to the operator: no role turned on reads it.
+        self.watchdog('alpha', mode='failed')
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 2)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
+        # Turned on again, without a heartbeat: stopped, as before.
+        (box / 'rest/supervisor').unlink()
+        self.turn_on('alpha', 'supervisor')
+        done = self.watchdog('alpha')
+        self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
+                      '(brushtyler/alpha): il supervisore è fermo (nessun battito in ', done.stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 3)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+
+    def test_a_supervisor_stopped_by_the_operator_is_stopped_with_its_cause(self):
+        # #753: devloop role stop leaves the configuration as it is: the supervisor is still
+        # expected, so it is stopped and told to the operator; the notice says it was the
+        # operator, with the time and the author.
+        box = self.project('alpha')
+        now = int(time.time())
+        self.beat('alpha', 'supervisor', 7300)
+        operator_stop(self, box / 'rest', 'supervisor', now - 60)
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 60))
-        cause = (f"il coordinatore è fermo (fermato dall'operatore con devloop role stop alle "
+        cause = (f"il supervisore è fermo (fermato dall'operatore con devloop role stop alle "
                  f"{when} (operatore), non caduto; lo riavvia l'operatore con devloop role start)")
         [sent] = self.messages('alpha', 'to-supervisor')
         self.assertIn(cause, sent)
         self.assertIn(cause, self.messages('alpha', 'to-operator')[0])
         self.assertIn(cause, self.operator_alarm('alpha')[1])
-        # The supervisor stopped as well, the same way: told to the coordinator.
-        self.beat('alpha', 'supervisor', 7300)
-        operator_stop(self, box / 'rest', 'supervisor', now - 30)
-        self.beat('alpha', 'coordinator', 60)
-        done = self.watchdog('alpha')
-        [sent] = self.messages('alpha', 'to-coordinator')
-        self.assertIn("il supervisore è fermo (fermato dall'operatore con devloop role stop",
-                      sent)
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
         # A stop older than the latest beat (the role started again by hand) is no cause: the
         # role is stopped as one that fell.
-        (box / 'rest/supervisor.stopped').unlink()
-        operator_stop(self, box / 'rest', 'coordinator', now - 8000)
-        self.beat('alpha', 'coordinator', 7300)
+        operator_stop(self, box / 'rest', 'supervisor', now - 8000)
         done = self.watchdog('alpha')
-        self.assertIn('coordinatore fermo (ultimo battito', done.stdout)
+        self.assertIn('supervisore fermo (ultimo battito', done.stdout)
         self.assertNotIn("fermato dall'operatore", done.stdout)
         # A file that is not root's is no stop of the operator.
         self.shim('stat', f'exec {shlex.quote(STAT)} "$@"')
-        (box / 'rest/coordinator.stopped').write_text(f'{now} fermato operatore\n')
+        (box / 'rest/supervisor.stopped').write_text(f'{now} fermato operatore\n')
         done = self.watchdog('alpha')
         self.assertNotIn("fermato dall'operatore", done.stdout)
-
-    def test_after_role_disable_the_coordinator_is_no_anomaly(self):
-        # #753: devloop role disable coordinator takes [roles.coordinator] out, restarts the
-        # service (which writes the roles turned on) and closes the session: at the next check
-        # the coordinator, with its old beat, its rest and its stop, is off, not an anomaly.
-        box = self.project('alpha')
-        now = int(time.time())
-        self.beat('alpha', 'supervisor', 60)
-        self.beat('alpha', 'coordinator', 90000)
-        (box / 'rest/coordinator').write_text(f'{now - 86400} riposo\n')
-        operator_stop(self, box / 'rest', 'coordinator', now - 60)
-        self.turn_on('alpha', 'supervisor')
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('coordinatore spento', done.stdout)
-        for name in ('to-coordinator', 'to-supervisor', 'to-operator'):
-            self.assertEqual(self.messages('alpha', name), [], name)
-        self.assertIsNone(self.operator_alarm('alpha'))
 
     def test_the_setup_publishes_the_roles_turned_on(self):
         # #751: ensure_role_flags, which setup-supervisor.sh and setup-coordinator.sh run with the
@@ -14687,39 +14645,6 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertIn('warnings=1', out)
         self.assertEqual(flags.read_text(), 'supervisor=on coordinator=on\n')
 
-    def test_a_coordinator_turned_off_after_it_stopped(self):
-        # #751: the coordinator stopped, then turned off: the notice to the operator ends, and
-        # its line of information is written once.
-        self.project('alpha')
-        self.beat('alpha', 'supervisor', 60)
-        self.watchdog('alpha')
-        self.assertIsNotNone(self.operator_alarm('alpha'))
-        self.turn_on('alpha', 'supervisor')
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('il coordinatore è spento', done.stdout)
-        self.assertIsNone(self.operator_alarm('alpha'))
-        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
-        # Turned on again, without a heartbeat: stopped, as before.
-        self.turn_on('alpha', 'supervisor', 'coordinator')
-        done = self.watchdog('alpha')
-        self.assertIn('il coordinatore è fermo (nessun battito in ', done.stdout)
-        self.assertEqual(len(self.messages('alpha', 'to-operator')), 2)
-        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 2)
-
-    def test_the_coordinator_alone_stopped_is_told_to_the_operator(self):
-        # #751: the supervisor turned off; the coordinator, the only role turned on, stopped.
-        self.project('alpha')
-        self.turn_on('alpha', 'coordinator')
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('il supervisore è spento', done.stdout)
-        text = self.messages('alpha', 'to-operator')[0].rstrip('\n')
-        self.assertIn("il coordinatore è fermo (nessun battito in ", text)
-        self.assertTrue(text.endswith(", ed è l'unico ruolo acceso (il supervisore è spento)."))
-        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
-        self.assertEqual(self.messages('alpha', 'to-supervisor'), [])
-
     def test_without_the_roles_turned_on_the_check_fails(self):
         # #751: the file of the roles turned on missing, or not in its form, is an error of the
         # installation, never roles turned off: the check fails (its OnFailure= says so), and
@@ -14751,8 +14676,7 @@ exec {shlex.quote(STAT)} "$@"''',
 
     def test_a_mailbox_it_cannot_write_fails_the_check(self):
         box = self.project('alpha')
-        self.beat('alpha', 'coordinator', 0)
-        shutil.rmtree(box / 'to-coordinator')
+        shutil.rmtree(box / 'to-supervisor')
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 1)
         self.assertIn('errore: non scrivo in', done.stderr)
@@ -14796,7 +14720,6 @@ exec {shlex.quote(STAT)} "$@"''',
     def test_a_role_at_rest_is_information_once_not_an_alarm(self):
         self.sentinel_state('active')
         self.project('alpha')
-        self.beat('alpha', 'coordinator', 60)
         # No heartbeat for hours: at rest, it does not beat.
         start = self.at_rest('alpha', 'supervisor', start=int(time.time()) - 90000)
         since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
@@ -14805,7 +14728,6 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertIn('informazione: progetto alpha (brushtyler/alpha): il supervisore è a riposo '
                       f'dal {since}, coda vuota\n', done.stdout)
         self.assertNotIn("avviso all'operatore", done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
         # Once per entry.
         done = self.watchdog('alpha')
         self.assertIn('stato invariato', done.stdout)
@@ -14815,16 +14737,13 @@ exec {shlex.quote(STAT)} "$@"''',
         self.beat('alpha', 'supervisor', 0)
         done = self.watchdog('alpha')
         self.assertNotIn('informazione', done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
         self.at_rest('alpha', 'supervisor', start=int(time.time()) - 10)
-        self.assertIn('il supervisore è a riposo', self.watchdog('alpha').stdout)
-        # Both at rest: nothing to alarm either.
-        self.at_rest('alpha', 'coordinator')
         done = self.watchdog('alpha')
-        self.assertIn('il coordinatore è a riposo', done.stdout)
+        self.assertIn('il supervisore è a riposo', done.stdout)
         self.assertNotIn("avviso all'operatore", done.stdout)
-        for box in ('to-coordinator', 'to-supervisor'):
-            self.assertEqual(self.messages('alpha', box), [])
+        for box in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('alpha', box), [], box)
+        self.assertIsNone(self.operator_alarm('alpha'))
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_anomalies_of_a_rest_are_told_as_a_stopped_role(self):
@@ -14843,7 +14762,6 @@ exec {shlex.quote(STAT)} "$@"''',
             with self.subTest(anomaly=name):
                 self.sentinel_state('failed' if name == 'sentinella' else 'active')
                 box = self.project(name)
-                self.beat(name, 'coordinator', 60)
                 start = self.at_rest(name, 'supervisor', lock=name != 'lock')
                 if name == 'lavoro':
                     (self.tmp / f'state-{name}/events/hold').write_text(
@@ -14857,92 +14775,63 @@ exec {shlex.quote(STAT)} "$@"''',
                     os.utime(message, (now - 400, now - 400))
                 done = self.watchdog(name)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                sent = self.messages(name, 'to-coordinator')
-                self.assertEqual(len(sent), 1, done.stdout)
+                # #967: told to the operator, and in the mailbox of the supervisor.
+                notices = self.messages(name, 'to-operator')
+                self.assertEqual(len(notices), 1, done.stdout)
+                notice = notices[0].rstrip('\n')
                 since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
-                self.assertIn(f'il supervisore è a riposo dal {since}, ma ', sent[0])
-                self.assertIn(text, sent[0])
-                self.assertIn('"Stopped roles"', sent[0])
+                self.assertIn(f'il supervisore è a riposo dal {since}, ma ', notice)
+                self.assertIn(text, notice)
+                sent = [m for m in self.messages(name, 'to-supervisor')
+                        if m.startswith('watchdog dei ruoli')]
+                self.assertEqual(sent, [f'{notice} Vedere il runbook, "Stopped roles".\n'])
+                self.assertEqual(self.messages(name, 'to-coordinator'), [])
                 self.assertNotIn('informazione', done.stdout)
                 # Not repeated while it stays.
                 self.assertIn('stato invariato', self.watchdog(name).stdout)
-                self.assertEqual(len(self.messages(name, 'to-coordinator')), 1)
+                self.assertEqual(len(self.messages(name, 'to-operator')), 1)
 
-    def test_a_role_woken_at_rest_that_does_not_answer_is_stopped(self):
-        # #746: the CLI stopped the wake-up at rest of the role (for memory): the rest stays,
-        # the sentinel writes the signal and nobody reads it. Past REST_WAKE_TIMEOUT the role is
-        # stopped, not at rest, and is told as a stopped role.
+    def test_a_supervisor_woken_at_rest_that_does_not_answer_is_stopped(self):
+        # #746: the CLI stopped the wake-up at rest of the supervisor (for memory): the rest
+        # stays, the sentinel writes the signal and nobody reads it. Past REST_WAKE_TIMEOUT the
+        # supervisor is stopped, not at rest, and is told as stopped: to the operator (#744,
+        # #967) and in its mailbox, without the reason of the signal, which may hold paths of the
+        # host (a line of run.log, the mailbox): no path beyond those the watchdog already writes.
         self.sentinel_state('active')
         box = self.project('alpha')
         now = int(time.time())
-        self.beat('alpha', 'coordinator', 60)
         start = self.at_rest('alpha', 'supervisor', lock=False)
         (box / 'rest/supervisor.wake').write_text(
-            f'{now - 400} casella: 1 messaggi in {box}/to-supervisor\n')
+            f'{now - 400} log: Traceback: File "/home/devloop-alpha/devloop/devloop/run.py"\n')
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
         woken = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 400))
         self.assertIn(f'supervisore fermo (a riposo dal {since}, la sentinella', done.stdout)
-        sent = self.messages('alpha', 'to-coordinator')
-        self.assertEqual(len(sent), 1, done.stdout)
-        self.assertIn(f"il supervisore è fermo (a riposo dal {since}, la sentinella l'ha "
-                      f'svegliato alle {woken} (casella), ma dopo più di 300s '
-                      '(REST_WAKE_TIMEOUT) non ha tolto il riposo né ripreso i battiti: il suo '
-                      'risveglio non gira, per esempio fermato dalla CLI per la memoria)', sent[0])
-        self.assertIn('"Stopped roles"', sent[0])
-        # The reason of the signal (here the mailbox of the host) stays out of the message.
-        self.assertNotIn(str(box), sent[0])
-        # As for a stopped supervisor: the coordinator handles it, no notice to the operator.
-        self.assertEqual(self.messages('alpha', 'to-operator'), [])
-        self.assertIsNone(self.operator_alarm('alpha'))
+        notices = self.messages('alpha', 'to-operator')
+        self.assertEqual(len(notices), 1, done.stdout)
+        text = notices[0].rstrip('\n')
+        self.assertEqual(text, 'watchdog dei ruoli, progetto alpha (brushtyler/alpha): il '
+                               f"supervisore è fermo (a riposo dal {since}, la sentinella l'ha "
+                               f'svegliato alle {woken} (riga di run.log), ma dopo più di 300s '
+                               '(REST_WAKE_TIMEOUT) non ha tolto il riposo né ripreso i battiti: '
+                               'il suo risveglio non gira, per esempio fermato dalla CLI per la '
+                               'memoria).')
+        self.assertNotIn('/', text.replace('brushtyler/alpha', ''))
+        self.assertEqual(self.messages('alpha', 'to-supervisor'),
+                         [f'{text} Vedere il runbook, "Stopped roles".\n'])
+        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        since, alarm = self.operator_alarm('alpha')
+        self.assertEqual(alarm, text)
+        self.assert_notified('alpha', since, text)
         self.assertIn('stato invariato', self.watchdog('alpha').stdout)
-        self.assertEqual(len(self.messages('alpha', 'to-coordinator')), 1)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
         # Its wake-up started again: the rest is gone, the heartbeat is there.
         (box / 'rest/supervisor').unlink()
         self.beat('alpha', 'supervisor', 0)
         done = self.watchdog('alpha')
-        self.assertIn('supervisore e coordinatore di nuovo attivi', done.stdout)
-
-    def test_the_coordinator_woken_and_silent_alerts_the_operator_without_host_paths(self):
-        # #746, with the notice to the operator of #744: the same text as for a stopped
-        # coordinator, without the reason of the signal, which may hold paths of the host (a
-        # line of run.log, the mailbox): no path beyond those the watchdog already writes.
-        self.sentinel_state('active')
-        box = self.project('alpha')
-        now = int(time.time())
-        self.beat('alpha', 'supervisor', 60)
-        self.at_rest('alpha', 'coordinator')
-        (box / 'rest/coordinator.wake').write_text(
-            f'{now - 400} log: Traceback: File "/home/devloop-alpha/devloop/devloop/run.py"\n')
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        notices = self.messages('alpha', 'to-operator')
-        self.assertEqual(len(notices), 1, done.stdout)
-        text = notices[0].rstrip('\n')
-        self.assertTrue(text.startswith('watchdog dei ruoli, progetto alpha (brushtyler/alpha): '
-                                        'il coordinatore è fermo (a riposo dal '), text)
-        self.assertIn('(riga di run.log), ma dopo più di 300s (REST_WAKE_TIMEOUT)', text)
-        self.assertNotIn('/', text.replace('brushtyler/alpha', ''))
-        self.assertEqual(self.messages('alpha', 'to-supervisor'),
-                         [f'{text} Vedere il runbook, "Stopped roles".\n'])
-        since, alarm = self.operator_alarm('alpha')
-        self.assertEqual(alarm, text)
-        self.assert_notified('alpha', since, text)
-        # Both woken and silent: both stopped, in the three mailboxes.
-        box = self.project('both')
-        for role in ('supervisor', 'coordinator'):
-            self.at_rest('both', role)
-            (box / f'rest/{role}.wake').write_text(
-                f'{now - 400} controllo giornaliero delle 00:30 UTC\n')
-        done = self.watchdog('both')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        text = self.messages('both', 'to-operator')[0].rstrip('\n')
-        self.assertIn('supervisore e coordinatore sono fermi (supervisore: a riposo dal ', text)
-        self.assertIn('(controllo giornaliero), ma dopo più di 300s', text)
-        self.assertNotIn('/', text.replace('brushtyler/both', ''))
-        for name in ('to-coordinator', 'to-supervisor'):
-            self.assertEqual(self.messages('both', name), [f'{text}\n'], name)
+        self.assertIn('il supervisore non è più fermo né in anomalia', done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
 
     def test_a_rest_without_a_signal_or_with_a_recent_or_old_one_stays_a_rest(self):
         # #746: only a signal written after the start of the rest, and older than
@@ -14958,7 +14847,6 @@ exec {shlex.quote(STAT)} "$@"''',
         for name, wake in cases.items():
             with self.subTest(wake=name):
                 box = self.project(name)
-                self.beat(name, 'coordinator', 60)
                 start = self.at_rest(name, 'supervisor', start=now - 3600)
                 if wake is not None:
                     (box / 'rest/supervisor.wake').write_text(f'{wake}\n')
@@ -14973,7 +14861,6 @@ exec {shlex.quote(STAT)} "$@"''',
     def test_a_signal_within_its_time_or_a_recent_message_is_no_anomaly(self):
         self.sentinel_state('active')
         box = self.project('alpha')
-        self.beat('alpha', 'coordinator', 60)
         self.at_rest('alpha', 'supervisor', lock=False)
         now = int(time.time())
         # Woken a minute ago: the lock is no longer held, and the role has its time.
@@ -14982,13 +14869,13 @@ exec {shlex.quote(STAT)} "$@"''',
         (self.tmp / 'state-alpha/events/hold').write_text(f'{now - 30} supervisor preflight #3\n')
         done = self.watchdog('alpha')
         self.assertIn('il supervisore è a riposo', done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
+        self.assertIsNone(self.operator_alarm('alpha'))
 
     def test_a_rest_with_work_found_recently_is_not_told_as_an_empty_queue(self):
         # #684: devloop run found the queue not empty 30 seconds ago; the sentinel wakes the role.
         self.sentinel_state('active')
         self.project('alpha')
-        self.beat('alpha', 'coordinator', 60)
         self.at_rest('alpha', 'supervisor')
         now = int(time.time())
         (self.tmp / 'state-alpha/events/hold').write_text(f'{now - 30} supervisor queue: issue #7\n')
@@ -14997,21 +14884,7 @@ exec {shlex.quote(STAT)} "$@"''',
         self.assertIn("c'è lavoro dalle", done.stdout)
         self.assertIn('(queue: issue #7), la sentinella lo sveglia', done.stdout)
         self.assertNotIn('coda vuota', done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
-
-    def test_the_coordinator_at_rest_with_an_anomaly_alerts_the_operator(self):
-        self.sentinel_state('active')
-        self.project('alpha')
-        self.beat('alpha', 'supervisor', 60)
-        self.at_rest('alpha', 'coordinator', lock=False)
-        done = self.watchdog('alpha')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        sent = self.messages('alpha', 'to-supervisor')
-        self.assertEqual(len(sent), 1)
-        self.assertIn('il coordinatore è a riposo dal', sent[0])
-        self.assertIn('il lock', sent[0])
-        self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
-                      '(brushtyler/alpha): il coordinatore è a riposo dal', done.stdout)
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
 
     # The pause of the operator (#685) -----------------------------------------------------
 
@@ -15023,17 +14896,15 @@ exec {shlex.quote(STAT)} "$@"''',
         operator_pause(self, box / 'rest', start)
         since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
         self.at_rest('alpha', 'supervisor')
-        self.at_rest('alpha', 'coordinator')
         # Work that waits: at rest it would be an anomaly, in pause it is what the operator
         # stopped. The queue of the latest tick, as devloop run writes it.
         events_dir = self.tmp / 'state-alpha/events'
-        (events_dir / 'hold').write_text(f'{now - 7300} supervisor,coordinator queue: issue #7\n')
+        (events_dir / 'hold').write_text(f'{now - 7300} supervisor queue: issue #7\n')
         (events_dir / 'queue').write_text(f'{now - 7300} issue #7, PR #9\n')
         queued = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 7300))
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(f"supervisore pausa (in pausa per ordine dell'operatore dal {since}), "
-                      f"coordinatore pausa (in pausa per ordine dell'operatore dal {since})",
+        self.assertIn(f"supervisore pausa (in pausa per ordine dell'operatore dal {since})\n",
                       done.stdout)
         self.assertIn("informazione: progetto alpha (brushtyler/alpha): in pausa per ordine "
                       f"dell'operatore dal {since}, lavoro in attesa: issue #7, PR #9 (la coda "
@@ -15059,26 +14930,25 @@ exec {shlex.quote(STAT)} "$@"''',
         self.sentinel_state('active')
         box = self.project('alpha')
         operator_pause(self, box / 'rest', int(time.time()) - 600)
-        self.beat('alpha', 'supervisor', 60)
-        self.at_rest('alpha', 'coordinator', lock=False)
+        self.at_rest('alpha', 'supervisor', lock=False)
         done = self.watchdog('alpha')
-        sent = self.messages('alpha', 'to-supervisor')
-        self.assertEqual(len(sent), 1, done.stdout)
-        self.assertIn("il coordinatore è in pausa per ordine dell'operatore dal ", sent[0])
-        self.assertIn('il lock', sent[0])
+        notices = self.messages('alpha', 'to-operator')
+        self.assertEqual(len(notices), 1, done.stdout)
+        self.assertIn("il supervisore è in pausa per ordine dell'operatore dal ", notices[0])
+        self.assertIn('il lock', notices[0])
         self.assertIn("avviso all'operatore", done.stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
 
     def test_a_pause_not_of_root_is_a_rest_with_its_anomalies(self):
         # A role cannot open the pause: with its file, the work held is still an anomaly.
         self.sentinel_state('active')
         box = self.project('alpha')
         operator_pause(self, box / 'rest', int(time.time()) - 600, root=False)
-        self.beat('alpha', 'coordinator', 60)
         self.at_rest('alpha', 'supervisor')
         (self.tmp / 'state-alpha/events/hold').write_text(
             f'{int(time.time()) - 400} supervisor queue: issue #7\n')
         done = self.watchdog('alpha')
-        sent = self.messages('alpha', 'to-coordinator')
+        sent = self.messages('alpha', 'to-operator')
         self.assertEqual(len(sent), 1, done.stdout)
         self.assertIn('il supervisore è a riposo dal', sent[0])
         self.assertIn("c'è lavoro: queue: issue #7", sent[0])
@@ -15093,24 +14963,20 @@ exec {shlex.quote(STAT)} "$@"''',
         now = int(time.time())
         start = now - 7200
         since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
-        # The sessions that pause --roles-off closed: the supervisor's wait in pause without its
-        # lock, with a signal of the sentinel unanswered and an old message in its mailbox; the
-        # coordinator without a heartbeat for hours.
+        # The session that pause --roles-off closed: the supervisor's wait in pause without its
+        # lock, with a signal of the sentinel unanswered and an old message in its mailbox.
         (box / 'rest/supervisor').write_text(f'{start + 10} pausa\n')
         (box / 'rest/supervisor.wake').write_text(f'{start + 60} casella: 1 messaggi\n')
         message = box / 'to-supervisor/20261126T101500Z-a1b2c3.txt'
         message.write_text('x\n')
         os.utime(message, (now - 3600, now - 3600))
-        self.beat('alpha', 'coordinator', 3 * 3600)
-        roles_off(self, box / 'rest', start)
+        roles_off(self, box / 'rest', start, roles='supervisor')
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(f"supervisore spento (spento per ordine dell'operatore dal {since}), "
-                      f"coordinatore spento (spento per ordine dell'operatore dal {since})",
+        self.assertIn(f"supervisore spento (spento per ordine dell'operatore dal {since})\n",
                       done.stdout)
         self.assertIn('informazione: progetto alpha (brushtyler/alpha): ruoli spenti per ordine '
-                      f"dell'operatore dal {since} (sessioni chiuse: supervisor, coordinator)",
-                      done.stdout)
+                      f"dell'operatore dal {since} (sessioni chiuse: supervisor)", done.stdout)
         # No anomaly nor notice: nothing in the mailboxes, nothing for devloop notify.
         self.assertNotIn("avviso all'operatore", done.stdout)
         self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
@@ -15121,11 +14987,12 @@ exec {shlex.quote(STAT)} "$@"''',
         done = self.watchdog('alpha')
         self.assertIn('stato invariato', done.stdout)
         self.assertNotIn('informazione', done.stdout)
-        # The pause without the roles off, as before #748: the closed sessions are stopped roles.
+        # The pause without the roles off, as before #748: the closed session is a stopped role.
         (box / 'rest/roles-off').unlink()
         done = self.watchdog('alpha')
         self.assertIn("avviso all'operatore: watchdog dei ruoli, progetto alpha "
-                      '(brushtyler/alpha): supervisore e coordinatore sono fermi', done.stdout)
+                      "(brushtyler/alpha): il supervisore è fermo (in pausa per ordine "
+                      "dell'operatore dal ", done.stdout)
         self.assertIn("la sentinella l'ha svegliato", done.stdout)
         self.assertIsNotNone(self.operator_alarm('alpha'))
 
@@ -15136,7 +15003,6 @@ exec {shlex.quote(STAT)} "$@"''',
         box = self.project('alpha')
         state = self.projects['alpha'][1]
         start = int(time.time()) - 600
-        self.beat('alpha', 'coordinator', 60)
         for root, pause in ((False, True), (True, False)):
             with self.subTest(root=root, pause=pause):
                 for name in ('pause', 'roles-off'):
@@ -15160,26 +15026,24 @@ exec {shlex.quote(STAT)} "$@"''',
         start = now - 600
         maintenance = host_maintenance(self, box / 'rest', start, now + 6600,
                                        'Comando devloop (#588)')
-        for role in ('supervisor', 'coordinator'):
-            self.at_rest('alpha', role)
-            (box / 'rest' / role).write_text(f'{now - 500} manutenzione\n')
+        self.at_rest('alpha', 'supervisor')
+        (box / 'rest/supervisor').write_text(f'{now - 500} manutenzione\n')
         # Work that waits is no anomaly either.
         (self.tmp / 'state-alpha/events/hold').write_text(
-            f'{now - 7300} supervisor,coordinator queue: issue #7\n')
+            f'{now - 7300} supervisor queue: issue #7\n')
         text = (f'in manutenzione dal {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start))}, '
                 'sezioni: Comando devloop (#588), scadenza '
                 f'{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 6600))}')
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(f'supervisore manutenzione ({text}), coordinatore manutenzione ({text})',
-                      done.stdout)
+        self.assertIn(f'supervisore manutenzione ({text})\n', done.stdout)
         self.assertIn(f'informazione: progetto alpha (brushtyler/alpha): {text}; devloop run non '
                       'fa tick e devloop pin si rifiuta finché non la si chiude (devloop '
                       'maintenance end)\n', done.stdout)
         self.assertNotIn('allarme', done.stdout)
         self.assertNotIn("avviso all'operatore", done.stdout)
-        for name in ('to-coordinator', 'to-supervisor'):
-            self.assertEqual(self.messages('alpha', name), [])
+        for name in ('to-coordinator', 'to-supervisor', 'to-operator'):
+            self.assertEqual(self.messages('alpha', name), [], name)
         # Once per maintenance.
         done = self.watchdog('alpha')
         self.assertIn('stato invariato', done.stdout)
@@ -15194,26 +15058,23 @@ exec {shlex.quote(STAT)} "$@"''',
         done = self.watchdog('alpha')
         self.assertIn('stato invariato', done.stdout)
         self.assertNotIn('allarme', done.stdout)
-        # A role whose session died is still an anomaly in maintenance.
+        # A supervisor whose session died is still an anomaly in maintenance.
         maintenance.write_text(f'{start} manutenzione {now + 6600} Comando devloop (#588)\n')
-        self.beat('alpha', 'supervisor', 60)
-        (box / 'rest/supervisor').unlink()
-        (box / 'rest/coordinator.lock').unlink()
-        (box / 'rest/coordinator.lock').touch()
+        (box / 'rest/supervisor.lock').unlink()
+        (box / 'rest/supervisor.lock').touch()
         done = self.watchdog('alpha')
-        sent = self.messages('alpha', 'to-supervisor')
-        self.assertEqual(len(sent), 1, done.stdout)
-        self.assertIn('il coordinatore è in manutenzione dal ', sent[0])
-        self.assertIn('il lock', sent[0])
+        notices = self.messages('alpha', 'to-operator')
+        self.assertEqual(len(notices), 1, done.stdout)
+        self.assertIn('il supervisore è in manutenzione dal ', notices[0])
+        self.assertIn('il lock', notices[0])
+        self.assertEqual(len(self.messages('alpha', 'to-supervisor')), 1)
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_instances_of_two_projects_are_isolated(self):
         # Two projects on the same host: each instance reads and writes only its own mailbox.
         alpha, beta = self.project('alpha'), self.project('beta')
         self.beat('beta', 'supervisor', 90000)
-        self.beat('beta', 'coordinator', 90000)
         self.beat('alpha', 'supervisor', 0)
-        self.beat('alpha', 'coordinator', 0)
         done = self.watchdog('alpha')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn('beta', done.stdout)
@@ -15221,9 +15082,10 @@ exec {shlex.quote(STAT)} "$@"''',
             self.assertEqual(self.messages('beta', box), [])
             self.assertEqual(self.messages('alpha', box), [])
         done = self.watchdog('beta')
-        self.assertIn('progetto beta (brushtyler/beta): supervisore e coordinatore sono fermi',
+        self.assertIn('progetto beta (brushtyler/beta): il supervisore è fermo (ultimo battito',
                       done.stdout)
-        self.assertEqual(self.messages('alpha', 'to-coordinator'), [])
+        self.assertEqual(self.messages('alpha', 'to-supervisor'), [])
+        self.assertEqual(len(self.messages('beta', 'to-supervisor')), 1)
         # The notice to the operator of beta (#744), in its mailbox and in its state only.
         self.assertEqual(len(self.messages('beta', 'to-operator')), 1)
         self.assertEqual(self.messages('alpha', 'to-operator'), [])
@@ -15252,6 +15114,8 @@ exec {shlex.quote(STAT)} "$@"''',
                                   f'COORDINATOR_OPS_DIR={copy}\n')
                 (self.tmp / f'state-{name}/config.local.toml').write_text(
                     '[roles.supervisor]\nname = "claude-supervisor"\n')
+                # A new installation: no roles turned on in the stream yet.
+                self.turn_on(name, None)
                 done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params',
                                        str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

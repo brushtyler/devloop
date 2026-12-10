@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Il watchdog dei ruoli di devloop (#602; ADR 0002, seconda precisazione del 2026-11-23, punto
-# 6): controlla i battiti che role-wait.sh di supervisore e coordinatore scrive in
-# COORDINATION_DIR/heartbeat/ e, quando un ruolo è fermo, lo dice all'altro nella casella e
-# all'operatore. Rileva e non agisce: non ha chiavi GitHub, non avvia né ferma nulla.
+# 6): controlla il battito che role-wait.sh del supervisore scrive in COORDINATION_DIR/heartbeat/
+# e, quando il supervisore è fermo, lo dice all'operatore e lo lascia nella casella del
+# supervisore, per quando riparte. Rileva e non agisce: non ha chiavi GitHub, non avvia né ferma
+# nulla. Il coordinatore è ritirato (ADR 0013, passo 5, #967): il watchdog non lo controlla e non
+# gli scrive più.
 #
 # Lo esegue il timer devloop-role-watchdog@<progetto>.timer, ogni 5 minuti, con l'unità
 # devloop-role-watchdog@<progetto>.service: come WATCHDOG_USER, un utente di sistema del solo
 # progetto, che non è nel gruppo dei ruoli ma ha, con le ACL che mette setup-supervisor.sh,
-# solo l'attraversamento di COORDINATION_DIR e di heartbeat/ e la scrittura
-# in to-supervisor/ e to-coordinator/ della casella del suo progetto. Dalla copia di root in
+# solo l'attraversamento di COORDINATION_DIR e di heartbeat/ e la scrittura in to-supervisor/ e
+# to-operator/ della casella del suo progetto. Dalla copia di root in
 # WATCHDOG_OPS_DIR, con i parametri del progetto copiati lì (params.env).
 #
-# Ogni ruolo è in uno di tre stati (#684; ADR 0002, precisazione del 2026-11-26):
+# Il supervisore è in uno di tre stati (#684; ADR 0002, precisazione del 2026-11-26):
 # - attivo: battiti regolari, niente da fare;
 # - a riposo: lo stato di riposo che il ruolo ha dichiarato (COORDINATION_DIR/rest/<ruolo>, che
 #   role-wait.sh --rest scrive), la sentinella dei ruoli attiva (devloop-role-sentinel@<progetto>)
@@ -57,43 +59,36 @@
 # qualcuno deve riavviarlo. L'avviso dice però la causa, «fermato dall'operatore» con l'ora e
 # l'autore, invece di un ruolo caduto; il file conta solo se è stato scritto non prima dell'ultimo
 # battito e dell'ultimo riposo del ruolo.
-# Controlla solo i ruoli accesi (#751): il supervisore con [roles.supervisor] come tabella, il
-# coordinatore con [roles.coordinator]. Non legge l'overlay: i due flag li legge dal file roles del
-# flusso degli eventi (ops_enabled_roles), che scrivono devloop run al suo avvio e
-# setup-supervisor.sh; un file che manca o non si legge è un errore
-# dell'installazione (esce con 1), mai dei ruoli spenti. Un ruolo spento non lo valuta e non gli
-# scrive: lo dice nel journal, una volta, come informazione («il coordinatore è spento»). Il suo
-# stato di riposo, i battiti e la casella restano dove sono.
-# Un ruolo fermo o in anomalia, con entrambi i ruoli accesi:
-# - il supervisore, con il coordinatore attivo o a riposo: un messaggio in to-coordinator/ (il
-#   coordinatore lo gestisce dal suo runbook, "Stopped roles"), nessun avviso all'operatore;
-# - il coordinatore, con il supervisore attivo o a riposo: un messaggio in to-supervisor/ e un
-#   avviso all'operatore;
-# - entrambi: un avviso all'operatore, e un messaggio in entrambe le caselle, per il primo
-#   ruolo che riparte.
-# Con un solo ruolo acceso, fermo o in anomalia (#751): nessun ruolo acceso resta operativo, quindi
-# un avviso all'operatore, e un messaggio nella sola casella di quel ruolo, per quando riparte.
-# Un messaggio a un ruolo a riposo lo sveglia, attraverso la sentinella.
+# Controlla il supervisore solo se è acceso (#751), con [roles.supervisor] come tabella. Non
+# legge l'overlay: il flag lo legge dal file roles del flusso degli eventi (ops_enabled_roles), che
+# scrivono devloop run al suo avvio e setup-supervisor.sh; un file che manca o non si legge è un
+# errore dell'installazione (esce con 1), mai un ruolo spento. Il flag del coordinatore che il file
+# ha ancora non conta (#967). Il supervisore spento non lo valuta e non gli scrive: lo dice nel
+# journal, una volta, come informazione («il supervisore è spento»). Il suo stato di riposo, i
+# battiti e la casella restano dove sono.
+# Il supervisore fermo o in anomalia: nessun altro ruolo lo gestisce, quindi un avviso
+# all'operatore, e un messaggio in to-supervisor/, per quando riparte (il suo runbook, "Stopped
+# roles"). Un messaggio al supervisore a riposo lo sveglia, attraverso la sentinella.
 # Ogni avviso nomina il progetto. Lo stesso messaggio non si ripete finché lo stato non cambia: lo
 # stato dell'ultimo controllo sta in STATE_DIRECTORY (StateDirectory= dell'unità).
 # L'avviso all'operatore (#744) va, una volta per cambio di stato, in to-operator/ della casella
 # (#663, che l'operatore e l'agent dell'host leggono come root; e una volta al primo controllo
-# con il coordinatore già fermo per un watchdog di prima di #744) e nel journal di systemd (la riga
+# con il supervisore già fermo per un watchdog di prima di #744) e nel journal di systemd (la riga
 # "avviso all'operatore:"); e con `devloop notify` del progetto, quando l'overlay ha [notify]. Il
 # watchdog non ha chiavi né token e non legge l'overlay: a ogni controllo riuscito tiene il file
-# STATE_DIRECTORY/operator ("<da quando> <testo>") finché dura l'avviso (il coordinatore acceso
-# fermo o in anomalia, o l'unico ruolo acceso), e lo toglie quando non c'è più. Lo legge l'unità
+# STATE_DIRECTORY/operator ("<da quando> <testo>") finché dura l'avviso (il supervisore acceso
+# fermo o in anomalia), e lo toglie quando non c'è più. Lo legge l'unità
 # devloop-role-watchdog-notify@<progetto> (l'OnSuccess= dell'unità del controllo), come root, con
 # `devloop --project <progetto> watchdog alarm` (ops/host/devloop-command), che lo passa a
 # `devloop notify` con la chiave roles-stopped:<progetto>:<da quando>: il canale lo ripete a ogni
-# intervallo di [notify] finché il coordinatore resta fermo, come l'allarme della manutenzione;
+# intervallo di [notify] finché il supervisore resta fermo, come l'allarme della manutenzione;
 # senza [notify] lo dice nel suo journal.
 #
 # Con DEVLOOP_WATCHDOG_MODE=failed (l'unità devloop-role-watchdog-failed@<progetto>.service,
 # l'OnFailure= dell'unità del controllo) scrive invece che il watchdog è fallito, una volta finché
-# un controllo non riesce di nuovo: nelle caselle dei ruoli accesi all'ultimo controllo che li ha
-# letti (STATE_DIRECTORY/roles: quell'unità non legge le home), o in to-operator/ quando nessun
-# ruolo è acceso o non li ha mai letti (#751).
+# un controllo non riesce di nuovo: in to-supervisor/ con il supervisore acceso all'ultimo
+# controllo che ha letto i ruoli accesi (STATE_DIRECTORY/roles: quell'unità non legge le home), o
+# in to-operator/ quando non era acceso o non li ha mai letti (#751).
 #
 # Esce con 0 dopo un controllo, anche con un ruolo fermo; con 1 se non legge i ruoli accesi o un
 # battito o non scrive un messaggio o l'avviso all'operatore (l'unità fallisce, e il suo
@@ -157,9 +152,9 @@ send() {
     return 1
 }
 
-# Il fallimento del watchdog (OnFailure=): una volta, nelle caselle dei ruoli accesi all'ultimo
-# controllo che li ha letti (#751); in to-operator/ senza un ruolo acceso, o senza un controllo
-# che li abbia letti.
+# Il fallimento del watchdog (OnFailure=): una volta, in to-supervisor/ con il supervisore acceso
+# all'ultimo controllo che ha letto i ruoli accesi (#751); in to-operator/ senza, o senza un
+# controllo che li abbia letti. Il coordinatore, in uno stato di prima di #967, non conta.
 if [ "$MODE" = failed ]; then
     if [ -e "$STATE/failed" ]; then
         say "watchdog fallito, già segnalato: nessun messaggio nuovo"
@@ -168,13 +163,11 @@ if [ "$MODE" = failed ]; then
     text="watchdog dei ruoli, $WHO: il controllo dei battiti è fallito, i ruoli fermi non si segnalano. Vedere journalctl -u $WATCHDOG_UNIT.service e check-host.sh."
     enabled=''
     [ -f "$STATE/roles" ] && read -r enabled <"$STATE/roles" 2>/dev/null
-    if [ -n "$enabled" ]; then
-        for role in $enabled; do
-            case $role in supervisor | coordinator) send "to-$role" "$text" || exit 1 ;; esac
-        done
+    if [[ " $enabled " == *' supervisor '* ]]; then
+        send to-supervisor "$text" || exit 1
     else
         send "$COORDINATION_OPERATOR_BOX" "$text" || exit 1
-        say "avviso all'operatore: $text (in $COORDINATION_OPERATOR_BOX/ e nel journal: nessun ruolo acceso noto)"
+        say "avviso all'operatore: $text (in $COORDINATION_OPERATOR_BOX/ e nel journal: il supervisore non è acceso, o non è noto)"
     fi
     : >"$STATE/failed"
     exit 0
@@ -418,27 +411,17 @@ then
     say "errore: non salvo i ruoli accesi in $STATE" >&2
     exit 1
 fi
-SUPERVISOR_ON=0 COORDINATOR_ON=0
-case " $ENABLED " in *' supervisor '*) SUPERVISOR_ON=1 ;; esac
-case " $ENABLED " in *' coordinator '*) COORDINATOR_ON=1 ;; esac
-
-if [ "$SUPERVISOR_ON" = 1 ]; then
+# Solo il supervisore: il flag del coordinatore, ritirato (#967), non conta.
+if [[ " $ENABLED " == *' supervisor '* ]]; then
     state supervisor || exit 1
     SUPERVISOR_STATE=$BEAT_STATE SUPERVISOR_KEY=$BEAT_KEY SUPERVISOR_WHY=$BEAT_WHY
 else
     SUPERVISOR_STATE=spento SUPERVISOR_KEY=spento
     SUPERVISOR_WHY="l'overlay non ha [roles.supervisor] come tabella"
 fi
-if [ "$COORDINATOR_ON" = 1 ]; then
-    state coordinator || exit 1
-    COORDINATOR_STATE=$BEAT_STATE COORDINATOR_KEY=$BEAT_KEY COORDINATOR_WHY=$BEAT_WHY
-else
-    COORDINATOR_STATE=spento COORDINATOR_KEY=spento
-    COORDINATOR_WHY="l'overlay non ha [roles.coordinator]"
-fi
 rm -f "$STATE/failed"
 
-NEW="supervisor=$SUPERVISOR_KEY coordinator=$COORDINATOR_KEY"
+NEW="supervisor=$SUPERVISOR_KEY"
 # La pausa dell'operatore (#685) nello stato salvato, per dirla una volta per pausa.
 [ -z "$PAUSE" ] || NEW="$NEW pause=$PAUSE"
 # E i ruoli spenti (#748), per dirli una volta per stato.
@@ -448,26 +431,23 @@ if [ -n "$MAINT" ]; then
     NEW="$NEW maintenance=$MAINT_START"
     [ "$MAINT_EXPIRED" = 0 ] || NEW="$NEW:scaduta"
 fi
-OLD=$(cat "$STATE/last" 2>/dev/null || printf 'supervisor=ok coordinator=ok')
-say "$WHO: supervisore $SUPERVISOR_STATE ($SUPERVISOR_WHY), coordinatore $COORDINATOR_STATE ($COORDINATOR_WHY)"
+OLD=$(cat "$STATE/last" 2>/dev/null || printf 'supervisor=ok')
+say "$WHO: supervisore $SUPERVISOR_STATE ($SUPERVISOR_WHY)"
 
 # bad KEY: lo stato di chiave KEY è da segnalare (fermo, anche dall'operatore, #753, o a riposo
 # con un'anomalia).
 bad() { [[ $1 == fermo || $1 == fermo@* || $1 == anomalia@* ]]; }
-# alarms STATO: la parte da segnalare di uno stato salvato ("supervisor=… coordinator=…"): la
-# chiave di ogni ruolo fermo o in anomalia, "ok" per gli altri. Un ruolo che entra in riposo, o
-# ne esce, non ripete l'avviso dell'altro.
+# alarms STATO: la parte da segnalare di uno stato salvato ("supervisor=…"): la chiave del
+# supervisore fermo o in anomalia, "ok" altrimenti. La chiave del coordinatore di uno stato salvato
+# prima di #967 non conta: il suo allarme non si ripete, e non ne nasce uno nuovo.
 alarms() {
-    local part out='' role key
+    local part key=ok
     for part in $1; do
-        role=${part%%=*}
-        key=${part#*=}
         # La pausa (#685) non è un allarme.
-        case $role in supervisor | coordinator) ;; *) continue ;; esac
-        bad "$key" || key=ok
-        out="$out $role=$key"
+        case $part in supervisor=*) key=${part#*=} ;; esac
     done
-    printf '%s' "${out# }"
+    bad "$key" || key=ok
+    printf 'supervisor=%s' "$key"
 }
 
 # describe RUOLO STATO PERCHÉ: il ruolo fermo o in anomalia, per gli avvisi.
@@ -479,35 +459,11 @@ describe() {
     fi
 }
 
-sup=0 coo=0
-bad "$SUPERVISOR_KEY" && sup=1
-bad "$COORDINATOR_KEY" && coo=1
-# Il testo dell'avviso all'operatore, con il coordinatore fermo o in anomalia (#744), o con
-# l'unico ruolo acceso fermo o in anomalia (#751): nessun ruolo acceso resta operativo. ONLY è
-# quel ruolo, con un solo ruolo acceso.
+# Il testo dell'avviso all'operatore, con il supervisore acceso fermo o in anomalia (#744, #751):
+# nessun altro ruolo lo gestisce.
 text=''
-ONLY=''
-case $SUPERVISOR_ON$COORDINATOR_ON in
-    10) ONLY=supervisor ;;
-    01) ONLY=coordinator ;;
-esac
-if [ "$SUPERVISOR_ON$COORDINATOR_ON" = 11 ]; then
-    case $sup$coo in
-        01)
-            text="watchdog dei ruoli, $WHO: $(describe coordinatore "$COORDINATOR_STATE" "$COORDINATOR_WHY")."
-            ;;
-        11)
-            if [ "$SUPERVISOR_STATE $COORDINATOR_STATE" = 'fermo fermo' ]; then
-                text="watchdog dei ruoli, $WHO: supervisore e coordinatore sono fermi (supervisore: $SUPERVISOR_WHY; coordinatore: $COORDINATOR_WHY)."
-            else
-                text="watchdog dei ruoli, $WHO: supervisore e coordinatore non sono attivi ($(describe supervisore "$SUPERVISOR_STATE" "$SUPERVISOR_WHY"); $(describe coordinatore "$COORDINATOR_STATE" "$COORDINATOR_WHY"))."
-            fi
-            ;;
-    esac
-elif [ "$ONLY" = supervisor ] && [ "$sup" = 1 ]; then
-    text="watchdog dei ruoli, $WHO: $(describe supervisore "$SUPERVISOR_STATE" "$SUPERVISOR_WHY"), ed è l'unico ruolo acceso (il coordinatore è spento)."
-elif [ "$ONLY" = coordinator ] && [ "$coo" = 1 ]; then
-    text="watchdog dei ruoli, $WHO: $(describe coordinatore "$COORDINATOR_STATE" "$COORDINATOR_WHY"), ed è l'unico ruolo acceso (il supervisore è spento)."
+if bad "$SUPERVISOR_KEY"; then
+    text="watchdog dei ruoli, $WHO: $(describe supervisore "$SUPERVISOR_STATE" "$SUPERVISOR_WHY")."
 fi
 NEW_ALARMS=$(alarms "$NEW")
 OLD_ALARMS=$(alarms "$OLD")
@@ -523,13 +479,14 @@ operator() {
 
 # operator_file: l'avviso all'operatore per devloop notify (#744), STATE_DIRECTORY/operator,
 # "<da quando> <testo>", riscritto a ogni controllo riuscito finché dura l'avviso (il
-# coordinatore acceso fermo o in anomalia, o l'unico ruolo acceso, #751), e tolto quando non c'è
-# più. "da quando" resta quello del cambio di stato degli
-# allarmi: fa la chiave dell'avviso (roles-stopped:<progetto>:<da quando>), che devloop notify
-# ripete a ogni intervallo di [notify]; un cambio di stato è un avviso nuovo, subito.
+# supervisore acceso fermo o in anomalia), e tolto quando non c'è più. "da quando" resta quello
+# del cambio di stato degli allarmi: fa la chiave dell'avviso (roles-stopped:<progetto>:<da
+# quando>), che devloop notify ripete a ogni intervallo di [notify]; un cambio di stato è un
+# avviso nuovo, subito.
 # Il file è anche il segno che l'avviso è già in to-operator/: senza il file e senza un cambio
-# degli allarmi (lo stato salvato da un watchdog di prima di #744, con il coordinatore già fermo,
-# o il file tolto a mano) l'avviso non vi è mai arrivato, e operator_file ve lo scrive, una volta.
+# degli allarmi (lo stato salvato da un watchdog di prima di #744, o di prima di #967, quando il
+# supervisore fermo lo si diceva al solo coordinatore, o il file tolto a mano) l'avviso non vi è
+# mai arrivato, e operator_file ve lo scrive, una volta.
 operator_file() {
     local since='' tmp=$STATE/operator.tmp
     if [ -z "$text" ]; then
@@ -562,20 +519,13 @@ if [ "$NEW" = "$OLD" ]; then
 fi
 
 # L'informazione del riposo (#684): nel journal, non un allarme, una volta per ingresso.
-for role in supervisor coordinator; do
-    if [ "$role" = supervisor ]; then
-        key=$SUPERVISOR_KEY why=$SUPERVISOR_WHY name=supervisore
-    else
-        key=$COORDINATOR_KEY why=$COORDINATOR_WHY name=coordinatore
-    fi
-    if [[ $key == riposo@* ]] && [[ " $OLD " != *" $role=$key "* ]]; then
-        say "informazione: $WHO: il $name è $why"
-    fi
-    # Il ruolo spento (#751): un'informazione, una volta finché resta spento.
-    if [ "$key" = spento ] && [[ " $OLD " != *" $role=spento "* ]]; then
-        say "informazione: $WHO: il $name è spento ($why): il watchdog non lo controlla e non gli scrive finché non torna acceso"
-    fi
-done
+if [[ $SUPERVISOR_KEY == riposo@* ]] && [[ " $OLD " != *" supervisor=$SUPERVISOR_KEY "* ]]; then
+    say "informazione: $WHO: il supervisore è $SUPERVISOR_WHY"
+fi
+# Il supervisore spento (#751): un'informazione, una volta finché resta spento.
+if [ "$SUPERVISOR_KEY" = spento ] && [[ " $OLD " != *" supervisor=spento "* ]]; then
+    say "informazione: $WHO: il supervisore è spento ($SUPERVISOR_WHY): il watchdog non lo controlla e non gli scrive finché non torna acceso"
+fi
 # La pausa dell'operatore (#685): un'informazione, una volta per pausa, con il lavoro in attesa.
 if [ -n "$PAUSE" ] && [[ " $OLD " != *" pause=$PAUSE "* ]]; then
     say "informazione: $WHO: in pausa per ordine dell'operatore dal $(utc "$PAUSE"), $(waiting_work); la riprende solo l'operatore (devloop resume)"
@@ -600,33 +550,15 @@ if [ -n "$MAINT" ]; then
     fi
 fi
 
-if [ "$NEW_ALARMS" != "$OLD_ALARMS" ] && [ "$SUPERVISOR_ON$COORDINATOR_ON" != 11 ]; then
-    # Un solo ruolo acceso, o nessuno (#751): l'avviso all'operatore, e il messaggio nella sola
-    # casella del ruolo acceso, per quando riparte.
+if [ "$NEW_ALARMS" != "$OLD_ALARMS" ]; then
+    # Il supervisore fermo o in anomalia: l'avviso all'operatore, e il messaggio nella sua casella,
+    # per quando riparte.
     if [ -n "$text" ]; then
         operator "$text" || exit 1
-        send "to-$ONLY" "$text Vedere il runbook, \"Stopped roles\"." || exit 1
-    else
-        say "$WHO: nessun ruolo acceso è fermo o in anomalia"
+        send to-supervisor "$text Vedere il runbook, \"Stopped roles\"." || exit 1
+    elif [ "$SUPERVISOR_KEY" != spento ]; then
+        say "$WHO: il supervisore non è più fermo né in anomalia"
     fi
-elif [ "$NEW_ALARMS" != "$OLD_ALARMS" ]; then
-    case $sup$coo in
-        10)
-            send to-coordinator "watchdog dei ruoli, $WHO: $(describe supervisore "$SUPERVISOR_STATE" "$SUPERVISOR_WHY"). Vedere il runbook, \"Stopped roles\"." \
-                || exit 1
-            ;;
-        01)
-            send to-supervisor "$text Vedere il runbook, \"Stopped roles\"." || exit 1
-            operator "$text" || exit 1
-            ;;
-        11)
-            operator "$text" || exit 1
-            send to-coordinator "$text" && send to-supervisor "$text" || exit 1
-            ;;
-        *)
-            say "$WHO: supervisore e coordinatore di nuovo attivi"
-            ;;
-    esac
 fi
 operator_file || exit 1
 printf '%s\n' "$NEW" >"$STATE/last.tmp" && mv -f "$STATE/last.tmp" "$STATE/last" \

@@ -213,7 +213,13 @@ file from `key_dir` and revoke the token.
 [documentation map](#documentation-map). Operator overrides go into the
 [local overlay](guide.md#local-config-as-an-overlay), not into this file. A running
 `devloop run` takes a new `max_open_prs`, `max_parked_prs`, `max_review_rounds` or
-`[delegations]` from the next tick; any other key needs a restart
+`[delegations]` from the next tick, and so the operating limits (#980): `agent_timeout_seconds`,
+`test_timeout_seconds`, `agent_command_timeout_seconds`, `agent_stall_seconds`,
+`agent_stall_action`, `conclave_substitute_timeout_seconds`, `max_requested_fix_rounds`,
+`max_actions_per_tick`, `implement_test_retries`, `[ci] grace_minutes` and
+`required_timeout_minutes`, `[pin] restart_max_wait_minutes`, the keys of `[gc]`, `[report]
+interval`, `[notify] interval` and `journal_max_mib`, for the actions that start from that tick:
+an action running keeps the limits it started with. Any other key needs a restart
 ([Changes while the loop runs](guide.md#changes-while-the-loop-runs)).
 `max_requested_fix_rounds` (#536, default 2) is how many review rounds of a PR that answer a
 `/devloop fix` of a trusted user on a head the quorum approved do not count against
@@ -552,7 +558,7 @@ The SHA-256 of the file is part of the [policy version](#review-level-and-policy
 so of every receipt: any change of the file, a comment too, voids the approvals of the open PRs,
 as a change of the configuration does. `devloop run` reads it again before each tick, with the
 other files ([Changes while the loop runs](guide.md#changes-while-the-loop-runs)): a new key of
-it applies at the next start, a file that does not load leaves the previous configuration in
+it applies at the next start, but for the keys read at each tick, a file that does not load leaves the previous configuration in
 use. A file created while the loop runs is read at the next start.
 
 A copy that reads `[prompts]` or `[tests]` from the project file still starts when neither the

@@ -3270,13 +3270,14 @@ so the phone is never a channel of commands.
   Telegram with `sudo -u <devloop user> <launcher> notify --key <role>:<topic> "<message>"`: one
   bot, whose token only devloop's user reads, and the interval and the deduplication of devloop
   (choice N2 (a) of the operator, #593); their sudoers allow `notify` and its arguments.
-- **The watchdog of the roles.** With the coordinator stopped, alone or with the supervisor, the
+- **The watchdog of the roles.** With the supervisor stopped, or at rest with an anomaly, the
   watchdog writes its notice to the operator in `to-operator/` of the mailbox and in its journal,
-  once per change of state (#744). It has no key nor token: a unit of root started after each of
+  once per change of state (#744); since #967 it watches the supervisor alone, the coordinator
+  being retired. It has no key nor token: a unit of root started after each of
   its checks, `devloop-role-watchdog-notify@<project>`, passes the notice to `devloop notify`
   through the devloop command of the host, with a key of its own
   (`roles-stopped:<project>:<since>`), so that the notice comes again at each interval while the
-  coordinator stays stopped. Without `[notify]` that unit writes in its journal that the notice
+  supervisor stays stopped. Without `[notify]` that unit writes in its journal that the notice
   is only in `to-operator/` and in the journal of the watchdog
   ([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo), "Watchdog dei ruoli").
 
@@ -3913,7 +3914,11 @@ devloop --project <project> measure list
   which stays the operator's. The inverse command (`resume`, `role start` or any command that
   removes the stop, `role enable`) closes the record. A key of the overlay changed by hand is
   recorded and closed by hand, with a key of its own, what it is (`--what`) and how it is removed
-  (`--undo`); the procedure of `ops/host/migrate.md` that changes it says so. A record not written
+  (`--undo`); the procedure of `ops/host/migrate.md` that changes it says so. A key of the
+  overlay that `devloop run` reads again at each tick (`agent_timeout_seconds` raised for a
+  while, say, #980) takes effect, and is undone, from the next tick, without a restart; any other
+  key, `[pin] auto` among them, needs one
+  ([Changes while the loop runs](#changes-while-the-loop-runs)). A record not written
   never stops the command: it says how to write it by hand. `measure add` on a measure already
   recorded completes it: the fields given replace the others, and its start stays. A measure
   devloop sees in force shows the start of its state, not the day its record was written.
@@ -4657,9 +4662,10 @@ sudo -u devloop -H tail -f /home/devloop/devloop/.devloop/run.log   # follow the
 - **`[report] issue`.** With it in the overlay the loop keeps the
   [daily summary](#daily-summary) on that issue, at most every `[report] interval` minutes;
   without it the loop publishes no summary.
-- **Limits.** A new `max_open_prs`, `max_parked_prs`, `max_review_rounds` or `[delegations]` in
-  the overlay takes effect at the next tick, without a stop; any other key needs a restart
-  ([Changes while the loop runs](#changes-while-the-loop-runs)).
+- **Limits.** A new `max_open_prs`, `max_parked_prs`, `max_review_rounds`, `[delegations]` or
+  operating limit (the times of the turns and of the tests, `agent_timeout_seconds` among them,
+  #980) in the overlay takes effect at the next tick, without a stop; any other key needs a
+  restart ([Changes while the loop runs](#changes-while-the-loop-runs)).
 
 A systemd unit does the same with restarts on a crash: see [Continuous loop](#continuous-loop).
 
@@ -5089,10 +5095,33 @@ keys take effect without a restart:
   [Delegated merge](#delegated-merge)). A temporary capacity limit of the
   supervisor is not a change of the configuration: it applies over the configured value of
   `max_open_prs` or `max_parked_prs` until it expires.
+- The operating limits (#980):
+  - the times of the turns and of the tests: `agent_timeout_seconds`, `test_timeout_seconds`,
+    `agent_command_timeout_seconds`, `agent_stall_seconds`, `agent_stall_action`,
+    `conclave_substitute_timeout_seconds`;
+  - the limits of attempts and of actions: `max_requested_fix_rounds`, `max_actions_per_tick`,
+    `implement_test_retries`;
+  - the wait for the CI: `[ci] grace_minutes` and `required_timeout_minutes`;
+  - the wait for the restart of the pin: `[pin] restart_max_wait_minutes`, the only key of `[pin]`
+    (of `devloop/config.toml`: the overlay sets only `[pin] auto`);
+  - the cleanup and the rhythms: the keys of `[gc]`, `[report] interval`, `[notify] interval`,
+    `journal_max_mib`.
 
-**Every other key needs a restart**, including the merge modes (`[merge]`), `[pin]`, the roles,
-`trusted_users`, the agents, the identities (`[apps]`), `state_dir`, `max_parallel_actions` and
-the other limits. When one of them changes, the log says
+  A new value holds for the actions that start from the next tick, with a line
+  `config: <key> <old> -> <new> from this tick` in the log (`config: <table>.<key> …` for a key
+  of a table). An action already running keeps the limits it started with: a turn running keeps
+  its `agent_timeout_seconds` and its stall check to its end, and in continuous mode
+  (`max_parallel_actions` above 1) an action keeps all of these values, for its next turns and
+  test runs too, the parallel reviews it starts included. The limits of #278 above are not held:
+  a running action reads them as the current tick does, so a delegation turned off is revoked
+  for it too. The stop of the service waits for the turns within the limit each started
+  with ([The stop waits for the turns running](#continuous-loop)).
+
+**Every other key needs a restart**, including the merge modes (`[merge]`), `[pin] auto` and
+`[pin] paths`, the roles, `trusted_users`, the trust, the agents and the models, the reviewers and
+the implementers, the identities (`[apps]`), `state_dir`, the commands and the levels of the
+tests, `[budget]`, `max_parallel_actions`, the issues of `[run]`, `[report]` and `[direction]`,
+`[ci] final_workflow` and the channel of `[notify]`. When one of them changes, the log says
 `config: <keys> changed: the change applies only after a restart, the running values stay in use`,
 and the loop keeps the value it started with until it is
 [stopped and started again](#starting-and-stopping-the-loop) (a
