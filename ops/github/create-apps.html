@@ -21,7 +21,7 @@ td, th { border: 1px solid #ccc; padding: .2rem .5rem; text-align: left; vertica
 ops/github/create-apps.html (#643): la pagina generica delle GitHub App di devloop. È statica e
 non ha bisogno dell'host: si apre nel browser del computer dell'operatore, con la sessione GitHub
 del proprietario del repository, e compone nel browser i manifest di ops/github/apps/<ruolo>.json,
-che contiene qui sotto (tests/test_ops.py verifica che siano uguali ai file). Non chiama GitHub,
+che contiene qui sotto (tests/test_ops_files.py verifica che siano uguali ai file). Non chiama GitHub,
 non legge credenziali e non usa altri file: ogni pulsante invia a GitHub il manifest di un'app
 (flusso "manifest"). Lo scambio del `code` resta sull'host, dove va la chiave privata
 (ops/README.md, "2. GitHub App"). ops/github/create-apps.sh genera dai parametri una pagina con gli

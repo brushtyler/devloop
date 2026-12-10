@@ -59,6 +59,21 @@ qualified modules (`python3 -m unittest tests.test_devloop tests.test_devloop_bo
 `tests/test_test_imports.py` fails when a file of `tests/` has a `# noqa` for E402, or adds to
 `sys.path` outside those two files (#960).
 
+### The tests of `ops/`
+
+`tests/test_ops.py` is being split by topic into modules `tests/test_ops_*.py`, each under
+3 minutes when run alone (#977). The constants, the functions and the base class `OpsTestCase`
+they share are in `tests/helpers/ops.py`. devloop runs every `tests/test_ops*.py` module locally
+for a change under `ops/` or `docs/devloop/roles/` (`[tests.dir_modules]`); by hand, run the one
+of the part you changed:
+
+| Module | What of `ops/` it covers | Run it for a change to |
+|---|---|---|
+| `tests/test_ops.py` | What is not split yet: the scripts of `ops/host/` with `--dry-run`, `check-host.sh`, the wake-up, sentinel, watchdog and mailbox of the roles, `start-role.sh`, the sections of `ops/host/migrate.md` and the runbooks of the roles | Any file of `ops/` or `docs/devloop/roles/` the modules below do not cover |
+| `tests/test_ops_files.py` | The layout of `ops/` (files, `bash -n`, no secrets), the manifests of `ops/github/apps/` and `ops/github/create-apps.html`, the declarative files (units, sudoers, templates), `put_file` and `put_shared_template` of `ops/lib.sh`, the versions of the files shared by the projects of the host, `ops/host/clean-agent-tmp.sh` and the fakes of the host of `OpsTestCase` | A file added to or removed from `ops/`, a manifest, a unit or template, `ops/lib.sh`, `ops/host/clean-agent-tmp.sh`, `tests/helpers/ops.py` |
+| `tests/test_ops_apply_params.py` | The install record of `ops/lib.sh` and `ops/host/apply-params.sh` (#740) | `ops/host/apply-params.sh`, the setup scripts that record what they install |
+| `tests/test_ops_inventory.py` | That `tests/test_ops.py` and the modules split from it define exactly the test methods of `tests/fixtures/ops-tests-inventory.txt`, those of `tests/test_ops.py` before the split: a method moved to another class or module is the same, one removed, renamed or added fails it | Any change to those modules |
+
 ### The engine is not on `main`
 
 The engine's checks (the isolated recovery gate, the Docker smoke tests, the test of the writer

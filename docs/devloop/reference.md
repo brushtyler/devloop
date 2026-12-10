@@ -845,7 +845,7 @@ worktree, are:
   and `test_impact*.py`);
 - for any file under a directory of `[tests.dir_modules]`, the modules whose name starts with its
   prefix (with this repository's, any file under `devloop/` selects `tests/test_devloop*.py`, and any file
-  under `ops/` or `docs/devloop/roles/` selects `tests/test_ops.py`, which checks them too).
+  under `ops/` or `docs/devloop/roles/` selects `tests/test_ops*.py`, which check them too).
 
 When no module is pertinent, for example when only documentation changed, and with `"none"`,
 no test runs locally and the PR goes on to the CI. `implement_test_retries` applies to the tests
