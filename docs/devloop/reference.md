@@ -3748,7 +3748,8 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   `stalled_command` of a stalled one.
 - A PR: `number`, `issue`, `title`, `head_sha`, `labels` (its `agent:*` labels, sorted),
   `rounds` (`counted` against `limit`, `max_review_rounds` plus the `granted` rounds, and
-  `not_counted`, as in the text), `ci` (`pass`, `fail`, `pending`, `none`), `merge_state`
+  `not_counted`, as in the text, or `null` for an escalated PR whose thread could not be read),
+  `ci` (`pass`, `fail`, `pending`, `none`), `merge_state`
   (`clean`, `conflict`, `unknown`) and `parked` (it counts against `max_parked_prs`).
 - A ready issue: `position`, `number`, `title`, `priority` (`high`, `normal`, `low`),
   `ready_at` and `labeled_by` (the latest `agent:ready`), `blocked_by` and `cycle` (references
@@ -3762,7 +3763,10 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   item there, read as the dispatcher reads it to answer a command there) and its `event`, and
   the state of resumption it recorded: `step`, `resume` (the label a PR resumes from) and `head`.
 - The codes of the diagnostics: `activity_unreadable` (the record of the actions) and
-  `escalation_unreadable` (the thread of an escalated item: its fields are `null`).
+  `escalation_unreadable` (the thread of an escalated item, wherever it is read, by the
+  snapshot too: its fields are `null`, the `rounds` of such a PR too, and `next` lists no
+  action on it, since nothing is deduced from a thread not read). Each diagnostic is in the
+  object and on stderr too, as a line `devloop: status --json: <code>: <message>`.
 
 **Values.** The codes (labels, classes, states, kinds of action) are devloop's, never
 translated, whatever the `language` of the project. A value devloop does not have is `null`,
@@ -3773,7 +3777,8 @@ an escalation without a class is critical, as for the dispatcher.
 **Errors.** With exit code 0, stdout holds exactly one object. When the reading fails (an
 invalid configuration, GitHub or git that cannot be read for the snapshot), stdout stays
 empty, the message goes on stderr and the exit code is 1. A part that can be missing without
-the rest (the record of the actions, the thread of an escalation) is a diagnostic instead.
+the rest (the record of the actions, the thread of an escalation) is a diagnostic instead; the
+thread of any other item that cannot be read fails the reading.
 
 **Compatibility.** Within one `schema_version`, a change only adds: new keys, new codes of a
 diagnostic, new states or values of a code. A reader ignores the keys it does not know and

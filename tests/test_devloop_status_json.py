@@ -131,16 +131,60 @@ class SchemaTests(StatusCase):
                                         'origin_class')))
         self.assertTrue(found[6]['critical'])
 
+    def broken(self, read, *numbers):
+        """``read`` of the fake, failing for ``numbers``: the snapshot reads those threads too."""
+        real = getattr(self.gh, read)
+
+        def thread(number, *args, **kwargs):
+            if number in numbers:
+                raise GitHubError('HTTP 502')
+            return real(number, *args, **kwargs)
+        return mock.patch.object(self.gh, read, side_effect=thread)
+
     def test_an_unreadable_thread_is_a_diagnostic_not_a_failure(self):
-        d = self.make({7: ({OPERATOR}, [])})
-        snap = d.snapshot()  # the thread fails only when the status reads its escalation
-        with mock.patch.object(d, 'snapshot', return_value=snap), \
-                mock.patch.object(self.gh, 'issue_comments', side_effect=GitHubError('HTTP 502')):
+        # The real snapshot, which reads the thread of the escalation itself (#956).
+        d = self.make({7: ({OPERATOR}, []), 1: ({READY}, [added(READY, 1)])})
+        with self.broken('issue_comments', 7):
             data = self.collect(d)
         self.assertEqual(data['diagnostics'], [{'code': 'escalation_unreadable',
                                                 'message': '#7: HTTP 502'}])
-        self.assertIsNone(data['escalations'][0]['class'])
+        [entry] = data['escalations']
+        self.assertEqual((entry['number'], entry['class'], entry['record'], entry['step']),
+                         (7, None, None, None))
         self.assertIn(data['diagnostics'][0]['code'], statusjson.DIAGNOSTIC_CODES)
+        # The rest of the status stays, and nothing is planned on #7.
+        self.assertEqual([q['number'] for q in data['queue']], [1])
+        self.assertEqual([(a['kind'], a['number']) for a in data['next']], [('implement', 1)])
+
+    def test_an_unreadable_thread_of_an_escalated_pr(self):
+        # ``status_reviews`` reads the thread of a PR waiting for the operator: its rounds are
+        # unknown, null, never 0.
+        d = self.make()
+        self.gh.open = [{'number': 100, 'title': 't',
+                         'body': markdown.publishable('Why.', 'pr', META),
+                         'labels': [{'name': OPERATOR}], 'headRefName': 'agent/issue-7',
+                         'headRefOid': SHA1, 'author': {'login': 'brushtyler'},
+                         'isCrossRepository': False, 'mergeable': 'MERGEABLE',
+                         'mergeStateStatus': 'CLEAN'}]
+        self.assertEqual(self.collect(d)['prs'][0]['rounds']['counted'], 0)  # readable
+        with self.broken('pr_comments', 100):
+            data = self.collect(d)
+        self.assertEqual(data['diagnostics'], [{'code': 'escalation_unreadable',
+                                                'message': '#100: HTTP 502'}])
+        [pr] = data['prs']
+        self.assertIsNone(pr['rounds'])
+        [entry] = data['escalations']
+        self.assertEqual((entry['item'], entry['number'], entry['class'], entry['critical']),
+                         ('pr', 100, None, True))
+        self.assertIs(d.gh, self.gh)  # the dispatcher reads GitHub as before
+
+    def test_an_unreadable_thread_of_another_item_fails_the_command(self):
+        # Only the thread of an escalation may be missing: a ready issue's makes the status
+        # fail, as the text one does.
+        d = self.make({1: ({READY}, [added(READY, 1)])})
+        with self.broken('issue_comments', 1), self.assertRaises(GitHubError):
+            statusjson.collect(CFG, self.state, d, now=NOW)
+        self.assertIs(d.gh, self.gh)
 
 
 class ActivityTests(unittest.TestCase):
@@ -257,6 +301,16 @@ class CliTests(StatusCase):
         self.assertIn('a line of the log', err)
         self.assertIn('a print of the dispatcher', err)
         self.assertNotIn('a line of the log', out)
+
+    def test_a_diagnostic_is_in_the_object_and_on_stderr(self):
+        d = self.make()
+        (self.state / activity.FILE).write_text('{', encoding='utf-8')
+        out, err, code = self.run_cli(d)
+        self.assertIsNone(code)
+        self.assertEqual(out.count('\n'), 1, out)
+        [found] = json.loads(out)['diagnostics']
+        self.assertEqual(found['code'], 'activity_unreadable')
+        self.assertIn(f'devloop: status --json: activity_unreadable: {found["message"]}', err)
 
     def test_a_failure_writes_nothing_on_stdout(self):
         out, err, code = self.run_cli(build_error=ConfigError('bad key'))

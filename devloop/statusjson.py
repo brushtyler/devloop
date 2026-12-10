@@ -144,11 +144,14 @@ def queue_entry(position, issue):
 
 
 def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diagnostics,
-          now):
+          now, unreadable=()):
     """The object of schema v1 from what ``devloop status`` reads: ``snap`` and the ``reviews``
     of its PRs by number, the configuration it ``planned`` with, the next ``actions``,
     ``activity_part`` (``activity_section``), the ``escalations`` (``escalation``), the
-    ``diagnostics`` and ``now`` (epoch)."""
+    ``diagnostics`` and ``now`` (epoch). ``unreadable``: the escalated items whose thread could
+    not be read; nothing is deduced from it, so a PR among them has ``rounds`` ``null`` and no
+    next action on one of them is listed."""
+    unreadable = set(unreadable)
     working, held = pr_counts(snap, planned)
     return {
         'schema_version': SCHEMA_VERSION,
@@ -156,7 +159,8 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
         'project': {'repo': cfg.repo, 'base_branch': cfg.base_branch,
                     'merge_mode': cfg.merge.mode, 'language': cfg.language},
         'activity': activity_part,
-        'prs': [pr_entry(pr, cfg, reviews.get(pr.number))
+        'prs': [dict(pr_entry(pr, cfg, reviews.get(pr.number)), rounds=None)
+                if pr.number in unreadable else pr_entry(pr, cfg, reviews.get(pr.number))
                 for pr in sorted(snap.prs, key=lambda p: p.number)],
         'issues': [{'number': n, 'state': 'working'} for n in sorted(set(snap.working_issues))],
         'queue': [queue_entry(position, issue) for position, issue
@@ -165,7 +169,7 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
         'capacity': {'open_prs': working, 'max_open_prs': planned.max_open_prs,
                      'parked_prs': held, 'max_parked_prs': planned.max_parked_prs},
         'next': [{'kind': a.kind, 'number': a.number, 'reason': _text(a.reason)}
-                 for a in actions],
+                 for a in actions if a.number not in unreadable],
         'diagnostics': list(diagnostics)}
 
 
@@ -179,18 +183,37 @@ def _record(dispatcher, comments, to_operator):
     return ('notice', found[-1][1], None) if found else (None, {}, None)
 
 
-def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
-            held=activity.lock_held):
-    """The object of schema v1, read as ``devloop status`` reads its text: nothing is written,
-    no command is answered. A comment thread of an escalated item that cannot be read leaves
-    its record ``null``, with a diagnostic; any other failure to read GitHub is the caller's
-    (the command fails, nothing on stdout)."""
-    now = time.time() if now is None else now
-    activity_part, diagnostics = activity_section(state, alive=alive, held=held)
-    snap = dispatcher.snapshot()
-    reviews = {pr.number: dispatcher.status_reviews(pr) for pr in snap.prs}
-    planned = dispatcher._capacity(dry_run=True)
-    actions = plan(snap, planned)
+class _Threads:
+    """``dispatcher.gh`` while the status is read (#956): a read of a comment thread
+    (``THREAD_READS``) that fails gives an empty thread, and its error is kept in ``failed``
+    by number, for ``collect`` to tell an escalated item from any other. Every other read is
+    that of ``gh``."""
+
+    THREAD_READS = ('issue_comments', 'pr_comments', 'pr_reviews')
+
+    def __init__(self, gh):
+        self.gh = gh
+        self.failed = {}
+
+    def __getattr__(self, name):
+        read = getattr(self.gh, name)
+        if name not in self.THREAD_READS:
+            return read
+
+        def thread(number, *args, **kwargs):
+            if number in self.failed:
+                return []
+            try:
+                return read(number, *args, **kwargs)
+            except GitHubError as exc:
+                self.failed[number] = exc
+                return []
+        return thread
+
+
+def _escalated(cfg, dispatcher, snap):
+    """The items in escalation, ``(kind, number, labels)``: the PRs of ``snap`` and the issues
+    with ``agent:needs-operator`` (under both its names) or ``agent:needs-supervisor``."""
     lb = cfg.labels
     waiting = lb.operator() | {lb.needs_supervisor}
     items = [('pr', pr.number, set(pr.labels)) for pr in snap.prs if pr.labels & waiting]
@@ -202,17 +225,45 @@ def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
             seen.add(raw['number'])
             names = {l['name'] if isinstance(l, dict) else l for l in raw.get('labels') or ()}
             items.append(('issue', raw['number'], names | {label}))
+    return items
+
+
+def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
+            held=activity.lock_held):
+    """The object of schema v1, read as ``devloop status`` reads its text: nothing is written,
+    no command is answered. A comment thread of an escalated item that cannot be read, by the
+    snapshot, by ``status_reviews`` or here, leaves its record ``null``, with a diagnostic,
+    and nothing is deduced from it (``build``, ``unreadable``). The thread of any other item
+    that cannot be read, and any other failure to read GitHub, are the caller's (the command
+    fails, nothing on stdout)."""
+    now = time.time() if now is None else now
+    activity_part, diagnostics = activity_section(state, alive=alive, held=held)
+    threads = _Threads(dispatcher.gh)
+    dispatcher.gh = threads
+    try:
+        snap = dispatcher.snapshot()
+        reviews = {pr.number: dispatcher.status_reviews(pr) for pr in snap.prs}
+        planned = dispatcher._capacity(dry_run=True)
+        actions = plan(snap, planned)
+        items = _escalated(cfg, dispatcher, snap)
+        comments = {number: (threads.pr_comments(number) if kind == 'pr'
+                             else threads.issue_comments(number))
+                    for kind, number, _ in items}
+    finally:
+        dispatcher.gh = threads.gh
+    escalated = {number for _, number, _ in items}
+    for number, exc in threads.failed.items():
+        if number not in escalated:
+            raise exc
     escalations = []
     for kind, number, labels in items:
-        to_operator = bool(labels & lb.operator())
-        try:
-            comments = (dispatcher.gh.pr_comments(number) if kind == 'pr'
-                        else dispatcher.gh.issue_comments(number))
-        except GitHubError as exc:
-            diagnostics.append(diagnostic(ESCALATION_UNREADABLE, f'#{number}: {exc}'))
+        if number in threads.failed:
+            diagnostics.append(diagnostic(ESCALATION_UNREADABLE,
+                                          f'#{number}: {threads.failed[number]}'))
             escalations.append(escalation(kind, number, labels, cfg))
             continue
-        record_kind, record, origin = _record(dispatcher, comments, to_operator)
+        to_operator = bool(labels & cfg.labels.operator())
+        record_kind, record, origin = _record(dispatcher, comments[number], to_operator)
         escalations.append(escalation(kind, number, labels, cfg, record_kind, record, origin))
     return build(cfg, snap, reviews, planned, actions, activity_part, escalations, diagnostics,
-                 now)
+                 now, unreadable=threads.failed)

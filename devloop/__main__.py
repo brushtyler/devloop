@@ -1628,8 +1628,8 @@ def stdout_to_stderr():
 
 def run_status_json(args):
     """``devloop status --json`` (#956): one JSON object of schema v1 on stdout, everything
-    else on stderr. On a failure nothing goes on stdout: the message goes on stderr and the
-    exit code is 1."""
+    else on stderr, each diagnostic of the object among it, ``<code>: <message>``. On a
+    failure nothing goes on stdout: the message goes on stderr and the exit code is 1."""
     with stdout_to_stderr():
         try:
             cfg, state, dispatcher = build(args)
@@ -1639,6 +1639,9 @@ def run_status_json(args):
             data = statusjson.collect(cfg, state, dispatcher)
         except (GitHubError, WorkspaceError, OSError) as exc:
             sys.exit(f'devloop: status --json: {exc}')
+        for found in data['diagnostics']:  # in the object, and on stderr for a person
+            print(f'devloop: status --json: {found["code"]}: {found["message"]}',
+                  file=sys.stderr)
         text = json.dumps(data, ensure_ascii=False)
     sys.stdout.write(text + '\n')
     sys.stdout.flush()
