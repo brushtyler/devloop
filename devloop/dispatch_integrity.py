@@ -44,15 +44,18 @@ def _kept(closures):
             and (c.get('status') == 'withdrawn' or c.get('by') == OPERATOR)}
 
 
-def covered_fingerprints(reviews, closures):
+def covered_fingerprints(reviews, closures, reduced=False):
     """The fingerprints of the hits the integrity findings of ``reviews`` already cover: those
     still open, those withdrawn, and those the operator closed. One closed ``resolved`` by the
     check covers nothing: when the hit comes back, it is a new finding. One withdrawn, or
     closed by the operator, with the lines it removes covers those lines (``covered_removals``),
-    not its fingerprint, which does not tell them apart (#986)."""
+    not its fingerprint, which does not tell them apart (#986). Of a hit ``reduced`` to the
+    lines left beyond them (``uncovered``), only those still open: its count is the number of
+    those lines, not the balance of its file, and the balance a closed finding without lines
+    recorded would cover it by chance."""
     opened = integrity_findings(reviews)
     still_open = {f['key'] for f in open_findings(reviews, closures)}
-    kept = _kept(closures)
+    kept = set() if reduced else _kept(closures)
     return {f.get('fingerprint') for key, f in opened.items()
             if key in still_open or key in kept and not isinstance(f.get('removed'), list)}
 
@@ -74,9 +77,10 @@ def covered_removals(reviews, closures):
 def uncovered(hits, covered):
     """``hits`` without the lines of the base ``covered`` (``covered_removals``) already covers
     (#986): a hit that counts whose lines are all covered is gone, one with more lines is a hit
-    of those lines only (``integrity.beyond``)."""
-    reduced = (beyond(hit, covered.get((hit.rule, hit.path), ())) for hit in hits)
-    return [hit for hit in reduced if hit is not None]
+    of those lines only (``integrity.beyond``). Returns ``(hit, reduced)`` pairs, ``reduced``
+    True for a hit of the lines left only (``covered_fingerprints``)."""
+    pairs = ((hit, beyond(hit, covered.get((hit.rule, hit.path), ()))) for hit in hits)
+    return [(left, left is not hit) for hit, left in pairs if left is not None]
 
 
 def open_integrity(reviews, closures):
@@ -112,7 +116,8 @@ class IntegrityMixin:
         bases = {path: self.ws.diff_texts(receipt['base'], receipt['head'], path)[0]
                  for path in {hit.path for hit in hits if hit.removed}}
         hits = [identify(hit, bases[hit.path]) if hit.removed else hit for hit in hits]
-        hits = uncovered(hits, covered_removals(pr.reviews, pr.closures))
+        pairs = uncovered(hits, covered_removals(pr.reviews, pr.closures))
+        hits = [hit for hit, _ in pairs]
         present = {hit.fingerprint for hit in hits}
         author = self._app_login(DISPATCHER) or 'devloop dispatcher'
         resolved = [{'key': f['key'], 'status': 'resolved', 'by': INTEGRITY, 'author': author,
@@ -122,8 +127,9 @@ class IntegrityMixin:
         if resolved:
             self._publish_closures(pr, resolved)
             self.log(f'  integrity: {len(resolved)} findings resolved on {pr.head_sha[:12]}')
-        covered = covered_fingerprints(pr.reviews, pr.closures)
-        new = [hit for hit in hits if hit.fingerprint not in covered]
+        covered = {reduced: covered_fingerprints(pr.reviews, pr.closures, reduced)
+                   for reduced in (False, True)}
+        new = [hit for hit, reduced in pairs if hit.fingerprint not in covered[reduced]]
         if not new:
             return None
         record = integrity_review(hits=new, previous_open=open_findings(pr.reviews, pr.closures),

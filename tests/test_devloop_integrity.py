@@ -707,6 +707,42 @@ class DispatcherTests(Flow, unittest.TestCase):
         pr_.reviews = pr_.reviews + [new]
         self.assertIsNone(self.d._integrity_check(pr_, receipt, 4, 5, 'pass'))
 
+    def test_a_reduced_hit_is_not_covered_by_the_fingerprint_of_a_finding_without_lines(self):
+        """#986: a hit reduced to the lines left beyond a withdrawal counts those lines only;
+        its fingerprint is never covered by the balance of a withdrawn finding without lines
+        (written before #986, or without them for a base that could not be read). One is
+        withdrawn with a balance of 1, another with its two lines; the third assertion removed
+        is a new finding of that line only, as on ``main`` it was one of the balance."""
+        removed = ['        self.assertTrue(ok)', '        self.assertEqual(x, 1)',
+                   '        self.assertIn(y, z)']
+        base = '\n'.join([''] * 8 + removed)
+        with mock.patch.object(FakeWS, 'merge_base_texts', {'tests/test_a.py': base}):
+            self.withdrawn_round(file_diff('tests/test_a.py', removed=removed[:2], old=9))
+        pr_ = self.d.snapshot().prs[0]
+        old = integrity.Hit('assertions_removed', 'tests/test_a.py', 9, '', 1)
+        (record,) = [r for r in pr_.reviews if r.get('reviewer') == 'integrity']
+        (withdrawn,) = record['blocking_findings']
+        legacy = {k: v for k, v in withdrawn.items() if k != 'removed'}
+        legacy.update(key='1/integrity/R1-2', fingerprint=old.fingerprint)
+        record['blocking_findings'].append(legacy)
+        self.assertIn('1/integrity/R1-2', review.integrity_findings(pr_.reviews))
+        pr_.closures = pr_.closures + [{'key': '1/integrity/R1-2', 'status': 'withdrawn',
+                                        'by': 'integrity', 'author': REV, 'reason': 'r',
+                                        'head_sha': SHA1}]
+        self.ws.merge_base_texts = {'tests/test_a.py': base}
+        self.ws.integrity_text = file_diff('tests/test_a.py', removed=removed, old=9)
+        receipt = {'base': 'b', 'head': SHA1}
+        record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+        self.assertIsNotNone(record)
+        (finding_,) = record['blocking_findings']
+        self.assertEqual((finding_['key'], finding_['rule'], finding_['line']),
+                         ('3/integrity/R3-1', 'assertions_removed', 11))
+        self.assertEqual(finding_['fingerprint'], old.fingerprint)
+        # An unreduced hit is still covered by the fingerprint of the finding without lines.
+        self.ws.merge_base_texts = {}
+        self.ws.integrity_text = file_diff('tests/test_a.py', removed=removed[:1], old=9)
+        self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
+
     def test_a_withdrawn_finding_stays_withdrawn_on_a_commit_of_the_documentation(self):
         """#986: the finding of the assertions removed is withdrawn with a citation; the fix
         commit then changes only the documentation, and the assertions of a test of the

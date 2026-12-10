@@ -598,9 +598,12 @@ The check runs again on each new head, against the base of the PR, and a finding
   the same finding, and one more line with the same text is a new one.
 
 A round whose hits are all covered by withdrawn findings is not opened, so it does not count
-against `max_review_rounds`. A finding withdrawn before #986 does not record its lines: it covers
-its hit only while the net count of the file stays the same, and a different count is a new
-finding, which records them.
+against `max_review_rounds`. A finding withdrawn before #986 does not record its lines (nor
+does one whose file at the merge base could not be read, or whose round was too long for a
+comment with them): it covers its hit only while the net count of the file stays the same, and
+a different count is a new finding, which records them. Its count never covers the new finding
+of the lines left beyond those another withdrawal covers: that count is the number of those
+lines, not the balance of the file.
 
 ### Open PR limits
 
