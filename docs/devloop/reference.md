@@ -3764,6 +3764,9 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `budget` | the budget of the stories in progress (#998): `enabled` (`[budget] enabled`), `stories` and `no_story`, below |
 | `runtime_defaults` | the [runtime default](#the-runtime-default-of-the-project) of each role (#1002): `enabled` (`[report] issue` is set: without it no runtime default applies), `implementer` and `reviewers`, below |
 | `choices` | the [choices of the agents](#implementer-and-reviewers-in-devloop-status) (#1002): `issues` (each ready issue, in start order), `prs` (each open devloop PR), `others` and `missing_labels`, below |
+| `direction` | the [direction of the project](guide.md#project-direction) (#1005): `issue`, `in_force` and `ignored`, below |
+| `notify` | how the operator is warned (#1005): `backend` and `interval` of the [channel of the notices](guide.md#notices-to-the-operator), both `null` without `[notify]`, and `operator_mentions`, the logins the requests for a decision mention (an empty list without any) |
+| `tracking` | the label of the tracking issues in use (#1005): `label`, `label_exists`, `issues` and `not_configured`, below |
 
 - An action: `state` (`running`, `stalled`, or `interrupted` when no live dispatcher holds the
   lock), `kind`, `number`, `agent`, `fallback_model`, `started_at`, and `stalled_since` and
@@ -3846,6 +3849,17 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 - `choices.others` (#1002): the open issues other than the ready ones whose choice in effect
   names an agent no longer admitted, `{number, unconfigured}`; `choices.missing_labels`: the
   labels of the admitted agents the repository lacks.
+- `direction` (#1005): `issue`, the one of `[direction] issue` (`null` without it);
+  `in_force`, the direction in force, or `null` without one: the `author` of its comment,
+  `created_at`, `edited_at` (`null` when the comment was not edited) and its `url`;
+  `ignored`, the comments of trusted users after it that look like a direction without
+  starting with the line `## Direzione`, not used, each with `author`, `created_at` and `url`.
+- `tracking` (#1005): `label`, `tracking:attiva`; `label_exists`, whether the repository has
+  it; `issues`, each tracking issue the configuration names (`[report] issue`,
+  `[run].alert_issue`, `[direction] issue`), once, with its `number`, the `keys` that name it
+  and `labelled`, whether it has the label (false for each when the repository lacks it); `not_configured`, the issues and PRs
+  with the label that no key names. When the label could not be read, `label_exists` and each
+  `labelled` are `null` and `not_configured` is empty.
 - The codes of the diagnostics: `activity_unreadable` (the record of the actions),
   `escalation_unreadable` (the thread of an escalated item, wherever it is read, by the
   snapshot too: its fields are `null`, the `rounds` of such a PR too, and `next` lists no
@@ -3856,9 +3870,12 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
   journal: `stories` and `no_story` are empty) and, with #1002,
   `runtime_defaults_unreadable` (the state of the runtime defaults: the configured defaults
   hold) and `agent_labels_unreadable` (the labels of the repository or the open issues:
-  `others` and `missing_labels` are empty). Each diagnostic is in the object and on
-  stderr too, as a line `devloop: status --json: <code>: <message>`; that of #998 and #1002 is
-  the line `devloop status` prints for it.
+  `others` and `missing_labels` are empty) and, with #1005, `direction_unreadable` (the
+  comments of the issue of the direction: `in_force` is `null`, `ignored` empty) and
+  `tracking_unreadable` (the labels of the repository or the issues with the label). Each
+  diagnostic is in the object and on stderr too, as a line
+  `devloop: status --json: <code>: <message>`; that of #998, #1002 and #1005 is the line
+  `devloop status` prints for it.
 
 **Values.** The codes (labels, classes, states, kinds of action) are devloop's, never
 translated, whatever the `language` of the project. A value devloop does not have is `null`,
@@ -3880,9 +3897,11 @@ is a change of ADR 0013. #998 added `pin`, `unavailable_models`, `measures` and 
 three codes of diagnostic to v1, with only added keys; `tests/test_devloop_status_json.py`
 checks that a reader of the v1 of #956 still reads the object, and that each line of those
 sections of the text of `devloop status` has its field. #1002 added `runtime_defaults` and
-`choices` and two codes of diagnostic, with only added keys, under the same checks. The
-remaining diagnostics (direction, notifications, tracking, admitted commands, transition of the
-labels, findings of integrity) come later in the same schema (#1005), with only added keys.
+`choices` and two codes of diagnostic, with only added keys, under the same checks. #1005
+added `direction`, `notify` and `tracking` and two codes of diagnostic, with only added keys,
+under the same checks. The remaining diagnostics (admitted commands, transition of the labels,
+findings of integrity), with the comparison of every section of the text, come later in the
+same schema (#1012), with only added keys.
 
 ### Escalation classes as a contract
 
