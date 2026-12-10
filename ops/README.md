@@ -159,21 +159,21 @@ sorveglia ciascuno e cosa fa all'avvio:
   GitHub, nel diario del progetto (#76 per devloop) e nelle issue, mai in un file locale;
 - **la casella**, per gli avvisi rapidi, sempre disponibile anche senza GitHub:
   `COORDINATION_DIR` (`/var/lib/devloop-coordination`; con `PROJECT`,
-  `/var/lib/devloop-coordination-<progetto>`), con `to-coordinator/`, `to-supervisor/` e
-  `to-operator/` (#663), ciascuna
-  con `done/`, tutte `root:devloop-roles` (`COORDINATION_GROUP`; con `PROJECT`,
+  `/var/lib/devloop-coordination-<progetto>`), con `to-supervisor/` e `to-operator/` (#663),
+  ciascuna con `done/`, tutte `root:devloop-roles` (`COORDINATION_GROUP`; con `PROJECT`,
   `devloop-roles-<progetto>`) 2770; `COORDINATION_DIR` stessa è 3770, con lo sticky bit (#685).
-  Nel gruppo ci sono solo il supervisore e il coordinatore del
-  progetto, non `devloop` né `devloop-agent` né i ruoli di altri progetti. Un file per messaggio, con un
+  `to-coordinator/` del coordinatore ritirato non c'è più: `mailbox.sh` la rifiuta, e i setup non
+  la creano (#994, [host/migrate.md](host/migrate.md#la-casella-del-coordinatore-tolta-994)).
+  Nel gruppo c'è solo il supervisore del progetto, non `devloop` né `devloop-agent` né i ruoli di altri progetti. Un file per messaggio, con un
   nome univoco (data e ora UTC più un suffisso casuale), pubblicato con una rinomina atomica da
   un file temporaneo che comincia con `.`; il destinatario lo legge, poi lo sposta in `done/` o
   lo rimuove. La casella serve solo per gli avvisi, non per lo stato. Lo script delle caselle
   `ops/host/mailbox.sh` (#707), nelle copie di root dei ruoli accanto a `role-wait.sh`, fa tutto
-  questo: `send --to supervisor|coordinator|operator` pubblica, con una riga di testa con chi
+  questo: `send --to supervisor|operator` pubblica, con una riga di testa con chi
   scrive e il progetto, e rifiuta un testo con un token o una chiave; `list`, `show <id>` e
   `done <id>` sono dei ruoli, sulla propria casella (`show` non sposta: «leggi, agisci, poi
   sposta»), e dicono il proprietario del file, cioè chi l'ha scritto davvero; `prune`, come root,
-  toglie dalle `done/` delle tre caselle i messaggi più vecchi di `MAILBOX_DONE_DAYS` giorni (30),
+  toglie dalle `done/` delle due caselle i messaggi più vecchi di `MAILBOX_DONE_DAYS` giorni (30),
   con il timer `devloop-mailbox-prune@<progetto>`, una volta al giorno, che installa
   `setup-supervisor.sh` e `check-host.sh` verifica. Su un host con i ruoli già installati lo si aggiunge come in
   [host/migrate.md](host/migrate.md#script-delle-caselle-e-pulizia-di-done-707);
@@ -911,7 +911,7 @@ progetto ha anche il nome del servizio (`SERVICE_NAME`), la casella fra i ruoli
 (`COORDINATION_DIR`), lo state_dir con il lock dei pin (`STATE_PATH`), la durata della
 manutenzione (`MAINTENANCE_TIMEOUT`) e l'attesa delle conferme dei ruoli
 (`MAINTENANCE_ACK_TIMEOUT`), e per i ruoli spenti (`pause --roles-off`, #748) gli utenti dei ruoli
-(`SUPERVISOR_USER`, `COORDINATOR_USER`), la copia di root dei parametri (`WATCHDOG_OPS_DIR`) e il
+(`SUPERVISOR_USER`; un `COORDINATOR_USER` scritto prima di #994 si accetta e non si legge), la copia di root dei parametri (`WATCHDOG_OPS_DIR`) e il
 checkout dell'operatore (`ROLES_CHECKOUT`), che usano anche `role` (#753), `role boot`, le
 sessioni dei ruoli all'avvio dell'host (#926), e `role restart`, il loro riavvio periodico (#950);
 ogni altro sottocomando è di devloop. Durante la
@@ -1188,8 +1188,8 @@ dell'operatore sono di solito 600, e `scripts/supervisor-token.py` legge l'overl
 **lettura del flusso degli eventi** del progetto (#683: crea `<state_dir>/events`, di devloop,
 750, se manca, e `setfacl -m u:supervisor:r-x,d:u:supervisor:r--` sulla directory, `r--` sui
 file che ci sono; "Il flusso degli eventi", passo 10), prepara la
-**casella fra supervisore e coordinatore** (il gruppo `devloop-roles` con dentro `supervisor`, e
-`/var/lib/devloop-coordination` con `to-coordinator/`, `to-supervisor/`, `to-operator/` (#663) e
+**casella fra i ruoli** (il gruppo `devloop-roles` con dentro `supervisor`, e
+`/var/lib/devloop-coordination` con `to-supervisor/`, `to-operator/` (#663) e
 le loro `done/`, di root, del gruppo, 2770, e `heartbeat/` per i battiti dei ruoli, #602; [I quattro
 ruoli](#i-quattro-ruoli)), installa il sudoers minimale dopo averlo validato con `visudo -c`,
 installa la **copia di root del risveglio** `role-wait.sh` con `lib.sh` e i parametri in
@@ -1215,7 +1215,7 @@ la sua `key_dir` (`DEVLOOP_APP_KEY_DIR`) e lo `state_dir` del progetto (`--state
 comando agisce sul `repo` dell'overlay di quello `state_dir`, che lo script gli passa in
 `GH_REPO`, non sull'origin del clone (la sorgente); un `GH_REPO` del chiamante che indica un
 altro repository è rifiutato.
-Se al posto di `to-coordinator` o `to-supervisor` c'è un file (la casella di prima del #543) lo
+Se al posto di `to-supervisor` o `to-operator` c'è un file (la casella di prima del #543) lo
 script si ferma: si sposta prima, come in
 [host/migrate.md](host/migrate.md#casella-fra-i-ruoli-e-sveglia-del-coordinatore-543).
 
@@ -1295,9 +1295,9 @@ i due sudoers (440, root, accettati da `visudo`, uguali a quelli generati); l'AC
 `user:supervisor:r--` sull'overlay e sul file di progetto, e che il supervisore li legga (#543:
 un errore se un file sostituito l'ha persa); la casella (#543: il gruppo `devloop-roles`, con
 dentro `supervisor`, e senza `devloop` né `devloop-agent`;
-`/var/lib/devloop-coordination`, `to-coordinator/`, `to-supervisor/`, `to-operator/` (#663) e le
+`/var/lib/devloop-coordination`, `to-supervisor/`, `to-operator/` (#663) e le
 loro `done/`, di root,
-del gruppo, 2770: un errore se manca); che `devloop-agent` non
+del gruppo, 2770: un errore se manca; un `to-coordinator/` rimasto è un avviso, #994); che `devloop-agent` non
 legga `key_dir`, lo `state_dir`, l'overlay e il file di progetto, non attraversi `key_dir`, non legga né attraversi le
 altre voci dello `state_dir`, entri senza scriverle in `worktrees`, `agent-shared`,
 `agent-shared/schemas`, `agent-shared/turns` e `agent-shared/tmp`, non scriva nulla in `.git`,
@@ -1414,8 +1414,14 @@ Restano qui, finché le issue che ritirano i servizi condivisi non li tolgono, i
 che il coordinatore condivideva con il supervisore: il risveglio, il flusso degli eventi, il
 watchdog e la sentinella, il riposo, la pausa, i ruoli spenti, le sessioni all'avvio e la
 manutenzione dell'host. La pulizia di `done/` delle caselle gira dalla copia di root del
-supervisore: una che gira ancora da quella del coordinatore (`COORDINATOR_OPS_DIR`), che nessuno
-script aggiorna più, è un avviso di `check-host.sh`, e `setup-supervisor.sh` la porta sulla sua.
+supervisore: una drop-in che gira ancora da quella del coordinatore è diversa dal checkout, un
+avviso di `check-host.sh`, e `setup-supervisor.sh` la porta sulla sua. Dal #994 la casella del
+coordinatore, `to-coordinator/`, non c'è più, e i suoi parametri (`COORDINATOR_USER`,
+`COORDINATOR_OPS_DIR`, `COORDINATOR_WAIT_PERIOD`, `EVENTS_STALE_AFTER` e gli altri
+`COORDINATOR_*`) non li legge nessuno script: una `to-coordinator/` rimasta è un avviso di
+`check-host.sh`, e la si archivia e toglie, con la copia di root del coordinatore e le righe dei
+suoi parametri, con [La casella del coordinatore tolta
+(#994)](host/migrate.md#la-casella-del-coordinatore-tolta-994).
 
 **`check-host.sh --read-only`** fa le verifiche del passo 8 senza avviare nessuna CLI (né
 `--version` né lo strumento di shell: nessun modello, nessuna quota, nessuna scrittura nelle
@@ -1467,9 +1473,9 @@ in una riga (`flusso: base …`), senza svegliarsi. **Dopo la sostituzione del f
 che sveglia il ruolo, e riprende dal primo evento ancora conservato: nessun evento si perde in
 silenzio. Un flusso che non si legge (manca, o manca l'ACL) è un avviso su stderr, una volta.
 
-Il risveglio non segnala il **flusso fermo** (`eventi fermi:`, il segno di vita più vecchio di
-`EVENTS_STALE_AFTER` secondi): era della sveglia del coordinatore, ed è tolto con il suo ramo
-(#991). `devloop watch` interattivo resta su GitHub, con le sue opzioni e il suo file di stato: il
+Il risveglio non segnala il **flusso fermo** (`eventi fermi:`, il segno di vita troppo vecchio):
+era della sveglia del coordinatore, ed è tolto con il suo ramo (#991), e il suo parametro
+`EVENTS_STALE_AFTER` con #994. `devloop watch` interattivo resta su GitHub, con le sue opzioni e il suo file di stato: il
 flusso serve solo la sveglia e la sentinella del supervisore.
 
 **La routine non sveglia il supervisore** (#682). `devloop run` la riconosce per l'autore che
@@ -1543,9 +1549,9 @@ in `to-supervisor/` (in `to-operator/` con il supervisore spento o non noto).
 L'unità gira come `WATCHDOG_USER` (`role-watchdog`; con `PROJECT`, `role-watchdog-<progetto>`), un
 utente di sistema senza home né shell, **uno per progetto**, che **non** è nel gruppo dei ruoli:
 entra solo nella casella del suo progetto, con le ACL che mettono gli script di setup (`--x` su
-`COORDINATION_DIR`, `heartbeat/` e `rest/`, `rwx` su `to-supervisor/` e `to-coordinator/`, che
-fino al #684 erano `-wx`, e `-wx` su `to-operator/`, dal #744, senza elencarla; da #967 non
-scrive più in `to-coordinator/`, la cui ACL si toglie con la casella), e scrive solo
+`COORDINATION_DIR`, `heartbeat/` e `rest/`, `rwx` su `to-supervisor/`, che fino al #684 era
+`-wx`, e `-wx` su `to-operator/`, dal #744, senza elencarla; da #967 non scrive più in
+`to-coordinator/`, e da #994 non ha più la sua ACL, che se ne va con la casella), e scrive solo
 lì (`ReadWritePaths=`, con `ProtectSystem=strict`). Così le istanze di due progetti sullo stesso
 host non leggono la casella dell'altro. `setup-supervisor.sh` installa le quattro unità template
 in `SYSTEMD_DIR` (una volta per host) e, quando il progetto ha ruoli da sorvegliare (il
@@ -1617,9 +1623,10 @@ notify --sentinel-failed <progetto>`, come per il servizio di devloop (#593). Gi
 `SENTINEL_USER` (`role-sentinel`; con `PROJECT`, `role-sentinel-<progetto>`), un utente di sistema
 del solo progetto, fuori dal gruppo dei ruoli, con privilegi minimi: `--x` su `COORDINATION_DIR`,
 `-wx` su `rest/` (la sola scrittura, il segnale di risveglio, `ReadWritePaths=` della drop-in
-`ops/host/role-sentinel-project.conf`), `r-x` su `to-supervisor/` e `to-coordinator/`, la sola
+`ops/host/role-sentinel-project.conf`), `r-x` su `to-supervisor/`, la sola
 lettura del flusso degli eventi e l'attraversamento della home di devloop e dello `state_dir` (la
-lettura di `run.log` e di `to-coordinator/` resta nelle ACL, inutilizzata dal #991); il suo stato (il cursore del flusso, l'ultimo stato del servizio) in
+lettura di `run.log` resta nelle ACL, inutilizzata dal #991; quella di `to-coordinator/` se ne va
+con la casella, #994); il suo stato (il cursore del flusso, l'ultimo stato del servizio) in
 `/var/lib/devloop-role-sentinel/<progetto>` (`StateDirectory=`). Su un host già attivo:
 [host/migrate.md](host/migrate.md#la-sveglia-e-la-sentinella-del-solo-supervisore-991).
 
@@ -1998,8 +2005,10 @@ cambiare nulla:
 
 - **solo il contenuto dei file.** I parametri cambiati devono essere fra `DEVLOOP_PATH`,
   `AGENT_PATH`, `MAINTENANCE_TIMEOUT`, `MAINTENANCE_ACK_TIMEOUT`, `ROLES_CHECKOUT`,
-  `ROLE_WAIT_PERIOD`, `COORDINATOR_WAIT_PERIOD`, `EVENTS_STALE_AFTER`, `REST_DAILY_CHECK`,
-  `REST_WAKE_TIMEOUT`, `REST_MAILBOX_AGE` e `MAILBOX_DONE_DAYS` (confrontati dopo i default). Un
+  `ROLE_WAIT_PERIOD`, `REST_DAILY_CHECK`, `REST_WAKE_TIMEOUT`, `REST_MAILBOX_AGE` e
+  `MAILBOX_DONE_DAYS` (confrontati dopo i default); un parametro del coordinatore ritirato
+  (`COORDINATOR_*` ed `EVENTS_STALE_AFTER`, #994) cambiato o tolto non conta, perché nessuno
+  script lo legge più. Un
   parametro che cambia una destinazione, un utente o un percorso dell'installazione (per esempio
   `SYSTEMD_DIR`, `DEVLOOP_PROJECTS_DIR`, `STATE_DIR`, `REPO` o gli utenti) vuole uno spostamento,
   una rimozione o un'altra migrazione, che lo script non fa: lo rifiuta, e il cambio si fa con il
@@ -2286,12 +2295,10 @@ progetto:
 | `SUDOERS_FILE`, `AGENT_SUDOERS_FILE` | `/etc/sudoers.d/devloop-supervisor-widget`, `/etc/sudoers.d/devloop-agent-widget` |
 | `APP_SET` | `APP_PREFIX` senza il `-` finale (con `APP_PREFIX=acme-devloop-`, `acme-devloop`): il nome dell'insieme di app, al più 20 caratteri, da cui vengono gli utenti dei ruoli (#643); uguale per tutti i progetti dell'insieme |
 | `SUPERVISOR_USER` | `supervisor-acme-devloop` (`<ruolo>-<APP_SET>`): l'utente del ruolo, uno per insieme di app (#643, che precisa #629) |
-| `COORDINATOR_USER` | `coordinator-acme-devloop`: il nome del coordinatore ritirato, che nessuno script crea più; resta solo per le sveglie, le caselle e i comandi dei ruoli che lo riconoscono ancora |
 | `SUPERVISOR_HOME` | `/home/supervisor-acme-devloop` |
-| `COORDINATION_GROUP` | `devloop-roles-widget`: il gruppo della casella del progetto, con i suoi due ruoli (#629) |
+| `COORDINATION_GROUP` | `devloop-roles-widget`: il gruppo della casella del progetto, con il suo supervisore (#629) |
 | `SUPERVISOR_KEY_DIR` | `/home/supervisor-acme-devloop/.ghapps`: le chiavi dell'insieme, una sola copia per tutti i progetti dell'insieme |
 | `SUPERVISOR_CLONE` | `/home/supervisor-acme-devloop/devloop-widget`: il clone del supervisore per il progetto |
-| `COORDINATOR_OPS_DIR` | `/usr/local/lib/devloop-coordinator-widget`: la copia di root del coordinatore ritirato, che nessuno script installa più; `check-host.sh` avvisa se la pulizia di `done/` delle caselle gira ancora da lì |
 | `SUPERVISOR_OPS_DIR` | `/usr/local/lib/devloop-supervisor-widget`: la copia di root del risveglio del supervisore (#602) |
 | `WATCHDOG_USER`, `WATCHDOG_OPS_DIR` | `role-watchdog-widget`, `/usr/local/lib/devloop-role-watchdog-widget`: il watchdog dei ruoli del progetto, istanza `devloop-role-watchdog@widget`, che entra solo nella casella del progetto (#602) |
 | `SENTINEL_USER` | `role-sentinel-widget`: la sentinella dei ruoli a riposo del progetto, istanza `devloop-role-sentinel@widget`, dalla copia del watchdog, che entra solo nella casella del progetto (#684) |

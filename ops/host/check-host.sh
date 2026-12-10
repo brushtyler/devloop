@@ -565,8 +565,9 @@ if [ "${OVERLAY_MODE:7:1}" = r ]; then
     warn "$STATE_PATH/config.local.toml è leggibile da tutti ($OVERLAY_MODE): chmod o-rwx, come lo crea setup-devloop.sh (600)"
 fi
 
-# La casella fra supervisore e coordinatore (#543): il gruppo, con dentro i due ruoli e nessun
-# altro utente di devloop, e le directory, di root, del gruppo, 2770.
+# La casella fra i ruoli (#543): il gruppo, con dentro il supervisore e nessun altro utente di
+# devloop, e le directory, di root, del gruppo, 2770. Il titolo del passo resta quello di prima,
+# che le sezioni di ops/host/migrate.md citano.
 step "Casella fra supervisore e coordinatore: $COORDINATION_DIR, gruppo $COORDINATION_GROUP (#543)"
 in_group() { id -nG "$1" 2>/dev/null | tr ' ' '\n' | grep -qxF "$COORDINATION_GROUP"; }
 if getent group "$COORDINATION_GROUP" >/dev/null; then
@@ -620,9 +621,9 @@ for user in $members; do
     # Il nome di un utente estraneo non è un parametro del progetto, e il filtro non lo
     # sostituirebbe (#583): nell'output ordinario una descrizione generica, il nome con --verbose.
     if [ "$VERBOSE" = 1 ]; then
-        fail "$user è nel gruppo $COORDINATION_GROUP, ma non è un ruolo di questo progetto: la casella è solo del supervisore e del coordinatore del progetto (gpasswd -d $user $COORDINATION_GROUP, o un altro gruppo primario; ops/host/migrate.md, \"Utenti dei ruoli per progetto\")"
+        fail "$user è nel gruppo $COORDINATION_GROUP, ma non è un ruolo di questo progetto: la casella è solo del supervisore del progetto (gpasswd -d $user $COORDINATION_GROUP, o un altro gruppo primario; ops/host/migrate.md, \"Utenti dei ruoli per progetto\")"
     else
-        fail "un utente che non è un ruolo di questo progetto è nel gruppo $COORDINATION_GROUP: la casella è solo del supervisore e del coordinatore del progetto (il nome e il comando con --verbose; ops/host/migrate.md, \"Utenti dei ruoli per progetto\")"
+        fail "un utente che non è un ruolo di questo progetto è nel gruppo $COORDINATION_GROUP: la casella è solo del supervisore del progetto (il nome e il comando con --verbose; ops/host/migrate.md, \"Utenti dei ruoli per progetto\")"
     fi
 done
 # La directory del riposo dei ruoli (#684) e COORDINATION_DIR (#685) sono 3770: con lo sticky bit,
@@ -685,6 +686,13 @@ if [ "$PROJECT_COORDINATOR" != 1 ]; then
     ok "$OVERLAY_FILE non dichiara né [apps.coordinator] né [roles.coordinator]: nessun coordinatore per questo progetto"
 else
     fail "$OVERLAY_FILE dichiara ancora [apps.coordinator] o [roles.coordinator], che fermano devloop: il coordinatore è ritirato, toglierli con ops/host/migrate.md, \"Il coordinatore tolto (ADR 0013, passo 5, #938)\""
+fi
+# La sua casella, to-coordinator/, non la crea, non la legge e non la pulisce più nessuno (#994):
+# se c'è ancora, con i messaggi rimasti, si archivia e si toglie con la sezione di migrate.md.
+if [ -e "$COORDINATION_DIR/to-coordinator" ] || [ -L "$COORDINATION_DIR/to-coordinator" ]; then
+    warn "$COORDINATION_DIR/to-coordinator c'è ancora: la casella del coordinatore ritirato non la usa più nessuno; archiviarla e toglierla con ops/host/migrate.md, \"La casella del coordinatore tolta (#994)\""
+else
+    ok "$COORDINATION_DIR/to-coordinator non c'è: nessuna casella del coordinatore"
 fi
 
 # check_acls USER PRODUTTORE: le ACL "<directory> <permessi>" che PRODUTTORE (watchdog_acls,
@@ -892,9 +900,9 @@ else
 fi
 
 # La pulizia di done/ delle caselle (#707): le unità template dell'host, la drop-in dell'istanza
-# del progetto, con la copia di root da cui gira mailbox.sh prune (quella del supervisore; quella
-# del coordinatore ritirato, ADR 0013, passo 5, è un avviso), e il timer abilitato e attivo. La copia di
-# mailbox.sh si verifica con le copie di root, sopra.
+# del progetto, con la copia di root da cui gira mailbox.sh prune (quella del supervisore: una
+# drop-in con un'altra copia, come quella del coordinatore ritirato, è diversa dal checkout), e il
+# timer abilitato e attivo. La copia di mailbox.sh si verifica con le copie di root, sopra.
 step "Pulizia di done/ delle caselle: $MAILBOX_UNIT (#707)"
 for unit in $OPS_MAILBOX_UNITS; do
     if ! [ -f "$SYSTEMD_DIR/$unit" ]; then
@@ -910,9 +918,6 @@ if ! [ -f "$MAILBOX_DROPIN" ]; then
 elif MAILBOX_OPS_DIR=$SUPERVISOR_OPS_DIR \
     && cmp -s "$MAILBOX_DROPIN" <(render "$OPS_DIR/host/mailbox-prune-project.conf"); then
     ok "$MAILBOX_DROPIN coincide con ops/host/mailbox-prune-project.conf, dalla copia $SUPERVISOR_OPS_DIR"
-elif MAILBOX_OPS_DIR=$COORDINATOR_OPS_DIR \
-    && cmp -s "$MAILBOX_DROPIN" <(render "$OPS_DIR/host/mailbox-prune-project.conf"); then
-    warn "$MAILBOX_DROPIN usa la copia del coordinatore ritirato, $COORDINATOR_OPS_DIR, che nessuno script aggiorna più (ADR 0013, passo 5): rieseguire setup-supervisor.sh, che la porta sulla sua copia"
 else
     warn "$MAILBOX_DROPIN è diverso da ops/host/mailbox-prune-project.conf con questi parametri"
 fi

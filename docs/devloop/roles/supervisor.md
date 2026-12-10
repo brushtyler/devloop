@@ -81,9 +81,10 @@ Two ways, each for its use:
   `/var/lib/devloop-coordination`; with `PROJECT`, `/var/lib/devloop-coordination-<project>`,
   on the host of this repository `/var/lib/devloop-coordination-devloop` since #563; the first
   message of your session gives the values of your installation, which win over the examples
-  here), shared by you and the coordinator of your project through the group `devloop-roles`
-  (with `PROJECT`, `devloop-roles-<project>`). `to-coordinator/` holds
-  your messages to the coordinator, `to-supervisor/` its messages to you. One file per message,
+  here), yours through the group `devloop-roles` (with `PROJECT`, `devloop-roles-<project>`).
+  `to-supervisor/` holds the messages to you, `to-operator/` yours to the operator (below);
+  `to-coordinator/`, the box of the retired coordinator, is gone (#994), and the script refuses
+  it. One file per message,
   plain text, with a unique name (UTC date and time and a random suffix), published with an
   atomic rename from a temporary file whose name starts with `.`. The script of the mailboxes
   does it (#707): `mailbox.sh` of your root copy (`SUPERVISOR_OPS_DIR`, default
@@ -94,7 +95,7 @@ Two ways, each for its use:
   name:
 
   ```bash
-  bash /usr/local/lib/devloop-supervisor/host/mailbox.sh send --to coordinator <<'EOF'
+  bash /usr/local/lib/devloop-supervisor/host/mailbox.sh send --to operator <<'EOF'
   <message>
   EOF
   ```
@@ -111,9 +112,8 @@ Two ways, each for its use:
   `list` gives the id, the owner of the file and the time of each message of `to-supervisor/`;
   `show` prints one, with the owner of the file: who really wrote it, since the first line is
   only text. `show` does not move the message: read it, act, then move it with `done`, so that a
-  session that stops halfway leaves it unread. `list --box coordinator` shows whether one of
-  your messages is still in `to-coordinator/`, without its text; the script refuses `show` and
-  `done` on a mailbox that is not yours.
+  session that stops halfway leaves it unread. The script refuses `show` and `done` on a
+  mailbox that is not yours, and every command on `to-operator/`, which only the operator reads.
 
 **The coordinator is the operator's interface** (the operator's directives of 2026-11-24,
 #603). Ask the operator for no decision and give them no command to run: write to the
@@ -124,8 +124,7 @@ has not read one of your messages within 15 minutes (it is stopped: the message 
 `to-coordinator/`, not moved to `done/`), or a security emergency. The journal and the
 escalations on GitHub stay as they are.
 
-**The operator's folder** (#663). `to-operator/` of the mailbox, next to `to-coordinator/` and
-`to-supervisor/`, holds the roles' messages for the operator, in the same format and with the
+**The operator's folder** (#663). `to-operator/` of the mailbox, next to `to-supervisor/`, holds the roles' messages for the operator, in the same format and with the
 same command (`send --to operator`). You write there only in the
 two exceptions above, when you write to the operator directly, and for a contention or a lack of
 memory of the host that an alert of the cost of the local tests shows (Tasks); everything else
@@ -138,7 +137,7 @@ operator_reader`, #955), with `list`, `show` and `done`: you never read it, the 
 `list`, `show` and `read` of `to-operator/` to anyone but root and that user, and the wake-up
 does not watch it.
 
-The messages in `done/` of the three mailboxes are history: a daily timer of the host
+The messages in `done/` of the mailboxes are history: a daily timer of the host
 (`devloop-mailbox-prune@<project>`) removes those older than 30 days (`MAILBOX_DONE_DAYS`), never
 a message not moved yet.
 

@@ -66,7 +66,7 @@ NO_COORDINATOR = ('  ok: {overlay} non dichiara né [apps.coordinator] né [role
                   'nessun coordinatore per questo progetto\n')
 # What the fakes of the CLIs print, as a model would: check-host.sh never shows it (#530).
 MODEL_TEXT = 'MODEL-TEXT-4c1d9e'
-# The real stat, which the fake of ``OpsTestCase.root_copy`` calls for any other path.
+# The real stat, which the fakes of ``stat`` call for any other path.
 STAT = shutil.which('stat') or '/usr/bin/stat'
 # How check-host.sh --dry-run prints a reading check as another user (#554): bash's [ -r ], which
 # honours the ACLs, followed by the path; never /usr/bin/test.
@@ -202,22 +202,6 @@ case "$2" in {groups}) echo "$2:x:1000:" ;; *) exit 2 ;; esac''')
 fi
 echo "sudo $*" >> "$OPS_TEST_CALLS"''')
 
-    def root_copy(self):
-        """A COORDINATOR_OPS_DIR for setup-coordinator.sh --dry-run, which refuses one under
-        directories not root's or that others can write (#530, R1-1). It lies under the
-        temporary directory, which is the user's, and does not exist (#566): nothing of the
-        host decides what the script prints. A fake ``stat`` in the PATH of the scripts shows
-        the directories above it as root's, 755; any other path is the real stat's."""
-        copy = self.tmp.resolve() / 'usr-local-lib' / 'devloop-coordinator-opstest'
-        above = '|'.join(shlex.quote(str(path)) for path in copy.parents)
-        self.shim('stat', f'''if [ "$1" = -c ] && [ $# -eq 3 ]; then
-    case "$3" in {above})
-        printf '%s\\n' "$2" | sed 's/%U/root/g; s/%G/root/g; s/%a/755/g'; exit 0 ;;
-    esac
-fi
-exec {shlex.quote(STAT)} "$@"''')
-        return str(copy)
-
     def params(self, **overrides):
         values = {
             'DEVLOOP_HOME': str(self.home / 'devloop'),
@@ -229,12 +213,8 @@ exec {shlex.quote(STAT)} "$@"''')
             'REPO_LOCK_DIR': str(self.tmp / 'locks' / 'repos'),
             'REPO_LOCK_GROUP': GROUP,
             'TMPFILES_FILE': str(self.tmp / 'tmpfiles.d' / 'devloop-repos.conf'),
-            # The coordinator (#530): a user the host does not have, unless a test fakes it.
-            'COORDINATOR_USER': FAKE_COORDINATOR,
-            'COORDINATOR_HOME': str(self.home / 'coordinator'),
-            'COORDINATOR_SUDOERS_FILE': str(self.tmp / 'sudoers.d' / 'devloop-coordinator'),
-            'COORDINATOR_OPS_DIR': str(self.tmp / 'lib' / 'devloop-coordinator'),
-            # The mailbox between supervisor and coordinator (#543), with a group the user of
+            # The parameters of the retired coordinator (ADR 0013, step 5) are read no more
+            # (#994): none here. The mailbox between the roles (#543), with a group the user of
             # the tests is a member of.
             'COORDINATION_DIR': str(self.tmp / 'coordination'),
             'COORDINATION_GROUP': GROUP,
@@ -800,8 +780,9 @@ class DevloopPathsGuideTests(unittest.TestCase):
         # The same values as the example's, and those of the dry runs of the setup scripts.
         example = (OPS / 'params.env.example').read_text(encoding='utf-8')
         for name, value in values.items():
-            # The key_dir of the retired coordinator is in the section of its time only (#966).
-            if name == 'COORDINATOR_KEY_DIR':
+            # The key_dir (#966) and the user (#994) of the retired coordinator are in the
+            # section of their time only.
+            if name in ('COORDINATOR_KEY_DIR', 'COORDINATOR_USER'):
                 self.assertNotIn(f'#   {name}=', example)
                 continue
             self.assertIn(f'#   {name}={value}\n', example)
@@ -3180,8 +3161,9 @@ class DryRunTests(OpsTestCase):
     def test_setup_supervisor_gives_the_reading_of_the_state_files_and_the_mailbox(self):
         # #543: the supervisor reads the overlay and the project file through an ACL r--, which
         # the script adds when missing (a file replaced with install loses it), and the mailbox
-        # between supervisor and coordinator is made: the group, the supervisor in it, the
-        # directories root's, 2770; to-operator/ too, with the same permissions (#663).
+        # between the roles is made: the group, the supervisor in it, the directories root's,
+        # 2770; to-operator/ too, with the same permissions (#663). Not to-coordinator/ of the
+        # retired coordinator (#994): neither made, nor corrected when it is still there.
         state = self.home / 'devloop/devloop/.devloop'
         state.mkdir(parents=True)
         files = [state / 'config.local.toml', state / 'project.toml']
@@ -3193,11 +3175,12 @@ class DryRunTests(OpsTestCase):
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
         box = self.tmp / 'coordination'
         dirs = [box] + [box / name / sub
-                        for name in ('to-coordinator', 'to-supervisor', 'to-operator')
+                        for name in ('to-supervisor', 'to-operator')
                         for sub in ('', 'done')]
         done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(params))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         out = done.stdout
+        self.assertNotIn('to-coordinator', out)
         # #573: the state_dir is 750, and the supervisor traverses it without listing it.
         self.assertIn(f'==> Accesso allo state_dir: ACL u:{FAKE_SUPERVISOR}:--x su {state}\n'
                       f'  [dry-run] setfacl -m u:{FAKE_SUPERVISOR}:--x {state}\n', out)
@@ -3219,11 +3202,12 @@ class DryRunTests(OpsTestCase):
         # box of before #685, 2770, becomes sticky.
         self.shim('getfacl', 'echo "user::rw-"\n'
                              f'echo "user:{FAKE_SUPERVISOR}:r--\t#effective:r--"\necho "other::---"')
-        for path in dirs:
-            path.mkdir(parents=True)
+        for path in dirs + [box / 'to-coordinator' / 'done']:
+            path.mkdir(parents=True, exist_ok=True)
             path.chmod(0o2770)
         done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(params))
         out = done.stdout
+        self.assertNotIn('to-coordinator', out)
         self.assertEqual(out.count(f'  ok: ACL presente: user:{FAKE_SUPERVISOR}:r--\n'), 2)
         self.assertNotIn('setfacl -m u:opsdry-supervisor:r--', out)
         # On the state_dir an entry other than --x is reduced to --x (#573).
@@ -3234,11 +3218,11 @@ class DryRunTests(OpsTestCase):
             self.assertIn(f'  [dry-run] chown root:{GROUP} {path}\n'
                           f'  [dry-run] chmod {mode} {path}\n', out)
         # The mailbox of before, one file per destination, is not changed: the script stops.
-        shutil.rmtree(box / 'to-coordinator')
-        (box / 'to-coordinator').write_text('a message\n')
+        shutil.rmtree(box / 'to-supervisor')
+        (box / 'to-supervisor').write_text('a message\n')
         done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(params))
         self.assertEqual(done.returncode, 1)
-        self.assertIn(f'{box}/to-coordinator non è una directory: la casella di prima va '
+        self.assertIn(f'{box}/to-supervisor non è una directory: la casella di prima va '
                       'spostata (ops/host/migrate.md, "Casella fra i ruoli e sveglia del '
                       'coordinatore (#543)")', done.stderr)
         self.assertEqual(self.mutating_calls(), [])
@@ -3255,8 +3239,7 @@ class DryRunTests(OpsTestCase):
                 for name in ('events.log', 'events.log.1', 'alive', 'id'):
                     (stream / name).write_text('1\n')
                 params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=FAKE_SUPERVISOR,
-                                     AGENT_USER=FAKE_AGENT, STATE_DIR=str(state),
-                                     COORDINATOR_OPS_DIR=self.root_copy())
+                                     AGENT_USER=FAKE_AGENT, STATE_DIR=str(state))
                 self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR))
                 done = self.run_script(f'host/{script}', '--dry-run', '--params', str(params))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -3343,11 +3326,12 @@ class DryRunTests(OpsTestCase):
         box = self.tmp / 'coordination'
         # #744: in to-operator/ too, where the watchdog writes its notice to the operator.
         for path, perms in ((box, '--x'), (box / 'heartbeat', '--x'),
-                            (box / 'to-coordinator', '-wx'), (box / 'to-supervisor', '-wx'),
-                            (box / 'to-operator', '-wx')):
+                            (box / 'to-supervisor', '-wx'), (box / 'to-operator', '-wx')):
             # The directories do not exist in the dry run: the script says to run it again.
             self.assertIn(f'  ATTENZIONE: {path} non esiste o è un link: crearlo, poi rieseguire '
                           'questo script\n', out)
+        # No ACL on the box of the retired coordinator, gone since #994.
+        self.assertNotIn('to-coordinator', out)
         self.assertNotIn(f'usermod -aG {GROUP} {FAKE_WATCHDOG}', out)
         # With the watchdog, the unit of root that passes its notice to devloop notify (#744).
         self.assertIn(f'scriverebbe {systemd}/devloop-role-watchdog-notify@.service (mode 644, '
@@ -3469,25 +3453,42 @@ class DryRunTests(OpsTestCase):
                               f"da 0 a 23: '{hour}'", done.stderr)
         self.assertEqual(self.mutating_calls(), [])
 
-    def test_the_coordinator_copy_stays_out_of_reach_and_its_sudoers_gives_no_role(self):
-        # #530, #966: the root copy of the retired coordinator, which check-host.sh names, stays
-        # out of the homes and of state_dir; a sudoers of a coordinator left on the host gives
-        # no role to its users (the section of migrate.md of #938 removes it).
-        for overrides, message in (
-                ({'COORDINATOR_OPS_DIR': str(self.home / 'devloop/ops')},
-                 'COORDINATOR_OPS_DIR non può stare dentro né contenere'),
-                ({'COORDINATOR_OPS_DIR': '/opt/../tmp/x'}, 'COORDINATOR_OPS_DIR deve essere')):
-            with self.subTest(overrides=overrides):
-                done = self.run_script('host/check-host.sh', '--dry-run', '--params',
-                                       str(self.params(**overrides)))
-                self.assertNotEqual(done.returncode, 0)
-                self.assertIn(message, done.stderr)
+    def test_the_parameters_of_the_retired_coordinator_are_read_no_more(self):
+        # #994 (ADR 0013, step 5): COORDINATOR_USER, COORDINATOR_OPS_DIR,
+        # COORDINATOR_WAIT_PERIOD and EVENTS_STALE_AFTER have no default and no check any more:
+        # what an old params.env still writes for them changes nothing, and no script names them.
+        names = ('COORDINATOR_USER', 'COORDINATOR_OPS_DIR', 'COORDINATOR_WAIT_PERIOD',
+                 'EVENTS_STALE_AFTER')
+        done = subprocess.run(
+            [BASH, '-c', f'. {OPS / "lib.sh"}; ops_check_host_users() {{ :; }}; '
+                         'PARAMS_FILE=$1; shift; ops_load_params; '
+                         'for name; do printf "%s=%s\\n" "$name" "${!name-unset}"; done',
+             '_', str(self.params()), *names],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, ''.join(f'{name}=unset\n' for name in names))
+        old = {'COORDINATOR_OPS_DIR': str(self.home / 'devloop/ops'), 'COORDINATOR_USER': ME,
+               'COORDINATOR_WAIT_PERIOD': 'x', 'EVENTS_STALE_AFTER': '0'}
+        done = self.run_script('host/setup-devloop.sh', '--dry-run', '--params',
+                               str(self.params(**old)))
+        out = done.stdout + done.stderr
+        for name in ('COORDINATOR_OPS_DIR', 'COORDINATOR_WAIT_PERIOD', 'EVENTS_STALE_AFTER'):
+            self.assertNotIn(name, out)
+        # The devloop command, which the dry run shows whole, still accepts the line in a file
+        # of before; the project file it reads has it no more.
+        self.assertNotRegex(out, r'(?m)^    \| COORDINATOR_USER=')
+        self.assertNotIn('coordinat', render('host/devloop-command-project', {}))
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_a_sudoers_of_the_retired_coordinator_gives_no_role(self):
+        # #530, #966: a sudoers of a coordinator left on the host gives no role to its users
+        # (the section of migrate.md of #938 removes it).
         sudoers = self.tmp / 'sudoers.d'
         sudoers.mkdir()
         (sudoers / 'devloop-coordinator-gadget').write_text(
             'Defaults>devloop-gadget always_set_home\n\n'
             'coordinator ALL=(devloop-gadget) NOPASSWD: \\\n    /usr/bin/true\n')
-        params = self.params(DEVLOOP_USER='devloop-gadget', COORDINATOR_OPS_DIR=self.root_copy())
+        params = self.params(DEVLOOP_USER='devloop-gadget')
         done = self.run_script('host/setup-devloop.sh', '--dry-run', '--params', str(params))
         self.assertNotIn('è già l\'utente', done.stdout + done.stderr)
         self.assertEqual(self.mutating_calls(), [])
@@ -3514,9 +3515,8 @@ class DryRunTests(OpsTestCase):
             return f'[apps.supervisor]\napp_id = {supervisor}\nslug = "acme-supervisor"\n'
 
         (gadget / 'config.local.toml').write_text(apps(11))
-        params = self.params(APP_PREFIX='acme-', SUPERVISOR_USER='', COORDINATOR_USER='',
+        params = self.params(APP_PREFIX='acme-', SUPERVISOR_USER='',
                              PROJECT='widget', REPO='acme/widget',
-                             COORDINATOR_OPS_DIR=self.root_copy(),
                              SERVICE_NAME='', SUDOERS_FILE=str(sudoers / 'devloop-supervisor-w'),
                              AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-w'))
         # The default users are the set's: APP_SET is APP_PREFIX without its last '-'.
@@ -4850,8 +4850,7 @@ esac''')
                       DEVLOOP_HOME=str(self.home / 'devloop-widget'),
                       AGENT_HOME=str(self.home / 'devloop-widget-agent'),
                       SUDOERS_FILE=str(sudoers / 'devloop-supervisor-widget'),
-                      AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-widget'),
-                      COORDINATOR_SUDOERS_FILE=str(sudoers / 'devloop-coordinator-widget'))
+                      AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-widget'))
         values.update(overrides)
         return self.params(**values)
 
@@ -4871,15 +4870,14 @@ esac''')
         # ADR 0006, R8; #566: the paths params.env leaves unset are those of PROJECT, whether
         # they exist on the host or not.
         params = self.project_params(SUDOERS_FILE='', AGENT_SUDOERS_FILE='',
-                                     COORDINATOR_OPS_DIR='', COORDINATION_DIR='')
+                                     COORDINATION_DIR='')
         self.assertEqual(self.resolved(params, 'SERVICE_NAME', 'DEVLOOP_USER', 'AGENT_USER',
                                        'SUDOERS_FILE', 'AGENT_SUDOERS_FILE',
-                                       'COORDINATOR_OPS_DIR', 'COORDINATION_DIR'), {
+                                       'COORDINATION_DIR'), {
             'SERVICE_NAME': 'devloop@widget', 'DEVLOOP_USER': 'devloop-widget',
             'AGENT_USER': 'devloop-widget-agent',
             'SUDOERS_FILE': '/etc/sudoers.d/devloop-supervisor-widget',
             'AGENT_SUDOERS_FILE': '/etc/sudoers.d/devloop-agent-widget',
-            'COORDINATOR_OPS_DIR': '/usr/local/lib/devloop-coordinator-widget',
             'COORDINATION_DIR': '/var/lib/devloop-coordination-widget'})
         self.assertEqual(self.resolved(params, 'LAUNCHER_DIR'),
                          {'LAUNCHER_DIR': '/usr/local/lib/devloop/widget'})
@@ -4942,7 +4940,6 @@ esac''')
                     AGENT_HOME=str(self.home / f'devloop-{project}-agent'),
                     SUDOERS_FILE=str(sudoers / f'devloop-supervisor-{project}'),
                     AGENT_SUDOERS_FILE=str(sudoers / f'devloop-agent-{project}'),
-                    COORDINATOR_SUDOERS_FILE=str(sudoers / f'devloop-coordinator-{project}'),
                     SOURCE_REPO='brushtyler/devloop', SOURCE_REF=ref,
                     STATE_DIR=str(self.tmp / 'state' / project))
                 p = self.resolved(params, 'LAUNCHER_DIR', 'LAUNCHER', 'LAUNCHER_CMD')
@@ -4972,16 +4969,14 @@ esac''')
         self.assertEqual(self.mutating_calls(), [])
 
     def test_the_roles_of_a_project_have_the_users_of_its_set_of_apps(self):
-        # #629, made precise by #643 (S1): with PROJECT, supervisor and coordinator have a user
+        # #629, made precise by #643 (S1): with PROJECT, the supervisor has a user
         # per set of apps, named after the set (APP_SET, by default APP_PREFIX without its last
         # '-'), with its home and its one key_dir; the mailbox, its group and the clones are the
         # project's. Two projects of a set share the users; two sets never do. Without PROJECT,
         # the names of before.
-        set_wide = ('SUPERVISOR_USER', 'COORDINATOR_USER', 'SUPERVISOR_HOME',
-                    'SUPERVISOR_KEY_DIR')
+        set_wide = ('SUPERVISOR_USER', 'SUPERVISOR_HOME', 'SUPERVISOR_KEY_DIR')
         per_project = ('COORDINATION_GROUP', 'SUPERVISOR_CLONE')
-        unset = dict.fromkeys(('SUPERVISOR_HOME', 'COORDINATOR_USER',
-                               'COORDINATION_GROUP'), '')
+        unset = dict.fromkeys(('SUPERVISOR_HOME', 'COORDINATION_GROUP'), '')
         resolved = {}
         for project, prefix in (('widget', 'acme-devloop-'), ('gadget', 'acme-devloop-'),
                                 ('gizmo', 'other-')):
@@ -4991,7 +4986,6 @@ esac''')
             name = prefix[:-1]
             self.assertEqual(resolved[project], {
                 'SUPERVISOR_USER': f'supervisor-{name}',
-                'COORDINATOR_USER': f'coordinator-{name}',
                 'SUPERVISOR_HOME': f'/home/supervisor-{name}',
                 'SUPERVISOR_KEY_DIR': f'/home/supervisor-{name}/.ghapps',
                 'COORDINATION_GROUP': f'devloop-roles-{project}',
@@ -5003,13 +4997,10 @@ esac''')
             self.assertNotEqual(resolved['widget'][name], resolved['gadget'][name], name)
         # APP_SET written in the parameters names the set, whatever the prefix.
         self.assertEqual(self.resolved(self.project_params(APP_SET='tools', **unset),
-                                       'SUPERVISOR_USER', 'COORDINATOR_USER'),
-                         {'SUPERVISOR_USER': 'supervisor-tools',
-                          'COORDINATOR_USER': 'coordinator-tools'})
-        plain = self.resolved(self.params(**unset), 'SUPERVISOR_USER', 'COORDINATOR_USER',
-                              'COORDINATION_GROUP')
+                                       'SUPERVISOR_USER'),
+                         {'SUPERVISOR_USER': 'supervisor-tools'})
+        plain = self.resolved(self.params(**unset), 'SUPERVISOR_USER', 'COORDINATION_GROUP')
         self.assertEqual(plain, {'SUPERVISOR_USER': 'supervisor',
-                                 'COORDINATOR_USER': 'coordinator',
                                  'COORDINATION_GROUP': 'devloop-roles'})
         # The example of the parameters writes none of them: the defaults decide.
         example = (OPS / 'params.env.example').read_text()
@@ -5196,8 +5187,7 @@ esac''')
         # and the project's state_dir.
         source = dict(SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0',
                       STATE_DIR='/var/lib/devloop/widget')
-        copy = self.root_copy()
-        params = self.project_params(COORDINATOR_OPS_DIR=copy, **source)
+        params = self.project_params(**source)
         sup = self.home / 'supervisor'
         for script, user, home, name in (
                 ('host/setup-supervisor.sh', 'supervisor-acme-devloop', sup,
@@ -5227,7 +5217,7 @@ esac''')
         self.assertIn(f'dal clone {sup}/devloop-widget,', done.stdout)
         self.assertNotIn('devloop-source', done.stdout)
         # A clone already there of another repository is refused; one of the source is reused.
-        params = self.project_params(COORDINATOR_OPS_DIR=copy, **source)
+        params = self.project_params(**source)
         clone = sup / 'devloop-source-widget'
         (clone / '.git').mkdir(parents=True)
         for url, refused in (('https://github.com/acme/widget.git', True),
@@ -5255,7 +5245,7 @@ esac''')
         # its fetch. The source is cloned first: the token script is there.
         source = dict(SOURCE_REPO='brushtyler/devloop', SOURCE_REF='v1.2.0',
                       STATE_DIR='/var/lib/devloop/widget')
-        params = self.project_params(COORDINATOR_OPS_DIR=self.root_copy(), **source)
+        params = self.project_params(**source)
         sup = self.home / 'supervisor'
         for script, role, user, home, clone in (
                 ('host/setup-supervisor.sh', 'supervisor', 'supervisor-acme-devloop', sup,
@@ -5374,12 +5364,11 @@ esac''')
         and the key_dirs of before written), the clones and the state_dir at their new paths,
         and the users already there (fake_host).
 
-        The paths that are the defaults of PROJECT on the host (sudoers, mailbox, root's copy
-        of the coordinator) are those of ``params`` under the temporary directory, and
-        ``root_copy`` for the copy, unless ``paths`` sets them (PROJECT_DEFAULTS): the dry runs
-        read them, and on the operator's host they exist (#566)."""
-        if 'COORDINATOR_OPS_DIR' not in paths:
-            paths['COORDINATOR_OPS_DIR'] = self.root_copy()
+        The paths that are the defaults of PROJECT on the host (sudoers, mailbox) are those of
+        ``params`` under the temporary directory, unless ``paths`` sets them
+        (PROJECT_DEFAULTS): the dry runs read them, and on the operator's host they exist
+        (#566). The parameters of the coordinator that step 10 still wrote are read no more
+        (#994): they stay, as on that host."""
         home = self.home
         for clone in (home / 'devloop/devloop', home / 'supervisor/devloop'):
             (clone / '.git').mkdir(parents=True)
@@ -5414,7 +5403,8 @@ esac''')
             'AGENT_USER': 'devloop-agent',
             'SUDOERS_FILE': '/etc/sudoers.d/devloop-supervisor-devloop',
             'AGENT_SUDOERS_FILE': '/etc/sudoers.d/devloop-agent-devloop',
-            'COORDINATOR_OPS_DIR': '/usr/local/lib/devloop-coordinator-devloop',
+            # The copy of the retired coordinator has no default any more (#994).
+            'COORDINATOR_OPS_DIR': '',
             'COORDINATION_DIR': '/var/lib/devloop-coordination-devloop'})
 
     def test_this_host_as_the_project_devloop_keeps_its_users(self):
@@ -8273,6 +8263,56 @@ esac''')
         self.assertEqual(section.missing(['setup-coordinator.sh --params']),
                          ['setup-coordinator.sh --params'])
 
+    def test_the_box_and_the_parameters_of_the_coordinator_are_gone(self):
+        # #994 (ADR 0013, step 5, part 5): the mailbox has to-supervisor/ and to-operator/ only,
+        # and the parameters of the coordinator no script reads have no default; what is left
+        # on the host goes with the section of migrate.md that the host_step names.
+        lib = (OPS / 'lib.sh').read_text()
+        self.assertIn("\nCOORDINATION_BOXES='to-supervisor'\n", lib)
+        for name in ('COORDINATOR_USER', 'COORDINATOR_OPS_DIR', 'COORDINATOR_WAIT_PERIOD',
+                     'EVENTS_STALE_AFTER'):
+            with self.subTest(name=name):
+                self.assertNotIn(f'${{{name}', lib)
+                self.assertNotIn(f'${name}', lib)
+                self.assertNotIn(name, (OPS / 'host/devloop-command-project').read_text())
+                self.assertNotRegex((OPS / 'params.env.example').read_text(),
+                                    rf'(?m)^#? ?{name}=')
+        self.assertNotIn('overlay_coordinator_on', lib)
+        for path in ('host/mailbox.sh', 'host/setup-supervisor.sh', 'host/check-host.sh',
+                     'host/start-role.sh'):
+            with self.subTest(path=path):
+                text = (OPS / path).read_text()
+                self.assertNotIn('$COORDINATOR_USER', text)
+                self.assertNotIn('$COORDINATOR_OPS_DIR', text)
+                self.assertNotIn('send --to coordinator', text)
+        # The step on the host.
+        section = docs.plan_section('ops/host/migrate.md',
+                                    'La casella del coordinatore tolta (#994)')
+        docs.assert_documented(self, section, phrases=(
+            '### Comandi', 'maintenance start "La casella del coordinatore tolta (#994)"',
+            'cp -a <COORDINATION_DIR>/to-coordinator <lavoro>/to-coordinator.994-<progetto>',
+            "find <lavoro>/to-coordinator.994-<progetto> -maxdepth 1 -type f ! -name '.*'",
+            'rm -r <COORDINATION_DIR>/to-coordinator',
+            "sed -i -E '/^(COORDINATOR_[A-Z_]+|EVENTS_STALE_AFTER)=/d' <parametri>",
+            'sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run',
+            'sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run',
+            'test -d <COORDINATOR_OPS_DIR> && rm -r <COORDINATOR_OPS_DIR>',
+            '**il pin a mano**', 'sudo bash <checkout>/ops/host/check-host.sh --params '
+            '<parametri> --no-apps', '**Rollback**'))
+        readme = (OPS / 'README.md').read_text()
+        self.assertIn('(host/migrate.md#la-casella-del-coordinatore-tolta-994)', readme)
+        # The documented syntax of the script names the two boxes left, not the coordinator.
+        self.assertIn('`send --to supervisor|operator` pubblica', readme)
+        self.assertIn("toglie dalle `done/` delle due caselle", readme)
+        self.assertNotIn('delle tre caselle', readme)
+        host = (ROOT / 'docs/devloop/roles/host.md').read_text()
+        self.assertIn('send --to <supervisor|operator> --file <file>', host)
+        for path, text in (('ops/README.md', readme), ('docs/devloop/roles/host.md', host)):
+            with self.subTest(path=path):
+                self.assertNotRegex(text, r'--to <?[a-z|]*coordinator')
+        self.assertIn('La casella del coordinatore tolta (#994)',
+                      (OPS / 'host/check-host.sh').read_text())
+
 
 class PutFileTests(unittest.TestCase):
     """put_file of ops/lib.sh, called the way the scripts call it: in an `if` or with `|| true`,
@@ -9020,9 +9060,9 @@ class CheckHostTests(OpsTestCase):
     def box_dirs(self):
         """The directories of the mailbox (#543): the box, each destination and its done/, the
         operator's to-operator/ included (#663), the heartbeats of the roles (#602) and their
-        rest (#684)."""
+        rest (#684). Not to-coordinator/ of the retired coordinator, gone since #994."""
         return [self.box] + [self.box / name / sub
-                             for name in ('to-coordinator', 'to-supervisor', 'to-operator')
+                             for name in ('to-supervisor', 'to-operator')
                              for sub in ('', 'done')] + [self.box / 'heartbeat',
                                                          self.box / 'rest']
 
@@ -10393,6 +10433,35 @@ exec "$@"''')
                 self.assertNotIn(f'{FAKE_COORDINATOR} non è nel gruppo', out)
         self.assertEqual(self.mutating_calls(), [])
 
+    def test_a_box_of_the_retired_coordinator_left_on_the_host_is_a_warning(self):
+        # #994 (ADR 0013, step 5): to-coordinator/ is no box any more. Without it, a line; left
+        # on the host, with or without messages, a warning that names the section of migrate.md,
+        # never an error and nothing changed; its mode and its ACLs are checked no more.
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER='root')
+
+        def coordinator():
+            done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
+            out = done.stdout
+            start = out.index('==> Coordinatore ritirato')
+            return out[start:out.index('\n==> ', start)]
+        out = coordinator()
+        self.assertIn(f'  ok: {self.box}/to-coordinator non c\'è: nessuna casella del '
+                      'coordinatore\n', out)
+        self.assertNotIn('ATTENZIONE', out)
+        old = self.box / 'to-coordinator'
+        (old / 'done').mkdir(parents=True)
+        (old / '20261127T090000Z-a1b2c3.txt').write_text('rimasto\n')
+        old.chmod(0o700)
+        self.addCleanup(old.chmod, 0o2770)
+        out = coordinator()
+        self.assertIn(f'  ATTENZIONE: {old} c\'è ancora: la casella del coordinatore ritirato '
+                      'non la usa più nessuno; archiviarla e toglierla con ops/host/migrate.md, '
+                      '"La casella del coordinatore tolta (#994)"\n', out)
+        self.assertNotIn('ERRORE', out)
+        self.assertNotIn(f'{old}: ', out)
+        self.assertNotIn(f'{old} è ', out)
+        self.assertEqual(self.mutating_calls(), [])
+
     def test_the_wake_up_and_the_watchdog_of_the_roles_are_checked(self):
         # #602: the supervisor's copy of role-wait.sh (a warning when missing); the watchdog of
         # the roles only when the project has the coordinator: its units, its instance enabled,
@@ -10443,8 +10512,7 @@ exec "$@"''')
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR,
                                               FAKE_WATCHDOG))
         acls = {self.box: '--x', self.box / 'heartbeat': '--x', self.box / 'rest': '--x',
-                self.box / 'to-coordinator': 'rwx', self.box / 'to-supervisor': 'rwx',
-                self.box / 'to-operator': '-wx'}
+                self.box / 'to-supervisor': 'rwx', self.box / 'to-operator': '-wx'}
         self.shim('getfacl', 'for a in "$@"; do last=$a; done\necho "user::rwx"\n'
                   + ''.join(f'[ "$last" = "{path}" ] && echo "user:{FAKE_WATCHDOG}:{perms}"\n'
                             for path, perms in acls.items() if path != self.box / 'to-supervisor')
@@ -10463,6 +10531,8 @@ exec "$@"''')
                               "'nessuna'", out)
             else:
                 self.assertIn(f'  ok: ACL user:{FAKE_WATCHDOG}:{perms} su {path}\n', out)
+        # The box of the retired coordinator is gone (#994): no ACL is checked on it.
+        self.assertNotIn('to-coordinator', out)
         self.assertIn(f'  ERRORE: {watchdog_copy}/host/role-watchdog.sh non esiste', out)
         # A timer not enabled is an error.
         self.shim('systemctl', 'case "$1" in is-active) echo active ;; is-enabled) echo disabled'
@@ -10527,13 +10597,15 @@ exec "$@"''')
                       out)
         self.assertIn('  ERRORE: devloop-mailbox-prune@_default.timer non è attivo (inactive): '
                       'done/ delle caselle non si pulisce', out)
-        # #966: from the copy of the retired coordinator, which no script updates any more, a
-        # warning that says to run setup-supervisor.sh again; that copy is checked no more.
+        # #966, #994: from the copy of the retired coordinator, whose parameter
+        # (COORDINATOR_OPS_DIR) no script reads any more, the drop-in differs from the checkout,
+        # as from any other copy; that copy is checked no more.
         self.service('active')
         self.prune_units(str(coordinator_copy))
-        self.assertIn(f'  ATTENZIONE: {dropin} usa la copia del coordinatore ritirato, '
-                      f'{coordinator_copy}, che nessuno script aggiorna più (ADR 0013, passo 5): '
-                      'rieseguire setup-supervisor.sh, che la porta sulla sua copia\n', prune())
+        out = prune()
+        self.assertIn(f'  ATTENZIONE: {dropin} è diverso da ops/host/mailbox-prune-project.conf '
+                      'con questi parametri\n', out)
+        self.assertNotIn('coordinatore', out)
         done, _ = self.check()
         self.assertNotIn(f'{coordinator_copy}/host', done.stdout)
         self.assertEqual(self.mutating_calls(), [])
@@ -10723,7 +10795,6 @@ exec "$@"''')
             'WATCHDOG_OPS_DIR': str(self.tmp / 'lib/devloop-role-watchdog')}))
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_SENTINEL))
         acls = {(FAKE_SENTINEL, self.box): '--x', (FAKE_SENTINEL, self.box / 'rest'): '-wx',
-                (FAKE_SENTINEL, self.box / 'to-coordinator'): 'r-x',
                 (FAKE_SENTINEL, self.box / 'to-supervisor'): 'r-x',
                 (ME, self.box): '--x', (ME, self.box / 'rest'): '--x'}
         missing = (FAKE_SENTINEL, self.box / 'to-supervisor')
@@ -10893,13 +10964,13 @@ exec "$@"''')
         self.assertEqual(done.returncode, 1)
         self.assertEqual(errors, [f'  ERRORE: {path} non esiste o non è una directory '
                                   '(setup-supervisor.sh)' for path in self.box_dirs()])
-        for path in self.box_dirs()[:2]:
+        for path in (self.box, self.box / 'to-operator'):
             path.mkdir()
             path.chmod(0o2770)
         (self.box / 'to-supervisor').write_text('a message of before\n')
-        self.box_dirs()[1].chmod(0o770)
+        (self.box / 'to-operator').chmod(0o770)
         done, errors = self.check()
-        self.assertIn(f'  ERRORE: {self.box_dirs()[1]} è 770 {GROUP}, deve essere 2770 del '
+        self.assertIn(f'  ERRORE: {self.box}/to-operator è 770 {GROUP}, deve essere 2770 del '
                       f'gruppo {GROUP}', errors)
         self.assertIn(f'  ERRORE: {self.box}/to-supervisor non esiste o non è una directory '
                       '(setup-supervisor.sh)', errors)
@@ -10943,7 +11014,7 @@ esac''')
                   if 'non è un ruolo di questo progetto' in line]
         self.assertEqual(errors, [
             f'  ERRORE: {user} è nel gruppo {FAKE_AGENT}, ma non è un ruolo di questo '
-            'progetto: la casella è solo del supervisore e del coordinatore del progetto '
+            'progetto: la casella è solo del supervisore del progetto '
             f'(gpasswd -d {user} {FAKE_AGENT}, o un altro gruppo primario; ops/host/migrate.md, '
             '"Utenti dei ruoli per progetto")'
             for user in ('supervisor-gadget', 'coordinator-gadget')])
@@ -13151,11 +13222,13 @@ class RoleSentinelTests(WakeUpCase):
 @unittest.skipIf(BASH is None, 'bash is not installed')
 class MailboxTests(OpsTestCase):
     """ops/host/mailbox.sh (#707), the script of the mailboxes of the roles: run by the user of
-    the tests, which a fake ``id`` shows as the supervisor, the coordinator or root. The files are
-    the real ones of the temporary mailbox, so their owner is always the user of the tests."""
+    the tests, which a fake ``id`` shows as the supervisor, root or another user. The files are
+    the real ones of the temporary mailbox, so their owner is always the user of the tests. The
+    coordinator is retired (ADR 0013, step 5): its box, to-coordinator/, is gone (#994), and the
+    parameters still name its user only as an old params.env would."""
 
     NAME = r'^\d{8}T\d{6}Z-[A-Za-z0-9]{6}\.txt$'
-    BOXES = ('to-supervisor', 'to-coordinator', 'to-operator')
+    BOXES = ('to-supervisor', 'to-operator')
 
     def setUp(self):
         super().setUp()
@@ -13200,11 +13273,11 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         # The publication of the runbooks (#543), with the line of who writes and the project.
         sent = []
         for _ in range(2):
-            done = self.mailbox('supervisor', 'send', '--to', 'coordinator',
+            done = self.mailbox('supervisor', 'send', '--to', 'operator',
                                 text='la CI di #12 è rossa da un\'ora\n')
             self.assertEqual(done.returncode, 0, done.stderr)
             sent.append(done.stdout.strip())
-        messages = self.messages('to-coordinator')
+        messages = self.messages('to-operator')
         self.assertEqual([m.name for m in messages], sorted(sent))
         self.assertEqual(len(set(sent)), 2)
         for message in messages:
@@ -13215,38 +13288,37 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
                              'Da: supervisore, progetto brushtyler/devloop\n\n'
                              'la CI di #12 è rossa da un\'ora\n')
         # No temporary file left, nothing in the other boxes.
-        self.assertEqual([p.name for p in (self.box / 'to-coordinator').iterdir()
+        self.assertEqual([p.name for p in (self.box / 'to-operator').iterdir()
                           if p.name.startswith('.')], [])
         self.assertEqual(self.messages('to-supervisor'), [])
-        # From --file, by the coordinator, with PROJECT; and by root, to any box.
+        # From --file, by root, with PROJECT, to the supervisor.
         body = self.tmp / 'message.txt'
         body.write_text('#12 è autorizzata')
-        params = self.params(SUPERVISOR_USER=FAKE_SUPERVISOR, COORDINATOR_USER=FAKE_COORDINATOR,
-                             PROJECT='widget', SERVICE_NAME='devloop@widget')
-        done = self.mailbox('coordinator', 'send', '--to', 'supervisor', '--file', str(body),
+        params = self.params(SUPERVISOR_USER=FAKE_SUPERVISOR, PROJECT='widget',
+                             SERVICE_NAME='devloop@widget')
+        done = self.mailbox('root', 'send', '--to', 'supervisor', '--file', str(body),
                             params=params)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((self.box / 'to-supervisor' / done.stdout.strip()).read_text(),
-                         'Da: coordinatore, progetto widget (brushtyler/devloop)\n\n'
-                         '#12 è autorizzata\n')
+                         "Da: root (l'operatore o l'agent dell'host), progetto widget "
+                         "(brushtyler/devloop)\n\n#12 è autorizzata\n")
         self.params(SUPERVISOR_USER=FAKE_SUPERVISOR, COORDINATOR_USER=FAKE_COORDINATOR)
         done = self.mailbox('root', 'send', '--to', 'supervisor', text='nota dell\'operatore\n')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((self.box / 'to-supervisor' / done.stdout.strip()).read_text(),
                          "Da: root (l'operatore o l'agent dell'host), progetto "
                          "brushtyler/devloop\n\nnota dell'operatore\n")
-        # The roles write to the operator; never in their own box; an empty text is refused.
-        self.assertEqual(self.mailbox('coordinator', 'send', '--to', 'operator',
-                                      text='una scelta\n').returncode, 0)
-        done = self.mailbox('coordinator', 'send', '--to', 'coordinator', text='x\n')
+        # A role never writes in its own box; an empty text is refused.
+        done = self.mailbox('supervisor', 'send', '--to', 'supervisor', text='x\n')
         self.assertEqual(done.returncode, 1)
         self.assertIn('un ruolo non scrive nella propria casella', done.stderr)
-        done = self.mailbox('supervisor', 'send', '--to', 'coordinator', text='  \n')
+        done = self.mailbox('supervisor', 'send', '--to', 'operator', text='  \n')
         self.assertEqual(done.returncode, 1)
         self.assertIn('il testo è vuoto', done.stderr)
-        self.assertEqual(len(self.messages('to-coordinator')), 2)
+        self.assertEqual(len(self.messages('to-operator')), 2)
+        self.assertEqual(len(self.messages('to-supervisor')), 2)
         # Another user is not a role.
-        done = self.mailbox('somebody', 'send', '--to', 'coordinator', text='x\n')
+        done = self.mailbox('somebody', 'send', '--to', 'supervisor', text='x\n')
         self.assertEqual(done.returncode, 1)
         self.assertIn('va eseguito come', done.stderr)
         for args in (('send',), ('send', '--to', 'nobody'), ('list', 'x'), ('frobnicate',), ()):
@@ -13296,7 +13368,7 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         script = (OPS / 'host/mailbox.sh').read_text()
         start = script.index('\n', script.index("MAILBOX_PY=$(cat <<'EOF'")) + 1
         code = compile(script[start:script.index('\nEOF\n', start)], 'mailbox.py', 'exec')
-        box = self.box / 'to-coordinator'
+        box = self.box / 'to-operator'
         first = 'Da: supervisore, progetto brushtyler/devloop'
         text = 'la CI di #12 è rossa da un\'ora\n' * 500
         body = f'{first}\n\n{text}'.encode()
@@ -13351,7 +13423,7 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         out = io.StringIO()
         with mock.patch.dict(os.environ, MAILBOX_DIR=str(self.box),
                              MAILBOX_BOXES=' '.join(self.BOXES)), \
-                mock.patch.object(sys, 'argv', ['mailbox', 'send', 'to-coordinator', '', first,
+                mock.patch.object(sys, 'argv', ['mailbox', 'send', 'to-operator', '', first,
                                                 GROUP]), \
                 mock.patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(text.encode()))), \
                 mock.patch.object(os, 'fdopen', wrap(real_fdopen)), \
@@ -13362,19 +13434,19 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.assertEqual(exit_.exception.code, 0)
         self.assertGreaterEqual(len(checks), 2)
         self.assertEqual([c for c in checks if not c[1]], [])
-        self.assertEqual([p.name for p in self.messages('to-coordinator')], [out.getvalue().strip()])
+        self.assertEqual([p.name for p in self.messages('to-operator')], [out.getvalue().strip()])
         self.assertEqual((box / out.getvalue().strip()).read_bytes(), body)
 
     def test_send_and_read_keep_the_whole_message(self):
         # The limit is the file's, with the first line: what send accepts, read shows whole.
-        first = 'Da: coordinatore, progetto brushtyler/devloop\n\n'
+        first = 'Da: supervisore, progetto brushtyler/devloop\n\n'
         limit = 256 * 1024
         text = 'x' * (limit - len(first) - len('THE_END\n')) + 'THE_END\n'
-        done = self.mailbox('coordinator', 'send', '--to', 'operator', text=text)
+        done = self.mailbox('supervisor', 'send', '--to', 'operator', text=text)
         self.assertEqual(done.returncode, 0, done.stderr)
         sent = self.box / 'to-operator' / done.stdout.strip()
         self.assertEqual(sent.stat().st_size, limit)
-        done = self.mailbox('coordinator', 'send', '--to', 'operator', text='y' + text)
+        done = self.mailbox('supervisor', 'send', '--to', 'operator', text='y' + text)
         self.assertEqual(done.returncode, 1)
         self.assertIn('con la riga di testa, supera 262144 byte: niente pubblicato', done.stderr)
         self.assertEqual(self.messages('to-operator'), [sent])
@@ -13448,35 +13520,34 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         }
         for kind, secret in secrets.items():
             with self.subTest(kind=kind):
-                done = self.mailbox('supervisor', 'send', '--to', 'coordinator',
+                done = self.mailbox('supervisor', 'send', '--to', 'operator',
                                     text=f'guarda qui:\n{secret}\n')
                 self.assertEqual(done.returncode, 1)
                 self.assertIn('niente pubblicato', done.stderr)
                 self.assertNotIn(secret.splitlines()[-1], done.stderr + done.stdout)
                 self.assertNotIn(secret.split('=')[-1], done.stderr + done.stdout)
-                self.assertEqual(list((self.box / 'to-coordinator').iterdir()),
-                                 [self.box / 'to-coordinator/done'])
+                self.assertEqual(list((self.box / 'to-operator').iterdir()),
+                                 [self.box / 'to-operator/done'])
         # What the detectors leave passes.
-        done = self.mailbox('supervisor', 'send', '--to', 'coordinator',
+        done = self.mailbox('supervisor', 'send', '--to', 'operator',
                             text='KeyError: 3 in #12, input_tokens: 4\n')
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_to_operator_is_refused_to_a_user_that_is_not_root(self):
         # #663: only the operator reads to-operator/, as root; read moves what it prints.
         message = self.write('to-operator', '20261127T090000Z-a1b2c3.txt',
-                             'Da: coordinatore, progetto brushtyler/devloop\n\nuna scelta\n')
-        for role in ('supervisor', 'coordinator'):
-            for args in (('list', '--box', 'operator'),
-                         ('show', '--box', 'operator', message.name),
-                         ('done', '--box', 'operator', message.name), ('read',)):
-                with self.subTest(role=role, args=args):
-                    done = self.mailbox(role, *args)
-                    self.assertEqual(done.returncode, 1)
-                    self.assertIn('(#663)', done.stderr)
-                    self.assertNotIn('una scelta', done.stdout)
-                    self.assertTrue(message.exists())
+                             'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
+        for args in (('list', '--box', 'operator'),
+                     ('show', '--box', 'operator', message.name),
+                     ('done', '--box', 'operator', message.name), ('read',)):
+            with self.subTest(args=args):
+                done = self.mailbox('supervisor', *args)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('(#663)', done.stderr)
+                self.assertNotIn('una scelta', done.stdout)
+                self.assertTrue(message.exists())
         # prune is root's too.
-        done = self.mailbox('coordinator', 'prune')
+        done = self.mailbox('supervisor', 'prune')
         self.assertEqual(done.returncode, 1)
         self.assertIn('prune va eseguito come root', done.stderr)
         # root: list without --box is to-operator/, and read prints and moves at once.
@@ -13499,21 +13570,17 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('perché #12?\n', done.stdout)
         self.assertTrue(message.exists())
-        # Only on its own box; list on the other role's box shows no text.
-        other = self.write('to-coordinator', '20261127T091000Z-d4e5f6.txt', 'segreto no\n')
-        for args in (('show', '--box', 'coordinator', other.name),
-                     ('done', '--box', 'coordinator', other.name)):
+        # Only on its own box: to-operator/ is not a role's (#663).
+        other = self.write('to-operator', '20261127T091000Z-d4e5f6.txt', 'segreto no\n')
+        for args in (('show', '--box', 'operator', other.name),
+                     ('done', '--box', 'operator', other.name)):
             with self.subTest(args=args):
                 done = self.mailbox('supervisor', *args)
                 self.assertEqual(done.returncode, 1)
                 self.assertNotIn('segreto no', done.stdout)
-        done = self.mailbox('supervisor', 'list', '--box', 'coordinator')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(other.name, done.stdout)
-        self.assertNotIn('segreto no', done.stdout)
         # An id that is not a name of the box, or a link, is no message.
         (self.box / 'to-supervisor/20261127T092000Z-link00.txt').symlink_to(other)
-        for name in ('../to-coordinator/' + other.name, '.tmp-x', '20261127T092000Z-link00.txt'):
+        for name in ('../to-operator/' + other.name, '.tmp-x', '20261127T092000Z-link00.txt'):
             with self.subTest(name=name):
                 done = self.mailbox('supervisor', 'show', name)
                 self.assertEqual(done.returncode, 1)
@@ -13529,11 +13596,43 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         # A done/ replaced by a link is not followed.
         again = self.write('to-supervisor', '20261127T093000Z-g7h8i9.txt', 'ancora\n')
         (self.box / 'to-supervisor/done').rename(self.box / 'to-supervisor/old')
-        (self.box / 'to-supervisor/done').symlink_to(self.box / 'to-coordinator')
+        (self.box / 'to-supervisor/done').symlink_to(self.box / 'to-operator')
         done = self.mailbox('supervisor', 'done', again.name)
         self.assertEqual(done.returncode, 1)
         self.assertTrue(again.exists())
-        self.assertFalse((self.box / 'to-coordinator' / again.name).exists())
+        self.assertFalse((self.box / 'to-operator' / again.name).exists())
+
+    def test_the_box_and_the_user_of_the_retired_coordinator_are_refused(self):
+        # #994 (ADR 0013, step 5): to-coordinator/ is gone. No command names it, also when the
+        # directory is still on the host with its messages, and the user of the coordinator that
+        # an old params.env still names (COORDINATOR_USER) is no role: nothing read, nothing
+        # moved, nothing written, and prune leaves its done/ alone.
+        old = self.box / 'to-coordinator'
+        (old / 'done').mkdir(parents=True)
+        left = self.write('to-coordinator', '20261127T090000Z-a1b2c3.txt', 'rimasto\n')
+        archived = self.write('to-coordinator/done', '20261001T090000Z-old000.txt', 'x\n', 60)
+        for who in ('supervisor', 'root'):
+            for args in (('send', '--to', 'coordinator'), ('list', '--box', 'coordinator'),
+                         ('show', '--box', 'coordinator', left.name),
+                         ('done', '--box', 'coordinator', left.name)):
+                with self.subTest(who=who, args=args):
+                    done = self.mailbox(who, *args, text='x\n')
+                    self.assertEqual(done.returncode, 2)
+                    self.assertIn('il coordinatore è ritirato (ADR 0013, passo 5)', done.stderr)
+                    self.assertNotIn('rimasto', done.stdout)
+        for args in (('send', '--to', 'supervisor'), ('list',), ('show', left.name),
+                     ('done', left.name)):
+            with self.subTest(coordinator=True, args=args):
+                done = self.mailbox('coordinator', *args, text='x\n')
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('va eseguito come', done.stderr)
+                self.assertNotIn('coordinatore', done.stderr)
+        self.assertEqual(self.messages('to-supervisor'), [])
+        self.assertEqual(self.messages('to-coordinator'), [left])
+        done = self.mailbox('root', 'prune')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('to-coordinator', done.stdout)
+        self.assertTrue(archived.exists())
 
     def test_the_provenance_is_the_owner_of_the_file(self):
         # The first line is text anyone writes: list, show and read say the owner of the file.
@@ -13590,9 +13689,10 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.assertIn('MAILBOX_DONE_DAYS è un numero di giorni', done.stderr)
         self.params(SUPERVISOR_USER=FAKE_SUPERVISOR, COORDINATOR_USER=FAKE_COORDINATOR)
         # A done/ that is a link is not followed: the other boxes are cleaned all the same.
-        kept = self.write('to-coordinator', '20261001T090000Z-kept00.txt', 'x\n', 60)
+        (self.box / 'elsewhere').mkdir()
+        kept = self.write('elsewhere', '20261001T090000Z-kept00.txt', 'x\n', 60)
         (self.box / 'to-operator/done').rename(self.box / 'to-operator/old')
-        (self.box / 'to-operator/done').symlink_to(self.box / 'to-coordinator')
+        (self.box / 'to-operator/done').symlink_to(self.box / 'elsewhere')
         gone = self.write('to-supervisor/done', '20261001T090000Z-gone00.txt', 'x\n', 60)
         done = self.mailbox('root', 'prune')
         self.assertEqual(done.returncode, 1)
@@ -13603,28 +13703,26 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
     def test_the_commands_of_the_runbooks_publish_and_handle_a_message(self):
         # The blocks of the runbooks of the roles, run as written, with the script of this
         # checkout in place of the root copy (#707; the publication of #543).
-        copy = re.compile(r'/usr/local/lib/devloop-(?:supervisor|coordinator)/host/mailbox\.sh')
+        copy = re.compile(r'/usr/local/lib/devloop-supervisor/host/mailbox\.sh')
         script = f'{OPS}/host/mailbox.sh --params {self.params_file}'
-        users = {'supervisor': FAKE_SUPERVISOR, 'coordinator': FAKE_COORDINATOR}
-        for role, other in (('supervisor', 'coordinator'),):
+        users = {'supervisor': FAKE_SUPERVISOR}
+        for role in ('supervisor',):
             text = ROLE_RUNBOOKS[role].read_text()
             blocks = [textwrap.dedent(b) for b in re.findall(r'```bash\n(.*?)\n *```', text, re.S)
                       if 'mailbox.sh' in b]
-            send = next(b for b in blocks if f'send --to {other} <<' in b)
+            # The box of the retired coordinator is gone (#994): no block writes to it.
+            self.assertEqual([b for b in blocks if 'coordinator' in b], [])
+            send = next(b for b in blocks if 'send --to operator <<' in b)
             handle = next(b for b in blocks if 'mailbox.sh list' in b)
             with self.subTest(role=role):
-                for target in (other, 'operator'):
-                    block = send if target == other else next(
-                        (b for b in blocks if 'send --to operator' in b),
-                        send.replace(f'--to {other}', '--to operator'))
-                    self.whoami.write_text(f'1000 {users[role]}\n')
-                    line = copy.sub(script, block).replace('<message>', 'CI rossa su #12')
-                    done = subprocess.run([BASH, '-c', line], capture_output=True, text=True,
-                                          env=self.env(), timeout=60)
-                    self.assertEqual(done.returncode, 0, done.stderr)
-                    message = self.box / f'to-{target}' / done.stdout.strip()
-                    self.assertRegex(message.name, self.NAME)
-                    self.assertTrue(message.read_text().endswith('\n\nCI rossa su #12\n'))
+                self.whoami.write_text(f'1000 {users[role]}\n')
+                line = copy.sub(script, send).replace('<message>', 'CI rossa su #12')
+                done = subprocess.run([BASH, '-c', line], capture_output=True, text=True,
+                                      env=self.env(), timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                message = self.box / 'to-operator' / done.stdout.strip()
+                self.assertRegex(message.name, self.NAME)
+                self.assertTrue(message.read_text().endswith('\n\nCI rossa su #12\n'))
                 mine = self.write(f'to-{role}', '20261127T090000Z-a1b2c3.txt', 'per te\n')
                 outputs = []
                 for line in handle.splitlines():
@@ -13705,7 +13803,7 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         other = self.write('to-supervisor', '20261127T091000Z-d4e5f6.txt', 'del ruolo\n')
         for args, why in ((('list', '--box', 'supervisor'), 'solo to-operator/'),
                           (('show', '--box', 'supervisor', other.name), 'solo to-operator/'),
-                          (('done', '--box', 'coordinator', other.name), 'solo to-operator/'),
+                          (('done', '--box', 'supervisor', other.name), 'solo to-operator/'),
                           (('send', '--to', 'supervisor'), 'non scrive nelle caselle'),
                           (('send', '--to', 'operator'), 'non scrive nelle caselle'),
                           (('read',), "read è dell'operatore"),
@@ -14976,13 +15074,11 @@ exec {shlex.quote(STAT)} "$@"''',
         # What setup-supervisor.sh gives each watchdog: a user of its own, outside the group of
         # the roles, with ACLs on its own mailbox only, and its own drop-ins (the coordinator's
         # setup, which did the same, is retired with #966).
-        copy = self.root_copy()
         (self.home / 'devloop').mkdir(parents=True)
         for name, other in (('alpha', 'beta'), ('beta', 'alpha')):
             with self.subTest(project=name):
                 params = self.projects[name][2]
-                params.write_text(params.read_text() + f'WATCHDOG_USER=role-watchdog-{name}\n'
-                                  f'COORDINATOR_OPS_DIR={copy}\n')
+                params.write_text(params.read_text() + f'WATCHDOG_USER=role-watchdog-{name}\n')
                 (self.tmp / f'state-{name}/config.local.toml').write_text(
                     '[roles.supervisor]\nname = "claude-supervisor"\n')
                 # A new installation: no roles turned on in the stream yet.
@@ -15007,7 +15103,6 @@ exec {shlex.quote(STAT)} "$@"''',
                 self.assertEqual(acls, [[f'u:role-watchdog-{name}:--x', str(box)],
                                         [f'u:role-watchdog-{name}:--x', f'{box}/heartbeat'],
                                         [f'u:role-watchdog-{name}:--x', f'{box}/rest'],
-                                        [f'u:role-watchdog-{name}:rwx', f'{box}/to-coordinator'],
                                         [f'u:role-watchdog-{name}:rwx', f'{box}/to-supervisor'],
                                         # The notice to the operator (#744): write only.
                                         [f'u:role-watchdog-{name}:-wx', f'{box}/to-operator']])
@@ -15021,7 +15116,6 @@ exec {shlex.quote(STAT)} "$@"''',
                         and 'coordination' in line]
                 self.assertEqual(acls, [[f'u:role-sentinel-{name}:--x', str(box)],
                                         [f'u:role-sentinel-{name}:-wx', f'{box}/rest'],
-                                        [f'u:role-sentinel-{name}:r-x', f'{box}/to-coordinator'],
                                         [f'u:role-sentinel-{name}:r-x', f'{box}/to-supervisor']])
                 self.assertIn(f'scriverebbe {self.tmp}/systemd/devloop-role-sentinel@{name}.'
                               'service.d/project.conf', out)
@@ -16767,9 +16861,12 @@ class RoleRunbookTests(unittest.TestCase):
                                'GitHub', '`/var/lib/devloop-coordination`', 'group `devloop-roles`',
                                'atomic rename', 'moves it to `done/` with `done <id>`',
                                'never in the mailbox',
-                               f'/usr/local/lib/devloop-{role}/host/mailbox.sh send --to {other}',
+                               # The box of the coordinator is gone (#994): to the operator.
+                               f'/usr/local/lib/devloop-{role}/host/mailbox.sh send --to operator',
                                'the owner of the file', '`show` does not move the message'):
                     self.assertIn(phrase, channel)
+                self.assertNotIn('send --to coordinator', channel)
+                self.assertNotIn('--box coordinator', channel)
         supervisor = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
         self.assertIn('You follow the continuous stream', supervisor)
         # #602: the wake-up of the role, and what to do with a stopped role.
