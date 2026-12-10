@@ -12105,6 +12105,76 @@ class RoleWaitTests(WakeUpCase):
                                   if p.name.startswith('.')], [])
                 (self.box / 'm.txt').unlink()
 
+    def test_each_delivered_wake_is_recorded_until_the_role_launches_it_again(self):
+        # #1003: an exit with the lines for the role is a wake delivered, recorded in
+        # heartbeat/<role>.delivered, 664; the next launch, with or without --rest, takes it
+        # away before its heartbeat. An exit with an error delivers nothing.
+        record = self.heartbeats / 'supervisor.delivered'
+        before = int(time.time())
+        done = self.wait('--period', '1')
+        self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
+        at = int(record.read_text())
+        self.assertLessEqual(before, at)
+        self.assertLessEqual(at, int(time.time()))
+        self.assertGreaterEqual(at, int((self.heartbeats / 'supervisor').read_text().split()[0]))
+        self.assertEqual(stat.S_IMODE(record.stat().st_mode), 0o664)
+        self.assertEqual([p.name for p in self.heartbeats.iterdir() if p.name.startswith('.')],
+                         [])
+        record.write_text('12345\n')
+        (self.box / 'm.txt').write_text('x\n')
+        done = self.wait('--rest')
+        self.assertTrue(done.stdout.startswith('casella: 1 messaggi'), done.stdout)
+        self.assertNotEqual(record.read_text(), '12345\n')
+        # A launch that waits answers the wake of before.
+        (self.box / 'm.txt').unlink()
+        proc = self.resting('supervisor')
+        self.assertFalse(record.exists())
+        proc.kill()
+        proc.communicate()
+        self.assertFalse(record.exists())
+        # An error: no wake delivered.
+        record.write_text('12345\n')
+        self.box.chmod(0)
+        self.addCleanup(self.box.chmod, 0o755)
+        done = self.wait('--period', '1')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertFalse(record.exists())
+
+    def test_a_wait_ended_by_a_signal_delivers_no_wake(self):
+        # #1003: the session of the role closed (SIGHUP) or the wait stopped (SIGTERM) prints no
+        # line for the role: no wake delivered, from the normal wait or from the rest. Signalled
+        # to the process group, as the close of the session does.
+        record = self.heartbeats / 'supervisor.delivered'
+        for args in (('--period', '3600'), ('--rest',)):
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(args=args, signal=sig.name):
+                    record.unlink(missing_ok=True)
+                    (self.rest / 'supervisor').unlink(missing_ok=True)
+                    command, env = self.wait_command(*args)
+                    proc = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, text=True, env=env,
+                                            stdin=subprocess.DEVNULL, start_new_session=True)
+
+                    def stop(proc=proc):
+                        if proc.poll() is None:
+                            proc.kill()
+                        proc.communicate()
+                    self.addCleanup(stop)
+                    if args == ('--rest',):
+                        self.until(lambda: self.lock_held('supervisor')
+                                   and (self.rest / 'supervisor').exists(),
+                                   'the lock of the rest held and the state written')
+                    else:
+                        self.until(lambda: (self.heartbeats / 'supervisor').exists(),
+                                   'the heartbeat written')
+                    time.sleep(1.5)
+                    self.assertIsNone(proc.poll())
+                    os.killpg(proc.pid, sig)
+                    out, _ = proc.communicate(timeout=30)
+                    self.assertEqual(proc.returncode, -sig, out)
+                    self.assertEqual(out, '')
+                    self.assertFalse(record.exists())
+
     def test_without_the_heartbeat_directory_it_warns_and_still_waits(self):
         self.heartbeats.rmdir()
         done = self.wait('--period', '1')
@@ -14276,6 +14346,138 @@ exec {shlex.quote(STAT)} "$@"''',
         (box / 'rest/supervisor.stopped').write_text(f'{now} fermato operatore\n')
         done = self.watchdog('alpha')
         self.assertNotIn("fermato dall'operatore", done.stdout)
+
+    # The wakes delivered to the roles (#1003) -----------------------------------------------
+
+    def delivered(self, name, role, age):
+        """The wake delivered to ``role`` of project ``name`` ``age`` seconds ago, not answered
+        yet, as role-wait.sh records it."""
+        box = self.projects[name][0]
+        (box / 'heartbeat' / f'{role}.delivered').write_text(f'{int(time.time()) - age}\n')
+
+    def test_a_delivered_wake_without_a_heartbeat_after_it_is_an_anomaly(self):
+        # #1003: on 2026-12-10 the supervisor stayed for about 7 hours on an interactive question
+        # of its CLI after a wake, while the watchdog said ok: its heartbeat, with a period of
+        # four hours, was not older than two periods. A wake delivered and not answered for more
+        # than 900 seconds is an anomaly, whatever the period, told to the operator once.
+        self.project('alpha')
+        self.beat('alpha', 'supervisor', 1200, period=14400)
+        self.delivered('alpha', 'supervisor', 1000)
+        at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(time.time()) - 1000))
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        notices = self.messages('alpha', 'to-operator')
+        self.assertEqual(len(notices), 1, done.stdout)
+        text = notices[0].rstrip('\n')
+        self.assertEqual(text, 'watchdog dei ruoli, progetto alpha (brushtyler/alpha): il '
+                               f'supervisore è senza risposta alla sveglia consegnata alle {at}: '
+                               "da più di 900s non l'ha rilanciata né ha ripreso i battiti, per "
+                               'esempio fermo su una domanda interattiva della CLI.')
+        self.assertIn(f"avviso all'operatore: {text} (in to-operator/", done.stdout)
+        self.assertEqual(self.messages('alpha', 'to-supervisor'),
+                         [f'{text} Vedere il runbook, "Stopped roles".\n'])
+        since, alarm = self.operator_alarm('alpha')
+        self.assertEqual(alarm, text)
+        self.assert_notified('alpha', since, text)
+        # Not repeated while it stays, not even when the heartbeat gets older than two periods.
+        self.assertIn('stato invariato', self.watchdog('alpha').stdout)
+        self.beat('alpha', 'supervisor', 30000, period=14400)
+        done = self.watchdog('alpha')
+        self.assertIn('stato invariato', done.stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+        self.assertEqual(self.operator_alarm('alpha'), (since, text))
+        # Answered: role-wait.sh launched again took the record away and beat.
+        (self.projects['alpha'][0] / 'heartbeat/supervisor.delivered').unlink()
+        self.beat('alpha', 'supervisor', 0, period=14400)
+        done = self.watchdog('alpha')
+        self.assertIn('il supervisore non è più fermo né in anomalia', done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        # A wake delivered less than 900 seconds ago is a turn in progress: ok.
+        self.delivered('alpha', 'supervisor', 800)
+        done = self.watchdog('alpha')
+        self.assertIn('supervisore ok (battito di 0 minuti fa)\n', done.stdout)
+        self.assertIsNone(self.operator_alarm('alpha'))
+        # Stopped by the operator in the middle of a turn: the cause is the operator (#753).
+        self.beat('alpha', 'supervisor', 1200, period=14400)
+        self.delivered('alpha', 'supervisor', 1000)
+        operator_stop(self, self.projects['alpha'][0] / 'rest', 'supervisor',
+                      int(time.time()) - 60)
+        done = self.watchdog('alpha')
+        self.assertIn("il supervisore è fermo (fermato dall'operatore con devloop role stop",
+                      done.stdout)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_a_message_waiting_in_the_mailbox_of_a_normal_wait_is_an_anomaly(self):
+        # #1003: the wake-up reads the mailbox every second; a message there for more than 900
+        # seconds, with a valid heartbeat, means it does not run.
+        box = self.project('alpha')
+        self.beat('alpha', 'supervisor', 1200, period=14400)
+        now = int(time.time())
+        message = box / 'to-supervisor/20261210T090000Z-a1b2c3.txt'
+        message.write_text('x\n')
+        os.utime(message, (now - 800, now - 800))
+        done = self.watchdog('alpha')
+        self.assertIn('supervisore ok (battito di 20 minuti fa)\n', done.stdout)
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
+        os.utime(message, (now - 1000, now - 1000))
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        [notice] = self.messages('alpha', 'to-operator')
+        self.assertEqual(notice, 'watchdog dei ruoli, progetto alpha (brushtyler/alpha): il '
+                                 'supervisore è attivo (battito di 20 minuti fa), ma un messaggio '
+                                 'aspetta in to-supervisor/ da 16 minuti, più di 900s: la sua '
+                                 'sveglia non gira.\n')
+        self.assertIsNotNone(self.operator_alarm('alpha'))
+        self.assertIn('stato invariato', self.watchdog('alpha').stdout)
+        self.assertEqual(len(self.messages('alpha', 'to-operator')), 1)
+
+    def test_a_role_at_rest_without_a_pending_wake_stays_at_rest(self):
+        # #1003: at rest a role does not beat; without a wake delivered and not answered it is
+        # at rest, as before, whatever the age of its heartbeat.
+        self.sentinel_state('active')
+        self.project('alpha')
+        self.beat('alpha', 'supervisor', 90000)
+        start = self.at_rest('alpha', 'supervisor')
+        since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start))
+        done = self.watchdog('alpha')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'supervisore riposo (a riposo dal {since}, coda vuota)\n', done.stdout)
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        self.assertEqual(self.messages('alpha', 'to-operator'), [])
+        self.assertIsNone(self.operator_alarm('alpha'))
+
+    def test_roles_off_pause_and_maintenance_stay_as_before_with_a_pending_wake(self):
+        # #1003: a wake delivered and not answered (the session closed in the middle of a turn)
+        # changes neither the roles off, nor the wait in pause or in maintenance, with their own
+        # checks.
+        self.sentinel_state('active')
+        now = int(time.time())
+        box = self.project('off')
+        self.beat('off', 'supervisor', 5000)
+        self.delivered('off', 'supervisor', 4000)
+        roles_off(self, box / 'rest', now - 3600, roles='supervisor')
+        done = self.watchdog('off')
+        self.assertIn("supervisore spento (spento per ordine dell'operatore dal ", done.stdout)
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        box = self.project('pause')
+        operator_pause(self, box / 'rest', now - 600)
+        self.delivered('pause', 'supervisor', 4000)
+        self.at_rest('pause', 'supervisor', start=now - 500)
+        (box / 'rest/supervisor').write_text(f'{now - 500} pausa\n')
+        done = self.watchdog('pause')
+        self.assertIn("supervisore pausa (in pausa per ordine dell'operatore dal ", done.stdout)
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        box = self.project('maint')
+        host_maintenance(self, box / 'rest', now - 600, now + 6600, 'Il watchdog (#1003)')
+        self.delivered('maint', 'supervisor', 4000)
+        self.at_rest('maint', 'supervisor')
+        (box / 'rest/supervisor').write_text(f'{now - 500} manutenzione\n')
+        done = self.watchdog('maint')
+        self.assertIn('supervisore manutenzione (in manutenzione dal ', done.stdout)
+        self.assertNotIn("avviso all'operatore", done.stdout)
+        for name in ('off', 'pause', 'maint'):
+            self.assertEqual(self.messages(name, 'to-operator'), [], name)
+            self.assertIsNone(self.operator_alarm(name), name)
 
     def test_the_setup_publishes_the_roles_turned_on(self):
         # #751: ensure_role_flags, which setup-supervisor.sh and setup-coordinator.sh run with the

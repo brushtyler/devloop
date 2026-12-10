@@ -3948,6 +3948,87 @@ L'agent dell'host non scrive nelle sessioni dei ruoli.
 al passo 5, e il pin della versione di prima. La sessione riparte senza `--add-dir`, e la
 rilettura del runbook torna a fermarsi sulla domanda della CLI.
 
+## Le sveglie consegnate senza risposta (#1003)
+
+Con #1003, parte 2 di #1001, la sveglia del supervisore (`host/role-wait.sh`) registra ogni
+sveglia consegnata in `COORDINATION_DIR/heartbeat/supervisor.delivered` e la toglie quando il
+ruolo la rilancia; il watchdog dei ruoli (`host/role-watchdog.sh`), fuori dal riposo e qualunque
+sia il periodo del battito, segnala come anomalia, con l'avviso all'operatore, una sveglia
+consegnata senza risposta da più di 900 secondi, e, con il battito valido, un messaggio in
+`to-supervisor/` da più di 900 secondi ([ops/README.md](../README.md#10-coordinatore-facoltativo),
+«Le sveglie consegnate»). Il riposo, la pausa, la manutenzione e i ruoli spenti restano come
+prima.
+
+La sveglia gira dalla copia di root `SUPERVISOR_OPS_DIR` e il watchdog dalla copia
+`WATCHDOG_OPS_DIR`, che il pin non aggiorna: serve `setup-supervisor.sh` dal checkout nuovo, che
+riscrive in un solo passo `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+`WATCHDOG_OPS_DIR/host/role-watchdog.sh` e la copia del runbook `SUPERVISOR_OPS_DIR/roles/supervisor.md`
+([Le istruzioni persistenti dei ruoli (#949)](#le-istruzioni-persistenti-dei-ruoli-949)), che dice
+al ruolo di rilanciare la sveglia entro 900 secondi. `lib.sh`, le unità, le drop-in, la sentinella,
+i parametri, i sudoers e le ACL non cambiano: il watchdog legge il registro per nome, con
+l'attraversamento di `heartbeat/` che ha già, e il registro è 664 come il battito. Senza il passo
+la sveglia e il watchdog di prima continuano come prima, e `check-host.sh` avvisa che le copie
+sono diverse dal checkout; con una sola delle due copie nuove non succede nulla di nuovo (il
+registro non si scrive, o non si legge). Una sessione del supervisore prende la sveglia nuova al
+suo prossimo avvio della sveglia, senza riavvio. Il codice di devloop non cambia: devloop mergia
+la PR di #1003 come le altre, ma non fa il pin automatico di quel commit né dei successivi finché
+l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1003), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Le sveglie consegnate
+   senza risposta (#1003)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura di
+   `SUPERVISOR_OPS_DIR/host/role-wait.sh`, `WATCHDOG_OPS_DIR/host/role-watchdog.sh` e
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md`; le righe `systemctl enable --now` del watchdog e
+   della sentinella ci sono a ogni esecuzione. Un'altra azione che il passo non spiega vuol dire
+   che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nei passi del
+   supervisore e del *Watchdog dei ruoli* nessun avviso sulle copie diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`). La
+   sessione del supervisore riceve `manutenzione: finita` e rilancia la sveglia, ora dalla copia
+   nuova;
+
+6. **la prova del watchdog**, dopo almeno 900 secondi dalla fine della manutenzione: un controllo
+   subito, poi il suo journal. Il controllo deve uscire con 0 (`systemctl is-failed
+   devloop-role-watchdog@<progetto>.service` non dice `failed`); l'ultima riga di stato del
+   journal è `progetto …: supervisore <stato> (…)` con lo stato `ok` o `riposo`. Una riga
+   `avviso all'operatore:` con `senza risposta alla sveglia consegnata` è un avviso vero: la
+   sessione del supervisore non ha rilanciato la sveglia, e lo si dice all'operatore; l'agent
+   dell'host non scrive nella sessione del ruolo:
+
+   ```bash
+   systemctl start devloop-role-watchdog@<progetto>.service
+   journalctl -u devloop-role-watchdog@<progetto> -n 5 --no-pager
+   ```
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette le copie di prima, e il pin della versione di prima. Il registro
+`heartbeat/supervisor.delivered` che resta non lo legge più nessuno; si può togliere come root.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

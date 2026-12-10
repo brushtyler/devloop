@@ -230,7 +230,10 @@ untrusted author's, and the stream no longer reports them.
 
 Each start writes your heartbeat in `heartbeat/supervisor` of the mailbox, and ends your rest if
 you were resting: keep the wake-up running. A timer of the host, the watchdog of the roles, reads
-the heartbeats every 5 minutes (Stopped roles).
+the heartbeats every 5 minutes (Stopped roles). Each exit with lines for you records the wake
+delivered (`heartbeat/supervisor.delivered`, #1003), and your next start of the wake-up, with or
+without `--rest`, takes it away: launch it again as soon as you have acted on the lines, within
+900 seconds.
 
 ## Rest
 
@@ -346,7 +349,11 @@ The watchdog of the roles (`devloop-role-watchdog@<project>`, ADR 0002, second p
 2026-11-23, point 6, and precisions of 2026-11-26 on the rest and the pause) sees each role in
 one of five states (the fifth, in maintenance, from #705). It only detects: it has no GitHub key and changes nothing.
 
-- **Active**: regular heartbeats.
+- **Active**: regular heartbeats. Out of the rest, whatever the period of the heartbeat, it is an
+  anomaly, reported as a stopped role (#1003): a wake delivered to you and not answered for more
+  than 900 seconds (you did not launch the wake-up again: for example the session stopped on an
+  interactive question of the CLI), or, with a valid heartbeat, a message in your mailbox for
+  more than 900 seconds.
 - **At rest**: the rest declared, the sentinel active, the lock held: a line of information in
   its journal, once per rest, never an alarm. At rest it reports only anomalies, as a stopped
   role: the sentinel not active; the lock not held (the session died); a rest
@@ -370,7 +377,7 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
   pause it is still an anomaly: tell the operator if it does not come back.
 
 - The watchdog watches you alone (#967): the coordinator is retired, and the watchdog neither
-  watches it nor writes to `to-coordinator/`. When you are stopped, or at rest with an anomaly,
+  watches it nor writes to `to-coordinator/`. When you are stopped, or in an anomaly,
   nobody else handles it: the watchdog alerts the operator directly (#744: in `to-operator/`, in
   its journal, and with `devloop notify` when the overlay has `[notify]`, sent again at each
   interval of `[notify]` while you stay stopped) and leaves the same text, with this section, in
