@@ -26,7 +26,10 @@
 # dall'operatore, da un suo checkout aggiornato del branch principale.
 #
 # Il supervisore con Claude Code parte con CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1
-# nell'ambiente (#746): Claude Code non ferma il suo risveglio quando la memoria scarseggia.
+# nell'ambiente (#746): Claude Code non ferma il suo risveglio quando la memoria scarseggia. Il
+# supervisore con Claude Code ha fra le directory di lavoro la sola copia installata dei runbook
+# dei ruoli (--add-dir <copia di root>/roles, #1001): la rilettura del runbook dopo una
+# compattazione non si ferma sulla domanda delle letture fuori dalle directory di lavoro.
 #
 # Dopo l'avvio del supervisore aspetta che il ruolo sia partito davvero (#745): il
 # primo battito in COORDINATION_DIR/heartbeat/<ruolo>, o il suo stato di riposo in
@@ -279,10 +282,31 @@ PROMPT_BYTES=$(printf '%s' "$PROMPT" | wc -c)
 # La riga di comando della CLI, interattiva, con il modello: il primo messaggio la segue, come
 # ultimo argomento, e lo aggiunge la sessione leggendolo dal suo file.
 case $CLI in
-    claude) COMMAND=(claude --model "$MODEL") ;;
-    codex) COMMAND=(codex --model "$MODEL") ;;
-    agy) COMMAND=(agy --model "$MODEL" -i) ;;
+    claude) COMMAND=(claude) ;;
+    codex) COMMAND=(codex) ;;
+    agy) COMMAND=(agy) ;;
 esac
+# Il supervisore con Claude Code (#1001): la copia installata dei runbook dei ruoli
+# (<copia di root>/roles, di root e in sola lettura per il ruolo, #949), che le istruzioni
+# persistenti gli chiedono di rileggere dopo una compattazione, è fra le directory di lavoro della
+# sessione (--add-dir): la rilettura non si ferma sulla domanda delle letture fuori dalle
+# directory di lavoro. Solo quella directory: le altre letture fuori restano soggette alle
+# domande, le scritture restano negate dai permessi dei file, e nessun permesso si salta.
+# L'opzione viene prima di --model, perché le sue directory sono una lista che altrimenti
+# prenderebbe anche il primo messaggio. Codex non la usa: con la sua sandbox --add-dir rende la
+# directory scrivibile, e le sue letture non si fermano su questa domanda; l'agent dell'host
+# lavora nel checkout che contiene già i runbook. Senza la copia (il setup del ruolo di prima di
+# #949), la sessione parte senza, e lo script lo dice.
+if [ "$CLI" = claude ] && [ "$ROLE" != host ]; then
+    RUNBOOKS_DIR=$SUPERVISOR_OPS_DIR/roles
+    if [ -d "$RUNBOOKS_DIR" ]; then
+        COMMAND+=(--add-dir "$RUNBOOKS_DIR")
+    else
+        warn "manca la copia installata dei runbook dei ruoli $RUNBOOKS_DIR: la sessione parte senza, e la rilettura del runbook si fermerà sulla domanda della CLI; rieseguire setup-$ROLE.sh (ops/README.md, «Le istruzioni persistenti dei ruoli (#949)»)"
+    fi
+fi
+COMMAND+=(--model "$MODEL")
+[ "$CLI" != agy ] || COMMAND+=(-i)
 # Il supervisore con Codex (#753, finding R1-1 e R2-1 della PR #772): la sandbox e
 # l'approvazione che il controllo dei prerequisiti verifica si impongono anche all'avvio, con le
 # opzioni della CLI, che prevalgono su ogni file di configurazione (della home, del progetto, dei
