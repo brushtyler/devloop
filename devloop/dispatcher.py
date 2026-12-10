@@ -2094,25 +2094,55 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         issues and PRs whose choice in effect names an agent no longer admitted (ADR 0012, P12-4,
         ``agentlabels.choice_lines``); ``unconfigured_choice_lines`` adds the other open
         issues."""
+        runtime, issues, prs = self.agent_choices(snap, reviews)
         lines, unconfigured = [], []
+        for c in issues:
+            unconfigured += c['named']
+            lines.append(issue_choice_line(self.cfg, c['number'], c['key'], c['problem'],
+                                           c['source'], c['chosen'], runtime))
+            lines += mismatch_lines(c['number'], c['records'], c['labels'])
+            lines += reviewer_status_lines(c['number'], 'issue', c['reviewers'], c['labels'])
+        for c in prs:
+            pr = c['pr']
+            unconfigured += c['named']
+            lines.append(pr_choice_line(self.cfg, pr, c['reviews'], runtime))
+            if pr.meta:
+                lines += reviewer_status_lines(pr.number, 'pr', c['reviewers'], pr.labels,
+                                               c['base'])
+        return lines + unconfigured
+
+    def agent_choices(self, snap, reviews):
+        """``(runtime, issues, prs)``: what ``choice_lines`` shows, as data, for both ``devloop
+        status`` and ``devloop status --json`` (#1002). ``runtime``: the runtime default of the
+        reviewers in force (``runtime_set``), or None. ``issues``: for each ready issue, in start
+        order, ``number``, ``key``, ``problem`` and ``source`` of its implementer
+        (``implementer_decision``), its ``agent-choice`` ``records`` of the implementer and of the
+        reviewers (``reviewers``), its set of reviewers in effect (``chosen``), its ``labels``,
+        the lines of its choices that name an agent no longer admitted (``named``) and the keys
+        those choices name (``implementer_choice``, ``reviewer_keys``). ``prs``: for each open PR
+        of ``snap``, the ``pr`` (with ``reviewer_choice`` and ``implementer_records`` when it has
+        a marker), its ``reviews``, the records of its reviewers (``reviewers``), the set of its
+        marker (``base``), ``named``, ``implementer_choice`` and ``reviewer_keys``."""
         # The runtime defaults of the project (ADR 0012, P12-5), where no choice of its own holds.
         implementer, runtime = self._runtime_implementer(), self._runtime_reviewers()
+        issues, prs = [], []
         for issue in sorted(snap.ready_issues, key=start_order):
             history = self.gh.issue_history(issue['number'])
             records, reviewers, chosen, named = self._issue_choices(issue['number'])
-            unconfigured += named
             key, _, problem, source = implementer_decision(
                 self.cfg, issue.get('labels') or [], history['labeled'],
                 self._admitters(history['author']), in_effect(records), implementer)
-            labels = label_names(issue.get('labels') or [])
-            lines.append(issue_choice_line(self.cfg, issue['number'], key, problem, source,
-                                           chosen, runtime))
-            lines += mismatch_lines(issue['number'], records, labels)
-            lines += reviewer_status_lines(issue['number'], 'issue', reviewers, labels)
+            issues.append({'number': issue['number'], 'key': key, 'problem': problem,
+                           'source': source, 'records': records, 'reviewers': reviewers,
+                           'chosen': chosen, 'labels': label_names(issue.get('labels') or []),
+                           'named': named,
+                           'implementer_choice': (in_effect(records) or {}).get('key'),
+                           'reviewer_keys': list(chosen['keys']) if chosen else []})
         for pr in snap.prs:
             comments = self.gh.pr_comments(pr.number) if pr.meta else []
             reviewers = self._choice_records(comments, REVIEWERS)
             base = valid_reviewer_set(pr.meta.get(REVIEWER_CHOICE_FIELD))
+            named, changed, keys = [], None, []
             if pr.meta:
                 pr.reviewer_choice = reviewer_effect_set(reviewers, base)
                 # The changes of its implementer (ADR 0012, P12-6).
@@ -2120,14 +2150,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 # The implementer a change chose (P12-6), not the marker's without one.
                 changed = (pr_implementer(pr.meta, pr.implementer_records)
                            if pr_changes(pr.implementer_records) else None)
-                unconfigured.extend(agentlabels.choice_lines(
-                    self.cfg, f'PR #{pr.number}', changed,
-                    reviewers=(pr.reviewer_choice or {}).get('keys') or (), pr=True))
-            lines.append(pr_choice_line(self.cfg, pr, reviews.get(pr.number, pr.reviews),
-                                        runtime))
-            if pr.meta:
-                lines += reviewer_status_lines(pr.number, 'pr', reviewers, pr.labels, base)
-        return lines + unconfigured
+                keys = list((pr.reviewer_choice or {}).get('keys') or ())
+                named = agentlabels.choice_lines(self.cfg, f'PR #{pr.number}', changed,
+                                                 reviewers=keys, pr=True)
+            prs.append({'pr': pr, 'reviews': reviews.get(pr.number, pr.reviews),
+                        'reviewers': reviewers, 'base': base, 'named': named,
+                        'implementer_choice': changed, 'reviewer_keys': keys})
+        return runtime, issues, prs
 
     def _issue_choices(self, number):
         """``(records, reviewers, chosen, named)`` of issue ``number``: its ``agent-choice``
@@ -2149,12 +2178,22 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         admitted (ADR 0012, P12-4). Every open issue is read (``open_issue_numbers``), not only
         those with the label of such an agent: the labels project the set pending, and a choice
         still in effect may name an agent whose label the issue no longer has."""
-        lines, seen = [], set(skip)
+        return [line for item in self.unconfigured_choices(skip) for line in item['named']]
+
+    def unconfigured_choices(self, skip=()):
+        """The open issues of ``unconfigured_choice_lines`` as data (#1002): for each, its
+        ``number``, its lines (``named``) and the keys its choices in effect name
+        (``implementer_choice``, ``reviewer_keys``)."""
+        found, seen = [], set(skip)
         for number in self.gh.open_issue_numbers():
             if isinstance(number, int) and not isinstance(number, bool) and number not in seen:
                 seen.add(number)
-                lines += self._issue_choices(number)[3]
-        return lines
+                records, _, chosen, named = self._issue_choices(number)
+                if named:
+                    found.append({'number': number, 'named': named,
+                                  'implementer_choice': (in_effect(records) or {}).get('key'),
+                                  'reviewer_keys': list(chosen['keys']) if chosen else []})
+        return found
 
     def status_reviews(self, pr):
         """The review records of ``pr`` for ``status`` (#289). The snapshot reads the thread
