@@ -3198,8 +3198,9 @@ supervisor](#authorization-by-the-supervisor), #943), and it sends the operator 
 coordinator](roles/supervisor.md#without-the-coordinator-751)). The host follows the roles turned
 on:
 
-- the **watchdog** and the **sentinel** of the roles watch and wake only the roles turned on;
-  of a role turned off they say once in their journal that it is off. When the only role turned
+- the **watchdog** and the **sentinel** of the roles watch and wake only the supervisor, when it
+  is turned on (#967, #991: the coordinator's flag does not count); of a supervisor turned off
+  they say once in their journal that it is off. When the only role turned
   on is stopped, nobody else is there to act: the watchdog alerts the operator directly (in
   `to-operator/`, in its journal and with `devloop notify`, as for a stopped coordinator). They
   do not read the overlay, which holds the secrets of the project: they read the two flags in
@@ -3544,11 +3545,11 @@ repository every `--interval` seconds (default 60) and prints one line per chang
 HH:MM <type> #N <detail>
 ```
 
-On a host installed with `ops/` the wake-ups of the supervisor and of the coordinator
-(`ops/host/role-wait.sh`) no longer run `devloop watch` (#683): the [continuous
-loop](#continuous-loop) reads GitHub once for everyone and writes the same lines to the
-[stream of the events](reference.md#the-stream-of-the-events) of the `state_dir`, which each
-wake-up reads as its role, with a cursor of its own. `devloop watch` stays on GitHub, with its
+On a host installed with `ops/` the wake-up of the supervisor (`ops/host/role-wait.sh`, which
+serves the supervisor only since #991: the coordinator is retired) no longer runs `devloop watch`
+(#683): the [continuous loop](#continuous-loop) reads GitHub once for everyone and writes the same
+lines to the [stream of the events](reference.md#the-stream-of-the-events) of the `state_dir`,
+which the wake-up reads as the supervisor, with a cursor of its own. `devloop watch` stays on GitHub, with its
 options and its state file, for an interactive session or an agent outside the host.
 
 The time is UTC. A line carries no secret and no local path, and is a single line: titles and
@@ -3824,8 +3825,8 @@ and re-read its whole context for nothing. Since #684 a role with nothing to do 
 ([ADR 0002, precision of
 2026-11-26](../adr/0002-ruoli-e-responsabilita.md#precisazione-del-2026-11-26-il-riposo-dei-ruoli-684)):
 it declares its rest in the mailbox between the roles, writes no heartbeat, and a service of the
-host without a model or keys, the sentinel of the roles, wakes only the role concerned by an
-event, a message, an error of the loop, and once a day at a fixed UTC hour
+host without a model or keys, the sentinel of the roles, which serves the supervisor only since
+#991, wakes it on an event, a message, the service stopped, and once a day at a fixed UTC hour
 ([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo), "Il riposo dei ruoli"). The
 watchdog of the roles tells a role at rest from a stopped one.
 
@@ -3867,8 +3868,8 @@ once (`the operator has paused devloop (#685): no tick runs until the operator r
 log), even when someone else starts the service, and a loop that sees the pause begin stops after
 the tick in progress (`stop requested (the pause of the operator)`). The roles wait in pause with
 the same command and state as at rest, the reason `pausa`; only a message in their mailbox or an
-alarm of the sentinel wakes them (an error in `run.log` for the coordinator, the service active
-again during the pause), and the resume wakes them all. The watchdog of the roles sees them in
+alarm of the sentinel wakes them (the service active again during the pause), and the resume
+wakes them all. The watchdog of the roles sees them in
 pause, and tells once per pause, in its journal, that the project is in pause by order of the
 operator since when, with the work waiting: the queue of the latest tick, which each tick writes
 to `events/queue` ([reference](reference.md#the-roles-at-rest)). The procedure is in

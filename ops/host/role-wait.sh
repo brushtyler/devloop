@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Il risveglio dei ruoli di devloop (#602; ADR 0002, seconda precisazione del 2026-11-23, punto
-# 6), generalizzazione della sveglia del coordinatore (#543): aspetta, come utente del ruolo,
-# finché succede qualcosa che lo riguarda, lo stampa ed esce. La sessione del ruolo la avvia come
-# comando in background, legge le righe quando esce, agisce e la riavvia
-# (docs/devloop/roles/supervisor.md; il runbook del coordinatore è ritirato, ADR 0013, passo 5).
+# 6), generalizzazione della sveglia del coordinatore (#543): aspetta, come utente del
+# supervisore, finché succede qualcosa che lo riguarda, lo stampa ed esce. La sessione del
+# supervisore la avvia come comando in background, legge le righe quando esce, agisce e la
+# riavvia (docs/devloop/roles/supervisor.md). Serve il solo supervisore (#991): il coordinatore è
+# ritirato (ADR 0013, passo 5), e con lui la sua casella, il suo filtro degli eventi, il tail di
+# run.log e l'avviso del flusso fermo della sua sveglia.
 #
-#   role-wait.sh --role supervisor|coordinator [--period SECONDI] [--params FILE] [--rest]
+#   role-wait.sh --role supervisor [--period SECONDI] [--params FILE] [--rest]
 #
 # A ogni avvio scrive il battito del ruolo, COORDINATION_DIR/heartbeat/<ruolo>: l'ora (secondi
 # dall'epoca) e il periodo, "<ora> <periodo>", 664 del gruppo dei ruoli. Il watchdog dei ruoli
@@ -23,7 +25,7 @@
 # aspetta solo il segnale della sentinella dei ruoli a riposo (role-sentinel.sh),
 # COORDINATION_DIR/rest/<ruolo>.wake, scritto dopo l'inizio del riposo: non legge GitHub, il
 # flusso o la casella, e non fa niente che possa bloccarsi. Esce con 0 e la riga "sentinella:
-# <motivo>" (casella, evento, log, servizio, lavoro trattenuto da devloop run, controllo
+# <motivo>" (casella, evento, servizio, lavoro trattenuto da devloop run, controllo
 # giornaliero), lasciando lo stato: il ruolo lo toglie rilanciando role-wait.sh senza --rest,
 # entro REST_WAKE_TIMEOUT secondi. Al più REST_MAX_WAIT secondi (25 ore) senza segnale, cioè con il
 # controllo giornaliero della sentinella mancato, esce con "riposo:". Esce con "riposo:" anche se
@@ -61,71 +63,50 @@
 # stato (maintenance). Rilanciata durante la manutenzione, la sveglia aspetta in manutenzione: lo
 # stato "<inizio> manutenzione" e il lock, che `maintenance start` e il watchdog leggono come la
 # conferma del ruolo, senza battiti; sveglia solo per un messaggio nella casella, letta ogni
-# secondo, o per un cambio: non per il servizio fermo, il flusso fermo o gli errori del log.
+# secondo, o per un cambio: non per il servizio fermo o gli eventi del flusso.
 #
 # Si sveglia, ed esce con 0, su:
-# - un messaggio nella casella del ruolo (to-supervisor/ o to-coordinator/ di COORDINATION_DIR),
-#   letta ogni secondo: lo segnala senza consumarlo; il ruolo lo legge, poi lo sposta in done/ o
-#   lo rimuove;
+# - un messaggio nella casella del supervisore (to-supervisor/ di COORDINATION_DIR), letta ogni
+#   secondo: lo segnala senza consumarlo; il supervisore lo legge, poi lo sposta in done/ o lo
+#   rimuove;
 # - un evento del flusso degli eventi del progetto (#683): la directory events/ dello state_dir,
 #   che devloop run scrive a ogni lettura di GitHub, con le righe di devloop watch, e che il
-#   ruolo legge come sé stesso, con l'ACL di sola lettura di setup-supervisor.sh, ogni
-#   STREAM_POLL secondi. Il cursore, il numero dell'ultimo evento
-#   letto, è nello stato del ruolo, uno per progetto: un ruolo non consuma gli eventi dell'altro,
-#   né un progetto quelli di un altro progetto dello stesso utente. Il supervisore si sveglia su
-#   ogni evento. Il coordinatore solo sui suoi: la label agent:needs-operator aggiunta, la label
-#   agent:needs-coordinator aggiunta (un'issue che aspetta il suo /devloop authorize, #607), "il
-#   merge spetta all'operatore", un commento sull'issue degli allarmi ([run].alert_issue
-#   dell'overlay), una risposta dell'operatore ("operator reply", #676: un suo commento di
-#   persona la cui prima riga, dopo l'intestazione, è un comando /devloop, o su un'issue o una
-#   PR in agent:needs-operator; lo distingue devloop run, che conosce le label), tre letture di
-#   GitHub fallite di fila ("watch error:"). Non sugli altri commenti dell'operatore ("operator
-#   comment"); nessuno dei due ruoli, poi, sulla routine (#682), che devloop run riconosce per
-#   l'autore che verifica, mai per il testo: l'archivio del riepilogo giornaliero ("report by",
-#   il record report di devloop report scritto dall'identità del dispatcher; l'aggiornamento del
-#   corpo dell'issue del riepilogo non è un evento), i commenti del ruolo stesso ("supervisor
-#   comment" o "coordinator comment") e il diario dell'altro ruolo, cioè un suo commento
-#   sull'issue degli allarmi, l'issue del diario (un diario tenuto su un'altra issue sveglia il
-#   supervisore come prima). Un ruolo è riconosciuto solo con la sua app: il coordinatore con
-#   [roles.coordinator], il supervisore con [roles.supervisor] come tabella; senza, il
-#   supervisore firma con l'app del suo agent e i suoi commenti restano "comment", che svegliano
-#   come prima. Gli altri commenti del dispatcher sull'issue degli allarmi (i suoi avvisi)
-#   svegliano il coordinatore;
+#   supervisore legge come sé stesso, con l'ACL di sola lettura di setup-supervisor.sh, ogni
+#   STREAM_POLL secondi. Il cursore, il numero dell'ultimo evento letto, è nello stato del
+#   supervisore, uno per progetto: un progetto non consuma gli eventi di un altro progetto dello
+#   stesso utente. Il supervisore si sveglia su ogni evento, tranne la routine (#682), che devloop
+#   run riconosce per l'autore che verifica, mai per il testo: l'archivio del riepilogo
+#   giornaliero ("report by", il record report di devloop report scritto dall'identità del
+#   dispatcher; l'aggiornamento del corpo dell'issue del riepilogo non è un evento) e i suoi
+#   commenti ("supervisor comment"), riconosciuti solo con la sua app, cioè con [roles.supervisor]
+#   come tabella; senza, il supervisore firma con l'app del suo agent e i suoi commenti restano
+#   "comment", che svegliano come prima;
 # - il flusso che non si può seguire senza salti: sostituito (un'altra identità, il file id), o
 #   con eventi dopo il cursore non più conservati (la rotazione a 10 MiB ne tiene due segmenti).
 #   La riga lo dice e la sveglia riprende dal primo evento ancora conservato: nessun evento si
 #   perde in silenzio. Senza cursore (il primo avvio per il progetto) la sveglia crea la base
 #   alla fine del flusso e lo dice in una riga, senza svegliarsi;
-# - solo per il coordinatore, una riga nuova di run.log (tail -n 200 come utente devloop, dal suo
-#   sudoers) con un Traceback, un allarme (ALERT:), un 401 o "Bad credentials", o il rifiuto
-#   dell'avvio ("devloop: ...", l'uscita del comando);
-# - solo per il coordinatore, il flusso fermo: con il servizio attivo, il segno di vita del
-#   flusso (events/alive, l'ora dell'ultima lettura di GitHub riuscita) più vecchio di
-#   EVENTS_STALE_AFTER secondi (300), contati dal più recente fra il segno di vita e l'avvio del
-#   servizio, oppure assente o illeggibile. Una volta per episodio: l'avviso si riarma quando il
-#   segno di vita torna recente;
 # - il servizio non attivo (systemctl is-active), una volta per ogni cambio di stato;
-# - la fine del periodo (--period; per default COORDINATOR_WAIT_PERIOD per il coordinatore e
-#   ROLE_WAIT_PERIOD per il supervisore, un'ora), senza eventi: il controllo periodico.
+# - la fine del periodo (--period; per default ROLE_WAIT_PERIOD, un'ora), senza eventi: il
+#   controllo periodico.
 #
-# Ogni riga dice perché si è svegliata: "casella:", "evento:", "flusso:", "log:", "eventi
-# fermi:", "servizio:", "periodo:"; con --rest "sentinella:" o "riposo:"; in pausa "sentinella:"
-# o "ripresa:"; con la manutenzione dell'host "manutenzione:". Esce con 2 su
-# un'opzione sbagliata. Non esegue nulla come utente devloop, fuori dal tail di run.log del
-# coordinatore, e non scrive nulla fuori dal battito, dal riposo del ruolo (lo stato e il lock) e
-# dal suo stato, in ~/.local/state/devloop-<ruolo>-wait/<progetto>/ dell'utente del ruolo
-# (_default senza PROJECT): il cursore del flusso, le righe di run.log già viste, l'ultimo stato
-# del servizio, l'episodio del flusso fermo e l'ultimo cambio della manutenzione. Va eseguito come l'utente del ruolo, dalla copia di
-# root che setup-supervisor.sh (SUPERVISOR_OPS_DIR) installa, con i suoi parametri.
+# Ogni riga dice perché si è svegliata: "casella:", "evento:", "flusso:", "servizio:",
+# "periodo:"; con --rest "sentinella:" o "riposo:"; in pausa "sentinella:" o "ripresa:"; con la
+# manutenzione dell'host "manutenzione:". Esce con 2 su un'opzione sbagliata, anche su --role
+# coordinator. Non esegue nulla come utente devloop, e non scrive nulla fuori dal battito, dal
+# riposo del supervisore (lo stato e il lock) e dal suo stato, in
+# ~/.local/state/devloop-supervisor-wait/<progetto>/ del suo utente (_default senza PROJECT): il
+# cursore del flusso, l'ultimo stato del servizio e l'ultimo cambio della manutenzione. Va
+# eseguito come l'utente del supervisore, dalla copia di root che setup-supervisor.sh
+# (SUPERVISOR_OPS_DIR) installa, con i suoi parametri.
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=../lib.sh
 . "$OPS_DIR/lib.sh"
 set +e  # un comando che fallisce si gestisce qui, non interrompe la sveglia
 
-LOG_LINES=200
-# Ogni quanti secondi si leggono la casella (POLL), il flusso (STREAM_POLL) e il log, il servizio
-# e il segno di vita del flusso (LOCAL_POLL).
+# Ogni quanti secondi si leggono la casella (POLL), il flusso (STREAM_POLL) e il servizio
+# (LOCAL_POLL).
 POLL=1
 STREAM_POLL=5
 LOCAL_POLL=60
@@ -134,11 +115,10 @@ LOCAL_POLL=60
 REST_MAX_WAIT=90000
 
 usage() {
-    say "Uso: bash $0 --role supervisor|coordinator [--params FILE] [--period SECONDI] [--rest]"
+    say "Uso: bash $0 --role supervisor [--params FILE] [--period SECONDI] [--rest]"
     say
-    say '  --role RUOLO      il ruolo che aspetta: supervisor o coordinator'
-    say '  --period SECONDI  il controllo periodico (default: ROLE_WAIT_PERIOD, 3600; per il'
-    say '                    coordinatore COORDINATOR_WAIT_PERIOD, se impostato)'
+    say '  --role RUOLO      il ruolo che aspetta: supervisor, il solo servito (#991)'
+    say '  --period SECONDI  il controllo periodico (default: ROLE_WAIT_PERIOD, 3600)'
     say '  --params FILE     i parametri (default: params.env accanto a questa copia)'
     say "  --rest            entra in riposo e aspetta solo il segnale della sentinella (#684)"
 }
@@ -169,20 +149,15 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Il solo supervisore (#991): il coordinatore è ritirato (ADR 0013, passo 5).
 case $ROLE in
-    supervisor) INBOX=to-supervisor ROLE_NAME=supervisore OTHER_ROLE=coordinator ;;
-    coordinator) INBOX=to-coordinator ROLE_NAME=coordinatore OTHER_ROLE=supervisor ;;
-    *) printf '%s: --role vuole supervisor o coordinator\n' "$(basename "$0")" >&2; exit 2 ;;
+    supervisor) INBOX=to-supervisor ROLE_NAME=supervisore ;;
+    *) printf '%s: --role vuole supervisor (il coordinatore è ritirato, ADR 0013)\n' "$(basename "$0")" >&2; exit 2 ;;
 esac
 
 ops_load_params
-if [ "$ROLE" = supervisor ]; then
-    ROLE_USER=$SUPERVISOR_USER
-    : "${PERIOD:=$ROLE_WAIT_PERIOD}"
-else
-    ROLE_USER=$COORDINATOR_USER
-    : "${PERIOD:=$COORDINATOR_WAIT_PERIOD}"
-fi
+ROLE_USER=$SUPERVISOR_USER
+: "${PERIOD:=$ROLE_WAIT_PERIOD}"
 [[ $PERIOD =~ ^[1-9][0-9]{0,6}$ ]] || { say "--period vuole un numero di secondi: '$PERIOD'" >&2; exit 2; }
 [ "$(id -un)" = "$ROLE_USER" ] || die "va eseguito come $ROLE_USER, il $ROLE_NAME"
 cd / || exit 1
@@ -223,7 +198,6 @@ fi
 BOX=$COORDINATION_DIR/$INBOX
 [ -d "$BOX" ] && [ -r "$BOX" ] && [ -x "$BOX" ] \
     || die "non leggo la casella $BOX: setup-$ROLE.sh, poi una sessione nuova del $ROLE_NAME (il gruppo $COORDINATION_GROUP)"
-LOG=$STATE_PATH/run.log
 # Il flusso degli eventi del progetto (#683), che devloop run scrive e il ruolo legge.
 STREAM=$STATE_PATH/$EVENTS_DIR
 # Lo stato per progetto: OPS_INSTANCE, il progetto o _default senza PROJECT, così il ruolo di più
@@ -231,13 +205,8 @@ STREAM=$STATE_PATH/$EVENTS_DIR
 # installazioni.
 MINE=${HOME:?}/.local/state/devloop-$ROLE-wait/$OPS_INSTANCE
 mkdir -p -m 700 "$MINE" || die "non creo $MINE"
-SEEN=$MINE/run.log.seen
 SERVICE_SEEN=$MINE/service
 CURSOR=$MINE/events.cursor
-STALE=$MINE/events.stale
-
-# L'issue degli allarmi ([run].alert_issue dell'overlay), se il ruolo la legge.
-ALERT_ISSUE=$(ops_alert_issue)
 
 # Una riga del flusso che sveglia il ruolo: ops_role_event di lib.sh, lo stesso filtro della
 # sentinella dei ruoli a riposo (#684).
@@ -438,49 +407,6 @@ stream_events() {
     done <<<"$out"
 }
 
-# Le righe aggiunte a run.log: quelle della finestra nuova (stdin) dopo la parte che continua la
-# finestra già vista (SEEN), cioè il più lungo suffisso di SEEN che è anche un prefisso della
-# nuova. Si confrontano sequenze, non testi: una riga uguale a una già vista, aggiunta dopo, è
-# nuova. Senza sovrapposizione (il log ruotato o più di LOG_LINES righe nuove) è nuova tutta.
-new_log_lines() {
-    python3 -I -B -c '
-import sys
-with open(sys.argv[1], "rb") as fh:
-    old = fh.read().split(b"\n")
-new = sys.stdin.buffer.read().split(b"\n")
-old, new = [line for line in old if line], [line for line in new if line]
-k = min(len(old), len(new))
-while k and old[len(old) - k:] != new[:k]:
-    k -= 1
-sys.stdout.buffer.write(b"".join(line + b"\n" for line in new[k:]))
-' "$1"
-}
-
-TAIL_FAILED=0
-# Le righe nuove di run.log con un errore, in EVENTS (solo il coordinatore: il tail è nel suo
-# sudoers).
-log_events() {
-    local tail_out new line
-    if tail_out=$(sudo -n -u "$DEVLOOP_USER" -- /usr/bin/tail -n "$LOG_LINES" "$LOG" 2>/dev/null); then
-        # La prima volta le righe di run.log sono la base, non eventi.
-        if [ -f "$SEEN" ]; then
-            new=$(new_log_lines "$SEEN" <<<"$tail_out")
-            while IFS= read -r line; do
-                [ -n "$line" ] || continue
-                if grep -Eq 'Traceback|ALERT:|(^|[^0-9])401([^0-9]|$)|[Bb]ad credentials|^devloop: ' \
-                    <<<"$line"; then
-                    EVENTS+="log: ${line:0:300}"$'\n'
-                fi
-            done <<<"$new"
-        fi
-        save "$SEEN" "$tail_out"$'\n'
-    elif [ "$TAIL_FAILED" = 0 ]; then
-        TAIL_FAILED=1
-        printf 'role-wait: tail di %s come %s non riuscito: il log non si sorveglia\n' \
-            "$LOG" "$DEVLOOP_USER" >&2
-    fi
-}
-
 # In EVENTS, aggiunta, la riga dei messaggi della casella, se ce ne sono.
 inbox_events() {
     local found=() name names=''
@@ -494,40 +420,9 @@ inbox_events() {
     fi
 }
 
-# Il flusso fermo (#683), solo per il coordinatore, con il servizio attivo: in EVENTS la riga
-# "eventi fermi:" una volta per episodio (STALE), e l'episodio chiuso quando il segno di vita
-# torna recente. L'età si conta dal più recente fra il segno di vita e l'avvio del servizio,
-# così un servizio appena riavviato ha il tempo della prima lettura.
-stale_events() {
-    local now alive since ref reason=''
-    now=$(date +%s)
-    alive=$(head -c 32 "$STREAM/$EVENTS_ALIVE" 2>/dev/null | tr -d '[:space:]')
-    [[ $alive =~ ^[0-9]{1,12}$ ]] || alive=''
-    since=$(systemctl show --property=ActiveEnterTimestamp --value "$SERVICE_NAME" 2>/dev/null)
-    if [ -n "$since" ] && [ "$since" != n/a ]; then
-        since=$(date -d "$since" +%s 2>/dev/null) || since=''
-    else
-        since=''
-    fi
-    ref=$alive
-    [ -n "$since" ] && { [ -z "$ref" ] || [ "$since" -gt "$ref" ]; } && ref=$since
-    if [ -z "$alive" ] && { [ -z "$ref" ] || [ $((now - ref)) -gt "$EVENTS_STALE_AFTER" ]; }; then
-        reason="il segno di vita $STREAM/$EVENTS_ALIVE è assente o illeggibile (devloop run non lo scrive, o manca l'ACL di lettura del flusso)"
-    elif [ -n "$alive" ] && [ $((now - ref)) -gt "$EVENTS_STALE_AFTER" ]; then
-        reason="l'ultima lettura di GitHub riuscita di devloop run è di $((now - alive))s fa (soglia EVENTS_STALE_AFTER, ${EVENTS_STALE_AFTER}s), con $SERVICE_NAME attivo"
-    fi
-    if [ -z "$reason" ]; then
-        rm -f "$STALE"
-    elif ! [ -f "$STALE" ]; then
-        EVENTS+="eventi fermi: $reason"$'\n'
-        save "$STALE" "$now"$'\n'
-    fi
-}
-
-# In EVENTS le righe del log, del servizio e del flusso fermo, una per evento.
+# In EVENTS la riga del servizio non attivo, una volta per ogni cambio di stato.
 local_events() {
     local state last
-    [ "$ROLE" = coordinator ] && log_events
     state=$(systemctl is-active "$SERVICE_NAME" 2>/dev/null)
     state=${state:-sconosciuto}
     last=$(cat "$SERVICE_SEEN" 2>/dev/null || printf active)
@@ -535,8 +430,6 @@ local_events() {
         EVENTS+="servizio: $SERVICE_NAME è $state"$'\n'
     fi
     [ "$state" = "$last" ] || save "$SERVICE_SEEN" "$state"
-    # Il servizio fermo resta "servizio:": il flusso fermo conta solo con il servizio attivo.
-    [ "$ROLE" = coordinator ] && [ "$state" = active ] && stale_events
 }
 
 # L'ora UTC di SECONDI dall'epoca.
@@ -554,14 +447,14 @@ rest_state() {
 }
 
 # pause_signal "<ORA> <MOTIVO>": vero per un segnale della sentinella che sveglia anche in pausa
-# (un messaggio, una riga di run.log con un errore, un allarme della pausa) scritto dopo l'inizio
-# di questa attesa, FIRST_START, anche se prima dell'inizio nuovo della pausa cominciata durante
-# il riposo: gli altri motivi del riposo (un evento, il servizio fermo, il lavoro, il controllo
-# giornaliero) in pausa non svegliano.
+# (un messaggio, un allarme della pausa) scritto dopo l'inizio di questa attesa, FIRST_START,
+# anche se prima dell'inizio nuovo della pausa cominciata durante il riposo: gli altri motivi del
+# riposo (un evento, il servizio fermo, il lavoro, il controllo giornaliero) in pausa non
+# svegliano.
 pause_signal() {
     [ "${1%% *}" -ge "$FIRST_START" ] || return 1
     case ${1#* } in
-        'casella: '* | 'log: '* | 'allarme: '*) return 0 ;;
+        'casella: '* | 'allarme: '*) return 0 ;;
     esac
     return 1
 }
@@ -609,8 +502,8 @@ rest_wait() {
                 # del riposo, anche se scritto nello stesso secondo, da un giro cominciato prima
                 # della pausa) non sveglia il ruolo in pausa. Un messaggio o un allarme scritto
                 # dopo l'inizio del riposo ma prima dell'inizio nuovo, invece, sveglia: la
-                # sentinella non lo riscrive (i cursori di run.log e del servizio sono già
-                # avanti), e lo vede pause_signal.
+                # sentinella non lo riscrive (il cursore del servizio è già avanti), e lo vede
+                # pause_signal.
                 pause_seen=1
                 START=$(($(date +%s) + 1))
                 rest_state pausa
@@ -701,8 +594,8 @@ maintenance_check() {
 # maintenance_wait: l'attesa in manutenzione (#705); non torna. Lo stato "<inizio>
 # manutenzione" e il lock del riposo, che `maintenance start` e il watchdog leggono come la
 # conferma del ruolo; sveglia solo un messaggio nella casella, letta ogni secondo, o un cambio
-# della manutenzione (la fine, la scadenza): non il servizio fermo, il flusso fermo, gli errori
-# del log, né i segnali della sentinella.
+# della manutenzione (la fine, la scadenza): non il servizio fermo, il flusso, né i segnali della
+# sentinella.
 maintenance_wait() {
     [ -d "$REST_DIR" ] && [ -w "$REST_DIR" ] \
         || die "non scrivo in $REST_DIR: setup-$ROLE.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\")"

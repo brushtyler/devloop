@@ -407,7 +407,7 @@ cannot write it. No key configures it.
 | `events.log.1` | the previous segment: before a line would take `events.log` past **10 MiB**, `events.log` becomes `events.log.1`, which replaces the one before it. At most two segments, about 20 MiB, are kept |
 | `alive` | the sign of life: the time (seconds since the epoch) of the latest complete read of GitHub that succeeded, with or without events, replaced atomically |
 | `id` | the identity of the stream, written when it is created: a reader whose cursor names another one knows the stream was replaced |
-| `alert_issue` | the issue of the alerts of the loop (`[run].alert_issue`), written at the start of `devloop run`, an empty line without one: the sentinel of the roles at rest (#684), which may not read the overlay, tells by it the diary of a role on that issue from the comments that wake the other one |
+| `alert_issue` | the issue of the alerts of the loop (`[run].alert_issue`), written at the start of `devloop run`, an empty line without one. The sentinel of the roles at rest (#684) read it to tell the diary of the coordinator from the comments that wake the supervisor; since #991 it serves the supervisor only, and no script of `ops/` reads it |
 | `hold` | the work with a role at rest (#684, [the roles at rest](#the-roles-at-rest)), only while there is some |
 | `queue` | the queue of the latest tick, `<since> <queue>` (#685, [the roles at rest](#the-roles-at-rest)): the watchdog of the roles tells it during the pause of the operator |
 
@@ -422,19 +422,17 @@ inherits) and on its files, per project: a role user shared by several projects 
 on the stream of each project it serves, from the setup of that project. `check-host.sh` checks
 that only devloop writes the stream and that the roles of the project read it.
 
-Each wake-up keeps its cursor, the number of the last event it read, in its own state,
-`~/.local/state/devloop-<role>-wait/<project>/` of the user of the role (`_default` without
-`PROJECT`): one per role and per project. Without a cursor it makes a base at the end of the
-stream (`flusso: base …`, which wakes nobody). When the stream was replaced, or the events after
-the cursor are no longer kept, a `flusso:` line says so and it goes on from the first event still
-kept: no event is lost in silence. The coordinator's wake-up reports `eventi fermi:` once per
-episode when, with the service active, the sign of life is older than `EVENTS_STALE_AFTER`
-seconds of the parameters of the host (default 300), counted from the latest of the sign of life
-and the start of the service, or is missing or unreadable ([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo)).
+The wake-up of the supervisor, the only role it serves (#991), keeps its cursor, the number of
+the last event it read, in its own state, `~/.local/state/devloop-supervisor-wait/<project>/` of
+the user of the supervisor (`_default` without `PROJECT`): one per project. Without a cursor it
+makes a base at the end of the stream (`flusso: base …`, which wakes nobody). When the stream was
+replaced, or the events after the cursor are no longer kept, a `flusso:` line says so and it goes
+on from the first event still kept: no event is lost in silence. The warning of the stopped
+stream (`eventi fermi:`) was the retired coordinator's wake-up, and left with it (#991)
+([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo)).
 A stream that cannot be written is a line of `run.log` (`events: …`); the loop goes on, but the
 read is not confirmed: the state of the watcher is not saved and the sign of life not renewed, so
-the same events are written at the first read after the stream recovers, and meanwhile the
-coordinator sees the stream stop. A restart of the loop goes on from `run-watch-state.json`:
+the same events are written at the first read after the stream recovers. A restart of the loop goes on from `run-watch-state.json`:
 what changed while the loop was stopped is written as events, not swallowed by a new baseline.
 The wake-ups read the two segments together and check them (the inodes of their names, the
 numbers without gaps): a rotation during the read makes it try again, and a cursor never moves

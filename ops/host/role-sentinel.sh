@@ -1,55 +1,51 @@
 #!/usr/bin/env bash
 # La sentinella dei ruoli a riposo di devloop (#684; ADR 0002, precisazione del 2026-11-26): il
 # servizio devloop-role-sentinel@<progetto>, senza modello, senza chiavi GitHub e senza battiti
-# per nessuno. Un ruolo che a fine turno non ha niente da fare entra in riposo (role-wait.sh
-# --rest): scrive il suo stato di riposo COORDINATION_DIR/rest/<ruolo> e aspetta solo il segnale di
-# questa sentinella. Mentre almeno un ruolo è a riposo, la sentinella guarda ciò che lo
-# sveglierebbe e sveglia **solo il ruolo interessato** (scelta R3 (a)), scrivendo il segnale
-# COORDINATION_DIR/rest/<ruolo>.wake, "<ora> <motivo>", una volta per riposo:
+# per nessuno. Serve il solo supervisore (#991): il coordinatore è ritirato (ADR 0013, passo 5),
+# e la sentinella non legge più il suo stato di riposo, la sua casella né run.log. Il supervisore
+# che a fine turno non ha niente da fare entra in riposo (role-wait.sh --rest): scrive il suo
+# stato di riposo COORDINATION_DIR/rest/supervisor e aspetta solo il segnale di questa sentinella.
+# Mentre è a riposo, la sentinella guarda ciò che lo sveglierebbe e lo sveglia scrivendo il
+# segnale COORDINATION_DIR/rest/supervisor.wake, "<ora> <motivo>", una volta per riposo:
 #
-# - un messaggio nella sua casella (to-supervisor/ o to-coordinator/), senza leggerlo;
+# - un messaggio nella sua casella (to-supervisor/), senza leggerlo;
 # - un evento del flusso degli eventi del progetto (#683) scritto dopo l'inizio del riposo, con il
-#   filtro della sveglia del ruolo (ops_role_event di lib.sh): ogni evento per il supervisore, i
-#   suoi per il coordinatore. L'issue degli allarmi del filtro è quella che devloop run scrive nel
-#   flusso (ops_alert_issue): la sentinella non legge l'overlay. La sentinella ha un cursore suo; il
-#   ruolo, svegliato, legge poi gli eventi dal flusso con il suo cursore (role-wait.sh);
-# - solo per il coordinatore, una riga nuova di run.log con un errore (ops_log_error: un
-#   Traceback, un allarme, un 401, il rifiuto dell'avvio), come la sua sveglia;
-# - il servizio di devloop non attivo, a ogni cambio di stato, per entrambi i ruoli, come la sveglia;
-# - il lavoro con un ruolo a riposo (#684: il file hold nella directory del flusso, che devloop
-#   run scrive con i controlli di prontezza e le implementazioni che trattiene o con una coda non
-#   vuota): sveglia ogni ruolo a riposo, e devloop run aspetta che lo stato di riposo sia tolto
-#   prima di avviare un controllo di prontezza o un'implementazione;
+#   filtro della sua sveglia (ops_role_event di lib.sh): ogni evento, tranne la routine. La
+#   sentinella ha un cursore suo; il supervisore, svegliato, legge poi gli eventi dal flusso con il
+#   suo cursore (role-wait.sh);
+# - il servizio di devloop non attivo, a ogni cambio di stato, come la sveglia;
+# - il lavoro con il supervisore a riposo (#684: il file hold nella directory del flusso, che
+#   devloop run scrive con i controlli di prontezza e le implementazioni che trattiene o con una
+#   coda non vuota), e devloop run aspetta che lo stato di riposo sia tolto prima di avviare un
+#   controllo di prontezza o un'implementazione;
 # - il controllo giornaliero (scelta R2), all'ora fissa UTC REST_DAILY_CHECK (default 00:30, dopo il
-#   riepilogo giornaliero, ma senza dipenderne): sveglia ogni ruolo il cui riposo è cominciato prima
-#   dell'ultima occorrenza di quell'ora, il coordinatore per il controllo dei testi pubblicati e del
-#   lavoro fermo, il supervisore per tornare a riposo se non ha niente da fare. Così l'attesa a
-#   riposo di un ruolo dura al più un giorno.
+#   riepilogo giornaliero, ma senza dipenderne), se il riposo è cominciato prima dell'ultima
+#   occorrenza di quell'ora: il supervisore torna a riposo se non ha niente da fare. Così l'attesa
+#   a riposo dura al più un giorno.
 #
 # Durante la pausa dell'operatore (#685: COORDINATION_DIR/rest/pause, di root, ops_pause_start)
-# si ferma tutto, e la sentinella sveglia un ruolo in attesa solo per un messaggio nella sua
-# casella o per un suo allarme: per il coordinatore una riga nuova di run.log con un errore, e per
-# entrambi il servizio di devloop che torna attivo durante la pausa (non lo ha riavviato il resume
-# dell'operatore). Non per gli eventi del flusso, il servizio fermo (lo ha fermato l'operatore), il
-# lavoro trattenuto né il controllo giornaliero. La fine della pausa la vede role-wait.sh da sé.
+# si ferma tutto, e la sentinella sveglia il supervisore in attesa solo per un messaggio nella sua
+# casella o per un allarme: il servizio di devloop che torna attivo durante la pausa (non lo ha
+# riavviato il resume dell'operatore). Non per gli eventi del flusso, il servizio fermo (lo ha
+# fermato l'operatore), il lavoro trattenuto né il controllo giornaliero. La fine della pausa la
+# vede role-wait.sh da sé.
 #
 # Con i ruoli spenti per ordine dell'operatore (#748: COORDINATION_DIR/rest/roles-off, di root,
 # solo durante la pausa, ops_roles_off) la sentinella non scrive segnali di risveglio: le sessioni
 # dei ruoli sono chiuse, e i messaggi restano nelle caselle, che i ruoli leggono alla ripresa.
 #
 # Durante la manutenzione dell'host (#705: COORDINATION_DIR/rest/maintenance, di root,
-# ops_maintenance) la sentinella sveglia un ruolo in attesa solo per un messaggio nella sua
-# casella: non per il servizio fermo, il flusso, gli errori di run.log, il lavoro trattenuto né il
-# controllo giornaliero. L'inizio, la scadenza e la fine della manutenzione li vede role-wait.sh
-# da sé, e li dice al ruolo.
+# ops_maintenance) la sentinella sveglia il supervisore in attesa solo per un messaggio nella sua
+# casella: non per il servizio fermo, il flusso, il lavoro trattenuto né il controllo
+# giornaliero. L'inizio, la scadenza e la fine della manutenzione li vede role-wait.sh da sé, e
+# li dice al supervisore.
 #
-# Guarda solo i ruoli accesi (#751): il supervisore con [roles.supervisor] come tabella, il
-# coordinatore con [roles.coordinator]. Non legge l'overlay: i due flag li rilegge a ogni giro dal
-# file roles del flusso degli eventi (ops_enabled_roles), che scrivono devloop run al suo avvio e
-# setup-supervisor.sh; un file che manca o non si legge è un errore
-# dell'installazione (esce con 1), mai dei ruoli spenti. Un ruolo spento non lo sveglia, e non
-# tocca il suo stato di riposo né il suo segnale: lo dice nel journal, una volta, come
-# informazione.
+# Guarda il supervisore solo se è acceso (#751), con [roles.supervisor] come tabella. Non legge
+# l'overlay: il flag lo rilegge a ogni giro dal file roles del flusso degli eventi
+# (ops_enabled_roles), che scrivono devloop run al suo avvio e setup-supervisor.sh; un file che
+# manca o non si legge è un errore dell'installazione (esce con 1), mai del ruolo spento. Il flag
+# del coordinatore, ritirato (#991), non conta. Il supervisore spento non lo sveglia, e non tocca
+# il suo stato di riposo né il suo segnale: lo dice nel journal, una volta, come informazione.
 #
 # Toglie il proprio segnale quando il ruolo non è più a riposo. A ogni giro, ogni POLL secondi, dà
 # a systemd il segno di vita (systemd-notify WATCHDOG=1, WatchdogSec= dell'unità): una sentinella
@@ -58,11 +54,12 @@
 # (role-watchdog.sh) segnala la sentinella non attiva con un ruolo a riposo.
 #
 # Va eseguita come SENTINEL_USER, un utente di sistema del solo progetto, fuori dal gruppo dei
-# ruoli, con le ACL di setup-supervisor.sh (sentinel_acls ed
-# ensure_state_reader di lib.sh): sola lettura del flusso, di run.log e delle caselle; la sola
-# scrittura è il segnale di risveglio in rest/. Dalla copia di root WATCHDOG_OPS_DIR, con i
-# parametri del progetto; il suo stato (i cursori del flusso e di run.log, l'ultimo stato del
-# servizio) in STATE_DIRECTORY (StateDirectory= dell'unità).
+# ruoli, con le ACL di setup-supervisor.sh (sentinel_acls ed ensure_state_reader di lib.sh): sola
+# lettura del flusso e delle caselle (e di run.log, che dal #991 non legge più); la sola scrittura
+# è il segnale di risveglio in rest/. Dalla copia di root WATCHDOG_OPS_DIR, con i parametri del
+# progetto; il suo stato (il cursore del flusso, l'ultimo stato del servizio) in STATE_DIRECTORY
+# (StateDirectory= dell'unità). Il cursore di run.log di prima del #991 (log.cursor) resta lì,
+# inutilizzato.
 #
 #   role-sentinel.sh [--params FILE] [--once]
 #
@@ -74,10 +71,10 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$OPS_DIR/lib.sh"
 set +e  # un comando che fallisce si gestisce qui, non ferma la sentinella
 
-# Ogni quanti secondi fa un giro: la casella, il flusso, run.log, il servizio, il lavoro
-# trattenuto e il controllo giornaliero.
+# Ogni quanti secondi fa un giro: la casella, il flusso, il servizio, il lavoro trattenuto e il
+# controllo giornaliero.
 POLL=5
-# I ruoli spenti già detti nel journal (#751).
+# Il supervisore spento già detto nel journal (#751).
 OFF_SAID=''
 
 usage() {
@@ -113,10 +110,6 @@ cd / || exit 1
 REST_DIR=$COORDINATION_DIR/$COORDINATION_REST
 STREAM=$STATE_PATH/$EVENTS_DIR
 HOLD=$STREAM/$EVENTS_HOLD
-LOG=$STATE_PATH/run.log
-# L'issue degli allarmi, riletta a ogni giro (ops_alert_issue): quella che devloop run ha scritto nel
-# flusso al suo avvio, senza leggere l'overlay.
-ALERT_ISSUE=''
 
 # notify ARGOMENTI: systemd-notify, quando systemd lo aspetta (NOTIFY_SOCKET, Type=notify).
 notify() {
@@ -271,40 +264,6 @@ for _, stamp, hhmm, text in found:
 EOF
 }
 
-# Le righe aggiunte a run.log dopo il cursore della sentinella (STATE/log.cursor, "<inode>
-# <posizione>"), solo intere; senza cursore la base alla fine. Un log ruotato si legge da capo.
-read_log() {
-    python3 -I -B - "$LOG" "$STATE/log.cursor" <<'EOF'
-import os, sys
-path, cursor_path = sys.argv[1], sys.argv[2]
-try:
-    with open(cursor_path, encoding='utf-8') as fh:
-        old = [int(part) for part in fh.read().split()]
-except (OSError, ValueError):
-    old = None
-try:
-    fh = open(path, 'rb')
-except OSError:
-    sys.exit(2)
-with fh:
-    inode, size = os.fstat(fh.fileno()).st_ino, os.fstat(fh.fileno()).st_size
-    if old is None or len(old) != 2:
-        start, data = size, b''
-    else:
-        start = old[1] if old[0] == inode and old[1] <= size else 0
-        # Al più l'ultimo MiB: le righe di un log che cresce in fretta non fermano il giro.
-        start = max(start, size - (1 << 20))
-        fh.seek(start)
-        data = fh.read(size - start)
-end = data.rfind(b'\n') + 1
-tmp = cursor_path + '.tmp'
-with open(tmp, 'w', encoding='utf-8') as out:
-    out.write(f'{inode} {start + end}\n')
-os.replace(tmp, cursor_path)
-sys.stdout.buffer.write(data[:end])
-EOF
-}
-
 # L'ultima occorrenza dell'ora del controllo giornaliero (REST_DAILY_CHECK, UTC) non dopo NOW.
 daily_check() {
     local now=$1 at
@@ -329,23 +288,22 @@ wake() {
 }
 
 STREAM_FAILED=0
-LOG_FAILED=0
-# Un giro: legge ciò che è nuovo, e sveglia i ruoli a riposo che lo riguarda.
+# Un giro: legge ciò che è nuovo, e sveglia il supervisore a riposo se lo riguarda.
 round() {
-    local role start resting='' events='' log='' service last why wake_at at hhmm text line
+    local role start events='' service last why wake_at at hhmm text
     local box count daily pause maintenance enabled off='' roles_off
     # I ruoli accesi (#751): senza, un errore dell'installazione.
     if ! enabled=$(ops_enabled_roles); then
         say "errore: non leggo i ruoli accesi del progetto in $STREAM/$EVENTS_ROLES (#751): è un errore dell'installazione, non dei ruoli spenti. Li scrivono devloop run al suo avvio e setup-supervisor.sh, che dà a $SENTINEL_USER la lettura del flusso degli eventi" >&2
         exit 1
     fi
-    for role in supervisor coordinator; do
-        case " $enabled " in *" $role "*) ;; *) off="$off $role" ;; esac
-    done
+    # Solo il supervisore: il flag del coordinatore, ritirato (#991), non conta.
+    case " $enabled " in
+        *' supervisor '*) enabled=supervisor ;;
+        *) enabled='' off=supervisor ;;
+    esac
     if [ "$off" != "$OFF_SAID" ]; then
-        for role in $off; do
-            say "informazione: il $role è spento (l'overlay non ha [roles.$role]$([ "$role" = supervisor ] && printf ' come tabella')): la sentinella non lo sveglia finché non torna acceso"
-        done
+        [ -n "$off" ] && say "informazione: il supervisor è spento (l'overlay non ha [roles.supervisor] come tabella): la sentinella non lo sveglia finché non torna acceso"
         OFF_SAID=$off
     fi
     NOW=$(date +%s)
@@ -353,9 +311,7 @@ round() {
     # I ruoli spenti per ordine dell'operatore (#748), solo durante la pausa.
     roles_off=$(ops_roles_off) || roles_off=''
     maintenance=$(ops_maintenance) || maintenance=''
-    ALERT_ISSUE=$(ops_alert_issue)
-    # I cursori del flusso e di run.log avanzano a ogni giro: nuovo è ciò che è arrivato dal giro
-    # prima.
+    # Il cursore del flusso avanza a ogni giro: nuovo è ciò che è arrivato dal giro prima.
     events=$(read_events)
     if [ $? -ne 0 ]; then
         [ "$STREAM_FAILED" = 1 ] \
@@ -364,14 +320,6 @@ round() {
         events=''
     else
         STREAM_FAILED=0
-    fi
-    log=$(read_log)
-    if [ $? -ne 0 ]; then
-        [ "$LOG_FAILED" = 1 ] || say "avviso: non leggo $LOG" >&2
-        LOG_FAILED=1
-        log=''
-    else
-        LOG_FAILED=0
     fi
     service=$(systemctl is-active "$SERVICE_NAME" 2>/dev/null)
     service=${service:-sconosciuto}
@@ -384,7 +332,6 @@ round() {
             [ -e "$REST_DIR/$role.wake" ] && rm -f "$REST_DIR/$role.wake" 2>/dev/null
             continue
         fi
-        resting="$resting $role"
         # Con i ruoli spenti (#748) nessuna sessione legge i segnali: nessuno, e i messaggi
         # restano nelle caselle fino alla ripresa.
         [ -n "$roles_off" ] && continue
@@ -402,12 +349,7 @@ round() {
             continue
         fi
         if [ -n "$pause" ]; then
-            # La pausa dell'operatore (#685): solo la casella e gli allarmi.
-            if [ -z "$why" ] && [ "$role" = coordinator ] && [ -n "$log" ]; then
-                while IFS= read -r line; do
-                    [ -n "$line" ] && ops_log_error "$line" && { why="log: ${line:0:300}"; break; }
-                done <<<"$log"
-            fi
+            # La pausa dell'operatore (#685): solo la casella e l'allarme.
             if [ -z "$why" ] && [ "$service" = active ] && [ "$service" != "$last" ]; then
                 why="allarme: $SERVICE_NAME è di nuovo attivo durante la pausa dell'operatore, cominciata alle $(date -u -d "@$pause" +%Y-%m-%dT%H:%M:%SZ): non l'ha riavviato il resume dell'operatore"
             fi
@@ -422,11 +364,6 @@ round() {
                     break
                 fi
             done <<<"$events"
-        fi
-        if [ -z "$why" ] && [ "$role" = coordinator ] && [ -n "$log" ]; then
-            while IFS= read -r line; do
-                [ -n "$line" ] && ops_log_error "$line" && { why="log: ${line:0:300}"; break; }
-            done <<<"$log"
         fi
         if [ -z "$why" ] && [ "$service" != active ] && [ "$service" != "$last" ]; then
             why="servizio: $SERVICE_NAME è $service"
