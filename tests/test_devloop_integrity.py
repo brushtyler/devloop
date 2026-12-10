@@ -21,7 +21,7 @@ from devloop.integrity import (Hit, Integrity, Rename, Rule, Threshold, check, p
                                scan)
 from helpers.devloop_fakes import FakeGH, SnapshotGH
 from test_devloop import CFG, REV, SHA1, FakeRunner, FakeWS, finding, pr, raw_review
-from test_devloop_findings import Flow, fix_comment, review_comment, reviewed_by
+from test_devloop_findings import Flow, comment, fix_comment, review_comment, reviewed_by
 from test_devloop_zero import GRANT, SUCCESS, ZCFG, ZERO_LABELS, changes
 from test_devloop_zero import published as zero_published
 from test_devloop_zero import records as zero_records
@@ -302,6 +302,36 @@ class RuleTests(unittest.TestCase):
         a = Hit('assertions_removed', 'tests/test_a.py', 3, '', 1)
         self.assertNotEqual(a.fingerprint, dataclasses.replace(a, count=2).fingerprint)
         self.assertEqual(a.fingerprint, dataclasses.replace(a, line=9).fingerprint)
+
+    def test_a_withdrawal_covers_the_lines_removed_not_the_balance(self):
+        """#986: a hit that counts carries the lines of the base it removes; what is beyond the
+        lines already covered is a hit of those lines only."""
+        removed = ['        self.assertTrue(ok)', '        assert x == 1', '        assert x == 1']
+        (hit,) = scan(file_diff('tests/test_a.py', removed=removed,
+                                added=['        self.assertIn(a, b)'], old=30))
+        digest = integrity.line_digest
+        self.assertEqual(hit.count, 2)
+        self.assertEqual(hit.removed, ((30, digest('self.assertTrue(ok)')),
+                                       (31, digest('assert x == 1')),
+                                       (32, digest('assert x == 1'))))
+        covered = [digest('self.assertTrue(ok)'), digest('assert x == 1'),
+                   digest('assert x == 1')]
+        self.assertIsNone(integrity.beyond(hit, covered))
+        self.assertIs(integrity.beyond(hit, []), hit)
+        left = integrity.beyond(hit, covered[:2])
+        self.assertEqual((left.line, left.count, left.removed),
+                         (32, 1, ((32, digest('assert x == 1')),)))
+        # The finding records the digests; a hit that does not count has none.
+        self.assertEqual(integrity.finding_of(hit)['removed'], covered)
+        skip = Hit('skip_added', 'tests/test_a.py', 5, '@unittest.skip("x")')
+        self.assertNotIn('removed', integrity.finding_of(skip))
+        self.assertIs(integrity.beyond(skip, covered), skip)
+        # A Java test removed counts its ``@Test`` the same way.
+        java = file_diff('src/test/java/AppTest.java', removed=['    @Test', '    void x() {}',
+                                                                 '    @Test'], old=20)
+        (hit,) = scan(java)
+        self.assertEqual(len(hit.removed), 2)
+        self.assertIsNone(integrity.beyond(hit, [digest('@Test')] * 2))
 
 
 class CitationTests(unittest.TestCase):
@@ -590,32 +620,92 @@ class DispatcherTests(Flow, unittest.TestCase):
                 self.assertTrue(any('ignored' in line and 'only withdraws an open integrity'
                                     in line for line in self.logs), self.logs)
 
-    def test_a_withdrawal_does_not_cover_more_removed_assertions(self):
-        one = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)
-        two = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)',
-                                                    '        self.assertEqual(x, 1)'], old=9)
-        self.make([], diff=one)
+    def withdrawn_round(self, diff, verdict='approve', blocking=()):
+        """Round 1: the check finds the assertions ``diff`` removes; round 2: the reviewer
+        withdraws the finding with a verified citation of the issue, with ``verdict`` and
+        ``blocking``. Returns the comments of the PR so far."""
+        self.make([], diff=diff)
         self.d.tick()
         (record,) = self.published('review')
-        (finding,) = record['blocking_findings']
-        self.assertEqual((finding['key'], finding['rule']),
+        (finding_,) = record['blocking_findings']
+        self.assertEqual((finding_['key'], finding_['rule']),
                          ('1/integrity/R1-1', 'assertions_removed'))
         previous = [{'id': '1/integrity/R1-1', 'status': 'withdrawn',
                      'note': 'Citation: issue "skip it until the fix of #12"'}]
-        self.make([review_comment(record), fix_comment(1)], diff=one,
-                  runner=FakeRunner(raw_review('approve', previous=previous)))
+        earlier = [review_comment(record), fix_comment(1)]
+        self.make(earlier, diff=diff,
+                  runner=FakeRunner(raw_review(verdict, blocking, previous=previous)))
         self.d.tick()
         (closed,) = self.published('finding')
         self.assertEqual([(c['key'], c['status']) for c in closed['closed']],
                          [('1/integrity/R1-1', 'withdrawn')])
+        return earlier + [comment(body) for _, body in self.gh.comments]
+
+    def test_a_withdrawal_does_not_cover_more_removed_assertions(self):
+        """#986: after the withdrawal, a commit that removes one more assertion of the base is
+        a new finding of that assertion only, not of the whole balance of the file."""
+        one = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)
+        two = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)',
+                                                    '        self.assertEqual(x, 1)'], old=9)
+        self.withdrawn_round(one)
         pr_ = self.d.snapshot().prs[0]
         receipt = {'base': 'b', 'head': SHA1}
-        # The withdrawn balance stays covered; a larger one is a new finding.
+        # The withdrawn removal stays covered; one more assertion removed is a new finding.
         self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
         self.ws.integrity_text = two
         new = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
-        self.assertEqual([(f['key'], f['rule'], f['line']) for f in new['blocking_findings']],
-                         [('3/integrity/R3-1', 'assertions_removed', 9)])
+        (finding_,) = new['blocking_findings']
+        self.assertEqual((finding_['key'], finding_['rule'], finding_['line']),
+                         ('3/integrity/R3-1', 'assertions_removed', 10))
+        self.assertIn('Saldo: -1.', finding_['detail'])
+        self.assertEqual(finding_['removed'],
+                         [integrity.line_digest('self.assertEqual(x, 1)')])
+        # Once that one is withdrawn too, the two together are covered.
+        pr_.closures = pr_.closures + [{'key': '3/integrity/R3-1', 'status': 'withdrawn',
+                                        'by': 'integrity', 'author': REV, 'reason': 'r',
+                                        'head_sha': SHA1}]
+        pr_.reviews = pr_.reviews + [new]
+        self.assertIsNone(self.d._integrity_check(pr_, receipt, 4, 5, 'pass'))
+
+    def test_a_withdrawn_finding_stays_withdrawn_on_a_commit_of_the_documentation(self):
+        """#986: the finding of the assertions removed is withdrawn with a citation; the fix
+        commit then changes only the documentation, and the assertions of a test of the
+        documentation, so the balance of the file changes (as on PR #981). The removal from the
+        base is the same: the check opens no round, and round 3 goes to the reviewer."""
+        removed = ['        self.assertTrue(ok)', '        self.assertEqual(x, 1)',
+                   '        self.assertIn("coordinator", text)']
+        one = file_diff('tests/test_a.py', removed=removed, old=9)
+        docs = file_diff('docs/guide.md', removed=['The old text.'], added=['The new text.'],
+                         old=4, new=4)
+        doc_test = file_diff('tests/test_a.py', removed=removed,
+                             added=['        self.assertIn("withdrawn", guide)'], old=9, new=9)
+        for diff in (one + docs, doc_test + docs):
+            with self.subTest(diff=diff):
+                earlier = self.withdrawn_round(
+                    one, 'request_changes', [finding(file='docs/guide.md', line=4)])
+                self.make(earlier + [fix_comment(2)], diff=diff,
+                          runner=FakeRunner(raw_review('approve')))
+                self.d.tick()
+                self.assertEqual(len(self.runner.calls), 1)  # the reviewer's turn
+                self.assertEqual([(r['round'], r['reviewer']) for r in self.published('review')],
+                                 [(3, REV)])
+                self.assertEqual(self.published('finding'), [])
+                self.assertFalse(any('integrity:' in line for line in self.logs), self.logs)
+
+    def test_the_digests_give_way_to_a_record_too_long(self):
+        """#986: the digests of the removed lines never make the record of the round too long
+        for GitHub: without room, the finding goes without them."""
+        diff = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)
+        self.make([], diff=diff)
+        with mock.patch('devloop.dispatch_integrity.MAX_BODY', 10):
+            self.d.tick()
+        (record,) = self.published('review')
+        self.assertNotIn('removed', record['blocking_findings'][0])
+        self.make([], diff=diff)
+        self.d.tick()
+        (record,) = self.published('review')
+        self.assertEqual(record['blocking_findings'][0]['removed'],
+                         [integrity.line_digest('self.assertTrue(ok)')])
 
     def test_the_coordinator_closure_does_not_close_it(self):
         record = self.integrity_round()

@@ -11,7 +11,10 @@ base for a removed one; 0 for a whole file), and carries a ``fingerprint`` that 
 on the line number, so that the same hit on a later head is recognized as the same finding. The
 dispatcher turns new hits into blocking findings of its own, of the owner ``integrity``
 (``review.INTEGRITY``), before the review of a new round, and records ``resolved`` the open ones
-a later head no longer has (``_integrity_check`` of the dispatcher).
+a later head no longer has (``_integrity_check`` of the dispatcher). A hit that counts lines
+(assertions removed, Java tests removed) carries the digests of the lines of the base it removes
+(``Hit.removed``): a withdrawn finding covers those lines, and a later head is a new hit only for
+the lines it removes beyond them (``beyond``, #986).
 
 An intended hit is closed ``withdrawn`` with a citation (``parse_citation``): a reviewer in its
 assessment of the finding, or the supervisor with ``/devloop finding``. The dispatcher checks that
@@ -27,7 +30,8 @@ import dataclasses
 import fnmatch
 import hashlib
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 
 from .i18n import ENGLISH, Catalog
 
@@ -127,6 +131,9 @@ class Hit:
     text: str = ''
     count: int = 0
     occurrence: int = 0
+    # #986: of a hit that counts, the lines of the base it removes, as ``(line, digest)``
+    # (``line_digest``): what a withdrawal covers, whatever the balance of the other lines.
+    removed: tuple = field(default=(), compare=False, repr=False)
 
     @property
     def fingerprint(self):
@@ -134,10 +141,43 @@ class Hit:
         count of a hit that counts (``count``) and the rank of the hit among those with the same
         text in the file (``occurrence``); never the line number, which moves with the code
         around it. A withdrawal thus covers the hit it names, not one more line with the same
-        text nor a larger balance."""
+        text; of a hit that counts, it covers the lines of the base it removes (``removed``,
+        ``beyond``, #986), not one more of them, whatever the balance."""
         text = ' '.join(self.text.split())
         key = f'{self.rule}\0{self.path}\0{text}\0{self.count}\0{self.occurrence}'
         return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def line_digest(text):
+    """The short digest of a removed line, whitespace collapsed: what the finding of a hit that
+    counts records of each line it removes (#986), instead of its text."""
+    return hashlib.sha256(' '.join(text.split()).encode()).hexdigest()[:8]
+
+
+def _removed(lines):
+    return tuple((n, line_digest(t)) for n, t in lines)
+
+
+def beyond(hit, covered):
+    """``hit`` reduced to the lines of the base it removes beyond ``covered`` (#986), a
+    ``Counter`` of the digests the withdrawn findings of its rule and file already cover: None
+    when they cover every line; ``hit`` itself when they cover none or ``hit`` does not count
+    lines; else a hit of the lines left only, at the first of them, its count their number. A
+    different balance of the other lines of the diff is thus no new hit: only another line
+    removed from the base is."""
+    if not hit.removed:
+        return hit
+    left, extra = Counter(covered), []
+    for line, digest in hit.removed:
+        if left[digest] > 0:
+            left[digest] -= 1
+        else:
+            extra.append((line, digest))
+    if not extra:
+        return None
+    if len(extra) == len(hit.removed):
+        return hit
+    return dataclasses.replace(hit, line=extra[0][0], count=len(extra), removed=tuple(extra))
 
 
 @dataclass
@@ -308,7 +348,8 @@ def _tests_removed(files, test_paths):
         removed = [(n, t) for n, t in f.removed if _JAVA_TEST.match(t)]
         added = sum(1 for _, t in f.added if _JAVA_TEST.match(t))
         if len(removed) > added:
-            hits.append(Hit(TEST_REMOVED, f.path, removed[0][0], '@Test', len(removed) - added))
+            hits.append(Hit(TEST_REMOVED, f.path, removed[0][0], '@Test', len(removed) - added,
+                            removed=_removed(removed)))
     return hits, renames
 
 
@@ -387,7 +428,7 @@ def check(diff, config=None):
             added = sum(1 for _, t in f.added if _ASSERTION.search(t))
             if len(removed) > added:
                 hits.append(Hit(ASSERTIONS_REMOVED, f.path, removed[0][0], '',
-                                len(removed) - added))
+                                len(removed) - added, removed=_removed(removed)))
         if kind is not None:
             hits += [Hit(SUPPRESSION_ADDED, f.path, n, _cut(t)) for n, t in f.added
                      if _SUPPRESSIONS[kind].search(t)]
@@ -545,15 +586,19 @@ def rule_text(rule, language=ENGLISH):
 
 def finding_of(hit, language=ENGLISH):
     """The blocking finding of ``hit``, without its id and key: file, line, title, detail and
-    suggested fix in ``language``, its ``rule`` and ``fingerprint``."""
+    suggested fix in ``language``, its ``rule`` and ``fingerprint``, and for a hit that counts
+    the digests of the lines of the base it removes (``removed``, #986)."""
     t = TEXTS.texts(language)
     detail = [t('detail', rule=hit.rule)]
     if hit.text:
         detail.append(t('detail_line', text=hit.text.replace('`', "'")))
     if hit.count:
         detail.append(t('detail_count', count=-hit.count))
-    return {'file': hit.path, 'line': hit.line,
-            'title': t('title', rule=rule_text(hit.rule, language)),
-            'detail': ' '.join(detail), 'suggested_fix': t('fix'),
-            # Written by devloop, not by a reviewer: not a finding of security.
-            'security': False, 'rule': hit.rule, 'fingerprint': hit.fingerprint}
+    finding = {'file': hit.path, 'line': hit.line,
+               'title': t('title', rule=rule_text(hit.rule, language)),
+               'detail': ' '.join(detail), 'suggested_fix': t('fix'),
+               # Written by devloop, not by a reviewer: not a finding of security.
+               'security': False, 'rule': hit.rule, 'fingerprint': hit.fingerprint}
+    if hit.removed:
+        finding['removed'] = [digest for _, digest in hit.removed]
+    return finding

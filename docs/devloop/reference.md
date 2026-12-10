@@ -1534,7 +1534,17 @@ line, whitespace collapsed, the net count of a rule that counts, and the rank of
 those with the same text in the file), so that the same hit on a later head is the same finding,
 wherever its line moved. A finding thus covers only the hit it names: one more line with the same
 text, or a larger or smaller net count, is a new hit and a new finding, and the old one, no
-longer on the head, is closed `resolved`. The reviewer sees it among the open findings, the fix
+longer on the head, is closed `resolved`. A finding of a rule that counts lines
+(`assertions_removed`, and `test_removed` for Java) also records `removed`, the short digests
+(SHA-256, 8 hex characters, whitespace collapsed) of the lines of the base it removes (#986).
+Once it is withdrawn, or closed by the operator, it covers those lines, not its fingerprint:
+before anything else the hit of its rule and file on a later head loses the lines the closed
+findings cover, and is no hit when none is left, whatever its net count; with lines left, it is
+a hit of those only, at the first of them, its net count their number. A record too long for a
+GitHub comment drops the digests, longest list first, and those findings cover by their
+fingerprint only, as those written before #986
+([When a withdrawn finding comes back](guide.md#when-a-withdrawn-finding-comes-back)). The
+reviewer sees it among the open findings, the fix
 receives it as the others, and the fix of a round of the check does not wait for the CI of its
 head.
 
