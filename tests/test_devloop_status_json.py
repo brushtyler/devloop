@@ -16,8 +16,9 @@ from unittest import mock
 
 import doc_contracts as docs
 from devloop import (activity, agentdefault, agentlabels, budget, markdown, measures, pin,
-                     statusjson, unavailability)
-from devloop.config import BudgetPolicy, ConfigError
+                     statusjson, tracking, unavailability)
+from devloop.config import (BudgetPolicy, ConfigError, DirectionPolicy, NotifyPolicy,
+                            RunPolicy)
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.journal import JournalError, TurnJournal
@@ -57,7 +58,15 @@ V1_TYPES = {'schema_version': int, 'generated_at': str, 'project': dict, 'activi
 PARITY_TYPES = {'pin': dict, 'unavailable_models': list, 'measures': list, 'budget': dict}
 # Those #1002 added: the runtime defaults and the choices of the agents.
 CHOICE_TYPES = {'runtime_defaults': dict, 'choices': dict}
-TOP_TYPES = {**V1_TYPES, **PARITY_TYPES, **CHOICE_TYPES}
+# Those #1005 added: the direction, the notices and the tracking issues.
+NOTICE_TYPES = {'direction': dict, 'notify': dict, 'tracking': dict}
+TOP_TYPES = {**V1_TYPES, **PARITY_TYPES, **CHOICE_TYPES, **NOTICE_TYPES}
+DIRECTION_KEYS = {'issue', 'in_force', 'ignored'}
+IN_FORCE_KEYS = {'author', 'created_at', 'edited_at', 'url'}
+IGNORED_KEYS = {'author', 'created_at', 'url'}
+NOTIFY_KEYS = {'backend', 'interval', 'operator_mentions'}
+TRACKING_KEYS = {'label', 'label_exists', 'issues', 'not_configured'}
+TRACKING_ISSUE_KEYS = {'number', 'keys', 'labelled'}
 RUNTIME_DEFAULTS_KEYS = {'enabled', 'implementer', 'reviewers'}
 DEFAULT_KEYS = {'keys', 'scope', 'state', 'cause', 'cause_text', 'by', 'at', 'issue', 'reason',
                 'replaces'}
@@ -139,6 +148,13 @@ class SchemaTests(StatusCase):
         self.assertEqual(data['choices'], {'issues': [], 'prs': [], 'others': [],
                                            'missing_labels': list(agentlabels.admitted_labels(
                                                CFG))})
+        # #1005: no direction, no channel, nobody mentioned, no tracking issue and no label.
+        self.assertEqual(data['direction'], {'issue': None, 'in_force': None, 'ignored': []})
+        self.assertEqual(data['notify'], {'backend': None, 'interval': None,
+                                          'operator_mentions': []})
+        self.assertEqual(data['tracking'], {'label': tracking.TRACKING_ACTIVE,
+                                            'label_exists': False, 'issues': [],
+                                            'not_configured': []})
 
     def test_the_queue_and_the_next_actions(self):
         d = self.make({1: ({READY}, [added(READY, 2)]), 2: ({READY}, [added(READY, 1)])})
@@ -485,6 +501,47 @@ CHOICE_COVERED = (
 )
 
 
+def _tracking_missing(data):
+    """The tracking issues of the configuration that lack the label, when the repository has it:
+    without the label the text has one line for all of them (``tracking.label_exists``)."""
+    part = data['tracking']
+    return ([i for i in part['issues'] if i['labelled'] is False] if part['label_exists']
+            else [])
+
+
+# #1005: the sections of the text on the direction, on how the operator is warned and on the
+# label of the tracking issues, each with its pattern and the elements of the JSON, a line each.
+NOTICE_COVERED = (
+    ('direction.in_force', re.compile(r'direction: issue #\d+, comment of '),
+     lambda data: [e for e in [data['direction']['in_force']] if e is not None]),
+    ('direction.none', re.compile(r'direction: none: '),
+     lambda data: [] if data['direction']['in_force'] or _diagnostics('direction_unreadable')(
+         data) else [data['direction']]),
+    ('direction.ignored', re.compile(r'direction: the comment of '),
+     lambda data: data['direction']['ignored']),
+    ('notify.backend', re.compile(r'notify: (?!no channel)'),
+     lambda data: [data['notify']] if data['notify']['backend'] else []),
+    ('notify.none', re.compile(r'notify: no channel '),
+     lambda data: [] if data['notify']['backend'] else [data['notify']]),
+    ('notify.operator_mentions', re.compile(r'operator mentions: (?!none )'),
+     lambda data: [data['notify']['operator_mentions']] if data['notify']['operator_mentions']
+     else []),
+    ('notify.no_mentions', re.compile(r'operator mentions: none '),
+     lambda data: [] if data['notify']['operator_mentions'] else [data['notify']]),
+    ('tracking.label_exists', re.compile(r'tracking: the label \S+ does not exist '),
+     lambda data: [data['tracking']] if data['tracking']['label_exists'] is False
+     and data['tracking']['issues'] else []),
+    ('tracking.issues', re.compile(r'tracking: issue #\d+ '), _tracking_missing),
+    ('tracking.not_configured', re.compile(r'tracking: #\d+ has the label '),
+     lambda data: data['tracking']['not_configured']),
+    # The parts that cannot be read: a line of the text, a diagnostic of the JSON.
+    ('direction_unreadable', re.compile(r'direction: not read from issue #\d+: '),
+     _diagnostics('direction_unreadable')),
+    ('tracking_unreadable', re.compile(r'tracking: the label \S+ not checked: '),
+     _diagnostics('tracking_unreadable')),
+)
+
+
 def json_entries(data, name):
     """The elements of the JSON ``data`` for the section ``name`` of ``COVERED``."""
     if name in statusjson.DIAGNOSTIC_CODES:
@@ -612,10 +669,12 @@ class ParityTests(StatusCase):
             self.assertEqual(len(sections[name]), len(json_entries(data, name)),
                              (name, sections[name], json_entries(data, name)))
         # #1002: the choices of the agents and their runtime defaults, in every fixture.
-        for name, pattern, entries in CHOICE_COVERED:
+        # #1005: the direction, the notices and the tracking issues, in every fixture too.
+        for name, pattern, entries in CHOICE_COVERED + NOTICE_COVERED:
             sections[name] = [line for line in lines if pattern.match(line)]
             self.assertEqual(len(sections[name]), len(entries(data)),
                              (name, sections[name], entries(data)))
+        self.lines = lines
         return sections, data
 
     def test_every_covered_section_of_the_text_has_its_field(self):
@@ -1070,6 +1129,156 @@ class ChoiceParityTests(StatusCase):
         v1_reader(self, data)
 
 
+ALERT_ISSUE, DIRECTION_ISSUE, OLD_TRACKING = 11, 12, 20
+OPERATOR_LOGIN = CFG.trusted_users[0]
+URL = f'https://github.com/{CFG.repo}/issues/{DIRECTION_ISSUE}#issuecomment-'
+# The comments of the issue of the direction: the direction in force, edited; a comment of a
+# user who is not trusted, which never counts; one of the operator that looks like a direction
+# without its heading, written after it, not used.
+DIRECTION_COMMENTS = (
+    {'author': {'login': OPERATOR_LOGIN}, 'body': '## Direzione\n1. Tema uno\n',
+     'created_at': '2026-12-01T10:00:00Z', 'updated_at': '2026-12-02T09:00:00Z',
+     'url': f'{URL}1'},
+    {'author': {'login': 'not-trusted'}, 'body': '## Direzione\n1. Altro\n',
+     'created_at': '2026-12-02T10:00:00Z', 'updated_at': '2026-12-02T10:00:00Z',
+     'url': f'{URL}2'},
+    {'author': {'login': OPERATOR_LOGIN}, 'body': 'Direzione:\n- forse il tema due\n',
+     'created_at': '2026-12-03T10:00:00Z', 'updated_at': '2026-12-03T10:00:00Z',
+     'url': f'{URL}3'})
+
+
+class NoticeParityTests(StatusCase):
+    """#1005: each information of the sections of the text on the operator's direction, on how
+    the operator is warned and on the label of the tracking issues has its field in the JSON,
+    read from the same fixture, offline."""
+
+    text = ParityTests.text
+    compare = ParityTests.compare
+
+    def populated(self, comments=DIRECTION_COMMENTS, labels=(tracking.TRACKING_ACTIVE,),
+                  labelled=(ALERT_ISSUE, OLD_TRACKING), notify=True):
+        """The direction on issue 12, the alerts on issue 11, the channel of the notices and
+        two logins to mention; the label on 11 and on 20, which no key names."""
+        self.cfg = dataclasses.replace(
+            CFG, report=dataclasses.replace(CFG.report, issue=0),
+            run=dataclasses.replace(CFG.run, alert_issue=ALERT_ISSUE),
+            direction=DirectionPolicy(issue=DIRECTION_ISSUE),
+            notify=(NotifyPolicy(backend='telegram', chat_id='1', token_file='/x', interval=600)
+                    if notify else NotifyPolicy()),
+            operator_mentions=(OPERATOR_LOGIN, 'someone') if notify else ())
+        d = self.make(cfg=self.cfg)
+        real = d.gh.issue_comments
+
+        def issue_comments(number, *args, **kwargs):
+            if number == DIRECTION_ISSUE:
+                if isinstance(comments, Exception):
+                    raise comments
+                return [dict(c) for c in comments]
+            return real(number, *args, **kwargs)
+        d.gh.issue_comments = issue_comments
+        d.gh.existing_labels = list(labels)
+
+        def labelled_numbers(label):
+            if isinstance(labelled, Exception):
+                raise labelled
+            return list(labelled) if label == tracking.TRACKING_ACTIVE else []
+        d.gh.labelled_numbers = labelled_numbers
+        return d
+
+    def test_every_section_on_the_direction_the_notices_and_the_tracking_has_its_field(self):
+        sections, data = self.compare(self.populated())
+        for name in ('direction.in_force', 'direction.ignored', 'notify.backend',
+                     'notify.operator_mentions', 'tracking.issues', 'tracking.not_configured'):
+            self.assertTrue(sections[name], name)  # the fixture shows every section
+        self.assertEqual(data['diagnostics'], [])
+        v1_reader(self, data)
+        # The direction: the one in force, edited, and the comment not used; never the one of
+        # a user who is not trusted.
+        part = data['direction']
+        self.assertEqual(set(part), DIRECTION_KEYS)
+        self.assertEqual(set(part['in_force']), IN_FORCE_KEYS)
+        self.assertEqual(part, {
+            'issue': DIRECTION_ISSUE,
+            'in_force': {'author': OPERATOR_LOGIN, 'created_at': '2026-12-01T10:00:00Z',
+                         'edited_at': '2026-12-02T09:00:00Z', 'url': f'{URL}1'},
+            'ignored': [{'author': OPERATOR_LOGIN, 'created_at': '2026-12-03T10:00:00Z',
+                         'url': f'{URL}3'}]})
+        self.assertEqual(set(part['ignored'][0]), IGNORED_KEYS)
+        [line] = sections['direction.in_force']
+        self.assertEqual(line, f'direction: issue #{DIRECTION_ISSUE}, comment of {OPERATOR_LOGIN} '
+                               f'at 2026-12-01T10:00:00Z, edited 2026-12-02T09:00:00Z: {URL}1')
+        [line] = sections['direction.ignored']
+        for value in (OPERATOR_LOGIN, '2026-12-03T10:00:00Z', f'#{DIRECTION_ISSUE}', f'{URL}3'):
+            self.assertIn(value, line)
+        # The notices.
+        self.assertEqual(set(data['notify']), NOTIFY_KEYS)
+        self.assertEqual(data['notify'], {'backend': 'telegram', 'interval': 600,
+                                          'operator_mentions': [OPERATOR_LOGIN, 'someone']})
+        self.assertEqual(sections['notify.backend'],
+                         ['notify: telegram, the same key at most once every 600 seconds'])
+        self.assertEqual(sections['notify.operator_mentions'],
+                         [f'operator mentions: @{OPERATOR_LOGIN}, @someone'])
+        # The tracking issues: the alerts have the label, the direction lacks it, and #20 has
+        # it with no key that names it.
+        part = data['tracking']
+        self.assertEqual(set(part), TRACKING_KEYS)
+        self.assertEqual(part, {
+            'label': 'tracking:attiva', 'label_exists': True,
+            'issues': [{'number': ALERT_ISSUE, 'keys': ['[run].alert_issue'], 'labelled': True},
+                       {'number': DIRECTION_ISSUE, 'keys': ['[direction] issue'],
+                        'labelled': False}],
+            'not_configured': [OLD_TRACKING]})
+        self.assertEqual(set(part['issues'][0]), TRACKING_ISSUE_KEYS)
+        [line] = sections['tracking.issues']
+        self.assertTrue(line.startswith(f'tracking: issue #{DIRECTION_ISSUE} ([direction] issue) '
+                                        'has no label tracking:attiva'), line)
+        [line] = sections['tracking.not_configured']
+        self.assertTrue(line.startswith(f'tracking: #{OLD_TRACKING} has the label'), line)
+
+    def test_the_label_missing_from_the_repository_and_no_channel(self):
+        sections, data = self.compare(self.populated(comments=(), labels=(), notify=False))
+        self.assertEqual(data['diagnostics'], [])
+        # No direction in force: its issue, and nothing else.
+        self.assertEqual(data['direction'], {'issue': DIRECTION_ISSUE, 'in_force': None,
+                                             'ignored': []})
+        self.assertEqual(len(sections['direction.none']), 1)
+        self.assertEqual(data['notify'], {'backend': None, 'interval': None,
+                                          'operator_mentions': []})
+        self.assertEqual((len(sections['notify.none']), len(sections['notify.no_mentions'])),
+                         (1, 1))
+        # Without the label no issue has it, and none is listed: one line for all.
+        self.assertEqual(data['tracking'], {
+            'label': 'tracking:attiva', 'label_exists': False,
+            'issues': [{'number': ALERT_ISSUE, 'keys': ['[run].alert_issue'], 'labelled': False},
+                       {'number': DIRECTION_ISSUE, 'keys': ['[direction] issue'],
+                        'labelled': False}],
+            'not_configured': []})
+        [line] = sections['tracking.label_exists']
+        self.assertIn(f'#{ALERT_ISSUE}, #{DIRECTION_ISSUE}', line)
+        self.assertEqual(sections['tracking.issues'], [])
+        v1_reader(self, data)
+
+    def test_the_parts_not_read_are_diagnostics(self):
+        sections, data = self.compare(self.populated(comments=GitHubError('HTTP 502'),
+                                                     labelled=GitHubError('HTTP 503')))
+        self.assertEqual([f['code'] for f in data['diagnostics']],
+                         ['direction_unreadable', 'tracking_unreadable'])
+        for found in data['diagnostics']:
+            [line] = sections[found['code']]
+            self.assertEqual(found['message'], line)
+        # Nothing is deduced from what was not read: null, and empty lists.
+        self.assertEqual(data['direction'], {'issue': DIRECTION_ISSUE, 'in_force': None,
+                                             'ignored': []})
+        self.assertEqual(sections['direction.none'], [])
+        self.assertEqual(data['tracking'], {
+            'label': 'tracking:attiva', 'label_exists': None,
+            'issues': [{'number': ALERT_ISSUE, 'keys': ['[run].alert_issue'], 'labelled': None},
+                       {'number': DIRECTION_ISSUE, 'keys': ['[direction] issue'],
+                        'labelled': None}],
+            'not_configured': []})
+        v1_reader(self, data)
+
+
 class ChoiceTests(unittest.TestCase):
     """#1002: the parts of the choices the fixtures of the text do not reach."""
 
@@ -1113,15 +1322,29 @@ class CompatibilityTests(StatusCase):
         self.assertEqual(data['schema_version'], statusjson.SCHEMA_VERSION)
         self.assertEqual(statusjson.KEYS[:len(V1_TYPES)], tuple(V1_TYPES))
         self.assertTrue(data['queue'] and data['escalations'] and data['next'])
-        # #1002 adds after the keys of #998, which keep their place and their type.
-        self.assertEqual(statusjson.KEYS, (*V1_TYPES, *PARITY_TYPES, *CHOICE_TYPES))
+        # #1002 adds after the keys of #998, and #1005 after those of #1002: each keeps its
+        # place and its type.
+        self.assertEqual(statusjson.KEYS,
+                         (*V1_TYPES, *PARITY_TYPES, *CHOICE_TYPES, *NOTICE_TYPES))
         self.assertEqual({k: type(data[k]) for k in PARITY_TYPES}, PARITY_TYPES)
+        self.assertEqual({k: type(data[k]) for k in CHOICE_TYPES}, CHOICE_TYPES)
+
+    def test_a_reader_of_v1_reads_the_object_with_every_new_field(self):
+        # #1005: the fields of the direction, the notices and the tracking issues, all filled.
+        d = NoticeParityTests.populated(self)
+        data = statusjson.collect(self.cfg, self.state, d, now=NOW)
+        v1_reader(self, data)
+        self.assertEqual(data['schema_version'], 1)
+        self.assertEqual({k: type(data[k]) for k in TOP_TYPES}, TOP_TYPES)
+        self.assertTrue(data['direction']['in_force'] and data['tracking']['issues'])
 
     def test_the_codes_of_v1_stay(self):
         self.assertEqual(statusjson.DIAGNOSTIC_CODES[:2],
                          ('activity_unreadable', 'escalation_unreadable'))
         self.assertEqual(statusjson.DIAGNOSTIC_CODES[2:5],
                          ('pin_unreadable', 'measures_unreadable', 'budget_unreadable'))
+        self.assertEqual(statusjson.DIAGNOSTIC_CODES[5:7],
+                         ('runtime_defaults_unreadable', 'agent_labels_unreadable'))
         self.assertEqual(statusjson.ACTION_STATES, ('running', 'stalled', 'interrupted'))
 
 
@@ -1207,7 +1430,10 @@ class EscalationContractTests(unittest.TestCase):
                     *RUNTIME_DEFAULTS_KEYS, *DEFAULT_KEYS, *CHOICES_KEYS, *ISSUE_CHOICE_KEYS,
                     *PR_CHOICE_KEYS, *REVIEWER_SET_KEYS, *LABEL_KEYS, *UNCONFIGURED_KEYS,
                     *statusjson.DEFAULT_STATES, *statusjson.LABEL_STATES,
-                    *agentdefault.CAUSES):
+                    *agentdefault.CAUSES,
+                    # #1005.
+                    *DIRECTION_KEYS, *IN_FORCE_KEYS, *IGNORED_KEYS, *NOTIFY_KEYS,
+                    *TRACKING_KEYS, *TRACKING_ISSUE_KEYS, tracking.TRACKING_ACTIVE):
             self.assertIn(f'`{key}`', text, key)
 
 

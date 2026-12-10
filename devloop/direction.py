@@ -64,7 +64,8 @@ def looks_like(body):
     return any(_LOOKS_LIKE.match(line) for line in (body or '').splitlines())
 
 
-def _login(comment):
+def login(comment):
+    """The login of the author of ``comment``, or ''."""
     author = comment.get('author') or {}
     return (author.get('login') if isinstance(author, dict) else None) or ''
 
@@ -75,12 +76,24 @@ def find(issue, comments, trusted_users, log=lambda line: None):
     a login of ``trusted_users`` that is not an app's counts; the latest wins. The comments of
     trusted users after it that look like a direction without starting with ``## Direzione``
     are logged, never used."""
+    found, doubtful = scan(issue, comments, trusted_users)
+    for comment in doubtful:
+        log(f'direction: the comment of {login(comment)} at {comment.get("created_at")} on '
+            f'issue #{issue} ({comment.get("url")}) looks like a direction but does not start '
+            f'with the line `{HEADING}`: not used')
+    return found
+
+
+def scan(issue, comments, trusted_users):
+    """``(direction, doubtful)``: the ``Direction`` of ``find``, or None, and the comments of
+    trusted users after it that look like a direction without being one, which ``find`` logs
+    (``devloop status --json``, #1005, lists them)."""
     trusted = frozenset(trusted_users)
     found = None
     doubtful = []
     for comment in comments:
-        login = _login(comment)
-        if not login or is_app(login) or login not in trusted:
+        author = login(comment)
+        if not author or is_app(author) or author not in trusted:
             continue
         body = comment.get('body') or ''
         if starts_with_heading(body):
@@ -88,15 +101,12 @@ def find(issue, comments, trusted_users, log=lambda line: None):
             doubtful = []
         elif looks_like(body):
             doubtful.append(comment)
-    for comment in doubtful:
-        log(f'direction: the comment of {_login(comment)} at {comment.get("created_at")} on '
-            f'issue #{issue} ({comment.get("url")}) looks like a direction but does not start '
-            f'with the line `{HEADING}`: not used')
     if found is None:
-        return None
-    return Direction(issue=issue, body=found.get('body') or '', author=_login(found),
-                     created_at=found.get('created_at') or '',
-                     updated_at=found.get('updated_at') or '', url=found.get('url') or '')
+        return None, doubtful
+    return (Direction(issue=issue, body=found.get('body') or '', author=login(found),
+                      created_at=found.get('created_at') or '',
+                      updated_at=found.get('updated_at') or '', url=found.get('url') or ''),
+            doubtful)
 
 
 def read(cfg, gh, log=lambda line: None):

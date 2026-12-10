@@ -7,7 +7,9 @@ counters of the open PRs, the next actions and the diagnostics; with #998 also t
 pin, the models temporarily unavailable, the temporary measures (the raises of a cap and their
 expiry among them) and the budget of the stories; with #1002 the runtime defaults of the
 implementer and of the reviewers, the choices of the agents of each ready issue and open PR,
-and the warnings on the labels of the agents. Its codes are those of devloop,
+and the warnings on the labels of the agents; with #1005 the operator's direction, the
+channel of the notices with the logins the requests for a decision mention, and the label of
+the tracking issues. Its codes are those of devloop,
 never translated; a value devloop does not have is ``null``, the absence of elements an empty
 list. The contract, its compatibility and its errors are in ``docs/devloop/reference.md``
 («devloop status --json»).
@@ -21,8 +23,8 @@ import json
 import time
 from pathlib import Path
 
-from . import (activity, agentchoice, agentdefault, agentlabels, budget, github_measures,
-               measures, pin, reviewerchoice, unavailability, watch)
+from . import (activity, agentchoice, agentdefault, agentlabels, budget, direction,
+               github_measures, measures, pin, reviewerchoice, tracking, unavailability, watch)
 from .choice import (CHOICE_FIELD, COMMAND, DEFAULT, IMPLEMENTER, ISSUE_SCOPE, PROJECT_SCOPE,
                      SOURCE_SCOPES)
 from .config import IMPLEMENTER_LABEL, LEGACY_NEEDS_OPERATOR, REVIEWER_LABEL
@@ -41,7 +43,9 @@ KEYS = ('schema_version', 'generated_at', 'project', 'activity', 'prs', 'issues'
         # #998, added to v1: the rest of the text of ``devloop status``, first part.
         'pin', 'unavailable_models', 'measures', 'budget',
         # #1002, added to v1: the choices of the agents and the runtime defaults.
-        'runtime_defaults', 'choices')
+        'runtime_defaults', 'choices',
+        # #1005, added to v1: the direction, the notices and the tracking issues.
+        'direction', 'notify', 'tracking')
 # The states of an action (``activity``), as the text of ``devloop status`` names them.
 ACTION_STATES = ('running', 'stalled', 'interrupted')
 # Where an escalation waits: its label, ``agent:needs-operator`` or ``agent:needs-supervisor``.
@@ -60,9 +64,12 @@ BUDGET_UNREADABLE = 'budget_unreadable'
 # issues whose choice names an agent no longer admitted, not read.
 RUNTIME_DEFAULTS_UNREADABLE = 'runtime_defaults_unreadable'
 AGENT_LABELS_UNREADABLE = 'agent_labels_unreadable'
+# #1005: the issue of the direction, and the label of the tracking issues, not read.
+DIRECTION_UNREADABLE = 'direction_unreadable'
+TRACKING_UNREADABLE = 'tracking_unreadable'
 DIAGNOSTIC_CODES = (ACTIVITY_UNREADABLE, ESCALATION_UNREADABLE, PIN_UNREADABLE,
                     MEASURES_UNREADABLE, BUDGET_UNREADABLE, RUNTIME_DEFAULTS_UNREADABLE,
-                    AGENT_LABELS_UNREADABLE)
+                    AGENT_LABELS_UNREADABLE, DIRECTION_UNREADABLE, TRACKING_UNREADABLE)
 # #1002: the states of a runtime default: in force, lapsing at the next tick, lapsed with its
 # comment or its journal event not recorded yet.
 DEFAULT_STATES = ('in_force', 'lapsing', 'lapsed')
@@ -454,14 +461,76 @@ def agent_labels_section(cfg, dispatcher, snap):
             'missing_labels': agentlabels.missing_labels(cfg, names)}, []
 
 
+def direction_section(cfg, gh):
+    """``({issue, in_force, ignored}, diagnostics)``, the operator's direction as ``devloop
+    status`` shows it (#604, #1005): the issue of ``[direction] issue`` (``null`` without one),
+    the direction in force on it (``null`` without one) and the comments of trusted users after
+    it that look like a direction without being one, not used. Not read, a diagnostic."""
+    issue = cfg.direction.issue
+    part = {'issue': issue or None, 'in_force': None, 'ignored': []}
+    if not issue:
+        return part, []
+    try:
+        comments = gh.issue_comments(issue)
+    except GitHubError as exc:
+        return part, [diagnostic(DIRECTION_UNREADABLE,
+                                 f'direction: not read from issue #{issue}: {exc}')]
+    found, doubtful = direction.scan(issue, comments, cfg.trusted_users)
+    if found is not None:
+        edited = found.updated_at if found.updated_at != found.created_at else None
+        part['in_force'] = {'author': found.author, 'created_at': _text(found.created_at),
+                            'edited_at': _text(edited), 'url': _text(found.url)}
+    part['ignored'] = [{'author': direction.login(c), 'created_at': _text(c.get('created_at')),
+                        'url': _text(c.get('url'))} for c in doubtful]
+    return part, []
+
+
+def notify_section(cfg):
+    """How the operator is warned, as ``devloop status`` shows it (#593, #1005): the channel of
+    the notices (``backend`` and ``interval``, both ``null`` without ``[notify]``: the notices
+    are only lines of the log) and the logins the requests for a decision mention."""
+    on = cfg.notify.enabled()
+    return {'backend': cfg.notify.backend if on else None,
+            'interval': cfg.notify.interval if on else None,
+            'operator_mentions': list(cfg.operator_mentions)}
+
+
+def tracking_section(cfg, gh):
+    """``({label, label_exists, issues, not_configured}, diagnostics)``, the label of the
+    tracking issues in use as ``devloop status`` checks it (#690, #1005): whether the repository
+    has it, each issue the configuration names with its keys and whether it has the label, and
+    the issues with the label that no key names. Not read: ``label_exists`` and each
+    ``labelled`` ``null``, with a diagnostic."""
+    configured = tracking.tracking_issues(cfg)
+    try:
+        exists, labelled = tracking.read(gh)
+    except GitHubError as exc:
+        exists, labelled = None, None
+        found = [diagnostic(TRACKING_UNREADABLE, f'tracking: the label '
+                                                 f'{tracking.TRACKING_ACTIVE} not checked: {exc}')]
+    else:
+        found = []
+    return {'label': tracking.TRACKING_ACTIVE, 'label_exists': exists,
+            'issues': [{'number': n, 'keys': list(keys),
+                        'labelled': None if labelled is None else n in labelled}
+                       for n, keys in configured.items()],
+            'not_configured': sorted((labelled or set()) - set(configured))}, found
+
+
 def empty_parity(cfg):
-    """The keys of #998 and #1002 with nothing to show: ``null`` and empty lists."""
+    """The keys of #998, #1002 and #1005 with nothing to show: ``null`` and empty lists."""
     return {'pin': {'behind': None, 'failed': None, 'held': []}, 'unavailable_models': [],
             'measures': [],
             'budget': {'enabled': cfg.budget.enabled, 'stories': [], 'no_story': []},
             'runtime_defaults': {'enabled': bool(cfg.report.issue), 'implementer': None,
                                  'reviewers': None},
-            'choices': {'issues': [], 'prs': [], 'others': [], 'missing_labels': []}}
+            'choices': {'issues': [], 'prs': [], 'others': [], 'missing_labels': []},
+            'direction': {'issue': cfg.direction.issue or None, 'in_force': None, 'ignored': []},
+            'notify': notify_section(cfg),
+            'tracking': {'label': tracking.TRACKING_ACTIVE, 'label_exists': None,
+                         'issues': [{'number': n, 'keys': list(keys), 'labelled': None}
+                                    for n, keys in tracking.tracking_issues(cfg).items()],
+                         'not_configured': []}}
 
 
 def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diagnostics,
@@ -472,8 +541,9 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
     ``diagnostics`` and ``now`` (epoch). ``unreadable``: the escalated items whose thread could
     not be read; nothing is deduced from it, so a PR among them has ``rounds`` ``null`` and no
     next action on one of them is listed. ``parity``: the keys of #998 (``pin``,
-    ``unavailable_models``, ``measures``, ``budget``) and of #1002 (``runtime_defaults``,
-    ``choices``), each ``null`` or empty without it."""
+    ``unavailable_models``, ``measures``, ``budget``), of #1002 (``runtime_defaults``,
+    ``choices``) and of #1005 (``direction``, ``notify``, ``tracking``), each ``null`` or empty
+    without it."""
     unreadable = set(unreadable)
     working, held = pr_counts(snap, planned)
     return {
@@ -599,6 +669,12 @@ def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
     parity['choices'] = choices_section(cfg, chosen, threads.failed)
     labels_part, found = agent_labels_section(cfg, dispatcher, snap)
     parity['choices'].update(labels_part)
+    diagnostics += found
+    # #1005: the direction, the notices and the label of the tracking issues.
+    parity['direction'], found = direction_section(cfg, dispatcher.gh)
+    diagnostics += found
+    parity['notify'] = notify_section(cfg)
+    parity['tracking'], found = tracking_section(cfg, dispatcher.gh)
     diagnostics += found
     escalations = []
     for kind, number, labels in items:

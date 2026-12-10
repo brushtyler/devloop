@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
                measures, notify, pin, redact, report, rest, runloop, statusjson, stopextend,
-               testcost, token, unavailability, watch)
+               testcost, token, tracking, unavailability, watch)
 from .agents import AgentRunner, admits_command, command_key, isolated_env
 from .agentuser import GH_CONFIG, SHARED_DIR, WORKTREES_DIR, AgentUser, AgentUserError, SharedDir
 from .agentuser import check as check_isolation
@@ -43,6 +43,7 @@ from .markdown import dispatcher_header, publishable
 from .outbox import for_identities
 from .planning import plan, queue_lines
 from .stall import StallWatch
+from .tracking import TRACKING_ACTIVE, tracking_issues
 from .workspace import NO_BYTECODE, Workspace, WorkspaceError
 from .workspace import clone as workspace_clone
 
@@ -1192,21 +1193,6 @@ def direction_line(cfg, gh):
     return found.header() if found else direction.missing(cfg)
 
 
-TRACKING_ACTIVE = 'tracking:attiva'
-
-
-def tracking_issues(cfg):
-    """The tracking issues the configuration names (#690), ``{number: [keys]}`` in the order of
-    the keys: an issue named by more keys (the diary that is also the issue of the alerts) once."""
-    found = {}
-    for key, number in (('[report] issue', cfg.report.issue),
-                        ('[run].alert_issue', cfg.run.alert_issue),
-                        ('[direction] issue', cfg.direction.issue)):
-        if number:
-            found.setdefault(number, []).append(key)
-    return found
-
-
 def tracking_lines(cfg, gh):
     """The warnings of ``devloop status`` on the label ``tracking:attiva`` (#690), which finds
     the tracking issues still in use: they may stay closed, since devloop uses them by number.
@@ -1215,16 +1201,16 @@ def tracking_lines(cfg, gh):
     the labels are the operator's, and the outcome of ``status`` does not change."""
     configured = tracking_issues(cfg)
     try:
-        if TRACKING_ACTIVE not in set(gh.repo_labels()):
-            if not configured:
-                return []
-            numbers = ', '.join(f'#{n}' for n in configured)
-            return [f'tracking: the label {TRACKING_ACTIVE} does not exist in {cfg.repo}: create '
-                    f'it (gh label create {TRACKING_ACTIVE} -R {cfg.repo}) and add it to the '
-                    f'tracking issues in use: {numbers}']
-        labelled = set(gh.labelled_numbers(TRACKING_ACTIVE))
+        exists, labelled = tracking.read(gh)
     except GitHubError as exc:
         return [f'tracking: the label {TRACKING_ACTIVE} not checked: {exc}']
+    if not exists:
+        if not configured:
+            return []
+        numbers = ', '.join(f'#{n}' for n in configured)
+        return [f'tracking: the label {TRACKING_ACTIVE} does not exist in {cfg.repo}: create '
+                f'it (gh label create {TRACKING_ACTIVE} -R {cfg.repo}) and add it to the '
+                f'tracking issues in use: {numbers}']
     lines = [f'tracking: issue #{n} ({", ".join(keys)}) has no label {TRACKING_ACTIVE}: add it; '
              'the issue may stay closed' for n, keys in configured.items() if n not in labelled]
     lines += [f'tracking: #{n} has the label {TRACKING_ACTIVE} and no key of the configuration '

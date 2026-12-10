@@ -256,17 +256,21 @@ class NotInThePromptsTests(unittest.TestCase):
 
     def test_only_the_commands_read_it(self):
         # No module of the dispatcher, of the prompts or of the agents imports devloop.direction:
-        # only the command line (devloop direction, devloop status) does.
-        importers = set()
-        for path in PACKAGE.glob('*.py'):
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-            for node in ast.walk(tree):
-                names = ([alias.name for alias in node.names]
-                         if isinstance(node, (ast.Import, ast.ImportFrom)) else [])
-                module = getattr(node, 'module', None) or ''
-                if 'direction' in names or module.endswith('direction'):
-                    importers.add(path.name)
-        self.assertEqual(importers, {'__main__.py'})
+        # only the command line (devloop direction, devloop status) does, and the object of
+        # devloop status --json (#1005), which only the command line imports.
+        def importers(name):
+            found = set()
+            for path in PACKAGE.glob('*.py'):
+                tree = ast.parse(path.read_text(encoding='utf-8'))
+                for node in ast.walk(tree):
+                    names = ([alias.name for alias in node.names]
+                             if isinstance(node, (ast.Import, ast.ImportFrom)) else [])
+                    module = getattr(node, 'module', None) or ''
+                    if name in names or module.endswith(name):
+                        found.add(path.name)
+            return found
+        self.assertEqual(importers('direction'), {'__main__.py', 'statusjson.py'})
+        self.assertEqual(importers('statusjson'), {'__main__.py'})
         for template in PROMPT_DIR.glob('*.md'):
             with self.subTest(template=template.name):
                 text = template.read_text(encoding='utf-8')
