@@ -139,7 +139,7 @@ class InstallationPathsTests(unittest.TestCase):
     placeholders of migrate.md stand for them, and the documented defaults stay."""
 
     FILES = ('ops/host/migrate.md', 'tests/test_ops.py', 'tests/helpers/ops.py',
-             'tests/test_ops_files.py')
+             'tests/test_ops_files.py', 'tests/test_ops_migrate_guides.py')
     # A path under root's home: /root followed by a name, not the bare prefix of a list.
     ROOT_HOME = re.compile(r'(?<![\w./-])/root/[\w.-]')
     # A temporary directory with the old name of the project.
@@ -1028,7 +1028,7 @@ class SharedTmpTests(OpsTestCase):
     def test_the_section_of_the_migration_guide(self):
         # Imported here, not at the top: a test class in this module's namespace would run here
         # too, twice in the suite.
-        from test_ops import RootStepsGuideTests
+        from test_ops_migrate_guides import RootStepsGuideTests
         section = ' '.join(RootStepsGuideTests().section(f'## {SHARED_TMP_SECTION}').split())
         steps = [f'maintenance start "{SHARED_TMP_SECTION}"',
                  'ops/host/setup-supervisor.sh --params <parametri> --dry-run',

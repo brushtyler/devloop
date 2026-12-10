@@ -61,6 +61,7 @@ class OpsTestsInventoryTests(unittest.TestCase):
         names = [path.name for path in split_modules()]
         self.assertEqual(names[0], 'test_ops.py')
         self.assertIn('test_ops_files.py', names)
+        self.assertIn('test_ops_migrate_guides.py', names)
         for name in NOT_SPLIT:
             self.assertNotIn(name, names)
 
