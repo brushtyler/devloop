@@ -9,6 +9,13 @@ token). On that head:
   round of its own: a review record of the dispatcher, owner ``integrity``, that sends the PR to
   the fix as a CI failure does (``review.integrity_review``). At level 0 its findings stay open,
   and the promotion goes to the operator.
+- a hit that counts lines (assertions removed, Java tests removed) is first reduced to the lines
+  of the base it removes beyond those its withdrawn findings, or those the operator closed,
+  already cover (#986, ``uncovered``): another balance of the other lines of the diff is no new
+  hit, and opens no round; one more line removed, even with the text of one already covered, is
+  a new finding of that line only. Each line is named by its text, its rank among the lines of
+  its file at the merge base with that text, and the digest of that file
+  (``integrity.identify``): a merge base whose file changed has none of the lines covered.
 
 A reviewer who marks an integrity finding ``withdrawn``, or the supervisor with ``/devloop
 finding <key> withdrawn <reason>``, closes it only with a citation devloop finds literally in
@@ -18,25 +25,62 @@ branch. Without one it stays open. The operator closes it with ``/devloop findin
 reason and no citation; the coordinator never does.
 """
 
+from collections import Counter
+
 from .apps import DISPATCHER
-from .integrity import TEXTS, check, parse_citation, rename_records, verify_citation
+from .integrity import (TEXTS, beyond, check, identify, parse_citation, rename_records,
+                        verify_citation)
 from .ledger import collect as ledger_collect
 from .ledger import request_hash
-from .markdown import dispatcher_header, publishable, render_review
+from .markdown import dispatcher_header, marker_room, publishable, render_review
 from .review import (INTEGRITY, OPERATOR, closes, integrity_findings, integrity_review,
                      open_findings)
 from .supervision import ADR_DIR
 
 
-def covered_fingerprints(reviews, closures):
+def _kept(closures):
+    """The keys of the integrity findings withdrawn, or closed by the operator."""
+    return {c['key'] for c in closures if closes(c, INTEGRITY)
+            and (c.get('status') == 'withdrawn' or c.get('by') == OPERATOR)}
+
+
+def covered_fingerprints(reviews, closures, reduced=False):
     """The fingerprints of the hits the integrity findings of ``reviews`` already cover: those
     still open, those withdrawn, and those the operator closed. One closed ``resolved`` by the
-    check covers nothing: when the hit comes back, it is a new finding."""
+    check covers nothing: when the hit comes back, it is a new finding. One withdrawn, or
+    closed by the operator, with the lines it removes covers those lines (``covered_removals``),
+    not its fingerprint, which does not tell them apart (#986). Of a hit ``reduced`` to the
+    lines left beyond them (``uncovered``), only those still open: its count is the number of
+    those lines, not the balance of its file, and the balance a closed finding without lines
+    recorded would cover it by chance."""
     opened = integrity_findings(reviews)
     still_open = {f['key'] for f in open_findings(reviews, closures)}
-    kept = {c['key'] for c in closures if closes(c, INTEGRITY)
-            and (c.get('status') == 'withdrawn' or c.get('by') == OPERATOR)}
-    return {f.get('fingerprint') for key, f in opened.items() if key in still_open | kept}
+    kept = set() if reduced else _kept(closures)
+    return {f.get('fingerprint') for key, f in opened.items()
+            if key in still_open or key in kept and not isinstance(f.get('removed'), list)}
+
+
+def covered_removals(reviews, closures):
+    """``{(rule, file): Counter}`` (#986): the identities (``integrity.identify``) of the lines
+    of the base that the integrity findings withdrawn, or closed by the operator, of a hit that
+    counts already cover, by their rule and file. A finding written before #986 has none, and
+    covers its hit by its fingerprint only."""
+    kept, covered = _kept(closures), {}
+    for key, f in integrity_findings(reviews).items():
+        removed = f.get('removed')
+        if key in kept and isinstance(removed, list):
+            covered.setdefault((f.get('rule'), f.get('file')), Counter()).update(
+                d for d in removed if isinstance(d, str))
+    return covered
+
+
+def uncovered(hits, covered):
+    """``hits`` without the lines of the base ``covered`` (``covered_removals``) already covers
+    (#986): a hit that counts whose lines are all covered is gone, one with more lines is a hit
+    of those lines only (``integrity.beyond``). Returns ``(hit, reduced)`` pairs, ``reduced``
+    True for a hit of the lines left only (``covered_fingerprints``)."""
+    pairs = ((hit, beyond(hit, covered.get((hit.rule, hit.path), ()))) for hit in hits)
+    return [(left, left is not hit) for hit, left in pairs if left is not None]
 
 
 def open_integrity(reviews, closures):
@@ -66,6 +110,14 @@ class IntegrityMixin:
         hits, renames = check(self.ws.integrity_diff(receipt['base'], receipt['head']),
                               cfg.integrity)
         self._log_renames(renames, pr.head_sha)
+        # #986: a withdrawn finding of a hit that counts covers the lines of the base it
+        # removes, each by its identity in the file at the merge base, not its balance, and on
+        # that same base only; the lines removed beyond them are a hit.
+        bases = {path: self.ws.diff_texts(receipt['base'], receipt['head'], path)[0]
+                 for path in {hit.path for hit in hits if hit.removed}}
+        hits = [identify(hit, bases[hit.path]) if hit.removed else hit for hit in hits]
+        pairs = uncovered(hits, covered_removals(pr.reviews, pr.closures))
+        hits = [hit for hit, _ in pairs]
         present = {hit.fingerprint for hit in hits}
         author = self._app_login(DISPATCHER) or 'devloop dispatcher'
         resolved = [{'key': f['key'], 'status': 'resolved', 'by': INTEGRITY, 'author': author,
@@ -75,8 +127,9 @@ class IntegrityMixin:
         if resolved:
             self._publish_closures(pr, resolved)
             self.log(f'  integrity: {len(resolved)} findings resolved on {pr.head_sha[:12]}')
-        covered = covered_fingerprints(pr.reviews, pr.closures)
-        new = [hit for hit in hits if hit.fingerprint not in covered]
+        covered = {reduced: covered_fingerprints(pr.reviews, pr.closures, reduced)
+                   for reduced in (False, True)}
+        new = [hit for hit, reduced in pairs if hit.fingerprint not in covered[reduced]]
         if not new:
             return None
         record = integrity_review(hits=new, previous_open=open_findings(pr.reviews, pr.closures),
@@ -85,6 +138,15 @@ class IntegrityMixin:
         record['receipt'] = receipt
         if renames:
             record['renamed_tests'] = rename_records(renames)
+        # The identities of the removed lines (#986) never make the record too long for GitHub:
+        # ``render_review`` would raise ``BodyTooLong`` when its marker does not fit
+        # (``marker_room``), so the longest lists go first, before rendering, and their findings
+        # are covered by their fingerprint only.
+        for f in sorted(record['blocking_findings'], key=lambda f: -len(f.get('removed', ()))):
+            if not f.get('removed') or marker_room(dispatcher_header(), 'review', record,
+                                                   language=cfg.language) >= 0:
+                break
+            del f['removed']
         self.gh.comment(pr.number, render_review(record, dispatcher_header(),
                                                  language=cfg.language))
         self.log(f'  integrity: {len(new)} new findings on {pr.head_sha[:12]} ('

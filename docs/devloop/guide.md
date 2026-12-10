@@ -560,8 +560,9 @@ an ADR allows. Such a finding is closed as `withdrawn`, with a reason:
   checks that the text is there; otherwise the finding stays open, and the PR says so. To make
   it easy, write in the issue, or in a `/devloop approve`, the sentence that asks for the change
   (for example "remove the tests of the old parser"). A withdrawal covers the hit it names
-  only: a later head that removes more assertions, or adds the same line once more, has a new
-  finding to close.
+  only: a later head that adds the same line once more has a new finding to close.
+  [When a withdrawn finding comes back](#when-a-withdrawn-finding-comes-back) says how the
+  check tells the same removal from a new one.
 - **By the supervisor, with a citation.** A comment on the PR whose first line after the
   attribution header is `/devloop finding <key> withdrawn <reason>`, the reason holding the same
   citation: only for an integrity finding, and only `withdrawn`.
@@ -573,6 +574,36 @@ an ADR allows. Such a finding is closed as `withdrawn`, with a reason:
 A finding without a valid citation, in a round
 that otherwise approves, sends the PR to `agent:needs-operator` with the list of the open
 findings, as for any finding no agent can close.
+
+#### When a withdrawn finding comes back
+
+The check runs again on each new head, against the base of the PR, and a finding withdrawn
+(or closed by the operator) stays closed as long as the head has the same change (#986):
+
+- **Assertions removed, and Java `@Test` removed**, count lines: the finding records which
+  lines of the base it removes. A later head that removes the same lines from the base, in the
+  same file, is the same change, even when the net count of the file differs because other
+  lines of the diff changed, such as an assertion added or rewritten in a test of the
+  documentation: no new finding, no round of the check, and the round goes to the reviewers.
+- **A head that removes other lines of the base**, another assertion or another test, is a new
+  finding of those lines only: its line is the first of them, and its net count is their
+  number. It is closed as any other; once closed, it covers its lines too. A line with the same
+  text as one already covered, elsewhere in the file, is another line: the check tells them
+  apart by their order among the lines of the base with that text.
+- **The base branch merged into the PR** keeps the finding closed only when the file is the same
+  at the new merge base. When the merge changed the file, the order of its lines may name other
+  lines, so the check does not carry the withdrawal over: the lines it removes are a new
+  finding, to close again with its citation.
+- **The other rules** cover the line they name, by its text: the same line on a later head is
+  the same finding, and one more line with the same text is a new one.
+
+A round whose hits are all covered by withdrawn findings is not opened, so it does not count
+against `max_review_rounds`. A finding withdrawn before #986 does not record its lines (nor
+does one whose file at the merge base could not be read, or whose round was too long for a
+comment with them): it covers its hit only while the net count of the file stays the same, and
+a different count is a new finding, which records them. Its count never covers the new finding
+of the lines left beyond those another withdrawal covers: that count is the number of those
+lines, not the balance of the file.
 
 ### Open PR limits
 

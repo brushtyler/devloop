@@ -1464,7 +1464,9 @@ review whose keys name another round or another owner is not accepted, and the P
 `agent:needs-operator` (#110). A CI round is
 a review of the reviewer `ci`. A round of the integrity check of the diff (#820) is a review
 record of the dispatcher with `source` and `reviewer` `integrity`, verdict `request_changes`,
-whose blocking findings carry also their `rule` and `fingerprint`; it counts against
+whose blocking findings carry also their `rule` and `fingerprint`, and for a rule that counts
+lines `removed`, the identities of the lines of the base the hit removes (#986,
+[Integrity check of the diff](reference.md#integrity-check-of-the-diff)); it counts against
 `max_review_rounds` as a CI round, and its fix does not wait for the CI of the head. The tests
 the check took as renamed in place (#857) are in the field `renamed_tests` of the review records
 of the round, the integrity round's or else the reviewers', and at level 0, with no review, in

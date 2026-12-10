@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from devloop import agents, apps, config, markdown, policy, review, schema, workspace
+from devloop import agents, apps, config, integrity, markdown, policy, review, schema, workspace
 from devloop.dispatch_supervision import UntrustedChange
 from devloop.dispatcher import Dispatcher, untrusted_change
 from devloop.github import GitHub, GitHubError, author_login, normalize_checks, summarize_checks
@@ -2377,6 +2377,17 @@ class FakeWS:
 
     def base_text(self, path):
         return self.base_texts.get(path)
+
+    # The text of a file at the merge base (#986), path -> text; by default, built from the
+    # diff: the lines it removes at their line, empty lines elsewhere.
+    merge_base_texts = {}
+
+    def diff_texts(self, base, head, path):
+        if path in self.merge_base_texts:
+            return self.merge_base_texts[path], None
+        removed = {n: text for f in integrity.parse_diff(self.integrity_text) if f.path == path
+                   for n, text in f.removed}
+        return '\n'.join(removed.get(n, '') for n in range(1, max(removed, default=0) + 1)), None
 
     # The workflows of the base branch (#788), path -> text: none by default, so that no
     # workflow makes the CI of a head expected; an exception, one that cannot be read.
