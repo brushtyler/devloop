@@ -1,5 +1,5 @@
 #!/bin/bash
-# devloop-shared-version: 3
+# devloop-shared-version: 4
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
@@ -30,8 +30,8 @@
 # pause --roles-off (#748): la pausa con i ruoli spenti, per un progetto fermo che non deve tenere
 # aperte le sessioni dei ruoli; anche con una pausa già aperta, che resta. Si rifiuta durante la
 # manutenzione. Dopo la pausa e lo stop del servizio aspetta al più ROLES_OFF_WAIT secondi (300)
-# che ogni sessione aperta dei ruoli (devloop-<ruolo>-<progetto>, degli utenti SUPERVISOR_USER e
-# COORDINATOR_USER del file del progetto) aspetti in pausa (lo stato "<ora> pausa" e il lock della
+# che la sessione aperta del supervisore (devloop-supervisor-<progetto>, dell'utente
+# SUPERVISOR_USER del file del progetto) aspetti in pausa (lo stato "<ora> pausa" e il lock della
 # sua sveglia), ricontrollandole tutte fino all'ultima conferma, poi le chiude con tmux
 # kill-session, ricontrollando la conferma di ciascuna subito prima; una sessione assente è già
 # chiusa. Prima della prima chiusura scrive, come root, il registro COORDINATION_DIR/rest/roles-off
@@ -69,13 +69,14 @@
 # devloop-maintenance@<progetto>.timer (ops/host/devloop-maintenance@.timer), che setup-devloop.sh
 # installa e abilita, e che sopravvive a un riavvio; senza una manutenzione scaduta non fa nulla.
 #
-# role boot (#926): le sessioni dei ruoli all'avvio dell'host. Lo esegue, come root, l'unità
-# devloop-role-boot@<progetto> (ops/host/devloop-role-boot@.service), che setup-supervisor.sh e
-# setup-coordinator.sh installano e abilitano, ordinata dopo il servizio del progetto. Con il
-# servizio abilitato riapre, con start-role.sh del checkout dell'operatore (ROLES_CHECKOUT) e i
-# parametri della copia di root, come resume, le sessioni dei ruoli accesi ([roles.supervisor] come
-# tabella, [roles.coordinator]) che non sono aperte: prima il supervisore, poi il coordinatore,
-# ciascuno aspettando il suo primo battito (start-role.sh, --startup-timeout). Gli avvii sono uno
+# role boot (#926): la sessione del supervisore all'avvio dell'host. Lo esegue, come root, l'unità
+# devloop-role-boot@<progetto> (ops/host/devloop-role-boot@.service), che setup-supervisor.sh
+# installa e abilita, ordinata dopo il servizio del progetto. Con il servizio abilitato riapre, con
+# start-role.sh del checkout dell'operatore (ROLES_CHECKOUT) e i parametri della copia di root,
+# come resume, la sessione del supervisore acceso ([roles.supervisor] come tabella) se non è
+# aperta, aspettando il suo primo battito (start-role.sh, --startup-timeout). Il coordinatore è
+# ritirato (ADR 0013, passo 5, #992): nessun sottocomando di questo file lo avvia, lo ferma, lo
+# aspetta o lo accende, e un nome di ruolo coordinator è rifiutato. Gli avvii sono uno
 # per volta sull'intero host (il lock ROLE_BOOT_LOCK). Non riapre nulla durante la manutenzione o
 # la pausa (anche con i ruoli spenti), né un ruolo fermato con role stop. Un ruolo che non parte
 # non si riprova: il comando dice cosa fare ed esce con 2, l'unità fallisce, e il watchdog dei
@@ -83,16 +84,16 @@
 #
 # role restart (#950): il riavvio periodico delle sessioni dei ruoli, spento per default. Lo
 # esegue, come root, l'unità devloop-role-restart@<progetto>, che il suo timer avvia una volta al
-# giorno all'ora UTC ROLE_RESTART_HOUR (setup-supervisor.sh e setup-coordinator.sh la installano
-# solo con il parametro). Con lo stesso lock dell'host di role boot, salvo la manutenzione, la
-# pausa (anche con i ruoli spenti), un ruolo spento nell'overlay o fermato con role stop, riavvia
-# solo le sessioni aperte dei ruoli a riposo (lo stato rest/<ruolo> con il lock della sua sveglia
-# tenuto, ricontrollato con i processi della sessione fermati, SIGSTOP, fino alla chiusura):
-# chiude la sessione, termina i soli processi attribuibili e la riapre con start-role.sh, che
-# aspetta il primo battito. Un ruolo occupato o con uno stato incerto si rinvia al giorno dopo,
-# senza chiudere la sessione; uno che non riparte non si riprova: esce con 2. Tiene il lock del
-# riavvio del progetto (/run/devloop-role-restart-<progetto>.lock), che pause, maintenance start,
-# role stop e role disable aspettano prima di scrivere il loro blocco.
+# giorno all'ora UTC ROLE_RESTART_HOUR (setup-supervisor.sh la installa solo con il
+# parametro). Con lo stesso lock dell'host di role boot, salvo la manutenzione, la
+# pausa (anche con i ruoli spenti), il supervisore spento nell'overlay o fermato con role stop,
+# riavvia solo la sessione aperta del supervisore a riposo (lo stato rest/supervisor con il lock
+# della sua sveglia tenuto, ricontrollato con i processi della sessione fermati, SIGSTOP, fino alla
+# chiusura): chiude la sessione, termina i soli processi attribuibili e la riapre con
+# start-role.sh, che aspetta il primo battito. Un supervisore occupato o con uno stato incerto si
+# rinvia al giorno dopo, senza chiudere la sessione; uno che non riparte non si riprova: esce con
+# 2. Tiene il lock del riavvio del progetto (/run/devloop-role-restart-<progetto>.lock), che
+# pause, maintenance start e role stop aspettano prima di scrivere il loro blocco.
 #
 # I progetti sono i file params-<progetto>.env della directory dei progetti (params-_default.env
 # per l'installazione senza PROJECT), che setup-devloop.sh scrive da ops/host/devloop-command-project:
@@ -100,14 +101,14 @@
 # installato; con più progetti rifiuta e li elenca. Rimuovere il file di un progetto lo toglie dal
 # comando.
 #
-# Le misure temporanee (#838): pause, role stop e role disable accettano --reason e --until e
-# registrano la misura nello state_dir (devloop measure add, come l'utente devloop); resume, role
-# start e role enable chiudono la registrazione (devloop measure close). Il registro non ferma
-# mai il comando. Il timer devloop-maintenance@<progetto>.timer esegue anche measure check:
-# l'avviso delle misure con la data di fine passata e, durante la pausa, il riepilogo.
+# Le misure temporanee (#838): pause e role stop accettano --reason e --until e registrano la
+# misura nello state_dir (devloop measure add, come l'utente devloop); resume e role start
+# chiudono la registrazione (devloop measure close). Il registro non ferma mai il comando. Il
+# timer devloop-maintenance@<progetto>.timer esegue anche measure check: l'avviso delle misure con
+# la data di fine passata e, durante la pausa, il riepilogo.
 #
-# Va eseguito come root: un altro utente lo riesegue con sudo. Non sostituisce i sudoers di
-# supervisore e coordinatore, che usano i comandi esatti del launcher.
+# Va eseguito come root: un altro utente lo riesegue con sudo. Non sostituisce il sudoers del
+# supervisore, che usa i comandi esatti del launcher.
 set -euo pipefail
 
 PROJECTS_DIR=@DEVLOOP_PROJECTS_DIR@
@@ -141,42 +142,37 @@ Alcuni sottocomandi sono di questo comando (#685, #705, #748, #753), come root:
                                    la fine della manutenzione: riavvia il servizio (salvo
                                    una pausa)
 
-I ruoli esterni al servizio e la loro CLI (#753), come root:
+Il ruolo esterno al servizio e la sua CLI (#753), come root; il coordinatore è ritirato
+(ADR 0013, passo 5) e un nome di ruolo coordinator è rifiutato:
 
   devloop [--project NOME] role status
-                                   lo stato di supervisore e coordinatore: la CLI e il
-                                   modello di [roles.<ruolo>], la sessione, lo stop
-  devloop [--project NOME] role start|stop supervisor|coordinator [--dry-run]
+                                   lo stato del supervisore: la CLI e il modello di
+                                   [roles.supervisor], la sessione, lo stop
+  devloop [--project NOME] role start|stop supervisor [--dry-run]
           [--reason "<motivo>"] [--until "<fine>"] (solo stop)
                                    avvia la sessione (e aspetta il primo battito) o la chiude,
                                    senza toccare la configurazione: il ruolo fermo resta
                                    un'anomalia, «fermato dall'operatore»
-  devloop [--project NOME] role switch supervisor|coordinator --cli claude|codex
+  devloop [--project NOME] role switch supervisor --cli claude|codex
           --model MODELLO [--provider FORNITORE] [--dry-run]
-                                   sposta il ruolo su un'altra CLI: controlla i prerequisiti,
-                                   salva una copia dell'overlay, cambia [roles.<ruolo>],
-                                   riavvia il servizio, chiude la sessione e i processi
-                                   residui della CLI di prima, avvia la sessione nuova
+                                   sposta il supervisore su un'altra CLI: controlla i
+                                   prerequisiti, salva una copia dell'overlay, cambia
+                                   [roles.supervisor], riavvia il servizio, chiude la sessione
+                                   e i processi residui della CLI di prima, avvia la sessione
+                                   nuova
   devloop [--project NOME] role switch host --cli claude|codex|agy --model MODELLO
           [--dry-run]                sostituisce la sola sessione dell'agent dell'host
-  devloop [--project NOME] role disable coordinator [--dry-run] [--reason "<motivo>"]
-          [--until "<fine>"]
-  devloop [--project NOME] role enable coordinator [--cli claude|codex --model MODELLO
-          [--provider FORNITORE]] [--dry-run]
-                                   il progetto senza il coordinatore, o di nuovo con lui
-                                   (#751): l'overlay, il servizio, la sessione e un messaggio
-                                   al supervisore
   devloop [--project NOME] role boot [--operator-uid UID]
-                                   le sessioni dei ruoli accesi all'avvio dell'host (#926):
-                                   la esegue l'unità devloop-role-boot@<progetto>
+                                   la sessione del supervisore acceso all'avvio dell'host
+                                   (#926): la esegue l'unità devloop-role-boot@<progetto>
   devloop [--project NOME] role restart [--operator-uid UID]
-                                   il riavvio periodico delle sessioni dei ruoli a riposo
-                                   (#950, spento per default): la esegue l'unità
+                                   il riavvio periodico della sessione del supervisore a
+                                   riposo (#950, spento per default): la esegue l'unità
                                    devloop-role-restart@<progetto>, una volta al giorno
 
-Le misure temporanee (#838): pause, role stop e role disable registrano la misura nello
-state_dir, con --reason e --until (una data AAAA-MM-GG, l'ultimo giorno, o una condizione
-scritta); resume, role start e role enable chiudono la registrazione. Una misura messa a mano
+Le misure temporanee (#838): pause e role stop registrano la misura nello state_dir, con
+--reason e --until (una data AAAA-MM-GG, l'ultimo giorno, o una condizione scritta); resume e
+role start chiudono la registrazione. Una misura messa a mano
 (una chiave dell'overlay) si registra e si chiude con devloop measure add e devloop measure
 close; devloop status e il riepilogo di [report] issue le elencano.
 
@@ -253,7 +249,8 @@ DEVLOOP_USER='' DEVLOOP_CLONE='' DEVLOOP_PATH='' LAUNCHER_CMD='' SERVICE_NAME=''
 STATE_PATH=''
 # I default di ops/lib.sh, per un file scritto prima di #705.
 MAINTENANCE_TIMEOUT=7200 MAINTENANCE_ACK_TIMEOUT=300
-# Per i ruoli spenti (#748): vuoti in un file scritto prima.
+# Per i ruoli spenti (#748): vuoti in un file scritto prima. COORDINATOR_USER si accetta ancora,
+# perché setup-devloop.sh lo scrive, ma non si usa: il coordinatore è ritirato (#992).
 SUPERVISOR_USER='' COORDINATOR_USER='' WATCHDOG_OPS_DIR='' ROLES_CHECKOUT=''
 while IFS= read -r line || [ -n "$line" ]; do
     case $line in '' | '#'*) continue ;; esac
@@ -279,11 +276,11 @@ done
 
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
-# Le misure temporanee (#838): pause, role stop e role disable accettano --reason "<motivo>" e
-# --until "<fine>" (una data AAAA-MM-GG, l'ultimo giorno, o una condizione scritta) e registrano la
-# misura nel registro dello state_dir con devloop measure add, come l'utente devloop, dopo averla
-# messa; resume, role start (e ogni comando che toglie lo stop) e role enable chiudono la sua
-# registrazione con devloop measure close. Il registro ricorda, non comanda: un registro non
+# Le misure temporanee (#838): pause e role stop accettano --reason "<motivo>" e --until "<fine>"
+# (una data AAAA-MM-GG, l'ultimo giorno, o una condizione scritta) e registrano la misura nel
+# registro dello state_dir con devloop measure add, come l'utente devloop, dopo averla messa;
+# resume e role start (e ogni comando che toglie lo stop) chiudono la sua registrazione con
+# devloop measure close. Il registro ricorda, non comanda: un registro non
 # scritto o non chiuso (una copia fissata di prima di #838, uno state_dir che non si scrive) non
 # ferma il comando, che lo dice con il comando per farlo a mano. Mai nell'overlay.
 measure_why='' measure_until=''
@@ -357,9 +354,9 @@ box_ready() {
 # manutenzione), che sparirebbe dal percorso che devloop e i ruoli leggono.
 rest_ready() {
     [ -d "$rest" ] && ! [ -L "$rest" ] \
-        || die "manca $rest, la directory del riposo dei ruoli: setup-supervisor.sh e setup-coordinator.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\")"
+        || die "manca $rest, la directory del riposo dei ruoli: setup-supervisor.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\")"
     ! [ -L "$COORDINATION_DIR" ] && [ -k "$COORDINATION_DIR" ] && [ -k "$rest" ] \
-        || die "$COORDINATION_DIR e $rest devono avere lo sticky bit (3770), o un ruolo toglierebbe $1: rieseguire setup-supervisor.sh e setup-coordinator.sh (ops/host/migrate.md, \"$2\")"
+        || die "$COORDINATION_DIR e $rest devono avere lo sticky bit (3770), o un ruolo toglierebbe $1: rieseguire setup-supervisor.sh (ops/host/migrate.md, \"$2\")"
 }
 
 # pause_valid [MINE]: la pausa c'è, un file regolare e non un link, "<inizio> pausa", di root
@@ -477,14 +474,14 @@ role_waits() {
 }
 
 # Il lock del riavvio periodico del progetto (#950), di root in ROLE_RESTART_LOCK_DIR: role restart
-# lo tiene dalla lettura dei blocchi dell'operatore alla riapertura delle sessioni; pause,
-# maintenance start, role stop e role disable lo prendono prima di scrivere il loro blocco, e lo
-# tengono fino alla fine. Un blocco non si scrive quindi a metà di un riavvio: o il riavvio lo
-# legge prima di chiudere, o il comando aspetta che il riavvio finisca, e il blocco vale per le
-# sessioni riaperte come per ogni sessione aperta.
+# lo tiene dalla lettura dei blocchi dell'operatore alla riapertura della sessione; pause,
+# maintenance start e role stop lo prendono prima di scrivere il loro blocco, e lo tengono fino
+# alla fine. Un blocco non si scrive quindi a metà di un riavvio: o il riavvio lo legge prima di
+# chiudere, o il comando aspetta che il riavvio finisca, e il blocco vale per la sessione riaperta
+# come per ogni sessione aperta.
 ROLE_RESTART_LOCK_DIR=/run
-# Quanto un comando aspetta, al più, il lock del riavvio: due ruoli, ciascuno con la chiusura e il
-# primo battito della sessione nuova (start-role.sh, 300 secondi per default).
+# Quanto un comando aspetta, al più, il lock del riavvio: la chiusura e il primo battito della
+# sessione nuova (start-role.sh, 300 secondi per default), con margine.
 ROLE_RESTART_WAIT=900
 
 # restart_lock CHI: il lock del riavvio periodico del progetto sul descrittore 8, 600 di root,
@@ -584,9 +581,10 @@ if [ "$1" = maintenance ]; then
                     die "maintenance start non riuscito: un pin tiene ancora $pin_lock; non iniziare il passo finché non è finito (il lock libero, devloop status), poi chiudere la manutenzione con devloop --project $project maintenance end e ripetere devloop --project $project maintenance start"
                 fi
             fi
-            # Le conferme dei ruoli: un'informazione, non una condizione (l'ok non è una difesa).
+            # La conferma del supervisore: un'informazione, non una condizione (l'ok non è una
+            # difesa). Il coordinatore è ritirato (ADR 0013, passo 5): non si aspetta.
             pending=''
-            for role in supervisor coordinator; do
+            for role in supervisor; do
                 if role_waits "$role" "$now"; then
                     printf 'devloop: il %s aspetta già in manutenzione\n' "$role"
                 else
@@ -674,7 +672,7 @@ fi
 # L'avviso all'operatore del watchdog dei ruoli (#744), come root: lo esegue
 # devloop-role-watchdog-notify@<progetto>.service (ops/host/devloop-role-watchdog-notify@.service),
 # l'OnSuccess= del controllo del watchdog, con lo stato del watchdog (StateDirectory= della sua
-# unità). Il watchdog non ha chiavi né token: finché il coordinatore è fermo o in anomalia lascia
+# unità). Il watchdog non ha chiavi né token: finché il supervisore è fermo o in anomalia lascia
 # lì il file operator, "<da quando> <testo>", suo e non un link. Senza il file, nulla, in silenzio.
 # Con il file e [notify] nell'overlay passa il testo a devloop notify con la chiave
 # roles-stopped:<progetto>:<da quando>: al più una volta per intervallo di [notify], quindi
@@ -776,7 +774,9 @@ ROLES_OFF_SECTION="I ruoli spenti per ordine dell'operatore (#748)"
 # ruoli di cui pause --roles-off chiude la sessione, scritto prima della prima chiusura. Il
 # watchdog dei ruoli, la sentinella e check-host.sh non prendono il registro per i ruoli spenti;
 # un nuovo pause --roles-off e resume vi ritrovano le sessioni già chiuse. In r_start, r_word e
-# r_roles. Il file di un altro utente, un ruolo compreso, non lo è.
+# r_roles. Il file di un altro utente, un ruolo compreso, non lo è. Questo comando vi scrive solo
+# il supervisore; uno stato scritto prima di #992 può nominare anche il coordinatore, ritirato
+# (ADR 0013, passo 5): vale ancora, e il coordinatore non si riavvia (roles_served).
 roles_off_valid() {
     r_start='' r_word='' r_roles=''
     [ -f "$roles_off_file" ] && ! [ -L "$roles_off_file" ] || return 1
@@ -802,18 +802,27 @@ write_roles_off() {
     roles_off_valid mine && [ "$r_word" = "$1" ] && [ "$r_start" = "$2" ]
 }
 
-# roles_ready SOTTOCOMANDO: gli utenti dei ruoli nel file del progetto (#748), che SOTTOCOMANDO usa.
-roles_ready() {
-    local key
-    for key in SUPERVISOR_USER COORDINATOR_USER; do
-        [[ ${!key} =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "${!key}" != root ] \
-            || die "$file: manca $key, o non è valido, che $1 usa: rieseguire setup-devloop.sh (ops/host/migrate.md, \"$ROLES_OFF_SECTION\")"
+# roles_served RUOLI...: dei RUOLI di uno stato dei ruoli spenti, quelli che questo comando
+# riavvia, separati da spazi: il solo supervisore. Il coordinatore di uno stato di prima di #992 è
+# ritirato (ADR 0013, passo 5), e start-role.sh non lo avvia più.
+roles_served() {
+    local role served=''
+    for role in "$@"; do
+        [ "$role" != supervisor ] || served=supervisor
     done
+    printf '%s' "$served"
 }
 
-# role_user RUOLO: l'utente del ruolo, dal file del progetto.
+# roles_ready SOTTOCOMANDO: l'utente del supervisore nel file del progetto (#748), che
+# SOTTOCOMANDO usa. COORDINATOR_USER, che il file può ancora avere, non si legge più.
+roles_ready() {
+    [[ $SUPERVISOR_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$SUPERVISOR_USER" != root ] \
+        || die "$file: manca SUPERVISOR_USER, o non è valido, che $1 usa: rieseguire setup-devloop.sh (ops/host/migrate.md, \"$ROLES_OFF_SECTION\")"
+}
+
+# role_user RUOLO: l'utente del ruolo, dal file del progetto: il solo supervisore.
 role_user() {
-    if [ "$1" = supervisor ]; then printf '%s' "$SUPERVISOR_USER"; else printf '%s' "$COORDINATOR_USER"; fi
+    printf '%s' "$SUPERVISOR_USER"
 }
 
 # role_session RUOLO: la sessione tmux che start-role.sh avvia per il ruolo (#629):
@@ -832,10 +841,11 @@ session_open() {
 }
 
 # roles_off_now: pause --roles-off (#748), con la pausa già scritta (il suo inizio in start) e il
-# servizio fermo. Aspetta al più ROLES_OFF_WAIT secondi che ogni sessione aperta dei ruoli confermi
-# la pausa (lo stato "<ora> pausa" della sua sveglia, non prima della pausa, e il suo lock tenuto),
-# ricontrollandole tutte a ogni giro: un ruolo che ha confermato può essere svegliato dalla
-# sentinella mentre si aspetta l'altro, e si torna ad aspettarlo. Con tutte le conferme scrive il
+# servizio fermo. Il solo supervisore: il coordinatore è ritirato (ADR 0013, passo 5), e uno di un
+# registro di prima di #992 non si riporta. Aspetta al più ROLES_OFF_WAIT secondi che la sessione
+# aperta confermi la pausa (lo stato "<ora> pausa" della sua sveglia, non prima della pausa, e il
+# suo lock tenuto), ricontrollandola a ogni giro: un ruolo che ha confermato può essere svegliato
+# dalla sentinella, e si torna ad aspettarlo. Con tutte le conferme scrive il
 # registro della chiusura (ruoli-in-chiusura, con i ruoli da chiudere e quelli di un registro o di
 # uno stato di prima, di cui tiene l'inizio), poi chiude con tmux kill-session le sole sessioni del
 # progetto, ricontrollando la conferma di ciascuna subito prima, e verifica che non ci siano più;
@@ -857,7 +867,7 @@ roles_off_now() {
         fi
     fi
     [ -n "$kept" ] || kept=$(date +%s)
-    for role in supervisor coordinator; do
+    for role in supervisor; do
         session=$(role_session "$role")
         if session_open "$role"; then
             open="$open $role"
@@ -866,7 +876,7 @@ roles_off_now() {
                 "$session" "$(role_user "$role")" "$role"
         fi
     done
-    for role in supervisor coordinator; do
+    for role in supervisor; do
         [[ " $prior $open " == *" $role "* ]] && closed="$closed $role"
     done
     closed=${closed# }
@@ -949,24 +959,21 @@ operator_owned() {
         && ! (( 8#$mode & 8#022 ))
 }
 
-# checkout_why [mailbox]: perché root non esegue start-role.sh del checkout dell'operatore
+# checkout_why: perché root non esegue start-role.sh del checkout dell'operatore
 # (ROLES_CHECKOUT) con i parametri del progetto della copia di root (WATCHDOG_OPS_DIR/params.env),
-# in why; vuoto se lo esegue. Con mailbox, anche mailbox.sh del checkout (#753). Imposta script,
-# params e mailbox.
+# in why; vuoto se lo esegue. Imposta script e params.
 checkout_why() {
-    local path extra=()
+    local path
     why=''
     script="${ROLES_CHECKOUT:-<checkout>}/ops/host/start-role.sh"
-    mailbox="${ROLES_CHECKOUT:-<checkout>}/ops/host/mailbox.sh"
     params="${WATCHDOG_OPS_DIR:-<WATCHDOG_OPS_DIR>}/params.env"
-    [ "${1:-}" != mailbox ] || extra=("$mailbox")
     if ! [[ $ROLES_CHECKOUT =~ ^/[A-Za-z0-9._/-]+$ ]]; then
         why="manca ROLES_CHECKOUT, il checkout dell'operatore da cui riavviarle, in $file (ops/params.env e setup-devloop.sh, ops/host/migrate.md, \"$ROLES_OFF_SECTION\")"
     elif ! [[ $WATCHDOG_OPS_DIR =~ ^/[A-Za-z0-9._/-]+$ ]]; then
         why="manca WATCHDOG_OPS_DIR, la copia di root dei parametri del progetto, in $file (rieseguire setup-devloop.sh, ops/host/migrate.md, \"$ROLES_OFF_SECTION\")"
     else
         for path in "$ROLES_CHECKOUT" "$ROLES_CHECKOUT/ops" "$ROLES_CHECKOUT/ops/host" "$script" \
-            "$ROLES_CHECKOUT/ops/lib.sh" "$params" "${extra[@]}"; do
+            "$ROLES_CHECKOUT/ops/lib.sh" "$params"; do
             if ! operator_owned "$path"; then
                 why="$path non c'è, o non è di root o dell'operatore, o il gruppo o altri lo scrivono: root non vi esegue start-role.sh"
                 break
@@ -1039,7 +1046,8 @@ case $1 in
             # i ruoli ripartono in pausa e nessuno segnala il loro avvio; poi lo stato, la pausa
             # e il servizio, e i ruoli si svegliano come gli altri alla ripresa. Solo i ruoli
             # dello stato di root: il file di un altro utente non riavvia nulla, e si toglie. Anche
-            # quelli del registro di una chiusura non finita: le sessioni che ha già chiuso.
+            # quelli del registro di una chiusura non finita: le sessioni che ha già chiuso. Il
+            # solo supervisore (roles_served): un coordinatore di uno stato di prima non riparte.
             failed='' retry=''
             if roles_off_valid; then
                 if [ "$r_word" = ruoli-spenti ]; then
@@ -1050,7 +1058,8 @@ case $1 in
                         "$project" "$(utc "$r_start")" "$r_roles"
                 fi
                 # shellcheck disable=SC2086  # i ruoli, separati da spazi
-                [ "$r_roles" = - ] || start_roles $r_roles
+                served=$(roles_served $r_roles)
+                [ -z "$served" ] || start_roles "$served"
             fi
             if [ -e "$roles_off_file" ] || [ -L "$roles_off_file" ]; then
                 rm -f -- "$roles_off_file" || die "non tolgo lo stato dei ruoli spenti $roles_off_file"
@@ -1136,12 +1145,14 @@ esac
 
 # I ruoli esterni al servizio e la loro CLI (#753; ADR 0002, decisioni riservate all'operatore,
 # modificata il 2026-12-01 da #753), come root: solo l'operatore, nessun ruolo ha una regola di
-# sudo per questo comando. Supervisore e coordinatore, e la sola sessione dell'agent dell'host; i
-# ruoli interni del servizio (implementer, reviewer, controllo di prontezza, advisory, conclave)
-# restano fuori. Cambia solo [roles.supervisor] e [roles.coordinator] dell'overlay
-# (STATE_PATH/config.local.toml): name, kind, provider e model; l'app GitHub del ruolo non cambia.
+# sudo per questo comando. Il supervisore, e la sola sessione dell'agent dell'host; i ruoli interni
+# del servizio (implementer, reviewer, controllo di prontezza, advisory, conclave) restano fuori.
+# Il coordinatore è ritirato (ADR 0013, passo 5, #992): un nome di ruolo coordinator è rifiutato,
+# e i sottocomandi disable ed enable, che lo spegnevano e riaccendevano (#751), sono tolti. Cambia
+# solo [roles.supervisor] dell'overlay (STATE_PATH/config.local.toml): name, kind, provider e
+# model; l'app GitHub del ruolo non cambia.
 #
-# - status: per ciascun ruolo la CLI e il modello della tabella (o spento), la sessione, lo stop.
+# - status: per il supervisore la CLI e il modello della tabella (o spento), la sessione, lo stop.
 # - stop RUOLO: lo stop deciso dall'operatore, senza toccare la configurazione. Scrive come root
 #   COORDINATION_DIR/rest/<ruolo>.stopped ("<ora> fermato <autore>", 644, come la pausa), poi
 #   chiude la sessione e i processi residui della sua CLI. Il ruolo resta acceso: il watchdog lo
@@ -1156,20 +1167,11 @@ esac
 #   cambia la tabella, riavvia il servizio (systemctl stop, che aspetta la fine del tick e delle
 #   azioni in corso, poi start; durante la pausa dell'operatore resta fermo e legge l'overlay alla
 #   ripresa), chiude la sessione e i processi residui della CLI di prima e avvia la sessione
-#   nuova, aspettando il primo battito. agy non è ammessa per supervisore e coordinatore.
+#   nuova, aspettando il primo battito. agy non è ammessa per il supervisore.
 # - switch host --cli --model: sostituisce la sola sessione dell'agent dell'host, dell'utente
 #   dell'operatore (SUDO_USER, come start-role.sh), senza toccare overlay e servizio e senza
 #   battiti; si rifiuta se l'utente dell'operatore non si determina. I processi dell'utente
 #   dell'operatore fuori dalla sessione non si terminano.
-# - disable coordinator: salva la copia, toglie [roles.coordinator], riavvia il servizio, chiude
-#   la sessione, archivia (done/) i messaggi non letti di to-coordinator/ e scrive al supervisore
-#   che il progetto gira senza coordinatore (#751, il runbook «Without the coordinator»), con i
-#   messaggi archiviati; il riepilogo all'operatore. enable coordinator fa l'inverso: la tabella da
-#   l'ultima copia che la contiene, con --cli e --model che ne cambiano solo le quattro chiavi (o
-#   le sole quattro chiavi, senza copia), il servizio, la sessione con il
-#   battito, e il messaggio al supervisore. Si rifiutano durante la pausa (il servizio fermo non
-#   scrive i ruoli accesi che il watchdog legge). Solo il coordinatore: un progetto senza il
-#   supervisore non c'è.
 # Tutti si rifiutano durante la manutenzione e con i ruoli spenti (#748). --dry-run mostra i
 # controlli (che girano, e non cambiano nulla) e i passi, senza eseguirli.
 # Processi residui: si terminano solo quelli attribuibili alla sessione del progetto, cioè i suoi
@@ -1184,6 +1186,8 @@ esac
 # I messaggi non stampano token né credenziali (i controlli ne leggono solo la forma), e quelli
 # scritti nelle caselle non hanno percorsi dell'host.
 ROLE_SECTION="Il cambio di CLI dei ruoli (#753)"
+# Il rifiuto di un nome di ruolo coordinator, e dei sottocomandi che erano solo suoi (#992).
+RETIRED="il coordinatore è ritirato (ADR 0013, passo 5: docs/adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md): devloop role non lo conosce più, e il progetto ha il solo supervisore"
 # Quanto role aspetta, al più, che escano i processi residui dopo SIGTERM, prima di SIGKILL.
 ROLE_KILL_WAIT=10
 # Dove si legge l'ambiente dei processi (proc_session).
@@ -1206,19 +1210,12 @@ rdie() {
 # - get: stampa "kind model provider name"; esce con 4 senza la tabella.
 # - set NUOVO CHIAVE=VALORE...: scrive in NUOVO FILE con quelle chiavi della tabella cambiate,
 #   sul posto (i commenti e le altre chiavi restano).
-# - remove NUOVO: scrive in NUOVO FILE senza la tabella.
-# - add NUOVO (CHIAVE=VALORE... | --from COPIA [CHIAVE=VALORE...]): scrive in NUOVO FILE con la
-#   tabella in fondo, dalle chiavi o da quella di COPIA, con quelle chiavi cambiate (le altre,
-#   come max_merges_per_day, restano).
-# - latest: stampa la copia più recente (config.local.toml.role-*.bak della directory di FILE)
-#   che ha la tabella; esce con 4 senza.
-# - has-app: esce con 0 se FILE ha [apps.RUOLO].
 # Ogni scrittura si verifica rileggendo NUOVO: la tabella è quella voluta e il resto è identico;
 # altrimenti esce con 6 e il motivo. Esce con 3 su un file che non si legge, con 5 su roles.RUOLO
 # che non è una tabella; il motivo su stdout.
 overlay_tool() {
     python3 -I -B - "$@" <<'EOF'
-import glob, json, os, re, sys, tomllib
+import json, re, sys, tomllib
 op, path, role, *rest = sys.argv[1:]
 
 
@@ -1307,25 +1304,8 @@ def write(new_text, expected, old_data, dest):
         fh.write(new_text)
 
 
-if op == 'latest':
-    found = sorted(glob.glob(os.path.join(os.path.dirname(path), 'config.local.toml.role-*.bak')),
-                   reverse=True)
-    for copy in found:
-        try:
-            with open(copy, 'rb') as fh:
-                data = tomllib.load(fh)
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
-        value = (data.get('roles') or {}).get(role) if isinstance(data.get('roles'), dict) else None
-        if isinstance(value, dict):
-            print(copy)
-            sys.exit(0)
-    sys.exit(4)
 text, data = read(path)
 current = table(data, path)
-if op == 'has-app':
-    apps = data.get('apps')
-    sys.exit(0 if isinstance(apps, dict) and isinstance(apps.get(role), dict) else 1)
 if op == 'get':
     if current is None:
         sys.exit(4)
@@ -1357,37 +1337,6 @@ if op == 'set':
         else:
             lines.insert(start + 1, line)
             end += 1
-    write(''.join(lines), expected, data, dest)
-elif op == 'remove':
-    if current is None:
-        sys.exit(4)
-    where = block(lines)
-    if where is None:
-        fail(6, f'[roles.{role}] non è una sola tabella con la sua intestazione: toglierla a mano')
-    start, end = where
-    # The comments and blank lines at the end of the block belong to what follows.
-    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')):
-        end -= 1
-    del lines[start:end]
-    write(''.join(lines), None, data, dest)
-elif op == 'add':
-    if current is not None:
-        fail(7, f'[roles.{role}] c\'è già')
-    if items[:1] == ['--from']:
-        _, copy = read(items[1])
-        expected = table(copy, items[1])
-        if expected is None:
-            fail(4, f'{items[1]} non ha [roles.{role}]')
-        expected = dict(expected)
-        expected.update(pairs(items[2:]))
-    else:
-        expected = pairs(items)
-    if lines and not lines[-1].endswith('\n'):
-        lines[-1] += '\n'
-    if lines and lines[-1].strip():
-        lines.append('\n')
-    lines.append(f'[roles.{role}]\n')
-    lines += [f'{key} = {toml(value)}\n' for key, value in expected.items()]
     write(''.join(lines), expected, data, dest)
 else:
     fail(2, f'operazione sconosciuta: {op}')
@@ -1707,12 +1656,6 @@ role_check() {
     fi
 }
 
-# send_to RUOLO TESTO: un messaggio nella casella di RUOLO, con mailbox.sh del checkout
-# dell'operatore come root (il mittente è root, l'operatore). 1 se non lo scrive.
-send_to() {
-    printf '%s\n' "$2" | bash "$mailbox" --params "$params" send --to "$1" >/dev/null
-}
-
 # Il lock dell'host per role boot (#926): gli avvii dei ruoli all'avvio dell'host sono uno per
 # volta, per tutti i progetti.
 ROLE_BOOT_LOCK=/run/devloop-role-boot.lock
@@ -1721,10 +1664,11 @@ ROLE_BOOT_LOCK=/run/devloop-role-boot.lock
 # devloop-role-boot@<progetto>, ordinata dopo il servizio del progetto. Solo con il servizio
 # abilitato; aspetta il lock dell'host (ROLE_BOOT_LOCK), poi legge gli stati di arresto: la
 # manutenzione, i ruoli spenti, la pausa (nessuna sessione), lo stop dell'operatore (non quel
-# ruolo). Riapre con start_roles, come resume, i ruoli accesi nell'overlay ([roles.<ruolo>] come
-# tabella) la cui sessione non è aperta, prima il supervisore: start-role.sh aspetta il primo
-# battito di ciascuno, al più --startup-timeout. Un ruolo che non parte non si riprova: esce con 2,
-# con cosa fare, e il watchdog dei ruoli lo segnala.
+# ruolo). Riapre con start_roles, come resume, il supervisore acceso nell'overlay
+# ([roles.supervisor] come tabella) se la sua sessione non è aperta: start-role.sh aspetta il primo
+# battito, al più --startup-timeout. Il coordinatore è ritirato (ADR 0013, passo 5): non si guarda.
+# Un ruolo che non parte non si riprova: esce con 2, con cosa fare, e il watchdog dei ruoli lo
+# segnala.
 role_boot() {
     local role queued='' line rc retry_boot=''
     if ! systemctl is-enabled --quiet "$SERVICE_NAME"; then
@@ -1750,7 +1694,7 @@ role_boot() {
         rnote "role boot: il progetto $project è in pausa dal $(utc "$start"): le sessioni dei ruoli non si riaprono; per riaprirle, devloop --project $project role start <ruolo>"
         exit 0
     fi
-    for role in supervisor coordinator; do
+    for role in supervisor; do
         line=$(overlay_tool get "$overlay" "$role") && rc=0 || rc=$?
         case $rc in
             # 6: la tabella c'è, senza tutte le chiavi che role switch scrive; start-role.sh
@@ -1793,9 +1737,10 @@ role_boot() {
 # devloop-role-restart@<progetto>, che il suo timer avvia una volta al giorno solo con
 # ROLE_RESTART_HOUR (spento per default). Prende il lock dell'host di role boot (ROLE_BOOT_LOCK):
 # gli avvii dei ruoli restano uno per volta. Poi il lock del riavvio del progetto (restart_lock),
-# fino alla fine: pause, maintenance start, role stop e role disable aspettano che finisca. Non
-# riavvia nulla durante la manutenzione o la pausa (anche con i ruoli spenti), né un ruolo spento
-# nell'overlay o fermato con role stop. Riavvia solo una sessione aperta in un punto sicuro: il
+# fino alla fine: pause, maintenance start e role stop aspettano che finisca. Il solo supervisore:
+# il coordinatore è ritirato (ADR 0013, passo 5). Non riavvia nulla durante la manutenzione o la
+# pausa (anche con i ruoli spenti), né un supervisore spento nell'overlay o fermato con role stop.
+# Riavvia solo una sessione aperta in un punto sicuro: il
 # ruolo a riposo, cioè lo stato rest/<ruolo> "<ora> riposo" con il lock della sua sveglia tenuto
 # (role_waits), ricontrollato dopo aver fermato i processi attribuibili alla sessione
 # (freeze_role), che restano fermi fino alla chiusura: la sveglia non esce dal riposo fra il
@@ -1816,7 +1761,7 @@ role_restart() {
             || rdie "role restart: il lock dell'host $ROLE_BOOT_LOCK non si prende: nessuna sessione dei ruoli del progetto $project riavviata"
     fi
     # Il lock del riavvio del progetto, fino alla fine: i blocchi dell'operatore letti qui sotto
-    # (manutenzione, pausa, stop, spegnimento) non cambiano finché le sessioni non sono riaperte.
+    # (manutenzione, pausa, stop) non cambiano finché la sessione non è riaperta.
     restart_lock 'role restart' \
         || rdie "role restart: $lock_why: nessuna sessione dei ruoli del progetto $project riavviata"
     # I processi fermati da freeze_role ripartono anche se il comando esce a metà.
@@ -1834,7 +1779,7 @@ role_restart() {
         exit 0
     fi
     checkout_why
-    for role in supervisor coordinator; do
+    for role in supervisor; do
         line=$(overlay_tool get "$overlay" "$role") && rc=0 || rc=$?
         kind=''
         case $rc in
@@ -1951,11 +1896,13 @@ if [ "$1" = role ]; then
                 measure_option "$1" "$2"
                 shift 2
                 ;;
-            supervisor | coordinator | host)
+            supervisor | host)
                 [ -z "$target" ] || die "un solo ruolo per volta: $target e $1"
                 target=$1
                 shift
                 ;;
+            # Il coordinatore è ritirato (#992): nessun sottocomando lo conosce più.
+            coordinator) die "$RETIRED" ;;
             *) die "role: argomento sconosciuto: '$1' (devloop --help)" ;;
         esac
     done
@@ -1964,39 +1911,30 @@ if [ "$1" = role ]; then
             [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] || die 'role status non vuole argomenti'
             ;;
         start | stop)
-            [ "$target" = supervisor ] || [ "$target" = coordinator ] \
-                || die "role $action vuole supervisor o coordinator"
+            [ "$target" = supervisor ] || die "role $action vuole supervisor"
             [ -z "$cli$model$provider" ] \
                 || die "role $action non vuole --cli, --model né --provider: la CLI è quella di [roles.$target] (per cambiarla: role switch)"
             ;;
         switch)
-            [ -n "$target" ] || die 'role switch vuole supervisor, coordinator o host'
+            [ -n "$target" ] || die 'role switch vuole supervisor o host'
             [ -n "$cli" ] && [ -n "$model" ] || die 'role switch vuole --cli e --model'
             [ "$target" != host ] || [ -z "$provider" ] \
                 || die "role switch host non vuole --provider: l'agent dell'host non ha una tabella"
             ;;
-        disable | enable)
-            [ "$target" = coordinator ] \
-                || die "role $action vale solo per il coordinatore: il progetto senza coordinatore è quello di #751 (il runbook del supervisore, \"Without the coordinator\"); un progetto senza il supervisore non c'è"
-            if [ "$action" = disable ]; then
-                [ -z "$cli$model$provider" ] || die 'role disable non vuole --cli, --model né --provider'
-            else
-                { [ -n "$cli" ] && [ -n "$model" ]; } || [ -z "$cli$model$provider" ] \
-                    || die 'role enable vuole --cli e --model insieme, o nessuno dei due (la tabella dell'"'"'ultima copia dell'"'"'overlay)'
-            fi
-            ;;
+        # Spegnevano e riaccendevano il coordinatore (#751), ritirato.
+        disable | enable) die "role $action è tolto: $RETIRED" ;;
         boot | restart)
             [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] \
                 || die "role $action vuole solo --operator-uid"
             ROLES_OPERATOR_UID=$operator_uid
             ;;
-        '') die 'role vuole status, start, stop, switch, disable, enable, boot o restart (devloop --help)' ;;
-        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, disable, enable, boot o restart)" ;;
+        '') die 'role vuole status, start, stop, switch, boot o restart (devloop --help)' ;;
+        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, boot o restart)" ;;
     esac
     [ -z "$operator_uid" ] || [ "$action" = boot ] || [ "$action" = restart ] \
         || die '--operator-uid vale solo per role boot e role restart'
-    if [ -n "$measure_why$measure_until" ] && [ "$action" != stop ] && [ "$action" != disable ]; then
-        die "role $action non vuole --reason né --until: valgono per role stop e role disable, le misure temporanee (#838)"
+    if [ -n "$measure_why$measure_until" ] && [ "$action" != stop ]; then
+        die "role $action non vuole --reason né --until: valgono per role stop, le misure temporanee (#838)"
     fi
     if [ -n "$cli" ]; then
         case $cli in
@@ -2052,7 +1990,7 @@ if [ "$1" = role ]; then
     [ "$action" != restart ] || role_restart
 
     if [ "$action" = status ]; then
-        for role in supervisor coordinator; do
+        for role in supervisor; do
             if line=$(overlay_tool get "$overlay" "$role"); then
                 read -r k m p n <<<"$line"
                 conf="[roles.$role] $n: CLI $k, modello $m, fornitore $p"
@@ -2076,8 +2014,8 @@ if [ "$1" = role ]; then
     fi
 
     rest_ready 'lo stop dei ruoli' "$ROLE_SECTION"
-    # Lo stop e lo spegnimento, mai a metà di un riavvio periodico delle sessioni (#950).
-    if [ "$dry" = 0 ] && { [ "$action" = stop ] || [ "$action" = disable ]; }; then
+    # Lo stop, mai a metà di un riavvio periodico delle sessioni (#950).
+    if [ "$dry" = 0 ] && [ "$action" = stop ]; then
         restart_lock "role $action" || die "role $action: $lock_why: nessuna modifica; ripetere"
     fi
     if maintenance_valid; then
@@ -2085,11 +2023,6 @@ if [ "$1" = role ]; then
     fi
     if roles_off_valid; then
         die "i ruoli del progetto $project sono spenti per la pausa (pause --roles-off, dal $(utc "$r_start")): devloop --project $project resume li riaccende; poi ripetere"
-    fi
-    if [ "$action" = disable ] || [ "$action" = enable ]; then
-        if pause_valid; then
-            die "il progetto $project è in pausa dal $(utc "$start"): role $action riavvia il servizio, che durante la pausa resta fermo (e il watchdog non vedrebbe il cambio); dopo devloop --project $project resume, ripetere"
-        fi
     fi
     user=$(role_user "$target")
     session=$(role_session "$target")
@@ -2125,9 +2058,6 @@ if [ "$1" = role ]; then
             ;;
         start)
             if [ -z "$old_kind" ]; then
-                if [ "$target" = coordinator ]; then
-                    die "il coordinatore è spento per il progetto $project (l'overlay non ha [roles.coordinator], #751): per riaccenderlo, devloop --project $project role enable coordinator"
-                fi
                 die "l'overlay non ha [roles.supervisor] come tabella: la CLI e il modello del supervisore non sono configurati"
             fi
             if session_open "$target"; then
@@ -2151,8 +2081,6 @@ if [ "$1" = role ]; then
             ;;
         switch)
             if [ -z "$old_kind" ]; then
-                [ "$target" != coordinator ] \
-                    || die "il coordinatore è spento per il progetto $project (l'overlay non ha [roles.coordinator], #751): per accenderlo con questa CLI, devloop --project $project role enable coordinator --cli $cli --model $model"
                 die "l'overlay non ha [roles.supervisor] come tabella: role switch cambia solo la tabella (ops/host/config.local.toml.example)"
             fi
             if [ "$old_kind $old_model $old_provider" = "$cli $model $provider" ]; then
@@ -2183,109 +2111,6 @@ if [ "$1" = role ]; then
             bash "$script" --params "$params" "$target" \
                 || half_failed "la sessione nuova con $cli non è partita: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"
             rnote "role switch $target riuscito: $cli, modello $model; copia dell'overlay di prima: $backup"
-            exit 0
-            ;;
-        disable)
-            if [ -z "$old_kind" ]; then
-                printf "devloop: il coordinatore è già spento per il progetto %s (l'overlay non ha [roles.coordinator])\n" "$project"
-                exit 0
-            fi
-            checkout_why mailbox
-            [ -z "$why" ] || die "$why"
-            cleanup_check "$user" "$session" "$old_kind"
-            if [ "$dry" = 1 ]; then
-                printf 'devloop: [dry-run] salverei una copia di %s e toglierei [roles.coordinator] (CLI %s, modello %s)\n' "$overlay" "$old_kind" "$old_model"
-                printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start)\n' "$SERVICE_NAME"
-                printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui di %s\n' "$session" "$user" "$old_kind"
-                printf 'devloop: [dry-run] archivierei i messaggi non letti di to-coordinator/ e scriverei al supervisore che il progetto gira senza coordinatore\n'
-                printf 'devloop: [dry-run] registrerei la misura role-disable:coordinator nello state_dir, con motivo e fine: %s; %s\n' "${measure_why:-da completare}" "${measure_until:-da completare}"
-                exit 0
-            fi
-            rnote "role disable coordinator ($author): tolgo [roles.coordinator] (CLI $old_kind, modello $old_model)"
-            overlay_change remove
-            steps=" copia dell'overlay; [roles.coordinator] tolta"
-            record_measure role-disable:coordinator
-            restart_service || half_failed "$service_why"
-            steps="$steps; servizio riavviato"
-            unstop coordinator || true
-            close_role "$user" "$session" "$old_kind" || half_failed "$close_why"
-            steps="$steps; sessione e processi residui chiusi"
-            archived=''
-            listed=$(bash "$mailbox" --params "$params" list --box coordinator) \
-                || half_failed "non elenco i messaggi di to-coordinator/ (mailbox.sh list)"
-            for id in $(printf '%s\n' "$listed" | awk '$1 ~ /^[A-Za-z0-9._-]+\.txt$/ { print $1 }'); do
-                bash "$mailbox" --params "$params" done --box coordinator "$id" >/dev/null \
-                    || half_failed "non archivio il messaggio $id di to-coordinator/ (archiviati:${archived:- nessuno})"
-                archived="$archived $id"
-            done
-            steps="$steps; messaggi di to-coordinator/ archiviati:${archived:- nessuno}"
-            when=$(utc "$(date +%s)")
-            send_to supervisor "Il coordinatore è spento per il progetto $project dalle $when, per ordine dell'operatore (devloop role disable coordinator): il progetto gira senza coordinatore, e da ora vale la sezione \"Without the coordinator (#751)\" del tuo runbook. Nessuno legge to-coordinator/. Messaggi non letti di to-coordinator/ archiviati in done/:${archived:- nessuno}." \
-                || half_failed "non scrivo al supervisore in to-supervisor/"
-            steps="$steps; messaggio al supervisore"
-            rnote "role disable coordinator riuscito: il progetto $project gira senza coordinatore dalle $when; messaggi non letti di to-coordinator/ archiviati:${archived:- nessuno}; il supervisore è avvisato; copia dell'overlay di prima: $backup"
-            exit 0
-            ;;
-        enable)
-            if [ -n "$old_kind" ]; then
-                printf "devloop: il coordinatore è già acceso per il progetto %s ([roles.coordinator]: CLI %s, modello %s)\n" "$project" "$old_kind" "$old_model"
-                exit 0
-            fi
-            overlay_tool has-app "$overlay" coordinator >/dev/null \
-                || die "l'overlay non ha [apps.coordinator]: il coordinatore firma con la sua app, che va preparata prima (ops/README.md, passo 10: setup-coordinator.sh)"
-            # La tabella dell'ultima copia dell'overlay che ce l'ha, quella che disable ha salvato:
-            # enable la ripristina, anche con --cli e --model, che ne cambiano solo name, kind,
-            # provider e model; le altre chiavi, come max_merges_per_day, restano come
-            # l'operatore le aveva (finding R1-3 della PR #772). Senza copia, le quattro chiavi.
-            source=$(overlay_tool latest "$overlay" coordinator) || source=''
-            keys=()
-            if [ -z "$cli" ]; then
-                [ -n "$source" ] \
-                    || die "nessuna copia dell'overlay con [roles.coordinator]: indicare --cli e --model"
-                line=$(overlay_tool get "$source" coordinator) \
-                    || die "la copia $source: [roles.coordinator] non si legge: indicare --cli e --model"
-                read -r cli model provider _ <<<"$line"
-                case $cli in
-                    claude | codex) ;;
-                    *) die "l'ultima copia dell'overlay ($source) ha il coordinatore con $cli, non ammessa: indicare --cli claude|codex e --model" ;;
-                esac
-                printf 'devloop: la tabella dell'"'"'ultima copia dell'"'"'overlay, %s: CLI %s, modello %s\n' "$source" "$cli" "$model"
-            elif [ -n "$source" ]; then
-                keys=("name=$cli-coordinator" "kind=$cli" "provider=$provider" "model=$model")
-                printf 'devloop: la tabella dell'"'"'ultima copia dell'"'"'overlay, %s, con CLI %s, modello %s, fornitore %s; le altre chiavi restano\n' \
-                    "$source" "$cli" "$model" "$provider"
-            fi
-            if session_open coordinator; then
-                die "la sessione $session di $user è aperta, con il coordinatore spento: chiuderla (sudo -u $user -H tmux kill-session -t =$session) e ripetere"
-            fi
-            checkout_why mailbox
-            [ -z "$why" ] || die "$why"
-            role_check coordinator "$cli"
-            if [ "$dry" = 1 ]; then
-                printf 'devloop: [dry-run] salverei una copia di %s e rimetterei [roles.coordinator]: CLI %s, modello %s, fornitore %s%s\n' "$overlay" "$cli" "$model" "$provider" "${source:+, le altre chiavi dalla copia $source}"
-                printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start)\n' "$SERVICE_NAME"
-                printf 'devloop: [dry-run] avvierei la sessione con %s --params %s coordinator, aspettando il primo battito\n' "$script" "$params"
-                printf 'devloop: [dry-run] scriverei al supervisore che il coordinamento torna condiviso\n'
-                exit 0
-            fi
-            rnote "role enable coordinator ($author): rimetto [roles.coordinator] (CLI $cli, modello $model)"
-            if [ -n "$source" ]; then
-                overlay_change add --from "$source" "${keys[@]}"
-            else
-                overlay_change add "name=$cli-coordinator" "kind=$cli" "provider=$provider" "model=$model"
-            fi
-            steps=" copia dell'overlay; [roles.coordinator] rimessa"
-            close_measure role-disable:coordinator
-            restart_service || half_failed "$service_why"
-            steps="$steps; servizio riavviato"
-            unstop coordinator || true
-            bash "$script" --params "$params" coordinator \
-                || half_failed "la sessione del coordinatore non è partita: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"
-            steps="$steps; sessione avviata"
-            when=$(utc "$(date +%s)")
-            send_to supervisor "Il coordinatore è di nuovo acceso per il progetto $project dalle $when, per ordine dell'operatore (devloop role enable coordinator), con $cli: il coordinamento torna condiviso, e la sezione \"Without the coordinator (#751)\" del tuo runbook non vale più. I messaggi per lui vanno di nuovo in to-coordinator/." \
-                || half_failed "non scrivo al supervisore in to-supervisor/"
-            rnote "role enable coordinator riuscito: $cli, modello $model; il supervisore è avvisato; copia dell'overlay di prima: $backup"
             exit 0
             ;;
     esac

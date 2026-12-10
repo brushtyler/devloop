@@ -3141,7 +3141,8 @@ host, dopo i passi da 1 a 7 di tutti i progetti.
 1. **le tabelle nell'overlay**: `grep -nE '^\[(roles|apps)\.coordinator\]'
    <STATE_PATH>/config.local.toml`. Senza righe si salta al passo 6. Con `[roles.coordinator]` il
    coordinatore è ancora acceso: ci si ferma e si chiede all'operatore, che lo spegne di persona
-   con `devloop --project <progetto> role disable coordinator` (chiude la sessione, archivia i
+   con `devloop --project <progetto> role disable coordinator` del comando di prima di
+   [#992](#i-comandi-dei-ruoli-senza-il-coordinatore-992), che quello nuovo non ha più (chiude la sessione, archivia i
    messaggi di `to-coordinator/` e scrive al supervisore, [Ruoli accesi per progetto
    (#751)](#ruoli-accesi-per-progetto-751)); l'agent dell'host non lo esegue. Dopo, il `grep`
    deve dare solo `[apps.coordinator]`;
@@ -3646,6 +3647,114 @@ rimette le copie, le unità e la drop-in di prima e fa `systemctl daemon-reload`
 riavviata e il pin della versione di prima. Con il coordinatore spento nel file dei ruoli accesi
 (un overlay con `[roles.coordinator]` ferma devloop, #938), la sveglia e la sentinella di prima non
 lo servono comunque.
+
+## I comandi dei ruoli senza il coordinatore (#992)
+
+Il coordinatore è ritirato ([Il coordinatore tolto (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938)).
+Con #992, terza parte dei servizi dell'host senza il coordinatore (ADR 0013, passo 5, dopo [La
+sveglia e la sentinella del solo supervisore (#991)](#la-sveglia-e-la-sentinella-del-solo-supervisore-991)),
+il comando `devloop` dell'host non conosce più il coordinatore: `devloop role` rifiuta un nome di
+ruolo `coordinator`, con ogni sottocomando, con un messaggio che rimanda all'ADR 0013; `role
+disable coordinator` e `role enable coordinator` sono tolti; `role status`, `role boot`, `role
+restart`, `pause --roles-off`, `resume` e `maintenance start` guardano il solo supervisore. Uno
+stato dei ruoli spenti scritto prima, che nomina anche il coordinatore, vale ancora, e `resume`
+riavvia solo il supervisore. `ops/host/start-role.sh` dà al supervisore un primo messaggio che non
+nomina il coordinatore né `to-coordinator/`, e il suo runbook applica sempre la sezione *Without
+the coordinator* ([ops/README.md, «Il cambio di CLI dei ruoli»](../README.md#il-cambio-di-cli-dei-ruoli-753)).
+
+Il comando `devloop` è una copia di root, una per host (`DEVLOOP_COMMAND`, con la versione 4 della
+riga `devloop-shared-version`, [#916](#le-versioni-dei-file-condivisi-dellhost-916)), che il pin
+non aggiorna: serve `setup-devloop.sh` dal checkout nuovo, una volta per host. `start-role.sh`
+gira dal checkout dell'operatore (`ROLES_CHECKOUT`), e si aggiorna con il checkout: una sessione
+del supervisore prende il primo messaggio nuovo al suo prossimo avvio, senza riavvio. Cambia anche
+il runbook del supervisore, di cui la copia di root `SUPERVISOR_OPS_DIR` tiene la copia stabile
+che la sessione rilegge dopo una compattazione ([#949](#le-istruzioni-persistenti-dei-ruoli-949)):
+serve `setup-supervisor.sh`, che la riscrive. Nessuna chiave nuova dell'overlay né del file del
+progetto, nessuna unità, nessun sudoers e nessuna ACL nuovi; `lib.sh` e gli script delle copie di
+root non cambiano. `COORDINATOR_USER` del file del progetto resta, accettato e non più letto,
+finché le issue dei servizi condivisi non tolgono i parametri del coordinatore. Una misura
+`role-disable:coordinator` registrata prima nello state_dir resta in `devloop measure list` finché
+l'operatore non la chiude con `devloop --project <progetto> measure close
+role-disable:coordinator`. Senza il passo il comando di prima resta, con `role disable` ed
+`enable`, e `check-host.sh` dice che il comando è diverso dal checkout; la copia stabile del
+runbook resta quella di prima.
+Il codice di devloop non cambia: devloop mergia la PR di #992 come le altre, ma non fa il pin
+automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio
+con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 5.
+
+**Prima**: nessun progetto dell'host ha ancora il coordinatore acceso. Il comando nuovo non lo
+spegne più: chi lo ha ancora acceso lo spegne prima di questo passo con il comando di prima, con
+[Il coordinatore tolto (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938), passo 1.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #992), con il file di parametri
+`<parametri>` di un progetto dell'host; `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`. I
+passi 1, 2, 4, 5, 6 e 7 si eseguono **per ogni progetto dell'host** (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); il passo 3
+una volta per host, dopo il passo 2 di tutti i progetti.
+
+1. **il coordinatore spento ovunque**: `grep -nE '^\[roles\.coordinator\]'
+   <STATE_PATH>/config.local.toml` non dà righe, per l'overlay di ogni progetto dell'host. Con una
+   riga ci si ferma e si chiede all'operatore: il passo non si fa finché lui non ha spento il
+   coordinatore di persona (Prima, sopra); l'agent dell'host non lo spegne;
+
+2. **la manutenzione**: `devloop --project <progetto> maintenance start "I comandi dei ruoli senza
+   il coordinatore (#992)"`, per ogni progetto, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+3. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura di
+   `DEVLOOP_COMMAND`, dalla versione 3 alla 4. Una riga `ATTENZIONE: … ha la versione N, più
+   recente …` vuol dire che il checkout non è il più nuovo dell'host, e un'altra azione che il
+   passo non spiega che l'host non corrisponde ai parametri: in entrambi i casi ci si ferma e si
+   chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+4. **la copia stabile del runbook del supervisore**, prima con `--dry-run`: l'azione nuova è la
+   riscrittura di `SUPERVISOR_OPS_DIR/roles/supervisor.md`; le righe `systemctl enable --now` del
+   watchdog e della sentinella ci sono a ogni esecuzione. Un'altra azione che il passo non spiega
+   vuol dire che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+5. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+6. **la verifica**: nessun `ERRORE` di `check-host.sh`, e nel passo *Comando devloop* la riga
+   `ok: … coincide con ops/host/devloop-command`; la copia stabile del runbook uguale a quella
+   del checkout (`cmp` esce con 0); poi `devloop --project <progetto> role status`, che non
+   cambia nulla e nomina il solo supervisore, e `devloop --project <progetto> role status
+   coordinator`, che esce con 2 e il messaggio `il coordinatore è ritirato (ADR 0013, passo 5: …)`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   cmp <checkout>/docs/devloop/roles/supervisor.md <SUPERVISOR_OPS_DIR>/roles/supervisor.md
+   devloop --project <progetto> role status
+   devloop --project <progetto> role status coordinator
+   ```
+
+7. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`).
+
+La sessione del supervisore aperta prima del passo resta: il suo primo messaggio di prima le
+diceva già che il coordinatore era spento, e dopo una compattazione rilegge la copia nuova del
+runbook. L'agent dell'host non esegue `role switch`, `stop` né `start` per provare il comando
+nuovo: solo `role status`, che non cambia nulla, come sopra.
+
+**Rollback**: `setup-devloop.sh --params <parametri> --replace-newer` dal checkout della versione
+di prima, prima con `--dry-run`, che rimette il comando di prima (versione 3: senza l'opzione il
+setup lascia la versione 4, più recente, con una riga `ATTENZIONE`), e `setup-supervisor.sh
+--params <parametri>` dallo stesso checkout, che rimette la copia del runbook di prima; poi il pin
+della versione di prima. Il comando di prima ritrova `role disable` ed `enable`, che però non
+vanno usati: un `[roles.coordinator]` nell'overlay ferma devloop (#938).
 
 ## Configurazione di ssdlc nel suo file di progetto
 
