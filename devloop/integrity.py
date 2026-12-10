@@ -13,9 +13,9 @@ dispatcher turns new hits into blocking findings of its own, of the owner ``inte
 (``review.INTEGRITY``), before the review of a new round, and records ``resolved`` the open ones
 a later head no longer has (``_integrity_check`` of the dispatcher). A hit that counts lines
 (assertions removed, Java tests removed) carries the lines of the base it removes, each named by
-its text and its rank among the lines of the base file with that text (``Hit.removed``,
-``identify``): a withdrawn finding covers those lines, and a later head is a new hit only for the
-lines it removes beyond them (``beyond``, #986).
+its text, its rank among the lines of the base file with that text and the digest of that file
+(``Hit.removed``, ``identify``): a withdrawn finding covers those lines on the same base, and a
+later head is a new hit only for the lines it removes beyond them (``beyond``, #986).
 
 An intended hit is closed ``withdrawn`` with a citation (``parse_citation``): a reviewer in its
 assessment of the finding, or the supervisor with ``/devloop finding``. The dispatcher checks that
@@ -163,13 +163,14 @@ def _removed(lines):
 
 def identify(hit, base):
     """``hit`` with each line of the base it removes named by its identity in ``base``, the text
-    of its file at the merge base of the PR (#986): ``<digest>:<rank>/<number>``, its digest,
-    its rank among the lines of ``base`` with the same digest, and their number. Two lines of
-    the base with the same text are thus two lines, wherever the code around them moved; a base
-    whose number of lines with that text changed (the base branch merged into the PR) has them
-    as other lines, which no finding covers yet. Without ``base``, or when ``base`` does not
-    hold a line where the diff says, the hit keeps no lines, and its finding covers it by its
-    fingerprint only, as one written before #986."""
+    of its file at the merge base of the PR (#986): ``<digest>:<rank>@<base>``, its digest, its
+    rank among the lines of ``base`` with the same digest, and the digest of ``base`` itself
+    (``base_digest``). Two lines of the base with the same text are thus two lines; and a rank
+    names a line only in the base it was taken in: a base whose file changed (the base branch
+    merged into the PR) has every line as another one, which no finding covers yet, since its
+    ranks can name other lines with as many of the same text. Without ``base``, or when
+    ``base`` does not hold a line where the diff says, the hit keeps no lines, and its finding
+    covers it by its fingerprint only, as one written before #986."""
     if not hit.removed:
         return hit
     if base is None:
@@ -179,12 +180,19 @@ def identify(hit, base):
         digest = line_digest(text)
         ranks[n] = (digest, numbers[digest])
         numbers[digest] += 1
-    named = []
+    tag, named = base_digest(base), []
     for line, digest in hit.removed:
         if ranks.get(line, ('',))[0] != digest:
             return dataclasses.replace(hit, removed=())
-        named.append((line, f'{digest}:{ranks[line][1]}/{numbers[digest]}'))
+        named.append((line, f'{digest}:{ranks[line][1]}@{tag}'))
     return dataclasses.replace(hit, removed=tuple(named))
+
+
+def base_digest(base):
+    """The short digest of ``base``, the text of a file at the merge base of the PR, exactly as
+    it is (SHA-256, 12 hex characters): the base an identity of ``identify`` is taken in, so
+    that a withdrawal covers its lines on the same base only (#986)."""
+    return hashlib.sha256(base.encode()).hexdigest()[:12]
 
 
 def beyond(hit, covered):

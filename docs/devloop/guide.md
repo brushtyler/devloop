@@ -590,8 +590,10 @@ The check runs again on each new head, against the base of the PR, and a finding
   number. It is closed as any other; once closed, it covers its lines too. A line with the same
   text as one already covered, elsewhere in the file, is another line: the check tells them
   apart by their order among the lines of the base with that text.
-- **The base branch merged into the PR** keeps the finding closed, unless the merge changed how
-  many lines of the file have the text of a removed line: those lines are then a new finding.
+- **The base branch merged into the PR** keeps the finding closed only when the file is the same
+  at the new merge base. When the merge changed the file, the order of its lines may name other
+  lines, so the check does not carry the withdrawal over: the lines it removes are a new
+  finding, to close again with its citation.
 - **The other rules** cover the line they name, by its text: the same line on a later head is
   the same finding, and one more line with the same text is a new one.
 

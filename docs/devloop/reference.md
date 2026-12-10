@@ -1536,17 +1536,18 @@ wherever its line moved. A finding thus covers only the hit it names: one more l
 text, or a larger or smaller net count, is a new hit and a new finding, and the old one, no
 longer on the head, is closed `resolved`. A finding of a rule that counts lines
 (`assertions_removed`, and `test_removed` for Java) also records `removed`, the identities of
-the lines of the base it removes (#986), each `<digest>:<rank>/<number>`: the short digest of
+the lines of the base it removes (#986), each `<digest>:<rank>@<base>`: the short digest of
 the line (SHA-256, 8 hex characters, whitespace collapsed), its rank among the lines of the file
-at the merge base of the PR with the same digest, from 0, and their number. Two lines of the
-base with the same text, two identical assertions or two `@Test`, are thus two lines. Once the
+at the merge base of the PR with the same digest, from 0, and the short digest of that file as
+it is (SHA-256, 12 hex characters). Two lines of the base with the same text, two identical
+assertions or two `@Test`, are thus two lines. Once the
 finding is withdrawn, or closed by the operator, it covers those lines, not its fingerprint:
 before anything else the hit of its rule and file on a later head loses the lines the closed
 findings cover, and is no hit when none is left, whatever its net count; with lines left, it is
-a hit of those only, at the first of them, its net count their number. When the base changes
-(the base branch merged into the PR), a line keeps its identity as long as the file at the new
-merge base has as many lines with its text; otherwise its rank is of another base, and the line
-is a new hit. Without the file at the merge base, or when it does not hold the line where the
+a hit of those only, at the first of them, its net count their number. A withdrawal covers its
+lines on the same base only: when the base branch merged into the PR changes the file at the
+merge base, a rank may name another line with the same text, even with as many of them, so
+every line removed has an identity no closed finding covers, and is a new hit. Without the file at the merge base, or when it does not hold the line where the
 diff says, the hit records no lines. A record too long for a GitHub comment drops the
 identities before it is written, longest list first, and those findings, like one with no lines,
 cover by their fingerprint only, as those written before #986

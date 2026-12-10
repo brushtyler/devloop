@@ -13,8 +13,9 @@ token). On that head:
   of the base it removes beyond those its withdrawn findings, or those the operator closed,
   already cover (#986, ``uncovered``): another balance of the other lines of the diff is no new
   hit, and opens no round; one more line removed, even with the text of one already covered, is
-  a new finding of that line only. Each line is named by its text and its rank among the lines
-  of its file at the merge base with that text (``integrity.identify``).
+  a new finding of that line only. Each line is named by its text, its rank among the lines of
+  its file at the merge base with that text, and the digest of that file
+  (``integrity.identify``): a merge base whose file changed has none of the lines covered.
 
 A reviewer who marks an integrity finding ``withdrawn``, or the supervisor with ``/devloop
 finding <key> withdrawn <reason>``, closes it only with a citation devloop finds literally in
@@ -106,8 +107,8 @@ class IntegrityMixin:
                               cfg.integrity)
         self._log_renames(renames, pr.head_sha)
         # #986: a withdrawn finding of a hit that counts covers the lines of the base it
-        # removes, each by its identity in the file at the merge base, not its balance; only
-        # the lines removed beyond them are a hit.
+        # removes, each by its identity in the file at the merge base, not its balance, and on
+        # that same base only; the lines removed beyond them are a hit.
         bases = {path: self.ws.diff_texts(receipt['base'], receipt['head'], path)[0]
                  for path in {hit.path for hit in hits if hit.removed}}
         hits = [identify(hit, bases[hit.path]) if hit.removed else hit for hit in hits]

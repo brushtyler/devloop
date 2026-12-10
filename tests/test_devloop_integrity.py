@@ -335,30 +335,32 @@ class RuleTests(unittest.TestCase):
 
     def test_the_lines_removed_are_named_by_their_rank_in_the_base(self):
         """#986: two lines of the base with the same text are two lines: each is named by its
-        digest, its rank among the lines of the base file with that text, and their number."""
+        digest, its rank among the lines of the base file with that text, and the digest of
+        that file, the base the rank is taken in."""
         base = '\n'.join(['class T:', '    @Test', '    void a() {}', '    @Test',
                           '    void b() {}', '    @Test', '    void c() {}'])
         path = 'src/test/java/AppTest.java'
         (first,) = scan(file_diff(path, removed=['    @Test', '    void a() {}'], old=2))
         (last,) = scan(file_diff(path, removed=['    @Test', '    void c() {}'], old=6))
-        tag = integrity.line_digest('@Test')
+        tag, at = integrity.line_digest('@Test'), integrity.base_digest(base)
+        self.assertEqual(len(at), 12)
         first, last = integrity.identify(first, base), integrity.identify(last, base)
-        self.assertEqual(first.removed, ((2, f'{tag}:0/3'),))
-        self.assertEqual(last.removed, ((6, f'{tag}:2/3'),))
+        self.assertEqual(first.removed, ((2, f'{tag}:0@{at}'),))
+        self.assertEqual(last.removed, ((6, f'{tag}:2@{at}'),))
         # The withdrawal of the first ``@Test`` does not cover the last one.
         self.assertIs(integrity.beyond(last, [i for _, i in first.removed]), last)
         self.assertIsNone(integrity.beyond(first, [i for _, i in first.removed]))
-        self.assertEqual(integrity.finding_of(last)['removed'], [f'{tag}:2/3'])
-        # The code around the line moved in the base: the same rank, the same line.
-        moved = integrity.identify(dataclasses.replace(last, removed=((8, tag),)),
-                                   'package x;\nimport y;\n' + base)
-        self.assertEqual(moved.removed, ((8, f'{tag}:2/3'),))
-        # A base with one more line of that text (the base branch merged into the PR): the
-        # ranks are of another base, and the line is another one.
-        more = integrity.identify(dataclasses.replace(last, removed=((6, tag),)),
-                                  base + '\n    @Test\n    void d() {}')
-        self.assertEqual(more.removed, ((6, f'{tag}:2/4'),))
-        self.assertIs(integrity.beyond(more, [f'{tag}:2/3']), more)
+        self.assertEqual(integrity.finding_of(last)['removed'], [f'{tag}:2@{at}'])
+        # Any change of the file at the merge base (the base branch merged into the PR) is
+        # another base: the same rank, even with as many lines of that text, names no line the
+        # withdrawal covered.
+        other = 'package x;\nimport y;\n' + base
+        moved = integrity.identify(dataclasses.replace(last, removed=((8, tag),)), other)
+        self.assertEqual(moved.removed, ((8, f'{tag}:2@{integrity.base_digest(other)}'),))
+        self.assertIs(integrity.beyond(moved, [i for _, i in last.removed]), moved)
+        more = base + '\n    @Test\n    void d() {}'
+        more = integrity.identify(dataclasses.replace(last, removed=((6, tag),)), more)
+        self.assertIs(integrity.beyond(more, [i for _, i in last.removed]), more)
         # Without the base, or with a base that does not hold the line, the hit keeps no lines:
         # its finding covers it by its fingerprint only.
         self.assertEqual(integrity.identify(last, None).removed, ())
@@ -681,7 +683,11 @@ class DispatcherTests(Flow, unittest.TestCase):
         one = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)
         two = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)',
                                                     '        self.assertEqual(x, 1)'], old=9)
-        self.withdrawn_round(one)
+        base = '\n'.join([''] * 8 + ['        self.assertTrue(ok)',
+                                     '        self.assertEqual(x, 1)'])
+        with mock.patch.object(FakeWS, 'merge_base_texts', {'tests/test_a.py': base}):
+            self.withdrawn_round(one)
+        self.ws.merge_base_texts = {'tests/test_a.py': base}
         pr_ = self.d.snapshot().prs[0]
         receipt = {'base': 'b', 'head': SHA1}
         # The withdrawn removal stays covered; one more assertion removed is a new finding.
@@ -692,8 +698,8 @@ class DispatcherTests(Flow, unittest.TestCase):
         self.assertEqual((finding_['key'], finding_['rule'], finding_['line']),
                          ('3/integrity/R3-1', 'assertions_removed', 10))
         self.assertIn('Saldo: -1.', finding_['detail'])
-        self.assertEqual(finding_['removed'],
-                         [integrity.line_digest('self.assertEqual(x, 1)') + ':0/1'])
+        self.assertEqual(finding_['removed'], [integrity.line_digest('self.assertEqual(x, 1)')
+                                               + ':0@' + integrity.base_digest(base)])
         # Once that one is withdrawn too, the two together are covered.
         pr_.closures = pr_.closures + [{'key': '3/integrity/R3-1', 'status': 'withdrawn',
                                         'by': 'integrity', 'author': REV, 'reason': 'r',
@@ -736,10 +742,11 @@ class DispatcherTests(Flow, unittest.TestCase):
         java = ['class AppTest {', '    @Test', '    void a() {}', '    @Test', '    void b() {}',
                 '    @Test', '    void c() {}', '}']
         cases = [('tests/test_a.py', base, [assertion, assertion], 9, [assertion], 30,
-                  'assertions_removed', integrity.line_digest(assertion) + ':2/3'),
+                  'assertions_removed', integrity.line_digest(assertion) + ':2@'
+                  + integrity.base_digest('\n'.join(base))),
                  ('src/test/java/AppTest.java', java, ['    @Test', '    void a() {}'], 2,
                   ['    @Test', '    void c() {}'], 6, 'test_removed',
-                  integrity.line_digest('@Test') + ':2/3')]
+                  integrity.line_digest('@Test') + ':2@' + integrity.base_digest('\n'.join(java)))]
         for path, lines, first, at, second, line, rule, identity in cases:
             with self.subTest(rule=rule), \
                     mock.patch.object(FakeWS, 'merge_base_texts', {path: '\n'.join(lines)}):
@@ -754,6 +761,41 @@ class DispatcherTests(Flow, unittest.TestCase):
                 self.assertEqual((finding_['key'], finding_['rule'], finding_['line'],
                                   finding_['removed']),
                                  ('3/integrity/R3-1', rule, line, [identity]))
+
+    def test_a_withdrawal_does_not_move_to_another_base(self):
+        """#986: the withdrawal covers its lines on the same base only. The Java tests a and b
+        are removed and withdrawn on a base with a, b, c; the base branch, merged into the PR,
+        then has b, c, d, as many ``@Test``, whose ranks name other tests. The PR restores b
+        and removes c, never withdrawn: a new finding of c, though c has the rank b had."""
+        path = 'src/test/java/AppTest.java'
+
+        def java(*names):
+            tests = [line for n in names for line in ('    @Test', f'    void {n}() {{}}')]
+            return '\n'.join(['class AppTest {'] + tests + ['}'])
+        old, new = java('a', 'b', 'c'), java('b', 'c', 'd')
+        removed = ['    @Test', '    void a() {}', '    @Test', '    void b() {}']
+        with mock.patch.object(FakeWS, 'merge_base_texts', {path: old}):
+            self.withdrawn_round(file_diff(path, removed=removed, old=2), rule='test_removed')
+        pr_ = self.d.snapshot().prs[0]
+        receipt = {'base': 'b', 'head': SHA1}
+        tag = integrity.line_digest('@Test')
+        (withdrawn,) = [f for r in pr_.reviews for f in r['blocking_findings']]
+        self.assertEqual(withdrawn['removed'], [f'{tag}:0@{integrity.base_digest(old)}',
+                                                f'{tag}:1@{integrity.base_digest(old)}'])
+        # On the same base, the same removal stays covered.
+        self.ws.merge_base_texts = {path: old}
+        self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
+        # On the new base, c is removed: its rank is the rank b had, and still a new finding.
+        self.ws.merge_base_texts = {path: new}
+        self.ws.integrity_text = file_diff(path, removed=['    @Test', '    void c() {}'], old=4)
+        record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+        self.assertIsNotNone(record)
+        (finding_,) = record['blocking_findings']
+        self.assertEqual((finding_['key'], finding_['rule'], finding_['line'],
+                          finding_['removed']),
+                         ('3/integrity/R3-1', 'test_removed', 4,
+                          [f'{tag}:1@{integrity.base_digest(new)}']))
+        self.assertIn('Saldo: -1.', finding_['detail'])
 
     def test_the_identities_give_way_to_a_record_too_long(self):
         """#986: the identities of the removed lines never make the record of the round too
@@ -772,8 +814,9 @@ class DispatcherTests(Flow, unittest.TestCase):
         self.make([], diff=file_diff('tests/test_a.py', removed=removed[:3], old=9))
         self.d.tick()
         (record,) = self.published('review')
+        at = integrity.base_digest('\n'.join([''] * 8 + removed[:3]))
         self.assertEqual(record['blocking_findings'][0]['removed'],
-                         [integrity.line_digest(r) + ':0/1' for r in removed[:3]])
+                         [integrity.line_digest(r) + ':0@' + at for r in removed[:3]])
 
     def test_the_coordinator_closure_does_not_close_it(self):
         record = self.integrity_round()
