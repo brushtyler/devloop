@@ -24,15 +24,19 @@ from devloop.journal import JournalError, TurnJournal
 from devloop.planning import Action, PullRequest
 from devloop.supervision import CONTROL_PLANE_CLASSES, CRITICAL, NON_CRITICAL, critical
 from devloop.agentdefault import Store
-from devloop.choice import IMPLEMENTER, REVIEWERS
+from devloop.choice import IMPLEMENTER, REVIEWERS, RUNTIME
 from devloop.planning import Snapshot
 from helpers.devloop_fakes import META, SHA1
-from test_devloop import CFG, FakeRunner, FakeWS, ready
+from test_devloop import CFG, FakeRunner, FakeWS, pr, ready
 from test_devloop_agent_choice import TRUSTED
 from test_devloop_agent_default import CFG as DEFAULT_CFG
 from test_devloop_agent_default import REPORT, DefaultGH
 from test_devloop_agent_default import dispatcher as default_dispatcher
 from test_devloop_agent_labels import without
+from test_devloop_implementer_app import RoleIdentities
+from test_devloop_pr_implementer import CFG as IMPL_CFG
+from test_devloop_pr_implementer import make as impl_dispatcher
+from test_devloop_pr_implementer import the_pr as impl_pr
 from test_devloop_priority import QueueGH, added, at
 from test_devloop_reviewer_choice import AGY, CODEX, IMPL, PRGH, round_record, the_pr
 from test_devloop_reviewer_choice import CFG as PR_CFG
@@ -939,6 +943,114 @@ class ChoiceParityTests(StatusCase):
         self.assertEqual(sections['choices.reviewers'], [
             f'reviewers of PR #100: {CODEX}, source label on issue #7, carried into the PR\'s '
             'marker, scope only #7 and its PR'])
+
+    def test_a_pr_whose_implementer_changed_with_a_set_of_reviewers_pending(self):
+        # PR #100 of claude-implementer: a trusted user changes its implementer to codex, then
+        # at level 2 a rev:agy label leaves the set of its reviewers pending.
+        self.cfg = IMPL_CFG
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gh = PRGH()
+        d = impl_dispatcher(gh)
+        change = impl_pr(gh)
+        gh.command('/devloop agent implementer codex la quota di claude è finita')
+        d._settle_pr_reviewers(change)
+        gh.level_labelers = [TRUSTED]  # reviews:2 of a trusted user
+        gh.add('rev:agy')
+        change.labels = set(gh.labels[100])
+        d._settle_pr_reviewers(change)
+        snap = Snapshot(prs=[change], working_issues=[], ready_issues=[])
+        d.snapshot = lambda: snap
+        sections, data = self.compare(d)
+        v1_reader(self, data)
+        self.assertEqual(data['diagnostics'], [])
+        for name in ('choices.prs', 'choices.pending_reviewers'):
+            self.assertTrue(sections[name], name)
+        [entry] = data['choices']['prs']
+        self.assertEqual(set(entry), PR_CHOICE_KEYS)
+        [pending] = [r for r in gh.records() if r.get('outcome') == 'pending']
+        self.assertEqual(
+            {k: entry[k] for k in ('implementer', 'marker_implementer', 'implementer_changes',
+                                   'latest_round', 'reviewers', 'pending_reviewers', 'labels',
+                                   'unconfigured')},
+            {'implementer': {'key': 'codex-implementer', 'source': 'command', 'scope': 'issue'},
+             'marker_implementer': 'claude-implementer', 'implementer_changes': 1,
+             'latest_round': None,
+             'reviewers': {'keys': list(IMPL_CFG.pool()), 'source': 'default', 'scope': 'project',
+                           'target': None, 'number': None},
+             'pending_reviewers': {'keys': [AGY], 'missing': pending['missing']},
+             'labels': [], 'unconfigured': {'implementer': None, 'reviewers': []}})
+        # The text says the same: the implementer in effect with its source, its scope and the
+        # count of the changes, and the set pending with what it lacks.
+        [line] = sections['choices.prs']
+        self.assertIn('implementer codex-implementer, source command, scope only #100, in place '
+                      'of the marker\'s claude-implementer (1 change)', line)
+        self.assertIn(f'from the pool {", ".join(IMPL_CFG.pool())}, source default, scope whole '
+                      'project', line)
+        self.assertEqual(sections['choices.pending_reviewers'], [
+            f'reviewers of PR #100: set {AGY} pending: {pending["missing"]}; the rounds use the '
+            'set in effect'])
+
+    def runtime_reviewers(self):
+        """Issue 7 ready, whose rev:agy label at level 2 leaves the set of its reviewers pending,
+        and PR #101 of issue 8 without a choice of its reviewers: the runtime default of the
+        reviewers in force, no choice of their own, on both."""
+        cfg = dataclasses.replace(DEFAULT_CFG, review_policy=dataclasses.replace(
+            DEFAULT_CFG.review_policy, default_level=2))
+        self.cfg = cfg
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gh = DefaultGH()
+        store = Store(self.state)
+        store.write({REVIEWERS: agentdefault.entry(cfg, REVIEWERS, [AGY], TRUSTED,
+                                                   '2026-12-01T00:00:00Z', 900,
+                                                   'agy for a week', REPORT)})
+        # The label is answered with the apps of the agents: without them every agent shares
+        # one identity, and no reviewer is independent of the implementer at level 2.
+        gh.add('rev:agy')
+        Dispatcher(cfg, gh, FakeWS(), FakeRunner(), log=lambda m: None, clock=gh.clock,
+                   agent_defaults=store, identities=RoleIdentities(gh))._settle_choice(7)
+        d = default_dispatcher(gh, store, cfg=cfg)
+        snap = Snapshot(prs=[pr(number=101, issue=8)], working_issues=[],
+                        ready_issues=[ready(7, gh.labels[7])])
+        d.snapshot = lambda: snap
+        return d, gh
+
+    def test_the_runtime_default_of_the_reviewers_in_force_and_a_set_pending_on_an_issue(self):
+        d, gh = self.runtime_reviewers()
+        sections, data = self.compare(d)
+        v1_reader(self, data)
+        self.assertEqual(data['diagnostics'], [])
+        for name in ('runtime_defaults.reviewers', 'choices.issues', 'choices.prs',
+                     'choices.pending_reviewers'):
+            self.assertTrue(sections[name], name)
+        # The runtime default of the reviewers, in force.
+        reviewers = data['runtime_defaults']['reviewers']
+        self.assertEqual((reviewers['keys'], reviewers['state'], reviewers['cause'],
+                          reviewers['reason']), ([AGY], 'in_force', None, 'agy for a week'))
+        self.assertIsNone(data['runtime_defaults']['implementer'])
+        [line] = sections['runtime_defaults.reviewers']
+        self.assertTrue(line.startswith(f'runtime default of the reviewers: {AGY}, scope whole '
+                                        'project, '), line)
+        for value in (reviewers['by'], reviewers['at'], f'#{reviewers["issue"]}',
+                      f'replaces the pool {", ".join(reviewers["replaces"]["default"])}'):
+            self.assertIn(value, line)
+        # It applies where no choice of their own holds: the issue and the PR.
+        applied = {'keys': [AGY], 'source': RUNTIME, 'scope': 'project', 'target': None,
+                   'number': None}
+        [issue], [change] = data['choices']['issues'], data['choices']['prs']
+        [pending] = [r for r in gh.records() if r.get('outcome') == 'pending']
+        self.assertEqual((issue['reviewers'], issue['pending_reviewers'], issue['labels']),
+                         (applied, {'keys': [AGY], 'missing': pending['missing']}, []))
+        self.assertEqual((change['number'], change['reviewers'], change['pending_reviewers'],
+                          change['implementer_changes']), (101, applied, None, 0))
+        shown = f'next round: reviewers from the set {AGY}, source {RUNTIME}, scope whole project'
+        [line] = sections['choices.issues']
+        self.assertIn(f'reviewers from the set {AGY}, source {RUNTIME}, scope whole project: each '
+                      'round of the PR chooses among them', line)
+        [line] = sections['choices.prs']
+        self.assertTrue(line.endswith(shown), line)
+        self.assertEqual(sections['choices.pending_reviewers'], [
+            f'reviewers of issue #7: set {AGY} pending: {pending["missing"]}; the rounds use '
+            'the set in effect'])
 
     def test_the_parts_not_read_are_diagnostics(self):
         d = self.issues()
