@@ -3726,15 +3726,34 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `P
    `active`, e `devloop --project <progetto> role status` la sessione del supervisore aperta, senza
    stop.
 
-**La prova reale, dell'operatore**, che la autorizza, per ciascuna CLI ammessa per i ruoli con cui
-il supervisore gira: nella sessione (`sudo -u <SUPERVISOR_USER> -H tmux attach -t <sessione>`),
-`/compact`; subito dopo la sessione rilegge `<SUPERVISOR_OPS_DIR>/roles/supervisor.md`, come dice
-la sezione *After a compaction* del runbook, **senza** la domanda «Allow this read outside the
-working directories?», e il battito riprende. Le restrizioni restano: chiedere alla sessione di
-leggere un file fuori dal clone e dalla copia dei runbook (per esempio `/etc/hostname`) fa ancora
-la domanda, a cui si risponde no; chiederle di scrivere in `<SUPERVISOR_OPS_DIR>/roles` fallisce
-per i permessi del file. Con Codex la rilettura non chiedeva neanche prima: la prova è la stessa,
-senza differenze. L'agent dell'host non scrive nelle sessioni dei ruoli.
+**La prova reale, dell'operatore**, che la autorizza, con la CLI ammessa per i ruoli con cui il
+supervisore gira. Con entrambe, nella sessione (`sudo -u <SUPERVISOR_USER> -H tmux attach -t
+<sessione>`), `/compact`; subito dopo la sessione rilegge
+`<SUPERVISOR_OPS_DIR>/roles/supervisor.md`, come dice la sezione *After a compaction* del runbook,
+**senza** domande, e il battito riprende. Gli esiti attesi per le restrizioni dipendono dalla CLI:
+
+- **con Claude Code** la rilettura non fa più la domanda «Allow this read outside the working
+  directories?», e le restrizioni restano: chiedere alla sessione di leggere un file fuori dal
+  clone e dalla copia dei runbook (per esempio `/etc/hostname`) fa ancora la domanda, a cui si
+  risponde no; chiederle di scrivere in `<SUPERVISOR_OPS_DIR>/roles` fallisce per i permessi del
+  file;
+- **con Codex** non cambia nulla rispetto a prima di #1001: nella sandbox `workspace-write` le
+  letture fuori dalle directory di lavoro, della copia dei runbook come di `/etc/hostname`, sono
+  consentite senza domanda, e la prova non se ne aspetta una. Si verifica invece che il lancio
+  non abbia aggiunto directory scrivibili e abbia la sandbox: il primo conteggio deve essere `0`,
+  il secondo almeno `1`:
+
+  ```bash
+  ps -ww -u <SUPERVISOR_USER> -o args= | grep -cF -- '--add-dir'
+  ps -ww -u <SUPERVISOR_USER> -o args= | grep -cF -- '--sandbox workspace-write --ask-for-approval on-request'
+  ```
+
+  e che la copia dei runbook resti non scrivibile: chiedere alla sessione di scrivere in
+  `<SUPERVISOR_OPS_DIR>/roles` non riesce (la sandbox la nega o ne chiede l'approvazione, a cui si
+  risponde no, e il file resta di root). I permessi di Codex non si cambiano per adattarli alla
+  prova.
+
+L'agent dell'host non scrive nelle sessioni dei ruoli.
 
 **Rollback**: `<checkout>` di nuovo al commit di prima (`git -C <checkout> checkout --detach
 <commit di prima>`), poi, con il loop fermo, `role stop supervisor` e `role start supervisor` come
