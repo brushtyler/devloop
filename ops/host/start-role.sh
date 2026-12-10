@@ -4,7 +4,8 @@
 # il modello del ruolo, e il suo runbook (docs/devloop/roles/<ruolo>.md di questo checkout) come
 # istruzioni iniziali; per il supervisore, prima del runbook, i valori dell'installazione per la
 # casella fra i ruoli e il comando di risveglio (role-wait.sh, #602). Il coordinatore è ritirato
-# (ADR 0013, passo 5, #966): non si avvia più.
+# (ADR 0013, passo 5, #966, #992): non si avvia più, e il primo messaggio del supervisore non lo
+# nomina.
 #
 # - supervisor: CLI (kind) e modello dalla tabella [roles.supervisor] della configurazione di
 #   devloop: devloop/config.toml di questo checkout con sopra l'overlay
@@ -24,10 +25,10 @@
 # limite del kernel per un argomento (128 KiB), che lo script controlla prima di avviare. Va lanciato
 # dall'operatore, da un suo checkout aggiornato del branch principale.
 #
-# Supervisore e coordinatore con Claude Code partono con CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1
-# nell'ambiente (#746): Claude Code non ferma il loro risveglio quando la memoria scarseggia.
+# Il supervisore con Claude Code parte con CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1
+# nell'ambiente (#746): Claude Code non ferma il suo risveglio quando la memoria scarseggia.
 #
-# Dopo l'avvio di supervisore e coordinatore aspetta che il ruolo sia partito davvero (#745): il
+# Dopo l'avvio del supervisore aspetta che il ruolo sia partito davvero (#745): il
 # primo battito in COORDINATION_DIR/heartbeat/<ruolo>, o il suo stato di riposo in
 # COORDINATION_DIR/rest/<ruolo>, scritto da role-wait.sh dopo l'avvio, al più --startup-timeout
 # secondi (300 per default). Una CLI ferma, per esempio sulla domanda di fiducia della cartella di
@@ -242,33 +243,22 @@ fi
 command -v tmux >/dev/null 2>&1 || die 'manca tmux: installarlo (apt-get install tmux)'
 
 # Il runbook, intero, è il primo messaggio della sessione: le istruzioni del ruolo, valide per
-# qualunque CLI. Per supervisore e coordinatore, prima del runbook, i valori di questa
-# installazione per il canale fra i due ruoli e la sveglia del coordinatore (#543), e l'avvio dalla
-# sezione "At startup": una sessione nuova li segue senza istruzioni dell'operatore.
+# qualunque CLI. Per il supervisore, prima del runbook, i valori di questa installazione per la
+# sua casella, la cartella dell'operatore e la sua sveglia (#543, #663), e l'avvio dalla sezione
+# "At startup": una sessione nuova li segue senza istruzioni dell'operatore. Il coordinatore è
+# ritirato (ADR 0013, passo 5, #992): il messaggio non lo nomina, né nomina la sua casella; il
+# runbook dice che vale sempre la sua sezione "Without the coordinator". Anche i valori dei token
+# della sua app (#565, #643: legge GitHub con la sua app): la key_dir e il clone da cui lancia lo
+# script dei token, così il runbook non contiene percorsi di un host.
 CHANNEL=''
-case $ROLE in
-    supervisor) INBOX=to-supervisor OUTBOX=to-coordinator ROLE_OPS=$SUPERVISOR_OPS_DIR ;;
-    host) INBOX='' ;;
-esac
-# Per supervisore e coordinatore anche i valori dei token della loro app (#565; il supervisore
-# dal #643, che legge GitHub con la sua app): la key_dir e il clone da cui lanciano lo script dei
-# token, così il runbook non contiene percorsi di un host.
-TOKENS=''
-[ "$ROLE" = host ] \
-    || TOKENS=" For the section \"GitHub\": the key_dir of your app (DEVLOOP_APP_KEY_DIR) is $ROLE_KEY_DIR; you work in your clone $ROLE_DIR, and you run scripts/$ROLE-token.py from the clone $TOKEN_CLONE (cd there for each command)."
-if [ -n "$INBOX" ]; then
-    CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox between supervisor and coordinator is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/$INBOX/, yours to the other role go in $COORDINATION_DIR/$OUTBOX/; the script of the mailboxes (send, list, show, done) is bash $ROLE_OPS/host/mailbox.sh; the wake-up of the supervisor is bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor, the wake-up of the coordinator is bash $COORDINATOR_OPS_DIR/host/role-wait.sh --role coordinator.$TOKENS Start now with the section \"At startup\".
+if [ "$ROLE" = supervisor ]; then
+    TOKENS=" For the section \"GitHub\": the key_dir of your app (DEVLOOP_APP_KEY_DIR) is $ROLE_KEY_DIR; you work in your clone $ROLE_DIR, and you run scripts/$ROLE-token.py from the clone $TOKEN_CLONE (cd there for each command)."
+    CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox of the roles is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/to-supervisor/, yours to the operator go in $COORDINATION_DIR/to-operator/; the script of the mailboxes (send, list, show, done) is bash $SUPERVISOR_OPS_DIR/host/mailbox.sh; your wake-up is bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor.$TOKENS Start now with the section \"At startup\".
 
 "
 fi
-# Il supervisore senza il coordinatore (#751): [roles.coordinator] non è nell'overlay. Il primo
-# messaggio lo dice, e rimanda alla sezione del runbook che vale allora.
-if [ "$ROLE" = supervisor ] && ! overlay_coordinator_on "$STATE_PATH/config.local.toml"; then
-    CHANNEL="The coordinator is turned off for this project ([roles.coordinator] is not in the overlay of the state_dir): nobody reads $COORDINATION_DIR/$OUTBOX/, and the section \"Without the coordinator\" of the runbook says who does its part.
-$CHANNEL"
-fi
-# Supervisore e coordinatore sono del progetto (ADR 0002, precisazione del 2026-11-24; #629): il
-# primo messaggio lo dice, con il repository.
+# Il supervisore è del progetto (ADR 0002, precisazione del 2026-11-24; #629): il primo messaggio
+# lo dice, con il repository.
 SCOPE=''
 [ "$ROLE" = host ] \
     || SCOPE=" You serve only this project: you have no channel with the roles of other projects, on this host or elsewhere."
@@ -293,7 +283,7 @@ case $CLI in
     codex) COMMAND=(codex --model "$MODEL") ;;
     agy) COMMAND=(agy --model "$MODEL" -i) ;;
 esac
-# Supervisore e coordinatore con Codex (#753, finding R1-1 e R2-1 della PR #772): la sandbox e
+# Il supervisore con Codex (#753, finding R1-1 e R2-1 della PR #772): la sandbox e
 # l'approvazione che il controllo dei prerequisiti verifica si impongono anche all'avvio, con le
 # opzioni della CLI, che prevalgono su ogni file di configurazione (della home, del progetto, dei
 # profili): un file che il controllo non vede non spegne la sandbox né le approvazioni.
@@ -343,12 +333,12 @@ SESSION_ENV=("PATH=$ROLE_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")
 # legge nel loro ambiente per terminare i processi residui di questo ruolo di questo progetto, e
 # solo quelli: l'utente di un ruolo può servire più progetti.
 SESSION_ENV+=("DEVLOOP_ROLE_SESSION=$SESSION")
-# Supervisore e coordinatore con Claude Code (#746): quando la memoria dell'host scarseggia,
-# Claude Code ferma i comandi in background della sessione, e nelle sessioni di questi ruoli quel
-# comando è il risveglio (role-wait.sh), anche a riposo: fermarlo non libera memoria utile (è un
-# ciclo di attesa minuscolo) e ferma il ruolo, che resta a riposo con il segnale della sentinella
-# non letto. CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1, l'impostazione che Claude Code indica
-# per questo caso, glielo impedisce. È sicuro: i loro runbook avviano in background solo il
+# Il supervisore con Claude Code (#746): quando la memoria dell'host scarseggia, Claude Code ferma
+# i comandi in background della sessione, e nella sessione del supervisore quel comando è il
+# risveglio (role-wait.sh), anche a riposo: fermarlo non libera memoria utile (è un ciclo di
+# attesa minuscolo) e ferma il ruolo, che resta a riposo con il segnale della sentinella non letto.
+# CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1, l'impostazione che Claude Code indica per questo
+# caso, glielo impedisce. È sicuro: il suo runbook avvia in background solo il
 # risveglio, e i lavori pesanti (test, build, agent) li esegue devloop run, non i ruoli. Non per
 # l'agent dell'host, che non ha un risveglio e può avviare altri comandi in background, né per le
 # altre CLI, che non la conoscono.

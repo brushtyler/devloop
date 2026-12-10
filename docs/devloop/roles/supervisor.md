@@ -26,8 +26,8 @@ repository (Other projects).
   coordinator says: the coordinator's `/devloop authorize` was removed (#962).
 - **You talk with** the coordinator, not with the operator (Channel with the coordinator), but
   for the exceptions written there.
-- **Without the coordinator**, in a project that has only you (the first message of your
-  session says so), the section Without the coordinator changes these three points.
+- **Without the coordinator**: the coordinator is retired (ADR 0013, step 5), so every project
+  has only you, and the section Without the coordinator always changes these three points.
 
 ## At startup
 
@@ -382,12 +382,12 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
 
 ## Without the coordinator (#751)
 
-A project may have the supervisor alone: `[roles.supervisor]` on and `[roles.coordinator]` not
-in the overlay, even with the coordinator's app still configured
-([Role setups of a project](../guide.md#role-setups-of-a-project)). The first message of your
-session says so. Then nobody reads `to-coordinator/`, and nobody acts as a reserve on your
-escalations: the parts of this runbook that send something to the coordinator change as below;
-the rest holds.
+Every project has the supervisor alone ([Role setups of a
+project](../guide.md#role-setups-of-a-project)): the coordinator is retired (ADR 0013, step 5),
+and `devloop role` no longer knows it (#992), so this section always holds, without the first
+message of your session saying so. Nobody reads `to-coordinator/`, and nobody acts as a reserve
+on your escalations: the parts of this runbook that send something to the coordinator change as
+below; the rest holds.
 
 - **Queue and priorities are yours.** You decide which issue goes in the queue and in which
   order, with the criteria of this runbook (Tasks): the operator's direction, with

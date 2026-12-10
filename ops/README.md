@@ -40,7 +40,7 @@ condividono l'utente del ruolo ([Più progetti sullo stesso host](#più-progetti
 
 **Avvio di una sessione.** `ops/host/start-role.sh` avvia la sessione di un ruolo agent in tmux,
 con l'utente del ruolo e il suo runbook come istruzioni iniziali. Resta lo strumento di base; per
-avviare, fermare o spostare su un'altra CLI supervisore e coordinatore la via raccomandata è il
+avviare, fermare o spostare su un'altra CLI il supervisore la via raccomandata è il
 comando dell'host `devloop --project <progetto> role` ([Il cambio di CLI dei
 ruoli](#il-cambio-di-cli-dei-ruoli-753)), che lo usa dopo i controlli:
 
@@ -79,10 +79,10 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   ricevono il primo messaggio di una sessione interattiva: oltre, lo script si ferma prima di
   avviare e lo dice.
 - **Il risveglio non si ferma per la memoria (#746).** Quando la memoria dell'host scarseggia,
-  Claude Code ferma i comandi in background delle sue sessioni; in quelle di supervisore e
-  coordinatore quel comando è il risveglio (`role-wait.sh`), anche a riposo, e senza di esso il
-  ruolo resta fermo con il segnale della sentinella non letto. Per supervisore e coordinatore con
-  Claude Code lo script avvia quindi la CLI con `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`
+  Claude Code ferma i comandi in background delle sue sessioni; in quella del supervisore quel
+  comando è il risveglio (`role-wait.sh`), anche a riposo, e senza di esso il ruolo resta fermo
+  con il segnale della sentinella non letto. Per il supervisore con Claude Code lo script avvia
+  quindi la CLI con `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`
   nell'ambiente, l'impostazione che Claude Code indica per questo caso. È sicuro: il risveglio è
   un ciclo di attesa minuscolo, che fermato non libera memoria utile, e i runbook dei ruoli avviano
   in background solo il risveglio; i lavori pesanti (test, build, agent) li esegue `devloop run`,
@@ -96,7 +96,7 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   esiste già, lo script si ferma e dice come entrarci; con `PROJECT` si ferma anche se l'utente
   del ruolo ha ancora la sessione con il nome di prima (`devloop-<ruolo>`), e dice come
   chiuderla. Serve `tmux` sull'host (`apt-get install tmux`).
-- **L'avvio si verifica (#745).** Per supervisore e coordinatore, dopo aver creato la sessione,
+- **L'avvio si verifica (#745).** Per il supervisore, dopo aver creato la sessione,
   lo script aspetta che il ruolo sia partito davvero: il primo battito che `role-wait.sh` scrive
   in `$COORDINATION_DIR/heartbeat/<ruolo>`, o il suo stato di riposo in
   `$COORDINATION_DIR/rest/<ruolo>`, più recente dell'avvio, al più `--startup-timeout SECONDI`
@@ -127,15 +127,15 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   root, non più vecchio dell'ultimo battito e dell'ultimo riposo del ruolo) e, senza la sessione,
   dà una riga `ok` con l'ora dello stop e il comando che lo riavvia, `devloop --project <progetto>
   role start <ruolo>`; le altre verifiche del ruolo restano, perché lo stop non lo spegne.
-  Il primo messaggio del supervisore dice che il coordinatore è spento: l'overlay non ha
-  `[roles.coordinator]`, che ora ferma devloop.
-- Per supervisore e coordinatore il primo messaggio nomina il repository e dice che il ruolo
-  serve solo quel progetto, senza canali con i ruoli di altri progetti (#629).
-- Per supervisore e coordinatore, prima del runbook, lo script passa i valori dell'installazione
-  per il canale fra i due ruoli (lo `state_dir`, la casella e le sue destinazioni, la sveglia del
-  coordinatore) e chiede di cominciare dalla sezione *At startup* del runbook: una sessione
-  nuova, anche di un'altra CLI, li segue senza istruzioni dell'operatore. Il coordinatore è
-  ritirato (ADR 0013, passo 5, #966): `start-role.sh` non lo avvia, e lo dice.
+- Per il supervisore il primo messaggio nomina il repository e dice che il ruolo serve solo quel
+  progetto, senza canali con i ruoli di altri progetti (#629).
+- Per il supervisore, prima del runbook, lo script passa i valori dell'installazione (lo
+  `state_dir`, la casella, la sua cartella `to-supervisor/` e quella dell'operatore
+  `to-operator/`, lo script delle caselle, la sua sveglia) e chiede di cominciare dalla sezione
+  *At startup* del runbook: una sessione nuova, anche di un'altra CLI, li segue senza istruzioni
+  dell'operatore. Il coordinatore è ritirato (ADR 0013, passo 5, #966): `start-role.sh` non lo
+  avvia, e lo dice; da #992 il primo messaggio non nomina il coordinatore né `to-coordinator/`, e
+  il runbook del supervisore applica sempre la sua sezione *Without the coordinator*.
 
 **Canale fra supervisore e coordinatore** (#543). I runbook descrivono come si parlano, come
 sorveglia ciascuno e cosa fa all'avvio:
@@ -221,7 +221,7 @@ lancia l'agent dell'host, che esegue solo quella sezione o quello script, dalla 
 
 ## Il cambio di CLI dei ruoli (#753)
 
-Supervisore e coordinatore possono passare da una CLI a un'altra, per esempio da Claude Code a
+Il supervisore può passare da una CLI a un'altra, per esempio da Claude Code a
 Codex quando la quota di un fornitore sta finendo, con un comando dell'host, alle condizioni
 dell'[ADR 0002, decisioni riservate all'operatore](../docs/adr/0002-ruoli-e-responsabilita.md#decisioni-riservate-alloperatore)
 (modificata il 2026-12-01 da #753). Il comando lo esegue solo l'operatore, come root (`devloop`
@@ -235,22 +235,31 @@ vincoli di indipendenza fra autori e reviewer.
 devloop --project <progetto> role status
 devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol --dry-run
 devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol
-devloop --project <progetto> role switch coordinator --cli claude --model claude-opus-5-5
 devloop --project <progetto> role switch host --cli codex --model gpt-6.1-sol
-devloop --project <progetto> role stop coordinator
-devloop --project <progetto> role start coordinator
-devloop --project <progetto> role disable coordinator
-devloop --project <progetto> role enable coordinator [--cli codex --model gpt-6.1-sol]
+devloop --project <progetto> role stop supervisor
+devloop --project <progetto> role start supervisor
 ```
 
+Il coordinatore è ritirato ([ADR
+0013](../docs/adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione),
+passo 5): dal #992 il comando non lo conosce più. Un nome di ruolo `coordinator` è rifiutato,
+con ogni sottocomando, con un messaggio che rimanda all'ADR, prima di cambiare qualcosa; `role
+disable coordinator` e `role enable coordinator`, che lo spegnevano e lo riaccendevano (#751),
+sono tolti, e `role disable` o `role enable` rispondono allo stesso modo. `role status`, `role
+boot`, `role restart`, `pause --roles-off`, `resume` e `maintenance start` guardano il solo
+supervisore, anche se l'overlay o il file del progetto nominano ancora il coordinatore; uno stato
+dei ruoli spenti scritto prima (`ruoli-spenti supervisor coordinator`) vale ancora, e `resume`
+riavvia solo il supervisore. Un coordinatore ancora acceso si spegne a mano, con [Il coordinatore
+tolto (ADR 0013, passo 5, #938)](host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938).
+
 `role boot` non è dell'operatore: lo esegue l'unità `devloop-role-boot@<progetto>` all'avvio
-dell'host, per riaprire le sessioni dei ruoli accesi (#926, passo 10, "Le sessioni dei ruoli
+dell'host, per riaprire la sessione del supervisore (#926, passo 10, "Le sessioni dei ruoli
 all'avvio dell'host"). Neanche `role restart`: lo esegue l'unità `devloop-role-restart@<progetto>`,
 solo con `ROLE_RESTART_HOUR` (#950, passo 10, "Il riavvio periodico delle sessioni dei ruoli").
 
 ### Preparare una CLI per un ruolo
 
-Prima di passare a una CLI, l'utente del ruolo (`SUPERVISOR_USER`, `COORDINATOR_USER`) la prepara
+Prima di passare a una CLI, l'utente del ruolo (`SUPERVISOR_USER`) la prepara
 una volta; se manca un passo, la sessione si ferma su una domanda o non riesce a lavorare. Il
 comando li verifica in locale, senza avviare la CLI né consumare un turno di modello
 (`ops_cli_readiness` di `ops/lib.sh`, con `start-role.sh --check`), e `check-host.sh` dice per ogni
@@ -281,9 +290,9 @@ utente di ruolo quali CLI sono pronte, così l'operatore sa in anticipo verso co
      `.codex/config.toml` del progetto, dalla sua radice (la directory più vicina con uno dei
      `project_root_markers` di `~/.codex/config.toml`, per default `.git`) al clone, prevale su
      quello della home, e il controllo lo legge. In più `start-role.sh` avvia codex per
-     supervisore e coordinatore con `--sandbox workspace-write --ask-for-approval on-request`,
+     il supervisore con `--sandbox workspace-write --ask-for-approval on-request`,
      che prevalgono su ogni file;
-   - agy non è ammessa per supervisore e coordinatore finché non è provata: `role switch --cli agy`
+   - agy non è ammessa per il supervisore finché non è provata: `role switch --cli agy`
      rifiuta. Per l'agent dell'host se ne verifica solo l'installazione.
 
 ### Le istruzioni persistenti dei ruoli (#949)
@@ -415,32 +424,25 @@ Sono due cose diverse:
   un'anomalia: il ruolo serve, e qualcuno deve riavviarlo con **`role start <ruolo>`**, che
   controlla i prerequisiti, toglie lo stop e avvia la sessione aspettando il primo battito.
   `check-host.sh` dice lo stop con una riga `ok`, non con l'errore della sessione che manca (#819).
-- **`role disable coordinator`** toglie il coordinatore dal progetto (#751): salva la copia e toglie
-  `[roles.coordinator]`, riavvia il servizio, chiude la sessione, archivia in `done/` i messaggi
-  non letti di `to-coordinator/` e scrive al supervisore, nella sua casella, che il progetto gira
-  senza coordinatore e da quando, con i messaggi archiviati, rimandando alla sezione del suo
-  runbook *Without the coordinator*; il riepilogo all'operatore nell'output e nel journal. Da quel
-  momento il watchdog e la sentinella non si aspettano più il coordinatore. **`role enable
-  coordinator`** fa l'inverso: rimette `[roles.coordinator]` dalla tabella dell'ultima copia che la
-  contiene, con `--cli` e `--model` che ne cambiano solo `name`, `kind`, `provider` e `model` (le
-  altre chiavi, come `max_merges_per_day`, restano come erano; senza copia, le sole quattro
-  chiavi, e servono `--cli` e `--model`), riavvia il servizio, avvia la sessione aspettando il
-  primo battito e avvisa il supervisore che il coordinamento torna condiviso. Come `role switch`,
-  riscrivono l'overlay conservandone proprietario, modo e ACL (#885). Valgono solo per il
-  coordinatore: un progetto senza il supervisore non c'è. Togliere la tabella a mano resta
-  possibile, ma il comando è la via raccomandata.
+- **Cambiare assetto**, cioè togliere il supervisore dal progetto o rimetterlo, è un cambio
+  dell'overlay a mano, con il servizio fermo ([docs/devloop/guide.md, «Role setups of a
+  project»](../docs/devloop/guide.md#role-setups-of-a-project)). `role disable coordinator` e
+  `role enable coordinator`, che toglievano e rimettevano il coordinatore (#751), sono tolti con
+  il ruolo (ADR 0013, passo 5, #992).
 
-`role stop` e `role disable`, come `pause`, accettano `--reason "<motivo>"` e `--until "<fine>"`
-(una data `AAAA-MM-GG` o una condizione scritta) e registrano la misura temporanea nello
-`state_dir`; `role start` e `role enable`, come `resume`, chiudono la registrazione. `devloop
-status` e il riepilogo la ricordano finché resta, e una data passata porta un avviso
-all'operatore, mai un ripristino ([docs/devloop/guide.md, «Temporary
-measures»](../docs/devloop/guide.md#temporary-measures), #838).
+`role stop`, come `pause`, accetta `--reason "<motivo>"` e `--until "<fine>"` (una data
+`AAAA-MM-GG` o una condizione scritta) e registra la misura temporanea nello `state_dir`; `role
+start`, come `resume`, chiude la registrazione. `devloop status` e il riepilogo la ricordano
+finché resta, e una data passata porta un avviso all'operatore, mai un ripristino
+([docs/devloop/guide.md, «Temporary measures»](../docs/devloop/guide.md#temporary-measures),
+#838). Una misura `role-disable:coordinator` registrata prima di #992 si chiude a mano, con
+`devloop measure close`.
 
 Tutti i sottocomandi si rifiutano durante la manutenzione dell'host e con i ruoli spenti di
-`pause --roles-off`; `disable` ed `enable` anche durante la pausa, che lascia fermo il servizio.
-Il comando nuovo si installa con `setup-devloop.sh` ([host/migrate.md, «Il cambio di CLI dei ruoli
-(#753)»](host/migrate.md#il-cambio-di-cli-dei-ruoli-753)).
+`pause --roles-off`. Il comando nuovo si installa con `setup-devloop.sh` ([host/migrate.md, «Il
+cambio di CLI dei ruoli (#753)»](host/migrate.md#il-cambio-di-cli-dei-ruoli-753); per #992, [«I
+comandi dei ruoli senza il coordinatore
+(#992)»](host/migrate.md#i-comandi-dei-ruoli-senza-il-coordinatore-992)).
 
 ## Contenuto
 

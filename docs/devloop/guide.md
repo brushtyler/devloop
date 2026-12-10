@@ -1007,7 +1007,6 @@ then, for the implementer, the area map `[roles.implementers]`, then the configu
 | Findings-only reviewer | `review_policy.findings_reviewer` | none | none: the overlay and a restart | the operator, in the configuration | each level 2 round of a PR signed with the implementer app | the same agent as the implementer, another model, outside the pool and the quorum |
 | Conclave | `conclave` | none | none: the overlay and a restart | the operator, in the configuration | on a block | three distinct agents, never an implementer key |
 | Supervisor | `[roles.supervisor]` (or `roles.supervisor`) | none | `devloop role switch supervisor`, a command of the host | the operator, on the host | from the restart of its session | a CLI ready for the user of the role |
-| Coordinator | `[roles.coordinator]` | none | `devloop role switch coordinator`, a command of the host | the operator, on the host | from the restart of its session | a CLI ready for the user of the role |
 | Host agent | the session of the host | none | `devloop role switch host`, a command of the host | the operator, on the host | from the restart of its session | a CLI ready for the user of the role |
 
 The takeover, the selection of the reviewers and the review turn evaluate these constraints with
@@ -3216,7 +3215,8 @@ on:
   start it, its setup, wrapper, sudoers, token script, manifest and runbook are gone, and
   `ops/host/check-host.sh` only checks that the overlay declares neither `[apps.coordinator]`
   nor `[roles.coordinator]`, which stop devloop; the first message of the supervisor's session
-  says that the coordinator is off.
+  names neither the coordinator nor `to-coordinator/` (#992), and the supervisor's runbook
+  always applies its section Without the coordinator.
 
 To change the setup, stop the service, change the overlay, run `setup-supervisor.sh` so that
 the flags follow it, then start the
@@ -3224,20 +3224,19 @@ service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md
 A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
 next start of `devloop run` or the next setup.
 
-The operator does it with one command of the host (#753). `devloop --project <project> role
-disable coordinator` changes the overlay with a copy of it, restarts the service, closes the
-session and tells the supervisor: it is the first step of the removal of a coordinator still
-turned on ([ops/host/migrate.md](../../ops/host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938)).
-`role enable coordinator`, which put `[roles.coordinator]` back, is not to be used any more: the
-table stops devloop. Both stay in the command until the retirement of the services shared with
-the coordinator. The same command moves the
-supervisor to another CLI (`role switch`, after checking that the CLI is
+The operator manages the supervisor with one command of the host (#753): `devloop --project
+<project> role` moves it to another CLI (`role switch`, after checking that the CLI is
 ready for the user of the role: installed, logged in, trusted in the working directory, with an
-approval mode the operator admitted), and stops or starts a role without touching the
+approval mode the operator admitted), and stops or starts it without touching the
 configuration (`role stop`, `role start`: a role stopped so is still expected, and the watchdog
 reports it stopped «by the operator»). The role keeps its GitHub app whatever CLI runs it; the
 internal roles of devloop are not the command's. The procedure is in [ops/README.md, «Il cambio
-di CLI dei ruoli»](../../ops/README.md#il-cambio-di-cli-dei-ruoli-753).
+di CLI dei ruoli»](../../ops/README.md#il-cambio-di-cli-dei-ruoli-753). The command no longer
+knows the coordinator (#992): a role named `coordinator` is refused with a message that points
+to ADR 0013, and `role disable coordinator` and `role enable coordinator`, which turned it off
+and on (#751), are gone; a coordinator still turned on is turned off by hand with the section of
+[ops/host/migrate.md](../../ops/host/migrate.md#il-coordinatore-tolto-adr-0013-passo-5-938),
+which removes `[roles.coordinator]` before the pin.
 
 ## Notices to the operator
 
@@ -3908,7 +3907,7 @@ sessions restarted once a day (#950), **off by default**: `ROLE_RESTART_HOUR` of
 an hour UTC from 0 to 23, turns on, with `setup-supervisor.sh`, the timer `devloop-role-restart@<project>.timer`, which runs `devloop --project <project> role
 restart` at that hour. The command, as root and with the lock of the host of `role boot` (one
 start at a time), then with a lock of the project held until the sessions are open again, which
-`pause`, `maintenance start`, `role stop` and `role disable` wait for before writing their block,
+`pause`, `maintenance start` and `role stop` wait for before writing their block,
 restarts nothing during the maintenance or the pause (also with the roles off),
 nor a role turned off in the overlay or stopped with `role stop`, nor a closed session. It
 restarts an open session only at a safe point: the role at rest, its state `riposo` in
@@ -3932,19 +3931,20 @@ end, and devloop reminds it while it is in force:
 
 ```bash
 devloop --project <project> pause --reason "<why>" --until 2026-12-10
-devloop --project <project> role stop coordinator --reason "<why>" --until "until the merge of #813"
-devloop --project <project> role disable coordinator --reason "<why>" --until "<end>"
+devloop --project <project> role stop supervisor --reason "<why>" --until "until the merge of #813"
 devloop --project <project> measure add pin-auto --what "[pin] auto = false in the overlay" \
     --reason "<why>" --until "<end>" --undo "<how it is removed>"
 devloop --project <project> measure close pin-auto
 devloop --project <project> measure list
 ```
 
-- **The record.** `pause`, `role stop` and `role disable` of the devloop command of the host take
-  `--reason` and `--until` and record the measure, after putting it on, in the registry of the
-  state_dir (`measures.json`, with `devloop measure add` as devloop's user); never in the overlay,
-  which stays the operator's. The inverse command (`resume`, `role start` or any command that
-  removes the stop, `role enable`) closes the record. A key of the overlay changed by hand is
+- **The record.** `pause` and `role stop` of the devloop command of the host take `--reason` and
+  `--until` and record the measure, after putting it on, in the registry of the state_dir
+  (`measures.json`, with `devloop measure add` as devloop's user); never in the overlay, which
+  stays the operator's. The inverse command (`resume`, `role start` or any command that removes
+  the stop) closes the record. `role disable` and `role enable`, which did the same for the
+  coordinator turned off, are gone with it (#992): a record of before is closed by hand, with
+  `devloop measure close`. A key of the overlay changed by hand is
   recorded and closed by hand, with a key of its own, what it is (`--what`) and how it is removed
   (`--undo`); the procedure of `ops/host/migrate.md` that changes it says so. A key of the
   overlay that `devloop run` reads again at each tick (`agent_timeout_seconds` raised for a
@@ -3975,7 +3975,7 @@ devloop --project <project> measure list
 verified as well:
 
 ```bash
-devloop --project <project> role stop coordinator --reason "<why>" --until pr-merged:813
+devloop --project <project> role stop supervisor --reason "<why>" --until pr-merged:813
 devloop --project <project> measure add pin-auto --what "[pin] auto = false in the overlay" \
     --until host-step:813
 ```
