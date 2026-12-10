@@ -1,6 +1,7 @@
 """devloop: ``devloop status --json``, schema v1, and the escalation classes as a contract (#956,
 ADR 0013, «Interfaccia stabile»). Every test is offline: fixtures in memory, no credentials."""
 
+import dataclasses
 import io
 import json
 import re
@@ -14,10 +15,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 import doc_contracts as docs
-from devloop import activity, markdown, statusjson
-from devloop.config import ConfigError
+from devloop import activity, budget, markdown, measures, pin, statusjson, unavailability
+from devloop.config import BudgetPolicy, ConfigError
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
+from devloop.journal import JournalError, TurnJournal
 from devloop.planning import Action, PullRequest
 from devloop.supervision import CONTROL_PLANE_CLASSES, CRITICAL, NON_CRITICAL, critical
 from helpers.devloop_fakes import META, SHA1
@@ -31,9 +33,23 @@ READY, OPERATOR, SUPERVISOR = 'agent:ready', 'agent:needs-operator', 'agent:need
 NOW = 1796817600  # 2026-12-09T12:00:00Z
 # The type of each key of the object: the values a reader may find, ``None`` among them where
 # devloop may have none.
-TOP_TYPES = {'schema_version': int, 'generated_at': str, 'project': dict, 'activity': dict,
-             'prs': list, 'issues': list, 'queue': list, 'escalations': list, 'capacity': dict,
-             'next': list, 'diagnostics': list}
+# ``V1_TYPES``: the keys of v1 as #956 published them, which a reader of v1 relies on (#998:
+# never removed nor changed in type); ``PARITY_TYPES``: those #998 added.
+V1_TYPES = {'schema_version': int, 'generated_at': str, 'project': dict, 'activity': dict,
+            'prs': list, 'issues': list, 'queue': list, 'escalations': list, 'capacity': dict,
+            'next': list, 'diagnostics': list}
+PARITY_TYPES = {'pin': dict, 'unavailable_models': list, 'measures': list, 'budget': dict}
+TOP_TYPES = {**V1_TYPES, **PARITY_TYPES}
+PIN_KEYS = {'behind', 'failed', 'held'}
+BEHIND_KEYS = {'copy', 'commit', 'base_commit', 'ancestor', 'changed_files'}
+FAILED_KEYS = {'sha', 'ref', 'reason', 'step', 'at'}
+HELD_KEYS = {'pr', 'issue', 'head', 'merge', 'outside', 'uncertain', 'alerted', 'step'}
+UNAVAILABLE_KEYS = {'agent', 'model', 'since', 'until', 'reason'}
+MEASURE_KEYS = {'key', 'family', 'what', 'since', 'by', 'reason', 'until', 'until_at', 'past',
+                'condition', 'value', 'default', 'undo', 'registered', 'in_force'}
+CONDITION_KEYS = {'kind', 'number', 'state', 'note'}
+BUDGET_KEYS = {'enabled', 'stories', 'no_story'}
+STORY_KEYS = {'story', 'issue', 'at', 'turns', 'roles', 'phases', 'usd', 'time', 'extension'}
 ACTION_KEYS = {'state', 'kind', 'number', 'agent', 'fallback_model', 'started_at',
                'stalled_since', 'stalled_command'}
 ESCALATION_KEYS = {'item', 'number', 'to', 'class', 'critical', 'known_class', 'technical',
@@ -51,12 +67,12 @@ def escalated(cls, **retry):
 
 
 class StatusCase(unittest.TestCase):
-    def make(self, queue=None, comments=()):
+    def make(self, queue=None, comments=(), cfg=CFG):
         self.gh = QueueGH(queue or {})
         self.gh.comments.extend(comments)
         self.logs = []
         self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        return Dispatcher(CFG, self.gh, FakeWS(), FakeRunner(), log=self.logs.append)
+        return Dispatcher(cfg, self.gh, FakeWS(), FakeRunner(), log=self.logs.append)
 
     def collect(self, d, alive=lambda pid: True, held=lambda path: True):
         data = statusjson.collect(CFG, self.state, d, now=NOW, alive=alive, held=held)
@@ -82,6 +98,11 @@ class SchemaTests(StatusCase):
         self.assertEqual(data['capacity'], {'open_prs': 0, 'max_open_prs': CFG.max_open_prs,
                                             'parked_prs': 0,
                                             'max_parked_prs': CFG.max_parked_prs})
+        # #998: nothing to show is null and empty lists, never a missing key.
+        self.assertEqual(data['pin'], {'behind': None, 'failed': None, 'held': []})
+        self.assertEqual(data['unavailable_models'], [])
+        self.assertEqual(data['measures'], [])
+        self.assertEqual(data['budget'], {'enabled': False, 'stories': [], 'no_story': []})
 
     def test_the_queue_and_the_next_actions(self):
         d = self.make({1: ({READY}, [added(READY, 2)]), 2: ({READY}, [added(READY, 1)])})
@@ -169,8 +190,13 @@ class SchemaTests(StatusCase):
         self.assertEqual(self.collect(d)['prs'][0]['rounds']['counted'], 0)  # readable
         with self.broken('pr_comments', 100):
             data = self.collect(d)
-        self.assertEqual(data['diagnostics'], [{'code': 'escalation_unreadable',
-                                                'message': '#100: HTTP 502'}])
+        # The measures read the threads of the open PRs too (#998): their family not read is a
+        # diagnostic of its own, as the text logs it.
+        self.assertEqual(data['diagnostics'], [
+            {'code': 'measures_unreadable',
+             'message': 'measures: the holds and the rounds granted on the open PRs cannot be '
+                        'read: HTTP 502'},
+            {'code': 'escalation_unreadable', 'message': '#100: HTTP 502'}])
         [pr] = data['prs']
         self.assertIsNone(pr['rounds'])
         [entry] = data['escalations']
@@ -351,6 +377,250 @@ class CliTests(StatusCase):
         self.assertIn('next: implement #1', lines)
 
 
+FAR = 4102444800  # 2100-01-01T00:00:00Z: an end still to come for the clock of the text too
+# The sections of the text of ``devloop status`` that #998 covers, each with the key of the JSON
+# that holds it; a line of one of them is matched by its pattern. ``#1002`` adds the others.
+COVERED = (
+    ('pin.behind', re.compile(r'pinned copy: (?!not compared)')),
+    ('pin.failed', re.compile(r'auto-pin failed')),
+    ('pin.held', re.compile(r'  (#\d+|an unknown PR) \(')),
+    ('unavailable_models', re.compile(r'\S+ skips model \S+ until ')),
+    ('measures', re.compile(r'measure \S+: ')),
+    ('budget.stories', re.compile(r'budget (?!#)\S+ \(radice #')),
+    ('budget.no_story', re.compile(r'budget #\d+: ')),
+    # The parts that cannot be read: a line of the text, a diagnostic of the JSON.
+    ('pin_unreadable', re.compile(r'pinned copy: not compared ')),
+    ('measures_unreadable', re.compile(r'measures: ')),
+    ('budget_unreadable', re.compile(r'budget: the journal cannot be read')),
+)
+
+
+def json_entries(data, name):
+    """The elements of the JSON ``data`` for the section ``name`` of ``COVERED``."""
+    if name in statusjson.DIAGNOSTIC_CODES:
+        return [f for f in data['diagnostics'] if f['code'] == name]
+    value = data
+    for part in name.split('.'):
+        value = value[part]
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
+def v1_reader(test, data):
+    """What a reader of the schema v1 of #956 reads, with the types it expects: every key and
+    every field it knows is there, with its type, whatever was added (#998)."""
+    test.assertEqual(data['schema_version'], 1)
+    for key, kind in V1_TYPES.items():
+        test.assertIsInstance(data[key], kind, key)
+    test.assertEqual(tuple(data)[:len(V1_TYPES)], tuple(V1_TYPES))  # the order of v1, too
+    test.assertLessEqual({'repo', 'base_branch', 'merge_mode', 'language'}, set(data['project']))
+    test.assertLessEqual({'actions', 'restart'}, set(data['activity']))
+    for keys, entries in ((ACTION_KEYS, data['activity']['actions']), (PR_KEYS, data['prs']),
+                          (QUEUE_KEYS, data['queue']), (ESCALATION_KEYS, data['escalations']),
+                          ({'number', 'state'}, data['issues']),
+                          ({'kind', 'number', 'reason'}, data['next']),
+                          ({'code', 'message'}, data['diagnostics'])):
+        for entry in entries:
+            test.assertLessEqual(keys, set(entry))
+    test.assertLessEqual({'open_prs', 'max_open_prs', 'parked_prs', 'max_parked_prs'},
+                         set(data['capacity']))
+
+
+class ParityTests(StatusCase):
+    """#998: each information of the sections of the text it covers (the pin, the models
+    unavailable, the measures with the raises of a cap, the budget) has its field in the JSON,
+    read from the same fixture, offline."""
+
+    def fixture(self, queue=None):
+        policy = BudgetPolicy(enabled=True, turns=10, wall_seconds=86400, metered_usd=1.0,
+                              cli_estimate_usd=5.0, role_turns=(('implement', 3),),
+                              phase_turns=(('implementation', 10),))
+        delegations = dataclasses.replace(
+            CFG.delegations, max_merges_per_day=CFG.delegations.max_merges_per_day + 2,
+            max_merges_per_day_until=FAR)
+        self.cfg = dataclasses.replace(CFG, budget=policy, delegations=delegations)
+        d = self.make(queue if queue is not None
+                      else {7: ({'agent:working'}, []), 9: ({'agent:working'}, [])},
+                      cfg=self.cfg)
+        journal = TurnJournal(self.state)
+        journal.story(CFG.repo, 7, 'h1')
+        d.ledger = SimpleNamespace(journal=journal)
+        return d
+
+    def pinner(self, d, drift=None, error=None):
+        def read(branch, touches, copy=None):
+            if error is not None:
+                raise error
+            return drift
+        d.pinner = pin.AutoPin.__new__(pin.AutoPin)  # only ``drift`` is read: no git
+        d.pinner.drift = read
+
+    def populate(self, d):
+        self.pinner(d, {'copy': 'copy-1', 'commit': 'a' * 40, 'head': 'b' * 40,
+                        'ancestor': True, 'changed': ['devloop/x.py', 'devloop/y.py']})
+        pin.record_failed(self.state, 'c' * 40, 'main', 'the smoke test failed', 'import')
+        (self.state / pin.HELD).write_text(json.dumps({'steps': [
+            {'pr': 42, 'issue': 41, 'head': SHA1, 'merge': 'e' * 40, 'step': 'run the step',
+             'at': NOW, 'attempt': 1, 'alerted': True},
+            {'pr': 43, 'head': 'f' * 40, 'step': 'another step', 'at': NOW, 'attempt': 1,
+             'alerted': False, 'outside': True}]}), encoding='utf-8')
+        unavailability.Memory(self.state, clock=lambda: NOW).record(
+            'codex', 'gpt-x', 'quota exhausted', FAR)
+        measures.Registry(self.state, clock=lambda: NOW).add(
+            'pin-auto', by='operator', reason='a test of the auto-pin', until='2099-01-01',
+            what='[pin] auto = false', undo='[pin] auto = true')
+        measures.Registry(self.state, clock=lambda: NOW).add(
+            'pin-check', by='operator', what='a check by hand', until='pr-merged:#55')
+
+    def text(self, d):
+        import devloop.__main__ as cli
+        lines = []
+        with mock.patch.object(cli, 'build', return_value=(self.cfg, self.state, d)), \
+                mock.patch.object(cli, 'log', lines.append):
+            cli.main(['status'])
+        return lines
+
+    def compare(self, d):
+        """``(sections, data)``: the lines of the text of each covered section, and the JSON;
+        each section has as many lines as the JSON has elements for it."""
+        lines = self.text(d)
+        data = statusjson.collect(self.cfg, self.state, d, now=NOW, alive=lambda pid: True,
+                                  held=lambda path: True)
+        self.assertEqual(json.loads(json.dumps(data)), data)
+        sections = {name: [line for line in lines if pattern.match(line)]
+                    for name, pattern in COVERED}
+        for name, _ in COVERED:
+            self.assertEqual(len(sections[name]), len(json_entries(data, name)),
+                             (name, sections[name], json_entries(data, name)))
+        return sections, data
+
+    def test_every_covered_section_of_the_text_has_its_field(self):
+        d = self.fixture()
+        self.populate(d)
+        sections, data = self.compare(d)
+        for name in ('pin.behind', 'pin.failed', 'pin.held', 'unavailable_models', 'measures',
+                     'budget.stories', 'budget.no_story'):
+            self.assertTrue(sections[name], name)  # the fixture shows every section
+        self.assertEqual(data['diagnostics'], [])
+        v1_reader(self, data)
+        # The pin.
+        [line], behind = sections['pin.behind'], data['pin']['behind']
+        self.assertEqual(set(behind), BEHIND_KEYS)
+        self.assertEqual(behind, {'copy': 'copy-1', 'commit': 'a' * 40, 'base_commit': 'b' * 40,
+                                  'ancestor': True,
+                                  'changed_files': ['devloop/x.py', 'devloop/y.py']})
+        for value in ('copy-1', 'a' * 12, 'b' * 12, 'is behind', 'devloop/x.py', '2 files'):
+            self.assertIn(value, line)
+        [line], failed = sections['pin.failed'], data['pin']['failed']
+        self.assertEqual(set(failed), FAILED_KEYS)
+        self.assertEqual((failed['sha'], failed['ref'], failed['reason'], failed['step']),
+                         ('c' * 40, 'main', 'the smoke test failed', 'import'))
+        for value in (failed['at'], 'main', 'c' * 12, 'the smoke test failed'):
+            self.assertIn(value, line)
+        first, second = data['pin']['held']
+        self.assertEqual(set(first), HELD_KEYS)
+        self.assertEqual(first, {'pr': 42, 'issue': 41, 'head': SHA1, 'merge': 'e' * 40,
+                                 'outside': False, 'uncertain': False, 'alerted': True,
+                                 'step': 'run the step'})
+        self.assertEqual((second['merge'], second['outside'], second['alerted'],
+                          second['issue']), (None, True, False, None))
+        texts = sections['pin.held']
+        self.assertIn('#42 (merge eeeeeeeeeeee, alert published)', texts[0])
+        self.assertIn('#43 (merge commit not known yet, merged outside devloop, alert not '
+                      'published yet', texts[1])
+        # The models unavailable.
+        [line], [model] = sections['unavailable_models'], data['unavailable_models']
+        self.assertEqual(set(model), UNAVAILABLE_KEYS)
+        self.assertEqual(line, f'{model["agent"]} skips model {model["model"]} until '
+                               f'{model["until"]} (unavailable since {model["since"]}: '
+                               f'{model["reason"]})')
+        # The measures: one by hand, one with an end devloop verifies, the raise of a cap.
+        found = {m['key']: m for m in data['measures']}
+        self.assertEqual(set(found), {'pin-auto', 'pin-check', 'raise:max_merges_per_day'})
+        for m in data['measures']:
+            self.assertEqual(set(m), MEASURE_KEYS)
+            [line] = [t for t in sections['measures'] if t.startswith(f'measure {m["key"]}: ')]
+            for value in (m['what'], m['undo'], m['until'], m['since'] and m['since'][:16],
+                          m['reason'], m['by']):
+                if value is not None:
+                    self.assertIn(value, line, m['key'])
+            if m['since'] is None:
+                self.assertIn('since unknown', line)
+        raised = found['raise:max_merges_per_day']
+        self.assertEqual((raised['family'], raised['value'], raised['default'],
+                          raised['until_at'], raised['registered'], raised['in_force']),
+                         ('raise', CFG.delegations.max_merges_per_day + 2,
+                          CFG.delegations.max_merges_per_day, '2100-01-01T00:00:00Z', False,
+                          True))
+        manual = found['pin-auto']
+        self.assertEqual((manual['family'], manual['reason'], manual['until'], manual['past'],
+                          manual['condition'], manual['value'], manual['registered'],
+                          manual['in_force']),
+                         (None, 'a test of the auto-pin', '2099-01-01', False, None, None,
+                          True, None))
+        check = found['pin-check']
+        self.assertEqual(set(check['condition']), CONDITION_KEYS)
+        self.assertEqual((check['reason'], check['condition']['kind'],
+                          check['condition']['number']), (None, 'pr-merged', 55))
+        self.assertIn(check['condition']['state'], ('met', 'waiting', 'closed', 'unverified'))
+        # The budget: the story of #7, and #9 of no story.
+        self.assertEqual(set(data['budget']), BUDGET_KEYS)
+        self.assertTrue(data['budget']['enabled'])
+        [line], [story] = sections['budget.stories'], data['budget']['stories']
+        self.assertEqual(set(story), STORY_KEYS)
+        self.assertEqual((story['issue'], story['turns']['cap'], story['extension']),
+                         (7, 10, None))
+        self.assertTrue(line.startswith(f'budget {story["story"]} (radice #7, al '), line)
+        self.assertEqual(data['budget']['no_story'], [9])
+        self.assertEqual(sections['budget.no_story'],
+                         [f'budget #9: {budget.no_story(9, "Italian")}'])
+
+    def test_nothing_to_show_is_null_and_empty_lists(self):
+        self.cfg = CFG
+        d = self.make()
+        self.pinner(d)  # a pinned copy at the head of the branch: nothing to say
+        sections, data = self.compare(d)
+        self.assertEqual(sections, {name: [] for name, _ in COVERED})
+        self.assertEqual(data['pin'], {'behind': None, 'failed': None, 'held': []})
+        self.assertEqual((data['unavailable_models'], data['measures'], data['diagnostics']),
+                         ([], [], []))
+        self.assertEqual(data['budget'], {'enabled': False, 'stories': [], 'no_story': []})
+
+    def test_the_parts_not_read_are_diagnostics(self):
+        d = self.fixture()
+        self.pinner(d, error=pin.PinError('git cannot read origin/main'))
+        (self.state / measures.REGISTRY).write_text('{', encoding='utf-8')
+        d.ledger = SimpleNamespace(journal=mock.Mock(story_of=mock.Mock(
+            side_effect=JournalError('the journal is corrupt'))))
+        sections, data = self.compare(d)
+        self.assertEqual([f['code'] for f in data['diagnostics']],
+                         ['pin_unreadable', 'measures_unreadable', 'budget_unreadable'])
+        for found in data['diagnostics']:
+            [line] = sections[found['code']]
+            self.assertEqual(found['message'], line)
+        self.assertEqual((data['pin']['behind'], data['measures'], data['budget']['stories']),
+                         (None, [], []))
+        v1_reader(self, data)
+
+
+class CompatibilityTests(StatusCase):
+    """#998 only adds to v1 (#956): a reader of v1 still reads the object."""
+
+    def test_a_reader_of_v1_reads_the_object(self):
+        key = {'step': 'implement', 'base': 'b' * 40}
+        d = self.make({3: ({OPERATOR}, []), 1: ({READY}, [added(READY, 1)])},
+                      [(3, escalated('tool_failure', step='implement', key=key))])
+        data = self.collect(d)
+        v1_reader(self, data)
+        self.assertEqual(data['schema_version'], statusjson.SCHEMA_VERSION)
+        self.assertEqual(statusjson.KEYS[:len(V1_TYPES)], tuple(V1_TYPES))
+        self.assertTrue(data['queue'] and data['escalations'] and data['next'])
+
+    def test_the_codes_of_v1_stay(self):
+        self.assertEqual(statusjson.DIAGNOSTIC_CODES[:2],
+                         ('activity_unreadable', 'escalation_unreadable'))
+        self.assertEqual(statusjson.ACTION_STATES, ('running', 'stalled', 'interrupted'))
+
+
 def section(path, heading):
     """The raw text of the section of ``path`` under ``heading``, up to the next heading of
     its level or above (``doc_contracts.plan_section`` normalizes it)."""
@@ -425,7 +695,10 @@ class EscalationContractTests(unittest.TestCase):
     def test_the_reference_documents_the_schema(self):
         text = section(REFERENCE, '### `devloop status --json`')
         for key in (*statusjson.KEYS, *ESCALATION_KEYS, *QUEUE_KEYS, *PR_KEYS, *ACTION_KEYS,
-                    *statusjson.DIAGNOSTIC_CODES, *statusjson.ACTION_STATES):
+                    *statusjson.DIAGNOSTIC_CODES, *statusjson.ACTION_STATES,
+                    *PIN_KEYS, *BEHIND_KEYS, *FAILED_KEYS, *HELD_KEYS, *UNAVAILABLE_KEYS,
+                    *MEASURE_KEYS, *CONDITION_KEYS, *BUDGET_KEYS, *STORY_KEYS,
+                    *statusjson.MEASURE_FAMILIES):
             self.assertIn(f'`{key}`', text, key)
 
 
