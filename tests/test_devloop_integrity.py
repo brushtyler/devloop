@@ -333,6 +333,41 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(len(hit.removed), 2)
         self.assertIsNone(integrity.beyond(hit, [digest('@Test')] * 2))
 
+    def test_the_lines_removed_are_named_by_their_rank_in_the_base(self):
+        """#986: two lines of the base with the same text are two lines: each is named by its
+        digest, its rank among the lines of the base file with that text, and their number."""
+        base = '\n'.join(['class T:', '    @Test', '    void a() {}', '    @Test',
+                          '    void b() {}', '    @Test', '    void c() {}'])
+        path = 'src/test/java/AppTest.java'
+        (first,) = scan(file_diff(path, removed=['    @Test', '    void a() {}'], old=2))
+        (last,) = scan(file_diff(path, removed=['    @Test', '    void c() {}'], old=6))
+        tag = integrity.line_digest('@Test')
+        first, last = integrity.identify(first, base), integrity.identify(last, base)
+        self.assertEqual(first.removed, ((2, f'{tag}:0/3'),))
+        self.assertEqual(last.removed, ((6, f'{tag}:2/3'),))
+        # The withdrawal of the first ``@Test`` does not cover the last one.
+        self.assertIs(integrity.beyond(last, [i for _, i in first.removed]), last)
+        self.assertIsNone(integrity.beyond(first, [i for _, i in first.removed]))
+        self.assertEqual(integrity.finding_of(last)['removed'], [f'{tag}:2/3'])
+        # The code around the line moved in the base: the same rank, the same line.
+        moved = integrity.identify(dataclasses.replace(last, removed=((8, tag),)),
+                                   'package x;\nimport y;\n' + base)
+        self.assertEqual(moved.removed, ((8, f'{tag}:2/3'),))
+        # A base with one more line of that text (the base branch merged into the PR): the
+        # ranks are of another base, and the line is another one.
+        more = integrity.identify(dataclasses.replace(last, removed=((6, tag),)),
+                                  base + '\n    @Test\n    void d() {}')
+        self.assertEqual(more.removed, ((6, f'{tag}:2/4'),))
+        self.assertIs(integrity.beyond(more, [f'{tag}:2/3']), more)
+        # Without the base, or with a base that does not hold the line, the hit keeps no lines:
+        # its finding covers it by its fingerprint only.
+        self.assertEqual(integrity.identify(last, None).removed, ())
+        self.assertEqual(integrity.identify(
+            dataclasses.replace(last, removed=((3, tag),)), base).removed, ())
+        self.assertNotIn('removed', integrity.finding_of(integrity.identify(last, None)))
+        skip = Hit('skip_added', 'tests/test_a.py', 5, '@unittest.skip("x")')
+        self.assertIs(integrity.identify(skip, base), skip)
+
 
 class CitationTests(unittest.TestCase):
     def verify(self, text, issue='Remove the obsolete tests of the old parser.', decisions=(),
@@ -620,16 +655,15 @@ class DispatcherTests(Flow, unittest.TestCase):
                 self.assertTrue(any('ignored' in line and 'only withdraws an open integrity'
                                     in line for line in self.logs), self.logs)
 
-    def withdrawn_round(self, diff, verdict='approve', blocking=()):
-        """Round 1: the check finds the assertions ``diff`` removes; round 2: the reviewer
-        withdraws the finding with a verified citation of the issue, with ``verdict`` and
-        ``blocking``. Returns the comments of the PR so far."""
+    def withdrawn_round(self, diff, verdict='approve', blocking=(), rule='assertions_removed'):
+        """Round 1: the check finds the assertions (the hit of ``rule``) ``diff`` removes;
+        round 2: the reviewer withdraws the finding with a verified citation of the issue, with
+        ``verdict`` and ``blocking``. Returns the comments of the PR so far."""
         self.make([], diff=diff)
         self.d.tick()
         (record,) = self.published('review')
         (finding_,) = record['blocking_findings']
-        self.assertEqual((finding_['key'], finding_['rule']),
-                         ('1/integrity/R1-1', 'assertions_removed'))
+        self.assertEqual((finding_['key'], finding_['rule']), ('1/integrity/R1-1', rule))
         previous = [{'id': '1/integrity/R1-1', 'status': 'withdrawn',
                      'note': 'Citation: issue "skip it until the fix of #12"'}]
         earlier = [review_comment(record), fix_comment(1)]
@@ -659,7 +693,7 @@ class DispatcherTests(Flow, unittest.TestCase):
                          ('3/integrity/R3-1', 'assertions_removed', 10))
         self.assertIn('Saldo: -1.', finding_['detail'])
         self.assertEqual(finding_['removed'],
-                         [integrity.line_digest('self.assertEqual(x, 1)')])
+                         [integrity.line_digest('self.assertEqual(x, 1)') + ':0/1'])
         # Once that one is withdrawn too, the two together are covered.
         pr_.closures = pr_.closures + [{'key': '3/integrity/R3-1', 'status': 'withdrawn',
                                         'by': 'integrity', 'author': REV, 'reason': 'r',
@@ -692,20 +726,54 @@ class DispatcherTests(Flow, unittest.TestCase):
                 self.assertEqual(self.published('finding'), [])
                 self.assertFalse(any('integrity:' in line for line in self.logs), self.logs)
 
-    def test_the_digests_give_way_to_a_record_too_long(self):
-        """#986: the digests of the removed lines never make the record of the round too long
-        for GitHub: without room, the finding goes without them."""
-        diff = file_diff('tests/test_a.py', removed=['        self.assertTrue(ok)'], old=9)
-        self.make([], diff=diff)
-        with mock.patch('devloop.dispatch_integrity.MAX_BODY', 10):
-            self.d.tick()
+    def test_a_withdrawal_does_not_cover_another_line_with_the_same_text(self):
+        """#986: the withdrawal covers the lines of the base it names, not every line with
+        their text. The fix restores the two assertions withdrawn and removes another one with
+        the same text, further down the file; for Java, another ``@Test``: a new finding of
+        that line only."""
+        assertion = '        self.assertTrue(ok)'
+        base = ['def test():'] + [''] * 7 + [assertion, assertion] + [''] * 19 + [assertion]
+        java = ['class AppTest {', '    @Test', '    void a() {}', '    @Test', '    void b() {}',
+                '    @Test', '    void c() {}', '}']
+        cases = [('tests/test_a.py', base, [assertion, assertion], 9, [assertion], 30,
+                  'assertions_removed', integrity.line_digest(assertion) + ':2/3'),
+                 ('src/test/java/AppTest.java', java, ['    @Test', '    void a() {}'], 2,
+                  ['    @Test', '    void c() {}'], 6, 'test_removed',
+                  integrity.line_digest('@Test') + ':2/3')]
+        for path, lines, first, at, second, line, rule, identity in cases:
+            with self.subTest(rule=rule), \
+                    mock.patch.object(FakeWS, 'merge_base_texts', {path: '\n'.join(lines)}):
+                self.withdrawn_round(file_diff(path, removed=first, old=at), rule=rule)
+                pr_ = self.d.snapshot().prs[0]
+                receipt = {'base': 'b', 'head': SHA1}
+                self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
+                self.ws.integrity_text = file_diff(path, removed=second, old=line)
+                new = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+                self.assertIsNotNone(new)
+                (finding_,) = new['blocking_findings']
+                self.assertEqual((finding_['key'], finding_['rule'], finding_['line'],
+                                  finding_['removed']),
+                                 ('3/integrity/R3-1', rule, line, [identity]))
+
+    def test_the_identities_give_way_to_a_record_too_long(self):
+        """#986: the identities of the removed lines never make the record of the round too
+        long for GitHub: 5,000 assertions removed from one file are a record that fits only
+        without them, and the round is published without them."""
+        removed = [f'        self.assertEqual(x, {i})' for i in range(5000)]
+        self.make([], diff=file_diff('tests/test_a.py', removed=removed, old=9))
+        self.d.tick()
         (record,) = self.published('review')
-        self.assertNotIn('removed', record['blocking_findings'][0])
-        self.make([], diff=diff)
+        (finding_,) = record['blocking_findings']
+        self.assertEqual((finding_['rule'], finding_['line']), ('assertions_removed', 9))
+        self.assertNotIn('removed', finding_)
+        (body,) = [b for _, b in self.gh.comments if markdown.read_marker(b, 'review')]
+        self.assertLessEqual(len(body), markdown.MAX_BODY)
+        # With room, the finding keeps them.
+        self.make([], diff=file_diff('tests/test_a.py', removed=removed[:3], old=9))
         self.d.tick()
         (record,) = self.published('review')
         self.assertEqual(record['blocking_findings'][0]['removed'],
-                         [integrity.line_digest('self.assertTrue(ok)')])
+                         [integrity.line_digest(r) + ':0/1' for r in removed[:3]])
 
     def test_the_coordinator_closure_does_not_close_it(self):
         record = self.integrity_round()

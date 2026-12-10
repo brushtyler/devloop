@@ -587,7 +587,11 @@ The check runs again on each new head, against the base of the PR, and a finding
   documentation: no new finding, no round of the check, and the round goes to the reviewers.
 - **A head that removes other lines of the base**, another assertion or another test, is a new
   finding of those lines only: its line is the first of them, and its net count is their
-  number. It is closed as any other; once closed, it covers its lines too.
+  number. It is closed as any other; once closed, it covers its lines too. A line with the same
+  text as one already covered, elsewhere in the file, is another line: the check tells them
+  apart by their order among the lines of the base with that text.
+- **The base branch merged into the PR** keeps the finding closed, unless the merge changed how
+  many lines of the file have the text of a removed line: those lines are then a new finding.
 - **The other rules** cover the line they name, by its text: the same line on a later head is
   the same finding, and one more line with the same text is a new one.
 

@@ -12,7 +12,9 @@ token). On that head:
 - a hit that counts lines (assertions removed, Java tests removed) is first reduced to the lines
   of the base it removes beyond those its withdrawn findings, or those the operator closed,
   already cover (#986, ``uncovered``): another balance of the other lines of the diff is no new
-  hit, and opens no round; one more line removed is a new finding of that line only.
+  hit, and opens no round; one more line removed, even with the text of one already covered, is
+  a new finding of that line only. Each line is named by its text and its rank among the lines
+  of its file at the merge base with that text (``integrity.identify``).
 
 A reviewer who marks an integrity finding ``withdrawn``, or the supervisor with ``/devloop
 finding <key> withdrawn <reason>``, closes it only with a citation devloop finds literally in
@@ -25,10 +27,11 @@ reason and no citation; the coordinator never does.
 from collections import Counter
 
 from .apps import DISPATCHER
-from .integrity import TEXTS, beyond, check, parse_citation, rename_records, verify_citation
+from .integrity import (TEXTS, beyond, check, identify, parse_citation, rename_records,
+                        verify_citation)
 from .ledger import collect as ledger_collect
 from .ledger import request_hash
-from .markdown import MAX_BODY, dispatcher_header, publishable, render_review
+from .markdown import dispatcher_header, marker_room, publishable, render_review
 from .review import (INTEGRITY, OPERATOR, closes, integrity_findings, integrity_review,
                      open_findings)
 from .supervision import ADR_DIR
@@ -54,10 +57,10 @@ def covered_fingerprints(reviews, closures):
 
 
 def covered_removals(reviews, closures):
-    """``{(rule, file): Counter}`` (#986): the digests of the lines of the base that the
-    integrity findings withdrawn, or closed by the operator, of a hit that counts already
-    cover, by their rule and file. A finding written before #986 has none, and covers its hit
-    by its fingerprint only."""
+    """``{(rule, file): Counter}`` (#986): the identities (``integrity.identify``) of the lines
+    of the base that the integrity findings withdrawn, or closed by the operator, of a hit that
+    counts already cover, by their rule and file. A finding written before #986 has none, and
+    covers its hit by its fingerprint only."""
     kept, covered = _kept(closures), {}
     for key, f in integrity_findings(reviews).items():
         removed = f.get('removed')
@@ -102,8 +105,12 @@ class IntegrityMixin:
         hits, renames = check(self.ws.integrity_diff(receipt['base'], receipt['head']),
                               cfg.integrity)
         self._log_renames(renames, pr.head_sha)
-        # #986: a withdrawn finding of a hit that counts covers the lines it removes, not its
-        # balance; only the lines removed beyond them are a hit.
+        # #986: a withdrawn finding of a hit that counts covers the lines of the base it
+        # removes, each by its identity in the file at the merge base, not its balance; only
+        # the lines removed beyond them are a hit.
+        bases = {path: self.ws.diff_texts(receipt['base'], receipt['head'], path)[0]
+                 for path in {hit.path for hit in hits if hit.removed}}
+        hits = [identify(hit, bases[hit.path]) if hit.removed else hit for hit in hits]
         hits = uncovered(hits, covered_removals(pr.reviews, pr.closures))
         present = {hit.fingerprint for hit in hits}
         author = self._app_login(DISPATCHER) or 'devloop dispatcher'
@@ -124,15 +131,17 @@ class IntegrityMixin:
         record['receipt'] = receipt
         if renames:
             record['renamed_tests'] = rename_records(renames)
-        body = render_review(record, dispatcher_header(), language=cfg.language)
-        # The digests of the removed lines (#986) never make the record too long for GitHub:
-        # the longest lists go first, and their findings are covered by their fingerprint only.
+        # The identities of the removed lines (#986) never make the record too long for GitHub:
+        # ``render_review`` would raise ``BodyTooLong`` when its marker does not fit
+        # (``marker_room``), so the longest lists go first, before rendering, and their findings
+        # are covered by their fingerprint only.
         for f in sorted(record['blocking_findings'], key=lambda f: -len(f.get('removed', ()))):
-            if len(body) <= MAX_BODY or not f.get('removed'):
+            if not f.get('removed') or marker_room(dispatcher_header(), 'review', record,
+                                                   language=cfg.language) >= 0:
                 break
             del f['removed']
-            body = render_review(record, dispatcher_header(), language=cfg.language)
-        self.gh.comment(pr.number, body)
+        self.gh.comment(pr.number, render_review(record, dispatcher_header(),
+                                                 language=cfg.language))
         self.log(f'  integrity: {len(new)} new findings on {pr.head_sha[:12]} ('
                  + ', '.join(sorted({hit.rule for hit in new})) + ')')
         return record

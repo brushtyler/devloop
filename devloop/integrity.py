@@ -12,9 +12,10 @@ on the line number, so that the same hit on a later head is recognized as the sa
 dispatcher turns new hits into blocking findings of its own, of the owner ``integrity``
 (``review.INTEGRITY``), before the review of a new round, and records ``resolved`` the open ones
 a later head no longer has (``_integrity_check`` of the dispatcher). A hit that counts lines
-(assertions removed, Java tests removed) carries the digests of the lines of the base it removes
-(``Hit.removed``): a withdrawn finding covers those lines, and a later head is a new hit only for
-the lines it removes beyond them (``beyond``, #986).
+(assertions removed, Java tests removed) carries the lines of the base it removes, each named by
+its text and its rank among the lines of the base file with that text (``Hit.removed``,
+``identify``): a withdrawn finding covers those lines, and a later head is a new hit only for the
+lines it removes beyond them (``beyond``, #986).
 
 An intended hit is closed ``withdrawn`` with a citation (``parse_citation``): a reviewer in its
 assessment of the finding, or the supervisor with ``/devloop finding``. The dispatcher checks that
@@ -132,7 +133,8 @@ class Hit:
     count: int = 0
     occurrence: int = 0
     # #986: of a hit that counts, the lines of the base it removes, as ``(line, digest)``
-    # (``line_digest``): what a withdrawal covers, whatever the balance of the other lines.
+    # (``line_digest``), then ``(line, identity)`` (``identify``): what a withdrawal covers,
+    # whatever the balance of the other lines.
     removed: tuple = field(default=(), compare=False, repr=False)
 
     @property
@@ -149,8 +151,9 @@ class Hit:
 
 
 def line_digest(text):
-    """The short digest of a removed line, whitespace collapsed: what the finding of a hit that
-    counts records of each line it removes (#986), instead of its text."""
+    """The short digest of a removed line, whitespace collapsed: the start of the identity the
+    finding of a hit that counts records of each line it removes (#986, ``identify``), instead
+    of its text."""
     return hashlib.sha256(' '.join(text.split()).encode()).hexdigest()[:8]
 
 
@@ -158,13 +161,39 @@ def _removed(lines):
     return tuple((n, line_digest(t)) for n, t in lines)
 
 
+def identify(hit, base):
+    """``hit`` with each line of the base it removes named by its identity in ``base``, the text
+    of its file at the merge base of the PR (#986): ``<digest>:<rank>/<number>``, its digest,
+    its rank among the lines of ``base`` with the same digest, and their number. Two lines of
+    the base with the same text are thus two lines, wherever the code around them moved; a base
+    whose number of lines with that text changed (the base branch merged into the PR) has them
+    as other lines, which no finding covers yet. Without ``base``, or when ``base`` does not
+    hold a line where the diff says, the hit keeps no lines, and its finding covers it by its
+    fingerprint only, as one written before #986."""
+    if not hit.removed:
+        return hit
+    if base is None:
+        return dataclasses.replace(hit, removed=())
+    ranks, numbers = {}, Counter()
+    for n, text in enumerate(base.split('\n'), start=1):
+        digest = line_digest(text)
+        ranks[n] = (digest, numbers[digest])
+        numbers[digest] += 1
+    named = []
+    for line, digest in hit.removed:
+        if ranks.get(line, ('',))[0] != digest:
+            return dataclasses.replace(hit, removed=())
+        named.append((line, f'{digest}:{ranks[line][1]}/{numbers[digest]}'))
+    return dataclasses.replace(hit, removed=tuple(named))
+
+
 def beyond(hit, covered):
     """``hit`` reduced to the lines of the base it removes beyond ``covered`` (#986), a
-    ``Counter`` of the digests the withdrawn findings of its rule and file already cover: None
-    when they cover every line; ``hit`` itself when they cover none or ``hit`` does not count
-    lines; else a hit of the lines left only, at the first of them, its count their number. A
-    different balance of the other lines of the diff is thus no new hit: only another line
-    removed from the base is."""
+    ``Counter`` of the identities (``identify``) the withdrawn findings of its rule and file
+    already cover: None when they cover every line; ``hit`` itself when they cover none or
+    ``hit`` does not count lines; else a hit of the lines left only, at the first of them, its
+    count their number. A different balance of the other lines of the diff is thus no new hit:
+    only another line removed from the base is."""
     if not hit.removed:
         return hit
     left, extra = Counter(covered), []
@@ -587,7 +616,7 @@ def rule_text(rule, language=ENGLISH):
 def finding_of(hit, language=ENGLISH):
     """The blocking finding of ``hit``, without its id and key: file, line, title, detail and
     suggested fix in ``language``, its ``rule`` and ``fingerprint``, and for a hit that counts
-    the digests of the lines of the base it removes (``removed``, #986)."""
+    the identities of the lines of the base it removes (``removed``, ``identify``, #986)."""
     t = TEXTS.texts(language)
     detail = [t('detail', rule=hit.rule)]
     if hit.text:
@@ -600,5 +629,5 @@ def finding_of(hit, language=ENGLISH):
                # Written by devloop, not by a reviewer: not a finding of security.
                'security': False, 'rule': hit.rule, 'fingerprint': hit.fingerprint}
     if hit.removed:
-        finding['removed'] = [digest for _, digest in hit.removed]
+        finding['removed'] = [identity for _, identity in hit.removed]
     return finding
