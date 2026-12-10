@@ -15,10 +15,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 import doc_contracts as docs
-from devloop import (activity, agentdefault, agentlabels, budget, markdown, measures, pin,
-                     statusjson, tracking, unavailability)
-from devloop.config import (BudgetPolicy, ConfigError, DirectionPolicy, NotifyPolicy,
-                            RunPolicy)
+from devloop import (activity, agentdefault, agentlabels, budget, integrity, markdown, measures,
+                     pin, review, statusjson, tracking, unavailability)
+from devloop.config import (LEGACY_NEEDS_OPERATOR, BudgetPolicy, ConfigError, DirectionPolicy,
+                            NotifyPolicy, RunPolicy)
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.journal import JournalError, TurnJournal
@@ -60,7 +60,15 @@ PARITY_TYPES = {'pin': dict, 'unavailable_models': list, 'measures': list, 'budg
 CHOICE_TYPES = {'runtime_defaults': dict, 'choices': dict}
 # Those #1005 added: the direction, the notices and the tracking issues.
 NOTICE_TYPES = {'direction': dict, 'notify': dict, 'tracking': dict}
-TOP_TYPES = {**V1_TYPES, **PARITY_TYPES, **CHOICE_TYPES, **NOTICE_TYPES}
+# Those #1012 added: the admitted commands and the transition of the operator label; the open
+# findings of integrity are a key added to each PR (``PR_ADDED_KEYS``).
+FINAL_TYPES = {'commands': dict, 'label_transition': dict}
+TOP_TYPES = {**V1_TYPES, **PARITY_TYPES, **CHOICE_TYPES, **NOTICE_TYPES, **FINAL_TYPES}
+COMMANDS_KEYS = {'test_cmd', 'module_test_cmd', 'turns'}
+TURN_KEYS = {'agent', 'mode', 'key', 'test_cmd', 'module_test_cmd'}
+TRANSITION_KEYS = {'old', 'new', 'old_exists', 'new_exists', 'state'}
+INTEGRITY_KEYS = {'key', 'rule', 'file', 'line'}
+PR_ADDED_KEYS = {'integrity_findings'}
 DIRECTION_KEYS = {'issue', 'in_force', 'ignored'}
 IN_FORCE_KEYS = {'author', 'created_at', 'edited_at', 'url'}
 IGNORED_KEYS = {'author', 'created_at', 'url'}
@@ -155,6 +163,16 @@ class SchemaTests(StatusCase):
         self.assertEqual(data['tracking'], {'label': tracking.TRACKING_ACTIVE,
                                             'label_exists': False, 'issues': [],
                                             'not_configured': []})
+        # #1012: the test commands of the configuration with the turns of each agent, and only
+        # the current name of the operator label (the old one is gone).
+        self.assertEqual(set(data['commands']), COMMANDS_KEYS)
+        self.assertEqual((data['commands']['test_cmd'], data['commands']['module_test_cmd']),
+                         (CFG.test_cmd, CFG.prompts.module_test_cmd))
+        self.assertEqual([(t['agent'], t['mode']) for t in data['commands']['turns']],
+                         [('claude', 'write'), ('codex', 'review'), ('agy', 'review')])
+        self.assertEqual(data['label_transition'], {
+            'old': LEGACY_NEEDS_OPERATOR, 'new': OPERATOR, 'old_exists': False,
+            'new_exists': False, 'state': None})
 
     def test_the_queue_and_the_next_actions(self):
         d = self.make({1: ({READY}, [added(READY, 2)]), 2: ({READY}, [added(READY, 1)])})
@@ -251,6 +269,8 @@ class SchemaTests(StatusCase):
             {'code': 'escalation_unreadable', 'message': '#100: HTTP 502'}])
         [pr] = data['prs']
         self.assertIsNone(pr['rounds'])
+        # #1012: nor its open findings of integrity, null, never an empty list.
+        self.assertIsNone(pr['integrity_findings'])
         # #1002: its choice is not deduced from a thread not read; its marker is read.
         [choice] = data['choices']['prs']
         self.assertEqual(choice, dict.fromkeys(statusjson.PR_THREAD_FIELDS)
@@ -330,12 +350,13 @@ class BuildTests(unittest.TestCase):
                                 {'actions': [], 'restart': None}, [entry], [], NOW)
         self.assertEqual([p['number'] for p in data['prs']], [100, 101])
         first, second = data['prs']
-        self.assertEqual(set(first), PR_KEYS)
+        self.assertEqual(set(first), PR_KEYS | PR_ADDED_KEYS)
         self.assertEqual(first, {'number': 100, 'issue': 7, 'title': 'Title', 'head_sha': SHA1,
                                  'labels': ['agent:review'],
                                  'rounds': {'counted': 0, 'limit': CFG.max_review_rounds,
                                             'granted': 0, 'not_counted': 0},
-                                 'ci': 'pending', 'merge_state': 'clean', 'parked': False})
+                                 'ci': 'pending', 'merge_state': 'clean', 'parked': False,
+                                 'integrity_findings': []})
         self.assertEqual((second['labels'], second['parked']),
                          (['agent:changes', OPERATOR], True))  # only the agent:* labels
         self.assertEqual(data['issues'], [{'number': 7, 'state': 'working'},
@@ -542,6 +563,59 @@ NOTICE_COVERED = (
 )
 
 
+def _not_admitted(data):
+    """The agents with a test command not admitted in the turns of one of their modes: the text
+    has one line for each, with all its modes."""
+    return list(dict.fromkeys(t['agent'] for t in data['commands']['turns']
+                              if False in (t['test_cmd'], t['module_test_cmd'])))
+
+
+# #1012: the sections of the text that no part covered before, those of v1 of #956 among them,
+# and the lines that head a section, each with its pattern and the elements of the JSON, a line
+# each. With ``COVERED``, ``CHOICE_COVERED`` and ``NOTICE_COVERED`` they are every section of
+# the text: ``compare`` checks that no line of the text is outside them.
+FINAL_COVERED = (
+    # v1: the actions, the restart, the PRs, the counters, the queue and the next actions.
+    ('activity.none', re.compile(r'no action running$'),
+     lambda data: [] if data['activity']['actions'] or _diagnostics('activity_unreadable')(
+         data) else [data['activity']]),
+    ('activity.actions', re.compile(r'(running|stalled|interrupted): '),
+     lambda data: data['activity']['actions']),
+    ('activity_unreadable', re.compile(r'current action: '), _diagnostics('activity_unreadable')),
+    ('activity.restart', re.compile(r'restart to \S+ pending since '),
+     lambda data: [e for e in [data['activity']['restart']] if e is not None]),
+    ('prs', re.compile(r'PR #\d+ \(issue #\d+\) \['), lambda data: data['prs']),
+    ('capacity', re.compile(r'open PRs: \d+/\d+ in progress'), lambda data: [data['capacity']]),
+    ('queue', re.compile(r'ready \d+\. #\d+ '), lambda data: data['queue']),
+    ('queue.orphans', re.compile(r'orphan prerequisite: '),
+     lambda data: [n for entry in data['queue'] for n in entry['orphans']]),
+    ('next', re.compile(r'next: '), lambda data: data['next']),
+    # The line that heads the holds of the auto-pin (#998), one for all of them.
+    ('pin.held.heading', re.compile(r'auto-pin held: '),
+     lambda data: [data['pin']['held']] if data['pin']['held'] else []),
+    # The step on the host of each hold, a line of the text for each of its lines.
+    ('pin.held.step', re.compile(r'    \S'),
+     lambda data: [line for hold in data['pin']['held']
+                   for line in (hold['step'] or 'not readable').splitlines()]),
+    # The runtime defaults that are not there, with ``[report] issue`` (#1002).
+    ('runtime_defaults.none', re.compile(r'runtime default of the (implementer|reviewers): none,'),
+     lambda data: [role for role in ('implementer', 'reviewers')
+                   if data['runtime_defaults']['enabled']
+                   and data['runtime_defaults'][role] is None]),
+    # #1012: the admitted commands, the transition of the labels, the findings of integrity.
+    ('commands', re.compile(r'agent commands: \S+: '), _not_admitted),
+    ('label_transition', re.compile(r'labels: both '),
+     lambda data: [data['label_transition']] if data['label_transition']['state'] == 'both'
+     else []),
+    ('prs.integrity_findings', re.compile(r'  (integrity|integrità) \S+ \['),
+     lambda data: [f for entry in data['prs'] for f in entry['integrity_findings'] or ()]),
+)
+# Every section of the text, its pattern and the elements of the JSON that hold it.
+ALL_COVERED = (tuple((name, pattern, lambda data, name=name: json_entries(data, name))
+                     for name, pattern in COVERED)
+               + CHOICE_COVERED + NOTICE_COVERED + FINAL_COVERED)
+
+
 def json_entries(data, name):
     """The elements of the JSON ``data`` for the section ``name`` of ``COVERED``."""
     if name in statusjson.DIAGNOSTIC_CODES:
@@ -657,23 +731,23 @@ class ParityTests(StatusCase):
         return lines
 
     def compare(self, d):
-        """``(sections, data)``: the lines of the text of each covered section, and the JSON;
-        each section has as many lines as the JSON has elements for it."""
+        """``(sections, data)``: the lines of the text of each section, and the JSON; each
+        section has as many lines as the JSON has elements for it (#998: those of ``COVERED``;
+        #1002 and #1005: those of the choices, of the direction, of the notices and of the
+        tracking issues), and (#1012) no line of the text is outside every section. The
+        dispatcher of the text holds no lock: the JSON reads the actions as it does."""
         lines = self.text(d)
-        data = statusjson.collect(self.cfg, self.state, d, now=NOW, alive=lambda pid: True,
-                                  held=lambda path: True)
+        data = statusjson.collect(self.cfg, self.state, d, now=NOW, alive=lambda pid: False,
+                                  held=lambda path: False)
         self.assertEqual(json.loads(json.dumps(data)), data)
-        sections = {name: [line for line in lines if pattern.match(line)]
-                    for name, pattern in COVERED}
-        for name, _ in COVERED:
-            self.assertEqual(len(sections[name]), len(json_entries(data, name)),
-                             (name, sections[name], json_entries(data, name)))
-        # #1002: the choices of the agents and their runtime defaults, in every fixture.
-        # #1005: the direction, the notices and the tracking issues, in every fixture too.
-        for name, pattern, entries in CHOICE_COVERED + NOTICE_COVERED:
+        sections = {}
+        for name, pattern, entries in ALL_COVERED:
             sections[name] = [line for line in lines if pattern.match(line)]
             self.assertEqual(len(sections[name]), len(entries(data)),
                              (name, sections[name], entries(data)))
+        # #1012: every line of the text belongs to a section, which has its field in the JSON.
+        self.assertEqual([line for line in lines
+                          if not any(pattern.match(line) for _, pattern, _ in ALL_COVERED)], [])
         self.lines = lines
         return sections, data
 
@@ -1279,6 +1353,141 @@ class NoticeParityTests(StatusCase):
         v1_reader(self, data)
 
 
+LEGACY = LEGACY_NEEDS_OPERATOR
+# The open findings of the integrity check on PR #100: a skip added and a test removed (#820).
+HITS = (integrity.Hit(rule=integrity.SKIP_ADDED, path='tests/test_a.py', line=12,
+                      text='@unittest.skip'),
+        integrity.Hit(rule=integrity.TEST_REMOVED, path='tests/test_b.py', line=30,
+                      text='def test_x'))
+
+
+class FinalParityTests(StatusCase):
+    """#1012: the admitted commands, the transition of the operator label and the open findings
+    of integrity have their field in the JSON, read from the same fixture, offline; and with
+    them every line of the text of ``devloop status`` belongs to a section that has its field
+    (``compare``), those of v1 of #956 too."""
+
+    text = ParityTests.text
+    compare = ParityTests.compare
+
+    def populated(self, labels=(LEGACY, OPERATOR), cfg=CFG):
+        """PR #100 with two open findings of integrity, issue 1 ready, an action interrupted;
+        both names of the operator label in the repository."""
+        self.cfg = cfg
+        d = self.make(cfg=cfg)
+        record = review.integrity_review(hits=list(HITS), previous_open=[], round_no=1,
+                                         max_rounds=3, head_sha=SHA1, ci='pass')
+        change = pr(labels=('agent:changes',), reviews=[record])
+        snap = Snapshot(prs=[change], working_issues=[], ready_issues=[ready(1)])
+        d.snapshot = lambda: snap
+        d.gh.existing_labels = list(labels)
+        (self.state / activity.FILE).write_text(json.dumps(
+            {'kind': 'fix', 'number': 100, 'agent': 'claude', 'pid': 1,
+             'started_at': '2026-12-09T11:00:00Z'}), encoding='utf-8')
+        return d
+
+    def test_every_section_of_the_text_has_its_field(self):
+        d = self.populated()
+        sections, data = self.compare(d)
+        for name in ('activity.actions', 'prs', 'capacity', 'queue', 'next', 'commands',
+                     'label_transition', 'prs.integrity_findings'):
+            self.assertTrue(sections[name], name)  # the fixture shows every section
+        self.assertEqual(data['diagnostics'], [])
+        v1_reader(self, data)
+        # The admitted commands: claude may not run test_cmd in its write turns, codex has no
+        # list, agy admits both.
+        part = data['commands']
+        self.assertEqual(set(part), COMMANDS_KEYS)
+        self.assertEqual(part, {
+            'test_cmd': CFG.test_cmd, 'module_test_cmd': CFG.prompts.module_test_cmd,
+            'turns': [{'agent': 'claude', 'mode': 'write',
+                       'key': 'agents.claude.write_args (--allowedTools)', 'test_cmd': False,
+                       'module_test_cmd': True},
+                      {'agent': 'codex', 'mode': 'review', 'key': None, 'test_cmd': None,
+                       'module_test_cmd': None},
+                      {'agent': 'agy', 'mode': 'review', 'key': 'agents.agy.review_commands',
+                       'test_cmd': True, 'module_test_cmd': True}]})
+        for turn in part['turns']:
+            self.assertEqual(set(turn), TURN_KEYS)
+        [line] = sections['commands']
+        self.assertEqual(line, f'agent commands: claude: test_cmd `{CFG.test_cmd}` not admitted '
+                               'in its write turns (agents.claude.write_args (--allowedTools))')
+        # The transition of the operator label: both names exist.
+        self.assertEqual(set(data['label_transition']), TRANSITION_KEYS)
+        self.assertEqual(data['label_transition'], {'old': LEGACY, 'new': OPERATOR,
+                                                    'old_exists': True, 'new_exists': True,
+                                                    'state': 'both'})
+        [line] = sections['label_transition']
+        self.assertTrue(line.startswith(f'labels: both {LEGACY} and {OPERATOR} exist'), line)
+        # The open findings of integrity of the PR, each with its line under the PR.
+        [entry] = data['prs']
+        self.assertEqual(set(entry), PR_KEYS | PR_ADDED_KEYS)
+        found = entry['integrity_findings']
+        for finding in found:
+            self.assertEqual(set(finding), INTEGRITY_KEYS)
+        self.assertEqual([dict(f, key=None) for f in found], [
+            {'key': None, 'rule': 'skip_added', 'file': 'tests/test_a.py', 'line': 12},
+            {'key': None, 'rule': 'test_removed', 'file': 'tests/test_b.py', 'line': 30}])
+        self.assertEqual([f['key'] for f in found],
+                         list(review.integrity_findings(d.snapshot().prs[0].reviews)))
+        for finding, line in zip(found, sections['prs.integrity_findings']):
+            self.assertTrue(line.endswith(f'{finding["key"]} [{finding["rule"]}] '
+                                          f'{finding["file"]}:{finding["line"]}'), line)
+        # The sections of v1, line by line.
+        [action] = data['activity']['actions']
+        self.assertEqual((action['state'], action['kind'], action['number']),
+                         ('interrupted', 'fix', 100))
+        self.assertEqual(sections['next'], [f'next: {a["kind"]} #{a["number"]}'
+                                            + (f': {a["reason"]}' if a['reason'] else '')
+                                            for a in data['next']])
+
+    def test_nothing_to_show_is_null_and_empty_lists(self):
+        # No test command set, only the current name of the label, a PR without findings.
+        cfg = dataclasses.replace(CFG, test_cmd='', prompts=dataclasses.replace(
+            CFG.prompts, module_test_cmd=''))
+        d = self.populated(labels=(OPERATOR,), cfg=cfg)
+        d.snapshot().prs[0].reviews = []
+        sections, data = self.compare(d)
+        self.assertEqual((sections['commands'], sections['label_transition'],
+                          sections['prs.integrity_findings']), ([], [], []))
+        self.assertEqual((data['commands']['test_cmd'], data['commands']['module_test_cmd']),
+                         (None, None))
+        for turn in data['commands']['turns']:
+            self.assertEqual((turn['test_cmd'], turn['module_test_cmd']), (None, None))
+        self.assertEqual(data['label_transition'], {'old': LEGACY, 'new': OPERATOR,
+                                                    'old_exists': False, 'new_exists': True,
+                                                    'state': None})
+        self.assertEqual(data['prs'][0]['integrity_findings'], [])
+        v1_reader(self, data)
+
+    def test_only_the_old_name_of_the_label(self):
+        # The next setup or tick renames it; the text has nothing to say.
+        sections, data = self.compare(self.populated(labels=(LEGACY,)))
+        self.assertEqual(data['label_transition']['state'], 'rename')
+        self.assertEqual((data['label_transition']['old_exists'],
+                          data['label_transition']['new_exists']), (True, False))
+        self.assertEqual(sections['label_transition'], [])
+
+    def test_the_labels_not_read_are_a_diagnostic(self):
+        # The text fails without the labels; the JSON keeps the rest, with the flags and the
+        # state null and a diagnostic (those of the agents' labels and of the tracking label
+        # too, which read them).
+        d = self.populated()
+        d.gh.repo_labels = mock.Mock(side_effect=GitHubError('HTTP 502'))
+        with self.assertRaises(GitHubError):
+            self.text(d)
+        data = statusjson.collect(self.cfg, self.state, d, now=NOW)
+        self.assertEqual([f['code'] for f in data['diagnostics']],
+                         ['agent_labels_unreadable', 'tracking_unreadable',
+                          'label_transition_unreadable'])
+        self.assertEqual(data['diagnostics'][-1]['message'], 'labels: not checked: HTTP 502')
+        self.assertEqual(data['label_transition'], {'old': LEGACY, 'new': OPERATOR,
+                                                    'old_exists': None, 'new_exists': None,
+                                                    'state': None})
+        self.assertEqual(len(data['prs'][0]['integrity_findings']), 2)
+        v1_reader(self, data)
+
+
 class ChoiceTests(unittest.TestCase):
     """#1002: the parts of the choices the fixtures of the text do not reach."""
 
@@ -1325,9 +1534,11 @@ class CompatibilityTests(StatusCase):
         # #1002 adds after the keys of #998, and #1005 after those of #1002: each keeps its
         # place and its type.
         self.assertEqual(statusjson.KEYS,
-                         (*V1_TYPES, *PARITY_TYPES, *CHOICE_TYPES, *NOTICE_TYPES))
+                         (*V1_TYPES, *PARITY_TYPES, *CHOICE_TYPES, *NOTICE_TYPES,
+                          *FINAL_TYPES))
         self.assertEqual({k: type(data[k]) for k in PARITY_TYPES}, PARITY_TYPES)
         self.assertEqual({k: type(data[k]) for k in CHOICE_TYPES}, CHOICE_TYPES)
+        self.assertEqual({k: type(data[k]) for k in FINAL_TYPES}, FINAL_TYPES)
 
     def test_a_reader_of_v1_reads_the_object_with_every_new_field(self):
         # #1005: the fields of the direction, the notices and the tracking issues, all filled.
@@ -1345,6 +1556,9 @@ class CompatibilityTests(StatusCase):
                          ('pin_unreadable', 'measures_unreadable', 'budget_unreadable'))
         self.assertEqual(statusjson.DIAGNOSTIC_CODES[5:7],
                          ('runtime_defaults_unreadable', 'agent_labels_unreadable'))
+        self.assertEqual(statusjson.DIAGNOSTIC_CODES[7:],
+                         ('direction_unreadable', 'tracking_unreadable',
+                          'label_transition_unreadable'))
         self.assertEqual(statusjson.ACTION_STATES, ('running', 'stalled', 'interrupted'))
 
 
@@ -1433,7 +1647,10 @@ class EscalationContractTests(unittest.TestCase):
                     *agentdefault.CAUSES,
                     # #1005.
                     *DIRECTION_KEYS, *IN_FORCE_KEYS, *IGNORED_KEYS, *NOTIFY_KEYS,
-                    *TRACKING_KEYS, *TRACKING_ISSUE_KEYS, tracking.TRACKING_ACTIVE):
+                    *TRACKING_KEYS, *TRACKING_ISSUE_KEYS, tracking.TRACKING_ACTIVE,
+                    # #1012.
+                    *COMMANDS_KEYS, *TURN_KEYS, *TRANSITION_KEYS, *INTEGRITY_KEYS,
+                    *PR_ADDED_KEYS, *statusjson.TRANSITION_STATES):
             self.assertIn(f'`{key}`', text, key)
 
 

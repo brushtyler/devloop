@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
-from .config import agy_effort
+from .config import agy_effort, key_role
 from .markdown import agent_bot, devloop_version, header, parse_version
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
 from .turnunit import TurnNotClosed, split_outcome
@@ -738,6 +738,52 @@ def command_key(agent, mode):
     if agent.kind == 'agy':
         return f'agents.{agent.key}.{"write_commands" if mode == "write" else "review_commands"}'
     return ''
+
+
+def agent_modes(cfg):
+    """The modes of the turns each agent of ``cfg`` may run, by its roles (#697): ``write`` for
+    the keys that may implement (``roles.implementer``, ``[roles.implementers]``, every
+    ``<kind>-implementer``), ``review`` for the reviewers of the pool, the reviewer keys, the
+    readiness check, the conclave, the advisory and the findings-only reviewer. An agent of
+    neither runs no turn, and has no mode."""
+    policy = cfg.review_policy
+    writers = ({cfg.implementer} | {key for _, key in cfg.implementers}
+               | {key for key in cfg.agents if key_role(key) == 'implementer'})
+    readers = ({*cfg.reviewers, cfg.preflight, *cfg.conclave, policy.advisory_reviewer,
+                policy.findings_reviewer}
+               | {key for key in cfg.agents if key_role(key) == 'reviewer'})
+    return {key: tuple(mode for mode, keys in (('write', writers), ('review', readers))
+                       if key in keys)
+            for key in cfg.agents}
+
+
+# The test commands an agent's turns are checked against (#697): their name in ``devloop status
+# --json`` (#1012) and the key of the configuration that sets them.
+TEST_COMMANDS = (('test_cmd', 'test_cmd'), ('module_test_cmd', 'prompts.module_test_cmd'))
+
+
+def checked_commands(cfg):
+    """``{name: command}`` of ``TEST_COMMANDS`` in ``cfg``, '' for one not set."""
+    return {'test_cmd': cfg.test_cmd, 'module_test_cmd': cfg.prompts.module_test_cmd}
+
+
+def command_checks(cfg):
+    """The test commands each agent of ``cfg`` admits in the turns of its roles (#697), as data
+    for ``devloop status`` and ``devloop status --json`` (#1012): one entry per agent and mode
+    (``agent_modes``), with ``key``, the key of the configuration that says it (``command_key``,
+    '' without a list), and for each command of ``TEST_COMMANDS`` whether it is admitted:
+    ``True``, ``False``, or ``None`` for a command not set or an agent with no list of
+    commands (codex). Read only, as ``admits_command``."""
+    commands = checked_commands(cfg)
+    found = []
+    for key, modes in agent_modes(cfg).items():
+        agent = cfg.agents[key]
+        for mode in modes:
+            found.append({'agent': key, 'mode': mode, 'key': command_key(agent, mode),
+                          'admitted': {name: (admits_command(agent, mode, value) if value
+                                              else None)
+                                       for name, value in commands.items()}})
+    return found
 
 
 AGY_COMMAND_RULES = (
