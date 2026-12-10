@@ -1135,17 +1135,28 @@ def pr_counts_line(snapshot, cfg):
             f'{held}/{cfg.max_parked_prs} parked (max_parked_prs)')
 
 
+def pr_rounds(pr, cfg, reviews=None):
+    """The review rounds of ``pr`` as ``status`` shows them (#289), in its text and in its JSON
+    (#956): ``counted`` against ``limit`` (``max_review_rounds`` plus the ``granted`` rounds,
+    #405), and those ``not_counted``, after a ``/devloop fix`` (#536). ``reviews`` as for
+    ``pr_status_line``."""
+    reviews = pr.reviews if reviews is None else reviews
+    waive = waiver(cfg, pr.fixes, pr.closures)  # with the rounds after a /devloop fix (#536)
+    granted = pr.granted_rounds
+    return {'counted': counted_rounds(reviews, **waive),
+            'limit': cfg.max_review_rounds + granted, 'granted': granted,
+            'not_counted': len(waived_rounds(reviews, **waive))}
+
+
 def pr_status_line(pr, cfg, reviews=None):
     """A PR as ``status`` shows it (#289): its labels, the rounds counted against
     ``max_review_rounds`` (``rounds=3/3``, with the rounds that did not count, if any), CI and
     the merge state. ``reviews`` are the PR's review records when the snapshot did not read
     them (``Dispatcher.status_reviews``); by default ``pr.reviews``."""
-    reviews = pr.reviews if reviews is None else reviews
     labels = ', '.join(sorted(l for l in pr.labels if l.startswith('agent:')))
-    waive = waiver(cfg, pr.fixes, pr.closures)  # with the rounds after a /devloop fix (#536)
-    waived = len(waived_rounds(reviews, **waive))
-    granted = pr.granted_rounds
-    rounds = (f'rounds={counted_rounds(reviews, **waive)}/{cfg.max_review_rounds + granted}'
+    figures = pr_rounds(pr, cfg, reviews)
+    granted, waived = figures['granted'], figures['not_counted']
+    rounds = (f'rounds={figures["counted"]}/{figures["limit"]}'
               + (f' (+{granted} granted)' if granted else '')
               + (f' (+{waived} not counted)' if waived else ''))
     conflict = ' CONFLICT with ' + cfg.base_branch if pr.merge_state == 'conflict' else ''

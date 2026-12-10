@@ -3714,6 +3714,93 @@ slug = "<slug of the app of the control plane>"
   `Actions`, `Checks`, `Commit statuses`, `Contents` and `Metadata` read-only. It is not in
   `ops/github/apps/`, whose manifests are those of the set of apps of a project.
 
+### `devloop status --json`
+
+`devloop status --json` (#956, ADR 0013, «Interfaccia stabile») reads what `devloop status`
+reads, as it does: nothing is written, no command is answered. It prints **one JSON object on
+stdout**, on one line, and nothing else: every line of the log, of the dispatcher and of the
+programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
+
+**Schema v1.** `schema_version` is a number, `1`. Every key below is always present:
+
+| Key | Value |
+|---|---|
+| `schema_version` | `1` |
+| `generated_at` | the time of the reading, ISO 8601 UTC (`2026-12-09T12:00:00Z`) |
+| `project` | `repo`, `base_branch`, `merge_mode` (`off`, `strict`, `auto`) and `language` of the configuration |
+| `activity` | `actions`, a list with one object per action recorded in `state_dir`, and `restart`, the restart from a new pinned copy that waits for them, `{sha, since, running}`, or `null` |
+| `prs` | the open devloop PRs, by number |
+| `issues` | the issues in progress without a PR yet, `{number, state}`, `state` `working` |
+| `queue` | the ready issues, in start order ([guide](guide.md#start-order-of-ready-issues)) |
+| `escalations` | the issues and PRs in `agent:needs-operator` (under both its names) or `agent:needs-supervisor` |
+| `capacity` | `open_prs` of `max_open_prs`, `parked_prs` of `max_parked_prs`, with the temporary limits in force |
+| `next` | the next actions, `{kind, number, reason}`, as `devloop status` lists them |
+| `diagnostics` | what could not be read without failing the command, `{code, message}` |
+
+- An action: `state` (`running`, `stalled`, or `interrupted` when no live dispatcher holds the
+  lock), `kind`, `number`, `agent`, `fallback_model`, `started_at`, and `stalled_since` and
+  `stalled_command` of a stalled one.
+- A PR: `number`, `issue`, `title`, `head_sha`, `labels` (its `agent:*` labels, sorted),
+  `rounds` (`counted` against `limit`, `max_review_rounds` plus the `granted` rounds, and
+  `not_counted`, as in the text), `ci` (`pass`, `fail`, `pending`, `none`), `merge_state`
+  (`clean`, `conflict`, `unknown`) and `parked` (it counts against `max_parked_prs`).
+- A ready issue: `position`, `number`, `title`, `priority` (`high`, `normal`, `low`),
+  `ready_at` and `labeled_by` (the latest `agent:ready`), `blocked_by` and `cycle` (references
+  `#N` or `owner/name#N`), `blocks` and `orphans` (numbers), and `dropped`, the prerequisites
+  closed without being completed, `{ref, reason}`.
+- An escalation: `item` (`issue` or `pr`), `number`, `to` (`operator` or `supervisor`, from its
+  label), `class`, `critical`, `known_class` (a class of the
+  [contract](#escalation-classes-as-a-contract)), `technical` (one of `CONTROL_PLANE_CLASSES`),
+  `origin_class` (the class the supervisor had, for a `supervisor_escalated` or
+  `supervisor_refused`), `record` (`notice`, `policy` or `preflight`: the record that put the
+  item there, read as the dispatcher reads it to answer a command there) and its `event`, and
+  the state of resumption it recorded: `step`, `resume` (the label a PR resumes from) and `head`.
+- The codes of the diagnostics: `activity_unreadable` (the record of the actions) and
+  `escalation_unreadable` (the thread of an escalated item: its fields are `null`).
+
+**Values.** The codes (labels, classes, states, kinds of action) are devloop's, never
+translated, whatever the `language` of the project. A value devloop does not have is `null`,
+never an empty string nor a missing key: a class that no record gives, an action without its
+agent yet. The absence of elements is an empty list, never `null`. `critical` is never `null`:
+an escalation without a class is critical, as for the dispatcher.
+
+**Errors.** With exit code 0, stdout holds exactly one object. When the reading fails (an
+invalid configuration, GitHub or git that cannot be read for the snapshot), stdout stays
+empty, the message goes on stderr and the exit code is 1. A part that can be missing without
+the rest (the record of the actions, the thread of an escalation) is a diagnostic instead.
+
+**Compatibility.** Within one `schema_version`, a change only adds: new keys, new codes of a
+diagnostic, new states or values of a code. A reader ignores the keys it does not know and
+treats a code it does not know as unknown, not as an error. Removing or renaming a key,
+changing its type or its meaning, or turning a list into `null`, raises `schema_version`, and
+is a change of ADR 0013. The parity with the text of `devloop status` (caps and their raises,
+temporary measures, budget, pins, choices of the agents, the remaining diagnostics) comes in a
+later version of the same schema (#998), with only added keys.
+
+### Escalation classes as a contract
+
+The classes of escalation are part of the interface of the control plane (ADR 0013,
+«Interfaccia stabile», #956): their codes and their severity are those of the
+[table of the guide](guide.md#escalations-to-the-supervisor), of `NON_CRITICAL` and `CRITICAL`
+in `devloop/supervision.py`; any other class, or none, is critical.
+`tests/test_devloop_status_json.py` checks that the table and the code list the same classes,
+with the same severity.
+
+- **Technical classes.** The commands of the control plane apply only to `CONTROL_PLANE_CLASSES`
+  ([The control plane app](#the-control-plane-app)): `tool_failure`, `sync_failed`,
+  `push_failed`, `ci_infrastructure`, `failure` and `inconsistent`; `technical` in the JSON.
+- **The fields an escalation records**, in the `notice` marker of its comment
+  ([Escalations to the supervisor](guide.md#escalations-to-the-supervisor)): `class`,
+  `critical`, `to` (`operator` or `supervisor`) and, for a step a retry can run again, `step`
+  (`preflight`, `implement`, `review`, `fix`, `sync`), `key` (the input it ran on) and, on a
+  PR, `resume`, the label it resumes from (`agent:review` or `agent:changes`); a `round_limit`
+  records the `head` and the `resume` of its PR. devloop chooses the state of resumption from
+  these fields, never from the command; #956 documents and tests them, without changing their
+  meaning.
+- **Compatibility.** A new class may be added, with its severity in the table; an unknown class
+  is critical for every reader. Removing or renaming a class, or changing its severity or the
+  meaning of a field, is a change of ADR 0013.
+
 ### The permissions of the role apps
 
 `python3 -m devloop apps` does not list the app of the supervisor, whose key devloop never
