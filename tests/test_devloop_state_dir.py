@@ -27,7 +27,7 @@ OLD = re.compile(r"\.ssdlc/devloop|'\.ssdlc'\)?\s*/\s*'devloop'")
 # The history of the decision, where the value of before stays as it was: the ADRs, the guide of
 # the steps on the host (its sections of before #563, and the one of #563 that moves it), and the
 # tests of those sections of the guide.
-HISTORY = ('docs/adr/', 'ops/host/migrate.md', 'tests/test_ops.py')
+HISTORY = ('docs/adr/', 'ops/host/migrate.md', 'tests/test_ops_migrate_guides.py')
 # Elsewhere a line may name the value of before only as such: with #563 within this many lines.
 NEAR = 4
 
