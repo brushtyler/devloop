@@ -431,9 +431,13 @@ class ParityTests(StatusCase):
     read from the same fixture, offline."""
 
     def fixture(self, queue=None):
+        quota = (('model', 'unmetered_quota'), ('reason', 'the turn caps bound it'))
+        reserve = (('model', 'reserve_per_invocation'), ('reason', 'a reserve per turn'),
+                   ('metered_usd', 0.25), ('cli_estimate_usd', 0.5))
         policy = BudgetPolicy(enabled=True, turns=10, wall_seconds=86400, metered_usd=1.0,
-                              cli_estimate_usd=5.0, role_turns=(('implement', 3),),
-                              phase_turns=(('implementation', 10),))
+                              cli_estimate_usd=5.0, role_turns=(('implement', 3), ('review', 3)),
+                              phase_turns=(('implementation', 10),),
+                              usage=(('claude', reserve), ('codex', quota)))
         delegations = dataclasses.replace(
             CFG.delegations, max_merges_per_day=CFG.delegations.max_merges_per_day + 2,
             max_merges_per_day_until=FAR)
@@ -441,10 +445,30 @@ class ParityTests(StatusCase):
         d = self.make(queue if queue is not None
                       else {7: ({'agent:working'}, []), 9: ({'agent:working'}, [])},
                       cfg=self.cfg)
-        journal = TurnJournal(self.state)
+        # The clock of the journal is fixed: the text and the JSON read the budget at the same
+        # instant, an hour after the first booking of the story of #7.
+        clock = [NOW - 3600]
+        journal = TurnJournal(self.state, clock=lambda: clock[0])
         journal.story(CFG.repo, 7, 'h1')
+        self.book(journal, policy, 'implement', 'claude', usage=1.5)  # consumed, attested
+        self.book(journal, policy, 'review', 'codex', usage=None)  # consumed, not attested
+        self.book(journal, policy, 'review', 'claude')  # no outcome: reserved, its dollars too
+        clock[0] = NOW
         d.ledger = SimpleNamespace(journal=journal)
         return d
+
+    def book(self, journal, policy, kind, agent, **outcome):
+        """A turn of ``kind`` of ``agent`` on #7 booked in the budget; ``usage``, the dollars
+        its CLI estimated (None: none), records its outcome, without it the turn has none."""
+        candidate = self.cfg.agent(agent)
+        turn = journal.intent(7, issue=7, repo=CFG.repo, kind=kind, agent=agent,
+                              model=candidate.model, label='l',
+                              reserve=lambda j: budget.reserve(policy, j, repo=CFG.repo,
+                                                               issue=7, kind=kind,
+                                                               agent=candidate))
+        if outcome:
+            journal.outcome(turn, 'returned', usage={'metered_usd': None,
+                                                     'cli_estimate_usd': outcome['usage']})
 
     def pinner(self, d, drift=None, error=None):
         def read(branch, touches, copy=None):
@@ -470,6 +494,12 @@ class ParityTests(StatusCase):
             what='[pin] auto = false', undo='[pin] auto = true')
         measures.Registry(self.state, clock=lambda: NOW).add(
             'pin-check', by='operator', what='a check by hand', until='pr-merged:#55')
+        measures.Registry(self.state, clock=lambda: NOW).add(
+            'pin-done', by='operator', what='another check by hand', until='pr-merged:#56')
+        # #55 still open, #56 merged: one end not met yet, one met.
+        states, read = {55: 'OPEN', 56: 'MERGED'}, d.gh.pr_state
+        d.gh.pr_state = lambda number: ({'state': states[number]} if number in states
+                                        else read(number))
 
     def text(self, d):
         import devloop.__main__ as cli
@@ -535,7 +565,8 @@ class ParityTests(StatusCase):
                                f'{model["reason"]})')
         # The measures: one by hand, one with an end devloop verifies, the raise of a cap.
         found = {m['key']: m for m in data['measures']}
-        self.assertEqual(set(found), {'pin-auto', 'pin-check', 'raise:max_merges_per_day'})
+        self.assertEqual(set(found), {'pin-auto', 'pin-check', 'pin-done',
+                                      'raise:max_merges_per_day'})
         for m in data['measures']:
             self.assertEqual(set(m), MEASURE_KEYS)
             [line] = [t for t in sections['measures'] if t.startswith(f'measure {m["key"]}: ')]
@@ -557,19 +588,50 @@ class ParityTests(StatusCase):
                           manual['in_force']),
                          (None, 'a test of the auto-pin', '2099-01-01', False, None, None,
                           True, None))
-        check = found['pin-check']
-        self.assertEqual(set(check['condition']), CONDITION_KEYS)
-        self.assertEqual((check['reason'], check['condition']['kind'],
-                          check['condition']['number']), (None, 'pr-merged', 55))
-        self.assertIn(check['condition']['state'], ('met', 'waiting', 'closed', 'unverified'))
+        # The ends devloop verifies: the state of each, that of its PR in the fixture, is the
+        # one its line shows.
+        shown = {'met': ': met: a notice to the operator, nothing is undone)',
+                 'waiting': ': not met yet)'}
+        for key, number, state in (('pin-check', 55, 'waiting'), ('pin-done', 56, 'met')):
+            check = found[key]
+            self.assertEqual(set(check['condition']), CONDITION_KEYS)
+            self.assertEqual((check['reason'], check['past'], check['condition']),
+                             (None, False, {'kind': 'pr-merged', 'number': number,
+                                            'state': state, 'note': None}), key)
+            [line] = [t for t in sections['measures'] if t.startswith(f'measure {key}: ')]
+            self.assertIn(f'#{number}{shown[check["condition"]["state"]]}', line)
         # The budget: the story of #7, and #9 of no story.
         self.assertEqual(set(data['budget']), BUDGET_KEYS)
         self.assertTrue(data['budget']['enabled'])
         [line], [story] = sections['budget.stories'], data['budget']['stories']
         self.assertEqual(set(story), STORY_KEYS)
-        self.assertEqual((story['issue'], story['turns']['cap'], story['extension']),
-                         (7, 10, None))
-        self.assertTrue(line.startswith(f'budget {story["story"]} (radice #7, al '), line)
+        # Every value, against the fixture: two turns with an outcome (one with the dollars of
+        # its CLI, one without), one booked without outcome, with the reserve of claude; an
+        # hour of the day of the story gone.
+        self.assertEqual(dict(story, story=None), {
+            'story': None, 'issue': 7, 'at': '2026-12-09T12:00:00Z',
+            'turns': {'consumed': 2, 'reserved': 1, 'cap': 10, 'available': 7},
+            'roles': {'implement': {'consumed': 1, 'reserved': 0, 'cap': 3, 'available': 2},
+                      'review': {'consumed': 1, 'reserved': 1, 'cap': 3, 'available': 1}},
+            'phases': {'implementation': {'consumed': 2, 'reserved': 1, 'cap': 10,
+                                          'available': 7}},
+            'usd': {'metered_usd': {'consumed': None, 'unattested': 3, 'uncovered': 1,
+                                    'reserved': 0.5, 'cap': 1.0, 'available': None},
+                    'cli_estimate_usd': {'consumed': 1.5, 'unattested': 2, 'uncovered': 1,
+                                         'reserved': 0.5, 'cap': 5.0, 'available': None}},
+            'time': {'started_at': '2026-12-09T11:00:00Z', 'deadline_at': '2026-12-10T11:00:00Z',
+                     'cap': 86400, 'consumed': 3600, 'available': 82800},
+            'extension': None})
+        # And the line of the text says the same, value by value.
+        self.assertEqual(line, f'budget {story["story"]} (radice #7, al {story["at"]}): '
+                               f'{budget.describe(story, "Italian")}')
+        for value in ('`implement` 1 di 3 (consumati 1, prenotati 0, disponibili 2)',
+                      '`review` 2 di 3 (consumati 1, prenotati 1, disponibili 1)',
+                      '`metered_usd` consumati non attestato (turni senza valore attestato: 3), '
+                      'prenotati 0.50 USD, disponibili non attestato di 1.00 USD',
+                      '`cli_estimate_usd` consumati almeno 1.50 USD',
+                      'tempo trascorso 3600 s di 86400 s, disponibili 82800 s'):
+            self.assertIn(value, line)
         self.assertEqual(data['budget']['no_story'], [9])
         self.assertEqual(sections['budget.no_story'],
                          [f'budget #9: {budget.no_story(9, "Italian")}'])
