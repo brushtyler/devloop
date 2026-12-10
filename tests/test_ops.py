@@ -5978,7 +5978,7 @@ exec {shlex.quote(STAT)} "$@"''')
                 done = self.devloop('pause')
                 self.assertEqual(done.returncode, 2)
                 self.assertIn('devono avere lo sticky bit (3770), o un ruolo toglierebbe la pausa: '
-                              'rieseguire setup-supervisor.sh e setup-coordinator.sh '
+                              'rieseguire setup-supervisor.sh '
                               '(ops/host/migrate.md, "La pausa dell\'operatore (#685)")',
                               done.stderr)
                 self.assertFalse(pause.exists())
@@ -6151,11 +6151,12 @@ exec {shlex.quote(STAT)} "$@"''')
         done = self.devloop('maintenance', 'start', self.SECTIONS)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('devloop: il supervisor non aspetta ancora in manutenzione\n', done.stdout)
-        self.assertIn('devloop: il coordinator non aspetta ancora in manutenzione\n', done.stdout)
-        self.assertIn('devloop: aspetto al più 2s che supervisor coordinator confermino '
+        self.assertIn('devloop: aspetto al più 2s che supervisor confermino '
                       '(MAINTENANCE_ACK_TIMEOUT)\n', done.stdout)
-        unconfirmed = ('non hanno confermato entro 2s di aspettare in manutenzione: supervisor '
-                       'coordinator; la manutenzione prosegue comunque')
+        unconfirmed = ('non hanno confermato entro 2s di aspettare in manutenzione: supervisor; '
+                       'la manutenzione prosegue comunque')
+        # #992: the retired coordinator is neither awaited nor named.
+        self.assertNotIn('coordinator', done.stdout)
         self.assertIn(unconfirmed, done.stdout)
         # The log of the system says it too.
         self.assertIn(unconfirmed, (self.tmp / 'logger').read_text())
@@ -6164,15 +6165,12 @@ exec {shlex.quote(STAT)} "$@"''')
 
     def test_maintenance_start_waits_for_the_ok_of_the_roles(self):
         self.maintained_project(ack='30')
-        # The supervisor already waits in maintenance: its state and its lock.
-        (self.rest / 'supervisor').write_text(f'{int(time.time()) + 5} manutenzione\n')
-        self.hold_lock('supervisor')
-        # A state of before the maintenance is no ok; the coordinator confirms while start waits.
-        (self.rest / 'coordinator').write_text('1 manutenzione\n')
+        # A state of before the maintenance is no ok; the supervisor confirms while start waits.
+        (self.rest / 'supervisor').write_text('1 manutenzione\n')
 
         def confirm():
-            (self.rest / 'coordinator').write_text(f'{int(time.time())} manutenzione\n')
-            self.hold_lock('coordinator')
+            (self.rest / 'supervisor').write_text(f'{int(time.time())} manutenzione\n')
+            self.hold_lock('supervisor')
         timer = threading.Timer(1.5, confirm)
         timer.start()
         self.addCleanup(timer.cancel)
@@ -6180,10 +6178,27 @@ exec {shlex.quote(STAT)} "$@"''')
         done = self.devloop('maintenance', 'start', self.SECTIONS)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLess(time.time() - started, 25)
-        self.assertIn('devloop: il supervisor aspetta già in manutenzione\n', done.stdout)
-        self.assertIn('devloop: il coordinator non aspetta ancora in manutenzione\n', done.stdout)
-        self.assertIn('devloop: il coordinator aspetta in manutenzione\n', done.stdout)
+        self.assertIn('devloop: il supervisor non aspetta ancora in manutenzione\n', done.stdout)
+        self.assertIn('devloop: il supervisor aspetta in manutenzione\n', done.stdout)
         self.assertIn('devloop: tutti i ruoli aspettano in manutenzione\n', done.stdout)
+        # #992: the coordinator is retired: start does not wait for it, which never confirms.
+        self.assertNotIn('coordinator', done.stdout)
+
+    def test_maintenance_start_with_the_supervisor_waiting_does_not_wait(self):
+        # The supervisor already waits in maintenance, its state and its lock: start goes on at
+        # once, with a long MAINTENANCE_ACK_TIMEOUT, and no wait for the retired coordinator
+        # (#992), whose old state is still in rest/.
+        self.maintained_project(ack='30')
+        (self.rest / 'supervisor').write_text(f'{int(time.time()) + 5} manutenzione\n')
+        self.hold_lock('supervisor')
+        (self.rest / 'coordinator').write_text('1 riposo\n')
+        started = time.time()
+        done = self.devloop('maintenance', 'start', self.SECTIONS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertLess(time.time() - started, 10)
+        self.assertIn('devloop: il supervisor aspetta già in manutenzione\n', done.stdout)
+        self.assertIn('devloop: tutti i ruoli aspettano in manutenzione\n', done.stdout)
+        self.assertNotIn('coordinator', done.stdout)
 
     def test_maintenance_start_waits_for_a_pin_in_progress(self):
         # A pin that holds the lock of the pins passed its check before the maintenance: start
@@ -6738,7 +6753,7 @@ fi
         (self.rest / role).write_text(f'{int(time.time()) + 5} pausa\n')
         self.hold_lock(role)
 
-    def roles_off_of_root(self, roles='supervisor coordinator'):
+    def roles_off_of_root(self, roles='supervisor'):
         """The pause and the roles off of root, as pause --roles-off leaves them."""
         start = int(time.time()) - 600
         (self.rest / 'pause').write_text(f'{start} pausa\n')
@@ -6749,61 +6764,60 @@ fi
     def test_pause_roles_off_waits_for_the_pause_of_the_roles_then_closes_their_sessions(self):
         self.roles_project()
         supervisor = self.open_session('supervisor')
+        # #992: a session of the retired coordinator left on the host is not the command's: it
+        # neither waits for it nor closes it.
         coordinator = self.open_session('coordinator')
         # The session of the same user for another project stays.
         other = self.open_session('supervisor', name='gadget')
-        self.confirm('supervisor')
-        timer = threading.Timer(1.5, self.confirm, ('coordinator',))
+        timer = threading.Timer(1.5, self.confirm, ('supervisor',))
         timer.start()
         self.addCleanup(timer.cancel)
         before = int(time.time())
         done = self.devloop('--project', 'widget', 'pause', '--roles-off')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # The pause, the service stopped, the ok of the roles, then the sessions closed, and
+        # The pause, the service stopped, the ok of the supervisor, then its session closed, and
         # only then the state.
         self.assertEqual(self.mutating_calls(), [
             'systemctl stop devloop@widget (paused, roles on)',
-            'kill-session supervisor-set =devloop-supervisor-widget',
-            'kill-session coordinator-set =devloop-coordinator-widget'])
+            'kill-session supervisor-set =devloop-supervisor-widget'])
         off = self.rest / 'roles-off'
         start, word, *roles = off.read_text().split()
         self.assertLessEqual(before, int(start))
-        self.assertEqual((word, roles), ('ruoli-spenti', ['supervisor', 'coordinator']))
+        self.assertEqual((word, roles), ('ruoli-spenti', ['supervisor']))
         self.assertEqual(stat.S_IMODE(off.stat().st_mode), 0o644)
         self.assertFalse(supervisor.exists())
-        self.assertFalse(coordinator.exists())
+        self.assertTrue(coordinator.exists())
         self.assertTrue(other.exists())
-        self.assertIn('devloop: aspetto al più 300s che coordinator confermino la pausa',
+        self.assertIn('devloop: aspetto al più 300s che supervisor confermino la pausa',
                       done.stdout)
-        self.assertIn('devloop: il coordinator aspetta in pausa\n', done.stdout)
+        self.assertIn('devloop: il supervisor aspetta in pausa\n', done.stdout)
         self.assertIn('devloop: sessione devloop-supervisor-widget di supervisor-set chiusa\n',
                       done.stdout)
         self.assertIn("devloop: ruoli del progetto widget spenti per ordine dell'operatore dal ",
                       done.stdout)
-        self.assertIn('(sessioni chiuse: supervisor coordinator)\n', done.stdout)
+        self.assertIn('(sessioni chiuse: supervisor)\n', done.stdout)
         self.assertIn('devloop: devloop@widget fermo e i ruoli spenti; per riprendere: devloop '
                       '--project widget resume, che riavvia le sessioni\n', done.stdout)
+        self.assertNotIn('coordinator', done.stdout + done.stderr)
         # No temporary file left.
         self.assertEqual(sorted(p.name for p in self.rest.iterdir()),
-                         ['coordinator', 'coordinator.lock', 'pause', 'roles-off', 'supervisor',
-                          'supervisor.lock'])
+                         ['pause', 'roles-off', 'supervisor', 'supervisor.lock'])
 
     def test_pause_roles_off_without_the_ok_of_a_role_closes_no_session(self):
         self.roles_project(wait=1)
-        sessions = [self.open_session('supervisor'), self.open_session('coordinator')]
-        self.confirm('supervisor')
+        session = self.open_session('supervisor')
         # A wait in pause of before the pause is no ok.
-        (self.rest / 'coordinator').write_text('1 pausa\n')
+        (self.rest / 'supervisor').write_text('1 pausa\n')
         done = self.devloop('pause', '--roles-off')
         self.assertEqual(done.returncode, 2, done.stdout)
-        self.assertIn('devloop: il coordinator non ha confermato la pausa: entrarci con sudo -u '
-                      'coordinator-set -H tmux attach -t devloop-coordinator-widget\n', done.stderr)
-        self.assertIn('non hanno confermato la pausa entro 1s: coordinator; nessuna sessione '
+        self.assertIn('devloop: il supervisor non ha confermato la pausa: entrarci con sudo -u '
+                      'supervisor-set -H tmux attach -t devloop-supervisor-widget\n', done.stderr)
+        self.assertIn('non hanno confermato la pausa entro 1s: supervisor; nessuna sessione '
                       'chiusa: il progetto widget resta in pausa con i ruoli accesi. Ripetere '
                       'devloop --project widget pause --roles-off', done.stderr)
         # No forced close: the pause stays, without the state.
         self.assertEqual(self.mutating_calls(), ['systemctl stop devloop@widget (paused, roles on)'])
-        self.assertTrue(all(session.exists() for session in sessions))
+        self.assertTrue(session.exists())
         self.assertTrue((self.rest / 'pause').exists())
         self.assertFalse((self.rest / 'roles-off').exists())
 
@@ -6836,108 +6850,82 @@ fi
         self.assertTrue((self.rest / 'pause').exists())
 
     def test_a_close_not_ended_keeps_the_sessions_already_closed_for_the_retry_and_resume(self):
-        # R1-1: the supervisor closed, the coordinator's session does not close. The record of
-        # root keeps both: the retry closes the coordinator and writes both as off, and resume
-        # starts both again.
+        # R1-1: the supervisor's session does not close. The record of root keeps it: the retry
+        # closes it and writes it as off, and resume starts it again.
         self.roles_project()
-        supervisor = self.open_session('supervisor')
-        coordinator = self.open_session('coordinator', stuck=True)
+        supervisor = self.open_session('supervisor', stuck=True)
         self.confirm('supervisor')
-        self.confirm('coordinator')
         off = self.rest / 'roles-off'
         done = self.devloop('pause', '--roles-off')
         self.assertEqual(done.returncode, 2, done.stdout)
-        self.assertIn('la sessione devloop-coordinator-widget di coordinator-set non si è chiusa',
+        self.assertIn('la sessione devloop-supervisor-widget di supervisor-set non si è chiusa',
                       done.stderr)
         self.assertIn(f'(il registro {off} tiene le sessioni già chiuse, che anche resume '
                       'riavvia)', done.stderr)
-        self.assertFalse(supervisor.exists())
-        self.assertTrue(coordinator.exists())
+        self.assertTrue(supervisor.exists())
         start, word, *roles = off.read_text().split()
-        self.assertEqual((word, roles), ('ruoli-in-chiusura', ['supervisor', 'coordinator']))
+        self.assertEqual((word, roles), ('ruoli-in-chiusura', ['supervisor']))
         self.as_root(self.rest / 'pause', off)
-        # The retry, once the session closes: both in the state, with the start of the record.
-        (self.sessions / 'coordinator-set/devloop-coordinator-widget.stuck').unlink()
+        # The retry, once the session closes: in the state, with the start of the record.
+        (self.sessions / 'supervisor-set/devloop-supervisor-widget.stuck').unlink()
         self.calls.unlink()
         done = self.devloop('pause', '--roles-off')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('devloop: una chiusura dei ruoli del progetto widget non è finita', done.stdout)
-        self.assertIn('nessuna sessione devloop-supervisor-widget di supervisor-set: il '
-                      'supervisor è già spento', done.stdout)
-        self.assertEqual(off.read_text().split(),
-                         [start, 'ruoli-spenti', 'supervisor', 'coordinator'])
-        self.assertFalse(coordinator.exists())
+        self.assertEqual(off.read_text().split(), [start, 'ruoli-spenti', 'supervisor'])
+        self.assertFalse(supervisor.exists())
         self.as_root(self.rest / 'pause', off)
         self.calls.unlink()
         done = self.devloop('resume', SUDO_UID=str(os.getuid()))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.mutating_calls(), [
             f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
-            f'start-role --params {self.copy}/params.env coordinator (paused, roles off)',
             'systemctl start devloop@widget (running, roles on)'])
-        # resume after the failure, without the retry: the closed session starts again, the open
-        # one stays, and the record goes.
-        off.write_text(f'{start} ruoli-in-chiusura supervisor coordinator\n')
+        # resume after the failure, without the retry: the closed session starts again, and the
+        # record goes.
+        off.write_text(f'{start} ruoli-in-chiusura supervisor\n')
         (self.rest / 'pause').write_text(f'{start} pausa\n')
         self.as_root(self.rest / 'pause', off)
-        self.open_session('coordinator')
         self.calls.unlink()
         done = self.devloop('resume', SUDO_UID=str(os.getuid()))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('riavvio le sessioni chiuse', done.stdout)
-        self.assertIn('la sessione devloop-coordinator-widget del coordinator è già aperta',
-                      done.stdout)
         self.assertEqual(self.mutating_calls(), [
             f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
             'systemctl start devloop@widget (running, roles on)'])
         self.assertFalse(off.exists())
 
-    def test_a_role_woken_while_the_other_is_awaited_is_not_closed(self):
-        # R1-2: the supervisor confirms, then the sentinel wakes it (role-wait.sh removes its
-        # state) while the command waits for the coordinator. Its session is not closed until it
-        # waits in pause again.
-        self.roles_project(wait=3)
-        supervisor = self.open_session('supervisor')
+    def test_a_record_of_before_992_with_the_coordinator_serves_only_the_supervisor(self):
+        # #992: a record or a state of the roles off written before, which names the retired
+        # coordinator too, still holds; the retry writes the supervisor alone, without touching a
+        # session of the coordinator left on the host, and resume starts only the supervisor.
+        self.roles_project()
+        start = int(time.time()) - 600
+        off = self.rest / 'roles-off'
+        off.write_text(f'{start} ruoli-in-chiusura supervisor coordinator\n')
+        (self.rest / 'pause').write_text(f'{start} pausa\n')
+        self.as_root(self.rest / 'pause', off)
         coordinator = self.open_session('coordinator')
-        self.confirm('supervisor')
-        for delay, action in ((0.5, (self.rest / 'supervisor').unlink),
-                              (1.5, lambda: self.confirm('coordinator'))):
-            timer = threading.Timer(delay, action)
-            timer.start()
-            self.addCleanup(timer.cancel)
-        done = self.devloop('pause', '--roles-off')
-        self.assertEqual(done.returncode, 2, done.stdout)
-        self.assertIn('devloop: il supervisor non ha confermato la pausa', done.stderr)
-        self.assertIn('nessuna sessione chiusa', done.stderr)
-        self.assertEqual(self.mutating_calls(), ['systemctl stop devloop@widget (paused, roles on)'])
-        self.assertTrue(supervisor.exists())
-        self.assertTrue(coordinator.exists())
-        self.assertFalse((self.rest / 'roles-off').exists())
-        # Back in pause before the end of the wait: both closed.
-        self.calls.unlink()
-        self.as_root(self.rest / 'pause')
-        (self.rest / 'coordinator').unlink()
-        text = self.command.read_text()
-        self.command.write_text(text.replace('\nROLES_OFF_WAIT=3\n', '\nROLES_OFF_WAIT=10\n'))
-        self.confirm('supervisor')
-        timers = ((0.5, (self.rest / 'supervisor').unlink),
-                  (1.5, lambda: self.confirm('coordinator')),
-                  (2.5, lambda: (self.rest / 'supervisor').write_text(
-                      f'{int(time.time()) + 5} pausa\n')))
-        for delay, action in timers:
-            timer = threading.Timer(delay, action)
-            timer.start()
-            self.addCleanup(timer.cancel)
-        before = time.time()
         done = self.devloop('pause', '--roles-off')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertGreaterEqual(time.time() - before, 2.5)
-        self.assertEqual(self.mutating_calls(), [
-            'systemctl stop devloop@widget (paused, roles on)',
-            'kill-session supervisor-set =devloop-supervisor-widget',
-            'kill-session coordinator-set =devloop-coordinator-widget'])
-        self.assertEqual((self.rest / 'roles-off').read_text().split()[1:],
-                         ['ruoli-spenti', 'supervisor', 'coordinator'])
+        self.assertIn('devloop: una chiusura dei ruoli del progetto widget non è finita', done.stdout)
+        self.assertEqual(off.read_text().split(), [str(start), 'ruoli-spenti', 'supervisor'])
+        self.assertTrue(coordinator.exists())
+        self.assertNotIn('kill-session', ' '.join(self.mutating_calls()))
+        for record in ('ruoli-spenti supervisor coordinator', 'ruoli-in-chiusura coordinator'):
+            with self.subTest(record=record):
+                off.write_text(f'{start} {record}\n')
+                (self.rest / 'pause').write_text(f'{start} pausa\n')
+                self.as_root(self.rest / 'pause', off)
+                self.calls.unlink(missing_ok=True)
+                done = self.devloop('resume', SUDO_UID=str(os.getuid()))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                starts = ([f'start-role --params {self.copy}/params.env supervisor '
+                           '(paused, roles off)'] if 'supervisor' in record else [])
+                self.assertEqual(self.mutating_calls(),
+                                 starts + ['systemctl start devloop@widget (running, roles on)'])
+                self.assertFalse(off.exists())
+                self.assertFalse((self.rest / 'pause').exists())
 
     def test_pause_roles_off_needs_the_users_of_the_roles(self):
         # A file of the project written before #748: pause --roles-off stops before the pause.
@@ -6993,14 +6981,13 @@ fi
         # A session already open does not start again.
         self.calls.unlink()
         self.roles_off_of_root()
-        self.open_session('coordinator')
+        self.open_session('supervisor')
         done = self.devloop('resume', SUDO_UID=str(os.getuid()))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('devloop: la sessione devloop-coordinator-widget del coordinator è già '
+        self.assertIn('devloop: la sessione devloop-supervisor-widget del supervisor è già '
                       'aperta: non la riavvio\n', done.stdout)
-        self.assertEqual(self.mutating_calls(), [
-            f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
-            'systemctl start devloop@widget (running, roles on)'])
+        self.assertEqual(self.mutating_calls(),
+                         ['systemctl start devloop@widget (running, roles on)'])
 
     def test_resume_of_a_pause_without_the_roles_off_of_root_starts_no_session(self):
         self.roles_project()
@@ -7028,20 +7015,19 @@ fi
     def test_resume_says_how_to_start_again_a_role_that_does_not_start(self):
         self.roles_project()
         self.roles_off_of_root()
-        (self.failing / 'coordinator').touch()
+        (self.failing / 'supervisor').touch()
         done = self.devloop('resume', SUDO_UID=str(os.getuid()))
         self.assertEqual(done.returncode, 2, done.stdout)
         # The resume ends all the same: the state and the pause go, the service starts.
         self.assertEqual(self.mutating_calls(), [
             f'start-role --params {self.copy}/params.env supervisor (paused, roles off)',
-            f'start-role --params {self.copy}/params.env coordinator (paused, roles off)',
             'systemctl start devloop@widget (running, roles on)'])
         self.assertFalse((self.rest / 'roles-off').exists())
         self.assertFalse((self.rest / 'pause').exists())
-        self.assertIn('devloop: le sessioni di coordinator non sono ripartite: la pausa è tolta, '
+        self.assertIn('devloop: le sessioni di supervisor non sono ripartite: la pausa è tolta, '
                       'avviarle a mano (il watchdog dei ruoli le segnala finché non ripartono):\n'
                       f'  sudo bash {self.checkout}/ops/host/start-role.sh --params '
-                      f'{self.copy}/params.env coordinator\n', done.stderr)
+                      f'{self.copy}/params.env supervisor\n', done.stderr)
 
     def test_resume_runs_start_role_only_from_a_checkout_of_root_or_of_the_operator(self):
         if os.getuid() == 0:
@@ -7121,6 +7107,8 @@ fi
         app_id = 1234567
         slug = "brushtyler-devloop-coordinator"
         ''')
+    # The tables of the retired coordinator stop devloop (#938), but devloop role neither reads
+    # nor changes them (#992): they stay in the overlay of the tests to show it.
     # What a session must never print: the value of a credential of a role (#753).
     SECRET = 'sk-ant-oat01-SECRET-753'
 
@@ -7131,7 +7119,6 @@ fi
         - ``start-role.sh`` of the checkout: with ``--check`` it fails for the CLIs in
           ``self.failing/check-<cli>``, saying the step; a start fails for the roles in
           ``self.failing``, else opens the session of the role and writes its first beat;
-        - ``mailbox.sh`` of the checkout: list, done and send on the boxes;
         - ``sudo … tmux`` on ``self.sessions/<user>/<session>``, whose content is the pids of its
           panes; ``ps`` on ``self.procs/<user>`` ("pid ppid args"), ``kill`` removes the pids it
           signals, but with SIGSTOP and SIGCONT, and with SIGSTOP runs ``self.tmp/on-stop`` if
@@ -7145,7 +7132,7 @@ fi
         for real in ('chown', 'setfacl', 'mkdir'):
             (self.bin / real).unlink()
         self.box = self.rest.parent
-        for sub in ('heartbeat', 'to-supervisor/done', 'to-coordinator/done', 'to-operator/done'):
+        for sub in ('heartbeat', 'to-supervisor/done', 'to-operator/done'):
             (self.box / sub).mkdir(parents=True)
         self.state_dir = self.tmp / 'clones' / name / '.devloop'
         self.state_dir.mkdir()
@@ -7157,7 +7144,6 @@ fi
         self.journal = self.tmp / 'journal'
         self.action = self.tmp / 'action'
         suffix = '' if name == '_default' else f'-{name}'
-        users = {'supervisor': 'supervisor-set', 'coordinator': 'coordinator-set'}
         host = self.checkout / 'ops/host'
         q = shlex.quote
         (host / 'start-role.sh').write_text(f'''#!/bin/bash
@@ -7176,8 +7162,7 @@ if [ "$check" = 1 ]; then
 fi
 [ ! -e {q(str(self.failing))}/"$role" ] || exit 1
 case $role in
-    supervisor) user={users["supervisor"]} ;;
-    coordinator) user={users["coordinator"]} ;;
+    supervisor) user=supervisor-set ;;
     host) user=$SUDO_USER ;;
 esac
 mkdir -p {q(str(self.sessions))}/"$user"
@@ -7185,21 +7170,7 @@ mkdir -p {q(str(self.sessions))}/"$user"
 [ "$role" = host ] || echo "$(date +%s) 300" > {q(str(self.box))}/heartbeat/"$role"
 echo "Sessione avviata"
 ''')
-        (host / 'mailbox.sh').write_text(f'''#!/bin/bash
-shift 2
-command=$1 box=$3
-echo "mailbox $*" >> "$OPS_TEST_CALLS"
-dir={q(str(self.box))}/to-$box
-case $command in
-    list)
-        found=$(ls "$dir" | grep '\\.txt$') || {{ echo "nessun messaggio da leggere in to-$box/"; exit 0; }}
-        for id in $found; do echo "$id  proprietario x  2026-12-01T10:00:00Z"; done ;;
-    done) mv "$dir/$4" "$dir/done/$4" ;;
-    send) id=$(date +%s%N)-root.txt; cat > "$dir/$id"; echo "$id" ;;
-esac
-''')
-        for script in ('start-role.sh', 'mailbox.sh'):
-            (host / script).chmod(0o755)
+        (host / 'start-role.sh').chmod(0o755)
         self.shim('sudo', f'''if [ "$1" = -u ] && [ "$3" = -H ] && [ "$4" = -- ] && [ "$5" = tmux ]; then
     d={q(str(self.sessions))}/"$2"
     case "$6" in
@@ -7291,16 +7262,17 @@ esac''')
             f'start-role --params {self.copy}/params.env --check --cli codex supervisor'])
         # agy is not admitted for the roles, and the internal roles are not the command's.
         for args, why in (
-                (('switch', 'coordinator', '--cli', 'agy', '--model', 'gemini-4'),
-                 'agy non è ammessa per il coordinator finché non è provata'),
+                (('switch', 'supervisor', '--cli', 'agy', '--model', 'gemini-4'),
+                 'agy non è ammessa per il supervisor finché non è provata'),
                 (('switch', 'implementer', '--cli', 'codex', '--model', 'x'),
                  "role: argomento sconosciuto: 'implementer'"),
                 (('switch', 'supervisor', '--cli', 'codex'), 'role switch vuole --cli e --model'),
-                (('disable', 'supervisor'), 'role disable vale solo per il coordinatore'),
+                (('switch', '--cli', 'codex', '--model', 'x'), 'role switch vuole supervisor o host'),
+                (('start',), 'role start vuole supervisor'),
                 (('switch', 'host', '--cli', 'codex', '--model', 'gpt-6.1-sol'),
                  "l'utente dell'operatore non si determina")):
             with self.subTest(args=args):
-                environ = {'SUDO_USER': 'root'} if args[1] == 'host' else {}
+                environ = {'SUDO_USER': 'root'} if args[1:2] == ('host',) else {}
                 done = self.role(*args, **environ)
                 self.assertEqual(done.returncode, 2, done.stdout)
                 self.assertIn(why, done.stderr)
@@ -7365,34 +7337,34 @@ esac''')
 
     def test_role_switch_back_to_the_previous_cli(self):
         self.role_project()
-        # Codex leaves its daemon behind the session (#753): the switch terminates it, and only
-        # the processes of the CLI it leaves.
-        self.processes('coordinator-set', '400 1 codex app-server --listen unix://',
+        # Claude Code left behind the session (node …/claude): the switch terminates it, and
+        # only the processes of the CLI it leaves.
+        self.processes('supervisor-set', '400 1 /usr/bin/node /home/s/.local/bin/claude',
                        '402 1 bash other')
-        self.came_from('devloop-coordinator-widget', 400, 401)
-        done = self.role('switch', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5')
+        self.came_from('devloop-supervisor-widget', 400, 401)
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.table('coordinator'), {
-            'name': 'claude-coordinator', 'kind': 'claude', 'provider': 'anthropic',
-            'model': 'claude-opus-5-5', 'max_merges_per_day': 5})
+        self.assertEqual(self.table('supervisor'), {
+            'name': 'codex-supervisor', 'kind': 'codex', 'provider': 'openai',
+            'model': 'gpt-6.1-sol'})
         self.assertIn('kill -TERM 400', self.mutating_calls())
-        # The way back, with claude left behind (node …/claude).
-        self.processes('coordinator-set', '400 1 codex app-server --listen unix://',
-                       '401 1 /usr/bin/node /home/c/.local/bin/claude')
+        # The way back, with the daemon of Codex left behind (#753).
+        self.processes('supervisor-set', '400 1 /usr/bin/node /home/s/.local/bin/claude',
+                       '401 1 codex app-server --listen unix://')
         self.calls.unlink()
-        done = self.role('switch', 'coordinator', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        done = self.role('switch', 'supervisor', '--cli', 'claude', '--model', 'claude-opus-5-5')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(tomllib.loads(self.overlay.read_text()),
                          tomllib.loads(self.ROLE_OVERLAY))
         self.assertEqual(len(self.backups()), 2)
         self.assertIn('kill -TERM 401', self.mutating_calls())
-        self.assertEqual((self.procs / 'coordinator-set').read_text(),
-                         '400 1 codex app-server --listen unix://\n')
+        self.assertEqual((self.procs / 'supervisor-set').read_text(),
+                         '400 1 /usr/bin/node /home/s/.local/bin/claude\n')
         self.assertEqual(self.mutating_calls()[-1],
-                         f'start-role --params {self.copy}/params.env coordinator')
+                         f'start-role --params {self.copy}/params.env supervisor')
         # The same CLI and model again: nothing to change.
         self.calls.unlink()
-        done = self.role('switch', 'coordinator', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        done = self.role('switch', 'supervisor', '--cli', 'claude', '--model', 'claude-opus-5-5')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('niente da cambiare', done.stdout)
         self.assertEqual(self.mutating_calls(), [])
@@ -7400,34 +7372,65 @@ esac''')
     def test_role_dry_run_changes_nothing(self):
         self.role_project()
         self.open_session('supervisor')
-        self.open_session('coordinator')
-        (self.box / 'to-coordinator/20261201T100000Z-x.txt').write_text('non letto\n')
-        for args in (('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol'),
-                     ('stop', 'supervisor'), ('disable', 'coordinator')):
+        for args, says in ((('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol'),
+                            '[dry-run] salverei una copia'),
+                           (('stop', 'supervisor'), "[dry-run] scriverei lo stop dell'operatore")):
             with self.subTest(args=args):
                 done = self.role(*args, '--dry-run')
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertIn('devloop: [dry-run] ', done.stdout)
-        self.assertIn('[dry-run] salverei una copia', done.stdout)
+                self.assertIn(says, done.stdout)
         self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
         self.assertEqual(self.backups(), [])
         self.assertEqual(sorted(p.name for p in self.rest.iterdir()), [])
-        self.assertTrue((self.box / 'to-coordinator/20261201T100000Z-x.txt').exists())
         self.assertFalse(self.journal.exists())
         # Only the checks ran.
         self.assertTrue(all(call.startswith('start-role ') and ' --check ' in call
                             for call in self.mutating_calls()), self.mutating_calls())
-        # role enable --dry-run with the coordinator off, likewise.
-        (self.sessions / 'coordinator-set/devloop-coordinator-widget').unlink()
-        self.overlay.write_text(self.ROLE_OVERLAY.split('[roles.coordinator]')[0]
-                                + '[apps.coordinator]\napp_id = 1\nslug = "c"\n')
-        before = self.overlay.read_text()
-        done = self.role('enable', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5',
-                         '--dry-run')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('[dry-run] salverei una copia', done.stdout)
-        self.assertEqual(self.overlay.read_text(), before)
+
+    def test_role_refuses_the_retired_coordinator(self):
+        # #992 (ADR 0013, step 5): devloop role no longer knows the coordinator. Any subcommand
+        # that names it, and disable and enable, which were only its (#751), are refused before
+        # any change, with the ADR; also with its tables left in the overlay (which stop
+        # devloop, #938) and a session of its left on the host.
+        self.role_project()
+        session = self.open_session('coordinator')
+        retired = ('il coordinatore è ritirato (ADR 0013, passo 5: '
+                   'docs/adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md): devloop '
+                   'role non lo conosce più, e il progetto ha il solo supervisore')
+        for args in (('start', 'coordinator'), ('stop', 'coordinator'),
+                     ('stop', 'coordinator', '--reason', 'x', '--until', '2026-12-31'),
+                     ('switch', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5'),
+                     ('start', 'coordinator', '--dry-run'), ('status', 'coordinator'),
+                     ('disable', 'coordinator'), ('enable', 'coordinator'),
+                     ('enable', 'coordinator', '--cli', 'codex', '--model', 'gpt-6.1-sol'),
+                     ('disable',), ('enable',), ('disable', 'supervisor')):
+            with self.subTest(args=args):
+                done = self.role(*args)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(retired, done.stderr)
+                self.assertEqual(done.stdout, '')
+        self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
         self.assertEqual(self.backups(), [])
+        self.assertTrue(session.exists())
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertEqual(self.measure_calls(), [])
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(sorted(p.name for p in self.rest.iterdir()), [])
+        # role status shows the supervisor alone, whatever the overlay still holds.
+        done = self.role('status')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, 'devloop: supervisor: [roles.supervisor] claude-supervisor: '
+                                      'CLI claude, modello claude-opus-5-5, fornitore anthropic; '
+                                      'nessuna sessione devloop-supervisor-widget di '
+                                      'supervisor-set\n')
+        # The help names neither disable nor enable.
+        done = self.devloop('--help', uid=1000)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn('devloop [--project NOME] role start|stop supervisor [--dry-run]',
+                      done.stdout)
+        self.assertIn('un nome di ruolo coordinator è rifiutato', done.stdout)
+        for gone in ('role disable', 'role enable', 'supervisor|coordinator'):
+            self.assertNotIn(gone, done.stdout)
 
     def test_role_switch_refuses_processes_of_uncertain_membership_before_any_change(self):
         self.role_project()
@@ -7491,73 +7494,67 @@ esac''')
 
     def test_role_stop_keeps_the_configuration_and_role_start_removes_the_stop(self):
         self.role_project()
-        self.open_session('coordinator')
-        self.processes('coordinator-set', '600 1 codex app-server')
-        self.came_from('devloop-coordinator-widget', 600)
+        self.open_session('supervisor')
+        self.processes('supervisor-set', '600 1 claude --resume')
+        self.came_from('devloop-supervisor-widget', 600)
         before = int(time.time())
-        done = self.role('stop', 'coordinator')
+        done = self.role('stop', 'supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         # The configuration stays: the role is still expected.
         self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
         self.assertEqual(self.backups(), [])
-        stop = self.rest / 'coordinator.stopped'
+        stop = self.rest / 'supervisor.stopped'
         at, word, who = stop.read_text().split()
         self.assertLessEqual(before, int(at))
         self.assertEqual((word, who), ('fermato', 'operatore'))
         self.assertEqual(stat.S_IMODE(stop.stat().st_mode), 0o644)
         self.assertEqual(self.mutating_calls(), [
-            'kill-session coordinator-set =devloop-coordinator-widget', 'kill -TERM 600'])
+            'kill-session supervisor-set =devloop-supervisor-widget', 'kill -TERM 600'])
         self.assertIn('il watchdog lo segnala come fermo, «fermato dall\'operatore»', done.stdout)
         self.assertNotIn('systemctl', ' '.join(self.mutating_calls()))
         # role status says it.
         self.as_root(stop)
         done = self.role('status')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('devloop: coordinator: [roles.coordinator] codex-coordinator: CLI codex, '
-                      'modello gpt-6.1-sol, fornitore openai; nessuna sessione '
-                      'devloop-coordinator-widget di coordinator-set; fermato dall\'operatore '
+        self.assertIn('devloop: supervisor: [roles.supervisor] claude-supervisor: CLI claude, '
+                      'modello claude-opus-5-5, fornitore anthropic; nessuna sessione '
+                      'devloop-supervisor-widget di supervisor-set; fermato dall\'operatore '
                       'alle ', done.stdout)
         # role start: the checks, the stop removed, the session with its first beat.
         self.calls.unlink()
-        done = self.role('start', 'coordinator')
+        done = self.role('start', 'supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse(stop.exists())
         self.assertEqual(self.mutating_calls(), [
-            f'start-role --params {self.copy}/params.env --check coordinator',
-            f'start-role --params {self.copy}/params.env coordinator'])
-        self.assertTrue((self.box / 'heartbeat/coordinator').exists())
+            f'start-role --params {self.copy}/params.env --check supervisor',
+            f'start-role --params {self.copy}/params.env supervisor'])
+        self.assertTrue((self.box / 'heartbeat/supervisor').exists())
 
-    def test_role_stop_and_disable_record_the_measure_and_their_inverse_closes_it(self):
-        # #838: role stop and role disable record the measure in the state_dir, with --reason
-        # and --until; role start and role enable close the record.
+    def test_role_stop_records_the_measure_and_role_start_closes_it(self):
+        # #838: role stop records the measure in the state_dir, with --reason and --until;
+        # role start closes the record. role disable and role enable, which did the same for
+        # the coordinator, are gone with it (#992).
         self.role_project()
-        self.open_session('coordinator')
-        done = self.role('stop', 'coordinator', '--reason', 'fino alla decisione di #813',
+        self.open_session('supervisor')
+        done = self.role('stop', 'supervisor', '--reason', 'fino alla decisione di #813',
                          '--until', 'fino al merge di #813')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.measure_calls(), [
-            'measure add role-stop:coordinator --by operatore --reason fino alla decisione di '
+            'measure add role-stop:supervisor --by operatore --reason fino alla decisione di '
             '#813 --until fino al merge di #813'])
-        self.assertTrue((self.rest / 'coordinator.stopped').exists())
-        done = self.role('start', 'coordinator')
+        self.assertTrue((self.rest / 'supervisor.stopped').exists())
+        done = self.role('start', 'supervisor')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.measure_calls()[1:], ['measure close role-stop:coordinator'])
-        done = self.role('disable', 'coordinator', '--until', '2026-12-31')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('measure add role-disable:coordinator --by operatore --until 2026-12-31',
-                      self.measure_calls())
-        done = self.role('enable', 'coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('measure close role-disable:coordinator', self.measure_calls())
-        # Only stop and disable take them, and nothing changes.
+        self.assertEqual(self.measure_calls()[1:], ['measure close role-stop:supervisor'])
+        # Only stop takes them, and nothing changes.
         calls = self.measure_calls()
-        for args in (('start', 'coordinator'), ('status',), ('enable', 'coordinator'),
-                     ('switch', 'coordinator', '--cli', 'claude', '--model', 'm')):
+        for args in (('start', 'supervisor'), ('status',),
+                     ('switch', 'supervisor', '--cli', 'claude', '--model', 'm')):
             with self.subTest(args=args):
                 done = self.role(*args, '--reason', 'x')
                 self.assertEqual(done.returncode, 2)
-                self.assertIn('non vuole --reason né --until: valgono per role stop e role '
-                              'disable', done.stderr)
+                self.assertIn('non vuole --reason né --until: valgono per role stop, le misure '
+                              'temporanee (#838)', done.stderr)
         self.assertEqual(self.measure_calls(), calls)
         # The dry run says what it would record.
         done = self.role('stop', 'supervisor', '--dry-run', '--reason', 'prova')
@@ -7566,67 +7563,7 @@ esac''')
                       'motivo e fine: prova; da completare', done.stdout)
         self.assertEqual(self.measure_calls(), calls)
 
-    def test_role_disable_and_enable_the_coordinator(self):
-        self.role_project()
-        self.open_session('coordinator')
-        unread = self.box / 'to-coordinator/20261201T100000Z-abc.txt'
-        unread.write_text('dal supervisore\n')
-        done = self.role('disable', 'coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        data = tomllib.loads(self.overlay.read_text())
-        self.assertNotIn('coordinator', data['roles'])
-        expected = tomllib.loads(self.ROLE_OVERLAY)
-        del expected['roles']['coordinator']
-        self.assertEqual(data, expected)
-        # The comment of the next table stays.
-        self.assertIn("# The coordinator's app.\n[apps.coordinator]", self.overlay.read_text())
-        [backup] = self.backups()
-        self.assertEqual(backup.read_text(), self.ROLE_OVERLAY)
-        self.assertEqual(self.mutating_calls()[:3], [
-            'systemctl stop devloop@widget (azione: nessuna)', 'systemctl start devloop@widget',
-            'kill-session coordinator-set =devloop-coordinator-widget'])
-        # The unread message archived, and the supervisor told, without host paths.
-        self.assertFalse(unread.exists())
-        self.assertTrue((self.box / 'to-coordinator/done' / unread.name).exists())
-        [message] = [p for p in (self.box / 'to-supervisor').iterdir() if p.is_file()]
-        text = message.read_text()
-        self.assertIn('Il coordinatore è spento per il progetto widget dalle ', text)
-        self.assertIn('"Without the coordinator (#751)"', text)
-        self.assertIn(unread.name, text)
-        self.assertNotIn(str(self.tmp), text)
-        self.assertIn(f'messaggi non letti di to-coordinator/ archiviati: {unread.name}',
-                      done.stdout)
-        # Again: already off.
-        done = self.role('disable', 'coordinator')
-        self.assertIn('il coordinatore è già spento', done.stdout)
-        # role start of a coordinator off says role enable.
-        done = self.role('start', 'coordinator')
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('role enable coordinator', done.stderr)
-        # enable: the table of the latest copy, the service, the session with its beat.
-        message.unlink()
-        self.calls.unlink()
-        done = self.role('enable', 'coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(tomllib.loads(self.overlay.read_text()),
-                         tomllib.loads(self.ROLE_OVERLAY))
-        self.assertEqual(self.mutating_calls(), [
-            f'start-role --params {self.copy}/params.env --check --cli codex coordinator',
-            'systemctl stop devloop@widget (azione: nessuna)', 'systemctl start devloop@widget',
-            f'start-role --params {self.copy}/params.env coordinator',
-            'mailbox send --to supervisor'])
-        self.assertTrue((self.box / 'heartbeat/coordinator').exists())
-        [message] = [p for p in (self.box / 'to-supervisor').iterdir() if p.is_file()]
-        self.assertIn('il coordinamento torna condiviso', message.read_text())
-        self.assertEqual(len(self.backups()), 2)
-        # In pause, disable and enable wait for the resume.
-        (self.rest / 'pause').write_text(f'{int(time.time())} pausa\n')
-        self.as_root(self.rest / 'pause')
-        done = self.role('disable', 'coordinator')
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('dopo devloop --project widget resume, ripetere', done.stderr)
-
-    def test_role_disable_enable_and_switch_keep_the_acl_of_the_overlay(self):
+    def test_role_switch_keeps_the_acl_of_the_overlay(self):
         # #885: the rewrite of the overlay copied only its owner and mode, and lost the ACL
         # entry that lets the users of the roles read it: supervisor-token.py then failed.
         getfacl, setfacl = shutil.which('getfacl'), shutil.which('setfacl')
@@ -7644,68 +7581,29 @@ esac''')
 
         before = acl()
         self.assertIn(f'user:{ME}:r--', before)
-        done = self.role('disable', 'coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
-        self.assertEqual(acl(), before)
-        done = self.role('enable', 'coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
-        self.assertEqual(acl(), before)
         done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.table('supervisor')['kind'], 'codex')
         self.assertEqual(acl(), before)
+        done = self.role('switch', 'supervisor', '--cli', 'claude', '--model', 'claude-opus-5-5')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.table('supervisor')['kind'], 'claude')
+        self.assertEqual(acl(), before)
 
-    def test_role_disable_without_the_acl_of_the_overlay_changes_nothing(self):
+    def test_role_switch_without_the_acl_of_the_overlay_changes_nothing(self):
         # #885: a copy of the ACL that fails stops the command as chown and chmod do.
         self.role_project()
         self.shim('getfacl', f'echo "user::rw-"\necho "user:{ME}:r--"\necho "group::---"\n'
                              'echo "mask::r--"\necho "other::---"')
         self.shim('setfacl', 'echo "setfacl: operazione non permessa" >&2\nexit 1')
-        done = self.role('disable', 'coordinator')
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("l'overlay non si cambia", done.stderr)
         self.assertIn('resta com', done.stderr)
         self.assertEqual(self.overlay.read_text(), self.ROLE_OVERLAY)
         self.assertEqual(list(self.state_dir.glob('.config.local.toml.role-*')), [])
-        self.assertEqual(self.mutating_calls(), [])
-
-    def test_role_enable_with_cli_and_model_keeps_the_rest_of_the_saved_table(self):
-        # Finding R1-3 of PR #772: enable restores the table disable saved, and --cli and
-        # --model change only its four keys: the limit the operator lowered stays.
-        self.role_project()
-        done = self.role('disable', 'coordinator')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn('coordinator', tomllib.loads(self.overlay.read_text())['roles'])
-        done = self.role('enable', 'coordinator', '--cli', 'claude', '--model',
-                         'claude-opus-5-5', '--dry-run')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        [backup] = self.backups()
-        self.assertIn('[dry-run] salverei una copia di '
-                      f'{self.overlay} e rimetterei [roles.coordinator]: CLI claude, modello '
-                      'claude-opus-5-5, fornitore anthropic, le altre chiavi dalla copia '
-                      f'{backup}', done.stdout)
-        done = self.role('enable', 'coordinator', '--cli', 'claude', '--model', 'claude-opus-5-5')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('le altre chiavi restano', done.stdout)
-        self.assertEqual(self.table('coordinator'), {
-            'name': 'claude-coordinator', 'kind': 'claude', 'provider': 'anthropic',
-            'model': 'claude-opus-5-5', 'max_merges_per_day': 5})
-        expected = tomllib.loads(self.ROLE_OVERLAY)
-        expected['roles']['coordinator'] = self.table('coordinator')
-        self.assertEqual(tomllib.loads(self.overlay.read_text()), expected)
-        # Without a copy, the four keys alone.
-        (self.sessions / 'coordinator-set/devloop-coordinator-widget').unlink()
-        self.overlay.write_text(self.ROLE_OVERLAY.split('[roles.coordinator]')[0]
-                                + '[apps.coordinator]\napp_id = 1\nslug = "c"\n')
-        for backup in self.backups():
-            backup.unlink()
-        done = self.role('enable', 'coordinator', '--cli', 'codex', '--model', 'gpt-6.1-sol')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.table('coordinator'), {
-            'name': 'codex-coordinator', 'kind': 'codex', 'provider': 'openai',
-            'model': 'gpt-6.1-sol'})
+        self.assertEqual(self.mutating_calls(), [
+            f'start-role --params {self.copy}/params.env --check --cli codex supervisor'])
 
     def test_role_switch_host_replaces_only_the_session_of_the_operator(self):
         self.role_project()
@@ -7775,15 +7673,16 @@ esac''')
         self.boot_project()
         done = self.boot()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # The same start-role.sh and parameters as resume, the supervisor then the coordinator,
-        # each waiting for its first beat (start-role.sh, without --startup-timeout: 300s).
+        # The same start-role.sh and parameters as resume, waiting for the first beat
+        # (start-role.sh, without --startup-timeout: 300s). #992: the supervisor alone, even
+        # with the tables of the retired coordinator left in the overlay.
         self.assertEqual(self.mutating_calls(), [
-            f'start-role --params {self.copy}/params.env supervisor',
-            f'start-role --params {self.copy}/params.env coordinator'])
+            f'start-role --params {self.copy}/params.env supervisor'])
         self.assertIn(f'devloop: riavvio il supervisor: {self.checkout}/ops/host/start-role.sh\n',
                       done.stdout)
         self.assertIn('devloop: role boot: sessioni dei ruoli del progetto widget avviate o già '
-                      'aperte: supervisor coordinator\n', done.stdout)
+                      'aperte: supervisor\n', done.stdout)
+        self.assertNotIn('coordinator', done.stdout + done.stderr)
         # Nothing to do the second time: the sessions are open.
         self.calls.unlink()
         done = self.boot()
@@ -7795,7 +7694,6 @@ esac''')
     def test_role_boot_opens_only_the_roles_turned_on_in_the_overlay(self):
         self.boot_project()
         for overlay, roles in (
-                # Without [roles.coordinator] the coordinator is off (#751).
                 (self.ROLE_OVERLAY.split('[roles.coordinator]')[0], ['supervisor']),
                 # roles.supervisor not as a table: no session of start-role.sh.
                 ('[roles]\nsupervisor = "claude"\n', []),
@@ -7809,8 +7707,10 @@ esac''')
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(self.started(), [
                     f'start-role --params {self.copy}/params.env {role}' for role in roles])
-                self.assertIn("devloop: role boot: il coordinator è spento (l'overlay non ha "
-                              '[roles.coordinator] come tabella)\n', done.stdout)
+                # #992: the retired coordinator is not looked at.
+                self.assertNotIn('coordinator', done.stdout)
+        self.assertIn("devloop: role boot: il supervisor è spento (l'overlay non ha "
+                      '[roles.supervisor] come tabella)\n', done.stdout)
         self.assertIn('nessuna sessione dei ruoli del progetto widget da riaprire', done.stdout)
 
     def test_role_boot_opens_nothing_the_operator_wanted_stopped(self):
@@ -7826,7 +7726,7 @@ esac''')
                 ({pause: f'{start} pausa\n'},
                  'role boot: il progetto widget è in pausa dal '),
                 ({pause: f'{start} pausa\n',
-                  self.rest / 'roles-off': f'{start} ruoli-spenti supervisor coordinator\n'},
+                  self.rest / 'roles-off': f'{start} ruoli-spenti supervisor\n'},
                  'role boot: i ruoli del progetto widget sono spenti per la pausa '
                  '(pause --roles-off')):
             with self.subTest(why=why):
@@ -7840,24 +7740,24 @@ esac''')
                 self.assertEqual(self.mutating_calls(), [])
                 for path in files:
                     path.unlink()
-        # A role stopped with role stop: only that role stays closed.
+        # The supervisor stopped with role stop stays closed.
         stopped.write_text(f'{start} fermato operatore\n')
         self.as_root(stopped)
         done = self.boot()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.mutating_calls(),
-                         [f'start-role --params {self.copy}/params.env coordinator'])
+        self.assertEqual(self.mutating_calls(), [])
         self.assertIn("devloop: role boot: il supervisor è fermato dall'operatore dalle ", done.stdout)
         self.assertTrue(stopped.exists())
-        # The files of another user are no stop: a role cannot keep the other closed.
+        # The files of another user are no stop: a role cannot keep itself closed.
         shutil.rmtree(self.sessions)
         self.sessions.mkdir()
-        self.calls.unlink()
+        self.calls.unlink(missing_ok=True)
         self.as_root()
         pause.write_text(f'{start} pausa\n')
         done = self.boot()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(len(self.started()), 2)
+        self.assertEqual(self.started(),
+                         [f'start-role --params {self.copy}/params.env supervisor'])
 
     def test_role_boot_needs_the_service_enabled(self):
         self.boot_project()
@@ -7872,12 +7772,11 @@ esac''')
         self.boot_project()
         (self.failing / 'supervisor').touch()
         done = self.boot()
-        # The unit fails: one start for each role, the coordinator after the supervisor that
-        # did not write its first beat, and no other attempt.
+        # The unit fails: one start of the supervisor, which did not write its first beat, and
+        # no other attempt.
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertEqual(self.mutating_calls(), [
-            f'start-role --params {self.copy}/params.env supervisor',
-            f'start-role --params {self.copy}/params.env coordinator'])
+            f'start-role --params {self.copy}/params.env supervisor'])
         self.assertIn('devloop: role boot: le sessioni di supervisor del progetto widget non sono '
                       "ripartite all'avvio dell'host, e non si riprovano da sole: il watchdog dei "
                       'ruoli le segnala.', done.stderr)
@@ -7956,10 +7855,10 @@ esac''')
         self.assertEqual(boot.returncode, 0, out + err)
         self.assertIn("devloop: role boot: aspetto gli avvii dei ruoli di un altro progetto "
                       "dell'host (uno per volta)\n", out)
-        self.assertEqual(len(self.started()), 2)
+        self.assertEqual(len(self.started()), 1)
         # The lock goes with the command: the processes it leaves running do not hold it, and
         # the next project of the host does not wait for them.
-        self.assertEqual(len(daemons.read_text().split()), 2)
+        self.assertEqual(len(daemons.read_text().split()), 1)
         self.assertEqual(subprocess.run(['flock', '-n', str(self.lock), 'true']).returncode, 0)
 
     def test_the_unit_of_the_sessions_at_boot(self):
@@ -7999,31 +7898,30 @@ esac''')
     def test_role_restart_restarts_the_sessions_of_the_roles_at_rest(self):
         self.boot_project()
         supervisor, s_pane = self.at_rest('supervisor')
+        # #992: a session of the retired coordinator at rest, with its tables left in the
+        # overlay, is not the command's: it stays as it is.
         coordinator, c_pane = self.at_rest('coordinator')
-        self.processes('supervisor-set', f'{s_pane} 1 claude --model x')
-        self.processes('coordinator-set', f'{c_pane} 1 codex', f'{c_pane + 1} 1 codex app-server')
-        self.came_from('devloop-coordinator-widget', c_pane + 1)
+        self.processes('supervisor-set', f'{s_pane} 1 claude --model x',
+                       f'{s_pane + 1} 1 claude --resume')
+        self.came_from('devloop-supervisor-widget', s_pane + 1)
+        self.processes('coordinator-set', f'{c_pane} 1 codex')
         done = self.restart()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # Each role in turn, the supervisor first: its processes stopped (those of the session
-        # and the daemon that came from it) and held at rest until its session is closed, then
-        # continued and ended, and the session started again by start-role.sh, which waits for
-        # its first beat.
+        # Its processes stopped (those of the session and the one that came from it) and held
+        # at rest until its session is closed, then continued and ended, and the session
+        # started again by start-role.sh, which waits for its first beat.
         self.assertEqual(self.mutating_calls(), [
-            f'kill -STOP {s_pane}',
+            f'kill -STOP {s_pane} {s_pane + 1}',
             'kill-session supervisor-set =devloop-supervisor-widget',
-            f'kill -CONT {s_pane}',
-            f'kill -TERM {s_pane}',
-            f'start-role --params {self.copy}/params.env supervisor',
-            f'kill -STOP {c_pane} {c_pane + 1}',
-            'kill-session coordinator-set =devloop-coordinator-widget',
-            f'kill -CONT {c_pane} {c_pane + 1}',
-            f'kill -TERM {c_pane} {c_pane + 1}',
-            f'start-role --params {self.copy}/params.env coordinator'])
+            f'kill -CONT {s_pane} {s_pane + 1}',
+            f'kill -TERM {s_pane} {s_pane + 1}',
+            f'start-role --params {self.copy}/params.env supervisor'])
         self.assertTrue(supervisor.exists())
         self.assertTrue(coordinator.exists())
-        self.assertIn('devloop: role restart: progetto widget, sessioni riavviate: supervisor '
-                      'coordinator; rinviate a domani: nessuna\n', done.stdout)
+        self.assertEqual((self.procs / 'coordinator-set').read_text(), f'{c_pane} 1 codex\n')
+        self.assertIn('devloop: role restart: progetto widget, sessioni riavviate: supervisor; '
+                      'rinviate a domani: nessuna\n', done.stdout)
+        self.assertNotIn('coordinator', done.stdout + done.stderr)
         self.assertIn('role restart: progetto widget, sessioni riavviate', self.journal.read_text())
 
     def test_role_restart_defers_a_busy_role_or_one_with_an_uncertain_state(self):
@@ -8077,7 +7975,7 @@ esac''')
                 ({pause: f'{start} pausa\n'},
                  'role restart: il progetto widget è in pausa dal '),
                 ({pause: f'{start} pausa\n',
-                  self.rest / 'roles-off': f'{start} ruoli-spenti supervisor coordinator\n'},
+                  self.rest / 'roles-off': f'{start} ruoli-spenti supervisor\n'},
                  'role restart: i ruoli del progetto widget sono spenti per la pausa '
                  '(pause --roles-off')):
             with self.subTest(why=why):
@@ -8091,9 +7989,8 @@ esac''')
                 self.assertEqual(self.mutating_calls(), [])
                 for path in files:
                     path.unlink()
-        # The coordinator off (role disable: no [roles.coordinator]) and the supervisor stopped
-        # with role stop: neither session is touched.
-        self.overlay.write_text(self.ROLE_OVERLAY.split('[roles.coordinator]')[0])
+        # The supervisor stopped with role stop: its session is not touched, nor the one of
+        # the retired coordinator (#992).
         stopped = self.rest / 'supervisor.stopped'
         stopped.write_text(f'{start} fermato operatore\n')
         self.as_root(stopped)
@@ -8103,10 +8000,16 @@ esac''')
         self.assertEqual(self.mutating_calls(), [])
         self.assertIn("devloop: role restart: il supervisor è fermato dall'operatore dalle ",
                       done.stdout)
-        self.assertIn("devloop: role restart: il coordinator è spento (l'overlay non ha "
-                      '[roles.coordinator] come tabella)\n', done.stdout)
         self.assertTrue(supervisor.exists())
         self.assertTrue(coordinator.exists())
+        # The supervisor off in the overlay: likewise.
+        self.overlay.write_text('[run]\nrest_dir = "/coordination/rest"\n')
+        done = self.restart()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertIn("devloop: role restart: il supervisor è spento (l'overlay non ha "
+                      '[roles.supervisor] come tabella)\n', done.stdout)
+        self.overlay.write_text(self.ROLE_OVERLAY)
         # A closed session is not opened: the restart only restarts an open one.
         stopped.unlink()
         supervisor.unlink()
@@ -8168,7 +8071,7 @@ esac''')
             f'start-role --params {self.copy}/params.env supervisor'])
 
     def test_role_restart_and_the_blocks_of_the_operator_are_one_at_a_time(self):
-        # #950, point 3: a pause, a maintenance, a stop or a disable is never written halfway
+        # #950, point 3: a pause, a maintenance or a stop is never written halfway
         # through a restart. The restart holds the lock of the project from the reading of the
         # blocks to the reopening of the sessions; the commands of the operator take it before
         # writing theirs.
@@ -8216,7 +8119,7 @@ esac''')
         self.calls.unlink(missing_ok=True)
         for args in (('pause',), ('pause', '--roles-off'),
                      ('maintenance', 'start', 'Una sezione'),
-                     ('role', 'stop', 'supervisor'), ('role', 'disable', 'coordinator')):
+                     ('role', 'stop', 'supervisor')):
             with self.subTest(args=args):
                 done = self.devloop('--project', 'widget', *args, SUDO_UID=str(os.getuid()),
                                     SUDO_USER='operatore')
@@ -8256,15 +8159,13 @@ esac''')
     def test_role_restart_does_not_retry_a_role_without_its_first_beat(self):
         self.boot_project()
         self.at_rest('supervisor')
-        self.at_rest('coordinator')
         (self.failing / 'supervisor').touch()
         done = self.restart()
-        # The unit fails: one start of the supervisor, which did not write its first beat, then
-        # the coordinator, and no other attempt.
+        # The unit fails: one start of the supervisor, which did not write its first beat, and
+        # no other attempt.
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertEqual(self.started(), [
-            f'start-role --params {self.copy}/params.env supervisor',
-            f'start-role --params {self.copy}/params.env coordinator'])
+            f'start-role --params {self.copy}/params.env supervisor'])
         self.assertIn('devloop: role restart: le sessioni di supervisor del progetto widget non '
                       'sono state riavviate, e non si riprovano da sole', done.stderr)
         self.assertIn('  devloop --project widget role start supervisor\n', done.stderr)
@@ -8553,7 +8454,7 @@ class SharedFileVersionTests(OpsTestCase):
     # ops/host/<file>: its version and the sha256 of its content at that version.
     VERSIONS = {
         'devloop-command':
-            (3, '5f7ea75e2b6325b8f549fb16cf5f81fa422cea64036fb33304451c70f5d7198d'),
+            (4, 'f8caf57be6ebb899814fbc457e564e875b78e1d647555b54638b4183197ad734'),
         'devloop-maintenance@.service':
             (1, '018d9777dd1e2b0c0819c3117090d52aff52a9c5a504394358a1bc43836acd3b'),
         'devloop-maintenance@.timer':
@@ -15226,41 +15127,34 @@ echo "$2:x:1000:"''')
             self.assertTrue(line.startswith('600 '), line)
 
     def test_the_session_gets_the_channel_and_starts_from_its_startup(self):
-        # #543: before the runbook, the values of this installation for the channel between the
-        # roles and the coordinator's wake-up, and the start from "At startup": a new session
-        # follows them without instructions from the operator.
+        # #543: before the runbook, the values of this installation for the mailbox and the
+        # wake-up, and the start from "At startup": a new session follows them without
+        # instructions from the operator. #992: the supervisor's own mailbox and the operator's
+        # folder (#663), never the coordinator's.
         box = self.tmp / 'coordination'
-        copy = self.tmp / 'lib/devloop-coordinator'
         supervisor_copy = self.tmp / 'lib/devloop-supervisor'
-        for role, directory, inbox, outbox in (
-                ('supervisor', self.clone, 'to-supervisor', 'to-coordinator'),):
-            with self.subTest(role=role):
-                done = self.start(role)
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                prompt = self.cli_args(directory)[3][-1]
-                self.assert_prompt(prompt, role)
-                channel = prompt.split('\n\n')[1]
-                for value in (f'the state_dir of devloop is {self.state}',
-                              f'the mailbox between supervisor and coordinator is {box} '
-                              f'(group {GROUP})', f'your messages are in {box}/{inbox}/',
-                              f'yours to the other role go in {box}/{outbox}/',
-                              # #707: the script of the mailboxes of its root copy.
-                              'the script of the mailboxes (send, list, show, done) is bash '
-                              f'{copy if role == "coordinator" else supervisor_copy}/host/'
-                              'mailbox.sh;',
-                              # #602: the wake-up of each role.
-                              f'the wake-up of the supervisor is bash {supervisor_copy}/host/'
-                              'role-wait.sh --role supervisor',
-                              f'the wake-up of the coordinator is bash {copy}/host/'
-                              'role-wait.sh --role coordinator',
-                              'Start now with the section "At startup".'):
-                    self.assertIn(value, channel)
-                self.assertNotRegex(channel, r'@[A-Z_]+@|\$')
-                # #751: the coordinator is turned on: nothing says it is off.
-                self.assertNotIn('The coordinator is turned off', prompt)
+        done = self.start('supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        prompt = self.cli_args(self.clone)[3][-1]
+        self.assert_prompt(prompt, 'supervisor')
+        channel = prompt.split('\n\n')[1]
+        for value in (f'the state_dir of devloop is {self.state}',
+                      f'the mailbox of the roles is {box} (group {GROUP})',
+                      f'your messages are in {box}/to-supervisor/',
+                      f'yours to the operator go in {box}/to-operator/',
+                      # #707: the script of the mailboxes of its root copy.
+                      'the script of the mailboxes (send, list, show, done) is bash '
+                      f'{supervisor_copy}/host/mailbox.sh;',
+                      # #602: its wake-up.
+                      f'your wake-up is bash {supervisor_copy}/host/role-wait.sh --role '
+                      'supervisor.',
+                      'Start now with the section "At startup".'):
+            self.assertIn(value, channel)
+        self.assertNotRegex(channel, r'@[A-Z_]+@|\$')
+        self.assertNotIn('coordinator', channel)
         done = self.start('host', '--cli', 'claude', '--model', 'm', sudo_user=FAKE_OPERATOR)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn('mailbox between', self.cli_args(self.checkout)[3][-1])
+        self.assertNotIn('Values of this installation', self.cli_args(self.checkout)[3][-1])
 
     def test_the_supervisor_gets_the_key_dir_and_the_clone_of_its_tokens(self):
         # #565, #643: the supervisor's session gets the key_dir of its app and the clone from
@@ -15309,13 +15203,12 @@ echo "$2:x:1000:"''')
                               [c.rstrip() for c in self.mutating_calls()])
                 channel = self.cli_args(directory)[3][-1].split('\n\n')[1]
                 for value in (f'the state_dir of devloop is {state};',
-                              f'the mailbox between supervisor and coordinator is {box} ',
-                              'the wake-up of the supervisor is bash /usr/local/lib/'
-                              'devloop-supervisor-devloop/host/role-wait.sh --role supervisor',
-                              'the wake-up of the coordinator is bash /usr/local/lib/'
-                              'devloop-coordinator-devloop/host/role-wait.sh --role coordinator'):
+                              f'the mailbox of the roles is {box} ',
+                              'your wake-up is bash /usr/local/lib/'
+                              'devloop-supervisor-devloop/host/role-wait.sh --role supervisor'):
                     self.assertIn(value, channel)
                 self.assertNotIn('ssdlc', channel)
+                self.assertNotIn('coordinator', channel)
 
     def test_the_overlay_sets_the_table_over_the_installation(self):
         # The installation's table, with the overlay's model over it.
@@ -15623,22 +15516,30 @@ exit 1''')
         self.overlay.write_text('')
         self.refused('supervisor', says='manca la tabella [roles.supervisor]')
 
-    def test_without_the_coordinator_the_supervisor_is_told_it_is_off(self):
-        # #751, #966: without [roles.coordinator] the supervisor starts, and its first message
-        # says that the coordinator is off.
-        supervisor = self.OVERLAY.split('\n\n')[0] + '\n'
-        self.overlay.write_text(supervisor)
-        done = self.start('supervisor')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        prompt = self.cli_args(self.clone)[3][-1]
-        self.assert_prompt(prompt, 'supervisor')
-        off = ('The coordinator is turned off for this project ([roles.coordinator] is not in '
-               'the overlay of the state_dir): nobody reads '
-               f'{self.tmp}/coordination/to-coordinator/, and the section "Without the '
-               'coordinator" of the runbook says who does its part.\nValues of this '
-               'installation')
-        self.assertIn(off, prompt)
-        self.assertIn('\n## Without the coordinator', prompt)
+    def test_the_first_message_of_the_supervisor_does_not_name_the_coordinator(self):
+        # #992 (ADR 0013, step 5): with or without [roles.coordinator] in the overlay, the
+        # values before the runbook name neither the coordinator, nor its mailbox, nor its
+        # wake-up: the coordinator is retired, and the runbook always applies its section
+        # Without the coordinator.
+        for overlay in (self.OVERLAY, self.OVERLAY.split('\n\n')[0] + '\n'):
+            with self.subTest(coordinator='[roles.coordinator]' in overlay):
+                Path(f'{self.calls}.sessions').unlink(missing_ok=True)
+                self.overlay.write_text(overlay)
+                done = self.start('supervisor')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                prompt = self.cli_args(self.clone)[3][-1]
+                self.assert_prompt(prompt, 'supervisor')
+                header, channel = prompt.split('\n\n')[:2]
+                self.assertTrue(channel.startswith('Values of this installation'), channel)
+                for text in (header, channel):
+                    self.assertNotIn('coordinator', text)
+                self.assertNotIn('turned off', prompt)
+        runbook = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
+        self.assertIn('the coordinator is retired (ADR 0013, step 5), so every project has only '
+                      'you, and the section Without the coordinator always changes these three '
+                      'points', runbook)
+        self.assertIn('so this section always holds, without the first message of your session '
+                      'saying so', runbook)
 
     def test_a_supervisor_that_is_an_agent_key_is_refused(self):
         self.overlay.write_text('[roles]\nsupervisor = "claude"\n')
@@ -16408,12 +16309,15 @@ class RoleRunbookTests(unittest.TestCase):
 
     def test_the_supervisor_runbook_says_what_to_do_without_the_coordinator(self):
         # #751: who decides the queue, whether the supervisor's issues wait for the operator,
-        # and the daily summary to the operator, when [roles.coordinator] is off.
+        # and the daily summary to the operator, when [roles.coordinator] is off. #992: the
+        # coordinator is retired, and the section always holds, without the first message of the
+        # session saying so.
         section = docs.plan_section('docs/devloop/roles/supervisor.md',
                                     'Without the coordinator (#751)')
-        docs.assert_documented(self, section, phrases=(
-            '`[roles.supervisor]` on and `[roles.coordinator]` not in the overlay',
-            'The first message of your session says so',
+        docs.assert_documented(self, section, issues=(992,), phrases=(
+            'Every project has the supervisor alone',
+            'the coordinator is retired (ADR 0013, step 5), and `devloop role` no longer knows it',
+            'so this section always holds, without the first message of your session saying so',
             'nobody reads `to-coordinator/`',
             '**Queue and priorities are yours.** You decide which issue goes in the queue and in '
             'which order, with the criteria of this runbook',
@@ -16434,7 +16338,9 @@ class RoleRunbookTests(unittest.TestCase):
             'Role setups of a project'))
         # The runbook points there from the parts that send something to the coordinator.
         runbook = ' '.join(ROLE_RUNBOOKS['supervisor'].read_text().split())
-        self.assertIn('the section Without the coordinator changes these three points', runbook)
+        self.assertIn('the section Without the coordinator always changes these three points',
+                      runbook)
+        self.assertNotIn('the first message of your session says so', runbook)
         self.assertIn('you authorize your own issues coherent with the direction, with the reason '
                       'in a comment and within 10 a day (#943, Without the coordinator)', runbook)
 
@@ -16454,8 +16360,12 @@ class RoleRunbookTests(unittest.TestCase):
             'automatic (`auto`), or the repository is public, the code changes devloop itself, '
             'the agents propose much work, or merges are reserved to the operator',
             '**No role**: merge mode `strict` or `off`, or a project for trials.',
-            '`role enable coordinator`, which put `[roles.coordinator]` back, is not to be used '
-            'any more: the table stops devloop',
+            # #992: devloop role no longer knows the coordinator.
+            'The command no longer knows the coordinator (#992): a role named `coordinator` is '
+            'refused with a message that points to ADR 0013',
+            '`role disable coordinator` and `role enable coordinator`, which turned it off and '
+            'on (#751), are gone',
+            'names neither the coordinator nor `to-coordinator/` (#992)',
             'queues the issues it proposes only when coherent with the direction, with its '
             'reason in a comment and within 10 a day',
             'wait for the operator\'s `agent:ready`',
@@ -16474,7 +16384,8 @@ class RoleRunbookTests(unittest.TestCase):
         self.assertIn('roles/supervisor.md#without-the-coordinator-751', flat)
         # The text of a section is normalised: lower case, without backticks and asterisks.
         for retired in ('both roles: the repository', 'the coordinator by [roles.coordinator]',
-                        'role enable coordinator change the overlay'):
+                        'role enable coordinator change the overlay',
+                        'says that the coordinator is off', 'role disable coordinator changes'):
             self.assertNotIn(retired, flat)
         # The clone of a role in the reference: the supervisor's only, and no manifest of the
         # coordinator.
@@ -16502,7 +16413,7 @@ class RoleRunbookTests(unittest.TestCase):
             '**La fiducia nella directory di lavoro**', '**Un modo di approvazione ammesso**',
             'Claude Code: la modalità auto', 'Codex: Auto-review con la sandbox attiva',
             'mai `--dangerously-bypass-approvals-and-sandbox`',
-            'agy non è ammessa per supervisore e coordinatore finché non è provata',
+            'agy non è ammessa per il supervisore finché non è provata',
             '`check-host.sh` dice per ogni utente di ruolo quali CLI sono pronte',
             'senza avviare la CLI né consumare un turno di modello',
             '### Il cambio', 'se manca qualcosa esce senza cambiare nulla, con il passo da fare',
@@ -16515,8 +16426,6 @@ class RoleRunbookTests(unittest.TestCase):
             'i processi venuti dalla sessione di un altro progetto restano',
             'un processo della CLI senza la sessione da cui viene',
             'ha un\'appartenenza incerta',
-            'dalla tabella dell\'ultima copia che la contiene, con `--cli` e `--model` che ne '
-            'cambiano solo `name`, `kind`, `provider` e `model`',
             'Vale la configurazione che Codex carica nel clone',
             'rifiuta il cambio prima di modificare overlay, servizio o sessioni',
             'la sessione nuova non conosce la conversazione della precedente',
@@ -16525,12 +16434,16 @@ class RoleRunbookTests(unittest.TestCase):
             'Un cambio fallito a metà non si ripristina da solo',
             '### Fermare un ruolo e cambiare assetto',
             '`$COORDINATION_DIR/rest/<ruolo>.stopped`', 'la causa «fermato dall\'operatore»',
-            'archivia in `done/` i messaggi non letti di `to-coordinator/`',
-            'Togliere la tabella a mano resta possibile, ma il comando è la via raccomandata'))
+            # #992: the command without the coordinator.
+            'dal #992 il comando non lo conosce più. Un nome di ruolo `coordinator` è rifiutato',
+            '`role disable coordinator` e `role enable coordinator`, che lo spegnevano e lo '
+            'riaccendevano (#751), sono tolti',
+            '`resume` riavvia solo il supervisore',
+            'migrate.md#i-comandi-dei-ruoli-senza-il-coordinatore-992'))
         # start-role.sh stays the base tool, the command the recommended way.
         readme = ' '.join((OPS / 'README.md').read_text().split())
         self.assertIn('Resta lo strumento di base; per avviare, fermare o spostare su un\'altra '
-                      'CLI supervisore e coordinatore la via raccomandata è il comando dell\'host',
+                      'CLI il supervisore la via raccomandata è il comando dell\'host',
                       readme)
         # The step on the host, the ADR, the guide and the help of the command.
         section = docs.plan_section('ops/host/migrate.md', 'Il cambio di CLI dei ruoli (#753)')
@@ -16549,16 +16462,17 @@ class RoleRunbookTests(unittest.TestCase):
             'per Codex Auto-review con la sandbox attiva',
             'agy non è ammessa per i ruoli finché non è provata'))
         section = docs.plan_section('docs/devloop/guide.md', 'Role setups of a project')
-        docs.assert_documented(self, section, issues=(753,), phrases=(
-            '`role disable coordinator` changes the overlay with a copy of it',
-            '`role enable coordinator`', '`role switch`',
+        docs.assert_documented(self, section, issues=(753, 992), phrases=(
+            '`role switch`', '`role stop`, `role start`',
             'ops/README.md#il-cambio-di-cli-dei-ruoli-753'))
         help_text = (OPS / 'host/devloop-command').read_text()
         for line in ('devloop [--project NOME] role status',
-                     'devloop [--project NOME] role start|stop supervisor|coordinator',
-                     'devloop [--project NOME] role switch supervisor|coordinator --cli claude|codex',
-                     'devloop [--project NOME] role disable coordinator'):
+                     'devloop [--project NOME] role start|stop supervisor [--dry-run]',
+                     'devloop [--project NOME] role switch supervisor --cli claude|codex'):
             self.assertIn(line, help_text)
+        for gone in ('role disable coordinator', 'role enable coordinator',
+                     'stop supervisor|coordinator', 'switch supervisor|coordinator'):
+            self.assertNotIn(gone, help_text)
         # The runbooks: the new session after a change, the role never changes its CLI, the
         # approval modes admitted.
         for role in ('supervisor', 'host'):
