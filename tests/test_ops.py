@@ -15137,6 +15137,54 @@ echo "$2:x:1000:"''')
                       'docs/devloop/roles/supervisor.md>', done.stdout)
         self.assertNotIn('## Prohibitions', done.stdout)
 
+    def test_claude_code_has_the_installed_runbooks_among_its_working_directories(self):
+        # #1001: the supervisor with Claude Code rereads its runbook in the installed copy of
+        # the runbooks of the roles (#949) without stopping on the question of the reads outside
+        # the working directories: that directory, and only it, is an additional working
+        # directory of the session, before --model, so that the list does not take the first
+        # message.
+        runbooks = self.tmp / 'lib/devloop-supervisor/roles'
+        runbooks.mkdir(parents=True)
+        done = self.start('supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        name, _, _, args = self.cli_args(self.clone)
+        self.assertEqual(name, 'claude')
+        self.assertEqual(args[:4], ['--add-dir', str(runbooks), '--model', 'claude-opus-5-5'])
+        self.assertEqual(len(args), 5)
+        self.assert_prompt(args[4], 'supervisor')
+        self.assertEqual(args.count('--add-dir'), 1)
+        self.assertIn(f'claude --add-dir {runbooks} --model claude-opus-5-5 <istruzioni: '
+                      'docs/devloop/roles/supervisor.md>', done.stdout)
+        self.assertNotIn('ATTENZIONE', done.stdout)
+        # Codex does not get it: in its sandbox the option makes the directory writable.
+        self.overlay.write_text(
+            '[roles.supervisor]\nname = "codex-supervisor"\nkind = "codex"\n'
+            'provider = "openai"\nmodel = "gpt-6.1-sol"\n')
+        Path(f'{self.calls}.sessions').unlink()
+        done = self.start('supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        name, _, _, args = self.cli_args(self.clone)
+        self.assertEqual(name, 'codex')
+        self.assertNotIn('--add-dir', args)
+        self.assertNotIn(str(runbooks), args[:-1])
+        # The agent of the host works in the checkout, which has the runbooks: nothing more.
+        done = self.start('host', '--cli', 'claude', '--model', 'm', sudo_user=FAKE_OPERATOR)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        name, _, _, args = self.cli_args(self.checkout)
+        self.assertEqual((name, args[:2], len(args)), ('claude', ['--model', 'm'], 3))
+
+    def test_claude_code_without_the_installed_runbooks_starts_and_says_so(self):
+        # #1001: a setup of the role older than #949 has no installed copy: the session starts
+        # as before, without --add-dir, and the script says what to do.
+        done = self.start('supervisor')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        _, _, _, args = self.cli_args(self.clone)
+        self.assertEqual(args[:2], ['--model', 'claude-opus-5-5'])
+        self.assertNotIn('--add-dir', args)
+        self.assertIn('ATTENZIONE: manca la copia installata dei runbook dei ruoli '
+                      f'{self.tmp}/lib/devloop-supervisor/roles', done.stdout)
+        self.assertIn('rieseguire setup-supervisor.sh', done.stdout)
+
     def test_the_retired_coordinator_does_not_start(self):
         # #966 (ADR 0013, step 5): no session of the coordinator, even with its tables.
         self.refused('coordinator', says='il coordinatore è ritirato (ADR 0013, passo 5)')
