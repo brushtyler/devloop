@@ -1498,6 +1498,21 @@ vecchio di due periodi (quello scritto nel battito), o a riposo con un'anomalia;
 altro ruolo lo gestisce, e il watchdog manda un avviso all'operatore e lascia un messaggio in
 `to-supervisor/`, per quando riparte (il suo runbook, "Stopped roles").
 
+**Le sveglie consegnate** (#1003). Un battito con il periodo di ore non basta: un supervisore
+fermo dopo una sveglia, per esempio su una domanda interattiva della CLI, resterebbe «ok» fino a
+due periodi. `role-wait.sh` registra ogni sveglia consegnata, cioè ogni sua uscita con 0 con le
+righe per il ruolo, in `COORDINATION_DIR/heartbeat/<ruolo>.delivered` ("<ora>", 664), e lo toglie
+al suo avvio successivo, con o senza `--rest`, prima del battito: il ruolo ha risposto rilanciando
+la sveglia. Un'uscita con un errore o per un segnale non è una sveglia consegnata. Fuori dal
+riposo, qualunque sia il periodo, il watchdog vede **in anomalia**, e lo segnala come un ruolo
+fermo, il supervisore con una sveglia consegnata senza risposta da più di **900** secondi, anche
+con il battito già più vecchio di due periodi (l'avviso non cambia e non si ripete); e, con il
+battito valido, quello con un messaggio in `to-supervisor/` da più di 900 secondi dal suo arrivo:
+la sveglia legge la casella ogni secondo, e non gira. I controlli del riposo, della pausa e della
+manutenzione restano i loro (300 secondi), e i ruoli spenti restano spenti. Il watchdog legge il
+registro per nome, con l'attraversamento di `heartbeat/` che ha già: nessuna ACL nuova. Su un host
+già attivo: [host/migrate.md](host/migrate.md#le-sveglie-consegnate-senza-risposta-1003).
+
 L'avviso nomina il progetto, e lo stesso messaggio non si ripete finché lo stato non cambia (lo
 stato sta in `/var/lib/devloop-role-watchdog/<progetto>`, `StateDirectory=`; la parte del
 coordinatore di uno stato salvato prima di #967 non conta più). **L'avviso
@@ -1628,7 +1643,8 @@ l'operatore, una volta ([reference](../docs/devloop/reference.md#the-roles-at-re
 regolari); **a riposo** (lo stato di riposo, la sentinella attiva, il lock tenuto: una riga
 `informazione:` nel journal, una volta per ingresso, «a riposo dal …, coda vuota», mai un allarme);
 **fermo** (nessun riposo valido, e il battito manca o è più vecchio di due periodi: l'allarme di
-prima). È **fermo**, non a riposo, anche il ruolo svegliato dalla sentinella (il segnale
+prima; fuori dal riposo, una sveglia consegnata senza risposta da più di 900 secondi è
+un'anomalia anche prima, #1003, «Le sveglie consegnate»). È **fermo**, non a riposo, anche il ruolo svegliato dalla sentinella (il segnale
 `rest/<ruolo>.wake` scritto dopo l'inizio del riposo) che non toglie il riposo entro
 `REST_WAKE_TIMEOUT` secondi dal segnale (#746): il suo risveglio non gira, per esempio perché la
 CLI l'ha fermato per la memoria, e il segnale non lo legge nessuno. Il watchdog lo segnala come

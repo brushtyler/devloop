@@ -32,6 +32,14 @@
 #   di REST_WAKE_TIMEOUT secondi: il risveglio del ruolo non gira (per esempio la CLI l'ha fermato
 #   per la memoria), e il segnale non lo legge nessuno. Del segnale l'avviso dice solo il tipo
 #   (casella, evento, …), non il motivo, che può contenere percorsi dell'host.
+# Fuori dal riposo (#1003), qualunque sia il periodo del battito, è in anomalia, e si segnala come
+# un ruolo fermo, anche il ruolo che non risponde a una sveglia consegnata: il registro
+# heartbeat/<ruolo>.delivered, che role-wait.sh scrive quando esce con le righe per il ruolo e
+# toglie quando il ruolo la rilancia, più vecchio di WAKE_ANSWER_TIMEOUT secondi (900); la
+# sessione si è fermata dopo la sveglia, per esempio su una domanda interattiva della CLI. Con il
+# battito ancora valido lo è anche un messaggio nella sua casella da più di WAKE_ANSWER_TIMEOUT
+# secondi dal suo arrivo: la sveglia, che legge la casella ogni secondo, non gira. Il riposo, la
+# pausa e la manutenzione, che hanno i loro controlli più rapidi, e i ruoli spenti non cambiano.
 # Durante la pausa dell'operatore (#685: COORDINATION_DIR/rest/pause, di root, che scrive solo
 # `devloop --project <progetto> pause`, ops_pause_start di lib.sh) un ruolo che aspetta con il suo
 # stato e il suo lock è **in pausa**, non a riposo: il lavoro in attesa non è un'anomalia, le altre
@@ -135,6 +143,9 @@ else
     WHO="progetto $REPO"
 fi
 BEATS=$COORDINATION_DIR/$COORDINATION_HEARTBEAT
+# I secondi entro cui un ruolo fuori dal riposo risponde a una sveglia consegnata, o legge un
+# messaggio della sua casella (#1003), qualunque sia il periodo del battito.
+WAKE_ANSWER_TIMEOUT=900
 
 # send BOX TESTO: un messaggio in COORDINATION_DIR/BOX, come lo scrivono i ruoli (i runbook,
 # "Channel"): un file temporaneo che comincia con ".", poi una rinomina atomica.
@@ -241,6 +252,15 @@ wake_kind() {
     esac
 }
 
+# oldest_message ROLE: l'ora (secondi dall'epoca) del messaggio più vecchio nella casella di
+# ROLE, vuota senza messaggi.
+oldest_message() {
+    local oldest
+    oldest=$(find "$COORDINATION_DIR/to-$1" -mindepth 1 -maxdepth 1 -type f ! -name '.*' \
+                 -printf '%T@\n' 2>/dev/null | sort -n | head -n 1)
+    printf '%s' "${oldest%%.*}"
+}
+
 # rest ROLE: se ROLE ha dichiarato il riposo, in BEAT_STATE riposo, anomalia o fermo, in BEAT_KEY
 # la chiave dello stato (per non ripetere gli avvisi: l'inizio del riposo e le anomalie), in
 # BEAT_WHY il perché; torna 1 se ROLE non è a riposo. Un ruolo svegliato dalla sentinella che dopo
@@ -287,9 +307,7 @@ rest() {
             [ $((NOW - at)) -gt "$REST_WAKE_TIMEOUT" ] \
                 && anomalies+=("lavoro:c'è lavoro: ${text:-lavoro} dalle $(utc "$at"), da più di ${REST_WAKE_TIMEOUT}s (REST_WAKE_TIMEOUT)")
         fi
-        oldest=$(find "$COORDINATION_DIR/to-$role" -mindepth 1 -maxdepth 1 -type f ! -name '.*' \
-                     -printf '%T@\n' 2>/dev/null | sort -n | head -n 1)
-        oldest=${oldest%%.*}
+        oldest=$(oldest_message "$role")
         if [ -n "$oldest" ]; then
             age=$((NOW - oldest))
             [ "$age" -gt "$REST_MAILBOX_AGE" ] \
@@ -379,7 +397,33 @@ state() {
     fi
     beat "$1" || return 1
     BEAT_KEY=$BEAT_STATE
+    waiting "$1"
     stopped "$1"
+}
+
+# waiting ROLE: l'attesa normale di ROLE, fuori dal riposo (#1003), dopo beat. Una sveglia
+# consegnata (heartbeat/ROLE.delivered di role-wait.sh) senza risposta da più di
+# WAKE_ANSWER_TIMEOUT secondi è un'anomalia, anche con il battito ancora valido o già vecchio
+# (prima del fermo per i due periodi, perché lo stato non cambi, e l'avviso non si ripeta, quando
+# arrivano). Con il battito valido lo è anche un messaggio in to-ROLE/ da più di
+# WAKE_ANSWER_TIMEOUT secondi: la sveglia, che legge la casella ogni secondo, non gira.
+waiting() {
+    local at='' oldest age file=$BEATS/$1.delivered
+    if [ -f "$file" ] && read -r at _ <"$file" 2>/dev/null && [[ $at =~ ^[0-9]{1,12}$ ]] \
+        && [ $((NOW - at)) -gt "$WAKE_ANSWER_TIMEOUT" ]; then
+        BEAT_STATE=anomalia
+        BEAT_KEY="anomalia@$at:sveglia"
+        BEAT_WHY="senza risposta alla sveglia consegnata alle $(utc "$at"): da più di ${WAKE_ANSWER_TIMEOUT}s non l'ha rilanciata né ha ripreso i battiti, per esempio fermo su una domanda interattiva della CLI"
+        return 0
+    fi
+    [ "$BEAT_STATE" = ok ] || return 0
+    oldest=$(oldest_message "$1")
+    [ -n "$oldest" ] || return 0
+    age=$((NOW - oldest))
+    [ "$age" -gt "$WAKE_ANSWER_TIMEOUT" ] || return 0
+    BEAT_STATE=anomalia
+    BEAT_KEY="anomalia@attesa:casella"
+    BEAT_WHY="attivo ($BEAT_WHY), ma un messaggio aspetta in to-$1/ da $((age / 60)) minuti, più di ${WAKE_ANSWER_TIMEOUT}s: la sua sveglia non gira"
 }
 
 # stopped ROLE: ROLE fermo o in anomalia, fermato dall'operatore con `devloop role stop` (#753):
@@ -434,8 +478,8 @@ fi
 OLD=$(cat "$STATE/last" 2>/dev/null || printf 'supervisor=ok')
 say "$WHO: supervisore $SUPERVISOR_STATE ($SUPERVISOR_WHY)"
 
-# bad KEY: lo stato di chiave KEY è da segnalare (fermo, anche dall'operatore, #753, o a riposo
-# con un'anomalia).
+# bad KEY: lo stato di chiave KEY è da segnalare (fermo, anche dall'operatore, #753, o in
+# anomalia: a riposo, o fuori dal riposo con una sveglia senza risposta o la casella ferma, #1003).
 bad() { [[ $1 == fermo || $1 == fermo@* || $1 == anomalia@* ]]; }
 # alarms STATO: la parte da segnalare di uno stato salvato ("supervisor=…"): la chiave del
 # supervisore fermo o in anomalia, "ok" altrimenti. La chiave del coordinatore di uno stato salvato
