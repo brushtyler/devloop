@@ -169,11 +169,11 @@ sorveglia ciascuno e cosa fa all'avvio:
   un file temporaneo che comincia con `.`; il destinatario lo legge, poi lo sposta in `done/` o
   lo rimuove. La casella serve solo per gli avvisi, non per lo stato. Lo script delle caselle
   `ops/host/mailbox.sh` (#707), nelle copie di root dei ruoli accanto a `role-wait.sh`, fa tutto
-  questo: `send --to supervisor|coordinator|operator` pubblica, con una riga di testa con chi
+  questo: `send --to supervisor|operator` pubblica, con una riga di testa con chi
   scrive e il progetto, e rifiuta un testo con un token o una chiave; `list`, `show <id>` e
   `done <id>` sono dei ruoli, sulla propria casella (`show` non sposta: «leggi, agisci, poi
   sposta»), e dicono il proprietario del file, cioè chi l'ha scritto davvero; `prune`, come root,
-  toglie dalle `done/` delle tre caselle i messaggi più vecchi di `MAILBOX_DONE_DAYS` giorni (30),
+  toglie dalle `done/` delle due caselle i messaggi più vecchi di `MAILBOX_DONE_DAYS` giorni (30),
   con il timer `devloop-mailbox-prune@<progetto>`, una volta al giorno, che installa
   `setup-supervisor.sh` e `check-host.sh` verifica. Su un host con i ruoli già installati lo si aggiunge come in
   [host/migrate.md](host/migrate.md#script-delle-caselle-e-pulizia-di-done-707);

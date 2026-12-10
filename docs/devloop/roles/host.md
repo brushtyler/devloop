@@ -47,7 +47,7 @@ it with `send` of the script of the mailboxes (#707), as root from your checkout
 parameters of that project, from a file:
 
 ```bash
-sudo bash <checkout>/ops/host/mailbox.sh --params <parametri> send --to <supervisor|coordinator|operator> --file <file>
+sudo bash <checkout>/ops/host/mailbox.sh --params <parametri> send --to <supervisor|operator> --file <file>
 ```
 
 `<parametri>` is the file of the parameters of the installation of that project, the one the

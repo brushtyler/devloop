@@ -8301,6 +8301,15 @@ esac''')
             '<parametri> --no-apps', '**Rollback**'))
         readme = (OPS / 'README.md').read_text()
         self.assertIn('(host/migrate.md#la-casella-del-coordinatore-tolta-994)', readme)
+        # The documented syntax of the script names the two boxes left, not the coordinator.
+        self.assertIn('`send --to supervisor|operator` pubblica', readme)
+        self.assertIn("toglie dalle `done/` delle due caselle", readme)
+        self.assertNotIn('delle tre caselle', readme)
+        host = (ROOT / 'docs/devloop/roles/host.md').read_text()
+        self.assertIn('send --to <supervisor|operator> --file <file>', host)
+        for path, text in (('ops/README.md', readme), ('docs/devloop/roles/host.md', host)):
+            with self.subTest(path=path):
+                self.assertNotRegex(text, r'--to <?[a-z|]*coordinator')
         self.assertIn('La casella del coordinatore tolta (#994)',
                       (OPS / 'host/check-host.sh').read_text())
 
