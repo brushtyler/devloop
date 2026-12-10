@@ -4029,6 +4029,168 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 rimette le copie di prima, e il pin della versione di prima. Il registro
 `heartbeat/supervisor.delivered` che resta non lo legge più nessuno; si può togliere come root.
 
+## La casella del coordinatore tolta (#994)
+
+Il coordinatore è ritirato ([Il coordinatore tolto (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938)).
+Con #994, quinta e ultima parte dei servizi dell'host senza il coordinatore (ADR 0013, passo 5,
+dopo [La riapertura e il riavvio del solo supervisore (#993)](#la-riapertura-e-il-riavvio-del-solo-supervisore-993)),
+la casella fra i ruoli ha solo `to-supervisor/` e `to-operator/`: `to-coordinator/` non la crea,
+non la verifica e non la pulisce più nessuno script, e `mailbox.sh` rifiuta `--to coordinator` e
+`--box coordinator` (esce con 2) e l'utente del coordinatore, anche se `<parametri>` lo nomina
+ancora. Il watchdog e la sentinella non hanno più le loro ACL su `to-coordinator/`, e
+`check-host.sh` avvisa se la directory c'è ancora. Con la casella se ne vanno i parametri del
+coordinatore che nessuno script legge più: `COORDINATOR_USER`, `COORDINATOR_OPS_DIR`,
+`COORDINATOR_WAIT_PERIOD` ed `EVENTS_STALE_AFTER` non hanno più default né verifiche, come già
+gli altri `COORDINATOR_*` (#966); il file del progetto del comando `devloop`
+(`DEVLOOP_PROJECTS_DIR/params-<progetto>.env`) non ha più la riga `COORDINATOR_USER`, che il
+comando accetta ancora in un file di prima; la mappa delle sostituzioni dello `state_dir` (#583)
+non ha più l'utente e la copia di root del coordinatore; `apply-params.sh` non rifiuta più un
+cambio, o la rimozione, di quei parametri. Il runbook del supervisore scrive all'operatore in
+`to-operator/`, non più a `to-coordinator/`.
+
+Le parti dell'host che cambiano sono copie di root, che il pin non aggiorna: in
+`SUPERVISOR_OPS_DIR` `lib.sh`, `host/mailbox.sh` e la copia del runbook `roles/supervisor.md`
+([#949](#le-istruzioni-persistenti-dei-ruoli-949)), in `WATCHDOG_OPS_DIR` `lib.sh`, le unità
+template della pulizia di `done/` (`devloop-mailbox-prune@.service` e `@.timer`, in
+`SYSTEMD_DIR`, una volta per host) e la loro drop-in del progetto
+(`mailbox-prune-project.conf`), che cambiano solo nei commenti: le riscrive `setup-supervisor.sh`.
+Il file del progetto del comando `devloop` e la mappa delle sostituzioni li riscrive
+`setup-devloop.sh`. Restano sull'host, da togliere con questa sezione, la casella
+`to-coordinator/`, con i messaggi rimasti, la copia di root del coordinatore `COORDINATOR_OPS_DIR`
+(default `/usr/local/lib/devloop-coordinator`, con `PROJECT` `-<progetto>`), che da #966 nessuno
+script aggiorna, e le righe dei parametri del coordinatore in `<parametri>`. Senza il passo le
+copie di prima continuano come prima, con `to-coordinator/` creata e pulita, e `check-host.sh`
+avvisa che le copie, le unità e il file del progetto sono diversi dal checkout e che
+`to-coordinator/` c'è ancora. Nessuna chiave nuova dell'overlay né del file del progetto, nessun
+parametro, sudoers o ACL nuovi; il comando `devloop` (`DEVLOOP_COMMAND`) non cambia. Il codice di
+devloop non cambia: devloop mergia la PR di #994 come le altre, ma non fa il pin automatico di
+quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 8.
+
+**Prima**: le sezioni da [Il coordinatore tolto (#938)](#il-coordinatore-tolto-adr-0013-passo-5-938)
+a [La riapertura e il riavvio del solo supervisore (#993)](#la-riapertura-e-il-riavvio-del-solo-supervisore-993)
+sono fatte su ogni progetto dell'host: nessun overlay ha `[roles.coordinator]` né
+`[apps.coordinator]` (`grep -nE '^\[(roles|apps)\.coordinator\]' <STATE_PATH>/config.local.toml`
+non dà righe), e nessuna sessione del coordinatore è aperta. Altrimenti ci si ferma e si chiede
+all'operatore.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #994), **per ogni progetto dell'host**,
+con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `PROJECT`, o
+`_default` senza `PROJECT`, e i nomi fra `<…>` sono i valori di `<parametri>`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "La casella del
+   coordinatore tolta (#994)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **la copia dei parametri**, con proprietario e modo, e il valore della copia di root del
+   coordinatore. `<COORDINATOR_OPS_DIR>` è il valore della riga `COORDINATOR_OPS_DIR=` della copia
+   o, senza la riga, il default di prima (`/usr/local/lib/devloop-coordinator`, con `PROJECT`
+   `/usr/local/lib/devloop-coordinator-<progetto>`):
+
+   ```bash
+   cp -a <parametri> <lavoro>/params.994-<progetto>
+   grep -n '^COORDINATOR_OPS_DIR=' <lavoro>/params.994-<progetto>
+   ```
+
+3. **i parametri del coordinatore tolti** da `<parametri>`, al suo posto; il `diff` mostra solo le
+   righe tolte, e il `grep` dopo non dà righe:
+
+   ```bash
+   sed -i -E '/^(COORDINATOR_[A-Z_]+|EVENTS_STALE_AFTER)=/d' <parametri>
+   diff <lavoro>/params.994-<progetto> <parametri>
+   grep -nE '^(COORDINATOR_[A-Z_]+|EVENTS_STALE_AFTER)=' <parametri>
+   ```
+
+4. **i messaggi rimasti in `to-coordinator/`**: la casella si copia, con proprietari, modi e ACL,
+   in `<lavoro>`, come registro; poi si elencano i messaggi mai spostati in `done/`. Se il `find`
+   ne stampa, si dicono all'operatore i loro nomi, senza ripubblicarne il testo: li legge lui
+   dalla copia, e l'agent dell'host non agisce su di essi. Se `to-coordinator/` non c'è, si salta
+   al passo 6:
+
+   ```bash
+   cp -a <COORDINATION_DIR>/to-coordinator <lavoro>/to-coordinator.994-<progetto>
+   find <lavoro>/to-coordinator.994-<progetto> -maxdepth 1 -type f ! -name '.*'
+   ```
+
+5. **la casella tolta**, con le sue ACL: `rm -r <COORDINATION_DIR>/to-coordinator`; poi `test -e
+   <COORDINATION_DIR>/to-coordinator` esce con 1, e `to-supervisor/` e `to-operator/` ci sono
+   ancora;
+
+6. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura di
+   `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/mailbox.sh`,
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md`, `WATCHDOG_OPS_DIR/lib.sh`, delle copie dei parametri
+   `SUPERVISOR_OPS_DIR/params.env` e `WATCHDOG_OPS_DIR/params.env` (senza le righe del passo 3) e
+   della drop-in `SYSTEMD_DIR/devloop-mailbox-prune@<progetto>.service.d/project.conf`, e, per il
+   primo progetto dell'host, delle due unità template della pulizia di `done/`, poi `systemctl
+   daemon-reload`; le righe `systemctl enable --now` del watchdog e della sentinella ci sono a
+   ogni esecuzione. Nessuna riga nomina `to-coordinator`. Un'altra azione che il
+   passo non spiega vuol dire che l'host non corrisponde ai parametri: ci si ferma e si chiede
+   all'operatore. Poi la sentinella riavviata sulla copia nuova:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo systemctl restart devloop-role-sentinel@<progetto>.service
+   ```
+
+7. **devloop**, prima con `--dry-run`: le azioni nuove sono la riscrittura del file del progetto
+   del comando `devloop`, `DEVLOOP_PROJECTS_DIR/params-<progetto>.env`, senza la riga
+   `COORDINATOR_USER`, e della mappa delle sostituzioni `<STATE_PATH>/redactions.json`, senza
+   l'utente e la copia di root del coordinatore. Una riga `ATTENZIONE: … ha la versione N, più
+   recente …` vuol dire che il checkout non è il più nuovo dell'host, e un'altra azione che il
+   passo non spiega che l'host non corrisponde ai parametri: in entrambi i casi ci si ferma e si
+   chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+8. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+9. **la copia di root del coordinatore**, solo se la drop-in della pulizia non la nomina più (il
+   `grep` dà `0`; altrimenti ci si ferma e si chiede all'operatore) e se c'è (`test -d`):
+
+   ```bash
+   grep -c '<COORDINATOR_OPS_DIR>' <SYSTEMD_DIR>/devloop-mailbox-prune@<progetto>.service.d/project.conf
+   test -d <COORDINATOR_OPS_DIR> && rm -r <COORDINATOR_OPS_DIR>
+   ```
+
+10. **la verifica**: nessun `ERRORE` di `check-host.sh`; nel passo *Coordinatore ritirato* la riga
+    `ok: <COORDINATION_DIR>/to-coordinator non c'è: nessuna casella del coordinatore`; nel passo
+    *Pulizia di done/ delle caselle* le unità e la drop-in che coincidono con il checkout, dalla
+    copia `<SUPERVISOR_OPS_DIR>`; nel passo *Comando devloop* il file del progetto che coincide.
+    Poi lo script delle caselle rifiuta la casella del coordinatore (esce con 2, con `il
+    coordinatore è ritirato (ADR 0013, passo 5)`), la pulizia di `done/` gira subito senza errori
+    (`systemctl is-failed` non dice `failed`, e il journal non nomina `to-coordinator`), e la
+    sentinella è attiva:
+
+    ```bash
+    sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+    sudo bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh --params <SUPERVISOR_OPS_DIR>/params.env list --box coordinator
+    systemctl start devloop-mailbox-prune@<progetto>.service
+    systemctl is-failed devloop-mailbox-prune@<progetto>.service
+    journalctl -u devloop-mailbox-prune@<progetto> -n 5 --no-pager
+    systemctl is-active devloop-role-sentinel@<progetto>.service
+    ```
+
+11. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+    del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`). La
+    sessione del supervisore riceve `manutenzione: finita`, e dopo una compattazione rilegge la
+    copia nuova del runbook.
+
+**Rollback**: `<parametri>` di nuovo dalla copia del passo 2 (`cp -a <lavoro>/params.994-<progetto>
+<parametri>`), poi `setup-supervisor.sh --params <parametri>` e `setup-devloop.sh --params
+<parametri>` dal checkout della versione di prima, prima con `--dry-run`, che
+rimettono le copie, le unità, la drop-in, il file del progetto, la mappa e una `to-coordinator/`
+vuota, con le sue ACL; poi la sentinella riavviata e il pin della versione di prima. I messaggi
+copiati al passo 4 restano in `<lavoro>` come registro, e la copia di root del coordinatore tolta
+al passo 9 non si ricrea: nessuno script la usa.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

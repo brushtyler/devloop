@@ -22,7 +22,10 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # I parametri che cambiano solo il contenuto dei file che lo script rigenera, mai una
 # destinazione, un utente, un percorso dell'installazione o un'altra azione dei setup.
-APPLY_PARAMS_ALLOWED='DEVLOOP_PATH AGENT_PATH MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT ROLES_CHECKOUT ROLE_WAIT_PERIOD COORDINATOR_WAIT_PERIOD EVENTS_STALE_AFTER REST_DAILY_CHECK REST_WAKE_TIMEOUT REST_MAILBOX_AGE MAILBOX_DONE_DAYS TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX'
+APPLY_PARAMS_ALLOWED='DEVLOOP_PATH AGENT_PATH MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT ROLES_CHECKOUT ROLE_WAIT_PERIOD REST_DAILY_CHECK REST_WAKE_TIMEOUT REST_MAILBOX_AGE MAILBOX_DONE_DAYS TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX'
+# I parametri del coordinatore ritirato (ADR 0013, passo 5, #966, #994): nessuno script li legge
+# più, e toglierli dai parametri non cambia nessun file. Un loro cambio non conta.
+APPLY_PARAMS_RETIRED='COORDINATOR_USER COORDINATOR_OPS_DIR COORDINATOR_WAIT_PERIOD EVENTS_STALE_AFTER COORDINATOR_HOME COORDINATOR_CLONE COORDINATOR_KEY_DIR COORDINATOR_KEYS COORDINATOR_SUDOERS_FILE COORDINATOR_SOURCE_CLONE'
 
 usage() {
     say "Uso: sudo bash $0 --params NUOVI --previous PRECEDENTI [--dry-run] [--yes]"
@@ -174,6 +177,8 @@ refused=()
 for name in $changed; do
     if [[ " $APPLY_PARAMS_ALLOWED " == *" $name "* ]]; then
         ok "$name cambiato"
+    elif [[ " $APPLY_PARAMS_RETIRED " == *" $name "* ]]; then
+        ok "$name cambiato: è del coordinatore ritirato, nessuno lo legge più"
     else
         refused+=("$name")
     fi

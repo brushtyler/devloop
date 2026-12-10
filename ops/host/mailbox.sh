@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Le caselle fra i ruoli di devloop (#707): scrive, elenca, mostra e sposta i messaggi di
-# COORDINATION_DIR (to-supervisor/, to-coordinator/, to-operator/), e pulisce le loro done/.
+# COORDINATION_DIR (to-supervisor/, to-operator/), e pulisce le loro done/. to-coordinator/ del
+# coordinatore ritirato non c'è più (ADR 0013, passo 5, #994).
 #
-#   mailbox.sh [--params FILE] send --to supervisor|coordinator|operator [--file FILE]
-#   mailbox.sh [--params FILE] list [--box supervisor|coordinator|operator]
+#   mailbox.sh [--params FILE] send --to supervisor|operator [--file FILE]
+#   mailbox.sh [--params FILE] list [--box supervisor|operator]
 #   mailbox.sh [--params FILE] show [--box ...] ID
 #   mailbox.sh [--params FILE] done [--box ...] ID
 #   mailbox.sh [--params FILE] read          (solo root: to-operator/)
-#   mailbox.sh [--params FILE] prune         (solo root: le done/ delle tre caselle)
+#   mailbox.sh [--params FILE] prune         (solo root: le done/ delle caselle)
 #
-# Chi lo esegue si riconosce dall'utente: SUPERVISOR_USER è il supervisore, COORDINATOR_USER il
-# coordinatore, root l'operatore o l'agent dell'host, e l'utente lettore di to-operator/ (#955,
+# Chi lo esegue si riconosce dall'utente: SUPERVISOR_USER è il supervisore, root l'operatore o
+# l'agent dell'host, e l'utente lettore di to-operator/ (#955,
 # ADR 0013, punto 8) quello che nomina COORDINATION_DIR/operator-reader, che setup-supervisor.sh
 # scrive da [mailbox] operator_reader dell'overlay (un file di root, non un link); nessun altro.
 # Senza quel file non c'è utente lettore, e to-operator/ resta di root.
@@ -23,7 +24,7 @@
 #   il valore di un nome da segreto, con i rilevatori _PEM, _CREDENTIAL e _ASSIGNED di
 #   devloop/agents.py (copiati qui: la copia di root ha solo i file di ops/). Un ruolo non scrive
 #   nella propria casella.
-# - list, show, done: un ruolo sulla propria casella (list anche su quella dell'altro ruolo, per
+# - list, show, done: un ruolo sulla propria casella (list anche su quella di un altro ruolo, per
 #   vedere se un suo messaggio è ancora da leggere: solo nomi, mittenti e ore). La regola resta
 #   «leggi, agisci, poi sposta»: show non sposta, così una sessione caduta a metà lascia il
 #   messaggio dov'era, e il segnale «non ancora gestito» per l'altro ruolo e per il watchdog; done
@@ -38,7 +39,7 @@
 #   scrive nelle caselle, non usa read né prune, e non entra nelle caselle dei ruoli.
 # - La provenienza: list, show e read dicono il proprietario del file (stat), cioè chi l'ha
 #   scritto davvero; la riga di testa è solo testo, e non se ne fidano.
-# - prune: solo root, toglie dalle done/ delle tre caselle i messaggi più vecchi di
+# - prune: solo root, toglie dalle done/ delle caselle i messaggi più vecchi di
 #   MAILBOX_DONE_DAYS giorni (30 per default), per data di modifica; mai un messaggio non letto,
 #   che sta fuori da done/. Lo esegue il timer devloop-mailbox-prune@<progetto>, una volta al
 #   giorno, come root.
@@ -46,8 +47,8 @@
 # I file si aprono senza seguire i link, e solo in directory di root o di chi lo esegue: un ruolo
 # che mette un link al posto di un messaggio o di done/ non fa leggere né spostare a root un
 # file fuori dalla casella. Esce con 0, con 1 su un rifiuto o un errore, con 2 su un'opzione
-# sbagliata. Si esegue dalla copia di root di ops/ dei ruoli (SUPERVISOR_OPS_DIR,
-# COORDINATOR_OPS_DIR), con i suoi parametri, o da un checkout con --params.
+# sbagliata. Si esegue dalla copia di root di ops/ del supervisore (SUPERVISOR_OPS_DIR), con i
+# suoi parametri, o da un checkout con --params.
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=../lib.sh
@@ -56,7 +57,7 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 usage() {
     say "Uso: bash $0 [--params FILE] COMANDO"
     say
-    say '  send --to supervisor|coordinator|operator [--file FILE]'
+    say '  send --to supervisor|operator [--file FILE]'
     say '                    pubblica un messaggio, dal testo di stdin o di FILE; stampa il suo id'
     say '  list [--box RUOLO]  i messaggi da leggere: id, proprietario del file, ora UTC'
     say '  show [--box RUOLO] ID  un messaggio, con il proprietario del file; non lo sposta'
@@ -107,7 +108,7 @@ done
 
 case $COMMAND in
     send)
-        [ -n "$TO" ] || bad_usage 'send vuole --to supervisor|coordinator|operator'
+        [ -n "$TO" ] || bad_usage 'send vuole --to supervisor|operator'
         [ -z "$BOX" ] && [ -z "$ID" ] || bad_usage 'send vuole solo --to e, se serve, --file'
         ;;
     list) [ -z "$TO" ] && [ -z "$FILE" ] && [ -z "$ID" ] || bad_usage 'list vuole solo --box' ;;
@@ -124,8 +125,10 @@ case $COMMAND in
 esac
 for value in "$TO" "$BOX"; do
     case $value in
-        '' | supervisor | coordinator | operator) ;;
-        *) bad_usage "la casella è supervisor, coordinator o operator: '$value'" ;;
+        '' | supervisor | operator) ;;
+        # Il coordinatore è ritirato (ADR 0013, passo 5): to-coordinator/ non c'è più (#994).
+        coordinator) bad_usage "la casella del coordinatore non c'è più: il coordinatore è ritirato (ADR 0013, passo 5); la casella è supervisor o operator" ;;
+        *) bad_usage "la casella è supervisor o operator: '$value'" ;;
     esac
 done
 
@@ -153,13 +156,12 @@ else
     me=$(id -un)
     case $me in
         "$SUPERVISOR_USER") ME=supervisor ME_NAME=supervisore ;;
-        "$COORDINATOR_USER") ME=coordinator ME_NAME=coordinatore ;;
         *)
             if reader=$(operator_reader) && [ "$reader" = "$me" ]; then
                 ME=reader
                 ME_NAME="l'utente lettore di to-operator/"
             else
-                die "va eseguito come $SUPERVISOR_USER (il supervisore), $COORDINATOR_USER (il coordinatore), root o l'utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955)"
+                die "va eseguito come $SUPERVISOR_USER (il supervisore), root o l'utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955)"
             fi
             ;;
     esac
@@ -192,7 +194,7 @@ case $COMMAND in
             [ "$BOX" != operator ] \
                 || die "to-operator/ la legge solo l'operatore, come root: un ruolo non la legge (#663)"
             [ "$COMMAND" = list ] || [ "$BOX" = "$ME" ] \
-                || die "$COMMAND solo sulla propria casella, to-$ME/: to-$BOX/ è dell'altro ruolo"
+                || die "$COMMAND solo sulla propria casella, to-$ME/: to-$BOX/ è di un altro ruolo"
         fi
         ;;
     read)

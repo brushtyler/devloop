@@ -31,7 +31,7 @@ VERIFIED_ARCH=aarch64
 OPS_STATE_DIR=.devloop
 
 # I segnaposto @NOME@ che `render` sostituisce nei file dichiarativi (unità, sudoers).
-OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATOR_OPS_DIR COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX ROLE_BOOT_UID ROLE_RESTART_HOUR'
+OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX ROLE_BOOT_UID ROLE_RESTART_HOUR'
 
 # I turni nelle unità systemd temporanee (ADR 0011, #742): la slice di tutti i turni dell'host,
 # in SYSTEMD_DIR, il suo cgroup, il prefisso delle unità del progetto (devloop-turn-<istanza>-) e
@@ -49,8 +49,7 @@ OPS_SUPERVISOR_FILES='lib.sh host/role-wait.sh host/mailbox.sh'
 # La pulizia di done/ delle caselle (#707): le unità template del timer
 # devloop-mailbox-prune@<progetto>, in SYSTEMD_DIR una volta per host, e la drop-in dell'istanza
 # (host/mailbox-prune-project.conf) con la copia di root da cui gira mailbox.sh prune, come root:
-# quella del supervisore (setup-supervisor.sh; la copia del coordinatore, COORDINATOR_OPS_DIR, è
-# del ruolo ritirato, ADR 0013, passo 5, #966). MAILBOX_OPS_DIR è quella copia, che
+# quella del supervisore (setup-supervisor.sh). MAILBOX_OPS_DIR è quella copia, che
 # ensure_mailbox_prune imposta prima di scrivere la drop-in.
 OPS_MAILBOX_UNITS='devloop-mailbox-prune@.service devloop-mailbox-prune@.timer'
 MAILBOX_OPS_DIR=''
@@ -78,12 +77,14 @@ OPS_ROLE_BOOT_UNITS='devloop-role-boot@.service'
 # giorno all'ora UTC ROLE_RESTART_HOUR: `devloop --project <progetto> role restart`.
 OPS_ROLE_RESTART_UNITS='devloop-role-restart@.service devloop-role-restart@.timer'
 
-# La casella fra supervisore e coordinatore (#543): sotto COORDINATION_DIR una directory di
-# messaggi per destinatario, ciascuna con la sua done/ per i messaggi letti. Tutte di root, del
-# gruppo COORDINATION_GROUP (supervisore e coordinatore, nessun altro), 2770; COORDINATION_DIR
-# 3770 (#685: lo sticky bit, così un ruolo non rinomina né sostituisce le directory che contiene).
-COORDINATION_BOXES='to-coordinator to-supervisor'
-# La cartella delle comunicazioni dei ruoli all'operatore (#663), accanto alle due caselle, con la
+# La casella fra i ruoli (#543): sotto COORDINATION_DIR una directory di messaggi per
+# destinatario, ciascuna con la sua done/ per i messaggi letti. Tutte di root, del gruppo
+# COORDINATION_GROUP (il supervisore, nessun altro), 2770; COORDINATION_DIR 3770 (#685: lo sticky
+# bit, così un ruolo non rinomina né sostituisce le directory che contiene). to-coordinator/ del
+# coordinatore ritirato non c'è più (ADR 0013, passo 5, #994): si toglie con ops/host/migrate.md,
+# "La casella del coordinatore tolta (#994)".
+COORDINATION_BOXES='to-supervisor'
+# La cartella delle comunicazioni dei ruoli all'operatore (#663), accanto a to-supervisor/, con la
 # sua done/ e gli stessi permessi: i ruoli ci scrivono, l'operatore la legge dalla sua shell.
 # Non è fra COORDINATION_BOXES: il watchdog dei ruoli ci scrive solo l'avviso all'operatore
 # (#744), senza elencarla (watchdog_acls).
@@ -982,8 +983,8 @@ ops_devloop_keys() {
 # per valore un percorso, sostituiti dal più lungo (STATE_DIR è STATE_PATH, lo state_dir risolto),
 # e quelli che sono nomi di utenti dei ruoli, sostituiti solo da soli e solo se non sono i default
 # documentati (OPS_PUBLIC_USERS, come PUBLIC_USERS di devloop/redact.py).
-OPS_REDACT_PATHS='STATE_DIR DEVLOOP_KEY_DIR SUPERVISOR_KEY_DIR DEVLOOP_HOME AGENT_HOME SUPERVISOR_HOME COORDINATION_DIR COORDINATOR_OPS_DIR SUPERVISOR_OPS_DIR WATCHDOG_OPS_DIR LAUNCHER_DIR REPO_LOCK_DIR SYSTEMD_DIR SUDOERS_FILE AGENT_SUDOERS_FILE TMPFILES_FILE DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND TURN_HELPER'
-OPS_REDACT_USERS='DEVLOOP_USER AGENT_USER SUPERVISOR_USER COORDINATOR_USER WATCHDOG_USER SENTINEL_USER'
+OPS_REDACT_PATHS='STATE_DIR DEVLOOP_KEY_DIR SUPERVISOR_KEY_DIR DEVLOOP_HOME AGENT_HOME SUPERVISOR_HOME COORDINATION_DIR SUPERVISOR_OPS_DIR WATCHDOG_OPS_DIR LAUNCHER_DIR REPO_LOCK_DIR SYSTEMD_DIR SUDOERS_FILE AGENT_SUDOERS_FILE TMPFILES_FILE DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND TURN_HELPER'
+OPS_REDACT_USERS='DEVLOOP_USER AGENT_USER SUPERVISOR_USER WATCHDOG_USER SENTINEL_USER'
 # Gli altri nomi dell'installazione, sostituiti da soli e nei nomi dei percorsi e delle unità
 # ($SYSTEMD_DIR/$SERVICE_NAME.service), alle condizioni degli utenti.
 OPS_REDACT_NAMES='SERVICE_NAME'
@@ -1026,7 +1027,7 @@ EOF
 # dell'app (<chiave dell'app dispatcher>), gli altri nomi ($SERVICE_NAME, anche nel nome
 # dell'unità), le unità dei turni (<unità del turno>) e il progetto nelle altre unità del
 # progetto (devloop-role-watchdog@$PROJECT, #929), gli utenti da soli (<DEVLOOP_USER>). La
-# stessa regola di devloop/redact.py, qui perché la copia di root del coordinatore ha solo i file di ops/.
+# stessa regola di devloop/redact.py, qui perché le copie di root dei ruoli hanno solo i file di ops/.
 ops_redact_filter() {
     python3 -I -B -u -c '
 import json, re, sys
@@ -1190,23 +1191,21 @@ ops_load_params() {
         : "${SERVICE_NAME:=devloop@$PROJECT}"
         : "${SUDOERS_FILE:=/etc/sudoers.d/devloop-supervisor-$PROJECT}"
         : "${AGENT_SUDOERS_FILE:=/etc/sudoers.d/devloop-agent-$PROJECT}"
-        # Supervisore e coordinatore hanno un utente per ruolo e per insieme di app (ADR 0002,
+        # Il supervisore ha un utente per ruolo e per insieme di app (ADR 0002,
         # precisazione del 2026-11-24 su #643, che precisa quella di #629): la chiave della loro
         # app vale per tutti i repository dell'insieme, e utenti per progetto dentro un insieme
         # proteggerebbero poco. Il nome di default viene dall'insieme (APP_SET), non dal
         # progetto; utente, home, key_dir (una sola copia della chiave) e login della CLI sono
         # dell'insieme. Restano del progetto la sessione, la casella con il suo gruppo, lo
-        # state_dir, il clone, i sudoers e la copia di check-host.sh del coordinatore. Un utente
-        # di ruolo si condivide solo fra progetti dello stesso insieme (ops_check_host_users).
-        if [ -z "${SUPERVISOR_USER:-}" ] || [ -z "${COORDINATOR_USER:-}" ]; then
+        # state_dir, il clone e i sudoers. Un utente di ruolo si condivide solo fra progetti dello
+        # stesso insieme (ops_check_host_users).
+        if [ -z "${SUPERVISOR_USER:-}" ]; then
             : "${APP_SET:=${APP_PREFIX%-}}"
             [[ $APP_SET =~ ^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$ ]] \
                 || die "APP_SET, il nome dell'insieme di app nei nomi degli utenti dei ruoli, ammette minuscole, cifre e '-' interni, al più 20 caratteri: '$APP_SET' (per default APP_PREFIX senza il '-' finale; scriverlo in params.env, uguale per tutti i progetti dell'insieme)"
             : "${SUPERVISOR_USER:=supervisor-$APP_SET}"
-            : "${COORDINATOR_USER:=coordinator-$APP_SET}"
         fi
         : "${COORDINATION_GROUP:=devloop-roles-$PROJECT}"
-        : "${COORDINATOR_OPS_DIR:=/usr/local/lib/devloop-coordinator-$PROJECT}"
         # L'helper dei turni (ADR 0011, #742): del progetto, con i suoi parametri.
         : "${TURN_HELPER:=/usr/local/sbin/devloop-turn-unit-$PROJECT}"
         # La key_dir del supervisore è dell'insieme, nella sua home (una sola copia della chiave);
@@ -1216,8 +1215,8 @@ ops_load_params() {
         # Con SOURCE_REPO, il clone della sorgente da cui il supervisore conia i token della sua
         # app (#571), al tag SOURCE_REF del progetto.
         : "${SUPERVISOR_SOURCE_CLONE:=${SUPERVISOR_HOME:-/home/$SUPERVISOR_USER}/devloop-source-$PROJECT}"
-        # La casella fra supervisore e coordinatore (#543) è del progetto, come la sveglia del
-        # coordinatore che la legge.
+        # La casella fra i ruoli (#543) è del progetto, come la sveglia del supervisore che la
+        # legge.
         : "${COORDINATION_DIR:=/var/lib/devloop-coordination-$PROJECT}"
         # La copia di root del risveglio del supervisore e il watchdog dei ruoli (#602): del
         # progetto, con un utente del watchdog per progetto, che entra solo nella sua casella.
@@ -1236,7 +1235,6 @@ ops_load_params() {
     : "${DEVLOOP_USER:=devloop}"
     : "${SUPERVISOR_USER:=supervisor}"
     : "${AGENT_USER:=devloop-agent}"
-    : "${COORDINATOR_USER:=coordinator}"
     : "${DEFAULT_BRANCH:=main}"
     : "${GITHUB_OWNER_TYPE:=user}"
     : "${DEVLOOP_HOME:=/home/$DEVLOOP_USER}"
@@ -1260,9 +1258,6 @@ ops_load_params() {
     : "${SYSTEMD_DIR:=/etc/systemd/system}"
     : "${SUDOERS_FILE:=/etc/sudoers.d/devloop-supervisor}"
     : "${AGENT_SUDOERS_FILE:=/etc/sudoers.d/devloop-agent}"
-    # La copia di root del coordinatore ritirato (ADR 0013, passo 5, #966): nessuno script la
-    # installa più; check-host.sh la nomina se la pulizia di done/ delle caselle gira ancora da lì.
-    : "${COORDINATOR_OPS_DIR:=/usr/local/lib/devloop-coordinator}"
     : "${APPS:=dispatcher merger claude-agent codex-agent agy-agent implementer supervisor}"
     : "${SOURCE_REPO:=}"
     : "${SOURCE_REF:=}"
@@ -1287,10 +1282,6 @@ ops_load_params() {
     : "${INSTALL_RECORD:=/var/lib/devloop-install/installed.tsv}"
     # Il periodo del risveglio del supervisore (#602), un'ora.
     : "${ROLE_WAIT_PERIOD:=3600}"
-    # Il periodo (#543) e il flusso fermo (#683) della sveglia del coordinatore ritirato: nessuno
-    # script li legge più dal #991; restano, con i loro default, per un params.env che li scrive.
-    : "${COORDINATOR_WAIT_PERIOD:=$ROLE_WAIT_PERIOD}"
-    : "${EVENTS_STALE_AFTER:=300}"
     # Il riposo dei ruoli (#684): l'ora fissa UTC (HH:MM) del controllo giornaliero, a cui la
     # sentinella sveglia i ruoli a riposo; i secondi entro cui un ruolo svegliato toglie il suo
     # riposo, oltre cui anche il lavoro trattenuto da devloop run è un'anomalia per il watchdog; e
@@ -1437,24 +1428,18 @@ ops_load_params() {
     _require_name DEVLOOP_USER
     _require_name SUPERVISOR_USER
     _require_name AGENT_USER
-    _require_name COORDINATOR_USER
     _require_name WATCHDOG_USER
     _require_name SENTINEL_USER
     _require_name REPO_LOCK_GROUP
     [ "$AGENT_USER" != "$DEVLOOP_USER" ] || die "AGENT_USER deve essere diverso da DEVLOOP_USER"
     [ "$AGENT_USER" != "$SUPERVISOR_USER" ] || die "AGENT_USER deve essere diverso da SUPERVISOR_USER"
-    # Il coordinatore (#530) ha solo comandi di lettura: un utente suo, che non ha i privilegi
-    # di nessun altro ruolo.
+    # Il watchdog dei ruoli (#602) entra solo nella casella del suo progetto: un utente suo.
     local role
     for role in DEVLOOP_USER SUPERVISOR_USER AGENT_USER; do
-        [ "$COORDINATOR_USER" != "${!role}" ] || die "COORDINATOR_USER deve essere diverso da $role"
-    done
-    # Il watchdog dei ruoli (#602) entra solo nella casella del suo progetto: un utente suo.
-    for role in DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER; do
         [ "$WATCHDOG_USER" != "${!role}" ] || die "WATCHDOG_USER deve essere diverso da $role"
     done
     # La sentinella (#684) legge soltanto, e scrive solo il segnale di risveglio: un utente suo.
-    for role in DEVLOOP_USER SUPERVISOR_USER AGENT_USER COORDINATOR_USER WATCHDOG_USER; do
+    for role in DEVLOOP_USER SUPERVISOR_USER AGENT_USER WATCHDOG_USER; do
         [ "$SENTINEL_USER" != "${!role}" ] || die "SENTINEL_USER deve essere diverso da $role"
     done
     local path
@@ -1464,23 +1449,13 @@ ops_load_params() {
         AGENT_SUDOERS_FILE TMPFILES_FILE; do
         _require_abs "$path"
     done
-    # La copia di root del coordinatore ritirato (#530; ADR 0013, passo 5): check-host.sh la
-    # nomina e la confronta soltanto, ma resta fuori dalle home degli utenti e dallo state_dir.
-    [[ $COORDINATOR_OPS_DIR =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]] \
-        && ! [[ $COORDINATOR_OPS_DIR/ =~ /\.\.?/ ]] \
-        || die "COORDINATOR_OPS_DIR deve essere un percorso assoluto di almeno due livelli, senza spazi né '.' o '..': '$COORDINATOR_OPS_DIR'"
-    for inside in "$DEVLOOP_HOME" "$SUPERVISOR_HOME" "$AGENT_HOME" \
-        "$STATE_PATH" "$DEVLOOP_CLONE"; do
-        [[ $COORDINATOR_OPS_DIR/ != "$inside"/* ]] && [[ $inside/ != "$COORDINATOR_OPS_DIR"/* ]] \
-            || die "COORDINATOR_OPS_DIR non può stare dentro né contenere $inside"
-    done
-    # La casella fra supervisore e coordinatore (#543): di root, fuori dalle home e dallo
+    # La casella fra i ruoli (#543): di root, fuori dalle home e dallo
     # state_dir, con un gruppo suo (check-host.sh verifica che gli utenti devloop non ci siano).
     [[ $COORDINATION_DIR =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]] \
         && ! [[ $COORDINATION_DIR/ =~ /\.\.?/ ]] \
         || die "COORDINATION_DIR deve essere un percorso assoluto di almeno due livelli, senza spazi né '.' o '..': '$COORDINATION_DIR'"
     for inside in "$DEVLOOP_HOME" "$SUPERVISOR_HOME" "$AGENT_HOME" \
-        "$STATE_PATH" "$DEVLOOP_CLONE" "$COORDINATOR_OPS_DIR"; do
+        "$STATE_PATH" "$DEVLOOP_CLONE"; do
         [[ $COORDINATION_DIR/ != "$inside"/* ]] && [[ $inside/ != "$COORDINATION_DIR"/* ]] \
             || die "COORDINATION_DIR non può stare dentro né contenere $inside"
     done
@@ -1499,8 +1474,8 @@ ops_load_params() {
                 || die "$copy non può stare dentro né contenere $inside"
         done
     done
-    for copy in ROLE_WAIT_PERIOD COORDINATOR_WAIT_PERIOD EVENTS_STALE_AFTER REST_WAKE_TIMEOUT \
-        REST_MAILBOX_AGE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT; do
+    for copy in ROLE_WAIT_PERIOD REST_WAKE_TIMEOUT REST_MAILBOX_AGE MAINTENANCE_TIMEOUT \
+        MAINTENANCE_ACK_TIMEOUT; do
         [[ ${!copy} =~ ^[1-9][0-9]{0,6}$ ]] \
             || die "$copy è un numero di secondi, da 1 a 9999999: '${!copy}'"
     done
@@ -2585,11 +2560,10 @@ coordination_mode() {
     fi
 }
 
-# ensure_coordination USER: la casella fra supervisore e coordinatore (#543). Il gruppo
-# COORDINATION_GROUP con dentro USER, e le directory di coordination_dirs, tutte
-# root:COORDINATION_GROUP 2770 (3770 quella del riposo, #684, e COORDINATION_DIR, #685): i due
-# ruoli si scrivono a vicenda
-# e scrivono all'operatore in to-operator/ (#663), nessun altro utente vi entra se non con le ACL
+# ensure_coordination USER: la casella fra i ruoli (#543). Il gruppo COORDINATION_GROUP con dentro
+# USER, e le directory di coordination_dirs, tutte root:COORDINATION_GROUP 2770 (3770 quella del
+# riposo, #684, e COORDINATION_DIR, #685): il supervisore legge la sua casella e scrive
+# all'operatore in to-operator/ (#663), nessun altro utente vi entra se non con le ACL
 # del watchdog, della sentinella e di devloop. Una voce che è un link o un file al
 # posto di una directory (la casella di prima, con un file per destinatario) ferma lo script.
 ensure_coordination() {
@@ -2625,8 +2599,7 @@ ensure_coordination() {
 }
 
 # ops_copy_file SRC DEST: DEST uguale a SRC byte per byte, 644 di root; lo riscrive solo se serve.
-# Per le copie di root degli script dei ruoli (COORDINATOR_OPS_DIR, SUPERVISOR_OPS_DIR,
-# WATCHDOG_OPS_DIR). DEST entra nel registro dell'installazione con la revisione di SRC (#740).
+# Per le copie di root degli script dei ruoli (SUPERVISOR_OPS_DIR, WATCHDOG_OPS_DIR). DEST entra nel registro dell'installazione con la revisione di SRC (#740).
 ops_copy_file() {
     local src=$1 dest=$2
     [ -f "$src" ] || die "manca $src"
@@ -2725,7 +2698,7 @@ ensure_operator_reader() {
     fi
     case $reader in
         '') ;;
-        "$DEVLOOP_USER" | "$SUPERVISOR_USER" | "$COORDINATOR_USER" | "$WATCHDOG_USER")
+        "$DEVLOOP_USER" | "$SUPERVISOR_USER" | "$WATCHDOG_USER")
             warn "[mailbox] operator_reader dell'overlay è $reader, un utente di devloop o di un ruolo: l'utente lettore di to-operator/ è un altro (#955); niente cambiato"
             return 0
             ;;
@@ -2833,15 +2806,6 @@ print(' '.join(f"{role}={'on' if isinstance(roles.get(role), dict) else 'off'}"
 EOF
 }
 
-# overlay_coordinator_on FILE: il coordinatore è acceso nell'overlay FILE (#751), con
-# [roles.coordinator]. Un coordinatore dichiarato solo con la sua app ([apps.coordinator]) è
-# spento: la sua app resta configurata, per riaccenderlo.
-overlay_coordinator_on() {
-    local flags
-    flags=$(overlay_role_flags "$1") || return 1
-    [[ $flags == *' coordinator=on' ]]
-}
-
 # role_monitors_wanted OVERLAY: il progetto ha l'istanza del watchdog e della sentinella dei ruoli
 # (#602, #684): il supervisore acceso nell'overlay OVERLAY ([roles.supervisor] come tabella, #751:
 # basta il solo supervisore), o un'istanza già installata (WATCHDOG_DROPIN), che si aggiorna
@@ -2890,7 +2854,7 @@ ensure_role_flags() {
 # Le ACL del watchdog dei ruoli (#602) sulla casella del suo progetto, una "<directory> <permessi>"
 # per riga: l'attraversamento di COORDINATION_DIR, di heartbeat/ (legge i battiti, 664, senza
 # elencarli) e di rest/ (lo stato di riposo, il lock e il segnale di risveglio, #684), e in
-# to-supervisor/ e to-coordinator/ la scrittura dei messaggi e, dal #684, l'elenco (i nomi e le
+# to-supervisor/ la scrittura dei messaggi e, dal #684, l'elenco (i nomi e le
 # ore dei messaggi in attesa di un ruolo a riposo; i messaggi, 640 del gruppo, non li legge); in
 # to-operator/ (#744) solo la scrittura dell'avviso all'operatore, senza elencarla.
 watchdog_acls() {
@@ -2906,7 +2870,7 @@ watchdog_acls() {
 # Le ACL della sentinella dei ruoli a riposo (#684) sulla casella del suo progetto, come
 # watchdog_acls: l'attraversamento di COORDINATION_DIR, in rest/ la scrittura del segnale di
 # risveglio (senza elencare: legge per nome lo stato dei due ruoli; lo sticky bit le lascia
-# rimuovere solo i suoi file) e l'elenco di to-supervisor/ e to-coordinator/, senza scrittura.
+# rimuovere solo i suoi file) e l'elenco di to-supervisor/, senza scrittura.
 sentinel_acls() {
     local box
     printf '%s --x\n' "$COORDINATION_DIR"

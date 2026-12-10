@@ -342,7 +342,7 @@ class ApplyParamsTests(ApplyParamsCase):
     def test_a_parameter_that_moves_files_is_refused(self):
         self.install()
         before = self.installed()
-        for name, value in [('COORDINATOR_SUDOERS_FILE', f'{self.tmp}/sudoers.d/other'),
+        for name, value in [('SUPERVISOR_OPS_DIR', f'{self.tmp}/lib/other'),
                             ('STATE_DIR', '/var/lib/devloop/widget'),
                             ('DEVLOOP_PROJECTS_DIR', f'{self.tmp}/etc-other/projects'),
                             ('DEVLOOP_USER', 'devloop-other')]:
@@ -353,6 +353,28 @@ class ApplyParamsTests(ApplyParamsCase):
                 self.assertIn(name, done.stderr)
                 self.assertIn('niente cambiato', done.stderr)
                 self.assertEqual(self.installed(), before)
+
+    def test_the_parameters_of_the_retired_coordinator_change_or_go_without_a_refusal(self):
+        # #994 (ADR 0013, step 5): no script reads the parameters of the retired coordinator
+        # any more. Removed from the parameters, or changed, they are no move: the other
+        # changes apply, and nothing is written for the coordinator.
+        self.install()
+        new = self.new_params(COORDINATOR_OPS_DIR=f'{self.tmp}/lib/other',
+                              COORDINATOR_WAIT_PERIOD='60', EVENTS_STALE_AFTER='60')
+        new.write_text(''.join(line for line in new.read_text().splitlines(keepends=True)
+                               if not line.startswith(('COORDINATOR_HOME=',
+                                                       'COORDINATOR_SUDOERS_FILE='))))
+        done = self.apply('--params', str(new), '--previous', str(self.old), '--yes')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in ('COORDINATOR_HOME', 'COORDINATOR_SUDOERS_FILE', 'COORDINATOR_OPS_DIR',
+                     'COORDINATOR_WAIT_PERIOD', 'EVENTS_STALE_AFTER'):
+            self.assertIn(f'ok: {name} cambiato: è del coordinatore ritirato, nessuno lo legge '
+                          'più\n', done.stdout)
+        self.assertIn('DEVLOOP_PATH=/opt/devloop/bin:/usr/bin:/bin\n',
+                      self.files['project'].read_text())
+        self.assertNotIn('COORDINATOR', self.files['project'].read_text())
+        self.assertFalse((self.tmp / 'lib/other').exists())
+        self.assertFalse((self.tmp / 'sudoers.d/devloop-coordinator-widget').exists())
 
     def test_a_file_without_a_recorded_revision_is_refused(self):
         self.install()

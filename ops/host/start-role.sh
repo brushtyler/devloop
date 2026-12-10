@@ -198,7 +198,7 @@ case $ROLE in
         [[ $ROLE_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "utente dell'operatore non valido: '$ROLE_USER'"
         [ "$ROLE_USER" != root ] \
             || die "l'agent dell'host gira con l'utente dell'operatore, non come root: lanciare con sudo dal proprio utente"
-        for var in DEVLOOP_USER AGENT_USER SUPERVISOR_USER COORDINATOR_USER; do
+        for var in DEVLOOP_USER AGENT_USER SUPERVISOR_USER; do
             [ "$ROLE_USER" != "${!var}" ] \
                 || die "l'agent dell'host non gira come $ROLE_USER ($var): lanciare con sudo dall'utente dell'operatore"
         done

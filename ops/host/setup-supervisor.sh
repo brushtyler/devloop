@@ -2,7 +2,7 @@
 # Prepara l'host per il supervisore di devloop: utente, ACL di solo attraversamento sulla home
 # di devloop (per leggere i log) e di sola lettura sull'overlay e sul file di progetto dello
 # state_dir (#543) e sul flusso degli eventi del progetto (#683), che la sveglia legge come utente
-# del supervisore, la casella fra supervisore e coordinatore (#543) con l'utente lettore di
+# del supervisore, la casella fra i ruoli (#543, senza to-coordinator/ dal #994) con l'utente lettore di
 # to-operator/ dell'overlay, se c'è (#955), sudoers minimale, la copia
 # di root del risveglio role-wait.sh e dello script delle caselle mailbox.sh (#707), il watchdog
 # dei ruoli (#602), il timer della pulizia di done/ delle caselle (#707), clone (per un repository privato, con un token della sua app limitato a
@@ -209,4 +209,4 @@ say "Poi: ops/host/check-host.sh per verificare utenti, permessi, ACL, sudoers e
 say "Il supervisore aspetta i suoi eventi con il risveglio dei ruoli (#602):"
 say "  bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor"
 say "e scrive e legge le caselle con (#707):"
-say "  bash $SUPERVISOR_OPS_DIR/host/mailbox.sh send --to coordinator"
+say "  bash $SUPERVISOR_OPS_DIR/host/mailbox.sh send --to operator"

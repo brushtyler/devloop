@@ -1,11 +1,10 @@
 # Unità template della pulizia di done/ delle caselle fra i ruoli (#707,
 # ops/host/devloop-mailbox-prune@.service): la avvia il timer devloop-mailbox-prune@<progetto>.timer,
 # una volta al giorno. L'istanza è il progetto (_default senza PROJECT). Esegue, come root,
-# `mailbox.sh prune` dalla copia di root dei ruoli del progetto: toglie dalle done/ di
-# to-supervisor/, to-coordinator/ e to-operator/ i messaggi più vecchi di MAILBOX_DONE_DAYS giorni,
-# mai un messaggio non letto. Non è il watchdog dei ruoli, che rileva e non cambia nulla.
-# setup-coordinator.sh (o setup-supervisor.sh, se il progetto non ha il coordinatore) la installa
-# in SYSTEMD_DIR, una volta per host, e la copia e la casella del progetto in una drop-in della sua
+# `mailbox.sh prune` dalla copia di root del supervisore del progetto: toglie dalle done/ di
+# to-supervisor/ e to-operator/ i messaggi più vecchi di MAILBOX_DONE_DAYS giorni, mai un
+# messaggio non letto. Non è il watchdog dei ruoli, che rileva e non cambia nulla.
+# setup-supervisor.sh la installa in SYSTEMD_DIR, una volta per host, e la copia e la casella del progetto in una drop-in della sua
 # istanza, SYSTEMD_DIR/devloop-mailbox-prune@<progetto>.service.d/project.conf
 # (ops/host/mailbox-prune-project.conf). Un'istanza senza drop-in non parte: manca ExecStart.
 [Unit]
