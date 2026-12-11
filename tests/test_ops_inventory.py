@@ -66,6 +66,7 @@ class OpsTestsInventoryTests(unittest.TestCase):
         self.assertIn('test_ops_setup_roles.py', names)
         self.assertIn('test_ops_setup_project.py', names)
         self.assertIn('test_ops_command_pause.py', names)
+        self.assertIn('test_ops_command_role.py', names)
         for name in NOT_SPLIT:
             self.assertNotIn(name, names)
 
