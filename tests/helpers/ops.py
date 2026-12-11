@@ -47,6 +47,7 @@ FAKE_AGENT = 'opsdry-agent'
 FAKE_SUPERVISOR = 'opsdry-supervisor'
 FAKE_COORDINATOR = 'opsdry-coordinator'
 FAKE_WATCHDOG = 'opsdry-watchdog'
+FAKE_SENTINEL = 'opsdry-sentinel'
 # check-host.sh for a project whose overlay declares no coordinator (#571).
 NO_COORDINATOR = ('  ok: {overlay} non dichiara né [apps.coordinator] né [roles.coordinator]: '
                   'nessun coordinatore per questo progetto\n')
@@ -261,6 +262,32 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
     def tree(self):
         return sorted(str(p.relative_to(self.tmp)) for p in self.tmp.rglob('*')
                       if not p.is_relative_to(self.bin) and p != self.calls)
+
+    def project_params(self, **overrides):
+        """A project of a host with several (ADR 0006, R8): the defaults of PROJECT for the
+        users and the service. Its sudoers lie under the temporary directory, with the names
+        of PROJECT: the dry runs read them, and the host may have them (#566); their defaults
+        are checked by test_a_project_gets_the_paths_of_its_name."""
+        sudoers = self.tmp / 'sudoers.d'
+        values = dict(PROJECT='widget', REPO='acme/widget', APP_PREFIX='acme-devloop-',
+                      DEVLOOP_HOME=str(self.home / 'devloop-widget'),
+                      AGENT_HOME=str(self.home / 'devloop-widget-agent'),
+                      SUDOERS_FILE=str(sudoers / 'devloop-supervisor-widget'),
+                      AGENT_SUDOERS_FILE=str(sudoers / 'devloop-agent-widget'))
+        values.update(overrides)
+        return self.params(**values)
+
+    def resolved(self, params, *names):
+        """The values of ``names`` as ops_load_params resolves them from ``params``, without the
+        check of the other installations, which reads the host's units and sudoers (#566)."""
+        done = subprocess.run(
+            [BASH, '-c', f'. {OPS / "lib.sh"}; ops_check_host_users() {{ :; }}; '
+                         'PARAMS_FILE=$1; shift; ops_load_params; '
+                         'for name; do printf "%s=%s\\n" "$name" "${!name}"; done',
+             '_', str(params), *names],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return dict(line.split('=', 1) for line in done.stdout.splitlines())
 
 
 # #787: the section of ops/host/migrate.md that the warnings of check-host.sh, the cleanup script

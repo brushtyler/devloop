@@ -140,7 +140,7 @@ class InstallationPathsTests(unittest.TestCase):
 
     FILES = ('ops/host/migrate.md', 'tests/test_ops.py', 'tests/helpers/ops.py',
              'tests/test_ops_files.py', 'tests/test_ops_migrate_guides.py',
-             'tests/test_ops_upgrade_guides.py')
+             'tests/test_ops_upgrade_guides.py', 'tests/test_ops_setup_roles.py')
     # A path under root's home: /root followed by a name, not the bare prefix of a list.
     ROOT_HOME = re.compile(r'(?<![\w./-])/root/[\w.-]')
     # A temporary directory with the old name of the project.
