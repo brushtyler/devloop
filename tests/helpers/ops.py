@@ -325,8 +325,8 @@ class DevloopCommandCase(OpsTestCase):
     and its arguments instead of running anything.
 
     The base of the classes of its tests, split by topic (#977): ``DevloopCommandPauseTests`` of
-    ``tests/test_ops_command_pause.py`` and ``DevloopCommandTests`` of ``tests/test_ops.py``,
-    with the helpers both use."""
+    ``tests/test_ops_command_pause.py`` and ``DevloopCommandTests`` of
+    ``tests/test_ops_command_role.py``, with the helpers both use."""
 
     def setUp(self):
         super().setUp()
