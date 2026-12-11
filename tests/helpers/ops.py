@@ -55,6 +55,9 @@ NO_COORDINATOR = ('  ok: {overlay} non dichiara né [apps.coordinator] né [role
                   'nessun coordinatore per questo progetto\n')
 # What the fakes of the CLIs print, as a model would: check-host.sh never shows it (#530).
 MODEL_TEXT = 'MODEL-TEXT-4c1d9e'
+# The runbooks of the roles (#531), which start-role.sh gives as the first message.
+ROLE_RUNBOOKS = {role: ROOT / 'docs' / 'devloop' / 'roles' / f'{role}.md'
+                 for role in ('supervisor', 'host')}
 # The real stat, which the fakes of ``stat`` call for any other path.
 STAT = shutil.which('stat') or '/usr/bin/stat'
 # How check-host.sh --dry-run prints a reading check as another user (#554): bash's [ -r ], which

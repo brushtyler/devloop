@@ -1,7 +1,7 @@
 """devloop: ``[mailbox] operator_reader`` of the overlay (#955, ADR 0013, point 8), the system user
 that, besides root, reads and archives the messages of ``to-operator/`` of the mailbox between the
 roles. devloop only checks the key; ``setup-supervisor.sh`` publishes it in the mailbox and
-``ops/host/mailbox.sh`` admits that user (``tests/test_ops.py``, ``MailboxTests`` and
+``ops/host/mailbox.sh`` admits that user (``tests/test_ops_mailbox.py``, ``MailboxTests`` and
 ``OperatorReaderSetupTests``)."""
 
 import unittest
