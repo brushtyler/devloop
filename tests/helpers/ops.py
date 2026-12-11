@@ -1,6 +1,6 @@
 """The shared part of the tests of ``ops/`` (#977, #1017): the constants, the functions and the
-base classes ``OpsTestCase`` and ``DevloopCommandCase`` (#1022) that ``tests/test_ops.py`` and
-the modules ``tests/test_ops_<topic>.py`` split from it import.
+base classes ``OpsTestCase``, ``DevloopCommandCase`` (#1022) and ``CheckHostCase`` (#1024) that
+``tests/test_ops.py`` and the modules ``tests/test_ops_<topic>.py`` split from it import.
 
 The scripts run in those tests only with ``--dry-run`` and on temporary directories: a ``PATH``
 of shims records any command that would change the host (``sudo``, ``apt-get``, ``useradd``, …),
@@ -19,7 +19,7 @@ import time
 import unittest
 from pathlib import Path
 
-from devloop import apps
+from devloop import agentuser, apps
 
 ROOT = Path(__file__).resolve().parents[2]
 OPS = ROOT / 'ops'
@@ -49,6 +49,7 @@ FAKE_SUPERVISOR = 'opsdry-supervisor'
 FAKE_COORDINATOR = 'opsdry-coordinator'
 FAKE_WATCHDOG = 'opsdry-watchdog'
 FAKE_SENTINEL = 'opsdry-sentinel'
+FAKE_DEVLOOP = 'opsdry-devloop'
 # check-host.sh for a project whose overlay declares no coordinator (#571).
 NO_COORDINATOR = ('  ok: {overlay} non dichiara né [apps.coordinator] né [roles.coordinator]: '
                   'nessun coordinatore per questo progetto\n')
@@ -291,6 +292,58 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         return dict(line.split('=', 1) for line in done.stdout.splitlines())
 
 
+def operator_pause(case, rest_dir, start, root=True):
+    """The pause of the operator (#685), ``rest_dir/pause``, ``<start> pausa``, as the devloop
+    command of the host writes it as root. Only root's file counts (ops_pause_start of lib.sh):
+    with ``root`` a fake ``stat`` in the PATH of ``case``'s scripts shows it as root's, since the
+    tests cannot give it to root; without, it stays the file of the user of the tests, as one
+    that a role would write."""
+    path = Path(rest_dir) / 'pause'
+    path.write_text(f'{start} pausa\n')
+    if root:
+        case.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %F' ] && [ "$3" = -- ] \\
+    && [ "$4" = {shlex.quote(str(path))} ] && [ -f "$4" ] && ! [ -L "$4" ]; then
+    echo '0 regular file'; exit 0
+fi
+exec {shlex.quote(STAT)} "$@"''')
+    return path
+
+
+def operator_stop(case, rest_dir, role, at, who='operatore'):
+    """The stop of ``role`` by the operator (#753), ``rest_dir/<role>.stopped``, ``<at> fermato
+    <who>``, as ``devloop role stop`` writes it as root; a fake ``stat`` shows it as root's, as for
+    ``operator_pause``."""
+    path = Path(rest_dir) / f'{role}.stopped'
+    path.write_text(f'{at} fermato {who}\n')
+    case.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %F' ] && [ "$3" = -- ] \\
+    && [ "$4" = {shlex.quote(str(path))} ] && [ -f "$4" ] && ! [ -L "$4" ]; then
+    echo '0 regular file'; exit 0
+fi
+exec {shlex.quote(STAT)} "$@"''')
+    return path
+
+
+def roles_off(case, rest_dir, start, roles='supervisor coordinator', root=True, pause=True):
+    """The roles off by order of the operator (#748), ``rest_dir/roles-off``, ``<start>
+    ruoli-spenti <roles>``, with the pause of the operator (``pause``, from ``start``) as the
+    devloop command of the host writes them as root. As for ``operator_pause``, with ``root`` a
+    fake ``stat`` shows both as root's; without, only the pause (the roles-off of a role)."""
+    path = Path(rest_dir) / 'roles-off'
+    path.write_text(f'{start} ruoli-spenti {roles}\n')
+    if pause:
+        (Path(rest_dir) / 'pause').write_text(f'{start} pausa\n')
+    names = ('roles-off', 'pause') if root else ('pause',)
+    files = ' '.join(shlex.quote(str(Path(rest_dir) / name)) for name in names)
+    case.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %F' ] && [ "$3" = -- ] \\
+    && [ -f "$4" ] && ! [ -L "$4" ]; then
+    for root in {files}; do
+        [ "$4" = "$root" ] && {{ echo '0 regular file'; exit 0; }}
+    done
+fi
+exec {shlex.quote(STAT)} "$@"''')
+    return path
+
+
 # #787: the section of ops/host/migrate.md that the warnings of check-host.sh, the cleanup script
 # and the step on the host name.
 SHARED_TMP_SECTION = 'Il /tmp condiviso e le cache degli agent (#787)'
@@ -509,3 +562,189 @@ fi
         (self.rest / 'roles-off').write_text(f'{start} ruoli-spenti {roles}\n')
         self.as_root(self.rest / 'pause', self.rest / 'roles-off')
         return start
+
+
+class CheckHostCase(OpsTestCase):
+    """check-host.sh on a temporary installation: key permissions, ACLs and the service.
+
+    The base of the classes of its tests, split by topic (#977): ``CheckHostInstallationTests``
+    of ``tests/test_ops_check_host.py``, ``CheckHostClisTests`` of
+    ``tests/test_ops_check_host_clis.py`` and ``CheckHostTests`` of ``tests/test_ops.py``, with
+    the helpers more than one uses."""
+
+    def setUp(self):
+        super().setUp()
+        self.devloop = self.home / 'devloop'
+        self.supervisor = self.home / 'supervisor'
+        for home, dirs in ((self.devloop, ('.ghapps', '.claude', '.codex')),
+                           (self.supervisor, ('.ghapps', '.claude'))):
+            for name in dirs:
+                (home / name).mkdir(parents=True)
+                (home / name).chmod(0o700)
+            (home / '.local/bin').mkdir(parents=True)
+        for home, roles in ((self.devloop, DEVLOOP_KEYS), (self.supervisor, SUPERVISOR_KEYS)):
+            for role in roles:
+                self.key(home, role)
+        self.agent = self.home / 'agent'
+        (self.agent / '.local/bin').mkdir(parents=True)
+        for cli in ('claude', 'codex', 'agy'):
+            self.exe(self.agent / '.local/bin' / cli)
+        for name in agentuser.CLI_DIRS:  # root's and sticky on the host (#517)
+            (self.agent / name).mkdir()
+            (self.agent / name).chmod(0o1770)
+        self.agent.chmod(0o1770)  # root's on the host (#438)
+        # The memories of codex off (request of the operator on PR #523).
+        (self.agent / '.codex/config.toml').write_text('[features]\nmemories = false\n')
+        # The system skills codex creates at its first run, before the sealing (#743).
+        (self.agent / '.codex/skills/.system').mkdir(parents=True)
+        # The placeholders of the files of the shell and of start-up at the root of the home
+        # (#792), root's on the host; and the agent users of the tests in cron.deny.
+        for name, kind in agent_home_sealed():
+            (self.agent / name).mkdir() if kind == 'd' else (self.agent / name).touch()
+        (self.host_root / 'etc').mkdir(parents=True)
+        (self.host_root / 'etc/cron.deny').write_text(f'root\n{FAKE_AGENT}\n{ME}\n')
+        self.exe(self.supervisor / '.local/bin/claude')
+        self.state = state = self.devloop / 'devloop/.devloop'
+        (state / 'current').mkdir(parents=True)
+        (state / 'run.log').touch()
+        # The agent user of the checks (#415): an existing user other than devloop's. The
+        # directory of the repository locks (ADR 0006, R8).
+        self.locks = self.tmp / 'locks/repos'
+        self.lock_dir(self.locks)
+        # The mailbox between supervisor and coordinator (#543), as setup-supervisor.sh leaves
+        # it, owned by the user of the tests instead of root; rest_dir of the overlay is its
+        # rest/ (#729).
+        self.box = self.tmp / 'coordination'
+        (state / 'config.local.toml').write_text(f'repo_lock_dir = "{self.locks}"\n'
+                                                 '[agent_user]\nname = "root"\n'
+                                                 f'[run]\nrest_dir = "{self.box}/rest"\n')
+        (state / 'config.local.toml').chmod(0o600)  # as setup-devloop.sh writes it (#573)
+        (state / 'project.toml').write_text('')
+        for path in self.box_dirs():
+            path.mkdir(parents=True)
+            os.chown(path, -1, os.getgid())
+            # The rest of the roles (#684) and the box (#685) with the sticky bit.
+            path.chmod(0o3770 if path in (self.box, self.box / 'rest') else 0o2770)
+        (self.tmp / 'systemd').mkdir()
+        (self.tmp / 'systemd/devloop.service').write_text(render('host/devloop.service', {
+            'REPO': 'brushtyler/devloop', 'DEVLOOP_USER': ME,
+            'DEVLOOP_CLONE': str(self.devloop / 'devloop'),
+            'LAUNCHER_CMD': f'/usr/bin/python3 {self.devloop}/devloop/scripts/devloop-pinned',
+            'STATE_PATH': str(state), 'OPS_INSTANCE': '_default',
+            'DEVLOOP_PATH': f'{self.devloop}/.local/bin:/usr/local/bin:/usr/bin:/bin'}))
+        failed_unit(self.tmp)
+        self.prune_units()
+        self.acl(f'user:{ME}:--x')
+        self.service('active')
+        # #745: tmux has only the sessions of tmux-sessions, one per line; the real one is never
+        # asked.
+        self.sessions = self.tmp / 'tmux-sessions'
+        self.shim('tmux', f'[ "$1" = has-session ] && [ "$2" = -t ] || exit 2\n'
+                          f'grep -qxF -- "${{3#=}}" {shlex.quote(str(self.sessions))} '
+                          '2>/dev/null')
+
+    def prune_units(self, copy=None):
+        """The cleanup of done/ of the mailboxes (#707) as setup-supervisor.sh installs it for a
+        project without the coordinator: the template units and the drop-in of the instance, with
+        the root copy ``copy`` (the supervisor's by default)."""
+        copy = copy or str(self.tmp / 'lib/devloop-supervisor')
+        systemd = self.tmp / 'systemd'
+        for unit in ('devloop-mailbox-prune@.service', 'devloop-mailbox-prune@.timer'):
+            (systemd / unit).write_text(render(f'host/{unit}', {}))
+        dropin = systemd / 'devloop-mailbox-prune@_default.service.d/project.conf'
+        dropin.parent.mkdir(exist_ok=True)
+        dropin.write_text(render('host/mailbox-prune-project.conf', {
+            'REPO': 'brushtyler/devloop', 'COORDINATION_DIR': str(self.box),
+            'MAILBOX_OPS_DIR': copy}))
+        return dropin
+
+    def key(self, home, role, mode=0o600):
+        path = home / '.ghapps' / f'{PREFIX}{role}.2026-11-18.private-key.pem'
+        path.write_text('not a key\n')
+        path.chmod(mode)
+        return path
+
+    def exe(self, path):
+        path.write_text('#!/bin/sh\n')
+        path.chmod(0o755)
+
+    def box_dirs(self):
+        """The directories of the mailbox (#543): the box, each destination and its done/, the
+        operator's to-operator/ included (#663), the heartbeats of the roles (#602) and their
+        rest (#684). Not to-coordinator/ of the retired coordinator, gone since #994."""
+        return [self.box] + [self.box / name / sub
+                             for name in ('to-supervisor', 'to-operator')
+                             for sub in ('', 'done')] + [self.box / 'heartbeat',
+                                                         self.box / 'rest']
+
+    def acl(self, entry, reads=f'user:{ME}:r--'):
+        """getfacl: ``entry`` on the home of devloop, ``reads`` on the overlay and the project
+        file (the supervisor's, #543), nothing on any other path."""
+        files = ' '.join(f'"{self.state / name}"' for name in ('config.local.toml', 'project.toml'))
+        self.shim('getfacl', f'for a in "$@"; do last=$a; done\n'
+                             f'echo "user::rwx"\n'
+                             f'if [ "$last" = "{self.devloop}" ] && [ -n "{entry}" ]; then '
+                             f'echo "{entry}"; fi\n'
+                             f'for f in {files}; do\n'
+                             f'    if [ "$last" = "$f" ] && [ -n "{reads}" ]; then '
+                             f'echo "{reads}"; fi\n'
+                             f'done\n'
+                             f'echo "group::r-x"\necho "other::---"')
+
+    def declare_coordinator(self, table='both'):
+        """The overlay declares the project's coordinator (#571): its app, or its role, or both,
+        as a coordinator turned on has them (#751: with its app alone it is turned off)."""
+        overlay = self.state / 'config.local.toml'
+        bodies = {'apps': 'app_id = 1000007\nslug = "x-coordinator"\n',
+                  'roles': 'name = "codex-coordinator"\nkind = "codex"\n'}
+        for name in (('apps', 'roles') if table == 'both' else (table,)):
+            overlay.write_text(overlay.read_text() + f'\n[{name}.coordinator]\n{bodies[name]}')
+
+    def service(self, state, timers='active'):
+        """systemctl: ``state`` for the services, ``timers`` for the timers (#707)."""
+        self.shim('systemctl', f'case "$1" in is-active) case "$2" in *.timer) echo {timers} ;;'
+                               f' *) echo {state} ;; esac ;; is-enabled) echo enabled ;;'
+                               f' show) echo mixed ;; esac')
+
+    def check(self, *args, **overrides):
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER='root', **overrides)
+        done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params), *args)
+        # Outside root the directory of the locks cannot be root's
+        # (test_the_directory_of_the_repository_locks_is_roots), nor the agent user's home.
+        home = (f'  ERRORE: {self.agent} è 1770 {ME}, deve essere 1770 root '
+                '(setup-agent-user.sh)')
+        cli_dirs = {f'  ERRORE: {self.agent}/{d} è 1770 {ME}, deve essere 1770 root'
+                    for d in agentuser.CLI_DIRS}  # nor the directories of its CLIs (#517)
+        roots = {f'  ERRORE: {d} è di {ME}, deve essere di root'
+                 for d in [self.locks, *self.box_dirs()]}  # nor the mailbox (#543)
+        # Nor the placeholders at the root of the home (#792).
+        roots |= {f'  ERRORE: {self.agent}/{name} è di {ME}, deve essere un segnaposto di root '
+                  '(setup-agent-user.sh)' for name, _ in agent_home_sealed()}
+        errors = [line for line in done.stdout.splitlines()
+                  if 'ERRORE' in line and 'sudoers' not in line
+                  and line not in roots and line != home and line not in cli_dirs]
+        return done, errors
+
+    def fake_clis(self, body):
+        """The CLIs of the agent user and of the supervisor, with ``body`` after a line that
+        records each start in ``bin/started`` (out of ``tree``)."""
+        started = self.bin / 'started'
+        for path in [self.agent / '.local/bin' / cli for cli in agentuser.CLIS] \
+                + [self.supervisor / '.local/bin/claude']:
+            path.write_text(f'#!/bin/sh\necho "$0 $*" >> {shlex.quote(str(started))}\n{body}\n')
+        return started
+
+    def executing_sudo(self):
+        """A classic ``sudo`` that runs the command as the current user and logs, in
+        ``bin/sudo-log`` (out of ``tree``), its options and the program it runs, not as a change
+        of the host."""
+        log = self.bin / 'sudo-log'
+        self.shim('sudo', f'''if [ "$1" = --version ]; then
+    echo {shlex.quote(SUDO_FLAVORS['classic sudo'])}; exit 0
+fi
+opts=
+while [ $# -gt 0 ] && [ "$1" != -- ]; do opts="$opts $1"; shift; done
+shift
+echo "sudo$opts -- $1" >> {shlex.quote(str(log))}
+exec "$@"''')
+        return log
