@@ -604,9 +604,12 @@ class StatusTest(Case):
         (self.rest / 'pause').write_text(f'{epoch("2026-12-03T10:00:00Z")} pausa\n')
         Registry(self.state).add('pause', by='alice', reason='GHSA', until='2026-12-10')
         dispatcher = Dispatcher(self.cfg, FakeGH(), FakeWS(), FakeRunner(), log=lambda m: None)
+        # The status reads the current time: fixed before the end 2026-12-10 of the measure, so
+        # that its line does not depend on the day the test runs.
+        now = mock.patch.object(time, 'time', return_value=epoch('2026-12-04T00:00:00Z'))
         lines = []
         with mock.patch.object(cli, 'build', return_value=(self.cfg, self.state, dispatcher)), \
-                mock.patch.object(cli, 'log', lines.append):
+                mock.patch.object(cli, 'log', lines.append), now:
             cli.main(['status'])
         (line,) = [line for line in lines if line.startswith('measure ')]
         self.assertTrue(line.startswith('measure pause: the pause of the operator, since '))
@@ -616,7 +619,7 @@ class StatusTest(Case):
         Registry(self.state).add('pause', until='pr-merged:7')
         lines = []
         with mock.patch.object(cli, 'build', return_value=(self.cfg, self.state, dispatcher)), \
-                mock.patch.object(cli, 'log', lines.append):
+                mock.patch.object(cli, 'log', lines.append), now:
             cli.main(['status'])
         (line,) = [line for line in lines if line.startswith('measure ')]
         self.assertIn('until: pr-merged:7 (the merge of PR #7: not met yet)', line)
