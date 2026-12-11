@@ -145,7 +145,7 @@ class InstallationPathsTests(unittest.TestCase):
              'tests/test_ops_command_role.py', 'tests/test_ops_check_host.py',
              'tests/test_ops_check_host_clis.py', 'tests/test_ops_check_host_roles.py',
              'tests/test_ops_check_host_keys.py', 'tests/test_ops_wait.py',
-             'tests/test_ops_mailbox.py')
+             'tests/test_ops_mailbox.py', 'tests/test_ops_watchdog.py')
     # A path under root's home: /root followed by a name, not the bare prefix of a list.
     ROOT_HOME = re.compile(r'(?<![\w./-])/root/[\w.-]')
     # A temporary directory with the old name of the project.
