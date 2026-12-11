@@ -286,6 +286,17 @@ class SetupRolesDryRunTests(OpsTestCase):
         copy = re.search(r'install -d -m 755 -o root -g root (\S+)/roles\n', out).group(1)
         RoleInstructionsTests.assert_dry_run(self, out, 'supervisor', 'opsdry-nosup',
                                              self.home / 'supervisor', copy)
+        # #1013: the trust of Claude Code in the installed copy of the runbooks too, which the
+        # session gets with --add-dir (#1001), so that a restart does not stop on the question
+        # of the added directory; only that one besides the clone, and never defaultMode.
+        trusted = re.findall(r'\[dry-run\] registrerebbe in (\S+), come (\S+), la fiducia di '
+                             r'Claude Code nella sola directory (\S+)\n', out)
+        claude_json = f'{self.home}/supervisor/.claude.json'
+        self.assertEqual(trusted, [(claude_json, 'opsdry-nosup', f'{self.home}/supervisor/devloop'),
+                                   (claude_json, 'opsdry-nosup', f'{copy}/roles')])
+        self.assertIn('==> Fiducia di Claude Code nella copia dei runbook dei ruoli (#1013)\n'
+                      f'  [dry-run] registrerebbe in {claude_json}', out)
+        self.assertNotIn('defaultMode', out)
         self.assertNotRegex(out, r'@[A-Z_]+@')
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(self.tree(), before)

@@ -1722,6 +1722,52 @@ ensure_claude_folder_trust() {
     esac
 }
 
+# claude_role_restart HOME WORKDIR RUNBOOKS (#1013): Claude Code dell'utente di un ruolo, con la
+# home HOME e la directory di lavoro WORKDIR, riparte senza fermarsi: la modalità auto
+# (permissions.defaultMode = "auto", dalle impostazioni dell'utente, del progetto e locali di
+# WORKDIR, l'ultima che lo dice vince, come ops_cli_readiness, che start-role.sh verifica prima
+# dell'avvio) e la fiducia nella copia dei runbook RUNBOOKS, che start-role.sh passa con --add-dir
+# (projects[RUNBOOKS].hasTrustDialogAccepted di HOME/.claude.json, come claude_folder_trust).
+# Stampa una riga per mancanza, "mode VALORE" o "trust"; torna 0 senza mancanze, 1 altrimenti.
+# Legge soltanto; Python isolato, come ops_cli_readiness: gira come root e legge i file dell'utente.
+claude_role_restart() {
+    python3 -I -B - "$@" <<'EOF'
+import json, os, sys
+home, workdir, runbooks = sys.argv[1:]
+LIMIT = 1 << 24
+
+
+def load(path):
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(LIMIT + 1)
+        data = json.loads(raw.decode('utf-8')) if len(raw) <= LIMIT else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+missing = []
+mode = None
+for path in (os.path.join(home, '.claude/settings.json'),
+             os.path.join(workdir, '.claude/settings.json'),
+             os.path.join(workdir, '.claude/settings.local.json')):
+    permissions = (load(path) or {}).get('permissions')
+    if isinstance(permissions, dict) and 'defaultMode' in permissions:
+        mode = permissions['defaultMode']
+if mode != 'auto':
+    missing.append(f'mode {json.dumps(mode)}')
+projects = (load(os.path.join(home, '.claude.json')) or {}).get('projects')
+projects = projects if isinstance(projects, dict) else {}
+if not any(isinstance(projects.get(key), dict)
+           and projects[key].get('hasTrustDialogAccepted') is True
+           for key in (runbooks, os.path.realpath(runbooks))):
+    missing.append('trust')
+print('\n'.join(missing))
+sys.exit(1 if missing else 0)
+EOF
+}
+
 # Le istruzioni persistenti dei ruoli (#949): il modello del blocco che il setup del ruolo mette
 # nei file di istruzioni che la CLI ricarica sempre, e il segno dell'hook di Claude Code che lo
 # rimette nel contesto dopo una compattazione, con il runbook.
@@ -2803,6 +2849,26 @@ roles = data.get('roles')
 roles = roles if isinstance(roles, dict) else {}
 print(' '.join(f"{role}={'on' if isinstance(roles.get(role), dict) else 'off'}"
                for role in ('supervisor', 'coordinator')))
+EOF
+}
+
+# overlay_role_kind FILE ROLE (#1013): il kind della tabella [roles.ROLE] dell'overlay FILE (la
+# CLI con cui start-role.sh avvia il ruolo), o nulla, e 1, se FILE manca, non si legge o non ha
+# la tabella con un kind.
+overlay_role_kind() {
+    [ -f "$1" ] && python3 -I -B - "$1" "$2" <<'EOF'
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as fh:
+        data = tomllib.load(fh)
+except (OSError, tomllib.TOMLDecodeError):
+    sys.exit(1)
+roles = data.get('roles')
+table = roles.get(sys.argv[2]) if isinstance(roles, dict) else None
+kind = table.get('kind') if isinstance(table, dict) else None
+if not isinstance(kind, str):
+    sys.exit(1)
+print(kind)
 EOF
 }
 

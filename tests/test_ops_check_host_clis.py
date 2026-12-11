@@ -77,6 +77,8 @@ class CheckHostClisTests(CheckHostCase):
         done, _ = self.check()
         self.assertIn(f'  ok: {settings}: autoUpdates false, DISABLE_AUTOUPDATER=1\n',
                       done.stdout)
+        # #1013: the auto mode and the trust in the copy of the runbooks, for a restart.
+        self.check_restart_of_the_supervisor_without_questions()
         # #966: never the retired coordinator's, even with an overlay that still declares it.
         self.declare_coordinator()
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_COORDINATOR))
@@ -84,6 +86,63 @@ class CheckHostClisTests(CheckHostCase):
                              AGENT_USER=FAKE_AGENT)
         done = self.run_script('host/check-host.sh', '--dry-run', '--params', str(params))
         self.assertNotIn(f'{self.home}/coordinator/.claude', done.stdout)
+
+    def check_restart_of_the_supervisor_without_questions(self):
+        """#1013: with Claude Code the supervisor restarts without stopping only with the auto
+        mode, which the check of the CLI of start-role.sh demands, and with the trust in the
+        installed copy of the runbooks it gets with --add-dir (#1001), which setup-supervisor.sh
+        records: a warning for each one missing, before a restart finds it. A helper of
+        ``test_claude_code_of_the_roles_does_not_update_itself``: the inventory of the tests of
+        ops/ (tests/test_ops_inventory.py) takes no new test method."""
+        heading = '==> Riavvio del supervisore con Claude Code senza domande'
+        copy = self.tmp / 'lib/devloop-supervisor/roles'
+        clone = self.supervisor / 'devloop'
+        settings = self.supervisor / '.claude/settings.json'
+        state = self.supervisor / '.claude.json'
+        overlay = self.state / 'config.local.toml'
+        base = overlay.read_text()
+
+        def section():
+            done, _ = self.check()
+            out = done.stdout
+            start = out.index(heading)
+            return out[start:out.index('\n==> ', start + 1) + 1]
+
+        mode = (f'  ATTENZIONE: permissions.defaultMode di Claude Code di {ME} è {{}}, non "auto": '
+                'start-role.sh rifiuterebbe il riavvio; aggiungerlo a mano in '
+                f'{settings}, modo di approvazione dell\'operatore (ADR 0002)\n')
+        trust = (f'  ATTENZIONE: {state} non registra la fiducia di Claude Code nella copia dei '
+                 f'runbook {copy}: il riavvio si fermerebbe sulla domanda della directory '
+                 'aggiunta (setup-supervisor.sh)\n')
+        # Without [roles.supervisor] as a table, or with another CLI, nothing to check.
+        self.assertIn('  ok: il supervisore non gira con Claude Code', section())
+        overlay.write_text(base + '[roles.supervisor]\nkind = "codex"\nmodel = "m"\n')
+        self.assertNotIn('ATTENZIONE', section())
+        overlay.write_text(base + '[roles.supervisor]\nkind = "claude"\nmodel = "m"\n')
+        text = section()
+        self.assertIn(mode.format('null'), text)
+        self.assertIn(trust, text)
+        self.assertEqual(text.count('ATTENZIONE'), 2, text)
+        # The trust in the clone (#925) is not the trust in the copy; a mode other than auto,
+        # in the settings of the user or overridden by those of the clone, is still a warning.
+        settings.write_text(json.dumps({'permissions': {'defaultMode': 'auto'}}))
+        (clone / '.claude').mkdir(parents=True)
+        (clone / '.claude/settings.local.json').write_text(
+            json.dumps({'permissions': {'defaultMode': 'default'}}))
+        state.write_text(json.dumps({'projects': {str(clone): {'hasTrustDialogAccepted': True}}}))
+        text = section()
+        self.assertIn(mode.format('"default"'), text)
+        self.assertIn(trust, text)
+        # Both there: no warning.
+        (clone / '.claude/settings.local.json').unlink()
+        state.write_text(json.dumps({'projects': {
+            str(clone): {'hasTrustDialogAccepted': True},
+            str(copy): {'hasTrustDialogAccepted': True}}}))
+        text = section()
+        self.assertNotIn('ATTENZIONE', text)
+        self.assertIn(f'  ok: {ME}: modalità auto e fiducia nella copia dei runbook {copy}\n',
+                      text)
+        overlay.write_text(base)
 
     def test_the_files_of_the_agent_clis_are_checked_as_the_agent_user(self):
         # #438: the home root's and sticky; as the agent user, the probe of the startup check.

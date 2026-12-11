@@ -87,6 +87,12 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   directories?»). Solo quella directory: le altre letture fuori restano soggette alle domande,
   la copia resta di root e non scrivibile dall'utente del ruolo, e nessun permesso si salta.
   L'opzione precede `--model`, perché la sua lista di directory non prenda il primo messaggio.
+  Claude Code chiede la fiducia anche per la directory aggiunta: la registra, una volta,
+  `setup-supervisor.sh` per la sola copia dei runbook, come per il clone (#925), così un riavvio
+  non si ferma sulla domanda «Is this a directory you created or one you trust?» (#1013).
+  `check-host.sh` avvisa, per il supervisore con Claude Code, se manca quella fiducia o se
+  `permissions.defaultMode` non è `"auto"`, che il controllo della CLI di `start-role.sh` esige
+  e che il setup non scrive: è il modo di approvazione dell'operatore (ADR 0002).
   Senza la copia (un setup del ruolo di prima di #949) la sessione parte senza l'opzione, e lo
   script lo dice con un avviso: si riesegue `setup-supervisor.sh`. Codex non la riceve: nella sua
   sandbox `--add-dir` renderebbe la directory scrivibile, e `workspace-write` non chiede per le
@@ -1777,7 +1783,8 @@ il servizio del progetto, ed esegue `devloop --project <progetto> role boot`. Il
   l'unità resta `failed` (`journalctl -u devloop-role-boot@<progetto>`), e il watchdog dei ruoli
   segnala il ruolo fermo come sempre. La domanda di fiducia di Claude Code nella directory di
   lavoro del ruolo non ferma il riavvio: la registra, una volta al setup, `setup-supervisor.sh`
-  (#925).
+  (#925), come quella nella copia dei runbook che il supervisore con Claude Code riceve con
+  `--add-dir` (#1013).
 
 `check-host.sh` verifica l'unità, la drop-in e che l'istanza sia abilitata. Su un host già attivo:
 [host/migrate.md](host/migrate.md#le-sessioni-dei-ruoli-allavvio-dellhost-926).

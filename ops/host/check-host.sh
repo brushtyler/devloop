@@ -677,6 +677,30 @@ else
     check_root_files "$SUPERVISOR_OPS_DIR" setup-supervisor.sh warn $OPS_SUPERVISOR_FILES
 fi
 
+# Il supervisore con Claude Code riparte senza fermarsi (#1013): la modalità auto, che il
+# controllo della CLI di start-role.sh esige, e la fiducia nella copia dei runbook che riceve con
+# --add-dir (#1001), che setup-supervisor.sh registra. Senza, un riavvio (role boot, restart,
+# switch, il riavvio periodico) si fermerebbe: un avviso, prima che lo scopra il riavvio. Il setup
+# non scrive defaultMode, che è la scelta del modo di approvazione dell'operatore (ADR 0002).
+step "Riavvio del supervisore con Claude Code senza domande: modalità auto e fiducia nella copia dei runbook (#1013)"
+if [ "$(overlay_role_kind "$STATE_PATH/config.local.toml" supervisor)" != claude ]; then
+    ok "il supervisore non gira con Claude Code (nessun [roles.supervisor] con kind = \"claude\"): nessun controllo"
+else
+    restart_gaps=$(claude_role_restart "$SUPERVISOR_HOME" "$SUPERVISOR_CLONE" \
+        "$SUPERVISOR_OPS_DIR/roles") || true
+    if [ -z "$restart_gaps" ]; then
+        ok "$SUPERVISOR_USER: modalità auto e fiducia nella copia dei runbook $SUPERVISOR_OPS_DIR/roles"
+    fi
+    while IFS= read -r gap; do
+        case $gap in
+            mode\ *)
+                warn "permissions.defaultMode di Claude Code di $SUPERVISOR_USER è ${gap#mode }, non \"auto\": start-role.sh rifiuterebbe il riavvio; aggiungerlo a mano in $SUPERVISOR_HOME/.claude/settings.json, modo di approvazione dell'operatore (ADR 0002)" ;;
+            trust)
+                warn "$SUPERVISOR_HOME/.claude.json non registra la fiducia di Claude Code nella copia dei runbook $SUPERVISOR_OPS_DIR/roles: il riavvio si fermerebbe sulla domanda della directory aggiunta (setup-supervisor.sh)" ;;
+        esac
+    done <<<"$restart_gaps"
+fi
+
 # Il coordinatore è ritirato (ADR 0013, passo 5, #938, #966): nessuno script lo installa più, e
 # un overlay che ne dichiara ancora l'app o il ruolo ferma devloop. Qui solo che l'overlay non lo
 # dichiari; le parti dell'host del ruolo si tolgono con ops/host/migrate.md, "Il coordinatore
