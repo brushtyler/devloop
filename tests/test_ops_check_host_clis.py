@@ -6,7 +6,8 @@ check-host.sh runs here on a temporary installation: a ``PATH`` of shims records
 would change the host (``sudo``, ``systemctl``, …), and the tests check what ran. The shared
 constants, functions, ``OpsTestCase`` and ``CheckHostCase`` are in ``tests/helpers/ops.py``; the
 units, the sessions, the repository, the role apps and git are in
-``tests/test_ops_check_host.py``, the other tests of check-host.sh still in ``tests/test_ops.py``.
+``tests/test_ops_check_host.py``, the other tests of check-host.sh in
+``tests/test_ops_check_host_roles.py`` and ``tests/test_ops_check_host_keys.py``.
 """
 import json
 import os
@@ -27,7 +28,8 @@ class CheckHostClisTests(CheckHostCase):
     the agent user. The fakes and the helpers the classes of check-host.sh share are those of
     ``CheckHostCase``; the units, the sessions, the repository and git are in
     ``CheckHostInstallationTests`` of ``tests/test_ops_check_host.py``, the other checks in
-    ``CheckHostTests`` of ``tests/test_ops.py``."""
+    ``CheckHostRolesTests`` of ``tests/test_ops_check_host_roles.py`` and ``CheckHostKeysTests``
+    of ``tests/test_ops_check_host_keys.py``."""
 
     def test_the_clis_ready_for_the_users_of_the_roles(self):
         # #753: for each user of a role, which CLIs are ready for devloop role switch; a line of

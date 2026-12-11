@@ -7,7 +7,7 @@ check-host.sh runs here on a temporary installation: a ``PATH`` of shims records
 would change the host (``sudo``, ``systemctl``, …), and the tests check what ran. The shared
 constants, functions, ``OpsTestCase`` and ``CheckHostCase`` are in ``tests/helpers/ops.py``; the
 CLIs and the agent user are in ``tests/test_ops_check_host_clis.py``, the other tests of
-check-host.sh still in ``tests/test_ops.py``.
+check-host.sh in ``tests/test_ops_check_host_roles.py`` and ``tests/test_ops_check_host_keys.py``.
 """
 import os
 import re
@@ -27,8 +27,9 @@ class CheckHostInstallationTests(CheckHostCase):
     roles, the repository and the clones, the role apps, the stream of the events, the devloop
     command and git. The fakes and the helpers the classes of check-host.sh share are those of
     ``CheckHostCase``; the CLIs and the agent user are in ``CheckHostClisTests`` of
-    ``tests/test_ops_check_host_clis.py``, the other checks in ``CheckHostTests`` of
-    ``tests/test_ops.py``."""
+    ``tests/test_ops_check_host_clis.py``, the other checks in ``CheckHostRolesTests`` of
+    ``tests/test_ops_check_host_roles.py`` and ``CheckHostKeysTests`` of
+    ``tests/test_ops_check_host_keys.py``."""
 
     def sessions_section(self, *args, coordinator=False):
         """check-host.sh with ``args``, as the user of the roles: its step on the sessions of
