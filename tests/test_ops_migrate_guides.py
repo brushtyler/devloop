@@ -366,7 +366,7 @@ class DevloopPathsGuideTests(unittest.TestCase):
     def test_params_keep_the_users_and_the_key_dirs_with_project(self):
         # Imported here, not at the top: a test class in this module's namespace would run here
         # too, twice in the suite.
-        from test_ops import DryRunTests
+        from test_ops_setup_project import SetupProjectDryRunTests
         block = re.search(r"cat >> params\.env <<'EOF'\n(.*?)\n\s*EOF", self.section(), re.S)
         lines = [line.strip() for line in block.group(1).splitlines()]
         values = dict(line.split('=', 1) for line in lines if not line.startswith('#'))
@@ -387,7 +387,7 @@ class DevloopPathsGuideTests(unittest.TestCase):
                 continue
             self.assertIn(f'#   {name}={value}\n', example)
         self.assertEqual({k: v for k, v in values.items() if k.endswith('_USER')},
-                         DryRunTests.HOST_USERS)
+                         SetupProjectDryRunTests.HOST_USERS)
         # The values that must take the defaults of PROJECT go away first.
         removed = [c for c in self.commands() if c.startswith("sed -i -E '/^(PROJECT|")]
         self.assertEqual(len(removed), 1, removed)
@@ -581,8 +581,8 @@ class KeyDirMoveGuideTests(OpsTestCase):
     def key_dir(self, params, param):
         # Imported here, not at the top: a test class in this module's namespace would run here
         # too, twice in the suite.
-        from test_ops import DryRunTests
-        return DryRunTests.resolved(self, params, param)[param]
+        from test_ops_setup_project import SetupProjectDryRunTests
+        return SetupProjectDryRunTests.resolved(self, params, param)[param]
 
     def test_the_steps_move_the_key_dir_of_devloop_and_the_rollback_brings_it_back(self):
         apps = '[apps.dispatcher]\napp_id = 1\nslug = "x-dispatcher"\n'

@@ -592,7 +592,7 @@ ops/
 - **Piattaforma.** Controllano `/etc/os-release` e l'architettura: su una piattaforma diversa da
   quella verificata avvisano e chiedono conferma (`--yes` per non chiederla), non rifiutano.
 - **Verifica.** Tutti superano `bash -n`; un test li esegue con `--dry-run`
-  (`tests/test_ops.py`). Prima di cambiarli si raccomanda anche
+  (`tests/test_ops*.py`). Prima di cambiarli si raccomanda anche
   [`shellcheck`](https://www.shellcheck.net/) (`shellcheck ops/lib.sh ops/host/*.sh ops/github/*.sh`),
   che non fa parte dei test perché non è disponibile offline.
 
