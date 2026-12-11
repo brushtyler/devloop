@@ -3849,6 +3849,16 @@ permesso si salta (perimetro approvato dall'operatore in
 [#1001](https://github.com/brushtyler/devloop/issues/1001#issuecomment-7581955132)). Con Codex il
 lancio non cambia.
 
+**La fiducia nella copia, prima (#1013).** Claude Code chiede la fiducia anche per una directory
+aggiunta con `--add-dir`: senza la fiducia registrata nella copia dei runbook, il primo avvio con
+il lancio nuovo si ferma sulla domanda «Adding a new directory: … Is this a directory you created
+or one you trust?», la sessione non scrive il primo battito e `role start` esce con 2. La risposta
+nella sessione vale solo per quella sessione: ogni riavvio (`role boot`, `role restart`, `role
+switch`, il riavvio periodico) si fermerebbe di nuovo. Per evitarlo, si esegue **prima** [La
+fiducia nella copia dei runbook registrata dal setup
+(#1013)](#la-fiducia-nella-copia-dei-runbook-registrata-dal-setup-1013), che la registra con
+`setup-supervisor.sh`; su un host dove #1001 è già fatto, quella sezione basta.
+
 Il lancio vale solo per le sessioni avviate dopo: quelle aperte restano con il lancio di prima
 finché non si riavviano. `devloop role start`, il riavvio periodico (#950) e le sessioni all'avvio
 dell'host (#926) eseguono `start-role.sh` del checkout dell'operatore `ROLES_CHECKOUT`: aggiornato
@@ -3872,7 +3882,9 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `P
 2. **la copia installata dei runbook**: la directory e la copia del runbook del supervisore ci
    sono, di root, e il ruolo non le scrive. `stat` deve dire `root 755` per la directory e `root
    644` per il file; altrimenti si esegue prima [Le istruzioni persistenti dei ruoli
-   (#949)](#le-istruzioni-persistenti-dei-ruoli-949), o ci si ferma e si chiede all'operatore:
+   (#949)](#le-istruzioni-persistenti-dei-ruoli-949), o ci si ferma e si chiede all'operatore.
+   Con Claude Code serve anche la fiducia nella copia, che registra [la sezione di
+   #1013](#la-fiducia-nella-copia-dei-runbook-registrata-dal-setup-1013), da eseguire prima:
 
    ```bash
    stat -c '%U %a %n' <SUPERVISOR_OPS_DIR>/roles <SUPERVISOR_OPS_DIR>/roles/supervisor.md
@@ -3947,6 +3959,110 @@ L'agent dell'host non scrive nelle sessioni dei ruoli.
 <commit di prima>`), poi, con il loop fermo, `role stop supervisor` e `role start supervisor` come
 al passo 5, e il pin della versione di prima. La sessione riparte senza `--add-dir`, e la
 rilettura del runbook torna a fermarsi sulla domanda della CLI.
+
+## La fiducia nella copia dei runbook registrata dal setup (#1013)
+
+Con il lancio di [#1001](#i-runbook-dei-ruoli-fra-le-directory-di-lavoro-1001) Claude Code chiede
+la fiducia anche per la copia installata dei runbook dei ruoli che riceve con `--add-dir`: la
+domanda «Adding a new directory: … Is this a directory you created or one you trust?» ferma la
+sessione prima del primo battito, e la risposta vale solo per quella sessione. Con #1013
+`setup-supervisor.sh` registra, come l'utente del supervisore, la fiducia di Claude Code nella
+sola copia `<SUPERVISOR_OPS_DIR>/roles` (`projects["<SUPERVISOR_OPS_DIR>/roles"].hasTrustDialogAccepted`
+di `~/.claude.json`), con lo stesso meccanismo della fiducia nel clone (#925), nel passo *Fiducia
+di Claude Code nella copia dei runbook dei ruoli (#1013)*: una sessione riaperta (`role boot`,
+`role restart`, `role switch`, il riavvio periodico) non si ferma più sulla domanda. Il perimetro
+resta quello di #1001: la copia resta di root e non scrivibile dal ruolo, e nessun'altra
+directory è esentata (decisione dell'operatore su
+[#1013](https://github.com/brushtyler/devloop/issues/1013#issuecomment-7613102324)).
+
+`check-host.sh`, nel passo *Riavvio del supervisore con Claude Code senza domande* (con
+`[roles.supervisor]` e `kind = "claude"` nell'overlay), avvisa se manca quella fiducia o se
+`permissions.defaultMode` di Claude Code del supervisore non è `"auto"` (dalle impostazioni
+dell'utente e del clone, come il controllo della CLI di `start-role.sh`, che senza la modalità auto
+rifiuta il riavvio). Il setup **non** scrive `defaultMode`: è la scelta del modo di approvazione
+dell'operatore (ADR 0002), che lo aggiunge a mano in `~/.claude/settings.json` del supervisore.
+
+Nessuna chiave nuova dell'overlay né del file del progetto, nessun parametro, sudoers, ACL, unità
+o copia di root nuovi. Il codice di devloop non cambia: devloop mergia la PR di #1013 come le
+altre, ma non fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il
+pin a mano ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il
+passo 6.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1013), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`. `ROLES_CHECKOUT` del file del progetto
+deve essere aggiornato allo stesso commit (il passo 1 di [#1001](#i-runbook-dei-ruoli-fra-le-directory-di-lavoro-1001)):
+
+1. **il loop fermo**: `systemctl stop <SERVICE_NAME>`. La sessione del supervisore resta;
+
+2. **il supervisore**, prima con `--dry-run`: l'azione nuova, nel passo *Fiducia di Claude Code
+   nella copia dei runbook dei ruoli (#1013)*, è la riga `[dry-run] registrerebbe in …, come
+   <SUPERVISOR_USER>, la fiducia di Claude Code nella sola directory <SUPERVISOR_OPS_DIR>/roles`.
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci
+   si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+   Dopo l'esecuzione, nel passo la riga `+ fiducia di Claude Code nella directory …/roles
+   registrata in …` (o `ok: …` se c'era già). Una riga `da fare a mano` vuol dire che
+   `~/.claude.json` del supervisore non è cambiato: ci si ferma e si chiede all'operatore, senza
+   correggerlo da sé;
+
+3. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nel passo *Riavvio
+   del supervisore con Claude Code senza domande* una riga `ok:` e nessun avviso. Un avviso su
+   `permissions.defaultMode` è il modo di approvazione dell'operatore, che il setup non scrive: ci
+   si ferma e si chiede all'operatore di aggiungere `"permissions": {"defaultMode": "auto"}` in
+   `~/.claude/settings.json` del supervisore, poi si ripete il controllo:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+4. **la prova reale, un riavvio del supervisore senza domande**: lo stop aspetta il punto sicuro
+   del ruolo e chiude la sessione; lo start la riapre con `start-role.sh` di `ROLES_CHECKOUT`, con
+   `--add-dir <SUPERVISOR_OPS_DIR>/roles`, e deve finire con `Sessione avviata: il supervisor ha
+   scritto il primo battito`, senza che nessuno risponda a una domanda nella sessione:
+
+   ```bash
+   devloop --project <progetto> role stop supervisor --reason "La fiducia nella copia dei runbook (#1013)"
+   devloop --project <progetto> role start supervisor
+   ```
+
+   Se lo start esce con 2 e dice che nel pannello c'è la domanda di fiducia, Claude Code non
+   rispetta la fiducia registrata per le directory aggiunte: non si risponde nella sessione, che
+   resta aperta per la diagnosi; ci si ferma e si chiede all'operatore, perché serve il ripiego
+   della domanda 1 di #1013 (l'opzione della CLI che dichiara la directory senza domanda), con
+   una issue nuova. Un'altra uscita diversa da 0 è la diagnosi di `start-role.sh`: ci si ferma e
+   si chiede all'operatore;
+
+5. **la sessione con l'opzione**: il conteggio deve essere almeno `1`:
+
+   ```bash
+   ps -ww -u <SUPERVISOR_USER> -o args= | grep -cF -- '--add-dir <SUPERVISOR_OPS_DIR>/roles --model'
+   ```
+
+6. **il pin a mano**: come utente `DEVLOOP_USER`, `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+7. **l'avvio**: `systemctl start <SERVICE_NAME>`; `systemctl is-active <SERVICE_NAME>` deve dire
+   `active`, e `devloop --project <progetto> role status` la sessione del supervisore aperta, senza
+   stop.
+
+L'agent dell'host non scrive nelle sessioni dei ruoli: non risponde alla domanda di fiducia,
+nemmeno durante la prova.
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima e il
+pin della versione di prima. La fiducia registrata resta in `~/.claude.json` del supervisore: non
+dà nessun permesso in più (la copia resta di root e in sola lettura per il ruolo), e la toglie, se
+vuole, l'operatore, come l'utente del supervisore con la sessione chiusa, togliendo la voce
+`<SUPERVISOR_OPS_DIR>/roles` da `projects`.
 
 ## Le sveglie consegnate senza risposta (#1003)
 

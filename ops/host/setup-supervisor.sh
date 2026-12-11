@@ -188,6 +188,15 @@ step 'Istruzioni persistenti del supervisore e hook dopo la compattazione (#949)
 ensure_role_instructions supervisor "$SUPERVISOR_USER" "$SUPERVISOR_HOME" "$SUPERVISOR_CLONE" \
     "$SUPERVISOR_OPS_DIR"
 
+# La copia installata dei runbook dei ruoli è fra le directory di lavoro della sessione con Claude
+# Code (--add-dir di start-role.sh, #1001): la fiducia nella sola copia, una volta qui, come per
+# il clone (#925), così una sessione riaperta non si ferma sulla domanda di fiducia della directory
+# aggiunta (#1013). La copia resta di root e non scrivibile dal ruolo; nessun'altra directory. Il
+# setup non scrive permissions.defaultMode: è il modo di approvazione dell'operatore (ADR 0002), e
+# check-host.sh lo segnala soltanto.
+step 'Fiducia di Claude Code nella copia dei runbook dei ruoli (#1013)'
+ensure_claude_folder_trust "$SUPERVISOR_USER" "$SUPERVISOR_HOME" "$SUPERVISOR_OPS_DIR/roles"
+
 # Il supervisore legge e scrive GitHub con i token della sua app (#643, scelta S2): nessun token
 # personale di gh. Con un insieme di app condiviso, la key_dir è dell'utente dell'insieme, una per
 # tutti i progetti dell'insieme.
