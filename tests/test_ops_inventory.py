@@ -71,6 +71,7 @@ class OpsTestsInventoryTests(unittest.TestCase):
         self.assertIn('test_ops_check_host_clis.py', names)
         self.assertIn('test_ops_check_host_roles.py', names)
         self.assertIn('test_ops_check_host_keys.py', names)
+        self.assertIn('test_ops_wait.py', names)
         for name in NOT_SPLIT:
             self.assertNotIn(name, names)
 
