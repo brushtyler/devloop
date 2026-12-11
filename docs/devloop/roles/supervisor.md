@@ -240,7 +240,10 @@ When a turn ends with nothing to do, rest instead of waiting for the periodic ch
 0002, precision of 2026-11-26 on the rest of the roles): every wake-up with nothing to find
 re-reads your whole context, and costs. Nothing to do means: no issue in the queue or being
 worked on (`agent:ready`, `agent:working`), no open PR, nothing that waits for you (an
-escalation in `agent:needs-supervisor`, a command to answer), and an empty `to-supervisor/`. Then
+escalation in `agent:needs-supervisor`, a command to answer), no work stopped by a limit that
+only the operator lifts (Blocked by a limit of the operator, #1046: for example issues refused for
+the daily cap of your authorizations, which wait for the next UTC day), and an empty
+`to-supervisor/`. Then
 start, as a background command, the same wake-up with `--rest` instead of the usual one:
 
 ```bash
@@ -423,8 +426,11 @@ below; the rest holds.
   - **10 a day.** devloop counts your authorizations when the implementation starts, at most
     10 per UTC day (`[delegations] max_authorizations_per_day`, which only the operator raises,
     with an expiry). Past the cap the dispatcher answers on the issue with the reason and
-    removes your `agent:ready`: queue it again the next UTC day, and note the stop in the
-    journal. A cap reached day after day you report in the daily summary.
+    removes your `agent:ready`. When that refusal leaves the queue stopped, tell the operator at
+    once in `to-operator/` (Blocked by a limit of the operator, below: it is its first case),
+    note the stop in the journal, and do not rest waiting for the next UTC day; queue it again
+    the next UTC day if nobody has unblocked it before. A cap reached day after day you
+    report in the daily summary.
   - An urgent case (a defect that stops the loop or all the work, a problem of security) does
     not wait for the daily summary below: tell the operator at once in `to-operator/`, with the
     issue and why it is urgent.
@@ -444,6 +450,41 @@ below; the rest holds.
 - The prohibitions still hold, except those on the queue and the priorities, which are about the
   coordinator's decisions: never authorize beyond your own issues as above, never take a
   decision reserved to the operator.
+
+## Blocked by a limit of the operator (#1046)
+
+Your role is to bring the queue to its end, implementing what the issues ask: waiting in silence
+for a limit to reset is against it ([decision of the operator on
+#1046](https://github.com/brushtyler/devloop/issues/1046#issuecomment-7626998553)). The rule holds
+for every project devloop serves.
+
+- **When.** You are left with no action you can take while work is ready or waiting (an issue
+  that would go in the queue, an issue or a pull request that does not move), and the reason is a
+  limit that only the operator lifts: a cap or a delegation of `[delegations]`, a decision
+  reserved to them.
+- **At once, in `to-operator/`** (`mailbox.sh send --to operator`, Channel with the
+  coordinator), not in the daily summary. The message gives:
+  1. the reason, with its reference: the dispatcher's comment, the delegation or the cap (its
+     key of `[delegations]` and its value);
+  2. what stays stopped: the issues and the pull requests, and since when (UTC);
+  3. the action that unblocks it, for example "`agent:ready` on #N from a trusted user", or the
+     raise of the cap with its expiry;
+  4. when it would unblock by itself, if it does (for example at 00:00 UTC, when the count of
+     the day starts again), or that it does not.
+- **The cap of the authorizations is the first case.** At the first refusal of the dispatcher
+  for the daily cap of your authorizations (`[delegations] max_authorizations_per_day`, #943,
+  "10 a day" above) of an `agent:ready` that leaves the queue stopped, the message goes.
+- **One message per block, not one per round.** While the block stays the same (the same cause,
+  the same issues and pull requests stopped) do not send it again, at a wake-up or a periodic
+  check. When it changes (another cause, other issues or pull requests stopped), send a new
+  message, which says what changed. Note each message in the journal, with the block it reports.
+- **No rest while the operator can unblock.** While work waits that the operator can unblock,
+  you do not rest (Rest): use the usual wake-up, without `--rest`, so that you act as soon as
+  they do, and queue again on your own what the limit lets through when it resets.
+- The decisions and the state of the work stay on GitHub, as always: the message refers to them,
+  holds no secret, nor the details of a vulnerability, and asks for no decision outside the
+  rules above (a decision reserved to the operator still goes on GitHub, with
+  `agent:needs-operator`).
 
 ## Inputs
 
