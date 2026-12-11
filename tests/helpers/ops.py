@@ -569,8 +569,9 @@ class CheckHostCase(OpsTestCase):
 
     The base of the classes of its tests, split by topic (#977): ``CheckHostInstallationTests``
     of ``tests/test_ops_check_host.py``, ``CheckHostClisTests`` of
-    ``tests/test_ops_check_host_clis.py`` and ``CheckHostTests`` of ``tests/test_ops.py``, with
-    the helpers more than one uses."""
+    ``tests/test_ops_check_host_clis.py``, ``CheckHostRolesTests`` of
+    ``tests/test_ops_check_host_roles.py`` and ``CheckHostKeysTests`` of
+    ``tests/test_ops_check_host_keys.py``, with the helpers more than one uses."""
 
     def setUp(self):
         super().setUp()
