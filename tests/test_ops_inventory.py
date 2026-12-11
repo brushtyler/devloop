@@ -62,6 +62,7 @@ class OpsTestsInventoryTests(unittest.TestCase):
         self.assertEqual(names[0], 'test_ops.py')
         self.assertIn('test_ops_files.py', names)
         self.assertIn('test_ops_migrate_guides.py', names)
+        self.assertIn('test_ops_upgrade_guides.py', names)
         for name in NOT_SPLIT:
             self.assertNotIn(name, names)
 
