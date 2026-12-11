@@ -1,6 +1,6 @@
 """The shared part of the tests of ``ops/`` (#977, #1017): the constants, the functions and the
-base class ``OpsTestCase`` that ``tests/test_ops.py`` and the modules ``tests/test_ops_<topic>.py``
-split from it import.
+base classes ``OpsTestCase`` and ``DevloopCommandCase`` (#1022) that ``tests/test_ops.py`` and
+the modules ``tests/test_ops_<topic>.py`` split from it import.
 
 The scripts run in those tests only with ``--dry-run`` and on temporary directories: a ``PATH``
 of shims records any command that would change the host (``sudo``, ``apt-get``, ``useradd``, …),
@@ -15,6 +15,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -314,3 +315,197 @@ def host_maintenance(case, rest_dir, start, expiry='-', sections='Il riposo dei 
 fi
 exec {shlex.quote(STAT)} "$@"''')
     return path
+
+
+class DevloopCommandCase(OpsTestCase):
+    """The devloop command of the host (#588), ops/host/devloop-command as setup-devloop.sh
+    renders it, on a temporary directory of the projects. Fakes: ``id -u`` says ``OPS_TEST_UID``
+    (root by default), ``stat`` shows the directory of the projects and its files as owned by
+    ``OPS_TEST_OWNER`` (root by default) with their real mode, and ``sudo`` records its directory
+    and its arguments instead of running anything.
+
+    The base of the classes of its tests, split by topic (#977): ``DevloopCommandPauseTests`` of
+    ``tests/test_ops_command_pause.py`` and ``DevloopCommandTests`` of ``tests/test_ops.py``,
+    with the helpers both use."""
+
+    def setUp(self):
+        super().setUp()
+        self.projects = self.tmp / 'projects'
+        self.projects.mkdir()
+        self.projects.chmod(0o755)
+        self.command = self.tmp / 'devloop'
+        # The lock of the periodic restart of a project (#950) in self.tmp, not in /run.
+        text = render('host/devloop-command', {'DEVLOOP_PROJECTS_DIR': str(self.projects)})
+        old = '\nROLE_RESTART_LOCK_DIR=/run\n'
+        self.assertIn(old, text)
+        self.command.write_text(text.replace(
+            old, f'\nROLE_RESTART_LOCK_DIR={shlex.quote(str(self.tmp))}\n'))
+        self.sudo = self.tmp / 'sudo-args'
+        self.shim('id', '[ "$1" = -u ] && echo "${OPS_TEST_UID:-0}"')
+        projects = shlex.quote(str(self.projects))
+        self.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %a' ] && [ $# -eq 3 ]; then
+    case "$3" in {projects}|{projects}/*)
+        echo "${{OPS_TEST_OWNER:-0}} $({shlex.quote(STAT)} -c %a "$3")"; exit 0 ;;
+    esac
+fi
+exec {shlex.quote(STAT)} "$@"''')
+        self.measure_log = self.tmp / 'measure-calls'
+        self.shim('sudo', self.launcher_shim())
+
+    def launcher_shim(self):
+        """What ``sudo`` does for the launcher: records its directory and its arguments (the
+        last call); a call of ``devloop measure`` (#838) also goes, after the launcher, to
+        ``self.measure_log``, one per line, and fails when ``self.tmp/measure-fails`` exists."""
+        log, fails = shlex.quote(str(self.measure_log)), shlex.quote(str(self.tmp / 'measure-fails'))
+        return f'''printf "%s\\0" "$PWD" "$@" > {shlex.quote(str(self.sudo))}
+all="$*"
+case " $all " in
+    *" measure "*) printf '%s\\n' "measure ${{all#* measure }}" >> {log}; [ ! -e {fails} ] ;;
+esac'''
+
+    def measure_calls(self):
+        return self.measure_log.read_text().splitlines() if self.measure_log.exists() else []
+
+    def project(self, name, user=None, launcher=None, extra='', service=None, box=None,
+                ack='300', roles=None):
+        """The file of the project ``name`` as setup-devloop.sh writes it, with its clone. Without
+        ``service`` and ``box`` (#685), as it was written before #685: without SERVICE_NAME and
+        COORDINATION_DIR, nor the state_dir and the parameters of the maintenance (#705).
+        ``ack`` is MAINTENANCE_ACK_TIMEOUT; the state_dir is ``.devloop`` of the clone. Without
+        ``roles``, the values of #748 (the users of the roles, WATCHDOG_OPS_DIR and
+        ROLES_CHECKOUT), as it was written before #748."""
+        clone = self.tmp / 'clones' / name
+        clone.mkdir(parents=True)
+        path = self.projects / f'params-{name}.env'
+        text = render('host/devloop-command-project', {
+            'DEVLOOP_USER': user or f'devloop-{name.strip("_")}', 'DEVLOOP_CLONE': str(clone),
+            'DEVLOOP_PATH': f'/home/devloop-{name}/.local/bin:/usr/bin:/bin',
+            'LAUNCHER_CMD': launcher or f'/usr/bin/python3 {clone}/scripts/devloop-pinned',
+            'SERVICE_NAME': service or '', 'COORDINATION_DIR': str(box or ''),
+            'STATE_PATH': str(clone / '.devloop'),
+            'MAINTENANCE_TIMEOUT': '7200', 'MAINTENANCE_ACK_TIMEOUT': ack, **(roles or {})})
+        if service is None:
+            text = ''.join(line for line in text.splitlines(True)
+                           if not line.startswith(('SERVICE_NAME=', 'COORDINATION_DIR=',
+                                                   'STATE_PATH=', 'MAINTENANCE_')))
+        if roles is None:
+            text = ''.join(line for line in text.splitlines(True)
+                           if not line.startswith(('SUPERVISOR_USER=', 'COORDINATOR_USER=',
+                                                   'WATCHDOG_OPS_DIR=', 'ROLES_CHECKOUT=')))
+        path.write_text(text + extra)
+        path.chmod(0o644)
+        return clone
+
+    def devloop(self, *args, uid=0, owner=0, **environ):
+        self.sudo.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   OPS_TEST_UID=str(uid), OPS_TEST_OWNER=str(owner),
+                   OPS_TEST_CALLS=str(self.calls), LC_ALL='C.UTF-8', **environ)
+        if 'SUDO_UID' not in environ:
+            env.pop('SUDO_UID', None)
+        return subprocess.run([BASH, str(self.command), *args], capture_output=True, text=True,
+                              env=env, stdin=subprocess.DEVNULL, timeout=60, cwd=self.tmp)
+
+    def as_root(self, *paths):
+        """``stat -c %u`` shows ``paths`` as root's files, the projects as before."""
+        projects = shlex.quote(str(self.projects))
+        cases = '|'.join(shlex.quote(str(p)) for p in paths) or '/nothing-of-root'
+        self.shim('stat', f'''if [ "$1" = -c ] && [ "$2" = '%u %a' ] && [ $# -eq 3 ]; then
+    case "$3" in {projects}|{projects}/*)
+        echo "0 $({shlex.quote(STAT)} -c %a "$3")"; exit 0 ;;
+    esac
+fi
+if [ "$1" = -c ] && [ "$2" = %u ] && [ "$3" = -- ]; then
+    case "$4" in {cases}) echo 0; exit 0 ;; esac
+fi
+exec {shlex.quote(STAT)} "$@"''')
+
+    def hold_lock(self, role):
+        """The lock of ``role``'s wait held, as role-wait.sh holds it: flock, which ends, and
+        releases the lock, when its child ends. The flock process."""
+        lock = self.rest / f'{role}.lock'
+        lock.touch()
+        proc = subprocess.Popen(['flock', '-x', str(lock), 'sleep', '60'])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        deadline = time.time() + 10
+        while subprocess.run(['flock', '-n', '-s', str(lock), 'true']).returncode == 0:
+            self.assertLess(time.time(), deadline, 'the lock is not held')
+            time.sleep(0.05)
+        return proc
+
+    def roles_project(self, name='widget', checkout=True, wait=None):
+        """A project with the service, the mailbox (#685) and the values of #748 in its file: the
+        users of the roles, the root copy of the parameters and the operator's checkout, with a
+        start-role.sh that records its arguments, whether the pause and the roles off are there,
+        and fails for the roles in ``self.failing``. ``sudo`` runs ``tmux`` of the users of the
+        roles on ``self.sessions/<user>/<session>`` (a session with ``.stuck`` beside it does not
+        close) and records any other call; ``systemctl`` records whether the pause and the roles
+        off are there. ``wait`` shortens ROLES_OFF_WAIT."""
+        box = self.tmp / f'coordination-{name}'
+        self.rest = box / 'rest'
+        self.rest.mkdir(parents=True)
+        box.chmod(0o3770)
+        self.rest.chmod(0o3770)
+        self.copy = self.tmp / 'watchdog-copy'
+        self.copy.mkdir()
+        self.copy.chmod(0o755)
+        (self.copy / 'params.env').write_text(f'PROJECT={name}\n')
+        (self.copy / 'params.env').chmod(0o644)
+        self.checkout = self.tmp / 'checkout'
+        host = self.checkout / 'ops/host'
+        host.mkdir(parents=True)
+        for path in (self.checkout, self.checkout / 'ops', host):
+            path.chmod(0o755)
+        (self.checkout / 'ops/lib.sh').write_text('# lib.sh\n')
+        (self.checkout / 'ops/lib.sh').chmod(0o644)
+        self.failing = self.tmp / 'failing'
+        self.failing.mkdir()
+        rest = shlex.quote(str(self.rest))
+        state = (f's=on; [ -e {rest}/roles-off ] && s=off\n'
+                 f'p=running; [ -e {rest}/pause ] && p=paused\n')
+        script = host / 'start-role.sh'
+        script.write_text(f'#!/bin/bash\n{state}'
+                          'echo "start-role $* ($p, roles $s)" >> "$OPS_TEST_CALLS"\n'
+                          f'[ ! -e {shlex.quote(str(self.failing))}/"${{@: -1}}" ]\n')
+        script.chmod(0o755)
+        self.project(name, service=f'devloop@{name}', box=box, roles={
+            'SUPERVISOR_USER': 'supervisor-set', 'COORDINATOR_USER': 'coordinator-set',
+            'WATCHDOG_OPS_DIR': str(self.copy),
+            'ROLES_CHECKOUT': str(self.checkout) if checkout else ''})
+        (self.bin / 'chmod').unlink(missing_ok=True)
+        self.sessions = self.tmp / 'sessions'
+        self.sessions.mkdir()
+        self.shim('sudo', f'''if [ "$1" = -u ] && [ "$3" = -H ] && [ "$4" = -- ] && [ "$5" = tmux ] \\
+    && [ "$7" = -t ]; then
+    f={shlex.quote(str(self.sessions))}/"$2"/"${{8#=}}"
+    case "$6" in
+        has-session) [ -e "$f" ]; exit ;;
+        kill-session) echo "kill-session $2 $8" >> "$OPS_TEST_CALLS"; [ -e "$f.stuck" ] || rm -f "$f"; exit 0 ;;
+    esac
+fi
+{self.launcher_shim()}''')
+        self.shim('systemctl', f'{state}echo "systemctl $* ($p, roles $s)" >> "$OPS_TEST_CALLS"')
+        if wait is not None:
+            text = self.command.read_text()
+            self.assertIn('\nROLES_OFF_WAIT=300\n', text)
+            self.command.write_text(text.replace('\nROLES_OFF_WAIT=300\n',
+                                                 f'\nROLES_OFF_WAIT={wait}\n'))
+
+    def open_session(self, role, name='widget', stuck=False):
+        """The tmux session of ``role`` of project ``name``, as start-role.sh names it."""
+        user = 'supervisor-set' if role == 'supervisor' else 'coordinator-set'
+        session = f'devloop-{role}' if name == '_default' else f'devloop-{role}-{name}'
+        (self.sessions / user).mkdir(exist_ok=True)
+        (self.sessions / user / session).touch()
+        if stuck:
+            (self.sessions / user / f'{session}.stuck').touch()
+        return self.sessions / user / session
+
+    def roles_off_of_root(self, roles='supervisor'):
+        """The pause and the roles off of root, as pause --roles-off leaves them."""
+        start = int(time.time()) - 600
+        (self.rest / 'pause').write_text(f'{start} pausa\n')
+        (self.rest / 'roles-off').write_text(f'{start} ruoli-spenti {roles}\n')
+        self.as_root(self.rest / 'pause', self.rest / 'roles-off')
+        return start
