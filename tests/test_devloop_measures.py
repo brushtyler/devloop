@@ -600,26 +600,41 @@ class CommandTest(Case):
 
 
 class StatusTest(Case):
-    def test_status_lists_the_measures(self):
-        (self.rest / 'pause').write_text(f'{epoch("2026-12-03T10:00:00Z")} pausa\n')
-        Registry(self.state).add('pause', by='alice', reason='GHSA', until='2026-12-10')
+    # #1034: the clock of devloop status is fixed, so that whether the end 2026-12-10 is past
+    # depends on the clock of the test, not on the day the suite runs.
+    def status(self, now):
         dispatcher = Dispatcher(self.cfg, FakeGH(), FakeWS(), FakeRunner(), log=lambda m: None)
         lines = []
         with mock.patch.object(cli, 'build', return_value=(self.cfg, self.state, dispatcher)), \
-                mock.patch.object(cli, 'log', lines.append):
+                mock.patch.object(cli, 'log', lines.append), \
+                mock.patch.object(cli.time, 'time', return_value=epoch(now)):
             cli.main(['status'])
         (line,) = [line for line in lines if line.startswith('measure ')]
-        self.assertTrue(line.startswith('measure pause: the pause of the operator, since '))
-        self.assertIn('by alice; why: GHSA; until: 2026-12-10; removed with: devloop resume',
-                      line)
+        return line
+
+    def test_status_lists_the_measures(self):
+        (self.rest / 'pause').write_text(f'{epoch("2026-12-03T10:00:00Z")} pausa\n')
+        self.registry.add('pause', by='alice', reason='GHSA', until='2026-12-10')
+        line = self.status('2026-12-04T09:00:00Z')
+        self.assertEqual(line, 'measure pause: the pause of the operator, since '
+                         '2026-12-03T10:00Z by alice; why: GHSA; until: 2026-12-10; removed '
+                         'with: devloop resume')
         # #846: status reads on GitHub the PR of an end pr-merged:<PR> (the fake: open).
-        Registry(self.state).add('pause', until='pr-merged:7')
-        lines = []
-        with mock.patch.object(cli, 'build', return_value=(self.cfg, self.state, dispatcher)), \
-                mock.patch.object(cli, 'log', lines.append):
-            cli.main(['status'])
-        (line,) = [line for line in lines if line.startswith('measure ')]
+        self.registry.add('pause', until='pr-merged:7')
+        line = self.status('2026-12-04T09:00:00Z')
         self.assertIn('until: pr-merged:7 (the merge of PR #7: not met yet)', line)
+
+    def test_status_lists_a_past_measure(self):
+        # #1034: with the clock after the end, the line says it is past; on its last day not.
+        (self.rest / 'pause').write_text(f'{epoch("2026-12-03T10:00:00Z")} pausa\n')
+        self.registry.add('pause', by='alice', reason='GHSA', until='2026-12-10')
+        self.assertIn('until: 2026-12-10; removed with: devloop resume',
+                      self.status('2026-12-10T23:59:59Z'))
+        for now in ('2026-12-11T00:00:00Z', '2027-01-02T00:00:00Z'):
+            with self.subTest(now=now):
+                self.assertIn('by alice; why: GHSA; until: 2026-12-10 (past: a notice to the '
+                              'operator, nothing is undone); removed with: devloop resume',
+                              self.status(now))
 
 
 class RaiseTest(Case):
