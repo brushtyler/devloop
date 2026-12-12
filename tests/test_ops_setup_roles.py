@@ -258,7 +258,7 @@ class SetupRolesDryRunTests(OpsTestCase):
     def check_setup_supervisor(self, params, before):
         # Imported here, not at the top: a test class in this module's namespace would run here
         # too, twice in the suite.
-        from test_ops import RoleInstructionsTests
+        from test_ops_runbooks import RoleInstructionsTests
         done = self.run_script('host/setup-supervisor.sh', '--dry-run', '--params', str(params))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         out = done.stdout

@@ -61,17 +61,15 @@ qualified modules (`python3 -m unittest tests.test_devloop tests.test_devloop_bo
 
 ### The tests of `ops/`
 
-`tests/test_ops.py` is being split by topic into modules `tests/test_ops_*.py`, each under
-3 minutes when run alone (#977). The constants, the functions and the base classes `OpsTestCase`,
-`DevloopCommandCase` (the devloop command of the host) and `CheckHostCase` (`check-host.sh`) they
-share are in
-`tests/helpers/ops.py`. devloop runs every `tests/test_ops*.py` module locally
+The tests of `ops/` are split by topic into modules `tests/test_ops_*.py`, each under 3 minutes
+when run alone (#977): the single module they came from is gone since #1030. The constants, the
+functions and the base classes `OpsTestCase`, `DevloopCommandCase` (the devloop command of the
+host) and `CheckHostCase` (`check-host.sh`) they share are in `tests/helpers/ops.py`. devloop runs every `tests/test_ops*.py` module locally
 for a change under `ops/` or `docs/devloop/roles/` (`[tests.dir_modules]`); by hand, run the one
 of the part you changed:
 
 | Module | What of `ops/` it covers | Run it for a change to |
 |---|---|---|
-| `tests/test_ops.py` | What is not split yet: the persistent instructions of the roles (`install_role_instructions` of `ops/lib.sh`, #949), the other sections of `ops/host/migrate.md` and the runbooks of the roles | Any file of `ops/` or `docs/devloop/roles/` the modules below do not cover |
 | `tests/test_ops_files.py` | The layout of `ops/` (files, `bash -n`, no secrets), the manifests of `ops/github/apps/` and `ops/github/create-apps.html`, the declarative files (units, sudoers, templates), `put_file` and `put_shared_template` of `ops/lib.sh`, the versions of the files shared by the projects of the host, `ops/host/clean-agent-tmp.sh` and the fakes of the host of `OpsTestCase` | A file added to or removed from `ops/`, a manifest, a unit or template, `ops/lib.sh`, `ops/host/clean-agent-tmp.sh`, `tests/helpers/ops.py` |
 | `tests/test_ops_migrate_guides.py` | The guides of migration of `ops/host/migrate.md` for R3 on an active host, the paths of devloop and the instance `devloop@devloop` (#563), the move of a key_dir (#582), the steps as root (#490) and the users of the roles per set of apps with the reads of the supervisor (#643), with the paths and the scripts they cite | Those sections of `ops/host/migrate.md`, a path or script of `ops/` or `scripts/` they cite |
 | `tests/test_ops_upgrade_guides.py` | The guides of upgrade of `ops/host/migrate.md`: the worktrees without the configuration of the CLIs (GHSA-3xpr-v9h8-27jh), a project with the source at a new tag (#666) with the releases of devloop in the guide, and the retired coordinator (ADR 0013, step 5), with what `ops/README.md`, the guide, the quickstart and the reference say of them | Those sections of `ops/host/migrate.md`, the steps of `ops/README.md` and the parts of `docs/devloop/` they check, a script of `ops/` that could run the files of the coordinator again |
@@ -87,8 +85,9 @@ of the part you changed:
 | `tests/test_ops_mailbox.py` | `ops/host/mailbox.sh`, the script of the mailboxes of the roles (#707) with its prune service and timer, and `ensure_operator_reader` of `ops/lib.sh`, the reader of `to-operator/` (#955) with its section of `ops/host/migrate.md` | `ops/host/mailbox.sh`, `ops/host/devloop-mailbox-prune@.service` and `.timer` with their drop-in, `ops/lib.sh` where it gives `to-operator/` its reader |
 | `tests/test_ops_watchdog.py` | `ops/host/role-watchdog.sh`, the watchdog of the supervisor (#602): its notices to the operator and to the mailbox of the supervisor with the alarm of `devloop-role-watchdog-notify@.service` (#744), the rest, the pause, the roles off and the maintenance of the operator, the flags of the roles turned on that the setup publishes (#751) with `ensure_role_flags` of `ops/lib.sh`, and the instances of two projects of the same host | `ops/host/role-watchdog.sh`, `ops/host/role-watchdog-project.conf`, the `watchdog alarm` of the devloop command of the host, `ops/lib.sh` where it publishes the flags of the roles turned on |
 | `tests/test_ops_start_role.py` | `ops/host/start-role.sh`, the session of a role in tmux with the CLI and the model of its table (#531): its first message, its start awaited by the heartbeat or the rest (#745), the agent of the host and the sessions of two projects of the same host; and `ops_cli_readiness` of `ops/lib.sh` (#753), whether a CLI is ready for the user of a role, with the trust of Claude Code in its working directory (`ensure_claude_folder_trust`, #745) | `ops/host/start-role.sh`, `ops/lib.sh` where it checks the readiness of the CLIs or trusts the working directory of a role |
+| `tests/test_ops_runbooks.py` | The persistent instructions of the roles: `install_role_instructions` of `ops/lib.sh` (#949), the block of the role and of the project in the files of instructions of the CLIs and the hook of Claude Code after a compaction; and the runbooks of the roles in `docs/devloop/roles/` (#531), with the guides, the sections of `ops/host/migrate.md` and the other documents that cite them | A runbook of `docs/devloop/roles/`, `ops/lib.sh` where it installs the instructions of the roles, `ops/README.md` and the sections of `ops/host/migrate.md` on the roles, a file of `ops/` or `docs/devloop/roles/` the other modules do not cover |
 | `tests/test_ops_apply_params.py` | The install record of `ops/lib.sh` and `ops/host/apply-params.sh` (#740) | `ops/host/apply-params.sh`, the setup scripts that record what they install |
-| `tests/test_ops_inventory.py` | That `tests/test_ops.py` and the modules split from it define exactly the test methods of `tests/fixtures/ops-tests-inventory.txt`, those of `tests/test_ops.py` before the split: a method moved to another class or module is the same, one removed, renamed or added fails it | Any change to those modules |
+| `tests/test_ops_inventory.py` | That the modules split from the single module of the tests of `ops/`, and no other, define exactly the test methods of `tests/fixtures/ops-tests-inventory.txt`, those of that module before the split: a method moved to another class or module is the same, one removed, renamed or added fails it | Any change to those modules |
 
 ### The engine is not on `main`
 

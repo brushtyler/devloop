@@ -1,7 +1,7 @@
 # The test methods of tests/test_ops.py at b935278 (#977, #1017), before its split by topic: 526
 # names, one per line, a name defined in two classes twice. tests/test_ops_inventory.py checks
-# that tests/test_ops.py and the modules tests/test_ops_<topic>.py split from it define exactly
-# these. A method moved to another class or module is the same; one removed, renamed or added
+# that the modules tests/test_ops_<topic>.py split from it (tests/test_ops.py is gone since
+# #1030) define exactly these. A method moved to another class or module is the same; one removed, renamed or added
 # fails that test.
 test_a_box_of_the_retired_coordinator_left_on_the_host_is_a_warning
 test_a_change_of_the_state_of_the_supervisor_is_a_new_notice
