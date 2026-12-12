@@ -121,6 +121,20 @@ class StreamTests(StreamCase):
         self.assertEqual(path.read_text(), 'supervisor=off coordinator=off\n')
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ['id', 'roles'])
 
+    def test_the_backend_of_notify_for_the_watchdog_of_the_roles(self):
+        # #1050: the watchdog reads it, not the overlay: with "mailbox" it leaves its notice to
+        # devloop notify.
+        stream = self.stream()
+        path = self.dir / events.NOTIFY
+        stream.notify_backend('mailbox')
+        self.assertEqual(path.read_text(), 'mailbox\n')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o137, 0)
+        stream.notify_backend('')
+        self.assertEqual(path.read_text(), 'none\n')
+        stream.notify_backend('telegram')
+        self.assertEqual(path.read_text(), 'telegram\n')
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ['id', 'notify'])
+
     def test_each_line_is_written_with_a_single_write(self):
         stream = self.stream()
         stream.open()

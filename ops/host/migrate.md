@@ -4375,6 +4375,125 @@ L'agent dell'host non riavvia la sessione del ruolo e non scrive nella sessione.
 **Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
 rimette la copia di prima, e il pin della versione di prima.
 
+## Gli avvisi nella casella con devloop notify (#1050)
+
+Con #1050 `devloop notify` ha il canale `mailbox`: con `[notify] backend = "mailbox"` e
+`[notify] mailbox = "<SUPERVISOR_OPS_DIR>/host/mailbox.sh"` nell'overlay l'avviso all'operatore va
+in `to-operator/` della casella del progetto, non su Telegram, come un involucro versionato
+([docs/devloop/reference.md](../../docs/devloop/reference.md#notify)). Lo manda l'utente
+`DEVLOOP_USER` con lo script della casella della copia di root del supervisore, `mailbox.sh send
+--to operator`, il solo comando che lo script gli ammette: niente lettura, spostamento o
+cancellazione di messaggi, nessuna casella dei ruoli ([decisione
+dell'operatore](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7630192248)). Il
+permesso è una regola di sudo in `SUDOERS_FILE` (`ops/host/sudoers-supervisor`), che
+`setup-supervisor.sh` installa e `check-host.sh` verifica: `DEVLOOP_USER` esegue come root
+`/usr/bin/bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh send --to operator`, quel comando esatto, con
+il testo da stdin. Il messaggio è di root: `DEVLOOP_USER` non ha nessun permesso sulla casella,
+nessuna ACL su `to-operator/`, e non legge, non riscrive, non sposta e non cancella nessun
+messaggio, nemmeno il suo. Il watchdog dei ruoli, con quel backend, non scrive più l'avviso in `to-operator/` anche
+lui (una sola consegna): lo sa dal file `events/notify` dello `state_dir`, che `devloop run` scrive
+al suo avvio; quando `devloop notify` non consegna, il comando devloop dell'host esegue come il
+watchdog la sua scrittura diretta, di ripiego. Con Telegram, o senza `[notify]`, nulla cambia.
+
+Servono le copie di root di `ops/` del supervisore e del watchdog con `mailbox.sh`,
+`role-watchdog.sh` e `lib.sh` nuovi, il sudoers del supervisore con la regola nuova, e il comando devloop dell'host nuovo
+(`DEVLOOP_COMMAND`, versione 5), per ogni progetto. La chiave dell'overlay è dell'operatore
+(l'attivazione del canale): si scrive dopo il pin, perché una copia di prima rifiuta il backend
+`mailbox` e devloop non partirebbe, e l'agent dell'host non la aggiunge da sé. Senza la chiave
+il codice nuovo si comporta come prima. devloop mergia la PR di #1050 come le altre, ma non fa il
+pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni
+cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1050), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Gli avvisi nella casella
+   con devloop notify (#1050)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il comando devloop dell'host**, prima con `--dry-run`: l'azione nuova è la riscrittura di
+   `DEVLOOP_COMMAND` (al primo progetto dell'host; agli altri la riga `ok` del comando uguale).
+   Un'altra azione che il passo non spiega vuol dire che l'host non corrisponde ai parametri: ci
+   si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **il supervisore e il watchdog**, prima con `--dry-run`: le azioni nuove sono la riscrittura
+   di `SUDOERS_FILE`, con in fondo la regola di `DEVLOOP_USER` (`<DEVLOOP_USER> ALL=(root)
+   NOPASSWD:` e il comando di `mailbox.sh send --to operator`), la copia di `lib.sh` e di
+   `host/mailbox.sh` in `SUPERVISOR_OPS_DIR`, di `lib.sh` e di `host/role-watchdog.sh` in
+   `WATCHDOG_OPS_DIR`; nessuna ACL nuova di `DEVLOOP_USER` sulla casella. Le righe
+   `systemctl enable --now` del watchdog e della
+   sentinella ci sono a ogni esecuzione. Un'altra azione che il passo non spiega: ci si ferma e si
+   chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+5. **la chiave, solo se l'operatore l'ha indicata** per questo progetto (la sua attivazione del
+   canale). Senza un'indicazione dell'operatore si salta al passo 6. Nell'overlay dello
+   `state_dir` (`config.local.toml`), una copia di sicurezza in `<lavoro>`, poi la tabella
+   `[notify]` al posto di quella di prima (le chiavi `chat_id` e `token_file` di Telegram non
+   vanno con questo backend: devloop non partirebbe):
+
+   ```toml
+   [notify]
+   backend = "mailbox"
+   mailbox = "<SUPERVISOR_OPS_DIR>/host/mailbox.sh"
+   ```
+
+6. **la verifica**: nessun `ERRORE` di `check-host.sh`, con nel passo *sudoers del supervisore*
+   le righe `ok: … coincide con ops/host/sudoers-supervisor` e `ok: visudo accetta il file`,
+   nelle copie di root le righe `ok:
+   …/host/mailbox.sh coincide con …` e `ok: …/host/role-watchdog.sh coincide con …`, e nel passo
+   *Canale della casella degli avvisi* `ok: [notify] mailbox è …` con la chiave, `ok: l'overlay
+   non ha [notify] backend = "mailbox" …` senza:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+7. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`; con una
+   chiave sbagliata devloop non parte, e `run.log` dice perché).
+
+**La prova**, con l'identità del dispatcher, l'utente `DEVLOOP_USER`. Senza la chiave: sudo gli
+ammette come root solo il comando di `mailbox.sh send --to operator` (`sudo -l -U` lo elenca
+con le regole che aveva già, le CLI come utente degli agent e l'helper dei turni), lo
+script eseguito senza sudo gli rifiuta tutto (`l'utente di devloop esegue mailbox.sh solo con
+sudo …`), e `devloop notify --test` esce con 1 e scrive `no channel is configured`. Con la
+chiave: `devloop notify --test`, che il comando devloop dell'host esegue come `DEVLOOP_USER`,
+esce con 0, e il messaggio è in `to-operator/` con proprietario `root`, la riga di testa `Da:
+devloop (devloop notify)` e l'involucro `devloop-notice: 1` della condizione `test`. Il messaggio
+di prova si archivia dopo averlo letto:
+
+```bash
+sudo -l -U <DEVLOOP_USER>
+sudo -u <DEVLOOP_USER> bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh list
+devloop --project <progetto> notify --test
+sudo bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh list
+sudo bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh show <id>
+sudo bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh done <id>
+```
+
+**Rollback**: prima la tabella `[notify]` di prima nell'overlay, dalla copia di sicurezza (una
+copia di prima non conosce il backend `mailbox`), poi i passi 2 e 3 dal checkout della versione di
+prima, che rimettono il comando e le copie di prima (con `--replace-newer` per il comando, che ha
+una versione più alta), e il pin della versione di prima. Il passo 3 di prima riscrive anche
+`SUDOERS_FILE` senza la regola di `DEVLOOP_USER`.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

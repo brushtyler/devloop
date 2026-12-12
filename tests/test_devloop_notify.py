@@ -264,6 +264,258 @@ class TelegramTests(unittest.TestCase):
             self.assertNotIn(method, source)
 
 
+MAILBOX = NotifyPolicy(backend='mailbox', interval=900, mailbox='/copy/host/mailbox.sh')
+
+
+class FakeMailbox(FakeChannel):
+    """The mailbox backend as the notifier sees it: it takes the envelope."""
+
+    ENVELOPE = True
+
+
+def envelope_lines(text):
+    """The metadata of an envelope, by name, and its text."""
+    head, _, body = text.partition('\n\n')
+    return dict(line.split(': ', 1) for line in head.splitlines()), body
+
+
+class MailboxBackendTests(unittest.TestCase):
+    """#1050: ``[notify] backend = "mailbox"``: the envelope of the notice, its identity and its
+    events, with the deduplication of every backend."""
+
+    def setUp(self):
+        fresh_channel()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.state = Path(self.dir.name)
+        self.lines = []
+        self.clock = Clock()
+
+    def notifier(self, policy=MAILBOX):
+        return notify.Notifier(policy, self.state, repo='o/r', log=self.lines.append,
+                               clock=self.clock,
+                               channels={'mailbox': FakeMailbox, 'telegram': FakeChannel})
+
+    def test_the_envelope_of_a_free_message_marks_what_it_does_not_have(self):
+        n = self.notifier()
+        self.assertEqual(n.notify('Il servizio è nello stato failed.',
+                                  key='service-failed:widget'), notify.SENT)
+        self.assertEqual(FakeChannel.sent, [
+            'devloop-notice: 1\n'
+            'event: activation\n'
+            'class: urgent\n'
+            'project: o/r\n'
+            'condition: service-failed\n'
+            'subject: not available\n'
+            'episode: not available\n'
+            'notice: service-failed:widget\n'
+            'stopped: not available\n'
+            'since: not available\n'
+            'unblock-action: not available\n'
+            'unblock-by: not available\n'
+            'self-unblock: not available\n'
+            '\n'
+            'Il servizio è nello stato failed.\n'])
+        self.assertIn('notify: service-failed:widget sent on mailbox', self.lines[-1])
+
+    def test_the_class_of_a_free_message(self):
+        # Ordinary, but for the failures already recognized as urgent; the text stays.
+        cases = (('run-stopped', 'urgent'), ('run-refused', 'urgent'),
+                 ('sentinel-failed:widget', 'urgent'), ('roles-stopped:widget:1700000000',
+                                                        'urgent'),
+                 ('maintenance-expired:widget:1700000000', 'urgent'),
+                 ('rest-unreadable', 'urgent'), ('rest-hold', 'ordinary'),
+                 ('alert-issue:12', 'ordinary'), ('supervisor:ci-red', 'ordinary'),
+                 ('measure-expired:pause:2026-12-01', 'ordinary'), ('test', 'ordinary'))
+        for key, kind in cases:
+            with self.subTest(key=key):
+                fresh_channel()
+                self.notifier().notify(f'testo di {key}', key=key)
+                meta, body = envelope_lines(FakeChannel.sent[0])
+                self.assertEqual(meta['class'], kind)
+                self.assertEqual(meta['condition'], key.split(':')[0])
+                self.assertEqual(meta['notice'], key)
+                self.assertEqual(body, f'testo di {key}\n')
+        # The issue of the ping of an alert is known; a message without a key is a message.
+        fresh_channel()
+        self.notifier().notify('Nuovo allarme', key='alert-issue:12', force=True)
+        self.assertEqual(envelope_lines(FakeChannel.sent[0])[0]['subject'], 'issue #12')
+        fresh_channel()
+        self.notifier().notify('senza chiave')
+        meta, _ = envelope_lines(FakeChannel.sent[0])
+        self.assertEqual((meta['condition'], meta['class'], meta['notice']),
+                         ('message', 'ordinary', notify.key_of('senza chiave')))
+
+    def test_the_envelope_of_a_notice_with_its_metadata(self):
+        notice = notify.Notice(condition='queue-stopped', pull=34, episode='1700000000',
+                               stopped='la coda delle issue pronte', since=1700000000,
+                               action='alzare il tetto delle autorizzazioni', actor="l'operatore",
+                               unblocks_itself=True, unblocks_at='alle 00:00 UTC')
+        self.assertEqual(self.notifier().notify('La coda è ferma.', notice=notice), notify.SENT)
+        meta, body = envelope_lines(FakeChannel.sent[0])
+        self.assertEqual(meta, {
+            'devloop-notice': '1', 'event': 'activation', 'class': 'ordinary', 'project': 'o/r',
+            'condition': 'queue-stopped', 'subject': 'PR #34', 'episode': '1700000000',
+            'notice': 'queue-stopped:pr-34:1700000000', 'stopped': 'la coda delle issue pronte',
+            'since': '2023-11-14T22:13:20Z', 'unblock-action': 'alzare il tetto delle '
+            'autorizzazioni', 'unblock-by': "l'operatore",
+            'self-unblock': 'yes, alle 00:00 UTC'})
+        self.assertEqual(body, 'La coda è ferma.\n')
+        fresh_channel()
+        self.notifier().notify('x', notice=notify.Notice(condition='c', urgent=True,
+                                                         unblocks_itself=False))
+        meta, _ = envelope_lines(FakeChannel.sent[0])
+        self.assertEqual((meta['class'], meta['self-unblock'], meta['notice']),
+                         ('urgent', 'no', 'c:-:-'))
+
+    def test_the_same_identity_is_not_sent_again_within_the_interval(self):
+        # The age of the condition changes the text, never the identity.
+        n = self.notifier()
+        notice = notify.Notice(condition='queue-stopped', episode='1700000000')
+        self.assertEqual(n.notify('ferma da 10 minuti', notice=notice), notify.SENT)
+        self.clock.now += 600
+        self.assertEqual(n.notify('ferma da 20 minuti', notice=notice), notify.SKIPPED)
+        # Another episode, issue or condition is another notice.
+        for other in (dataclasses.replace(notice, episode='1700009999'),
+                      dataclasses.replace(notice, issue=7),
+                      dataclasses.replace(notice, condition='queue-held')):
+            with self.subTest(other=other):
+                self.assertEqual(n.notify('altra', notice=other), notify.SENT)
+        self.clock.now += 300
+        self.assertEqual(n.notify('ferma da 25 minuti', notice=notice), notify.SENT)
+        self.assertEqual(len(FakeChannel.sent), 5)
+
+    def test_activation_resolution_and_reopening_are_distinct_events(self):
+        n = self.notifier()
+        base = notify.Notice(condition='queue-stopped', episode='1700000000')
+        events = [dataclasses.replace(base, event=event) for event in notify.EVENTS]
+        for notice in events:
+            with self.subTest(event=notice.event):
+                self.assertEqual(n.notify(f'evento {notice.event}', notice=notice), notify.SENT)
+                self.assertEqual(envelope_lines(FakeChannel.sent[-1])[0]['event'], notice.event)
+                # The identity of the notice is the same for its three events.
+                self.assertEqual(envelope_lines(FakeChannel.sent[-1])[0]['notice'],
+                                 'queue-stopped:-:1700000000')
+        # Each event once per interval.
+        for notice in events:
+            with self.subTest(again=notice.event):
+                self.assertEqual(n.notify('di nuovo', notice=notice), notify.SKIPPED)
+        keys = json.loads((self.state / notify.STATE_FILE).read_text())['keys']
+        self.assertEqual(sorted(keys), ['queue-stopped:-:1700000000',
+                                        'queue-stopped:-:1700000000@reopening',
+                                        'queue-stopped:-:1700000000@resolution'])
+        self.assertEqual(len(FakeChannel.sent), 3)
+
+    def test_a_notice_not_valid_is_refused(self):
+        for notice in (notify.Notice(condition='a b'), notify.Notice(condition='c', event='x'),
+                       notify.Notice(condition='c', episode='1:2'),
+                       notify.Notice(condition='c', issue=-1)):
+            with self.subTest(notice=notice):
+                self.assertEqual(self.notifier().notify('x', notice=notice), notify.FAILED)
+        self.assertEqual(FakeChannel.sent, [])
+
+    def test_telegram_keeps_the_text_alone(self):
+        n = self.notifier(TELEGRAM)
+        notice = notify.Notice(condition='queue-stopped', event=notify.RESOLUTION)
+        self.assertEqual(n.notify('la coda riparte', notice=notice), notify.SENT)
+        self.assertEqual(n.notify('il servizio è giù', key='service-failed:w'), notify.SENT)
+        self.assertEqual(FakeChannel.sent, ['devloop o/r: la coda riparte',
+                                            'devloop o/r: il servizio è giù'])
+
+    def test_a_long_text_is_cut_in_the_envelope(self):
+        self.notifier().notify('x' * 10000, key='k')
+        _, body = envelope_lines(FakeChannel.sent[0])
+        self.assertEqual(len(body), notify.MAX_TEXT + 1)
+
+    def test_no_name_of_the_envelope_looks_like_a_secret(self):
+        # The script of the mailbox refuses a text with "<…key|token|secret…>: <value>" (the
+        # detectors of devloop/agents.py): the envelope never has one.
+        from devloop import agents
+        self.notifier().notify('testo', notice=notify.Notice(
+            condition='c', episode='e', stopped='s', since=1, action='a', actor='b',
+            unblocks_itself=True, unblocks_at='t'))
+        for detector in (agents._PEM, agents._CREDENTIAL, agents._ASSIGNED):
+            self.assertIsNone(detector.search(FakeChannel.sent[0]))
+
+
+class MailboxChannelTests(unittest.TestCase):
+    """#1050: ``MailboxChannel`` runs ``host/mailbox.sh send --to operator`` of the root copy of
+    the supervisor, after checking that copy: here with a fake runner, on a copy of the user of
+    the tests (the end-to-end write is in tests/test_ops_mailbox.py)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.copy = Path(self.dir.name) / 'copy'
+        (self.copy / 'host').mkdir(parents=True)
+        for name in ('host/mailbox.sh', 'lib.sh', 'params.env'):
+            (self.copy / name).write_text('#\n')
+            (self.copy / name).chmod(0o644)
+        for path in (self.copy, self.copy / 'host'):
+            path.chmod(0o755)
+        self.calls = []
+        self.answer = (0, b'20261212T000000Z-abcdef.txt\n', b'')
+
+    def run_fake(self, command, **kw):
+        self.calls.append((command, kw))
+        code, out, err = self.answer
+        return mock.Mock(returncode=code, stdout=out, stderr=err)
+
+    def channel(self):
+        policy = NotifyPolicy(backend='mailbox', mailbox=str(self.copy / 'host/mailbox.sh'))
+        return notify.MailboxChannel(policy, run=self.run_fake, owner=os.geteuid())
+
+    def test_the_script_of_the_copy_as_root_through_sudo(self):
+        # The exact command of the rule of ops/host/sudoers-supervisor: no --params, no --file,
+        # the text on stdin.
+        self.channel().send('devloop-notice: 1\n\ntesto\n')
+        command, kw = self.calls[0]
+        self.assertEqual(command, ['sudo', '-n', '--', '/usr/bin/bash',
+                                   str(self.copy / 'host/mailbox.sh'), 'send', '--to', 'operator'])
+        rule = (Path(__file__).resolve().parents[1] / 'ops/host/sudoers-supervisor').read_text()
+        self.assertIn('@DEVLOOP_USER@ ALL=(root) NOPASSWD: \\\n    /usr/bin/bash '
+                      '@SUPERVISOR_OPS_DIR@/host/mailbox.sh send --to operator\n', rule)
+        self.assertEqual(kw['input'], 'devloop-notice: 1\n\ntesto\n'.encode())
+        self.assertEqual(kw['timeout'], notify.MailboxChannel.TIMEOUT)
+        self.assertEqual(kw['cwd'], '/')
+
+    def test_a_refusal_of_the_script_is_a_failure_with_its_reason(self):
+        self.answer = (1, b'', b'mailbox.sh: il testo contiene un token: niente pubblicato\n')
+        with self.assertRaisesRegex(notify.NotifyError,
+                                    'mailbox.sh exited with 1: mailbox.sh: il testo contiene'):
+            self.channel().send('x')
+
+    def test_a_copy_another_user_could_change_is_never_run(self):
+        cases = (('params.env', 0o664), ('host', 0o775), ('lib.sh', 0o646))
+        for name, mode in cases:
+            with self.subTest(name=name):
+                (self.copy / name).chmod(mode)
+                with self.assertRaisesRegex(notify.NotifyError, 'writable by others'):
+                    self.channel().send('x')
+                (self.copy / name).chmod(0o755 if name == 'host' else 0o644)
+        (self.copy / 'lib.sh').unlink()
+        (self.copy / 'lib.sh').symlink_to(self.copy / 'params.env')
+        with self.assertRaisesRegex(notify.NotifyError, 'not a regular file'):
+            self.channel().send('x')
+        policy = NotifyPolicy(backend='mailbox', mailbox=str(self.copy / 'host/mailbox.sh'))
+        with self.assertRaisesRegex(notify.NotifyError, 'not of root'):
+            notify.MailboxChannel(policy, run=self.run_fake, owner=os.geteuid() + 1).send('x')
+        self.assertEqual(self.calls, [])
+
+    def test_the_notifier_logs_the_failure_without_retry(self):
+        self.answer = (1, b'', b'mailbox.sh: non scrivo in to-operator\n')
+        lines = []
+        with tempfile.TemporaryDirectory() as state:
+            policy = NotifyPolicy(backend='mailbox', mailbox=str(self.copy / 'host/mailbox.sh'))
+            n = notify.Notifier(policy, state, repo='o/r', log=lines.append, channels={
+                'mailbox': lambda p: notify.MailboxChannel(p, run=self.run_fake,
+                                                           owner=os.geteuid())})
+            self.assertEqual(n.notify('giù', key='k'), notify.FAILED)
+            self.assertEqual(n.notify('giù', key='k'), notify.SKIPPED)
+        self.assertIn('not sent on mailbox (mailbox.sh exited with 1', lines[0])
+        self.assertEqual(len(self.calls), 1)
+
+
 class ConfigTests(unittest.TestCase):
     def test_default_no_channel_and_no_mentions(self):
         self.assertEqual(CFG.notify, NotifyPolicy())
@@ -284,6 +536,23 @@ class ConfigTests(unittest.TestCase):
                       {**good, 'chat_id': True}, {**good, 'token_file': 'bot.token'},
                       {**good, 'token': TOKEN}, {**good, 'interval': 0},
                       {**good, 'interval': True}, {'chat_id': 42}, []):
+            with self.subTest(table=table), self.assertRaises(ConfigError):
+                config.parse_notify(table)
+
+    def test_the_mailbox_backend(self):
+        # #1050: the script of the root copy of the supervisor, no key of Telegram.
+        script = '/usr/local/lib/devloop-supervisor-widget/host/mailbox.sh'
+        self.assertEqual(config.parse_notify({'backend': 'mailbox', 'mailbox': script,
+                                              'interval': 600}),
+                         NotifyPolicy(backend='mailbox', interval=600, mailbox=script))
+        good = {'backend': 'mailbox', 'mailbox': script}
+        for table in ({'backend': 'mailbox'}, {**good, 'mailbox': 'host/mailbox.sh'},
+                      {**good, 'mailbox': '/x/host/other.sh'},
+                      {**good, 'mailbox': '/x/../y/host/mailbox.sh'},
+                      {**good, 'mailbox': '/a b/host/mailbox.sh'}, {**good, 'mailbox': 1},
+                      {**good, 'chat_id': 42}, {**good, 'token_file': '/k'},
+                      {'backend': 'telegram', 'chat_id': 42, 'token_file': '/k',
+                       'mailbox': script}):
             with self.subTest(table=table), self.assertRaises(ConfigError):
                 config.parse_notify(table)
 
@@ -377,6 +646,13 @@ class CommandTests(unittest.TestCase):
     def test_a_failed_send_exits_with_1(self):
         FakeChannel.fail = notify.NotifyError('HTTP 502')
         self.assertEqual(self.run_cli('x'), 1)
+
+    def test_require_channel_exits_with_1_without_a_channel(self):
+        # #1050: the notice of the watchdog of the roles, which then writes it itself.
+        self.assertEqual(self.run_cli('x', '--require-channel', text='repo = "o/r"\n'), 1)
+        self.assertEqual(self.run_cli('x', '--key', 'k', '--require-channel'), 0)
+        self.assertEqual(self.run_cli('x', '--key', 'k', '--require-channel'), 0)
+        self.assertEqual(FakeChannel.sent, ['devloop o/r: x'])
 
     def test_the_test_ignores_the_interval_and_needs_a_channel(self):
         self.assertEqual(self.run_cli('--test'), 0)
@@ -634,6 +910,35 @@ class DocumentTests(unittest.TestCase):
         for phrase in ('## Notices to the operator', '@BotFather', 'devloop notify --test',
                        'private advisory'):
             self.assertIn(phrase, guide)
+
+    def test_the_guide_and_the_reference_describe_the_mailbox_channel(self):
+        # #1050: the channel, the access and the contract of the message.
+        guide = ' '.join((ROOT / 'docs' / 'devloop' / 'guide.md').read_text().split())
+        start = guide.index('## Notices to the operator')
+        section = guide[start:guide.index('### Vulnerabilities: private advisories', start)]
+        for phrase in ('### The mailbox channel', '`[notify] backend = "mailbox"`',
+                       '`ops/host/mailbox.sh send --to operator`',
+                       'one rule of sudo of `ops/host/sudoers-supervisor`',
+                       'no ACL on `to-operator/`, and the message is root\'s',
+                       '**The contract of the message.**', 'activation, resolution and reopening',
+                       'written `not available`', '`events/notify`'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
+        reference = (ROOT / 'docs' / 'devloop' / 'reference.md').read_text()
+        start = reference.index('### Notify')
+        section = reference[start:reference.index('\n### ', start + 1)]
+        self.assertIn('| `[notify] mailbox` | required with `mailbox` |', section)
+        self.assertIn('**The mailbox backend**', section)
+        self.assertIn('devloop notify --require-channel', section)
+        # The envelope of the reference is the one the code writes, line by line.
+        n = notify.Notifier(MAILBOX, None, repo='o/r', log=lambda m: None,
+                            channels={'mailbox': FakeMailbox})
+        fresh_channel()
+        n.notify('x', key='k')
+        names = [line.split(':')[0] for line in FakeChannel.sent[0].split('\n\n')[0].splitlines()]
+        documented = section[section.index('devloop-notice: 1'):]
+        documented = documented[:documented.index('\n\n')].splitlines()
+        self.assertEqual([line.split(':')[0] for line in documented], names)
 
     def test_the_runbooks_of_the_roles(self):
         # The runbook of the coordinator is retired with #966.

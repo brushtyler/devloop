@@ -217,8 +217,13 @@ class RunPolicy:
 
 
 # The backends of ``[notify]`` (#593): the channels ``devloop notify`` sends on
-# (``notify.CHANNELS``).
-NOTIFY_BACKENDS = ('telegram',)
+# (``notify.CHANNELS``): Telegram, and ``to-operator/`` of the mailbox between the roles (#1050).
+NOTIFY_BACKENDS = ('telegram', 'mailbox')
+# The keys of ``[notify]`` that only one backend takes.
+_NOTIFY_KEYS_OF = {'telegram': ('chat_id', 'token_file'), 'mailbox': ('mailbox',)}
+# The script of the mailbox (#1050): host/mailbox.sh of an absolute directory, as ops/lib.sh
+# admits the root copies (letters, digits, '.', '_', '-' and '/').
+_MAILBOX_SCRIPT = re.compile(r'(/[A-Za-z0-9._-]+)+/host/mailbox\.sh')
 # The seconds within which the same notice, by key, is not sent again (#593).
 NOTIFY_INTERVAL = 900
 _CHAT_ID = re.compile(r'-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31}')
@@ -231,11 +236,13 @@ class NotifyPolicy:
     GitHub, sent by ``devloop notify``. ``backend`` is '' without the table: no channel, and a
     notice is only a line in the log. ``token_file`` is the absolute path of the file of the
     bot's token, never the token; ``interval`` the seconds within which the same notice, by key,
-    is not sent again."""
+    is not sent again; ``mailbox`` (#1050), of the backend ``mailbox``, the absolute path of
+    ``host/mailbox.sh`` in the root copy of ``ops/`` of the supervisor."""
     backend: str = ''
     chat_id: str = ''
     token_file: str = ''
     interval: int = NOTIFY_INTERVAL
+    mailbox: str = ''
 
     def enabled(self):
         return bool(self.backend)
@@ -1403,13 +1410,15 @@ def parse_run(table):
 
 
 def parse_notify(table):
-    """``[notify]`` (#593): ``backend`` (one of ``NOTIFY_BACKENDS``), ``chat_id`` (the number of
-    a chat, or the ``@name`` of a channel), ``token_file`` (an absolute path) and ``interval``
-    (whole seconds, at least 1, default ``NOTIFY_INTERVAL``). An empty or absent table is no
-    channel."""
+    """``[notify]`` (#593): ``backend`` (one of ``NOTIFY_BACKENDS``) and ``interval`` (whole
+    seconds, at least 1, default ``NOTIFY_INTERVAL``); for ``telegram`` ``chat_id`` (the number
+    of a chat, or the ``@name`` of a channel) and ``token_file`` (an absolute path), for
+    ``mailbox`` (#1050) ``mailbox`` (the absolute path of ``host/mailbox.sh`` of the root copy of
+    ``ops/`` of the supervisor). A key of the other backend is refused. An empty or absent table
+    is no channel."""
     if not isinstance(table, dict):
         raise ConfigError('notify: expected a table')
-    unknown = set(table) - {'backend', 'chat_id', 'token_file', 'interval'}
+    unknown = set(table) - {'backend', 'chat_id', 'token_file', 'interval', 'mailbox'}
     if unknown:
         raise ConfigError(f'notify: unknown keys {sorted(unknown)}')
     if not table:
@@ -1417,6 +1426,20 @@ def parse_notify(table):
     backend = table.get('backend')
     if backend not in NOTIFY_BACKENDS:
         raise ConfigError(f'notify.backend: must be one of {NOTIFY_BACKENDS}')
+    for other, keys in _NOTIFY_KEYS_OF.items():
+        extra = sorted(key for key in keys if other != backend and key in table)
+        if extra:
+            raise ConfigError(f'notify: {extra} only with backend = "{other}"')
+    interval = table.get('interval', NOTIFY_INTERVAL)
+    if not isinstance(interval, int) or isinstance(interval, bool) or interval < 1:
+        raise ConfigError('notify.interval: expected a whole number of seconds, at least 1')
+    if backend == 'mailbox':
+        script = table.get('mailbox')
+        if (not isinstance(script, str) or not _MAILBOX_SCRIPT.fullmatch(script)
+                or '/../' in script or '/./' in script):
+            raise ConfigError('notify.mailbox: expected the absolute path of host/mailbox.sh in '
+                              'the root copy of ops/ of the supervisor (SUPERVISOR_OPS_DIR)')
+        return NotifyPolicy(backend=backend, interval=interval, mailbox=script)
     chat = table.get('chat_id')
     if isinstance(chat, int) and not isinstance(chat, bool):
         chat = str(chat)
@@ -1427,9 +1450,6 @@ def parse_notify(table):
     if not isinstance(token_file, str) or not token_file.startswith('/'):
         raise ConfigError('notify.token_file: expected the absolute path of the file of the '
                           "bot's token, in the key_dir of devloop's user")
-    interval = table.get('interval', NOTIFY_INTERVAL)
-    if not isinstance(interval, int) or isinstance(interval, bool) or interval < 1:
-        raise ConfigError('notify.interval: expected a whole number of seconds, at least 1')
     return NotifyPolicy(backend=backend, chat_id=chat, token_file=token_file,
                         interval=interval)
 
@@ -2716,7 +2736,7 @@ OVERLAY_KEYS = {
     'report': dict.fromkeys(('issue', 'interval')),
     'direction': {'issue': None},
     'mailbox': {'operator_reader': None},
-    'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval')),
+    'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval', 'mailbox')),
     'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes', 'final_workflow')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
                          'interval_minutes')),

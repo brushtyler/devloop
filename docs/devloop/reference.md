@@ -357,14 +357,15 @@ only (the project file cannot have them):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `[notify] backend` | unset: no channel | the channel of `devloop notify`; only `"telegram"` |
-| `[notify] chat_id` | required with `backend` | the number of the chat of the operator with the bot (negative for a group), or the `@name` of a channel |
-| `[notify] token_file` | required with `backend` | the absolute path of the file of the bot's token, in the key_dir of devloop's user: a regular file, not a link, of that user, mode 600 (`check-host.sh` checks it); never the token itself |
+| `[notify] backend` | unset: no channel | the channel of `devloop notify`: `"telegram"`, or `"mailbox"`, `to-operator/` of the mailbox between the roles (#1050) |
+| `[notify] chat_id` | required with `telegram` | the number of the chat of the operator with the bot (negative for a group), or the `@name` of a channel |
+| `[notify] token_file` | required with `telegram` | the absolute path of the file of the bot's token, in the key_dir of devloop's user: a regular file, not a link, of that user, mode 600 (`check-host.sh` checks it); never the token itself |
+| `[notify] mailbox` | required with `mailbox` | the absolute path of `host/mailbox.sh` in the root copy of `ops/` of the supervisor, `$SUPERVISOR_OPS_DIR/host/mailbox.sh` (`check-host.sh` checks it) |
 | `[notify] interval` | `900` | the seconds within which the same notice, by key, is not sent again; a whole number of at least 1 |
 | `operator_mentions` | `[]` | the GitHub logins, without `@`, that the dispatcher mentions in the comments that ask the operator for a decision, independent of `trusted_users` |
 
-A value that is not valid, an unknown key or a backend other than `telegram` stops devloop at
-startup. `devloop notify` itself reads `[notify]` from the overlay alone (with `repo` and
+A value that is not valid, an unknown key, a backend other than `telegram` and `mailbox`, or a
+key of the other backend stops devloop at startup. `devloop notify` itself reads `[notify]` from the overlay alone (with `repo` and
 `language`, else the `language` of the project file beside it), so that a configuration that
 does not load, the most common cause of a refused start, still has its channel; there a
 `[notify]` not valid is a line in the log and no channel.
@@ -374,6 +375,7 @@ devloop notify [--key KEY] "<message>"     # exit 0: sent, within the interval, 
 devloop notify --test                      # whatever the interval; exit 1 also without a channel
 devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service
 devloop notify --sentinel-failed PROJECT   # that of the sentinel of the roles at rest (#684)
+devloop notify --require-channel ...       # exit 1 also without a channel (#1050: the watchdog's notice)
 ```
 
 A key has letters, digits and `_ . : @ / -`, at most 100 characters; without `--key` it is the
@@ -386,7 +388,61 @@ seconds and never reads the messages of the bot; an error is logged by its HTTP 
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
 `run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
 `sentinel-failed:<project>`, `rest-hold`, `rest-unreadable` and `test`; the roles use
-`<role>:<topic>`.
+`<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
+`maintenance-expired:<project>:<start>`.
+
+**The mailbox backend** (#1050, [guide](guide.md#the-mailbox-channel)). devloop's user runs
+`sudo -n -- /usr/bin/bash <copy>/host/mailbox.sh send --to operator` of the copy of
+`[notify] mailbox`, the exact command of its rule in `ops/host/sudoers-supervisor` (as root;
+the script reads the `params.env` of the copy), with the notice on stdin, in `/`, with a
+timeout of 60 seconds; before, it
+checks that the copy, its `host/`, the script, `lib.sh` and `params.env` are root's, not links and
+not writable by the group or the others, and runs nothing otherwise. A refusal of the script (a
+text with a key or a token, a box it cannot write) is a failed send, with the last line of its
+error in the log. The script admits devloop's user (`DEVLOOP_USER` of its parameters, as
+`SUDO_USER` of root) for `send --to operator` from stdin alone, and nothing without sudo:
+devloop's user has no ACL on `to-operator/`, and the published message is root's, 640 of the
+group of the mailbox. The message is the line of the
+script (`Da: devloop (devloop notify), progetto …`), an empty line, then the **envelope**,
+version 1: one line `<name>: <value>` per metadatum, an empty line, the text (cut at 3500
+characters, without the prefix `devloop <repo>:` of Telegram):
+
+```text
+devloop-notice: 1
+event: activation | resolution | reopening
+class: urgent | ordinary
+project: <repo>
+condition: <condition>
+subject: issue #<N> | PR #<N> | not available
+episode: <episode> | not available
+notice: <key of the notice>
+stopped: <what is stopped> | not available
+since: <UTC time> | not available
+unblock-action: <the action that unblocks it> | not available
+unblock-by: <who can take it> | not available
+self-unblock: yes[, <when>] | no | not available
+
+<text>
+```
+
+The identity of a notice is the project, the condition, the issue or PR and the episode: with
+its metadata (`notify.Notice` in the code) its key is `<condition>:<issue-N|pr-N|->:<episode|->`,
+and the age of the condition is never in it. Activation, resolution and reopening are distinct
+events: an event other than the activation is deduplicated under `<key>@<event>`, so each comes
+once per interval. A free message (a key, or none) keeps its text: the condition is the first
+part of its key (`message` without a key), the subject is known only for `alert-issue:<N>`, the
+class is `urgent` for `run-stopped`, `run-refused`, `service-failed`, `sentinel-failed`,
+`roles-stopped`, `maintenance-expired` and `rest-unreadable`, `ordinary` otherwise, and the
+metadata it does not have are `not available`. No name of a line ends with a word of a secret
+(key, token, …), which the script would refuse. Telegram keeps the text alone, as before.
+
+`devloop run` writes the backend in the file `notify` of the stream of the events (`mailbox`,
+`telegram` or `none`), for the watchdog of the roles, which does not read the overlay: with
+`mailbox` the watchdog leaves its notice to `devloop notify`, and the devloop command of the host
+(`watchdog alarm`) sends it with `--require-channel`; when that does not deliver, or the overlay
+has no `[notify]` any more, it runs `role-watchdog.sh` of the copy `WATCHDOG_OPS_DIR` as the
+watchdog, with `DEVLOOP_WATCHDOG_MODE=fallback`, which writes the notice in `to-operator/` once
+(the file `operator-box` of the state of the watchdog).
 
 `devloop status` shows the channel and `operator_mentions` (`notify: …`, `operator mentions:
 …`).

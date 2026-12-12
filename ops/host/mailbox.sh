@@ -14,7 +14,10 @@
 # l'agent dell'host, e l'utente lettore di to-operator/ (#955,
 # ADR 0013, punto 8) quello che nomina COORDINATION_DIR/operator-reader, che setup-supervisor.sh
 # scrive da [mailbox] operator_reader dell'overlay (un file di root, non un link); nessun altro.
-# Senza quel file non c'è utente lettore, e to-operator/ resta di root.
+# Senza quel file non c'è utente lettore, e to-operator/ resta di root. DEVLOOP_USER, l'utente di
+# devloop del progetto (#1050), è un mittente e nient'altro: gli avvisi all'operatore di devloop
+# notify con [notify] backend = "mailbox". Lo esegue solo come root, con la regola di
+# sudoers-supervisor per "send --to operator" (root con SUDO_USER uguale a DEVLOOP_USER).
 #
 # - send: il testo da stdin o da --file, pubblicato come lo pubblicavano i runbook a mano: un file
 #   temporaneo che comincia con "." nella casella, 640 del gruppo COORDINATION_GROUP, poi una
@@ -24,6 +27,11 @@
 #   il valore di un nome da segreto, con i rilevatori _PEM, _CREDENTIAL e _ASSIGNED di
 #   devloop/agents.py (copiati qui: la copia di root ha solo i file di ops/). Un ruolo non scrive
 #   nella propria casella.
+# - L'utente di devloop (#1050): solo send --to operator, dal testo di stdin, attraverso sudo come
+#   root (sudoers-supervisor): il messaggio è di root, e devloop, che non ha permessi sulla
+#   casella, non lo legge, non lo riscrive, non lo sposta e non lo cancella. Eseguito come
+#   DEVLOOP_USER, senza sudo, rifiuta tutto; dietro sudo rifiuta --file, list, show, done, read,
+#   prune e le caselle degli altri ruoli.
 # - list, show, done: un ruolo sulla propria casella (list anche su quella di un altro ruolo, per
 #   vedere se un suo messaggio è ancora da leggere: solo nomi, mittenti e ore). La regola resta
 #   «leggi, agisci, poi sposta»: show non sposta, così una sessione caduta a metà lascia il
@@ -59,6 +67,7 @@ usage() {
     say
     say '  send --to supervisor|operator [--file FILE]'
     say '                    pubblica un messaggio, dal testo di stdin o di FILE; stampa il suo id'
+    say "                    (l'utente di devloop: solo sudo ... send --to operator, #1050)"
     say '  list [--box RUOLO]  i messaggi da leggere: id, proprietario del file, ora UTC'
     say '  show [--box RUOLO] ID  un messaggio, con il proprietario del file; non lo sposta'
     say '  done [--box RUOLO] ID  sposta il messaggio in done/, dopo averlo gestito'
@@ -149,22 +158,36 @@ operator_reader() {
 }
 
 # Chi lo esegue, dall'utente: il ruolo, la sua casella e il nome nella riga di testa.
-if [ "$(id -u)" = 0 ]; then
+# L'utente di devloop (#1050) è root dietro sudo, con la regola di sudoers-supervisor: sudo mette
+# in SUDO_USER chi l'ha chiamato, e solo root può metterci altro.
+if [ "$(id -u)" = 0 ] && [ -n "$DEVLOOP_USER" ] && [ "${SUDO_USER:-}" = "$DEVLOOP_USER" ]; then
+    ME=devloop
+    ME_NAME="devloop (devloop notify)"
+elif [ "$(id -u)" = 0 ]; then
     ME=root
     ME_NAME="root (l'operatore o l'agent dell'host)"
 else
     me=$(id -un)
     case $me in
         "$SUPERVISOR_USER") ME=supervisor ME_NAME=supervisore ;;
+        "$DEVLOOP_USER")
+            die "l'utente di devloop esegue mailbox.sh solo con sudo, come root, e solo per send --to operator (la regola di sudoers-supervisor, #1050): senza sudo non ha permessi sulla casella"
+            ;;
         *)
             if reader=$(operator_reader) && [ "$reader" = "$me" ]; then
                 ME=reader
                 ME_NAME="l'utente lettore di to-operator/"
             else
-                die "va eseguito come $SUPERVISOR_USER (il supervisore), root o l'utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955)"
+                die "va eseguito come $SUPERVISOR_USER (il supervisore), root, l'utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955) o, solo con sudo per send --to operator, $DEVLOOP_USER (devloop, #1050)"
             fi
             ;;
     esac
+fi
+# L'utente di devloop (#1050) è solo un mittente di to-operator/, dal testo di stdin: ogni altra
+# cosa è rifiutata, prima di qualunque altra regola. Come root, --file leggerebbe un file
+# qualunque.
+if [ "$ME" = devloop ] && ! { [ "$COMMAND" = send ] && [ "$TO" = operator ] && [ -z "$FILE" ]; }; then
+    die "l'utente di devloop scrive solo in to-operator/, con send --to operator e il testo da stdin: non legge, non sposta e non cancella messaggi, e non entra nelle caselle dei ruoli (#1050)"
 fi
 
 if [ -n "$PROJECT" ]; then

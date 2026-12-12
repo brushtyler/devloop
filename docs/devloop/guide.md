@@ -3284,7 +3284,7 @@ Three channels reach them, each with a rule on what goes in it:
 | What | Channel | Who writes |
 |---|---|---|
 | Ordinary decisions on an issue or a pull request (approvals, choices, reserved merges, a step on the host) | A **mention** of the logins of `operator_mentions` in the comment that asks for the decision; GitHub Mobile brings it to the phone | the dispatcher, and the roles' apps (supervisor, coordinator) |
-| What does not or cannot stay on GitHub: a service down, a refused start, a stopped loop, the host's problems with their details, incidents, GitHub unreachable | **Telegram, outbound only**, with `devloop notify` | devloop, the roles and the `OnFailure=` unit of the service |
+| What does not or cannot stay on GitHub: a service down, a refused start, a stopped loop, the host's problems with their details, incidents, GitHub unreachable | `devloop notify`, outbound only: **Telegram**, or **`to-operator/` of the mailbox** between the roles ([below](#the-mailbox-channel)) | devloop, the roles and the `OnFailure=` unit of the service |
 | A vulnerability of devloop not yet fixed | A **private advisory** of GitHub ([below](#vulnerabilities-private-advisories)), with no ping on Telegram | whoever finds it, through the operator |
 
 Two rules hold for every channel: **never a secret** (tokens, keys, the content of the overlay),
@@ -3349,6 +3349,8 @@ so the phone is never a channel of commands.
   supervisor stays stopped. Without `[notify]` that unit writes in its journal that the notice
   is only in `to-operator/` and in the journal of the watchdog
   ([ops/README.md](../../ops/README.md#10-coordinatore-facoltativo), "Watchdog dei ruoli").
+  With the [mailbox channel](#the-mailbox-channel) the notice reaches `to-operator/` once,
+  through `devloop notify`, with the direct write of the watchdog as its fallback.
 
 To set the channel up, on the host, with the loop stopped
 (`ops/host/migrate.md`, "Avvisi all'operatore (#593)"):
@@ -3367,6 +3369,56 @@ To set the channel up, on the host, with the loop stopped
    `operator_mentions`.
 5. **The check.** `devloop notify --test` sends a test notice whatever the interval, and exits
    with 1 when it is not sent or there is no channel.
+
+### The mailbox channel
+
+With `[notify] backend = "mailbox"` (#1050, [decision of the
+operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7627640636)) the
+notices of `devloop notify` go to `to-operator/` of the mailbox of the project, which the
+operator, and the reader user of `[mailbox] operator_reader`, read on the host, instead of
+Telegram. The key and the rule of `interval` stay as above: the same notice comes again at
+each interval while its condition lasts. `operator_mentions` stays as it is, and Telegram stays
+possible, but it is not the channel of these notices.
+
+- **The access** ([decision of the
+  operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7630192248), point 1).
+  devloop's user sends with the script of the mailbox, `ops/host/mailbox.sh send --to operator`
+  of the root copy of `ops/` of the supervisor (`[notify] mailbox`), and with nothing else. Its
+  only permission is one rule of sudo of `ops/host/sudoers-supervisor`, which
+  `setup-supervisor.sh` installs and `check-host.sh` checks: that exact command, as root, with
+  the text on stdin. The script, which recognizes devloop's user behind sudo, admits it for that
+  command alone, and refuses it `--file`, `list`, `show`, `done`, `read`, `prune` and every other
+  box; run without sudo, it refuses it everything. devloop's user has no permission on the
+  mailbox, no ACL on `to-operator/`, and the message is root's: it never reads, rewrites, moves
+  nor removes a message, its own included. devloop runs the script only when the copy, its
+  `host/`, `lib.sh` and `params.env` are root's, not links and not writable by others.
+- **The contract of the message.** Each notice is a versioned envelope, then its text (the
+  [reference](reference.md#notify) has the format): the event (activation, resolution or
+  reopening), the class (urgent or ordinary), the project and the condition (the key of the
+  notice), the issue or PR, the episode, what is stopped and since when, the action that unblocks
+  it and who can take it, whether it unblocks by itself and when. The identity of a notice is
+  project, condition, issue or PR and episode: activation, resolution and reopening are distinct
+  events, each deduplicated on its own, and the age of the condition alone never changes the
+  identity. The free messages of the existing callers keep their text, with the condition of
+  their key, the class ordinary but for the failures already recognized as urgent (the loop
+  stopped or not started, a service or the sentinel failed, the supervisor stopped, the
+  maintenance expired, the rest of the roles not readable), and each metadatum they do not have
+  written `not available`. No detail of the host beyond those the mailbox already admits, and
+  never a secret: the script refuses a text with a key or a token.
+- **The callers.** All the callers of `devloop notify` go through the channel: devloop itself,
+  the roles, the `OnFailure=` unit of the service, the alarm of the maintenance and the watchdog
+  of the roles. The watchdog does not read the overlay: it learns the backend from the file
+  `events/notify` that `devloop run` writes at its start, and with `mailbox` it leaves its notice
+  to `devloop notify`, for a single delivery. When `devloop notify` does not deliver it (a failed
+  send, or no channel any more), or the overlay no longer says `mailbox` (another backend, or a
+  file that does not parse), the devloop command of the host runs the direct write of the
+  watchdog, as the watchdog, once per notice. With Telegram, or without `[notify]`, the watchdog
+  writes the notice itself, as before.
+
+The channel is set up on the host, with the loop stopped (`ops/host/migrate.md`, "Gli avvisi
+nella casella con devloop notify (#1050)"): the root copies and the rule of sudo first, then, on the
+word of the operator, the table `[notify]` with `backend = "mailbox"` and `mailbox` (no
+`chat_id` nor `token_file`), and `devloop notify --test` as devloop's user.
 
 ### Vulnerabilities: private advisories
 

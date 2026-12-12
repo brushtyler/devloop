@@ -19,26 +19,43 @@ never a retry. A failure is a line in the log, and never stops the caller: ``Not
 does not raise.
 
 The channel is a small port (``Channel``: ``send(text)``), one class per backend of
-``CHANNELS``; Telegram (``TelegramChannel``) is the only one. It only sends: devloop never
-reads the messages the bot receives, so the phone is never a channel of commands. The bot's
-token is a file of the dispatcher's user, mode 600, in its key_dir (``read_token``): never in
-the overlay, in a log line, in an error or in a message.
+``CHANNELS``: Telegram (``TelegramChannel``) and the mailbox (``MailboxChannel``, #1050). Both
+only send: devloop never reads the messages the bot receives, so the phone is never a channel of
+commands, and in the mailbox devloop's user only sends to ``to-operator/`` of its project, with
+the script of the mailbox (``ops/host/mailbox.sh send --to operator``) run as root through the
+one rule of sudo it has for that command alone: it has no permission on the mailbox, and a
+message, once published, is root's. The bot's token is a file of the dispatcher's user, mode 600, in its key_dir
+(``read_token``): never in the overlay, in a log line, in an error or in a message.
+
+A notice in the mailbox is an **envelope** (``envelope``, version ``ENVELOPE_VERSION``): the
+lines of its metadata (the event, the class, the project, the condition, the issue or PR, the
+episode, what is stopped and since when, the action that unblocks it and who can take it,
+whether it unblocks by itself), then the text. The identity of a notice is project, condition,
+issue or PR and episode (``Notice``); activation, resolution and reopening are distinct events,
+each with its own deduplication; the age alone never changes the identity. A free message of a
+caller keeps its text, with the condition of its key, the class ordinary but for the failures
+already recognized as urgent (``URGENT_CONDITIONS``), and the metadata it does not have marked
+as ``NOT_AVAILABLE``. Telegram keeps the text alone, as before.
 
 No secret goes in a notice (tokens, keys, the content of the overlay), nor the details of a
-vulnerability: Telegram is private with respect to the repository, not confidential.
+vulnerability: Telegram is private with respect to the repository, not confidential; the
+script of the mailbox refuses a text with a key or a token.
 """
 
+import dataclasses
 import fcntl
 import hashlib
 import json
 import os
 import re
 import stat
+import subprocess
 import time
 import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import ConfigError, NotifyPolicy, parse_notify
@@ -61,6 +78,26 @@ SENT = 'sent'
 SKIPPED = 'skipped'
 FAILED = 'failed'
 OFF = 'off'
+
+# The envelope of a notice in the mailbox (#1050): its version, its events and its classes.
+ENVELOPE_VERSION = 1
+ACTIVATION = 'activation'
+RESOLUTION = 'resolution'
+REOPENING = 'reopening'
+EVENTS = (ACTIVATION, RESOLUTION, REOPENING)
+URGENT = 'urgent'
+ORDINARY = 'ordinary'
+# A metadatum the caller does not have.
+NOT_AVAILABLE = 'not available'
+# The conditions of the free messages that are failures already recognized as urgent: the loop
+# stopped or not started, a service or the sentinel failed, the supervisor stopped (the watchdog
+# of the roles), the maintenance expired, the rest of the roles not readable.
+URGENT_CONDITIONS = frozenset({'run-stopped', 'run-refused', 'service-failed', 'sentinel-failed',
+                               'roles-stopped', 'maintenance-expired', 'rest-unreadable'})
+# A part of the identity of a notice: as a key, without ':' and '@', which separate the parts.
+PART = re.compile(r'[A-Za-z0-9][A-Za-z0-9_./-]{0,39}')
+# The longest value of a line of the envelope.
+MAX_VALUE = 300
 
 # The notices of devloop, in the project's ``language`` (#635); English for a language without
 # translation.
@@ -186,12 +223,171 @@ class TelegramChannel(Channel):
             raise NotifyError('the API did not confirm the message')
 
 
-CHANNELS = {'telegram': TelegramChannel}
+def check_copy(script, owner=0):
+    """The root copy of ``ops/`` that holds ``script`` (``<copy>/host/mailbox.sh``): the copy, its
+    ``host/``, the script and what the script reads and runs (``lib.sh``, ``params.env``), each
+    not a link, of ``owner`` (root) and not writable by the group or the others. devloop's user
+    runs it: a script that another user could change would run as devloop. ``NotifyError``
+    otherwise."""
+    script = Path(script)
+    copy = script.parent.parent
+    for path, directory in ((copy, True), (copy / 'host', True), (script, False),
+                            (copy / 'lib.sh', False), (copy / 'params.env', False)):
+        name = path.relative_to(copy).as_posix() if path != copy else 'the copy of ops/'
+        try:
+            info = os.lstat(path)
+        except OSError as exc:
+            raise NotifyError(f'{name} of the script of the mailbox cannot be read '
+                              f'({exc.strerror})') from None
+        if not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
+            raise NotifyError(f'{name} of the script of the mailbox is not a '
+                              f'{"directory" if directory else "regular file"}')
+        if info.st_uid != owner:
+            raise NotifyError(f'{name} of the script of the mailbox is not of root')
+        if info.st_mode & 0o022:
+            raise NotifyError(f'{name} of the script of the mailbox is writable by others')
+
+
+class MailboxChannel(Channel):
+    """``to-operator/`` of the mailbox between the roles (#1050): the envelope of the notice,
+    written by ``host/mailbox.sh send --to operator`` of the root copy of ``ops/`` of the
+    supervisor (``[notify] mailbox``), with the parameters of that copy, as root through the only
+    rule of sudo that ``ops/host/sudoers-supervisor`` gives devloop's user: the exact command
+    ``COMMAND``, the text on stdin. The message is root's: devloop's user has no permission on the
+    mailbox, and never lists, reads, rewrites, moves nor removes a message, its own included."""
+
+    ENVELOPE = True
+    TIMEOUT = 60
+    # The owner of the root copy (``check_copy``).
+    OWNER = 0
+    # sudo, non-interactive, and the bash of the rule of sudoers-supervisor.
+    SUDO = ('sudo', '-n', '--', '/usr/bin/bash')
+
+    def __init__(self, policy, run=subprocess.run, owner=None):
+        self.script = Path(policy.mailbox)
+        self._run = run
+        self.owner = self.OWNER if owner is None else owner
+
+    def send(self, text):
+        check_copy(self.script, self.owner)
+        command = [*self.SUDO, str(self.script), 'send', '--to', 'operator']
+        env = {'PATH': os.environ.get('PATH') or '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'}
+        try:
+            done = self._run(command, input=text.encode('utf-8'), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, timeout=self.TIMEOUT, cwd='/', env=env)
+        except subprocess.TimeoutExpired:
+            raise NotifyError(f'mailbox.sh did not end within {self.TIMEOUT} seconds') from None
+        except OSError as exc:
+            raise NotifyError(type(exc).__name__) from None
+        if done.returncode != 0:
+            lines = [line for line in (done.stderr or b'').decode('utf-8', 'replace').splitlines()
+                     if line.strip()]
+            why = ' '.join(lines[-1].split())[:MAX_VALUE] if lines else 'no message'
+            raise NotifyError(f'mailbox.sh exited with {done.returncode}: {why}')
+
+
+CHANNELS = {'telegram': TelegramChannel, 'mailbox': MailboxChannel}
 
 
 def key_of(text):
     """The key of a notice without one: the hash of its text."""
     return 'message:' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
+
+
+@dataclasses.dataclass(frozen=True)
+class Notice:
+    """The metadata of a notice (#1050), for its envelope in the mailbox. Its identity is the
+    project (the notifier's), ``condition``, the ``issue`` or the ``pull`` request it concerns
+    (0: none) and ``episode`` (the occurrence of the condition, for example the time it began;
+    '': none): ``key`` is that identity, and the age of the condition is never part of it.
+    ``event`` is ``ACTIVATION``, ``RESOLUTION`` or ``REOPENING``, each deduplicated on its own.
+    ``urgent`` None takes the class from the condition (``URGENT_CONDITIONS``). ``stopped`` is
+    what is stopped and ``since`` from when (seconds of the epoch); ``action`` the action that
+    unblocks it and ``actor`` who can take it; ``unblocks_itself`` None when not known, else
+    whether it unblocks by itself, ``unblocks_at`` when. An empty value is ``NOT_AVAILABLE`` in
+    the envelope."""
+    condition: str
+    issue: int = 0
+    pull: int = 0
+    episode: str = ''
+    event: str = ACTIVATION
+    urgent: bool | None = None
+    stopped: str = ''
+    since: float = 0
+    action: str = ''
+    actor: str = ''
+    unblocks_itself: bool | None = None
+    unblocks_at: str = ''
+
+    @classmethod
+    def free(cls, key):
+        """The metadata of a free message under ``key``: its condition is the first part of the
+        key (``message`` for one that is not a part), the issue that of ``alert-issue:<N>``;
+        nothing else is known."""
+        condition, _, rest = key.partition(':')
+        if not PART.fullmatch(condition):
+            condition = 'message'
+        issue = int(rest) if condition == 'alert-issue' and rest.isdigit() else 0
+        return cls(condition=condition, issue=issue)
+
+    def validate(self):
+        """A ``ValueError`` when the identity or the event is not valid."""
+        if not PART.fullmatch(self.condition):
+            raise ValueError('the condition is not valid')
+        if self.episode and not PART.fullmatch(self.episode):
+            raise ValueError('the episode is not valid')
+        if self.event not in EVENTS:
+            raise ValueError('the event is not valid')
+        for number in (self.issue, self.pull):
+            if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+                raise ValueError('the issue or the pull request is not valid')
+
+    def subject(self):
+        if self.issue:
+            return f'issue #{self.issue}'
+        return f'PR #{self.pull}' if self.pull else ''
+
+    def key(self):
+        """The identity, as a key: ``<condition>:<issue-N|pr-N|->:<episode|->``."""
+        subject = (f'issue-{self.issue}' if self.issue
+                   else f'pr-{self.pull}' if self.pull else '-')
+        return f'{self.condition}:{subject}:{self.episode or "-"}'
+
+    def kind(self):
+        urgent = self.condition in URGENT_CONDITIONS if self.urgent is None else self.urgent
+        return URGENT if urgent else ORDINARY
+
+
+def value(text):
+    """A value of the envelope: one line, at most ``MAX_VALUE`` characters, or
+    ``NOT_AVAILABLE``."""
+    text = ' '.join(str(text or '').split())
+    return text[:MAX_VALUE] if text else NOT_AVAILABLE
+
+
+def envelope(repo, message, key, notice):
+    """The notice in the mailbox (#1050): the lines of the metadata, version
+    ``ENVELOPE_VERSION``, an empty line, then the text, at most ``MAX_TEXT`` characters. The
+    names of the lines never end with a word of a secret (key, token, …): the script of the
+    mailbox would refuse them."""
+    since = (datetime.fromtimestamp(notice.since, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+             if notice.since else '')
+    if notice.unblocks_itself is None:
+        itself = ''
+    elif notice.unblocks_itself:
+        itself = 'yes' + (f', {notice.unblocks_at}' if value(notice.unblocks_at) != NOT_AVAILABLE
+                          else '')
+    else:
+        itself = 'no'
+    lines = [('devloop-notice', ENVELOPE_VERSION), ('event', notice.event),
+             ('class', notice.kind()), ('project', repo), ('condition', notice.condition),
+             ('subject', notice.subject()), ('episode', notice.episode), ('notice', key),
+             ('stopped', notice.stopped), ('since', since), ('unblock-action', notice.action),
+             ('unblock-by', notice.actor), ('self-unblock', itself)]
+    text = message.strip()
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT - 1] + '…'
+    return ''.join(f'{name}: {value(v)}\n' for name, v in lines) + '\n' + text + '\n'
 
 
 class Notifier:
@@ -217,18 +413,32 @@ class Notifier:
         text = (f'devloop {self.repo}: ' if self.repo else 'devloop: ') + message.strip()
         return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 1] + '…'
 
-    def notify(self, message, key=None, force=False):
-        """Send ``message`` under ``key`` (default: ``key_of`` the message), unless the same
-        key was attempted less than ``interval`` seconds ago; ``force`` (``--test``) sends it
-        all the same. Returns ``SENT``, ``SKIPPED``, ``FAILED`` or ``OFF``; never raises."""
+    def notify(self, message, key=None, force=False, notice=None):
+        """Send ``message`` under ``key`` (default: the identity of ``notice``, else ``key_of``
+        the message), unless the same key and event were attempted less than ``interval``
+        seconds ago; ``force`` (``--test``) sends it all the same. ``notice`` (``Notice``, #1050)
+        holds the metadata of the envelope of the mailbox; without it, those of a free message
+        (``Notice.free``). An event other than the activation is deduplicated under
+        ``<key>@<event>``. Returns ``SENT``, ``SKIPPED``, ``FAILED`` or ``OFF``; never raises."""
         try:
-            return self._notify(message, key, force)
+            return self._notify(message, key, force, notice)
         except Exception as exc:  # a notice never stops its caller
             self.log(f'notify: not sent ({type(exc).__name__})')
             return FAILED
 
-    def _notify(self, message, key, force):
-        key = key or key_of(message)
+    def _notify(self, message, key, force, notice):
+        if notice is not None:
+            try:
+                notice.validate()
+            except ValueError as exc:
+                self.log(f'notify: not sent: {exc}')
+                return FAILED
+        key = key or (notice.key() if notice is not None else key_of(message))
+        if notice is None:
+            notice = Notice.free(key)
+        identity = key
+        if notice.event != ACTIVATION:
+            key = f'{key}@{notice.event}'
         if not KEY.fullmatch(key):
             self.log('notify: not sent: the key is not valid')
             return FAILED
@@ -242,8 +452,12 @@ class Notifier:
             return FAILED
         if not self._attempt(key, force):
             return SKIPPED
+        if getattr(channel, 'ENVELOPE', False):
+            text = envelope(self.repo, message, identity, notice)
+        else:
+            text = self.text(message)
         try:
-            channel(self.policy).send(self.text(message))
+            channel(self.policy).send(text)
         except NotifyError as exc:
             self.log(f'notify: {key} not sent on {self.policy.backend} ({exc}): no retry')
             return FAILED
