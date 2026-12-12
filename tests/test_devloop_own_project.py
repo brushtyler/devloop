@@ -42,7 +42,8 @@ and its ``max_unblocks_per_pr`` and ``max_unblocks_per_day``, 3 and 10 by defaul
 ``_until``, none by default; the ``notify.mailbox`` of #1050, none by default, a key of the
 overlay only; the ``notify.queue_stopped_minutes`` and
 ``notify.authorization_cap_notices_per_day`` of #1051, 120 and 1 by default, keys of the
-overlay only). A change of the
+overlay only; the ``notify.escalation_hours`` and ``notify.host_step_hours`` of #1052, 12 and
+24 by default, keys of the overlay only). A change of the
 project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),

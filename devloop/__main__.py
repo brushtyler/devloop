@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
                measures, notify, pin, redact, report, rest, runloop, statusjson, stopextend,
-               testcost, token, tracking, unavailability, watch)
+               testcost, token, tracking, unavailability, waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
 from .agents import (TEST_COMMANDS, AgentRunner, agent_modes, checked_commands, command_checks,
@@ -608,7 +608,8 @@ def build(args):
                             # The notices of the queue (#1051): never from status or a dry
                             # run.
                             queue_notices=(None if read_only else
-                                           QueueNotices(state, notifier, log=tick_log)))
+                                           QueueNotices(state, notifier, log=tick_log)),
+                            operator_waits=waits.Episodes(state, log=tick_log))
     # What the trace T1 (ADR 0006, K1) records of the start: the files this configuration came
     # from, as they were read.
     data = compose_sources(sources)

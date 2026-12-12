@@ -365,6 +365,8 @@ only (the project file cannot have them):
 | `[notify] interval` | `900` | the seconds within which the same notice, by key, is not sent again; a whole number of at least 1 |
 | `[notify] queue_stopped_minutes` | `120` | the minutes of a stopped queue (ready issues that nothing blocks, no turn nor PR in progress) before its notice (#1051, [guide](guide.md#the-notices-of-the-queue)); a whole number of at least 1, with any backend or without one |
 | `[notify] authorization_cap_notices_per_day` | `1` | the notices (activation and reopening) of the cap of the authorizations of the supervisor per UTC day and project (#1051); the resolution is outside the limit; a whole number of at least 1, with any backend or without one |
+| `[notify] escalation_hours` | `12` | the hours beyond which an issue or a PR in `agent:needs-operator` is told to the operator in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log), as the condition `operator-escalation` ([guide](guide.md#the-waits-of-the-operator), #1052); a whole number of at least 1, also without a channel |
+| `[notify] host_step_hours` | `24` | the hours beyond which a step on the host that holds the auto-pin, its merge confirmed, is told to the operator in the mailbox (only with the backend `mailbox`), as the condition `host-step-pending` (#1052); a whole number of at least 1, also without a channel |
 | `operator_mentions` | `[]` | the GitHub logins, without `@`, that the dispatcher mentions in the comments that ask the operator for a decision, independent of `trusted_users` |
 
 A value that is not valid, an unknown key, a backend other than `telegram` and `mailbox`, or a
@@ -390,10 +392,12 @@ and is cut at 3500 characters. The Telegram backend sends one `sendMessage` with
 seconds and never reads the messages of the bot; an error is logged by its HTTP status or its
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
 `run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
-`sentinel-failed:<project>`, `rest-hold`, `rest-unreadable` and `test`, and the notices of the
-queue (#1051, `queuenotice`, with their envelope) `queue-stopped:-:<episode>` and
+`sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, the notices of the queue
+(#1051, `queuenotice`, with their envelope) `queue-stopped:-:<episode>` and
 `authorization-cap:-:<episode>`, the episode being the time it began, their state in
-`queue-notices.json` of the state_dir; the roles use
+`queue-notices.json` of the state_dir, and in the mailbox only (#1052)
+`operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
+episodes are in `operator-waits.json` of the state_dir; the roles use
 `<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
 `maintenance-expired:<project>:<start>`.
 

@@ -233,7 +233,13 @@ QUEUE_STOPPED_MINUTES = 120
 AUTHORIZATION_CAP_NOTICES = 1
 # The keys of ``[notify]`` that are thresholds of the notices of the queue (#1051): any backend,
 # or none, takes them.
-_NOTIFY_THRESHOLDS = ('queue_stopped_minutes', 'authorization_cap_notices_per_day')
+_QUEUE_THRESHOLDS = ('queue_stopped_minutes', 'authorization_cap_notices_per_day')
+# The hours beyond which a wait of the operator is told in the mailbox (#1052, ``waits``): an
+# escalation to the operator, and a step on the host that holds the auto-pin.
+ESCALATION_HOURS = 12
+HOST_STEP_HOURS = 24
+# The keys of ``[notify]`` of those thresholds, which hold also without a channel.
+_NOTIFY_THRESHOLDS = {'escalation_hours': ESCALATION_HOURS, 'host_step_hours': HOST_STEP_HOURS}
 _CHAT_ID = re.compile(r'-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31}')
 _LOGIN = re.compile(r'[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}')
 
@@ -248,7 +254,10 @@ class NotifyPolicy:
     ``host/mailbox.sh`` in the root copy of ``ops/`` of the supervisor. The thresholds of the
     notices of the queue (#1051, ``queuenotice``): ``queue_stopped_minutes``, the minutes of a
     stopped queue before its notice, and ``authorization_cap_notices_per_day``, the notices of
-    the cap of the authorizations of the supervisor (activation and reopening) per UTC day."""
+    the cap of the authorizations of the supervisor (activation and reopening) per UTC day.
+    ``escalation_hours`` and ``host_step_hours`` (#1052) are the hours beyond which an escalation
+    to the operator, and a step on the host that holds the auto-pin, are told in the mailbox
+    (``waits``)."""
     backend: str = ''
     chat_id: str = ''
     token_file: str = ''
@@ -256,6 +265,8 @@ class NotifyPolicy:
     mailbox: str = ''
     queue_stopped_minutes: int = QUEUE_STOPPED_MINUTES
     authorization_cap_notices_per_day: int = AUTHORIZATION_CAP_NOTICES
+    escalation_hours: int = ESCALATION_HOURS
+    host_step_hours: int = HOST_STEP_HOURS
 
     def enabled(self):
         return bool(self.backend)
@@ -1431,21 +1442,28 @@ def parse_notify(table):
     is no channel. The thresholds of the notices of the queue (#1051), ``queue_stopped_minutes``
     (default ``QUEUE_STOPPED_MINUTES``) and ``authorization_cap_notices_per_day`` (default
     ``AUTHORIZATION_CAP_NOTICES``), whole numbers of at least 1, go with any backend, or alone:
-    without a backend they hold for the lines of the log."""
+    without a backend they hold for the lines of the log. ``escalation_hours`` and
+    ``host_step_hours`` (#1052), whole hours of at least 1, are the thresholds of the reminders of
+    the operator's waits (``waits``). A table with those thresholds alone is no channel."""
     if not isinstance(table, dict):
         raise ConfigError('notify: expected a table')
     unknown = set(table) - {'backend', 'chat_id', 'token_file', 'interval', 'mailbox',
-                            *_NOTIFY_THRESHOLDS}
+                            *_QUEUE_THRESHOLDS, *_NOTIFY_THRESHOLDS}
     if unknown:
         raise ConfigError(f'notify: unknown keys {sorted(unknown)}')
     thresholds = {}
-    for key in _NOTIFY_THRESHOLDS:
+    for key in _QUEUE_THRESHOLDS:
         if key in table:
             number = table[key]
             if not isinstance(number, int) or isinstance(number, bool) or number < 1:
                 raise ConfigError(f'notify.{key}: expected a whole number, at least 1')
             thresholds[key] = number
-    if not set(table) - set(_NOTIFY_THRESHOLDS):
+    for key, default in _NOTIFY_THRESHOLDS.items():
+        value = table.get(key, default)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ConfigError(f'notify.{key}: expected a whole number of hours, at least 1')
+        thresholds[key] = value
+    if not set(table) - {*_QUEUE_THRESHOLDS, *_NOTIFY_THRESHOLDS}:
         return NotifyPolicy(**thresholds)
     backend = table.get('backend')
     if backend not in NOTIFY_BACKENDS:
@@ -2761,7 +2779,7 @@ OVERLAY_KEYS = {
     'direction': {'issue': None},
     'mailbox': {'operator_reader': None},
     'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval', 'mailbox',
-                             *_NOTIFY_THRESHOLDS)),
+                             *_QUEUE_THRESHOLDS, 'escalation_hours', 'host_step_hours')),
     'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes', 'final_workflow')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
                          'interval_minutes')),
@@ -3243,7 +3261,7 @@ LIVE_TABLE_KEYS = {
     'pin': ('restart_max_wait_minutes',),
     'gc': tuple(f.name for f in dataclasses.fields(GCPolicy)),
     'report': ('interval',),
-    'notify': ('interval', *_NOTIFY_THRESHOLDS),
+    'notify': ('interval', *_QUEUE_THRESHOLDS),
 }
 # What an action of the continuous mode keeps, to its end, of the configuration it started with
 # (#980): the operating limits of #980 only. The keys of #278, ``delegations`` among them, are
