@@ -1403,7 +1403,12 @@ canale. Il canale (un bot Telegram, solo in uscita, con il token in un file 600 
 ([docs/devloop/guide.md](../docs/devloop/guide.md#notices-to-the-operator); su un host attivo
 [migrate.md](host/migrate.md#avvisi-alloperatore-593)). Supervisore e coordinatore inviano con
 `devloop-pinned notify`, che i loro sudoers ammettono; `check-host.sh` verifica l'unità e, con
-`[notify]`, proprietario e permessi del file del token.
+`[notify]`, proprietario e permessi del file del token. Con `[notify] backend = "mailbox"` (#1050)
+gli avvisi vanno invece in `to-operator/` della casella, scritti dall'utente `devloop` con
+`mailbox.sh send --to operator` della copia di root del supervisore (l'unico comando che lo
+script gli ammette, con l'ACL `-wx` su `to-operator/` che `setup-supervisor.sh` gli dà); il
+watchdog dei ruoli non vi scrive più anche lui, salvo come ripiego
+([migrate.md](host/migrate.md#gli-avvisi-nella-casella-con-devloop-notify-1050)).
 
 ### 10. Coordinatore (facoltativo)
 
@@ -1543,8 +1548,14 @@ legge solo quel file, del watchdog, aperto senza seguire link e controllato sul 
 (regolare, suo, con un solo nome, al più 4096 byte), e lo passa all'utente devloop del progetto con `devloop notify
 --key roles-stopped:<progetto>:<da quando>`, come l'allarme della manutenzione; senza `[notify]`
 scrive nel suo journal (`journalctl -u devloop-role-watchdog-notify@<progetto>`) che l'avviso è
-solo in `to-operator/` e nel journal del watchdog. Il testo è quello dei messaggi ai ruoli, senza
-altri dettagli dell'host. Su un host già attivo:
+solo in `to-operator/` e nel journal del watchdog. Con `[notify] backend = "mailbox"` (#1050), che
+il watchdog legge dal file `notify` del flusso degli eventi scritto da `devloop run`, l'avviso va
+in `to-operator/` una volta sola, con `devloop notify --require-channel`, e il watchdog non ve lo
+scrive anche lui; quando `devloop notify` non lo consegna, o l'overlay non ha più `[notify]`,
+l'unità esegue come il watchdog `role-watchdog.sh` di `WATCHDOG_OPS_DIR` con
+`DEVLOOP_WATCHDOG_MODE=fallback`, la scrittura diretta di ripiego, una volta per avviso
+([host/migrate.md](host/migrate.md#gli-avvisi-nella-casella-con-devloop-notify-1050)). Il testo è
+quello dei messaggi ai ruoli, senza altri dettagli dell'host. Su un host già attivo:
 [host/migrate.md](host/migrate.md#avviso-alloperatore-del-watchdog-dei-ruoli-744), e per il
 watchdog del solo supervisore
 [host/migrate.md](host/migrate.md#il-watchdog-del-solo-supervisore-967). Il timer rileva e non agisce: non ha chiavi GitHub e non avvia né ferma

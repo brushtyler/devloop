@@ -14,7 +14,9 @@
 # l'agent dell'host, e l'utente lettore di to-operator/ (#955,
 # ADR 0013, punto 8) quello che nomina COORDINATION_DIR/operator-reader, che setup-supervisor.sh
 # scrive da [mailbox] operator_reader dell'overlay (un file di root, non un link); nessun altro.
-# Senza quel file non c'è utente lettore, e to-operator/ resta di root.
+# Senza quel file non c'è utente lettore, e to-operator/ resta di root. DEVLOOP_USER, l'utente di
+# devloop del progetto (#1050), è un mittente e nient'altro: solo send --to operator, gli avvisi
+# all'operatore di devloop notify con [notify] backend = "mailbox".
 #
 # - send: il testo da stdin o da --file, pubblicato come lo pubblicavano i runbook a mano: un file
 #   temporaneo che comincia con "." nella casella, 640 del gruppo COORDINATION_GROUP, poi una
@@ -23,7 +25,11 @@
 #   senza pubblicare nulla e senza ripeterlo, un testo che contiene una chiave privata, un token o
 #   il valore di un nome da segreto, con i rilevatori _PEM, _CREDENTIAL e _ASSIGNED di
 #   devloop/agents.py (copiati qui: la copia di root ha solo i file di ops/). Un ruolo non scrive
-#   nella propria casella.
+#   nella propria casella. La casella si apre solo per nome (O_PATH): basta il permesso -wx, come
+#   all'utente di devloop su to-operator/ (#1050).
+# - L'utente di devloop (#1050): solo send --to operator, con l'ACL -wx su to-operator/ che
+#   setup-supervisor.sh gli dà. Non legge, non sposta e non cancella messaggi (list, show, done,
+#   read e prune rifiutati), e non scrive nelle caselle degli altri ruoli.
 # - list, show, done: un ruolo sulla propria casella (list anche su quella di un altro ruolo, per
 #   vedere se un suo messaggio è ancora da leggere: solo nomi, mittenti e ore). La regola resta
 #   «leggi, agisci, poi sposta»: show non sposta, così una sessione caduta a metà lascia il
@@ -59,6 +65,7 @@ usage() {
     say
     say '  send --to supervisor|operator [--file FILE]'
     say '                    pubblica un messaggio, dal testo di stdin o di FILE; stampa il suo id'
+    say "                    (l'utente di devloop: solo send --to operator, #1050)"
     say '  list [--box RUOLO]  i messaggi da leggere: id, proprietario del file, ora UTC'
     say '  show [--box RUOLO] ID  un messaggio, con il proprietario del file; non lo sposta'
     say '  done [--box RUOLO] ID  sposta il messaggio in done/, dopo averlo gestito'
@@ -156,15 +163,21 @@ else
     me=$(id -un)
     case $me in
         "$SUPERVISOR_USER") ME=supervisor ME_NAME=supervisore ;;
+        "$DEVLOOP_USER") ME=devloop ME_NAME="devloop (devloop notify)" ;;
         *)
             if reader=$(operator_reader) && [ "$reader" = "$me" ]; then
                 ME=reader
                 ME_NAME="l'utente lettore di to-operator/"
             else
-                die "va eseguito come $SUPERVISOR_USER (il supervisore), root o l'utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955)"
+                die "va eseguito come $SUPERVISOR_USER (il supervisore), root, l'utente lettore di to-operator/ ([mailbox] operator_reader dell'overlay, #955) o, solo per send --to operator, $DEVLOOP_USER (devloop, #1050)"
             fi
             ;;
     esac
+fi
+# L'utente di devloop (#1050) è solo un mittente di to-operator/: ogni altra cosa è rifiutata,
+# prima di qualunque altra regola.
+if [ "$ME" = devloop ] && ! { [ "$COMMAND" = send ] && [ "$TO" = operator ]; }; then
+    die "l'utente di devloop scrive solo in to-operator/, con send --to operator: non legge, non sposta e non cancella messaggi, e non entra nelle caselle dei ruoli (#1050)"
 fi
 
 if [ -n "$PROJECT" ]; then
@@ -290,9 +303,9 @@ def when(st):
         '%Y-%m-%dT%H:%M:%SZ')
 
 
-def box_fd(box):
+def box_fd(box, path=False):
     root = opendir(ROOT, label=ROOT, path=True)
-    fd = opendir(box, root, f'{ROOT}/{box}')
+    fd = opendir(box, root, f'{ROOT}/{box}', path=path)
     os.close(root)
     return fd
 
@@ -415,7 +428,9 @@ def send(box, path, first_line, group):
         gid = grp.getgrnam(group).gr_gid
     except KeyError:
         fail(f'il gruppo {group} non esiste (setup-supervisor.sh)')
-    fd = box_fd(box)
+    # Solo per nome (O_PATH): chi scrive senza elencare la casella, come l'utente di devloop su
+    # to-operator/ (-wx, #1050), la apre lo stesso.
+    fd = box_fd(box, path=True)
     for _ in range(20):
         suffix = ''.join(secrets.choice(ALPHABET) for _ in range(6))
         tmp = f'.tmp-{suffix}'
@@ -424,7 +439,10 @@ def send(box, path, first_line, group):
         except FileExistsError:
             continue
         try:
-            os.fchown(out, -1, gid)
+            # Nella casella, 2770, il file ha già il gruppo: chi non è nel gruppo, come l'utente
+            # di devloop (#1050), non deve cambiarlo.
+            if os.fstat(out).st_gid != gid:
+                os.fchown(out, -1, gid)
             os.fchmod(out, 0o640)
             with os.fdopen(out, 'wb') as fh:
                 fh.write(body.encode('utf-8'))

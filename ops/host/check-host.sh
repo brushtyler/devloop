@@ -430,7 +430,7 @@ if isinstance(value, str):
 EOF
 )
 if [ -z "$NOTIFY_TOKEN" ]; then
-    ok "l'overlay non ha [notify] con token_file: nessun canale per gli avvisi, devloop li scrive solo nel log"
+    ok "l'overlay non ha [notify] con token_file: nessun canale Telegram per gli avvisi"
 elif [ -L "$NOTIFY_TOKEN" ] || ! [ -f "$NOTIFY_TOKEN" ]; then
     fail "il token_file di [notify] non esiste o non è un file regolare: devloop notify non invia (docs/devloop/guide.md, \"Notices to the operator\")"
 else
@@ -440,6 +440,33 @@ else
     else
         fail "il token_file di [notify] è $actual, deve essere 600 $DEVLOOP_USER: devloop notify lo rifiuta"
     fi
+fi
+
+# Il canale della casella (#1050), se l'overlay ha [notify] backend = "mailbox": la chiave mailbox
+# è mailbox.sh della copia di root del supervisore. Le ACL di devloop su to-operator/ sono nel passo
+# del watchdog dei ruoli (rest_devloop_acls).
+step "Canale della casella degli avvisi ([notify] backend = \"mailbox\", #1050)"
+NOTIFY_MAILBOX=$([ -f "$STATE_PATH/config.local.toml" ] && python3 -I -B - "$STATE_PATH/config.local.toml" <<'EOF'
+import sys, tomllib
+try:
+    table = tomllib.load(open(sys.argv[1], 'rb')).get('notify') or {}
+except (OSError, ValueError):
+    sys.exit(0)
+if isinstance(table, dict) and table.get('backend') == 'mailbox':
+    value = table.get('mailbox')
+    print(value if isinstance(value, str) and value else '-')
+EOF
+)
+if [ -z "$NOTIFY_MAILBOX" ]; then
+    ok "l'overlay non ha [notify] backend = \"mailbox\": gli avvisi non vanno nella casella con devloop notify"
+elif [ "$NOTIFY_MAILBOX" = "$SUPERVISOR_OPS_DIR/host/mailbox.sh" ]; then
+    if [ -f "$NOTIFY_MAILBOX" ] && ! [ -L "$NOTIFY_MAILBOX" ]; then
+        ok "[notify] mailbox è $SUPERVISOR_OPS_DIR/host/mailbox.sh"
+    else
+        fail "[notify] mailbox, $NOTIFY_MAILBOX, non esiste: rieseguire setup-supervisor.sh (ops/host/migrate.md, \"Gli avvisi nella casella con devloop notify (#1050)\")"
+    fi
+else
+    fail "[notify] mailbox deve essere $SUPERVISOR_OPS_DIR/host/mailbox.sh, la copia di root del supervisore: devloop notify non scrive nella casella (ops/host/migrate.md, \"Gli avvisi nella casella con devloop notify (#1050)\")"
 fi
 
 # check_traverse USER SETUP: USER attraversa soltanto la home di devloop (ACL --x, che mette lo

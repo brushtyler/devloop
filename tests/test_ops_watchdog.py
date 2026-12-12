@@ -99,21 +99,27 @@ class RoleWatchdogTests(OpsTestCase):
         since, text = path.read_text().rstrip('\n').split(' ', 1)
         return int(since), text
 
-    def alarm(self, name, notify=True):
+    def alarm(self, name, notify=True, delivered=True):
         """devloop-role-watchdog-notify@<name>.service (#744): the devloop command of the host,
         as root, with ``watchdog alarm`` on the state of the watchdog of ``name``, and the overlay
-        of the project with ``[notify]`` when ``notify``. Its fakes come first in its PATH:
-        ``id -u`` says root, ``stat`` shows the directory of the projects as root's, ``sudo``
-        records its arguments and runs nothing. The result, and the arguments of sudo (None if it
-        did not run)."""
+        of the project with ``[notify]`` when ``notify`` (``True`` or ``'telegram'``, or
+        ``'mailbox'``, #1050). Its fakes come first in its PATH: ``id -u`` says root, ``stat``
+        shows the directory of the projects as root's, ``sudo`` records its arguments, runs
+        nothing and exits with 0, or with 1 when not ``delivered``; ``runuser`` records its
+        arguments and runs the command as the user of the tests (the watchdog), with the fakes of
+        the watchdog. The result, and the arguments of sudo (None if it did not run); those of
+        runuser in ``self.runuser_args``."""
         root = self.tmp / 'bin-alarm'
         projects = self.tmp / 'alarm-projects'
         record = self.tmp / 'alarm-sudo'
+        runuser = self.tmp / 'alarm-runuser'
+        outcome = self.tmp / 'alarm-sudo-exit'
         if not root.exists():
             root.mkdir()
             projects.mkdir()
             projects.chmod(0o755)
             quoted = shlex.quote(str(projects))
+            watchdog_path = f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}'
             shims = {
                 'id': '[ "$1" = -u ] && echo 0',
                 'stat': f'''if [ "$1" = -c ] && [ "$2" = '%u %a' ] && [ $# -eq 3 ]; then
@@ -122,34 +128,66 @@ class RoleWatchdogTests(OpsTestCase):
     esac
 fi
 exec {shlex.quote(STAT)} "$@"''',
-                'sudo': f'printf "%s\\0" "$@" > {shlex.quote(str(record))}',
+                'sudo': f'printf "%s\\0" "$@" > {shlex.quote(str(record))}\n'
+                        f'exit "$(cat {shlex.quote(str(outcome))})"',
+                'runuser': f'printf "%s\\0" "$@" > {shlex.quote(str(runuser))}\n'
+                           '[ "$1" = -u ] && [ "$3" = -- ] || exit 9\nshift 3\n'
+                           f'PATH={shlex.quote(watchdog_path)} '
+                           f'OPS_TEST_CALLS={shlex.quote(str(self.calls))} exec "$@"',
             }
             for shim, body in shims.items():
                 (root / shim).write_text(f'#!/bin/sh\n{body}\n')
                 (root / shim).chmod(0o755)
+        outcome.write_text('0\n' if delivered else '1\n')
         clone = self.tmp / f'clone-{name}'
         clone.mkdir(exist_ok=True)
+        # The root copy of the watchdog of the project (WATCHDOG_OPS_DIR), with its parameters:
+        # the fallback of #1050 runs role-watchdog.sh from there.
+        copy = projects / f'watchdog-ops-{name}'
+        (copy / 'host').mkdir(parents=True, exist_ok=True)
+        for source, target in ((OPS / 'lib.sh', copy / 'lib.sh'),
+                               (OPS / 'host/role-watchdog.sh', copy / 'host/role-watchdog.sh'),
+                               (self.projects[name][2], copy / 'params.env')):
+            target.write_bytes(source.read_bytes())
+            target.chmod(0o644)
         params = projects / f'params-{name}.env'
         params.write_text(render('host/devloop-command-project', {
             'DEVLOOP_USER': f'devloop-{name}', 'DEVLOOP_CLONE': str(clone),
             'DEVLOOP_PATH': '/usr/bin:/bin', 'LAUNCHER_CMD': f'/usr/bin/python3 {clone}/launcher',
             'SERVICE_NAME': f'devloop@{name}', 'COORDINATION_DIR': str(self.projects[name][0]),
             'STATE_PATH': str(self.tmp / f'state-{name}'), 'MAINTENANCE_TIMEOUT': '7200',
-            'MAINTENANCE_ACK_TIMEOUT': '300'}))
+            'MAINTENANCE_ACK_TIMEOUT': '300', 'WATCHDOG_OPS_DIR': str(copy)}))
         params.chmod(0o644)
-        overlay = ('[notify]\nbackend = "telegram"\nchat_id = "12345"\n'
-                   'token_file = "/nonexistent/notify-token"\n') if notify else 'language = "it"\n'
+        if notify == 'mailbox':
+            overlay = ('[notify]\nbackend = "mailbox"\n'
+                       'mailbox = "/nonexistent/copy/host/mailbox.sh"\n')
+        elif notify:
+            overlay = ('[notify]\nbackend = "telegram"\nchat_id = "12345"\n'
+                       'token_file = "/nonexistent/notify-token"\n')
+        else:
+            overlay = 'language = "it"\n'
         (self.tmp / f'state-{name}/config.local.toml').write_text(overlay)
         command = self.tmp / 'devloop-alarm'
         command.write_text(render('host/devloop-command', {'DEVLOOP_PROJECTS_DIR': str(projects)}))
         record.unlink(missing_ok=True)
+        runuser.unlink(missing_ok=True)
         env = dict(os.environ, PATH=f'{root}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    LC_ALL='C.UTF-8')
         done = subprocess.run([BASH, str(command), '--project', name, 'watchdog', 'alarm',
                                str(self.projects[name][1])], capture_output=True, text=True,
                               env=env, stdin=subprocess.DEVNULL, timeout=60, cwd=self.tmp)
         args = record.read_text().split('\0')[:-1] if record.exists() else None
+        self.runuser_args = runuser.read_text().split('\0')[:-1] if runuser.exists() else None
         return done, args
+
+    def notify_backend(self, name, backend):
+        """The backend of [notify] in the stream of the events of the project (#1050), as
+        devloop run writes it at its start; None: no file (a pinned copy before #1050)."""
+        path = self.tmp / f'state-{name}/events/notify'
+        if backend is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(f'{backend}\n')
 
     def assert_notified(self, name, since, text):
         """``alarm`` passes the notice of the watchdog to devloop notify, with its key, as the
@@ -1133,6 +1171,14 @@ exec {shlex.quote(STAT)} "$@"''',
                 self.assertEqual(acls, [[f'u:role-sentinel-{name}:--x', str(box)],
                                         [f'u:role-sentinel-{name}:-wx', f'{box}/rest'],
                                         [f'u:role-sentinel-{name}:r-x', f'{box}/to-supervisor']])
+                # devloop's user (#684, #1050): the rest of the roles, and to-operator/ to write
+                # the notices of devloop notify, without listing it.
+                acls = [line.split()[-2:] for line in out.splitlines()
+                        if 'setfacl' in line and f'u:{FAKE_DEVLOOP}-{name}:' in line
+                        and 'coordination' in line]
+                self.assertEqual(acls, [[f'u:{FAKE_DEVLOOP}-{name}:--x', str(box)],
+                                        [f'u:{FAKE_DEVLOOP}-{name}:--x', f'{box}/rest'],
+                                        [f'u:{FAKE_DEVLOOP}-{name}:-wx', f'{box}/to-operator']])
                 self.assertIn(f'scriverebbe {self.tmp}/systemd/devloop-role-sentinel@{name}.'
                               'service.d/project.conf', out)
                 self.assertIn(f'[dry-run] systemctl enable --now devloop-role-sentinel@{name}.'

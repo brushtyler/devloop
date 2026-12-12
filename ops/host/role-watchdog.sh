@@ -91,6 +91,15 @@
 # `devloop notify` con la chiave roles-stopped:<progetto>:<da quando>: il canale lo ripete a ogni
 # intervallo di [notify] finché il supervisore resta fermo, come l'allarme della manutenzione;
 # senza [notify] lo dice nel suo journal.
+# Con [notify] backend = "mailbox" (#1050) devloop notify scrive l'avviso proprio in
+# to-operator/: per una sola consegna il watchdog non ve lo scrive anche lui. Non legge l'overlay:
+# lo sa dal file notify del flusso degli eventi, che devloop run scrive al suo avvio
+# (ops_notify_mailbox). La scrittura diretta resta il ripiego: l'unità
+# devloop-role-watchdog-notify@<progetto>, quando devloop notify non c'è più nell'overlay o non
+# consegna, esegue questo script come il watchdog con DEVLOOP_WATCHDOG_MODE=fallback, che scrive
+# in to-operator/ l'avviso di STATE_DIRECTORY/operator, una volta per avviso. Il file
+# STATE_DIRECTORY/operator-box, "<da quando>", è il segno che l'avviso di quel momento è già in
+# to-operator/, scritto dal watchdog. Con Telegram, o senza [notify], tutto resta come prima.
 #
 # Con DEVLOOP_WATCHDOG_MODE=failed (l'unità devloop-role-watchdog-failed@<progetto>.service,
 # l'OnFailure= dell'unità del controllo) scrive invece che il watchdog è fallito, una volta finché
@@ -113,6 +122,7 @@ usage() {
     say '  --params FILE  i parametri del progetto (default: params.env accanto a questa copia)'
     say
     say 'DEVLOOP_WATCHDOG_MODE=failed: segnala nelle caselle che il watchdog è fallito.'
+    say "DEVLOOP_WATCHDOG_MODE=fallback: scrive in to-operator/ l'avviso che devloop notify non ha consegnato (#1050)."
     say "STATE_DIRECTORY: dove tiene lo stato dell'ultimo controllo (systemd lo imposta)."
 }
 
@@ -128,7 +138,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 MODE=${DEVLOOP_WATCHDOG_MODE:-check}
-case $MODE in check | failed) ;; *) die "DEVLOOP_WATCHDOG_MODE vuole check o failed: '$MODE'" ;; esac
+case $MODE in
+    check | failed | fallback) ;;
+    *) die "DEVLOOP_WATCHDOG_MODE vuole check, failed o fallback: '$MODE'" ;;
+esac
 
 ops_load_params
 [ "$(id -un)" = "$WATCHDOG_USER" ] || die "va eseguito come $WATCHDOG_USER, il watchdog dei ruoli"
@@ -181,6 +194,40 @@ if [ "$MODE" = failed ]; then
         say "avviso all'operatore: $text (in $COORDINATION_OPERATOR_BOX/ e nel journal: il supervisore non è acceso, o non è noto)"
     fi
     : >"$STATE/failed"
+    exit 0
+fi
+
+# mark_box DA_QUANDO: l'avviso all'operatore di DA_QUANDO è in to-operator/, scritto dal watchdog
+# (#1050): STATE_DIRECTORY/operator-box.
+mark_box() {
+    if printf '%s\n' "$1" >"$STATE/operator-box.tmp" \
+        && mv -f "$STATE/operator-box.tmp" "$STATE/operator-box"; then
+        return 0
+    fi
+    rm -f "$STATE/operator-box.tmp"
+    say "errore: non scrivo $STATE/operator-box" >&2
+    return 1
+}
+
+# Il ripiego della consegna (#1050): l'unità devloop-role-watchdog-notify@<progetto>, come il
+# watchdog, quando devloop notify non ha consegnato nella casella l'avviso di STATE/operator. Lo
+# scrive in to-operator/, una volta per avviso: non se è già lì (STATE/operator-box).
+if [ "$MODE" = fallback ]; then
+    since='' text=''
+    [ -f "$STATE/operator" ] && read -r since text <"$STATE/operator" 2>/dev/null
+    if ! [[ $since =~ ^[0-9]{1,12}$ ]] || [ -z "$text" ]; then
+        say "nessun avviso all'operatore in $STATE/operator: niente da scrivere"
+        exit 0
+    fi
+    boxed=''
+    [ -f "$STATE/operator-box" ] && read -r boxed <"$STATE/operator-box" 2>/dev/null
+    if [ "$boxed" = "$since" ]; then
+        say "l'avviso all'operatore è già in $COORDINATION_OPERATOR_BOX/: niente da scrivere"
+        exit 0
+    fi
+    send "$COORDINATION_OPERATOR_BOX" "$text" || exit 1
+    say "avviso all'operatore: $text (in $COORDINATION_OPERATOR_BOX/, scrittura diretta di ripiego: devloop notify non l'ha consegnato)"
+    mark_box "$since" || exit 1
     exit 0
 fi
 
@@ -515,9 +562,18 @@ OLD_ALARMS=$(alarms "$OLD")
 # operator TESTO: l'avviso all'operatore (#744), una volta per cambio di stato: in to-operator/
 # della casella e nel journal (questa riga). devloop notify lo manda l'unità
 # devloop-role-watchdog-notify@<progetto>, come root, dal file di operator_file; senza [notify]
-# dell'overlay, che il watchdog non legge, l'avviso resta in to-operator/ e nel journal.
+# dell'overlay, che il watchdog non legge, l'avviso resta in to-operator/ e nel journal. Con
+# [notify] backend = "mailbox" (#1050) solo nel journal: in to-operator/ lo scrive devloop notify,
+# e, se non lo consegna, questo script in DEVLOOP_WATCHDOG_MODE=fallback. BOXED=1 quando l'ha
+# scritto in to-operator/.
+BOXED=0
 operator() {
+    if ops_notify_mailbox; then
+        say "avviso all'operatore: $1 (nel journal; in $COORDINATION_OPERATOR_BOX/ lo scrive devloop notify, con [notify] backend = \"mailbox\", dall'unità $WATCHDOG_NOTIFY_UNIT; se non lo consegna, la scrittura diretta di ripiego)"
+        return 0
+    fi
     send "$COORDINATION_OPERATOR_BOX" "$1" || return 1
+    BOXED=1
     say "avviso all'operatore: $1 (in $COORDINATION_OPERATOR_BOX/ e nel journal; con [notify] dell'overlay anche con devloop notify, dall'unità $WATCHDOG_NOTIFY_UNIT)"
 }
 
@@ -534,7 +590,7 @@ operator() {
 operator_file() {
     local since='' tmp=$STATE/operator.tmp
     if [ -z "$text" ]; then
-        rm -f "$STATE/operator" && return 0
+        rm -f "$STATE/operator" "$STATE/operator-box" && return 0
         say "errore: non tolgo $STATE/operator" >&2
         return 1
     fi
@@ -549,6 +605,7 @@ operator_file() {
         fi
     fi
     if printf '%s %s\n' "$since" "$text" >"$tmp" && mv -f "$tmp" "$STATE/operator"; then
+        [ "$BOXED" = 0 ] || mark_box "$since" || return 1
         return 0
     fi
     rm -f "$tmp"

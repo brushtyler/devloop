@@ -1314,7 +1314,14 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
         log(f'events: the roles turned on not written to the stream ({type(exc).__name__}): '
             'the watchdog and the sentinel of the roles stop on it as on an error of the '
             'installation')
-    alert = (lambda body: dispatcher.gh.comment(issue, body)) if issue else None
+    # #1050: the backend of [notify], for the watchdog of the roles: with "mailbox" its notice to
+    # the operator goes to to-operator/ through devloop notify alone, once.
+    try:
+        stream.notify_backend(cfg.notify.backend)
+    except OSError as exc:
+        log(f'events: the backend of [notify] not written to the stream ({type(exc).__name__}): '
+            'the watchdog of the roles writes its notices to to-operator/ itself')
+    alert =(lambda body: dispatcher.gh.comment(issue, body)) if issue else None
     # #978: a stop of the service waits for the turns running at the signal, within their limits.
     runner = getattr(dispatcher, 'runner', None)
     deadlines = getattr(runner, 'deadlines', None) or (lambda started_by: [])
@@ -1430,8 +1437,9 @@ def main(argv=None):
                            help='write nothing: only check that the base branch is reached '
                                 '(git ls-remote)')
     notify_cmd = sub.add_parser('notify', help='send a notice to the operator on the channel '
-                                               'of [notify] of the overlay (Telegram, outbound '
-                                               'only), once per key and interval')
+                                               'of [notify] of the overlay (Telegram, or '
+                                               'to-operator/ of the mailbox; outbound only), '
+                                               'once per key and interval')
     notify_cmd.add_argument('message', nargs='?',
                             help='the text of the notice: never a secret, nor the details of '
                                  'a vulnerability')
@@ -1447,6 +1455,9 @@ def main(argv=None):
     notify_cmd.add_argument('--sentinel-failed', metavar='PROJECT',
                             help='the notice of the sentinel of the roles at rest of PROJECT in '
                                  'the failed state (the OnFailure= unit of the sentinel)')
+    notify_cmd.add_argument('--require-channel', action='store_true',
+                            help='exit code 1 also without a channel (#1050: the notice of the '
+                                 'watchdog of the roles, which otherwise writes it itself)')
     measure_cmd = sub.add_parser('measure', help='the temporary measures of the operator (#838): '
                                                  'what, since when, why, until when, and how '
                                                  'each is removed')
@@ -1523,7 +1534,9 @@ def run_notify(parser, args):
     with 1 also without a channel; ``--service-failed PROJECT`` is the notice of the unit of a
     service in the failed state (``ops/host/devloop-failed@.service``), ``--sentinel-failed
     PROJECT`` that of the sentinel of the roles at rest (#684,
-    ``ops/host/devloop-role-sentinel-failed@.service``)."""
+    ``ops/host/devloop-role-sentinel-failed@.service``). ``--require-channel`` (#1050) exits with
+    1 also without a channel: the notice of the watchdog of the roles, which the devloop command
+    of the host then writes in ``to-operator/`` as the watchdog."""
     if args.key is not None and not notify.KEY.fullmatch(args.key):
         parser.error('notify: --key takes letters, digits and _ . : @ / - (at most 100)')
     for option, value in (('--service-failed', args.service_failed),
@@ -1552,7 +1565,8 @@ def run_notify(parser, args):
         key = args.key or f'sentinel-failed:{args.sentinel_failed}'
     else:
         message, key = args.message, args.key
-    return 1 if notifier.notify(message, key=key) == notify.FAILED else 0
+    outcome = notifier.notify(message, key=key)
+    return 1 if outcome == notify.FAILED or (args.require_channel and outcome == notify.OFF) else 0
 
 
 def check_git_version():

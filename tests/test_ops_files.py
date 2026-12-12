@@ -145,7 +145,8 @@ class InstallationPathsTests(unittest.TestCase):
              'tests/test_ops_command_role.py', 'tests/test_ops_check_host.py',
              'tests/test_ops_check_host_clis.py', 'tests/test_ops_check_host_roles.py',
              'tests/test_ops_check_host_keys.py', 'tests/test_ops_wait.py',
-             'tests/test_ops_mailbox.py', 'tests/test_ops_watchdog.py')
+             'tests/test_ops_mailbox.py', 'tests/test_ops_watchdog.py',
+             'tests/test_ops_notify_mailbox.py')
     # A path under root's home: /root followed by a name, not the bare prefix of a list.
     ROOT_HOME = re.compile(r'(?<![\w./-])/root/[\w.-]')
     # A temporary directory with the old name of the project.
@@ -708,7 +709,7 @@ class SharedFileVersionTests(OpsTestCase):
     # ops/host/<file>: its version and the sha256 of its content at that version.
     VERSIONS = {
         'devloop-command':
-            (4, 'f8caf57be6ebb899814fbc457e564e875b78e1d647555b54638b4183197ad734'),
+            (5, '383234145897b148549b6da3fc85f42b03aa0d1be965dd749a342af2a7c015d0'),
         'devloop-maintenance@.service':
             (1, '018d9777dd1e2b0c0819c3117090d52aff52a9c5a504394358a1bc43836acd3b'),
         'devloop-maintenance@.timer':

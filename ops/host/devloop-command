@@ -1,5 +1,5 @@
 #!/bin/bash
-# devloop-shared-version: 4
+# devloop-shared-version: 5
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
@@ -677,6 +677,14 @@ fi
 # Con il file e [notify] nell'overlay passa il testo a devloop notify con la chiave
 # roles-stopped:<progetto>:<da quando>: al più una volta per intervallo di [notify], quindi
 # ripetuto a ogni intervallo finché il file c'è. Senza [notify] lo dice in una riga, e basta.
+# Con [notify] backend = "mailbox" (#1050) devloop notify scrive l'avviso in to-operator/, e il
+# watchdog, che lo sa dal file notify del flusso degli eventi (ops_notify_mailbox di ops/lib.sh),
+# non ve lo scrive: una sola consegna. Quando devloop notify non consegna (esce con un codice
+# diverso da 0, con --require-channel anche senza canale), o quando il watchdog ha lasciato
+# l'avviso a devloop notify e l'overlay non ha più [notify], la scrittura diretta di ripiego:
+# role-watchdog.sh della copia di root WATCHDOG_OPS_DIR, come il proprietario dello stato del
+# watchdog (runuser), con DEVLOOP_WATCHDOG_MODE=fallback, una volta per avviso. Con Telegram,
+# come prima.
 if [ "$1" = watchdog ]; then
     [ "${2:-}" = alarm ] && [ $# -eq 3 ] \
         || die 'watchdog vuole alarm e la directory dello stato del watchdog (lo esegue devloop-role-watchdog-notify@<progetto>.service)'
@@ -737,27 +745,83 @@ EOF
     # nessun canale. Un overlay che non si legge, o un file del progetto senza STATE_PATH (di
     # prima di #705), li giudica devloop notify, che lo scrive nel suo log.
     overlay=$STATE_PATH/config.local.toml
-    channel=1
+    channel=1 backend=''
     if [ -z "$STATE_PATH" ]; then
         :
     elif ! [ -e "$overlay" ] && ! [ -L "$overlay" ]; then
         channel=0
-    elif [ -f "$overlay" ] && ! [ -L "$overlay" ] && ! python3 -I -B - "$overlay" <<'EOF'
+    elif [ -f "$overlay" ] && ! [ -L "$overlay" ] && ! backend=$(python3 -I -B - "$overlay" <<'EOF'
 import sys, tomllib
 try:
     with open(sys.argv[1], 'rb') as fh:
         table = tomllib.load(fh).get('notify')
 except (OSError, tomllib.TOMLDecodeError):
     sys.exit(0)
-sys.exit(0 if isinstance(table, dict) and table.get('backend') else 1)
+backend = table.get('backend') if isinstance(table, dict) else None
+if not backend:
+    sys.exit(1)
+print(backend if backend in ('telegram', 'mailbox') else 'other')
 EOF
-    then
+    ); then
         channel=0
     fi
+    # #1050: il watchdog ha lasciato l'avviso a devloop notify, quando il file notify del flusso
+    # degli eventi dice "mailbox" (ops_notify_mailbox di ops/lib.sh).
+    left=0 hint=$STATE_PATH/events/notify h_line=''
+    if [ -n "$STATE_PATH" ] && [ -f "$hint" ] && ! [ -L "$hint" ]; then
+        IFS= read -r h_line <"$hint" 2>/dev/null || true
+        [ "$h_line" != mailbox ] || left=1
+    fi
+    # watchdog_fallback: la scrittura diretta di ripiego (#1050), role-watchdog.sh della copia di
+    # root WATCHDOG_OPS_DIR in DEVLOOP_WATCHDOG_MODE=fallback, come il proprietario dello stato
+    # del watchdog: scrive in to-operator/ l'avviso, se non c'è già.
+    watchdog_fallback() {
+        local w_user path
+        if ! [[ $WATCHDOG_OPS_DIR =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+            printf "devloop: manca WATCHDOG_OPS_DIR in %s: la scrittura diretta di ripiego non si fa (rieseguire setup-devloop.sh)\n" "$file" >&2
+            return 1
+        fi
+        for path in "$WATCHDOG_OPS_DIR" "$WATCHDOG_OPS_DIR/host" \
+            "$WATCHDOG_OPS_DIR/host/role-watchdog.sh" "$WATCHDOG_OPS_DIR/lib.sh" \
+            "$WATCHDOG_OPS_DIR/params.env"; do
+            if [ -L "$path" ] || ! [ -e "$path" ] || ! trusted "$path"; then
+                printf "devloop: %s non c'è, o non è di root e non scrivibile da altri: la scrittura diretta di ripiego non si fa (setup-supervisor.sh)\n" "$path" >&2
+                return 1
+            fi
+        done
+        w_user=$(stat -c %U -- "$dir") && [[ $w_user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
+            && [ "$w_user" != root ] || {
+            printf "devloop: non leggo l'utente del watchdog, proprietario di %s: la scrittura diretta di ripiego non si fa\n" "$dir" >&2
+            return 1
+        }
+        cd / || return 1
+        runuser -u "$w_user" -- /usr/bin/env STATE_DIRECTORY="$dir" DEVLOOP_WATCHDOG_MODE=fallback \
+            bash "$WATCHDOG_OPS_DIR/host/role-watchdog.sh" --params "$WATCHDOG_OPS_DIR/params.env"
+    }
     if [ "$channel" = 0 ]; then
+        if [ "$left" = 1 ]; then
+            printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s: l'overlay non ha [notify], e il watchdog l'aveva lasciato a devloop notify ([notify] backend = \"mailbox\" all'avvio di devloop run): la scrittura diretta di ripiego\n" \
+                "$project" "$(utc "$a_since")"
+            watchdog_fallback
+            exit $?
+        fi
         printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s: l'overlay non ha [notify], l'avviso è solo in to-operator/ della casella e nel journal del watchdog: %s\n" \
             "$project" "$(utc "$a_since")" "$a_text"
         exit 0
+    fi
+    if [ "$backend" = mailbox ]; then
+        printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s, con devloop notify in to-operator/ della casella\n" \
+            "$project" "$(utc "$a_since")"
+        cd "$DEVLOOP_CLONE" || die "$DEVLOOP_CLONE non è accessibile"
+        if sudo -u "$DEVLOOP_USER" -H -- /usr/bin/env PATH="$DEVLOOP_PATH" PYTHONUNBUFFERED=1 \
+            "${launcher[@]}" notify --require-channel --key "roles-stopped:$project:$a_since" \
+            "$a_text"; then
+            exit 0
+        fi
+        printf "devloop: devloop notify non ha consegnato l'avviso all'operatore del watchdog dei ruoli del progetto %s: la scrittura diretta di ripiego\n" \
+            "$project"
+        watchdog_fallback
+        exit $?
     fi
     printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s, con devloop notify\n" \
         "$project" "$(utc "$a_since")"

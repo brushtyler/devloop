@@ -61,6 +61,9 @@ ALIVE = 'alive'
 IDENTITY = 'id'
 ALERT_ISSUE = 'alert_issue'
 ROLES = 'roles'
+# The backend of ``[notify]`` (#1050), for the watchdog of the roles, which does not read the
+# overlay: with ``mailbox`` it leaves its notice to devloop notify.
+NOTIFY = 'notify'
 # The roles that ``ROLES`` names, in its order.
 ROLE_NAMES = ('supervisor', 'coordinator')
 MAX_SEGMENT = 10 * 1024 * 1024
@@ -198,6 +201,13 @@ class Stream:
             self.open()
         flags = ' '.join(f'{role}={"on" if role in enabled else "off"}' for role in ROLE_NAMES)
         self._replace(self.dir / ROLES, f'{flags}\n')
+
+    def notify_backend(self, backend):
+        """``NOTIFY`` with the backend of ``[notify]`` (#1050), ``none`` without a channel, for
+        the watchdog of the roles, which may not read the overlay."""
+        if self._seq is None:
+            self.open()
+        self._replace(self.dir / NOTIFY, f'{backend or "none"}\n')
 
     def alive(self):
         """The sign of life: the time of the read that just succeeded."""

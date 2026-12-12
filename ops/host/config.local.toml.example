@@ -71,6 +71,13 @@
 # chat_id = 123456789
 # token_file = "/home/devloop/.ghapps/telegram-bot.token"
 # interval = 900
+#
+# Oppure (#1050) gli avvisi in to-operator/ della casella fra i ruoli, scritti dall'utente devloop
+# con mailbox.sh della copia di root del supervisore (SUPERVISOR_OPS_DIR), senza chat_id né
+# token_file; ops/host/migrate.md, "Gli avvisi nella casella con devloop notify (#1050)":
+#   [notify]
+#   backend = "mailbox"
+#   mailbox = "/usr/local/lib/devloop-supervisor/host/mailbox.sh"
 
 # Issue della direzione dell'operatore (#604): vale l'ultimo commento di un utente di
 # trusted_users che inizia con la riga "## Direzione" (senza: le priorità restano alle

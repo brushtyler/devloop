@@ -143,6 +143,11 @@ EVENTS_HOLD=hold
 # (ensure_role_flags); li leggono il watchdog e la sentinella dei ruoli, che
 # non leggono l'overlay (ops_enabled_roles).
 EVENTS_ROLES=roles
+# Il backend di [notify] (#1050, NOTIFY di devloop/events.py), "mailbox", "telegram" o "none": lo
+# scrive devloop run al suo avvio; lo legge il watchdog dei ruoli, che non legge l'overlay
+# (ops_notify_mailbox): con "mailbox" il suo avviso all'operatore va in to-operator/ con devloop
+# notify, una volta, e non con la sua scrittura diretta.
+EVENTS_NOTIFY=notify
 # La coda dell'ultimo tick (#685, QUEUE_FILE di devloop/rest.py), "<da quando> <coda>": il
 # watchdog dei ruoli la dice durante la pausa dell'operatore, perché il lavoro in attesa non si
 # dimentichi.
@@ -2463,6 +2468,16 @@ ops_enabled_roles() {
     printf '%s\n' "$out"
 }
 
+# ops_notify_mailbox: devloop run consegna gli avvisi all'operatore nella casella con devloop
+# notify (#1050): il file EVENTS_NOTIFY del flusso degli eventi, un file regolare, dice "mailbox".
+# Senza il file (una copia fissata di prima di #1050), o con un altro backend, 1.
+ops_notify_mailbox() {
+    local file=$STATE_PATH/$EVENTS_DIR/$EVENTS_NOTIFY line=''
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    IFS= read -r line <"$file" 2>/dev/null || return 1
+    [ "$line" = mailbox ]
+}
+
 # ops_role_event ROLE LINE: LINE, una riga del flusso degli eventi, sveglia ROLE, il supervisore
 # (docs/devloop/guide.md, "Waking the supervising agent"): ogni evento, tranne la routine. Un
 # altro ruolo non ha eventi: il coordinatore è ritirato (ADR 0013, passo 5, #991). LINE può avere
@@ -2947,9 +2962,12 @@ sentinel_acls() {
 }
 
 # Le ACL di devloop sulla casella (#684): l'attraversamento di COORDINATION_DIR e di rest/, per
-# leggere per nome lo stato di riposo dei ruoli ([run] rest_dir dell'overlay). Nessun'altra.
+# leggere per nome lo stato di riposo dei ruoli ([run] rest_dir dell'overlay); e (#1050) in
+# to-operator/ solo la scrittura, senza elencarla, per gli avvisi all'operatore di devloop notify
+# con [notify] backend = "mailbox", che mailbox.sh scrive. Nessun'altra.
 rest_devloop_acls() {
     printf '%s --x\n' "$COORDINATION_DIR" "$COORDINATION_DIR/$COORDINATION_REST"
+    printf '%s -wx\n' "$COORDINATION_DIR/$COORDINATION_OPERATOR_BOX"
 }
 
 # ensure_role_watchdog WANTED: il watchdog dei ruoli (#602). Le unità template
