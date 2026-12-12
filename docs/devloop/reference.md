@@ -218,7 +218,8 @@ file from `key_dir` and revoke the token.
 `agent_stall_action`, `conclave_substitute_timeout_seconds`, `max_requested_fix_rounds`,
 `max_actions_per_tick`, `implement_test_retries`, `[ci] grace_minutes` and
 `required_timeout_minutes`, `[pin] restart_max_wait_minutes`, the keys of `[gc]`, `[report]
-interval`, `[notify] interval` and `journal_max_mib`, for the actions that start from that tick:
+interval`, `[notify] interval`, `queue_stopped_minutes` and
+`authorization_cap_notices_per_day` and `journal_max_mib`, for the actions that start from that tick:
 an action running keeps the limits it started with. Any other key needs a restart
 ([Changes while the loop runs](guide.md#changes-while-the-loop-runs)).
 `max_requested_fix_rounds` (#536, default 2) is how many review rounds of a PR that answer a
@@ -362,6 +363,8 @@ only (the project file cannot have them):
 | `[notify] token_file` | required with `telegram` | the absolute path of the file of the bot's token, in the key_dir of devloop's user: a regular file, not a link, of that user, mode 600 (`check-host.sh` checks it); never the token itself |
 | `[notify] mailbox` | required with `mailbox` | the absolute path of `host/mailbox.sh` in the root copy of `ops/` of the supervisor, `$SUPERVISOR_OPS_DIR/host/mailbox.sh` (`check-host.sh` checks it) |
 | `[notify] interval` | `900` | the seconds within which the same notice, by key, is not sent again; a whole number of at least 1 |
+| `[notify] queue_stopped_minutes` | `120` | the minutes of a stopped queue (ready issues that nothing blocks, no turn nor PR in progress) before its notice (#1051, [guide](guide.md#the-notices-of-the-queue)); a whole number of at least 1, with any backend or without one |
+| `[notify] authorization_cap_notices_per_day` | `1` | the notices (activation and reopening) of the cap of the authorizations of the supervisor per UTC day and project (#1051); the resolution is outside the limit; a whole number of at least 1, with any backend or without one |
 | `operator_mentions` | `[]` | the GitHub logins, without `@`, that the dispatcher mentions in the comments that ask the operator for a decision, independent of `trusted_users` |
 
 A value that is not valid, an unknown key, a backend other than `telegram` and `mailbox`, or a
@@ -387,7 +390,10 @@ and is cut at 3500 characters. The Telegram backend sends one `sendMessage` with
 seconds and never reads the messages of the bot; an error is logged by its HTTP status or its
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
 `run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
-`sentinel-failed:<project>`, `rest-hold`, `rest-unreadable` and `test`; the roles use
+`sentinel-failed:<project>`, `rest-hold`, `rest-unreadable` and `test`, and the notices of the
+queue (#1051, `queuenotice`, with their envelope) `queue-stopped:-:<episode>` and
+`authorization-cap:-:<episode>`, the episode being the time it began, their state in
+`queue-notices.json` of the state_dir; the roles use
 `<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
 `maintenance-expired:<project>:<start>`.
 

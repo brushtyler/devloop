@@ -925,7 +925,8 @@ Its `agent:ready` on such an issue is its authorization, and devloop holds it to
    [rule of the caps](#delegated-merge) of ADR 0013. Past the cap the issue does not start: the
    dispatcher answers on the issue with the reason ("Autorizzazione del supervisore rifiutata",
    with the day and the cap) and removes `agent:ready`, or `agent:working` on an implementation
-   that waited for the base branch and starts again. The next UTC day the count starts again,
+   that waited for the base branch and starts again, and tells the operator, at most once per
+   UTC day ([The notices of the queue](#the-notices-of-the-queue)). The next UTC day the count starts again,
    and the supervisor queues the issue again. Without a journal that can be written the cap
    cannot be verified, and the issue does not start (the label stays, for the next tick).
 
@@ -3420,6 +3421,37 @@ nella casella con devloop notify (#1050)"): the root copies and the rule of sudo
 word of the operator, the table `[notify]` with `backend = "mailbox"` and `mailbox` (no
 `chat_id` nor `token_file`), and `devloop notify --test` as devloop's user.
 
+### The notices of the queue
+
+The dispatcher tells the operator two conditions of the queue by itself (#1051, [decision of
+the operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7627640636)), on
+the channel of `[notify]`, with the contract of the message of the
+[mailbox channel](#the-mailbox-channel); both of the class ordinary, without mentions nor
+other channels:
+
+| Condition | When | Threshold (overlay, `[notify]`) | Unblocks by itself |
+|---|---|---|---|
+| **The stopped queue** (`queue-stopped`) | ready issues that nothing blocks (admitted; without `blocked_labels`, `agent:needs-operator`, `agent:needs-supervisor` or `agent:working`, an open prerequisite, a dependency cycle or a merged PR) and no turn nor PR in progress (no action planned or running, no issue being worked on, no open PR) | **2 hours**, `queue_stopped_minutes` (default `120`) | not known: the notice names the ready issues and asks to find the cause (`devloop status`, the log of the loop) |
+| **The cap of the authorizations of the supervisor** (`authorization-cap`) | an issue the supervisor opened and authorized refused because its authorizations of the UTC day reached `[delegations] max_authorizations_per_day` ([above](#authorization-by-the-supervisor)) | **once per UTC day** and project, `authorization_cap_notices_per_day` (default `1`), however many issues are refused | yes, at midnight UTC; before it, `agent:ready` of a trusted user on the refused issue, or the operator raises the cap |
+
+- **Episodes.** A condition is told once per episode: the activation, then nothing while the
+  state does not change (its age alone never repeats the notice), then the **resolution**, a
+  distinct event, once the queue moves again (a turn or a PR in progress, or no ready issue
+  left) or, for the cap, once the UTC day ends or the authorizations of the day are below the
+  cap in force. A new episode on the UTC day the previous one began is a **reopening**.
+- **The stopped queue** counts from the first tick that sees it, in ticks not farther apart
+  than the threshold or than twice the wait of the loop (`--idle-timeout`, 15 minutes by
+  default), whichever is longer: the normal wait between two ticks never starts the count
+  again, however short the threshold, while after a longer stop of the loop (a pause, a
+  restart) the count starts again.
+- **The daily limit of the cap** holds for the activations and the reopenings; the resolution
+  is always sent, outside the limit. A reopening whose notice the limit suppresses is still a
+  new episode, with a line in the log. The next UTC day the block, if it comes again, is told
+  again.
+- **The state** is `queue-notices.json` in the state_dir, so that a restart of the dispatcher
+  neither repeats nor forgets an episode. The two thresholds are read again by `devloop run`
+  before each tick ([reference](reference.md#notify)).
+
 ### Vulnerabilities: private advisories
 
 A vulnerability of devloop not yet fixed follows [SECURITY.md](../../SECURITY.md):
@@ -5229,7 +5261,7 @@ keys take effect without a restart:
   - the wait for the restart of the pin: `[pin] restart_max_wait_minutes`, the only key of `[pin]`
     (of `devloop/config.toml`: the overlay sets only `[pin] auto`);
   - the cleanup and the rhythms: the keys of `[gc]`, `[report] interval`, `[notify] interval`,
-    `journal_max_mib`.
+    `queue_stopped_minutes` and `authorization_cap_notices_per_day`, `journal_max_mib`.
 
   A new value holds for the actions that start from the next tick, with a line
   `config: <key> <old> -> <new> from this tick` in the log (`config: <table>.<key> …` for a key
