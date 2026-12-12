@@ -1,22 +1,30 @@
 """The reminders of the operator's waits (#1052): two conditions in which devloop waits for the
-operator, told on the channel of ``[notify]`` (``notify.Notifier``) once they last beyond a
-threshold of the overlay (docs/devloop/guide.md, "Notices to the operator"):
+operator, told in the mailbox (``notify.Notifier`` with the backend ``mailbox``, #1050) once they
+last beyond a threshold of the overlay (docs/devloop/guide.md, "Notices to the operator"). With
+another backend (Telegram, an external channel) a reminder is only a line in the log:
 
 - ``ESCALATION``: an issue or a PR in ``agent:needs-operator`` (under both its names) for more
   than ``[notify] escalation_hours`` (12 by default). The wait runs from the latest ``labeled``
-  event of the label, read once per episode, and ends when the label goes (or the issue or the
-  PR closes). The issues are those ``issues_with_label`` lists, the PRs those of the snapshot.
-- ``HOST_STEP``: a hold of the auto-pin (``pin.held``, #462) whose merge is confirmed (not
-  ``uncertain``) for more than ``[notify] host_step_hours`` (24 by default). The wait runs from
-  the ``at`` of the hold and ends when the hold is released. The steps on the host with the
-  auto-pin off hold nothing, and have no reminder here.
+  event of the label and ends when the label goes (or the issue or the PR closes). The issues
+  are those ``issues_with_label`` lists, the PRs those of the snapshot. The events are read for
+  a new episode, and again for one already known whose issue or PR GitHub reports updated since
+  the previous complete read (``issues_updated_since``, ``prs_updated_since``, ``checked`` in
+  the state): a label removed and added again between two ticks, or while devloop is stopped,
+  is a new episode.
+- ``HOST_STEP``: a hold of the auto-pin (``pin.held``, #462) whose merge is confirmed for more
+  than ``[notify] host_step_hours`` (24 by default): its merge commit read on GitHub is recorded
+  (``pin.merge_known``, by ``_alert_held_steps``), or it was found merged on the base branch
+  (``outside``, ``pin.hold_merged``). A hold written before the merge (``pin.hold``) or whose
+  merge has an unknown outcome (``uncertain``) waits. The wait runs from the ``at`` of the hold
+  and ends when the hold is released. The steps on the host with the auto-pin off hold nothing,
+  and have no reminder here.
 
 Each occurrence of a condition on an issue or a PR is an **episode** (``Episodes``), whose
 identity is the time it began: below the threshold nothing is sent; past it one activation;
 the age that grows alone never sends it again; the end of an episode that was notified sends
 one resolution; a new episode on the same issue or PR after a resolution is a reopening, sent
 past the threshold as the activation. An event is delivered once its notice is sent, or there
-is no channel (a line in the log): a failed send is tried again at the next tick, within the
+is no mailbox (a line in the log): a failed send is tried again at the next tick, within the
 interval of ``[notify]``. The episodes are in ``FILE`` of the state_dir, so that a restart does
 not send them again; without the state_dir they last as long as the process.
 
@@ -27,20 +35,28 @@ that a failed read is never taken for the end of a wait.
 import json
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .github import GitHubError
 from .i18n import Catalog
 from .notify import ACTIVATION, OFF, REOPENING, RESOLUTION, SENT, Notice
+from .pin import merge_known
 
 ESCALATION = 'operator-escalation'
 HOST_STEP = 'host-step-pending'
 FILE = 'operator-waits.json'
+# The only backend of ``[notify]`` the reminders are sent on (#1052: no external channel).
+CHANNEL = 'mailbox'
 # How long the issue or PR of a resolved episode is remembered, so that a new episode on it is
 # a reopening.
 REMEMBER_SECONDS = 30 * 86400
 HOUR = 3600
+# The seconds before the previous complete read from which the issues and the PRs updated are
+# read again, for the clocks of devloop and of GitHub that differ; and the form of that time.
+MARGIN = 300
+STAMP = '%Y-%m-%dT%H:%M:%SZ'
 
 TEXTS = Catalog(
     en={
@@ -173,14 +189,22 @@ class Episodes:
                     return e['since']
         return None
 
-    def step(self, condition, present, now, threshold, send):
+    def checked(self, condition):
+        """The time of the previous complete read of ``condition`` (``step``), or None."""
+        with self._lock:
+            at = self._table(condition).get('checked')
+        return at if isinstance(at, int) and not isinstance(at, bool) else None
+
+    def step(self, condition, present, now, threshold, send, checked=None):
         """Advance ``condition`` to ``present`` (``{subject: since}``, every issue or PR in the
         condition now, with the time its episode began) at ``now``, with ``threshold`` seconds:
         an episode not in ``present`` (or with another beginning) ends, and one in it that is
         not open begins. ``send(event, subject, since)`` delivers an event and returns whether it
         went: the activation (or the reopening) of an open episode past the threshold, once; the
         resolution of an ended episode that was notified, once. An event not delivered is tried
-        again at the next step. Returns the events delivered, as ``(event, subject, since)``."""
+        again at the next step. ``checked``, when given, is recorded as the time of the read of
+        ``present``, complete (``checked``). Returns the events delivered, as ``(event, subject,
+        since)``."""
         with self._lock:
             table = self._table(condition)
             episodes, resolved = table['episodes'], table['resolved']
@@ -213,6 +237,8 @@ class Episodes:
             table['episodes'] = kept
             table['resolved'] = {s: t for s, t in resolved.items()
                                  if isinstance(t, (int, float)) and 0 <= now - t < REMEMBER_SECONDS}
+            if checked is not None:
+                table['checked'] = int(checked)
             self._save()
             return done
 
@@ -260,12 +286,19 @@ class WaitsMixin:
                 self.log(f'  the reminder {name} not checked ({type(exc).__name__}): tried '
                          'again at the next tick')
 
-    def _remind(self, condition, present, hours):
+    def _remind(self, condition, present, hours, checked=None):
         now = int(self.clock())
         language = self.cfg.language
         t = TEXTS.texts(language)
+        backend = self.notifier.policy.backend
+        external = self.notifier.enabled() and backend != CHANNEL
 
         def send(event, subject, since):
+            if external:
+                # No external channel (#1052): the event is delivered as this line alone.
+                self.log(f'  reminder to the operator {condition} {subject}: {event}: only in '
+                         f'the log, the backend {backend} of [notify] is not the {CHANNEL}')
+                return True
             kind, number = _subject(subject)
             label = f'PR #{number}' if kind == 'pr' else f'issue #{number}'
             notice = Notice(condition=condition, issue=number if kind == 'issue' else 0,
@@ -278,13 +311,17 @@ class WaitsMixin:
             return self.notifier.notify(text, notice=notice) in (SENT, OFF)
 
         for event, subject, _ in self.operator_waits.step(condition, present, now,
-                                                          hours * HOUR, send):
+                                                          hours * HOUR, send, checked):
             self.log(f'  reminder to the operator: {condition} {subject}: {event}')
 
     def _remind_escalations(self, snap):
         """``ESCALATION``: the issues (``issues_with_label``) and the PRs of the snapshot with an
-        operator label. The beginning of a new episode is the latest ``labeled`` event of those
-        labels; one that cannot be read is tried again at the next tick."""
+        operator label. The beginning of an episode is the latest ``labeled`` event of those
+        labels, read for a new one and again for a known one whose issue or PR was updated since
+        the previous complete read (``_escalations_updated``), so that a label added again is a
+        new episode. A read that fails leaves the known episode as it was, and the previous read
+        as the one the next tick reads the updates from."""
+        started = int(self.clock())
         lb = self.cfg.labels
         operator = lb.operator()
         labeled = {}
@@ -297,31 +334,63 @@ class WaitsMixin:
                 key = subject_key('issue', raw['number'])
                 number, names = labeled.get(key, (raw['number'], set()))
                 labeled[key] = (number, names | {label})
+        known = {subject: self.operator_waits.since(ESCALATION, subject) for subject in labeled}
+        known = {subject: since for subject, since in known.items() if since is not None}
+        complete = True
+        try:
+            updated = self._escalations_updated(set(known))
+        except GitHubError as exc:
+            self.log(f'  the escalations updated not read, tried again at the next tick: {exc}')
+            updated, complete = set(), False
         present = {}
         for subject, (number, names) in labeled.items():
-            since = self.operator_waits.since(ESCALATION, subject)
-            if since is None:
+            since = known.get(subject)
+            if since is None or subject in updated:
                 try:
-                    since = self._escalation_since(number, names)
+                    since = self._escalation_since(number, names) or since or started
                 except GitHubError as exc:
                     self.log(f'  the escalation of #{number} not dated, tried again at the next '
                              f'tick: {exc}')
-                    continue
+                    complete = False
+                    if since is None:
+                        continue
             present[subject] = since
-        self._remind(ESCALATION, present, self.cfg.notify.escalation_hours)
+        self._remind(ESCALATION, present, self.cfg.notify.escalation_hours,
+                     checked=started if complete else None)
+
+    def _escalations_updated(self, known):
+        """The subjects among ``known`` (``subject_key``) whose issue or PR GitHub reports
+        updated since the previous complete read of the escalations, less ``MARGIN``: a label
+        added or removed updates it. All of them without a previous read; none without
+        ``known``. ``GitHubError`` when the updates cannot be read."""
+        if not known:
+            return set()
+        checked = self.operator_waits.checked(ESCALATION)
+        if checked is None:
+            return set(known)
+        stamp = time.strftime(STAMP, time.gmtime(checked - MARGIN))
+        kinds = {_subject(subject)[0] for subject in known}
+        updated = set()
+        if 'issue' in kinds:
+            updated |= {subject_key('issue', n) for n in self.gh.issues_updated_since(stamp)
+                        if _number(n)}
+        if 'pr' in kinds:
+            updated |= {subject_key('pr', n) for n in self.gh.prs_updated_since(stamp)
+                        if _number(n)}
+        return updated & known
 
     def _escalation_since(self, number, names):
         """The latest ``labeled`` event of the labels ``names`` on ``number``, in seconds of the
-        epoch; now when GitHub shows none."""
+        epoch; None when GitHub shows none."""
         times = [epoch(e.get('at')) for label in sorted(names)
                  for e in self.gh.label_events(number, label) if e.get('event') == 'labeled']
         times = [t for t in times if t is not None]
-        return max(times) if times else int(self.clock())
+        return max(times) if times else None
 
     def _remind_host_steps(self, snap):
-        """``HOST_STEP``: the holds of the auto-pin whose merge is confirmed, from their ``at``.
-        Nothing with ``[pin] auto`` off or without the auto-pin, and nothing while the file of
-        the holds cannot be read."""
+        """``HOST_STEP``: the holds of the auto-pin whose merge is confirmed (``_merge_confirmed``),
+        from their ``at``. Nothing with ``[pin] auto`` off or without the auto-pin, and nothing
+        while the file of the holds cannot be read."""
         if getattr(self, 'pinner', None) is None or not self.cfg.pin.auto:
             return
         steps = self.pinner.held() or []
@@ -330,6 +399,20 @@ class WaitsMixin:
                      'the host until they are')
             return
         present = {subject_key('pr', s['pr']): s['at'] for s in steps
-                   if not s.get('uncertain') and isinstance(s.get('at'), int)
-                   and not isinstance(s.get('at'), bool)}
+                   if _merge_confirmed(s) and _number(s.get('at'))}
         self._remind(HOST_STEP, present, self.cfg.notify.host_step_hours)
+
+
+def _number(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _merge_confirmed(step):
+    """Whether the merge of the PR of the hold ``step`` is confirmed: its merge commit, read on
+    GitHub, is recorded (``pin.merge_known``: ``_alert_held_steps`` records it once it reads the
+    PR merged), or it was found merged on the base branch (``outside``, ``pin.hold_merged``).
+    ``pin.hold`` writes the hold before the merge, with neither: a stop before the merge leaves
+    it with the PR still open. An ``uncertain`` hold waits for ``_settle_host_steps``."""
+    if step.get('uncertain'):
+        return False
+    return merge_known(step) is not None or step.get('outside') is True

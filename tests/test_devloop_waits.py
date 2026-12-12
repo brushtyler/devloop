@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from devloop import config, notify, waits
+from devloop import config, notify, pin, waits
 from devloop.config import ConfigError, NotifyPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
@@ -64,14 +64,28 @@ def fields(text):
 
 
 class WaitGH(FakeGH):
-    """The issues in ``agent:needs-operator`` (``escalated``: number -> time of the label), and
-    the reads of their label events."""
+    """The issues in ``agent:needs-operator`` (``escalated``: number -> time of the label), the
+    time each issue or PR was last updated (``updated``; a PR from 40 on), and the reads of
+    their label events."""
 
     def __init__(self):
         super().__init__()
         self.escalated = {}
+        self.updated = {}
         self.event_reads = 0
         self.down = False
+        self.updates_down = False
+
+    def _updated_since(self, since):
+        if self.updates_down:
+            raise GitHubError('HTTP 502')
+        return [n for n, at in self.updated.items() if at >= waits.epoch(since)]
+
+    def issues_updated_since(self, since):
+        return [n for n in self._updated_since(since) if n < 40]
+
+    def prs_updated_since(self, since):
+        return [n for n in self._updated_since(since) if n >= 40]
 
     def issues_with_label(self, label):
         if self.down:
@@ -79,7 +93,7 @@ class WaitGH(FakeGH):
         if label != NEEDS:
             return []
         return [{'number': n, 'title': f'Issue {n}', 'labels': [{'name': NEEDS}]}
-                for n in self.escalated]
+                for n in self.escalated if n < 40]
 
     def label_events(self, number, label):
         self.event_reads += 1
@@ -133,6 +147,92 @@ class Base(unittest.TestCase):
 
 
 class EscalationTests(Base):
+    def relabel(self, number, at):
+        """The label of ``number`` removed and added again at ``at``, between two ticks: no tick
+        sees it removed, GitHub sees the issue or the PR updated."""
+        self.gh.escalated[number] = at
+        self.gh.updated[number] = at
+
+    def test_a_label_added_again_between_two_ticks_is_a_new_episode(self):
+        self.gh.escalated[7] = START
+        self.tick()
+        again = START + 11 * HOUR
+        self.relabel(7, again)
+        self.tick(12)
+        self.assertEqual(Box.sent, [])
+        self.tick(10)
+        self.assertEqual(Box.sent, [])
+        self.tick(1)
+        self.assertEqual(self.events(), [('activation', 'operator-escalation', 'issue #7',
+                                          str(again))])
+
+    def test_a_label_added_again_after_the_activation(self):
+        self.gh.escalated[7] = START
+        self.tick()
+        self.tick(13)
+        again = START + 14 * HOUR
+        self.relabel(7, again)
+        self.tick(2)
+        self.assertEqual(self.events()[1:], [('resolution', 'operator-escalation', 'issue #7',
+                                              str(START))])
+        self.tick(10)
+        self.assertEqual(len(Box.sent), 2)
+        self.tick(1)
+        self.assertEqual(self.events()[2:], [('reopening', 'operator-escalation', 'issue #7',
+                                              str(again))])
+
+    def test_a_label_added_again_while_devloop_is_stopped(self):
+        self.gh.escalated[7] = START
+        self.tick()
+        self.tick(13)
+        again = START + 14 * HOUR
+        self.relabel(7, again)
+        self.clock.now += 2 * HOUR
+        self.d = self.dispatcher()
+        self.tick()
+        self.tick(11)
+        self.assertEqual([e[0] for e in self.events()],
+                         ['activation', 'resolution', 'reopening'])
+        self.assertEqual(self.events()[2][3], str(again))
+
+    def test_a_pull_request_labeled_again(self):
+        self.prs = [SimpleNamespace(number=40, labels={NEEDS})]
+        self.gh.escalated[40] = START
+        self.tick()
+        self.tick(13)
+        self.relabel(40, START + 14 * HOUR)
+        self.tick(2)
+        self.assertEqual([e[:3] for e in self.events()],
+                         [('activation', 'operator-escalation', 'PR #40'),
+                          ('resolution', 'operator-escalation', 'PR #40')])
+
+    def test_only_the_updated_are_read_again(self):
+        self.gh.escalated.update({7: START, 8: START})
+        self.tick()
+        self.assertEqual(self.gh.event_reads, 2)
+        self.gh.updated[8] = START + HOUR  # a comment: its label is as it was
+        self.tick(2)
+        self.assertEqual(self.gh.event_reads, 3)
+        self.tick(2)
+        self.assertEqual(self.gh.event_reads, 3)
+        self.tick(9)
+        self.assertEqual([e[:3] for e in self.events()],
+                         [('activation', 'operator-escalation', 'issue #7'),
+                          ('activation', 'operator-escalation', 'issue #8')])
+
+    def test_the_updates_not_read_are_read_again(self):
+        self.gh.escalated[7] = START
+        self.tick()
+        self.tick(13)
+        self.gh.updates_down = True
+        self.relabel(7, START + 14 * HOUR)
+        self.tick(2)
+        self.tick(1)
+        self.assertEqual([e[0] for e in self.events()], ['activation'])
+        self.gh.updates_down = False
+        self.tick(1)
+        self.assertEqual([e[0] for e in self.events()], ['activation', 'resolution'])
+
     def test_below_the_threshold_no_notice(self):
         self.gh.escalated[7] = START
         self.tick()
@@ -267,10 +367,37 @@ class EscalationTests(Base):
         self.assertEqual([e[0] for e in self.events()], ['activation'])
 
 
+def confirmed_hold(pr=12, at=START, **extra):
+    """A hold whose merge is confirmed: its merge commit, read on GitHub, is recorded."""
+    return {'pr': pr, 'head': 'a' * 40, 'step': 'run the migration', 'at': at,
+            'attempt': 'abc', 'alerted': True, 'merge': 'b' * 40, **extra}
+
+
 class HostStepTests(Base):
     def hold(self, pr=12, at=START, **extra):
-        return {'pr': pr, 'head': 'a' * 40, 'step': 'run the migration', 'at': at,
-                'attempt': 'abc', 'alerted': True, **extra}
+        return confirmed_hold(pr, at, **extra)
+
+    def test_a_hold_written_before_the_merge_waits_for_it(self):
+        # ``pin.hold`` writes the hold before the merge: a stop before it leaves the PR open.
+        holds = self.state / 'holds'
+        pin.hold(holds, 12, 'a' * 40, 'run the migration')
+        self.pinner.steps = pin.held(holds)
+        at = self.pinner.steps[0]['at']
+        self.clock.now = at
+        self.tick(30)
+        self.assertEqual(Box.sent, [])
+        # The PR read merged (``_alert_held_steps``): its merge commit is recorded.
+        pin.mark(holds, 12, self.pinner.steps[0]['attempt'], merge='b' * 40)
+        self.pinner.steps = pin.held(holds)
+        self.tick()
+        self.assertEqual(self.events(), [('activation', 'host-step-pending', 'PR #12',
+                                          str(at))])
+
+    def test_a_merge_outside_devloop_is_confirmed(self):
+        # ``pin.hold_merged``: a PR found merged on the base branch, its commit not known yet.
+        self.pinner.steps = [self.hold(merge=None, outside=True)]
+        self.tick(25)
+        self.assertEqual([e[0] for e in self.events()], ['activation'])
 
     def test_below_the_threshold_no_notice(self):
         self.pinner.steps = [self.hold()]
@@ -318,7 +445,8 @@ class HostStepTests(Base):
                                             str(again)))
 
     def test_only_the_holds_with_a_confirmed_merge(self):
-        self.pinner.steps = [self.hold(uncertain=True)]
+        self.pinner.steps = [self.hold(uncertain=True), self.hold(pr=13, merge=None),
+                             self.hold(pr=14, merge='not a commit')]
         self.tick(30)
         self.assertEqual(Box.sent, [])
 
@@ -344,6 +472,35 @@ class HostStepTests(Base):
         self.assertEqual(Box.sent, [])
         self.tick(1)
         self.assertEqual([e[0] for e in self.events()], ['activation'])
+
+
+class ChannelTests(Base):
+    """Only the mailbox (#1052, no external channel): with another backend the reminders are
+    lines of the log."""
+
+    def dispatcher(self, cfg=None, notifier=True):
+        d = super().dispatcher(cfg, notifier=False)
+        policy = NotifyPolicy(backend='telegram', chat_id='42', token_file='/k', interval=900)
+        d.notifier = notify.Notifier(policy, self.state, repo='o/r', log=self.lines.append,
+                                     clock=self.clock, channels={'telegram': Box})
+        return d
+
+    def test_telegram_is_not_a_channel_of_the_reminders(self):
+        self.gh.escalated[7] = START
+        self.pinner.steps = [confirmed_hold()]
+        self.tick()
+        self.tick(25)
+        self.assertEqual(Box.sent, [])
+        logged = [line for line in self.lines if 'reminder to the operator' in line]
+        self.assertTrue(any('operator-escalation issue-7: activation' in line
+                            for line in logged), logged)
+        self.assertTrue(any('host-step-pending pr-12: activation' in line for line in logged),
+                        logged)
+        del self.gh.escalated[7]
+        self.tick(1)
+        self.assertEqual(Box.sent, [])
+        self.assertTrue(any('operator-escalation issue-7: resolution' in line
+                            for line in self.lines))
 
 
 class ConfigTests(unittest.TestCase):
@@ -387,7 +544,7 @@ class DocsTests(unittest.TestCase):
         section = guide.split('## Notices to the operator', 1)[1].split('\n## ', 1)[0]
         for text in ('escalation_hours', 'host_step_hours', '12 hours', '24 hours',
                      'agent:needs-operator', 'operator-escalation', 'host-step-pending',
-                     '`[pin] auto`'):
+                     '`[pin] auto`', 'backend = "mailbox"', 'no external channel'):
             self.assertIn(text, section)
 
     def test_the_reference_lists_the_keys(self):

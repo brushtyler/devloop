@@ -3326,8 +3326,8 @@ so the phone is never a channel of commands.
   of the base branch, a refused pin, a step on the host, the dropped publications, the size of
   the journal, the warnings of the start), one per interval, never for the supervisor's alert of
   the [cost of the local tests](#cost-of-the-local-tests): the alert stays on the issue as
-  before; and the reminders of the [waits of the operator](#the-waits-of-the-operator) beyond
-  their thresholds.
+  before; and, with the backend `mailbox` only, the reminders of the [waits of the
+  operator](#the-waits-of-the-operator) beyond their thresholds.
 - **A service down.** A dead process cannot warn: the units of the service
   (`ops/host/devloop.service`, `ops/host/devloop@.service`) have an
   `OnFailure=devloop-failed@<project>.service`, which runs `devloop notify --service-failed
@@ -3423,10 +3423,11 @@ word of the operator, the table `[notify]` with `backend = "mailbox"` and `mailb
 
 ### The waits of the operator
 
-Two conditions in which devloop waits for the operator are told on the channel of `[notify]`
-(#1052, [decision of the
+Two conditions in which devloop waits for the operator are told in the mailbox, `[notify]` with
+`backend = "mailbox"` (#1052, [decision of the
 operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7627640636)), with the
-contract of the message above, class ordinary, no mention and no other channel:
+contract of the message above, class ordinary, no mention and no external channel: with the
+backend `telegram` a reminder is only a line in the log, as without `[notify]`.
 
 | Condition | Threshold (overlay) | The wait runs from | It ends when |
 |---|---|---|---|
@@ -3434,8 +3435,11 @@ contract of the message above, class ordinary, no mention and no other channel:
 | `host-step-pending`: a step on the host that holds the auto-pin, its merge confirmed | `[notify] host_step_hours`, 24 hours | the `at` of the hold | the hold is released (a pin by hand, `devloop pin`) |
 
 - **Only the holds of the auto-pin.** The second condition reads the persistent holds of
-  `pin-held.json` with `[pin] auto` on, and only those whose merge is confirmed: a hold whose
-  merge has an unknown outcome waits for it. A step on the host declared with the auto-pin off
+  `pin-held.json` with `[pin] auto` on, and only those whose merge is confirmed: the hold records
+  the merge commit read on GitHub once the PR is merged, or the PR was found merged on the base
+  branch. A hold is written before the merge: until the merge is confirmed (a devloop stopped
+  before it leaves the PR open), or while its outcome is unknown, it waits. The wait runs all
+  the same from the `at` of the hold. A step on the host declared with the auto-pin off
   holds nothing, and has no reminder ([decision of the
   operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7630192248)).
 - **Episodes.** Each occurrence of a condition on an issue or a PR is an episode, whose identity
@@ -3444,9 +3448,12 @@ contract of the message above, class ordinary, no mention and no other channel:
   take it (the operator), and the issue or the PR; the age that grows alone never sends it
   again. The end of an episode that was notified sends one resolution, a distinct event; an
   episode that ends below the threshold sends nothing. A new episode on the same issue or PR,
-  after a resolution, is a reopening, sent past the threshold as an activation.
-- **Delivery.** An event counts as delivered once sent, or as a line of the log without a
-  channel; a failed send is tried again at the next ticks, once per `interval`. The episodes are
+  after a resolution, is a reopening, sent past the threshold as an activation. An escalation
+  whose label is removed and added again between two ticks, or while devloop is stopped, is a
+  new episode too: devloop reads the label events again for the issues and the PRs that GitHub
+  reports updated since its previous read.
+- **Delivery.** An event counts as delivered once sent in the mailbox, or as a line of the log
+  without it; a failed send is tried again at the next ticks, once per `interval`. The episodes are
   in `operator-waits.json` of the state_dir, so that a restart does not send them again. A list
   of GitHub or a file of the holds that cannot be read leaves its condition as it was: a failed
   read is never taken for the end of a wait.

@@ -226,7 +226,7 @@ _NOTIFY_KEYS_OF = {'telegram': ('chat_id', 'token_file'), 'mailbox': ('mailbox',
 _MAILBOX_SCRIPT = re.compile(r'(/[A-Za-z0-9._-]+)+/host/mailbox\.sh')
 # The seconds within which the same notice, by key, is not sent again (#593).
 NOTIFY_INTERVAL = 900
-# The hours beyond which a wait of the operator is told on the channel (#1052, ``waits``): an
+# The hours beyond which a wait of the operator is told in the mailbox (#1052, ``waits``): an
 # escalation to the operator, and a step on the host that holds the auto-pin.
 ESCALATION_HOURS = 12
 HOST_STEP_HOURS = 24
@@ -245,7 +245,7 @@ class NotifyPolicy:
     is not sent again; ``mailbox`` (#1050), of the backend ``mailbox``, the absolute path of
     ``host/mailbox.sh`` in the root copy of ``ops/`` of the supervisor. ``escalation_hours`` and
     ``host_step_hours`` (#1052) are the hours beyond which an escalation to the operator, and a
-    step on the host that holds the auto-pin, are told on the channel (``waits``)."""
+    step on the host that holds the auto-pin, are told in the mailbox (``waits``)."""
     backend: str = ''
     chat_id: str = ''
     token_file: str = ''

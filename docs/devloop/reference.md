@@ -362,8 +362,8 @@ only (the project file cannot have them):
 | `[notify] token_file` | required with `telegram` | the absolute path of the file of the bot's token, in the key_dir of devloop's user: a regular file, not a link, of that user, mode 600 (`check-host.sh` checks it); never the token itself |
 | `[notify] mailbox` | required with `mailbox` | the absolute path of `host/mailbox.sh` in the root copy of `ops/` of the supervisor, `$SUPERVISOR_OPS_DIR/host/mailbox.sh` (`check-host.sh` checks it) |
 | `[notify] interval` | `900` | the seconds within which the same notice, by key, is not sent again; a whole number of at least 1 |
-| `[notify] escalation_hours` | `12` | the hours beyond which an issue or a PR in `agent:needs-operator` is told to the operator, as the condition `operator-escalation` ([guide](guide.md#the-waits-of-the-operator), #1052); a whole number of at least 1, also without a channel |
-| `[notify] host_step_hours` | `24` | the hours beyond which a step on the host that holds the auto-pin, its merge confirmed, is told to the operator, as the condition `host-step-pending` (#1052); a whole number of at least 1, also without a channel |
+| `[notify] escalation_hours` | `12` | the hours beyond which an issue or a PR in `agent:needs-operator` is told to the operator in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log), as the condition `operator-escalation` ([guide](guide.md#the-waits-of-the-operator), #1052); a whole number of at least 1, also without a channel |
+| `[notify] host_step_hours` | `24` | the hours beyond which a step on the host that holds the auto-pin, its merge confirmed, is told to the operator in the mailbox (only with the backend `mailbox`), as the condition `host-step-pending` (#1052); a whole number of at least 1, also without a channel |
 | `operator_mentions` | `[]` | the GitHub logins, without `@`, that the dispatcher mentions in the comments that ask the operator for a decision, independent of `trusted_users` |
 
 A value that is not valid, an unknown key, a backend other than `telegram` and `mailbox`, or a
@@ -389,8 +389,8 @@ and is cut at 3500 characters. The Telegram backend sends one `sendMessage` with
 seconds and never reads the messages of the bot; an error is logged by its HTTP status or its
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
 `run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
-`sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, and with the envelope of
-#1052 `operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
+`sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, and in the mailbox only
+(#1052) `operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
 episodes are in `operator-waits.json` of the state_dir; the roles use
 `<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
 `maintenance-expired:<project>:<start>`.
