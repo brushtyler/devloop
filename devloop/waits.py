@@ -1,0 +1,335 @@
+"""The reminders of the operator's waits (#1052): two conditions in which devloop waits for the
+operator, told on the channel of ``[notify]`` (``notify.Notifier``) once they last beyond a
+threshold of the overlay (docs/devloop/guide.md, "Notices to the operator"):
+
+- ``ESCALATION``: an issue or a PR in ``agent:needs-operator`` (under both its names) for more
+  than ``[notify] escalation_hours`` (12 by default). The wait runs from the latest ``labeled``
+  event of the label, read once per episode, and ends when the label goes (or the issue or the
+  PR closes). The issues are those ``issues_with_label`` lists, the PRs those of the snapshot.
+- ``HOST_STEP``: a hold of the auto-pin (``pin.held``, #462) whose merge is confirmed (not
+  ``uncertain``) for more than ``[notify] host_step_hours`` (24 by default). The wait runs from
+  the ``at`` of the hold and ends when the hold is released. The steps on the host with the
+  auto-pin off hold nothing, and have no reminder here.
+
+Each occurrence of a condition on an issue or a PR is an **episode** (``Episodes``), whose
+identity is the time it began: below the threshold nothing is sent; past it one activation;
+the age that grows alone never sends it again; the end of an episode that was notified sends
+one resolution; a new episode on the same issue or PR after a resolution is a reopening, sent
+past the threshold as the activation. An event is delivered once its notice is sent, or there
+is no channel (a line in the log): a failed send is tried again at the next tick, within the
+interval of ``[notify]``. The episodes are in ``FILE`` of the state_dir, so that a restart does
+not send them again; without the state_dir they last as long as the process.
+
+A reminder never stops a tick: a list that cannot be read leaves its condition as it was, so
+that a failed read is never taken for the end of a wait.
+"""
+
+import json
+import os
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .github import GitHubError
+from .i18n import Catalog
+from .notify import ACTIVATION, OFF, REOPENING, RESOLUTION, SENT, Notice
+
+ESCALATION = 'operator-escalation'
+HOST_STEP = 'host-step-pending'
+FILE = 'operator-waits.json'
+# How long the issue or PR of a resolved episode is remembered, so that a new episode on it is
+# a reopening.
+REMEMBER_SECONDS = 30 * 86400
+HOUR = 3600
+
+TEXTS = Catalog(
+    en={
+        f'{ESCALATION}:{ACTIVATION}': (
+            '{subject} has waited for the operator (`agent:needs-operator`) since {since}, '
+            'more than {hours} hours: decide on its escalation, then remove the label.'),
+        f'{ESCALATION}:{REOPENING}': (
+            '{subject} waits for the operator again (`agent:needs-operator`) since {since}, '
+            'more than {hours} hours: decide on its escalation, then remove the label.'),
+        f'{ESCALATION}:{RESOLUTION}': (
+            '{subject} no longer waits for the operator: `agent:needs-operator` was removed, '
+            'or it was closed.'),
+        f'{HOST_STEP}:{ACTIVATION}': (
+            'The step on the host of {subject} has held the auto-pin since {since}, more than '
+            '{hours} hours: do the step, then pin by hand (`devloop pin`), which releases the '
+            'hold.'),
+        f'{HOST_STEP}:{REOPENING}': (
+            'The step on the host of {subject} holds the auto-pin again since {since}, more '
+            'than {hours} hours: do the step, then pin by hand (`devloop pin`), which releases '
+            'the hold.'),
+        f'{HOST_STEP}:{RESOLUTION}': (
+            'The hold of the auto-pin for the step on the host of {subject} was released.'),
+        f'{ESCALATION}:stopped': 'the work of devloop on {subject} (`agent:needs-operator`)',
+        f'{ESCALATION}:action': ('decide on the escalation of {subject}, then remove '
+                                 '`agent:needs-operator`'),
+        f'{HOST_STEP}:stopped': ('the auto-pin of devloop, held by the step on the host of '
+                                 '{subject}'),
+        f'{HOST_STEP}:action': ('do the step on the host of {subject}, then pin by hand '
+                                '(`devloop pin`)'),
+        'actor': 'the operator',
+    },
+    it={
+        f'{ESCALATION}:{ACTIVATION}': (
+            '{subject} attende l\'operatore (`agent:needs-operator`) dal {since}, da più di '
+            '{hours} ore: decidere sulla sua escalation, poi togliere la label.'),
+        f'{ESCALATION}:{REOPENING}': (
+            '{subject} attende di nuovo l\'operatore (`agent:needs-operator`) dal {since}, da più '
+            'di {hours} ore: decidere sulla sua escalation, poi togliere la label.'),
+        f'{ESCALATION}:{RESOLUTION}': (
+            '{subject} non attende più l\'operatore: `agent:needs-operator` è stata tolta, o è '
+            'stata chiusa.'),
+        f'{HOST_STEP}:{ACTIVATION}': (
+            'Il passo sull\'host della {subject} trattiene l\'auto-pin dal {since}, da più di '
+            '{hours} ore: eseguire il passo, poi fissare a mano (`devloop pin`), che rilascia '
+            'l\'hold.'),
+        f'{HOST_STEP}:{REOPENING}': (
+            'Il passo sull\'host della {subject} trattiene di nuovo l\'auto-pin dal {since}, da '
+            'più di {hours} ore: eseguire il passo, poi fissare a mano (`devloop pin`), che '
+            'rilascia l\'hold.'),
+        f'{HOST_STEP}:{RESOLUTION}': (
+            'L\'hold dell\'auto-pin per il passo sull\'host della {subject} è stato rilasciato.'),
+        f'{ESCALATION}:stopped': 'il lavoro di devloop su {subject} (`agent:needs-operator`)',
+        f'{ESCALATION}:action': ('decidere sull\'escalation di {subject}, poi togliere '
+                                 '`agent:needs-operator`'),
+        f'{HOST_STEP}:stopped': ('l\'auto-pin di devloop, trattenuto dal passo sull\'host della '
+                                 '{subject}'),
+        f'{HOST_STEP}:action': ('eseguire il passo sull\'host della {subject}, poi fissare a '
+                                'mano (`devloop pin`)'),
+        'actor': 'l\'operatore',
+    })
+
+
+def subject_key(kind, number):
+    """The issue or PR of an episode, as the state keeps it: ``issue-N`` or ``pr-N``."""
+    return f'{"pr" if kind == "pr" else "issue"}-{int(number)}'
+
+
+def _subject(key):
+    """``(kind, number)`` of ``subject_key``."""
+    kind, _, number = key.partition('-')
+    return kind, int(number)
+
+
+class Episodes:
+    """The episodes of the conditions (``step``), in ``FILE`` of ``state_dir`` (None: in memory).
+    A file that cannot be read counts as empty, with a line in the log: a notice repeated is
+    better than one lost."""
+
+    def __init__(self, state_dir=None, log=print):
+        self._path = Path(state_dir) / FILE if state_dir is not None else None
+        self.log = log
+        self._data = None
+        self._lock = threading.Lock()
+
+    def _load(self):
+        if self._data is not None:
+            return self._data
+        data = {}
+        if self._path is not None:
+            try:
+                data = json.loads(self._path.read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                data = {}
+            except (OSError, ValueError) as exc:
+                self.log(f'  {FILE} not readable ({type(exc).__name__}): the waits of the operator '
+                         'start again')
+                data = {}
+        if not isinstance(data, dict) or not isinstance(data.get('conditions'), dict):
+            data = {'conditions': {}}
+        self._data = data
+        return data
+
+    def _table(self, condition):
+        table = self._load()['conditions'].setdefault(condition, {})
+        if not isinstance(table.get('episodes'), list):
+            table['episodes'] = []
+        if not isinstance(table.get('resolved'), dict):
+            table['resolved'] = {}
+        table['episodes'] = [e for e in table['episodes'] if _valid(e)]
+        return table
+
+    def _save(self):
+        if self._path is None:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(f'.{FILE}.{os.getpid()}.tmp')
+            tmp.write_text(json.dumps(self._data, indent=2, sort_keys=True) + '\n',
+                           encoding='utf-8')
+            os.replace(tmp, self._path)
+        except OSError as exc:
+            self.log(f'  {FILE} not written ({exc.strerror or type(exc).__name__}): a restart '
+                     'may send its notices again')
+
+    def since(self, condition, subject):
+        """The beginning of the open episode of ``condition`` on ``subject``, or None."""
+        with self._lock:
+            for e in self._table(condition)['episodes']:
+                if e['subject'] == subject and e.get('ended') is None:
+                    return e['since']
+        return None
+
+    def step(self, condition, present, now, threshold, send):
+        """Advance ``condition`` to ``present`` (``{subject: since}``, every issue or PR in the
+        condition now, with the time its episode began) at ``now``, with ``threshold`` seconds:
+        an episode not in ``present`` (or with another beginning) ends, and one in it that is
+        not open begins. ``send(event, subject, since)`` delivers an event and returns whether it
+        went: the activation (or the reopening) of an open episode past the threshold, once; the
+        resolution of an ended episode that was notified, once. An event not delivered is tried
+        again at the next step. Returns the events delivered, as ``(event, subject, since)``."""
+        with self._lock:
+            table = self._table(condition)
+            episodes, resolved = table['episodes'], table['resolved']
+            for e in episodes:
+                if e.get('ended') is None and present.get(e['subject']) != e['since']:
+                    e['ended'] = now
+            for subject, since in present.items():
+                if any(e['subject'] == subject and e['since'] == since and e.get('ended') is None
+                       for e in episodes):
+                    continue
+                again = subject in resolved or any(
+                    e['subject'] == subject and e.get('notified') for e in episodes)
+                episodes.append({'subject': subject, 'since': since, 'notified': False,
+                                 'ended': None, 'reopening': again})
+            done, kept = [], []
+            for e in episodes:
+                if e.get('ended') is not None:
+                    if not e.get('notified'):
+                        continue  # below the threshold: it ends without a notice
+                    if send(RESOLUTION, e['subject'], e['since']):
+                        done.append((RESOLUTION, e['subject'], e['since']))
+                        resolved[e['subject']] = now
+                        continue
+                elif not e.get('notified') and now - e['since'] >= threshold:
+                    event = REOPENING if e.get('reopening') else ACTIVATION
+                    if send(event, e['subject'], e['since']):
+                        done.append((event, e['subject'], e['since']))
+                        e['notified'] = True
+                kept.append(e)
+            table['episodes'] = kept
+            table['resolved'] = {s: t for s, t in resolved.items()
+                                 if isinstance(t, (int, float)) and 0 <= now - t < REMEMBER_SECONDS}
+            self._save()
+            return done
+
+
+def _valid(e):
+    return (isinstance(e, dict) and isinstance(e.get('subject'), str)
+            and e['subject'].partition('-')[0] in ('issue', 'pr')
+            and e['subject'].partition('-')[2].isdigit()
+            and isinstance(e.get('since'), int) and not isinstance(e.get('since'), bool))
+
+
+def epoch(at):
+    """The seconds of the epoch of ``at``, a time in ISO 8601 as GitHub writes it, or None."""
+    if not isinstance(at, str):
+        return None
+    try:
+        when = datetime.fromisoformat(at.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return int(when.timestamp())
+
+
+def _when(since):
+    return datetime.fromtimestamp(since, timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+
+
+class WaitsMixin:
+    """The methods of ``Dispatcher`` for the reminders of the operator's waits (#1052). They use
+    ``self.cfg``, ``self.gh``, ``self.pinner``, ``self.notifier``, ``self.operator_waits``
+    (``Episodes``), ``self.clock`` and ``self.log``."""
+
+    def _remind_operator(self, snap):
+        """The reminders of the two conditions, at each tick after the snapshot. Without a
+        notifier, nothing. Never raises: a failure is logged by its class, and the condition is
+        read again at the next tick."""
+        if getattr(self, 'notifier', None) is None:
+            return
+        for name, remind in ((ESCALATION, self._remind_escalations),
+                             (HOST_STEP, self._remind_host_steps)):
+            try:
+                remind(snap)
+            except Exception as exc:  # only a reminder: its class, never its output
+                self.log(f'  the reminder {name} not checked ({type(exc).__name__}): tried '
+                         'again at the next tick')
+
+    def _remind(self, condition, present, hours):
+        now = int(self.clock())
+        language = self.cfg.language
+        t = TEXTS.texts(language)
+
+        def send(event, subject, since):
+            kind, number = _subject(subject)
+            label = f'PR #{number}' if kind == 'pr' else f'issue #{number}'
+            notice = Notice(condition=condition, issue=number if kind == 'issue' else 0,
+                            pull=number if kind == 'pr' else 0, episode=str(since), event=event,
+                            urgent=False, stopped=t(f'{condition}:stopped', subject=label),
+                            since=since, action=t(f'{condition}:action', subject=label),
+                            actor=t('actor'), unblocks_itself=False)
+            text = t(f'{condition}:{event}', subject=label[0].upper() + label[1:],
+                     since=_when(since), hours=hours)
+            return self.notifier.notify(text, notice=notice) in (SENT, OFF)
+
+        for event, subject, _ in self.operator_waits.step(condition, present, now,
+                                                          hours * HOUR, send):
+            self.log(f'  reminder to the operator: {condition} {subject}: {event}')
+
+    def _remind_escalations(self, snap):
+        """``ESCALATION``: the issues (``issues_with_label``) and the PRs of the snapshot with an
+        operator label. The beginning of a new episode is the latest ``labeled`` event of those
+        labels; one that cannot be read is tried again at the next tick."""
+        lb = self.cfg.labels
+        operator = lb.operator()
+        labeled = {}
+        for pr in snap.prs:
+            names = set(pr.labels) & operator
+            if names:
+                labeled[subject_key('pr', pr.number)] = (pr.number, names)
+        for label in sorted(operator):
+            for raw in self.gh.issues_with_label(label):
+                key = subject_key('issue', raw['number'])
+                number, names = labeled.get(key, (raw['number'], set()))
+                labeled[key] = (number, names | {label})
+        present = {}
+        for subject, (number, names) in labeled.items():
+            since = self.operator_waits.since(ESCALATION, subject)
+            if since is None:
+                try:
+                    since = self._escalation_since(number, names)
+                except GitHubError as exc:
+                    self.log(f'  the escalation of #{number} not dated, tried again at the next '
+                             f'tick: {exc}')
+                    continue
+            present[subject] = since
+        self._remind(ESCALATION, present, self.cfg.notify.escalation_hours)
+
+    def _escalation_since(self, number, names):
+        """The latest ``labeled`` event of the labels ``names`` on ``number``, in seconds of the
+        epoch; now when GitHub shows none."""
+        times = [epoch(e.get('at')) for label in sorted(names)
+                 for e in self.gh.label_events(number, label) if e.get('event') == 'labeled']
+        times = [t for t in times if t is not None]
+        return max(times) if times else int(self.clock())
+
+    def _remind_host_steps(self, snap):
+        """``HOST_STEP``: the holds of the auto-pin whose merge is confirmed, from their ``at``.
+        Nothing with ``[pin] auto`` off or without the auto-pin, and nothing while the file of
+        the holds cannot be read."""
+        if getattr(self, 'pinner', None) is None or not self.cfg.pin.auto:
+            return
+        steps = self.pinner.held() or []
+        if any(not isinstance(s.get('pr'), int) or isinstance(s.get('pr'), bool) for s in steps):
+            self.log('  the holds of the auto-pin are not readable: no reminder of the steps on '
+                     'the host until they are')
+            return
+        present = {subject_key('pr', s['pr']): s['at'] for s in steps
+                   if not s.get('uncertain') and isinstance(s.get('at'), int)
+                   and not isinstance(s.get('at'), bool)}
+        self._remind(HOST_STEP, present, self.cfg.notify.host_step_hours)

@@ -262,6 +262,7 @@ from .dispatch_merge import MergeMixin
 from .dispatch_preflight import PreflightMixin
 from .dispatch_supervision import TEXTS as SUPERVISION_TEXTS
 from .dispatch_supervision import SupervisionMixin, UntrustedChange
+from .waits import Episodes, WaitsMixin
 from .generated import changed_by_tests, generated_files
 from .github import (GitHubError, GitHubNotFound, GitHubDuplicate, GitHubUncertain, author_login,
                      dropped_block)
@@ -1264,7 +1265,8 @@ def untrusted_change(history, ready_label, trusted_users, admitters=None, langua
 
 
 class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, ConclaveMixin,
-                 AdvisoryMixin, ChoiceMixin, DefaultMixin, BaseMixin, IntegrityMixin):
+                 AdvisoryMixin, ChoiceMixin, DefaultMixin, BaseMixin, IntegrityMixin,
+                 WaitsMixin):
     """``gh`` acts as the dispatcher: it implements the ports of ``ports.Backend`` (tracker,
     code review and CI), and the dispatcher uses nothing else of it. ``identities``
     (``apps.Identities``) gives each agent its own GitHub identity; without it every actor uses
@@ -1296,7 +1298,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
-                 choice_start=None, agent_defaults=None):
+                 choice_start=None, agent_defaults=None, operator_waits=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
@@ -1317,6 +1319,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # The notices to the operator outside GitHub (#593, ``notify.Notifier``), or None: the
         # ping of each alert on ``[run].alert_issue`` (``_ping_alert``).
         self.notifier = notifier
+        # The episodes of the operator's waits told by the notifier (#1052, ``waits.Episodes``):
+        # in ``state_dir`` from ``devloop``, in memory without it.
+        self.operator_waits = (operator_waits if operator_waits is not None
+                               else Episodes(log=log))
         # The commit of the base branch whose red CI was last alerted (#459, ``MainAlerts``):
         # in ``state_dir`` from ``devloop``, in memory without it; and the one this process
         # last logged.
@@ -2946,6 +2952,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if not dry_run:
             # The choices of the reviewers of the PRs not answered yet (ADR 0012, P12-3).
             self._reviewer_choices(snap)
+            # The reminders of the operator's waits past their thresholds (#1052).
+            self._remind_operator(snap)
         self._flag_incomplete(snap, dry_run)
         self._reconcile_turns(snap, dry_run)
         self._settle_attempts(snap, dry_run)
@@ -3013,6 +3021,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # a running action holds: the takeover answers its own.
         self._agent_choices(set().union(*(numbers for _, numbers in running)))
         snap = self.snapshot()
+        # The reminders of the operator's waits past their thresholds (#1052).
+        self._remind_operator(snap)
         prs = {pr.number: pr for pr in snap.prs}
         issue_of = {number: pr.issue for number, pr in prs.items()}
         busy = set()
