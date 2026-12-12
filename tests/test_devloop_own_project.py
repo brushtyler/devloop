@@ -45,7 +45,7 @@ project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
 which change the policy version too; the entries ``ops/`` and ``docs/devloop/roles/`` of
-``tests.dir_modules``, which select ``tests/test_ops.py`` (#615).
+``tests.dir_modules``, which select ``tests/test_ops*.py`` (#615).
 
 ``repo``, ``trusted_users`` and ``[apps]`` left ``devloop/config.toml`` with R6 (#425) for the
 overlay, beside the agy commands (``ops/host/devloop/overlay.toml``): ``devloop token``, which
@@ -303,7 +303,7 @@ class EquivalenceTests(unittest.TestCase):
         self.assertGreater(len(files), 100)
 
         def before(paths):
-            # Since #615 a file under ops/ or docs/devloop/roles/ selects test_ops.py too: a
+            # Since #615 a file under ops/ or docs/devloop/roles/ selects test_ops*.py too: a
             # change of the project's values, not of the code. The rule is a prefix, so it selects
             # every module named test_ops*.py (test_ops_apply_params.py since #740).
             chosen = set(old.select_modules(paths, modules))
@@ -317,7 +317,7 @@ class EquivalenceTests(unittest.TestCase):
         self.assertEqual(localtests.select_modules(files, modules, self.after.tests),
                          before(files))
         for path in ('ops/host/check-host.sh', 'docs/devloop/roles/supervisor.md'):
-            self.assertIn('test_ops.py',
+            self.assertIn('test_ops_runbooks.py',
                           localtests.select_modules([path], modules, self.after.tests))
         self.assertEqual(localtests.module_command(modules), old.module_command(modules))
 

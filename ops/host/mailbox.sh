@@ -236,7 +236,7 @@ import string
 import sys
 
 # I rilevatori di segreti di devloop/agents.py (#707), uguali carattere per carattere:
-# tests/test_ops.py li confronta.
+# tests/test_ops_mailbox.py li confronta.
 _PEM = re.compile(r'-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|\Z)', re.S)
 _CREDENTIAL = re.compile(r'(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9_-]{20,}'
                          r'|(?:ghp_|ghs_|gho_|ghu_|ghr_|github_pat_)[A-Za-z0-9_]{20,}'

@@ -1,11 +1,12 @@
 """The inventory of the tests of ops/ (#977, #1017).
 
-``tests/test_ops.py`` is being split by topic into modules ``tests/test_ops_<topic>.py``, a few
-classes at a time. ``tests/fixtures/ops-tests-inventory.txt`` lists the test methods it had
-before the split, and this test checks that ``tests/test_ops.py`` and the modules split from it
-define exactly those: the same names, each as many times. A method that moves to another class
-or module is the same; one removed, renamed or added fails here. ``tests/test_ops_apply_params.py``
-existed before the split, and this module is not part of it: neither counts.
+``tests/test_ops.py`` was split by topic into modules ``tests/test_ops_<topic>.py``, a few
+classes at a time, and removed with the last split (#1030).
+``tests/fixtures/ops-tests-inventory.txt`` lists the test methods it had before the split, and
+this test checks that the modules split from it define exactly those: the same names, each as
+many times. A method that moves to another class or module is the same; one removed, renamed or
+added fails here. ``tests/test_ops_apply_params.py`` existed before the split, and this module is
+not part of it: neither counts.
 """
 import ast
 import collections
@@ -21,9 +22,8 @@ NOT_SPLIT = frozenset({'test_ops_apply_params.py', 'test_ops_inventory.py',
 
 
 def split_modules():
-    """``tests/test_ops.py`` and the modules ``tests/test_ops_<topic>.py`` split from it."""
-    return [TESTS / 'test_ops.py'] + sorted(path for path in TESTS.glob('test_ops_*.py')
-                                            if path.name not in NOT_SPLIT)
+    """The modules ``tests/test_ops_<topic>.py`` split from ``tests/test_ops.py``."""
+    return sorted(path for path in TESTS.glob('test_ops_*.py') if path.name not in NOT_SPLIT)
 
 
 def test_methods(source):
@@ -61,21 +61,16 @@ class OpsTestsInventoryTests(unittest.TestCase):
 
     def test_the_split_modules(self):
         names = [path.name for path in split_modules()]
-        self.assertEqual(names[0], 'test_ops.py')
-        self.assertIn('test_ops_files.py', names)
-        self.assertIn('test_ops_migrate_guides.py', names)
-        self.assertIn('test_ops_upgrade_guides.py', names)
-        self.assertIn('test_ops_setup_roles.py', names)
-        self.assertIn('test_ops_setup_project.py', names)
-        self.assertIn('test_ops_command_pause.py', names)
-        self.assertIn('test_ops_command_role.py', names)
-        self.assertIn('test_ops_check_host.py', names)
-        self.assertIn('test_ops_check_host_clis.py', names)
-        self.assertIn('test_ops_check_host_roles.py', names)
-        self.assertIn('test_ops_check_host_keys.py', names)
-        self.assertIn('test_ops_wait.py', names)
-        self.assertIn('test_ops_mailbox.py', names)
-        self.assertIn('test_ops_watchdog.py', names)
+        # The split is over (#1030): the module it started from is gone, and its tests are all in
+        # the modules split from it.
+        self.assertFalse((TESTS / 'test_ops.py').exists())
+        self.assertEqual(names, [
+            'test_ops_check_host.py', 'test_ops_check_host_clis.py',
+            'test_ops_check_host_keys.py', 'test_ops_check_host_roles.py',
+            'test_ops_command_pause.py', 'test_ops_command_role.py', 'test_ops_files.py',
+            'test_ops_mailbox.py', 'test_ops_migrate_guides.py', 'test_ops_runbooks.py',
+            'test_ops_setup_project.py', 'test_ops_setup_roles.py', 'test_ops_start_role.py',
+            'test_ops_upgrade_guides.py', 'test_ops_wait.py', 'test_ops_watchdog.py'])
         for name in NOT_SPLIT:
             self.assertNotIn(name, names)
 

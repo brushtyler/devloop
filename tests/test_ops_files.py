@@ -133,12 +133,12 @@ class LayoutTests(unittest.TestCase):
 
 
 class InstallationPathsTests(unittest.TestCase):
-    """#835: ops/host/migrate.md and the tests of ops/ (tests/test_ops.py, split by topic since
-    #1017 into this file and the others of FILES) name no path of a real installation under
-    root's home, nor a temporary directory of a past step with the old name of the project; the
-    placeholders of migrate.md stand for them, and the documented defaults stay."""
+    """#835: ops/host/migrate.md and the tests of ops/ (tests/test_ops.py, split by topic from
+    #1017 to #1030 into this file and the others of FILES) name no path of a real installation
+    under root's home, nor a temporary directory of a past step with the old name of the project;
+    the placeholders of migrate.md stand for them, and the documented defaults stay."""
 
-    FILES = ('ops/host/migrate.md', 'tests/test_ops.py', 'tests/helpers/ops.py',
+    FILES = ('ops/host/migrate.md', 'tests/helpers/ops.py', 'tests/test_ops_runbooks.py',
              'tests/test_ops_files.py', 'tests/test_ops_migrate_guides.py',
              'tests/test_ops_upgrade_guides.py', 'tests/test_ops_setup_roles.py',
              'tests/test_ops_setup_project.py', 'tests/test_ops_command_pause.py',
@@ -146,7 +146,7 @@ class InstallationPathsTests(unittest.TestCase):
              'tests/test_ops_check_host_clis.py', 'tests/test_ops_check_host_roles.py',
              'tests/test_ops_check_host_keys.py', 'tests/test_ops_wait.py',
              'tests/test_ops_mailbox.py', 'tests/test_ops_watchdog.py',
-             'tests/test_ops_notify_mailbox.py')
+             'tests/test_ops_start_role.py', 'tests/test_ops_notify_mailbox.py')
     # A path under root's home: /root followed by a name, not the bare prefix of a list.
     ROOT_HOME = re.compile(r'(?<![\w./-])/root/[\w.-]')
     # A temporary directory with the old name of the project.
