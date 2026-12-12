@@ -1330,8 +1330,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self.clock = clock
         self._ci_since = {}
         # Since when the ci finding of a head waits for the log of a failed job (#1055), by
-        # (PR, head, run), then by attempt of the run in the order of their first read, when
-        # the journal cannot record it (``_ci_log_started``).
+        # (PR, head, run), as the list of the ``ci_log_wait`` data the journal would hold
+        # (``pick_ci_log_wait``), when the journal cannot record it (``_ci_log_started``).
         self._ci_log_since = {}
         # Why the CI of a head is expected, by head, once read in full, and whether each
         # earlier commit of a PR had CI (#788, ``_ci_expected``).

@@ -338,6 +338,32 @@ class WaitTests(Case):
                 self.tick(d)
                 self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
 
+    def test_an_attempt_read_after_a_failed_read_keeps_the_first_deadline(self):
+        # The wait recorded while the attempt of the job could not be read is that of its
+        # attempt once read: it counts from the first read without the log, in the journal
+        # and in memory alike, and across a restart.
+        for ledger in (None, Ledger(LogGH(), clock=lambda: self.now)):
+            with self.subTest(journal=ledger is not None):
+                d = self.make(ledger=ledger)
+                self.gh.jobs = {**self.gh.jobs, 1: GitHubError('gh: HTTP 502')}
+                self.tick(d)
+                self.assertEqual(self.escalations(100), [])
+                # At minute 29:59 the job is read again, with its attempt.
+                self.now += TIMEOUT - 1
+                self.gh.jobs = {**self.gh.jobs, 1: dict(ran(), run_attempt=1)}
+                self.tick(d)
+                self.assertEqual(self.escalations(100), [])
+                if ledger is not None:
+                    wait = ledger.journal.ci_log_wait(self.cfg.repo, 100, SHA1, RUN, 1)
+                    self.assertEqual((wait['attempt'], wait['job'], wait['since']), (1, 1, NOW))
+                    d = Dispatcher(self.cfg, self.gh, self.ws, self.runner,
+                                   log=self.logs.append, identities=Identities(self.gh),
+                                   clock=lambda: self.now, ledger=ledger)
+                self.now += 1
+                self.assertEqual(self.tick(d), [('ci_failed', 100)])
+                self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
+                self.assertEqual(self.reviews(), [])
+
 
 class JournalTests(unittest.TestCase):
     def test_one_wait_per_repository_pr_head_run_and_attempt_that_survives_a_restart(self):
@@ -373,6 +399,37 @@ class JournalTests(unittest.TestCase):
             wait = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, 2, NOW + 60)
             self.assertEqual(journal.record_ci_log_wait('o/r', 100, SHA1, RUN, None, NOW + 120),
                              wait)
+
+    def test_a_provisional_wait_becomes_that_of_the_attempt_of_its_job(self):
+        with tempfile.TemporaryDirectory() as state:
+            journal = TurnJournal(state)
+            unknown = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, None, NOW, job=1)
+            self.assertEqual((unknown['attempt'], unknown['job']), (None, 1))
+            # Job 1 read with its attempt: the wait of attempt 1 keeps the first read.
+            again = TurnJournal(state)
+            wait = again.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 60, job=1)
+            self.assertEqual((wait['attempt'], wait['job'], wait['since']), (1, 1, NOW))
+            self.assertEqual(again.ci_log_wait('o/r', 100, SHA1, RUN, 1), wait)
+            # Another job of attempt 1, and job 1 read again: the same wait.
+            self.assertEqual(again.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 90,
+                                                      job=2), wait)
+            self.assertEqual(again.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 90,
+                                                      job=1), wait)
+            # A re-run, whose jobs are new ones: a wait of its own.
+            rerun = again.record_ci_log_wait('o/r', 100, SHA1, RUN, 2, NOW + 120, job=3)
+            self.assertEqual((rerun['attempt'], rerun['since']), (2, NOW + 120))
+
+    def test_a_provisional_wait_earlier_than_that_of_its_attempt_moves_it_back(self):
+        with tempfile.TemporaryDirectory() as state:
+            journal = TurnJournal(state)
+            # Job 1 not readable at the first read, job 2 of the same attempt read later.
+            journal.record_ci_log_wait('o/r', 100, SHA1, RUN, None, NOW, job=1)
+            later = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 60, job=2)
+            self.assertEqual(later['since'], NOW + 60)
+            wait = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 90, job=1)
+            self.assertEqual((wait['attempt'], wait['since']), (1, NOW))
+            self.assertEqual(journal.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 120,
+                                                        job=2), wait)
 
     def test_a_read_only_journal_records_nothing(self):
         with tempfile.TemporaryDirectory() as state:

@@ -89,13 +89,15 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   is never sent again, whatever its outcome, and the runs of the workflow on the head tell
   whether it took effect.
 - ``ci_log_wait``: the first read without the log of the failed step of a failed CI job of a
-  run (#1055): the ``repo``, the PR ``number``, the ``head``, the ``run`` and the ``attempt``
-  of the run the job ran in (GitHub's ``run_attempt``, null when it could not be read), with
-  ``since``, the dispatcher's clock when it was written. It is written once per repository,
-  PR, head, run and attempt: the ``ci`` finding of that head waits for the log, read again at
-  each tick, up to ``[ci] required_timeout_minutes`` from it, across the restarts too, also
-  when other jobs of the same attempt fail later without the log. A re-run from GitHub, of all
-  the failed jobs or of some of them, is a new attempt, with a wait of its own.
+  run (#1055): the ``repo``, the PR ``number``, the ``head``, the ``run``, the ``attempt``
+  of the run the job ran in (GitHub's ``run_attempt``, null when it could not be read) and the
+  ``job`` read, with ``since``, the dispatcher's clock when it was written. It is written once
+  per repository, PR, head, run and attempt: the ``ci`` finding of that head waits for the log,
+  read again at each tick, up to ``[ci] required_timeout_minutes`` from it, across the restarts
+  too, also when other jobs of the same attempt fail later without the log. A re-run from
+  GitHub, of all the failed jobs or of some of them, is a new attempt, with a wait of its own.
+  One written with the attempt null is provisional: once the attempt of its job is read, the
+  event of that attempt is written with its ``since`` (``pick_ci_log_wait``).
 
 With ``story_identity`` on (#363, ADR 0004, P2-3a) it also holds the stories, the unit of the
 budget:
@@ -348,6 +350,36 @@ def blocked_text(issue, turns, language=ENGLISH):
     return TEXTS.texts(language)('blocked', issue=issue, uncertain=UNCERTAIN, listed=listed,
                                  command=RECONCILE_COMMAND,
                                  outcomes='|'.join(RECONCILED_OUTCOMES))
+
+
+def pick_ci_log_wait(waits, attempt, job, since):
+    """The wait for the log of the failed step of job ``job`` of attempt ``attempt`` of a run,
+    read without it at ``since`` (#1055), among the ``waits`` already recorded for the same
+    repository, PR, head and run (``ci_log_wait`` data, oldest first): ``(wait, None)`` when
+    one of them holds, else ``(None, new)``, the ``{attempt, job, since}`` to record.
+
+    - ``attempt`` known: the earliest wait among those of that attempt and those recorded for
+      ``job`` while its attempt could not be read (``attempt`` None). One of that attempt
+      holds; when the provisional one of the job is earlier, or none is there, a new wait of
+      the attempt, with the ``since`` of that provisional one, or ``since``. So a read of the
+      attempt that failed does not start the wait again once it succeeds, and a re-run, whose
+      jobs are new ones, still has a wait of its own.
+    - ``attempt`` None (not readable): the earliest wait recorded for ``job``, else the latest
+      of the run, else a new provisional wait of ``job`` at ``since``."""
+    def earliest(found):
+        return min(found, key=lambda w: w.get('since') or 0, default=None)
+    held = [w for w in waits if job is not None and w.get('job') == job]
+    if attempt is None:
+        found = earliest(held) or (waits[-1] if waits else None)
+        if found is not None:
+            return found, None
+        return None, {'attempt': None, 'job': job, 'since': since}
+    found = earliest([w for w in waits if w.get('attempt') == attempt]
+                     + [w for w in held if w.get('attempt') is None])
+    if found is not None and found.get('attempt') == attempt:
+        return found, None
+    return None, {'attempt': attempt, 'job': job,
+                  'since': (found.get('since') if found is not None else None) or since}
 
 
 class TurnJournal:
@@ -1091,41 +1123,44 @@ class TurnJournal:
                                             'since': since})
             return event['data'], True
 
+    def ci_log_waits(self, repo, number, head, run):
+        """The ``ci_log_wait`` events recorded for ``repo``, PR ``number``, ``head`` and ``run``
+        (#1055), oldest first."""
+        repo = self.repo_name(repo)
+        with self._lock:
+            self._load()
+            return [e['data'] for e in self._events
+                    if e['event'] == CI_LOG_WAIT
+                    and self.repo_name(e['data'].get('repo')) == repo
+                    and (e['data'].get('number'), e['data'].get('head'), e['data'].get('run'))
+                    == (number, head, run)]
+
     def ci_log_wait(self, repo, number, head, run, attempt=None):
         """The ``ci_log_wait`` recorded for ``repo``, PR ``number``, ``head``, ``run`` and its
         ``attempt`` (#1055), or None; with ``attempt`` None, the latest one recorded for the
         run, whatever its attempt."""
-        repo = self.repo_name(repo)
-        with self._lock:
-            self._load()
-            found = None
-            for e in self._events:
-                d = e['data']
-                if (e['event'] == CI_LOG_WAIT and self.repo_name(d.get('repo')) == repo
-                        and (d.get('number'), d.get('head'), d.get('run'))
-                        == (number, head, run)
-                        and (attempt is None or d.get('attempt') == attempt)):
-                    found = d
-            return found
+        found = [d for d in self.ci_log_waits(repo, number, head, run)
+                 if attempt is None or d.get('attempt') == attempt]
+        return found[-1] if found else None
 
-    def record_ci_log_wait(self, repo, number, head, run, attempt, since):
-        """The wait for the log of the failed step of a job of attempt ``attempt`` of run
+    def record_ci_log_wait(self, repo, number, head, run, attempt, since, job=None):
+        """The wait for the log of the failed step of job ``job`` of attempt ``attempt`` of run
         ``run`` on ``head`` of PR ``number`` of ``repo`` (#1055), recorded at its first read
-        without the log, at ``since`` on the dispatcher's clock: the one already recorded for
-        that attempt is returned as it is, never written again, so that its wait counts from
-        its first read even when other jobs of it fail later; a re-run is a new attempt, with a
-        wait of its own. An ``attempt`` that could not be read (None) is the latest one
-        recorded for the run, if any: a read that fails does not start the wait again. Raises
+        without the log, at ``since`` on the dispatcher's clock, as ``pick_ci_log_wait``
+        chooses it: the one already recorded for that attempt is returned as it is, so that its
+        wait counts from its first read even when other jobs of it fail later; a re-run is a new
+        attempt, with a wait of its own; the wait recorded for ``job`` while its attempt could
+        not be read becomes that of its attempt once read, with its ``since``. Raises
         ``JournalError`` if it cannot be written."""
         if self.read_only:
             raise JournalError(f'{self.path}: read-only journal: no wait is recorded in it')
         with self._lock:
-            found = self.ci_log_wait(repo, number, head, run, attempt)
-            if found is not None:
+            found, new = pick_ci_log_wait(self.ci_log_waits(repo, number, head, run), attempt,
+                                          job, since)
+            if new is None:
                 return found
             return self._append(CI_LOG_WAIT, {'repo': self.repo_name(repo), 'number': number,
-                                              'head': head, 'run': run, 'attempt': attempt,
-                                              'since': since})['data']
+                                              'head': head, 'run': run, **new})['data']
 
     def delegated_merges(self, day=None):
         """The merges delegated to the supervisor recorded on the UTC ``day`` (``YYYY-MM-DD``,

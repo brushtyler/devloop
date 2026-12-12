@@ -1369,7 +1369,9 @@ the colour codes:
   that a restart does not start it again, nor another job of the same attempt that fails later
   without its log. The attempt is the `run_attempt` of the failed job (`job_details`): a re-run
   from GitHub, of all the failed jobs or of only some of them, is a new attempt, with a wait of
-  its own; an attempt that cannot be read counts as the latest one of the run with a wait. The tick log
+  its own. An attempt that cannot be read counts as the wait already recorded for that job,
+  else the latest one of the run, else a provisional wait of the job, which becomes that of
+  its attempt, with the time of that first read, once the attempt is read. The tick log
   says `the log of the failed step of <jobs> is not available yet: the ci finding waits for it`.
   After the wait the PR is escalated as `ci_infrastructure`, a technical failure of the CI
   ([CI failures without the log](guide.md#ci-failures-without-the-log-of-the-failed-step)).

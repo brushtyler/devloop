@@ -2335,7 +2335,9 @@ holding the dispatcher, up to `[ci] required_timeout_minutes` (default 30) from 
 without them for that head and that attempt of the run (the `run_attempt` GitHub gives the
 failed job), also when another job of the same attempt fails later without its log; a re-run
 from GitHub, of all the failed jobs or of only some of them, is a new attempt, with a wait of
-its own. The wait is in the journal of the turns and survives a restart. As soon as every
+its own. A read of the job that cannot tell its attempt does not start the wait again, nor
+does the read that tells it later: the wait still counts from the first read without the log.
+The wait is in the journal of the turns and survives a restart. As soon as every
 failed job has its lines, the finding goes out as any other
 ([The CI finding](reference.md#the-ci-finding)).
 

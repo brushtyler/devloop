@@ -41,7 +41,7 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
 from .generated import generated_record, render_generated
 from .github import GitHubError, GitHubUncertain, LogUnreadable, infrastructure_reason, job_id
 from .i18n import ENGLISH, ITALIAN, Catalog
-from .journal import JournalError
+from .journal import JournalError, pick_ci_log_wait
 from .hoststep import format_step, render_step
 from .hoststep import latest as latest_host_step
 from .operatorstep import format_step as format_operator_step
@@ -1202,9 +1202,9 @@ class ActionsMixin:
         if not missing:
             return False
         now = self.clock()
-        attempts = dict.fromkeys((check.get('run_id'), self._run_attempt(check, job))
-                                 for check, job, _ in missing)
-        since = min(self._ci_log_started(pr, run, attempt, now) for run, attempt in attempts)
+        since = min(self._ci_log_started(pr, check.get('run_id'), self._run_attempt(check, job),
+                                         job, now)
+                    for check, job, _ in missing)
         waited, timeout = max(0, int(now - since)), self.cfg.ci.required_timeout_minutes
         names = ', '.join(str(check.get('name')) for check, _, _ in missing)
         if waited < timeout * 60:
@@ -1228,26 +1228,31 @@ class ActionsMixin:
             return None
         return attempt if isinstance(attempt, int) and attempt >= 1 else None
 
-    def _ci_log_started(self, pr, run, attempt, now):
-        """Since when the ci finding of ``pr``'s head waits for the log of a failed job of
-        attempt ``attempt`` of run ``run`` (#1055): the ``ci_log_wait`` of the journal, written
-        at the first read without the log of this attempt (``now``,
+    def _ci_log_started(self, pr, run, attempt, job, now):
+        """Since when the ci finding of ``pr``'s head waits for the log of the failed job
+        ``job`` of attempt ``attempt`` of run ``run`` (#1055): the ``ci_log_wait`` of the
+        journal, written at the first read without the log of this attempt (``now``,
         ``TurnJournal.record_ci_log_wait``). An attempt that cannot be read (None) counts as
-        the latest one with a wait recorded for the run, if any: a read that fails does not
-        start the wait again. In memory only, logged, without a journal that records it."""
+        the wait already recorded for the job, else as the latest one of the run, else as a
+        provisional wait of the job, which becomes that of its attempt, with its ``since``, once
+        the attempt is read (``pick_ci_log_wait``): a read that fails, and the one that succeeds
+        after it, do not start the wait again. In memory only, logged, without a journal that
+        records it."""
         journal = getattr(self.ledger, 'journal', None)
         if journal is not None:
             try:
                 found = journal.record_ci_log_wait(self.cfg.repo, pr.number, pr.head_sha, run,
-                                                   attempt, now)
+                                                   attempt, now, job=job)
                 return float(found.get('since') or now)
             except (JournalError, TypeError, ValueError) as exc:
                 self.log(f'  the wait for the log of run {run} is not recorded in the journal, '
                          f'only in memory: {exc}')
-        waits = self._ci_log_since.setdefault((pr.number, pr.head_sha, run), {})
-        if attempt is None and waits:
-            return waits[next(reversed(waits))]
-        return waits.setdefault(attempt, now)
+        waits = self._ci_log_since.setdefault((pr.number, pr.head_sha, run), [])
+        found, new = pick_ci_log_wait(waits, attempt, job, now)
+        if new is not None:
+            waits.append(new)
+            found = new
+        return float(found.get('since') or now)
 
     def _escalate_ci_log_missing(self, pr, details, missing, timeout):
         """Escalate ``pr``, whose failed jobs ``missing`` (``(check, job, failed_step)``) still
