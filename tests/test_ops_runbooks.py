@@ -1,12 +1,10 @@
-"""ops/ (issue #402): guide, scripts and declarative files that recreate devloop's installation.
+"""The persistent instructions and the runbooks of the roles (#1030, split from tests/test_ops.py,
+#977): install_role_instructions of ops/lib.sh (#949), the block of the role in the files of
+instructions of the CLIs with the hook after a compaction, and the runbooks of the roles (#531)
+with the documents and the sections of ops/host/migrate.md that cite them.
 
-The scripts run here only with ``--dry-run`` and on temporary directories: a ``PATH`` of shims
-records any command that would change the host (``sudo``, ``apt-get``, ``useradd``, …), and the
-tests check that none ran.
-
-The module is being split by topic into ``tests/test_ops_<topic>.py`` (#977): the shared
-constants, functions and ``OpsTestCase`` are in ``tests/helpers/ops.py``, and
-``tests/test_ops_inventory.py`` checks that no test method is lost or added on the way.
+The shared constants and functions are in ``tests/helpers/ops.py``, and
+``tests/test_ops_inventory.py`` checks that no test method of ``ops/`` is lost or added.
 """
 import json
 import os

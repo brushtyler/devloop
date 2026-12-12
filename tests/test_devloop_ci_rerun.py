@@ -162,13 +162,13 @@ class RerunTests(unittest.TestCase):
                             for line in self.lines))
 
     def test_a_test_ops_failure_is_pertinent_to_ops_and_the_runbooks(self):
-        # #615: with this repository's project file, tests/test_ops.py checks ops/ and the
-        # runbooks of the roles, so its failure on a PR that changes them is a round at once,
+        # #615: with this repository's project file, tests/test_ops*.py check ops/ and the
+        # runbooks of the roles, so a failure of one on a PR that changes them is a round at once,
         # without a re-run.
         for path in ('ops/host/check-host.sh', 'docs/devloop/roles/supervisor.md'):
             with self.subTest(path=path):
                 gh = CIGH()
-                gh.logs[(RUN, 1)] = suite_log('test_ops')
+                gh.logs[(RUN, 1)] = suite_log('test_ops_runbooks')
                 ws = FakeWS()
                 ws.diff = [{'path': path, 'links': []}]
                 d = self.make(gh, ws)
@@ -177,13 +177,13 @@ class RerunTests(unittest.TestCase):
                 self.assertEqual(self.reruns(), [])
                 self.assertEqual(len(self.reviews()), 1)
                 self.assertEqual(self.gh.labels[100], {'agent:changes'})
-                self.assertTrue(any('pertinent to the PR: test_ops.py' in line
+                self.assertTrue(any('pertinent to the PR: test_ops_runbooks.py' in line
                                     for line in self.lines))
         # Elsewhere in docs/ the failure is still unrelated: one re-run, no round.
         ws = FakeWS()
         ws.diff = [{'path': 'docs/devloop/guide.md', 'links': []}]
         gh = CIGH()
-        gh.logs[(RUN, 1)] = suite_log('test_ops')
+        gh.logs[(RUN, 1)] = suite_log('test_ops_runbooks')
         d = self.make(gh, ws)
         self.assertEqual(self.step(d), ['ci_failed'])
         self.assertEqual(self.gh.reruns, [RUN])

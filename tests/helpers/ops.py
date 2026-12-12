@@ -1,6 +1,6 @@
 """The shared part of the tests of ``ops/`` (#977, #1017): the constants, the functions and the
 base classes ``OpsTestCase``, ``DevloopCommandCase`` (#1022) and ``CheckHostCase`` (#1024) that
-``tests/test_ops.py`` and the modules ``tests/test_ops_<topic>.py`` split from it import.
+the modules ``tests/test_ops_<topic>.py`` split from ``tests/test_ops.py`` import.
 
 The scripts run in those tests only with ``--dry-run`` and on temporary directories: a ``PATH``
 of shims records any command that would change the host (``sudo``, ``apt-get``, ``useradd``, …),
