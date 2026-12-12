@@ -9,6 +9,13 @@
 # legge come suo utente il flusso degli eventi che devloop run scrive, con un'ACL di sola lettura.
 # Come root: solo start, stop, restart e status del servizio.
 # Nessun comando scrive sull'overlay di devloop (config.local.toml) né apre una shell.
+#
+# L'utente devloop (#1050), per gli avvisi di devloop notify con [notify] backend = "mailbox":
+# come root solo mailbox.sh della copia di root del supervisore con send --to operator, senza
+# altri argomenti (il testo da stdin; mai --file né --params). Il messaggio lo pubblica root, e
+# mailbox.sh, che riconosce devloop dietro sudo (SUDO_USER), gli ammette quel comando e nessun
+# altro: devloop non ha permessi sulla casella, e non legge, non riscrive, non sposta e non
+# cancella nessun messaggio, nemmeno i suoi.
 
 Defaults>@DEVLOOP_USER@ always_set_home, secure_path="@DEVLOOP_PATH@"
 
@@ -26,3 +33,6 @@ Defaults>@DEVLOOP_USER@ always_set_home, secure_path="@DEVLOOP_PATH@"
     /usr/bin/systemctl stop @SERVICE_NAME@, \
     /usr/bin/systemctl restart @SERVICE_NAME@, \
     /usr/bin/systemctl status @SERVICE_NAME@ *
+
+@DEVLOOP_USER@ ALL=(root) NOPASSWD: \
+    /usr/bin/bash @SUPERVISOR_OPS_DIR@/host/mailbox.sh send --to operator

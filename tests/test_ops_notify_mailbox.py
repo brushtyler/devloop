@@ -1,10 +1,11 @@
 """The mailbox channel of ``devloop notify`` on the host (#1050): ``ops/host/mailbox.sh`` with
-devloop's user as a sender of ``to-operator/`` alone, the end-to-end write of the envelope with
-the script, and the watchdog of the roles with a single delivery, its fallback and Telegram as
-before.
+devloop's user as a sender of ``to-operator/`` alone, through the rule of sudo of
+``ops/host/sudoers-supervisor`` and without permissions of its own on the mailbox, the end-to-end
+write of the envelope with the script, and the watchdog of the roles with a single delivery, its
+fallback and Telegram as before.
 
-Not part of the split of ``tests/test_ops.py`` (``NOT_SPLIT`` of tests/test_ops_inventory.py): its
-tests are new. It reuses the helpers of ``MailboxTests`` (tests/test_ops_mailbox.py) and of
+Not part of the split of the tests of ``ops/`` (#977, ``NOT_SPLIT`` of
+tests/test_ops_inventory.py): its tests are new. It reuses the helpers of ``MailboxTests`` (tests/test_ops_mailbox.py) and of
 ``RoleWatchdogTests`` (tests/test_ops_watchdog.py) by assignment, never by inheritance, so that
 their tests do not run twice. The scripts run as the user of the tests on temporary
 directories, with the shims of ``OpsTestCase`` (tests/helpers/ops.py).
@@ -12,14 +13,15 @@ directories, with the shims of ``OpsTestCase`` (tests/helpers/ops.py).
 import os
 import shlex
 import stat
+import subprocess
 import unittest
 import unittest.mock
 
 import test_ops_mailbox
 import test_ops_watchdog
 from devloop import config, notify
-from helpers.ops import (FAKE_AGENT, FAKE_COORDINATOR, FAKE_DEVLOOP, FAKE_SUPERVISOR, ME, OPS,
-                         OpsTestCase)
+from helpers.ops import (BASH, FAKE_AGENT, FAKE_COORDINATOR, FAKE_DEVLOOP, FAKE_SUPERVISOR, ME,
+                         OPS, OpsTestCase)
 
 # The classes whose helpers the tests reuse: removed from the module at its end, so that the
 # loader does not run their tests here too.
@@ -29,7 +31,9 @@ WATCHDOG = test_ops_watchdog.RoleWatchdogTests
 
 class MailboxSenderTests(OpsTestCase):
     """ops/host/mailbox.sh with devloop's user of the project (#1050): only ``send --to
-    operator``, with the only permissions of its ACLs."""
+    operator``, as root through the rule of ops/host/sudoers-supervisor (here a fake ``id`` that
+    shows root, with ``SUDO_USER`` naming devloop's user, as sudo sets it); without sudo,
+    nothing, and no permission of its own on the mailbox."""
 
     NAME = MAILBOX.NAME
     BOXES = MAILBOX.BOXES
@@ -54,45 +58,47 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.params_file = self.params(SUPERVISOR_USER=FAKE_SUPERVISOR,
                                        DEVLOOP_USER=FAKE_DEVLOOP)
 
-    def only_write_to_operator(self):
-        """The ACLs of devloop's user on the mailbox (rest_devloop_acls of ops/lib.sh): --x on
-        COORDINATION_DIR and -wx on to-operator/, given here to the owner of the temporary
-        mailbox. Returns the function that gives the modes of the mailbox back, which the end of
-        the test calls too."""
-        operator = self.box / 'to-operator'
-        modes = ((self.box, 0o100), (operator, 0o300))
-
-        def restore():
-            for path, _ in reversed(modes):
-                path.chmod(0o3770 if path == self.box else 0o2770)
-        self.addCleanup(restore)
-        for path, mode in modes:
-            path.chmod(mode)
-        return restore
+    def as_devloop(self, *args, text=None):
+        """mailbox.sh ARGS as root behind sudo, called by devloop's user: what the rule of
+        ops/host/sudoers-supervisor runs (SUDO_USER is the user that called sudo)."""
+        self.whoami.write_text('0 root\n')
+        return subprocess.run(
+            [BASH, str(OPS / 'host/mailbox.sh'), '--params', str(self.params_file), *args],
+            capture_output=True, text=True, env=dict(self.env(), SUDO_USER=FAKE_DEVLOOP),
+            input=text or '', timeout=120)
 
     def test_devloop_only_sends_to_to_operator(self):
         message = self.write('to-operator', '20261127T090000Z-a1b2c3.txt',
                              'Da: supervisore, progetto brushtyler/devloop\n\nuna scelta\n')
         other = self.write('to-supervisor', '20261127T091000Z-d4e5f6.txt', 'del ruolo\n')
-        restore = self.only_write_to_operator()
-        done = self.mailbox(FAKE_DEVLOOP, 'send', '--to', 'operator',
-                            text='devloop-notice: 1\nevent: activation\n\nil servizio è giù\n')
+        done = self.as_devloop('send', '--to', 'operator',
+                               text='devloop-notice: 1\nevent: activation\n\nil servizio è giù\n')
         self.assertEqual(done.returncode, 0, done.stderr)
         sent = done.stdout.strip()
         self.assertRegex(sent, self.NAME)
-        refused = (('send', '--to', 'supervisor'), ('list',), ('list', '--box', 'operator'),
-                   ('list', '--box', 'supervisor'), ('show', message.name),
-                   ('show', '--box', 'operator', message.name), ('done', message.name),
-                   ('done', '--box', 'supervisor', other.name), ('read',), ('prune',))
+        # Behind sudo: every other command, every other mailbox and --file (which, as root,
+        # would read any file) refused.
+        refused = (('send', '--to', 'supervisor'), ('send', '--to', 'operator', '--file',
+                                                    str(message)),
+                   ('list',), ('list', '--box', 'operator'), ('list', '--box', 'supervisor'),
+                   ('show', message.name), ('show', '--box', 'operator', message.name),
+                   ('done', message.name), ('done', '--box', 'supervisor', other.name),
+                   ('read',), ('prune',))
         for args in refused:
             with self.subTest(args=args):
-                done = self.mailbox(FAKE_DEVLOOP, *args, text='x\n')
+                done = self.as_devloop(*args, text='x\n')
                 self.assertEqual(done.returncode, 1)
                 self.assertIn("l'utente di devloop scrive solo in to-operator/, con send --to "
-                              'operator', done.stderr)
+                              'operator e il testo da stdin', done.stderr)
                 self.assertNotIn('una scelta', done.stdout)
                 self.assertNotIn('del ruolo', done.stdout)
-        restore()
+        # Without sudo, as its own user, it has no permission on the mailbox: nothing at all.
+        for args in (('send', '--to', 'operator'), *refused):
+            with self.subTest(args=args, sudo=False):
+                done = self.mailbox(FAKE_DEVLOOP, *args, text='x\n')
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("l'utente di devloop esegue mailbox.sh solo con sudo, come root",
+                              done.stderr)
         published = self.box / 'to-operator' / sent
         self.assertEqual(published.read_text(),
                          'Da: devloop (devloop notify), progetto brushtyler/devloop\n\n'
@@ -108,6 +114,51 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.assertEqual(done.returncode, 1)
         self.assertIn('va eseguito come', done.stderr)
 
+    def test_devloop_has_no_permission_on_the_messages(self):
+        # The ACLs of devloop's user on the mailbox (rest_devloop_acls of ops/lib.sh) are the
+        # traversal of COORDINATION_DIR and of rest/, and nothing on to-operator/: there it is one
+        # of the others of a directory 2770 of root, with messages 640 of root. Its own message,
+        # published as root, it cannot read, rewrite, rename nor remove, as no other; nor write a
+        # file of its own there, around the script.
+        done = subprocess.run(
+            [BASH, '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; '
+                         f'COORDINATION_DIR={shlex.quote(str(self.box))}; rest_devloop_acls'],
+            capture_output=True, text=True, env=self.env(), timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [f'{self.box} --x', f'{self.box}/rest --x'])
+        sent = self.as_devloop('send', '--to', 'operator', text='un avviso\n').stdout.strip()
+        published = self.box / 'to-operator' / sent
+        self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((self.box / 'to-operator').stat().st_mode), 0o2770)
+        # Its permissions, given here to the owner of the temporary mailbox: --x on
+        # COORDINATION_DIR (the ACL), those of the others (---) on to-operator/ and the message.
+        modes = ((self.box, 0o100), (self.box / 'to-operator', 0o000), (published, 0o000))
+
+        def restore():
+            self.box.chmod(0o3770)
+            (self.box / 'to-operator').chmod(0o2770)
+            published.chmod(0o640)
+        self.addCleanup(restore)
+        for path, mode in reversed(modes):
+            path.chmod(mode)
+        operations = {
+            'read': lambda: published.read_text(),
+            'rewrite': lambda: published.write_text('altro\n'),
+            'rename': lambda: published.rename(published.with_name('x.txt')),
+            'move to done/': lambda: published.rename(self.box / 'to-operator/done' / sent),
+            'remove': lambda: published.unlink(),
+            'write a file': lambda: (self.box / 'to-operator/mio.txt').write_text('x\n'),
+        }
+        for name, operation in operations.items():
+            with self.subTest(operation=name):
+                with self.assertRaises(PermissionError):
+                    operation()
+        restore()
+        self.assertEqual(published.read_text(),
+                         'Da: devloop (devloop notify), progetto brushtyler/devloop\n\n'
+                         'un avviso\n')
+        self.assertEqual([p.name for p in self.messages('to-operator')], [sent])
+
     def test_the_roles_keep_their_rules(self):
         # The supervisor and root write in to-operator/ as before, with their own permissions.
         for who in ('supervisor', 'root'):
@@ -117,9 +168,10 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.assertEqual(len(self.messages('to-operator')), 2)
 
     def test_devloop_notify_writes_its_envelope_with_the_script(self):
-        # End to end: [notify] backend = "mailbox" runs mailbox.sh of a copy of ops/ as
-        # devloop's user, which publishes the envelope in to-operator/; the key and the interval
-        # stay those of every backend.
+        # End to end: [notify] backend = "mailbox" runs mailbox.sh of a copy of ops/ as root
+        # through sudo, with the exact command of the rule of sudoers-supervisor and the
+        # parameters of the copy, which publishes the envelope in to-operator/; the key and the
+        # interval stay those of every backend.
         copy = self.tmp / 'copy'
         (copy / 'host').mkdir(parents=True)
         for name in ('lib.sh', 'host/mailbox.sh'):
@@ -129,8 +181,15 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         (copy / 'params.env').chmod(0o644)
         for path in (copy, copy / 'host'):
             path.chmod(0o755)
+        # The fake sudo: only the command of the rule; it runs it as root (the fake id), with
+        # SUDO_USER, as the real one does.
+        record = self.tmp / 'sudo-calls'
+        self.shim('sudo', f'''printf '%s\\n' "$*" >> {shlex.quote(str(record))}
+[ $# -eq 7 ] && [ "$1" = -n ] && [ "$2" = -- ] && [ "$3" = /usr/bin/bash ] \\
+    && [ "$5" = send ] && [ "$6" = --to ] && [ "$7" = operator ] || exit 1
+echo '0 root' > {shlex.quote(str(self.whoami))}
+exec env SUDO_USER={shlex.quote(FAKE_DEVLOOP)} {shlex.quote(BASH)} "$4" send --to operator''')
         self.whoami.write_text(f'1000 {FAKE_DEVLOOP}\n')
-        restore = self.only_write_to_operator()
         policy = config.parse_notify({'backend': 'mailbox',
                                       'mailbox': str(copy / 'host/mailbox.sh')})
         state = self.tmp / 'state'
@@ -150,7 +209,8 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
             self.assertEqual(notifier.notify('token = ghp_' + 'a' * 36, key='other'),
                              notify.FAILED)
         self.assertIn('niente pubblicato', lines[-1])
-        restore()
+        self.assertEqual(record.read_text().splitlines(),
+                         [f'-n -- /usr/bin/bash {copy}/host/mailbox.sh send --to operator'] * 2)
         published = self.messages('to-operator')
         self.assertEqual(len(published), 1)
         self.assertEqual(published[0].stat().st_uid, os.geteuid())
@@ -275,6 +335,33 @@ class WatchdogMailboxTests(OpsTestCase):
         self.assertEqual(self.messages('alpha', 'to-operator'), [f'{text}\n'])
         self.assertIn('scrittura diretta di ripiego', done.stdout)
 
+    def test_with_the_mailbox_backend_left_and_an_overlay_not_read_the_notice_is_written(self):
+        # The watchdog left the notice to devloop notify, and the overlay does not say "mailbox"
+        # any more: a TOML that does not parse (devloop notify, which cannot read it either, has
+        # no channel), or Telegram, which does not write in to-operator/. devloop notify runs
+        # with --require-channel, and, whatever its exit code, the fallback writes the notice in
+        # to-operator/, once for that notice.
+        for overlay in ('broken', 'telegram'):
+            for delivered in (True, False):
+                with self.subTest(overlay=overlay, delivered=delivered):
+                    name = f'p{overlay}{int(delivered)}'
+                    self.project(name)
+                    self.notify_backend(name, 'mailbox')
+                    self.beat(name, 'supervisor', 7300)
+                    self.watchdog(name)
+                    self.assertEqual(self.messages(name, 'to-operator'), [])
+                    since, text = self.operator_alarm(name)
+                    for _ in range(2):
+                        done, args = self.alarm(name, notify=overlay, delivered=delivered)
+                        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                        self.assertEqual(args[-5:], ['notify', '--require-channel', '--key',
+                                                     f'roles-stopped:{name}:{since}', text])
+                        self.assertIsNotNone(self.runuser_args)
+                        self.assertIn('scrittura diretta di ripiego', done.stdout)
+                        self.assertEqual(self.messages(name, 'to-operator'), [f'{text}\n'])
+                    self.assertEqual((self.projects[name][1] / 'operator-box').read_text(),
+                                     f'{since}\n')
+
     def test_with_telegram_the_notice_is_as_before(self):
         # With Telegram (or before the stream says the backend) the watchdog writes the notice
         # in to-operator/ itself, and devloop notify sends it on Telegram, as before: no
@@ -313,13 +400,16 @@ class MigrationGuideTests(unittest.TestCase):
                       commands)
         # The proof with the identity of the dispatcher, and the refusals of the script.
         self.assertIn('devloop --project <progetto> notify --test', commands)
+        self.assertIn('sudo -l -U <DEVLOOP_USER>', commands)
         self.assertIn('sudo -u <DEVLOOP_USER> bash <SUPERVISOR_OPS_DIR>/host/mailbox.sh list',
                       commands)
         flat = ' '.join(step.split())
         for phrase in ('maintenance start "Gli avvisi nella casella con devloop notify (#1050)"',
                        'il pin a mano', 'solo se l\'operatore l\'ha indicata',
                        'backend = "mailbox"', 'mailbox = "<SUPERVISOR_OPS_DIR>/host/mailbox.sh"',
-                       '`setfacl -m u:<DEVLOOP_USER>:-wx`', '**La prova**', '**Rollback**',
+                       '`<DEVLOOP_USER> ALL=(root) NOPASSWD:`',
+                       'nessuna ACL nuova di `DEVLOOP_USER` sulla casella',
+                       'con proprietario `root`', '**La prova**', '**Rollback**',
                        'issues/1048#issuecomment-7630192248'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, flat)

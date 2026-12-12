@@ -3344,13 +3344,16 @@ possible, but it is not the channel of these notices.
 
 - **The access** ([decision of the
   operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7630192248), point 1).
-  devloop's user writes with the script of the mailbox, `ops/host/mailbox.sh send --to operator`
-  of the root copy of `ops/` of the supervisor (`[notify] mailbox`), and with nothing else: the
-  script admits it as a sender for that command alone, and refuses it `list`, `show`, `done`,
-  `read`, `prune` and every other box. Its only permission is an ACL `-wx` on `to-operator/`
-  (write, without listing), which `setup-supervisor.sh` installs and `check-host.sh` checks;
-  devloop never reads, moves nor removes a message. devloop runs the script only when the copy,
-  its `host/`, `lib.sh` and `params.env` are root's, not links and not writable by others.
+  devloop's user sends with the script of the mailbox, `ops/host/mailbox.sh send --to operator`
+  of the root copy of `ops/` of the supervisor (`[notify] mailbox`), and with nothing else. Its
+  only permission is one rule of sudo of `ops/host/sudoers-supervisor`, which
+  `setup-supervisor.sh` installs and `check-host.sh` checks: that exact command, as root, with
+  the text on stdin. The script, which recognizes devloop's user behind sudo, admits it for that
+  command alone, and refuses it `--file`, `list`, `show`, `done`, `read`, `prune` and every other
+  box; run without sudo, it refuses it everything. devloop's user has no permission on the
+  mailbox, no ACL on `to-operator/`, and the message is root's: it never reads, rewrites, moves
+  nor removes a message, its own included. devloop runs the script only when the copy, its
+  `host/`, `lib.sh` and `params.env` are root's, not links and not writable by others.
 - **The contract of the message.** Each notice is a versioned envelope, then its text (the
   [reference](reference.md#notify) has the format): the event (activation, resolution or
   reopening), the class (urgent or ordinary), the project and the condition (the key of the
@@ -3369,12 +3372,13 @@ possible, but it is not the channel of these notices.
   of the roles. The watchdog does not read the overlay: it learns the backend from the file
   `events/notify` that `devloop run` writes at its start, and with `mailbox` it leaves its notice
   to `devloop notify`, for a single delivery. When `devloop notify` does not deliver it (a failed
-  send, or no channel any more), the devloop command of the host runs the direct write of the
+  send, or no channel any more), or the overlay no longer says `mailbox` (another backend, or a
+  file that does not parse), the devloop command of the host runs the direct write of the
   watchdog, as the watchdog, once per notice. With Telegram, or without `[notify]`, the watchdog
   writes the notice itself, as before.
 
 The channel is set up on the host, with the loop stopped (`ops/host/migrate.md`, "Gli avvisi
-nella casella con devloop notify (#1050)"): the root copies and the ACL first, then, on the
+nella casella con devloop notify (#1050)"): the root copies and the rule of sudo first, then, on the
 word of the operator, the table `[notify]` with `backend = "mailbox"` and `mailbox` (no
 `chat_id` nor `token_file`), and `devloop notify --test` as devloop's user.
 

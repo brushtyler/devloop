@@ -1404,9 +1404,10 @@ canale. Il canale (un bot Telegram, solo in uscita, con il token in un file 600 
 [migrate.md](host/migrate.md#avvisi-alloperatore-593)). Supervisore e coordinatore inviano con
 `devloop-pinned notify`, che i loro sudoers ammettono; `check-host.sh` verifica l'unità e, con
 `[notify]`, proprietario e permessi del file del token. Con `[notify] backend = "mailbox"` (#1050)
-gli avvisi vanno invece in `to-operator/` della casella, scritti dall'utente `devloop` con
-`mailbox.sh send --to operator` della copia di root del supervisore (l'unico comando che lo
-script gli ammette, con l'ACL `-wx` su `to-operator/` che `setup-supervisor.sh` gli dà); il
+gli avvisi vanno invece in `to-operator/` della casella, mandati dall'utente `devloop` con
+`mailbox.sh send --to operator` della copia di root del supervisore, come root con l'unica
+regola di sudo che `sudoers-supervisor` gli dà per quel comando esatto (l'unico che lo script
+gli ammette); `devloop` non ha permessi sulla casella, e il messaggio pubblicato è di root; il
 watchdog dei ruoli non vi scrive più anche lui, salvo come ripiego
 ([migrate.md](host/migrate.md#gli-avvisi-nella-casella-con-devloop-notify-1050)).
 

@@ -31,7 +31,7 @@ VERIFIED_ARCH=aarch64
 OPS_STATE_DIR=.devloop
 
 # I segnaposto @NOME@ che `render` sostituisce nei file dichiarativi (unità, sudoers).
-OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX ROLE_BOOT_UID ROLE_RESTART_HOUR'
+OPS_TEMPLATE_VARS='REPO DEVLOOP_USER SUPERVISOR_USER AGENT_USER DEVLOOP_HOME AGENT_HOME DEVLOOP_CLONE STATE_DIR STATE_PATH LAUNCHER_CMD DEVLOOP_PATH AGENT_PATH SERVICE_NAME REPO_LOCK_DIR REPO_LOCK_GROUP COORDINATION_DIR WATCHDOG_USER WATCHDOG_OPS_DIR SENTINEL_USER DEVLOOP_PROJECTS_DIR DEVLOOP_COMMAND OPS_INSTANCE MAINTENANCE_TIMEOUT MAINTENANCE_ACK_TIMEOUT MAILBOX_OPS_DIR SUPERVISOR_OPS_DIR ROLES_CHECKOUT DEVLOOP_KEY_DIR TURN_HELPER TURN_MEMORY_HIGH TURN_MEMORY_MAX TURN_SWAP_MAX TURNS_MEMORY_MAX ROLE_BOOT_UID ROLE_RESTART_HOUR'
 
 # I turni nelle unità systemd temporanee (ADR 0011, #742): la slice di tutti i turni dell'host,
 # in SYSTEMD_DIR, il suo cgroup, il prefisso delle unità del progetto (devloop-turn-<istanza>-) e
@@ -2962,12 +2962,11 @@ sentinel_acls() {
 }
 
 # Le ACL di devloop sulla casella (#684): l'attraversamento di COORDINATION_DIR e di rest/, per
-# leggere per nome lo stato di riposo dei ruoli ([run] rest_dir dell'overlay); e (#1050) in
-# to-operator/ solo la scrittura, senza elencarla, per gli avvisi all'operatore di devloop notify
-# con [notify] backend = "mailbox", che mailbox.sh scrive. Nessun'altra.
+# leggere per nome lo stato di riposo dei ruoli ([run] rest_dir dell'overlay). Nessun'altra:
+# nemmeno su to-operator/, dove gli avvisi di devloop notify (#1050) li pubblica root, con la
+# regola di sudoers-supervisor per mailbox.sh send --to operator.
 rest_devloop_acls() {
     printf '%s --x\n' "$COORDINATION_DIR" "$COORDINATION_DIR/$COORDINATION_REST"
-    printf '%s -wx\n' "$COORDINATION_DIR/$COORDINATION_OPERATOR_BOX"
 }
 
 # ensure_role_watchdog WANTED: il watchdog dei ruoli (#602). Le unità template

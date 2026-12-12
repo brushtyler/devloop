@@ -21,9 +21,10 @@ does not raise.
 The channel is a small port (``Channel``: ``send(text)``), one class per backend of
 ``CHANNELS``: Telegram (``TelegramChannel``) and the mailbox (``MailboxChannel``, #1050). Both
 only send: devloop never reads the messages the bot receives, so the phone is never a channel of
-commands, and in the mailbox devloop's user only writes in ``to-operator/`` of its project, with
-the script of the mailbox (``ops/host/mailbox.sh send --to operator``), which admits it for that
-alone. The bot's token is a file of the dispatcher's user, mode 600, in its key_dir
+commands, and in the mailbox devloop's user only sends to ``to-operator/`` of its project, with
+the script of the mailbox (``ops/host/mailbox.sh send --to operator``) run as root through the
+one rule of sudo it has for that command alone: it has no permission on the mailbox, and a
+message, once published, is root's. The bot's token is a file of the dispatcher's user, mode 600, in its key_dir
 (``read_token``): never in the overlay, in a log line, in an error or in a message.
 
 A notice in the mailbox is an **envelope** (``envelope``, version ``ENVELOPE_VERSION``): the
@@ -250,13 +251,17 @@ def check_copy(script, owner=0):
 class MailboxChannel(Channel):
     """``to-operator/`` of the mailbox between the roles (#1050): the envelope of the notice,
     written by ``host/mailbox.sh send --to operator`` of the root copy of ``ops/`` of the
-    supervisor (``[notify] mailbox``), with its parameters, as devloop's user, which that script
-    admits for this alone. devloop never lists, reads, moves nor removes a message."""
+    supervisor (``[notify] mailbox``), with the parameters of that copy, as root through the only
+    rule of sudo that ``ops/host/sudoers-supervisor`` gives devloop's user: the exact command
+    ``COMMAND``, the text on stdin. The message is root's: devloop's user has no permission on the
+    mailbox, and never lists, reads, rewrites, moves nor removes a message, its own included."""
 
     ENVELOPE = True
     TIMEOUT = 60
     # The owner of the root copy (``check_copy``).
     OWNER = 0
+    # sudo, non-interactive, and the bash of the rule of sudoers-supervisor.
+    SUDO = ('sudo', '-n', '--', '/usr/bin/bash')
 
     def __init__(self, policy, run=subprocess.run, owner=None):
         self.script = Path(policy.mailbox)
@@ -265,8 +270,7 @@ class MailboxChannel(Channel):
 
     def send(self, text):
         check_copy(self.script, self.owner)
-        params = self.script.parent.parent / 'params.env'
-        command = ['bash', str(self.script), '--params', str(params), 'send', '--to', 'operator']
+        command = [*self.SUDO, str(self.script), 'send', '--to', 'operator']
         env = {'PATH': os.environ.get('PATH') or '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'}
         try:
             done = self._run(command, input=text.encode('utf-8'), stdout=subprocess.PIPE,

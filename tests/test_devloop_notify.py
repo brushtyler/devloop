@@ -465,11 +465,16 @@ class MailboxChannelTests(unittest.TestCase):
         policy = NotifyPolicy(backend='mailbox', mailbox=str(self.copy / 'host/mailbox.sh'))
         return notify.MailboxChannel(policy, run=self.run_fake, owner=os.geteuid())
 
-    def test_the_script_of_the_copy_with_its_parameters(self):
+    def test_the_script_of_the_copy_as_root_through_sudo(self):
+        # The exact command of the rule of ops/host/sudoers-supervisor: no --params, no --file,
+        # the text on stdin.
         self.channel().send('devloop-notice: 1\n\ntesto\n')
         command, kw = self.calls[0]
-        self.assertEqual(command, ['bash', str(self.copy / 'host/mailbox.sh'), '--params',
-                                   str(self.copy / 'params.env'), 'send', '--to', 'operator'])
+        self.assertEqual(command, ['sudo', '-n', '--', '/usr/bin/bash',
+                                   str(self.copy / 'host/mailbox.sh'), 'send', '--to', 'operator'])
+        rule = (Path(__file__).resolve().parents[1] / 'ops/host/sudoers-supervisor').read_text()
+        self.assertIn('@DEVLOOP_USER@ ALL=(root) NOPASSWD: \\\n    /usr/bin/bash '
+                      '@SUPERVISOR_OPS_DIR@/host/mailbox.sh send --to operator\n', rule)
         self.assertEqual(kw['input'], 'devloop-notice: 1\n\ntesto\n'.encode())
         self.assertEqual(kw['timeout'], notify.MailboxChannel.TIMEOUT)
         self.assertEqual(kw['cwd'], '/')
@@ -912,7 +917,9 @@ class DocumentTests(unittest.TestCase):
         start = guide.index('## Notices to the operator')
         section = guide[start:guide.index('### Vulnerabilities: private advisories', start)]
         for phrase in ('### The mailbox channel', '`[notify] backend = "mailbox"`',
-                       '`ops/host/mailbox.sh send --to operator`', 'ACL `-wx` on `to-operator/`',
+                       '`ops/host/mailbox.sh send --to operator`',
+                       'one rule of sudo of `ops/host/sudoers-supervisor`',
+                       'no ACL on `to-operator/`, and the message is root\'s',
                        '**The contract of the message.**', 'activation, resolution and reopening',
                        'written `not available`', '`events/notify`'):
             with self.subTest(phrase=phrase):

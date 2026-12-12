@@ -437,7 +437,12 @@ class DeclarativeFileTests(unittest.TestCase):
                                    '/usr/bin/systemctl stop @SERVICE_NAME@',
                                    '/usr/bin/systemctl restart @SERVICE_NAME@',
                                    '/usr/bin/systemctl status @SERVICE_NAME@ *'])
-        self.assertEqual(len(body), 3)
+        # #1050: devloop's user, as root, only the script of the mailbox with send --to operator,
+        # with no other argument: no --file, no --params, no other mailbox.
+        self.assertEqual(' '.join(body[3].split()),
+                         '@DEVLOOP_USER@ ALL=(root) NOPASSWD: /usr/bin/bash '
+                         '@SUPERVISOR_OPS_DIR@/host/mailbox.sh send --to operator')
+        self.assertEqual(len(body), 4)
         self.assertNotIn('config.local.toml', ' '.join(body))
 
     def test_the_agent_sudoers_allows_only_the_clis_bash_and_kill(self):
@@ -709,7 +714,7 @@ class SharedFileVersionTests(OpsTestCase):
     # ops/host/<file>: its version and the sha256 of its content at that version.
     VERSIONS = {
         'devloop-command':
-            (5, '383234145897b148549b6da3fc85f42b03aa0d1be965dd749a342af2a7c015d0'),
+            (5, 'df3421e8457ae124115e0ef7260451dd33254e114ffb2782f4a5a8b63a45bf41'),
         'devloop-maintenance@.service':
             (1, '018d9777dd1e2b0c0819c3117090d52aff52a9c5a504394358a1bc43836acd3b'),
         'devloop-maintenance@.timer':

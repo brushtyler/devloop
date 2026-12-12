@@ -443,8 +443,8 @@ else
 fi
 
 # Il canale della casella (#1050), se l'overlay ha [notify] backend = "mailbox": la chiave mailbox
-# è mailbox.sh della copia di root del supervisore. Le ACL di devloop su to-operator/ sono nel passo
-# del watchdog dei ruoli (rest_devloop_acls).
+# è mailbox.sh della copia di root del supervisore. La regola di sudo di devloop per quello script
+# è nel passo del sudoers del supervisore (sudoers-supervisor); devloop non ha ACL su to-operator/.
 step "Canale della casella degli avvisi ([notify] backend = \"mailbox\", #1050)"
 NOTIFY_MAILBOX=$([ -f "$STATE_PATH/config.local.toml" ] && python3 -I -B - "$STATE_PATH/config.local.toml" <<'EOF'
 import sys, tomllib

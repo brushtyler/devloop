@@ -392,13 +392,17 @@ class, never with its text, which may hold the URL and so the token. The keys de
 `maintenance-expired:<project>:<start>`.
 
 **The mailbox backend** (#1050, [guide](guide.md#the-mailbox-channel)). devloop's user runs
-`bash <copy>/host/mailbox.sh --params <copy>/params.env send --to operator` of the copy of
-`[notify] mailbox`, with the notice on stdin, in `/`, with a timeout of 60 seconds; before, it
+`sudo -n -- /usr/bin/bash <copy>/host/mailbox.sh send --to operator` of the copy of
+`[notify] mailbox`, the exact command of its rule in `ops/host/sudoers-supervisor` (as root;
+the script reads the `params.env` of the copy), with the notice on stdin, in `/`, with a
+timeout of 60 seconds; before, it
 checks that the copy, its `host/`, the script, `lib.sh` and `params.env` are root's, not links and
 not writable by the group or the others, and runs nothing otherwise. A refusal of the script (a
 text with a key or a token, a box it cannot write) is a failed send, with the last line of its
-error in the log. The script admits devloop's user (`DEVLOOP_USER` of its parameters) for
-`send --to operator` alone, with the ACL `-wx` on `to-operator/`. The message is the line of the
+error in the log. The script admits devloop's user (`DEVLOOP_USER` of its parameters, as
+`SUDO_USER` of root) for `send --to operator` from stdin alone, and nothing without sudo:
+devloop's user has no ACL on `to-operator/`, and the published message is root's, 640 of the
+group of the mailbox. The message is the line of the
 script (`Da: devloop (devloop notify), progetto …`), an empty line, then the **envelope**,
 version 1: one line `<name>: <value>` per metadatum, an empty line, the text (cut at 3500
 characters, without the prefix `devloop <repo>:` of Telegram):

@@ -103,7 +103,7 @@ class RoleWatchdogTests(OpsTestCase):
         """devloop-role-watchdog-notify@<name>.service (#744): the devloop command of the host,
         as root, with ``watchdog alarm`` on the state of the watchdog of ``name``, and the overlay
         of the project with ``[notify]`` when ``notify`` (``True`` or ``'telegram'``, or
-        ``'mailbox'``, #1050). Its fakes come first in its PATH: ``id -u`` says root, ``stat``
+        ``'mailbox'``, #1050, or ``'broken'``, a TOML that does not parse). Its fakes come first in its PATH: ``id -u`` says root, ``stat``
         shows the directory of the projects as root's, ``sudo`` records its arguments, runs
         nothing and exits with 0, or with 1 when not ``delivered``; ``runuser`` records its
         arguments and runs the command as the user of the tests (the watchdog), with the fakes of
@@ -161,6 +161,8 @@ exec {shlex.quote(STAT)} "$@"''',
         if notify == 'mailbox':
             overlay = ('[notify]\nbackend = "mailbox"\n'
                        'mailbox = "/nonexistent/copy/host/mailbox.sh"\n')
+        elif notify == 'broken':
+            overlay = '[notify\n'
         elif notify:
             overlay = ('[notify]\nbackend = "telegram"\nchat_id = "12345"\n'
                        'token_file = "/nonexistent/notify-token"\n')
@@ -1171,14 +1173,13 @@ exec {shlex.quote(STAT)} "$@"''',
                 self.assertEqual(acls, [[f'u:role-sentinel-{name}:--x', str(box)],
                                         [f'u:role-sentinel-{name}:-wx', f'{box}/rest'],
                                         [f'u:role-sentinel-{name}:r-x', f'{box}/to-supervisor']])
-                # devloop's user (#684, #1050): the rest of the roles, and to-operator/ to write
-                # the notices of devloop notify, without listing it.
+                # devloop's user (#684, #1050): the rest of the roles, and nothing on to-operator/,
+                # where root publishes the notices of devloop notify (sudoers-supervisor).
                 acls = [line.split()[-2:] for line in out.splitlines()
                         if 'setfacl' in line and f'u:{FAKE_DEVLOOP}-{name}:' in line
                         and 'coordination' in line]
                 self.assertEqual(acls, [[f'u:{FAKE_DEVLOOP}-{name}:--x', str(box)],
-                                        [f'u:{FAKE_DEVLOOP}-{name}:--x', f'{box}/rest'],
-                                        [f'u:{FAKE_DEVLOOP}-{name}:-wx', f'{box}/to-operator']])
+                                        [f'u:{FAKE_DEVLOOP}-{name}:--x', f'{box}/rest']])
                 self.assertIn(f'scriverebbe {self.tmp}/systemd/devloop-role-sentinel@{name}.'
                               'service.d/project.conf', out)
                 self.assertIn(f'[dry-run] systemctl enable --now devloop-role-sentinel@{name}.'

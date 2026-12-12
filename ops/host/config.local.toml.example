@@ -72,8 +72,9 @@
 # token_file = "/home/devloop/.ghapps/telegram-bot.token"
 # interval = 900
 #
-# Oppure (#1050) gli avvisi in to-operator/ della casella fra i ruoli, scritti dall'utente devloop
-# con mailbox.sh della copia di root del supervisore (SUPERVISOR_OPS_DIR), senza chat_id né
+# Oppure (#1050) gli avvisi in to-operator/ della casella fra i ruoli, mandati dall'utente devloop
+# con mailbox.sh della copia di root del supervisore (SUPERVISOR_OPS_DIR), come root con la sua
+# regola di sudoers-supervisor, senza chat_id né
 # token_file; ops/host/migrate.md, "Gli avvisi nella casella con devloop notify (#1050)":
 #   [notify]
 #   backend = "mailbox"
