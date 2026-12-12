@@ -18,8 +18,8 @@ import unittest.mock
 import test_ops_mailbox
 import test_ops_watchdog
 from devloop import config, notify
-from helpers.ops import (BASH, FAKE_AGENT, FAKE_COORDINATOR, FAKE_DEVLOOP, FAKE_SUPERVISOR, ME,
-                         OPS, OpsTestCase)
+from helpers.ops import (FAKE_AGENT, FAKE_COORDINATOR, FAKE_DEVLOOP, FAKE_SUPERVISOR, ME, OPS,
+                         OpsTestCase)
 
 # The classes whose helpers the tests reuse: removed from the module at its end, so that the
 # loader does not run their tests here too.
@@ -27,7 +27,6 @@ MAILBOX = test_ops_mailbox.MailboxTests
 WATCHDOG = test_ops_watchdog.RoleWatchdogTests
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class MailboxSenderTests(OpsTestCase):
     """ops/host/mailbox.sh with devloop's user of the project (#1050): only ``send --to
     operator``, with the only permissions of its ACLs."""
@@ -163,7 +162,6 @@ case "$1" in -u) echo "$uid" ;; -un) echo "$user" ;; *) echo "$user" ;; esac''')
         self.assertTrue(envelope.endswith('\n\nIl servizio è nello stato failed.\n'), envelope)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class WatchdogMailboxTests(OpsTestCase):
     """ops/host/role-watchdog.sh and ``watchdog alarm`` of ops/host/devloop-command with the
     mailbox channel (#1050): one delivery, the direct write as the fallback, Telegram as
