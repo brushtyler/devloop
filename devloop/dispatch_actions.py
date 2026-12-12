@@ -1189,11 +1189,12 @@ class ActionsMixin:
         lines, its log empty or not readable, as GitHub gives it while the run still has jobs
         in progress. The finding then does not go to the implementer: the action ends, and the
         next tick reads the logs again, without holding the dispatcher. The wait counts from
-        the first read without the log on this head and attempt of each run of such a job
-        (``_ci_log_started``, recorded in the journal, across the restarts too), also when
-        another job of the same attempt fails later without the log, and lasts ``[ci]
-        required_timeout_minutes``; after it the PR escalates ``ci_infrastructure``
-        (``_escalate_ci_log_missing``)."""
+        the first read without the log on this head and attempt of the run of such a job (the
+        attempt the job ran in, ``_run_attempt``; ``_ci_log_started``, recorded in the journal,
+        across the restarts too), also when another job of the same attempt fails later without
+        the log, and lasts ``[ci] required_timeout_minutes``; after it the PR escalates
+        ``ci_infrastructure`` (``_escalate_ci_log_missing``). A re-run from GitHub, of all the
+        failed jobs or of some of them, is a new attempt of the run, with a wait of its own."""
         missing = [(check, job_id(check.get('link')), job['failed_step'])
                    for check, job in zip(details, jobs)
                    if isinstance(job.get('failed_step'), dict)
@@ -1201,8 +1202,9 @@ class ActionsMixin:
         if not missing:
             return False
         now = self.clock()
-        since = min(self._ci_log_started(pr, run, details, now)
-                    for run in dict.fromkeys(check.get('run_id') for check, _, _ in missing))
+        attempts = dict.fromkeys((check.get('run_id'), self._run_attempt(check, job))
+                                 for check, job, _ in missing)
+        since = min(self._ci_log_started(pr, run, attempt, now) for run, attempt in attempts)
         waited, timeout = max(0, int(now - since)), self.cfg.ci.required_timeout_minutes
         names = ', '.join(str(check.get('name')) for check, _, _ in missing)
         if waited < timeout * 60:
@@ -1213,31 +1215,39 @@ class ActionsMixin:
         self._escalate_ci_log_missing(pr, details, missing, timeout)
         return True
 
-    def _ci_log_started(self, pr, run, details, now):
-        """Since when the ci finding of ``pr``'s head waits for the log of a failed job of run
-        ``run`` (#1055), one of the checks ``details``: the ``ci_log_wait`` of the journal,
-        written at the first read without the log of this attempt of the run (``now``), with
-        its failed jobs; a re-run of the failed jobs replaces them with new ones, and so has a
-        wait of its own (``TurnJournal.record_ci_log_wait``). In memory only, logged, without a
-        journal that records it."""
-        of_run = [c for c in details if c.get('run_id') == run]
-        present = {job_id(c.get('link')) for c in of_run} - {None}
-        failed = failed_jobs(of_run)
+    def _run_attempt(self, check, job):
+        """The attempt of the run of ``check`` that its failed job ``job`` ran in (#1055), as
+        ``job_details`` reads it: GitHub numbers the attempts of a run from 1, and a re-run, of
+        all its failed jobs or of some of them, is a new attempt, whose jobs are new ones. None
+        when it cannot be read (``_ci_log_started``)."""
+        try:
+            attempt = self.gh.job_details(job).get('run_attempt')
+        except (GitHubError, AttributeError) as exc:
+            self.log(f'  the attempt of run {check.get("run_id")} of the job '
+                     f'{check.get("name")} cannot be read: {exc}')
+            return None
+        return attempt if isinstance(attempt, int) and attempt >= 1 else None
+
+    def _ci_log_started(self, pr, run, attempt, now):
+        """Since when the ci finding of ``pr``'s head waits for the log of a failed job of
+        attempt ``attempt`` of run ``run`` (#1055): the ``ci_log_wait`` of the journal, written
+        at the first read without the log of this attempt (``now``,
+        ``TurnJournal.record_ci_log_wait``). An attempt that cannot be read (None) counts as
+        the latest one with a wait recorded for the run, if any: a read that fails does not
+        start the wait again. In memory only, logged, without a journal that records it."""
         journal = getattr(self.ledger, 'journal', None)
         if journal is not None:
             try:
                 found = journal.record_ci_log_wait(self.cfg.repo, pr.number, pr.head_sha, run,
-                                                   failed, present, now)
+                                                   attempt, now)
                 return float(found.get('since') or now)
             except (JournalError, TypeError, ValueError) as exc:
                 self.log(f'  the wait for the log of run {run} is not recorded in the journal, '
                          f'only in memory: {exc}')
-        key = (pr.number, pr.head_sha, run)
-        since, jobs = self._ci_log_since.get(key, (None, ()))
-        if since is None or not set(jobs) <= present:
-            since, jobs = now, failed
-            self._ci_log_since[key] = (since, jobs)
-        return since
+        waits = self._ci_log_since.setdefault((pr.number, pr.head_sha, run), {})
+        if attempt is None and waits:
+            return waits[next(reversed(waits))]
+        return waits.setdefault(attempt, now)
 
     def _escalate_ci_log_missing(self, pr, details, missing, timeout):
         """Escalate ``pr``, whose failed jobs ``missing`` (``(check, job, failed_step)``) still

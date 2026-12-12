@@ -1367,7 +1367,9 @@ the colour codes:
   required_timeout_minutes` (default 30) from the first read without the log of a failed job of
   that head and attempt of its run, recorded in the journal of the turns (`ci_log_wait`) so
   that a restart does not start it again, nor another job of the same attempt that fails later
-  without its log; a re-run of the failed jobs has new jobs, and a wait of its own. The tick log
+  without its log. The attempt is the `run_attempt` of the failed job (`job_details`): a re-run
+  from GitHub, of all the failed jobs or of only some of them, is a new attempt, with a wait of
+  its own; an attempt that cannot be read counts as the latest one of the run with a wait. The tick log
   says `the log of the failed step of <jobs> is not available yet: the ci finding waits for it`.
   After the wait the PR is escalated as `ci_infrastructure`, a technical failure of the CI
   ([CI failures without the log](guide.md#ci-failures-without-the-log-of-the-failed-step)).

@@ -338,11 +338,12 @@ same head decides what the approval is worth:
   as GitHub gives it while the run still has jobs in progress, the finding waits and the
   dispatcher reads the logs again at each tick, up to `[ci] required_timeout_minutes` from the
   first read without them. That first read is a `ci_log_wait` event of the journal of the turns
-  (repository, PR, head, run, the ids of its failed jobs and time), written once per
-  repository, PR, head and attempt of the run, so that the wait survives a restart and does not
-  start again when another job of the same attempt fails later without its log; once one of
-  its jobs is no longer among the jobs of the run (a re-run of the failed jobs), the next read
-  without the log writes a new one. After it, the PR is escalated as `ci_infrastructure`, with
+  (repository, PR, head, run, `attempt` and time), written once per repository, PR, head, run
+  and attempt, so that the wait survives a restart and does not start again when another job of
+  the same attempt fails later without its log. The `attempt` is the `run_attempt` of the
+  failed job, read with the API: a re-run from GitHub, of all the failed jobs or of some of
+  them, is a new attempt, whose first read without the log writes a new event. When it cannot
+  be read the event has `attempt: null`, and the latest event of the run counts, if any. After it, the PR is escalated as `ci_infrastructure`, with
   `cause: ci_log_missing` and the ids of the failed jobs of the head (`jobs`) in the record.
   On that escalation a `/devloop fix <request>` of the supervisor (on an escalation of its own)
   or of a trusted user is a command: its `supervision` record, `applied`, gives the PR back

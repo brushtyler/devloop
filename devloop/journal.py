@@ -89,13 +89,13 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   is never sent again, whatever its outcome, and the runs of the workflow on the head tell
   whether it took effect.
 - ``ci_log_wait``: the first read without the log of the failed step of a failed CI job of a
-  run (#1055): the ``repo``, the PR ``number``, the ``head``, the ``run`` and its failed
-  ``jobs`` at that read, with ``since``, the dispatcher's clock when it was written. It is
-  written once per repository, PR, head and attempt of the run: the ``ci`` finding of that head
-  waits for the log, read again at each tick, up to ``[ci] required_timeout_minutes`` from it,
-  across the restarts too, also when other jobs of the same attempt fail later without the log.
-  A re-run of the failed jobs replaces them with new ones, a new attempt: once one of the
-  ``jobs`` recorded is no longer among the jobs of the run, a new wait is written.
+  run (#1055): the ``repo``, the PR ``number``, the ``head``, the ``run`` and the ``attempt``
+  of the run the job ran in (GitHub's ``run_attempt``, null when it could not be read), with
+  ``since``, the dispatcher's clock when it was written. It is written once per repository,
+  PR, head, run and attempt: the ``ci`` finding of that head waits for the log, read again at
+  each tick, up to ``[ci] required_timeout_minutes`` from it, across the restarts too, also
+  when other jobs of the same attempt fail later without the log. A re-run from GitHub, of all
+  the failed jobs or of some of them, is a new attempt, with a wait of its own.
 
 With ``story_identity`` on (#363, ADR 0004, P2-3a) it also holds the stories, the unit of the
 budget:
@@ -1091,9 +1091,10 @@ class TurnJournal:
                                             'since': since})
             return event['data'], True
 
-    def ci_log_wait(self, repo, number, head, run):
-        """The latest ``ci_log_wait`` recorded for ``repo``, PR ``number``, ``head`` and
-        ``run`` (#1055), or None."""
+    def ci_log_wait(self, repo, number, head, run, attempt=None):
+        """The ``ci_log_wait`` recorded for ``repo``, PR ``number``, ``head``, ``run`` and its
+        ``attempt`` (#1055), or None; with ``attempt`` None, the latest one recorded for the
+        run, whatever its attempt."""
         repo = self.repo_name(repo)
         with self._lock:
             self._load()
@@ -1102,28 +1103,29 @@ class TurnJournal:
                 d = e['data']
                 if (e['event'] == CI_LOG_WAIT and self.repo_name(d.get('repo')) == repo
                         and (d.get('number'), d.get('head'), d.get('run'))
-                        == (number, head, run)):
+                        == (number, head, run)
+                        and (attempt is None or d.get('attempt') == attempt)):
                     found = d
             return found
 
-    def record_ci_log_wait(self, repo, number, head, run, jobs, present, since):
-        """The wait for the log of the failed step of run ``run`` on ``head`` of PR ``number``
-        of ``repo`` (#1055), recorded at its first read without the log, at ``since`` on the
-        dispatcher's clock, with ``jobs``, the ids of the failed jobs of the run then. The
-        latest one recorded for the run is returned as it is, never written again, while each
-        of its ``jobs`` is still among ``present``, the ids of the jobs of the run on the head
-        now: the same attempt, whose wait counts from its first read even when other jobs of it
-        fail later. Otherwise, a re-run of the failed jobs having replaced them with new ones (a
-        new attempt), a new wait is written. Raises ``JournalError`` if it cannot be written."""
+    def record_ci_log_wait(self, repo, number, head, run, attempt, since):
+        """The wait for the log of the failed step of a job of attempt ``attempt`` of run
+        ``run`` on ``head`` of PR ``number`` of ``repo`` (#1055), recorded at its first read
+        without the log, at ``since`` on the dispatcher's clock: the one already recorded for
+        that attempt is returned as it is, never written again, so that its wait counts from
+        its first read even when other jobs of it fail later; a re-run is a new attempt, with a
+        wait of its own. An ``attempt`` that could not be read (None) is the latest one
+        recorded for the run, if any: a read that fails does not start the wait again. Raises
+        ``JournalError`` if it cannot be written."""
         if self.read_only:
             raise JournalError(f'{self.path}: read-only journal: no wait is recorded in it')
         with self._lock:
-            found = self.ci_log_wait(repo, number, head, run)
-            if found is not None and set(found.get('jobs') or ()) <= set(present):
+            found = self.ci_log_wait(repo, number, head, run, attempt)
+            if found is not None:
                 return found
             return self._append(CI_LOG_WAIT, {'repo': self.repo_name(repo), 'number': number,
-                                              'head': head, 'run': run,
-                                              'jobs': sorted(jobs), 'since': since})['data']
+                                              'head': head, 'run': run, 'attempt': attempt,
+                                              'since': since})['data']
 
     def delegated_merges(self, day=None):
         """The merges delegated to the supervisor recorded on the UTC ``day`` (``YYYY-MM-DD``,

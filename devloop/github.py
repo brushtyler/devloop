@@ -766,10 +766,12 @@ class GitHub:
 
     def job_details(self, job_id):
         """GitHub Actions job ``job_id`` as the API reports it (#879): ``{id, status,
-        conclusion, runner_id, runner_name, steps}``, each step with its ``status`` and
-        ``conclusion``. Raises ``GitHubError`` when it cannot be read."""
+        conclusion, runner_id, runner_name, steps, run_attempt}``, each step with its ``status``
+        and ``conclusion``; ``run_attempt`` is the attempt of its run the job ran in (#1055).
+        Raises ``GitHubError`` when it cannot be read."""
         return self._json('api', f'repos/{self.repo}/actions/jobs/{int(job_id)}',
-                          '--jq', '{id, status, conclusion, runner_id, runner_name, steps}')
+                          '--jq', '{id, status, conclusion, runner_id, runner_name, steps, '
+                                  'run_attempt}')
 
     def check_annotations(self, check_id):
         """The annotations of check run ``check_id`` (#879), as ``{level, title, message}``:

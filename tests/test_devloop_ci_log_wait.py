@@ -12,10 +12,11 @@ that class close (the operator's decision on the issue).
 import dataclasses
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 from devloop.dispatch_actions import CI_LOG_MISSING, TEXTS, failed_jobs
 from devloop.dispatcher import Dispatcher
-from devloop.github import GitHubError
+from devloop.github import GitHub, GitHubError
 from devloop.journal import TurnJournal
 from devloop.ledger import Ledger
 from devloop.supervision import CI_INFRASTRUCTURE
@@ -45,7 +46,7 @@ class LogGH(InfraGH):
         super().__init__()
         self.details = [check(1),
                         check(2, conclusion=None, name='Lint', bucket='pending')]
-        self.jobs = {1: ran(), 2: ran(2)}
+        self.jobs = {1: dict(ran(), run_attempt=1), 2: dict(ran(2), run_attempt=1)}
         self.logs = {(RUN, 1): ''}
         self.log_errors = {}
 
@@ -185,7 +186,7 @@ class WaitTests(Case):
         self.assertEqual(self.gh.labels[100], {REVIEW})
         # It fails again, its log not there yet: a new wait, not the expired one.
         self.gh.details = [check(3), check(2, conclusion='success', name='Lint', bucket='pass')]
-        self.gh.jobs = {3: ran(3), 2: ran(2)}
+        self.gh.jobs = {3: dict(ran(3), run_attempt=2), 2: dict(ran(2), run_attempt=1)}
         self.gh.logs = {(RUN, 3): ''}
         self.assertEqual(self.tick(d), [('ci_failed', 100)])
         self.assertEqual(len(self.escalations(100)), 1)
@@ -210,6 +211,46 @@ class WaitTests(Case):
                 self.assertEqual(self.tick(d), [('ci_failed', 100)])
                 (record,) = self.escalations(100)
                 self.assertEqual((record['cause'], record['jobs']), (CI_LOG_MISSING, [1, 2]))
+                self.assertEqual(self.reviews(), [])
+
+    def test_a_rerun_of_a_job_that_failed_later_has_a_wait_of_its_own(self):
+        # The re-run of the only job that failed later, the first one kept: GitHub makes it a
+        # new attempt of the run, whose wait counts from its own first read without the log, in
+        # the journal and in memory alike, and across a restart.
+        for ledger in (None, Ledger(LogGH(), clock=lambda: self.now)):
+            with self.subTest(journal=ledger is not None):
+                d = self.make(ledger=ledger)
+                self.tick(d)
+                self.now += TIMEOUT - 60
+                self.gh.details = [check(1), check(2, name='Lint')]
+                self.gh.logs = {(RUN, 1): LOG, (RUN, 2): ''}
+                self.tick(d)
+                self.now += 60
+                self.tick(d)
+                self.assertEqual(len(self.escalations(100)), 1)
+                # Job 2 re-run from GitHub as job 3, of attempt 2; job 1 stays as it was.
+                self.gh.details = [check(1), check(3, conclusion=None, name='Lint',
+                                                   bucket='pending')]
+                self.assertEqual(self.tick(d), [('supervise', 100)])
+                self.gh.details = [check(1), check(3, name='Lint')]
+                self.gh.jobs = {**self.gh.jobs, 3: dict(ran(3), run_attempt=2)}
+                self.gh.logs = {(RUN, 1): LOG, (RUN, 3): ''}
+                self.now += 60
+                self.assertEqual(self.tick(d), [('ci_failed', 100)])
+                self.assertEqual(len(self.escalations(100)), 1)
+                self.assertIn('Lint', self.waited()[-1])
+                if ledger is not None:
+                    wait = ledger.journal.ci_log_wait(self.cfg.repo, 100, SHA1, RUN, 2)
+                    self.assertEqual(wait['since'], self.now)
+                    d = Dispatcher(self.cfg, self.gh, self.ws, self.runner,
+                                   log=self.logs.append, identities=Identities(self.gh),
+                                   clock=lambda: self.now, ledger=ledger)
+                self.now += TIMEOUT - 1
+                self.tick(d)
+                self.assertEqual(len(self.escalations(100)), 1)
+                self.now += 1
+                self.tick(d)
+                self.assertEqual(len(self.escalations(100)), 2)
                 self.assertEqual(self.reviews(), [])
 
     def escalated(self, cfg=AUTO):
@@ -270,8 +311,8 @@ class WaitTests(Case):
         ledger = Ledger(LogGH(), clock=lambda: self.now)
         d = self.make(ledger=ledger)
         self.tick(d)
-        wait = ledger.journal.ci_log_wait(self.cfg.repo, 100, SHA1, RUN)
-        self.assertEqual((wait['jobs'], wait['since']), ([1], NOW))
+        wait = ledger.journal.ci_log_wait(self.cfg.repo, 100, SHA1, RUN, 1)
+        self.assertEqual((wait['attempt'], wait['since']), (1, NOW))
         # A new dispatcher with the same journal: the wait counts from the first read.
         self.now += TIMEOUT
         again = Dispatcher(self.cfg, self.gh, self.ws, self.runner, log=self.logs.append,
@@ -280,38 +321,77 @@ class WaitTests(Case):
         self.assertEqual(self.tick(again), [('ci_failed', 100)])
         self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
 
+    def test_an_attempt_that_cannot_be_read_keeps_the_wait_of_the_run(self):
+        # A read of the job that fails does not start the wait again: the latest one of the
+        # run counts, in the journal and in memory alike.
+        for ledger in (None, Ledger(LogGH(), clock=lambda: self.now)):
+            with self.subTest(journal=ledger is not None):
+                d = self.make(ledger=ledger)
+                self.tick(d)
+                self.gh.jobs = {**self.gh.jobs, 1: GitHubError('gh: HTTP 502')}
+                self.now += TIMEOUT - 1
+                self.tick(d)
+                self.assertEqual(self.escalations(100), [])
+                self.assertTrue(any('the attempt of run 42 of the job' in line
+                                    for line in self.logs))
+                self.now += 1
+                self.tick(d)
+                self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
+
 
 class JournalTests(unittest.TestCase):
-    def test_one_wait_per_repository_pr_head_and_run_attempt_that_survives_a_restart(self):
+    def test_one_wait_per_repository_pr_head_run_and_attempt_that_survives_a_restart(self):
         with tempfile.TemporaryDirectory() as state:
-            wait = TurnJournal(state).record_ci_log_wait('o/r', 100, SHA1, RUN, [1], {1, 2}, NOW)
-            self.assertEqual((wait['jobs'], wait['since']), ([1], NOW))
+            wait = TurnJournal(state).record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW)
+            self.assertEqual((wait['attempt'], wait['since']), (1, NOW))
             again = TurnJournal(state)
             # Another job of the same attempt fails later: the same wait.
-            self.assertEqual(again.record_ci_log_wait('o/r', 100, SHA1, RUN, [1, 2], {1, 2},
-                                                      NOW + 60), wait)
-            for other in (('o/x', 100, SHA1, RUN), ('o/r', 101, SHA1, RUN),
-                          ('o/r', 100, 'b' * 40, RUN), ('o/r', 100, SHA1, RUN + 1)):
+            self.assertEqual(again.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 60),
+                             wait)
+            for other in (('o/x', 100, SHA1, RUN, 1), ('o/r', 101, SHA1, RUN, 1),
+                          ('o/r', 100, 'b' * 40, RUN, 1), ('o/r', 100, SHA1, RUN + 1, 1),
+                          ('o/r', 100, SHA1, RUN, 2)):
                 with self.subTest(other=other):
                     self.assertIsNone(again.ci_log_wait(*other))
 
-    def test_a_rerun_of_the_failed_jobs_is_a_new_wait(self):
+    def test_a_rerun_is_a_new_wait(self):
         with tempfile.TemporaryDirectory() as state:
             journal = TurnJournal(state)
-            journal.record_ci_log_wait('o/r', 100, SHA1, RUN, [1], {1, 2}, NOW)
-            # Job 1 re-run as job 3: a new attempt of the run, with a wait of its own.
-            wait = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, [3], {2, 3}, NOW + 60)
-            self.assertEqual((wait['jobs'], wait['since']), ([3], NOW + 60))
+            first = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW)
+            # A re-run, of all the failed jobs or of some of them: attempt 2, a wait of its own.
+            wait = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, 2, NOW + 60)
+            self.assertEqual((wait['attempt'], wait['since']), (2, NOW + 60))
+            self.assertEqual(journal.ci_log_wait('o/r', 100, SHA1, RUN, 1), first)
             self.assertEqual(journal.ci_log_wait('o/r', 100, SHA1, RUN), wait)
+
+    def test_an_attempt_not_read_is_the_latest_of_the_run(self):
+        with tempfile.TemporaryDirectory() as state:
+            journal = TurnJournal(state)
+            # Without any wait of the run, one with an unknown attempt.
+            unknown = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, None, NOW)
+            self.assertEqual((unknown['attempt'], unknown['since']), (None, NOW))
+            wait = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, 2, NOW + 60)
+            self.assertEqual(journal.record_ci_log_wait('o/r', 100, SHA1, RUN, None, NOW + 120),
+                             wait)
 
     def test_a_read_only_journal_records_nothing(self):
         with tempfile.TemporaryDirectory() as state:
             with self.assertRaises(GitHubError):
-                TurnJournal(state, read_only=True).record_ci_log_wait('o/r', 100, SHA1, RUN,
-                                                                      [1], {1}, NOW)
+                TurnJournal(state, read_only=True).record_ci_log_wait('o/r', 100, SHA1, RUN, 1,
+                                                                      NOW)
 
 
 class HelperTests(unittest.TestCase):
+    def test_the_job_is_read_with_the_attempt_of_its_run(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout='{"id": 1, "run_attempt": 2}\n',
+                                   stderr='')
+        self.assertEqual(GitHub('o/r', run=run).job_details(1), {'id': 1, 'run_attempt': 2})
+        self.assertIn('run_attempt', calls[-1][-1])
+
     def test_the_failed_jobs_of_the_checks(self):
         self.assertEqual(failed_jobs([check(3), check(1), check(2, bucket='pass'),
                                       {'name': 'status', 'bucket': 'fail', 'run_id': None,
