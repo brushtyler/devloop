@@ -1359,11 +1359,21 @@ the colour codes:
   that character (as the marker serializes it) of every job fit, with hundreds of jobs or a
   budget cut by the rest of the record, are the last ones just named, in at most 1000
   characters and a quarter of the budget. The comment stays within the size GitHub accepts.
-- **Log not readable.** The finding gives the error of `gh` (cut), with the names of the
-  parameters in place of the paths the [redaction](#host-details-in-the-published-texts) knows,
-  then `<host path>` in place of any other absolute path and `<key file>` in place of the name
-  of a key file; the tick log keeps the whole error. A failed step whose log has no line says
-  so.
+- **Log not available (#1055).** GitHub gives the log of a failed job reliably only once its
+  run is complete: read while other jobs of the run are in progress, it comes back empty, or
+  `gh` cannot read it. The finding never goes out without the lines of every failed job: the
+  `ci_failed` action ends without a finding, a round or a label changed, and the next tick reads
+  the logs again, without holding the dispatcher. The wait lasts `[ci]
+  required_timeout_minutes` (default 30) from the first read without the log of a failed job of
+  that head, recorded in the journal of the turns (`ci_log_wait`) so that a restart does not
+  start it again; a re-run of the failed jobs has new jobs, and a wait of its own. The tick log
+  says `the log of the failed step of <jobs> is not available yet: the ci finding waits for it`.
+  After the wait the PR is escalated as `ci_infrastructure`, a technical failure of the CI
+  ([CI failures without the log](guide.md#ci-failures-without-the-log-of-the-failed-step)).
+  Its comment names each job and why: no lines, or the error of `gh` (cut), with the names of
+  the parameters in place of the paths the [redaction](#host-details-in-the-published-texts)
+  knows, then `<host path>` in place of any other absolute path and `<key file>` in place of
+  the name of a key file; the tick log keeps the whole error.
 - **No job to read.** When no failed check is a GitHub Actions job (a commit status), the
   finding quotes, as before #873, the last 80 lines of the failed log of at most two runs, or
   why each cannot be read.

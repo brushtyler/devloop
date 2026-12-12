@@ -220,18 +220,22 @@ class CIFindingTests(unittest.TestCase):
         self.gh.details = details
         self.gh.logs = dict(logs or {})
         self.gh.log_errors = dict(errors or {})
-        self.lines = []
-        return Dispatcher(CFG, self.gh, FakeWS(), FakeRunner(), log=self.lines.append)
+        self.lines, self.now = [], 1_795_000_000.0
+        return Dispatcher(CFG, self.gh, FakeWS(), FakeRunner(), log=self.lines.append,
+                          clock=lambda: self.now)
 
     def test_an_unreadable_log_gives_its_reason_without_host_details(self):
+        # No ci finding without the log (#1055): after the wait, the escalation says why.
         d = self.make([check(1, 'Lint')], errors={(RUN, 1): UNREADABLE})
         d._do_ci_failed(pr(checks='fail'))
-        body, record = ci_record(self.gh)
-        detail = record['blocking_findings'][0]['detail']
-        self.assertIn('`Lint`', detail)
-        self.assertIn(f'failed to get run log: open {HOST_PATH}: permission denied', detail)
+        self.assertEqual(self.gh.comments, [])
+        self.now += CFG.ci.required_timeout_minutes * 60
+        d._do_ci_failed(pr(checks='fail'))
+        ((_, body),) = self.gh.comments
+        self.assertEqual(markdown.read_marker(body, 'notice')['class'], 'ci_infrastructure')
+        self.assertIn('`Lint`', body)
+        self.assertIn(f'failed to get run log: open {HOST_PATH}: permission denied', body)
         self.assertNotIn('/home/', body)
-        self.assertNotIn('Log not available.', detail)
         # The whole reason stays in the run.log.
         self.assertTrue(any(UNREADABLE in line for line in self.lines))
 
@@ -267,10 +271,15 @@ class CIFindingTests(unittest.TestCase):
         self.assertNotIn('\tRun tests\t', detail)
 
     def test_a_failed_step_without_lines_says_so(self):
+        # The ci finding waits for its lines (#1055): none goes out without them.
         d = self.make([check(1, 'Lint')], logs={(RUN, 1): ''})
         d._do_ci_failed(pr(checks='fail'))
-        _, record = ci_record(self.gh)
-        self.assertEqual(record['blocking_findings'][0]['detail'],
+        self.assertEqual(self.gh.comments, [])
+        self.assertTrue(any('the log of the failed step of Lint is not available yet' in line
+                            for line in self.lines))
+        # The detail of a job without lines, as the summary of the CI shows it.
+        self.assertEqual(ci_failure_detail([{'name': 'Lint', 'bucket': 'fail',
+                                             'failed_step': {'lines': []}}], CFG.language),
                          TEXTS.texts(CFG.language)('ci_job_no_lines', job='Lint'))
 
     def test_every_failed_job_has_its_lines(self):

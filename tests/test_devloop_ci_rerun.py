@@ -246,20 +246,21 @@ class RerunTests(unittest.TestCase):
         reason = ('gh run view --job 1: failed to get run log: open /tmp/gh-cli-cache/'
                   'run-log-42-1.zip: permission denied')
         gh = CIGH()
-        # The tail of the round reads the whole run, by the id of its link.
-        gh.log_errors = {(RUN, 1): reason, str(RUN): reason.replace('--job 1', '42')}
+        gh.log_errors = {(RUN, 1): reason}
         d = self.make(gh)
         self.assertEqual(self.step(d), ['ci_failed'])
         self.assertFalse(hasattr(gh, 'reruns'))
-        [round_] = self.reviews()
-        self.assertEqual(round_['source'], 'ci')
-        self.assertEqual(gh.labels[100], {'agent:changes'})
+        # No ci finding without the log of the failed step (#1055): it waits for it.
+        self.assertEqual(self.reviews(), [])
+        self.assertTrue(any('is not available yet: the ci finding waits for it' in line
+                            for line in self.lines))
         [rerun] = [line for line in self.lines if 'CI rerun:' in line]
         self.assertIn('failed job Unit Tests (Python 3.12) (run 42) cannot be read', rerun)
         self.assertIn('permission denied', rerun)
         self.assertTrue(rerun.endswith('; CI round'))
-        [tail] = [line for line in self.lines if 'failed log of run 42 cannot be read' in line]
-        self.assertIn('permission denied', tail)
+        # The reading of its failed step says why too.
+        [step] = [line for line in self.lines if 'failed log of run 42 cannot be read' in line]
+        self.assertIn('permission denied', step)
 
     def test_a_403_on_the_rerun_is_a_round_as_before_with_a_log_line(self):
         gh = CIGH()

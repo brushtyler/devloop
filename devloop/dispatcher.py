@@ -1329,6 +1329,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # the dispatcher's own push, else its commit date, read once.
         self.clock = clock
         self._ci_since = {}
+        # Since when the ci finding of a head waits for the log of a failed job (#1055), by
+        # (PR, head, job), when the journal cannot record it (``_ci_log_wait``).
+        self._ci_log_since = {}
         # Why the CI of a head is expected, by head, once read in full, and whether each
         # earlier commit of a PR had CI (#788, ``_ci_expected``).
         self._ci_evidence = {}

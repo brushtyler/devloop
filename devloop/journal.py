@@ -88,6 +88,12 @@ before it (``previous``) and its own (``sha256``), like the journal of the local
   dispatch is sent, once per repository, PR, workflow and head: with it recorded the dispatch
   is never sent again, whatever its outcome, and the runs of the workflow on the head tell
   whether it took effect.
+- ``ci_log_wait``: the first read without the log of the failed step of a failed CI job (#1055):
+  the ``repo``, the PR ``number``, the ``head``, the ``run`` and the ``job``, with ``since``,
+  the dispatcher's clock when it was written. It is written once per repository, PR, head and
+  job: the ``ci`` finding of that head waits for the log, read again at each tick, up to ``[ci]
+  required_timeout_minutes`` from it, across the restarts too. A re-run of the failed jobs has
+  new jobs, and so a wait of its own.
 
 With ``story_identity`` on (#363, ADR 0004, P2-3a) it also holds the stories, the unit of the
 budget:
@@ -182,6 +188,7 @@ AUTHORIZATION = 'supervisor_authorization'
 CONFIG = 'config'  # the configuration read at a start or a reload (ADR 0006, T1)
 AGENT_DEFAULT = 'agent_default'  # a change of a runtime default of the project (ADR 0012, P12-5)
 FINAL_CI = 'final_ci'  # the intent of a dispatch of the final part of the CI (#882)
+CI_LOG_WAIT = 'ci_log_wait'  # the first read without the log of a failed CI job (#1055)
 # An unblock of the app of the control plane (#953, ADR 0013, point 3), for its two caps.
 UNBLOCK = 'control_plane_unblock'
 CONFIG_HASHES = ('overlay', 'project', 'effective')
@@ -1081,6 +1088,36 @@ class TurnJournal:
                                             'workflow': workflow, 'head': head,
                                             'since': since})
             return event['data'], True
+
+    def ci_log_wait(self, repo, number, head, job):
+        """The ``ci_log_wait`` recorded for ``repo``, PR ``number``, ``head`` and ``job``
+        (#1055), the first one, or None."""
+        repo = self.repo_name(repo)
+        with self._lock:
+            self._load()
+            for e in self._events:
+                d = e['data']
+                if (e['event'] == CI_LOG_WAIT and self.repo_name(d.get('repo')) == repo
+                        and (d.get('number'), d.get('head'), d.get('job'))
+                        == (number, head, job)):
+                    return d
+            return None
+
+    def record_ci_log_wait(self, repo, number, head, run, job, since):
+        """Record the first read without the log of the failed step of ``job`` of run ``run``
+        on ``head`` of PR ``number`` of ``repo`` (#1055), at ``since`` on the dispatcher's
+        clock. Returns the wait recorded: one already recorded is returned as it is, never
+        written again, so that the wait counts from the first read. Raises ``JournalError`` if
+        it cannot be written."""
+        if self.read_only:
+            raise JournalError(f'{self.path}: read-only journal: no wait is recorded in it')
+        with self._lock:
+            found = self.ci_log_wait(repo, number, head, job)
+            if found is not None:
+                return found
+            return self._append(CI_LOG_WAIT, {'repo': self.repo_name(repo), 'number': number,
+                                              'head': head, 'run': run, 'job': job,
+                                              'since': since})['data']
 
     def delegated_merges(self, day=None):
         """The merges delegated to the supervisor recorded on the UTC ``day`` (``YYYY-MM-DD``,
