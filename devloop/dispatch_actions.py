@@ -29,6 +29,7 @@ from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
 from .choice import check as check_choice
 from .agentchoice import in_effect, pr_changes
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
+from .dispatch_supervision import CI_LOG_MISSING
 from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format_conflicts,
                       _format_findings, _review_failure, _start_failure, _template,
                       _trusted_comments, _worktree_config_refused, _worktree_left, cited_runs,
@@ -325,11 +326,6 @@ REVIEW_RETRY_PAUSE = 5  # seconds before the second attempt
 # The push of a step's branch that fails for a transient error of the remote (#645) is tried once
 # more, after this pause in seconds.
 PUSH_RETRY_PAUSE = 10
-# The cause, in the record of a ``ci_infrastructure`` escalation, of a CI failure whose failed
-# step had no log after the wait (#1055, ``_ci_log_wait``).
-CI_LOG_MISSING = 'ci_log_missing'
-
-
 def failed_jobs(details):
     """The ids of the failed GitHub Actions jobs among the checks ``details``
     (``check_details``), sorted (#1055): a re-run of the failed jobs has new ones."""
@@ -1193,8 +1189,9 @@ class ActionsMixin:
         lines, its log empty or not readable, as GitHub gives it while the run still has jobs
         in progress. The finding then does not go to the implementer: the action ends, and the
         next tick reads the logs again, without holding the dispatcher. The wait counts from
-        the first read without the log of each such job on this head (``_ci_log_started``,
-        recorded in the journal, across the restarts too) and lasts ``[ci]
+        the first read without the log on this head and attempt of each run of such a job
+        (``_ci_log_started``, recorded in the journal, across the restarts too), also when
+        another job of the same attempt fails later without the log, and lasts ``[ci]
         required_timeout_minutes``; after it the PR escalates ``ci_infrastructure``
         (``_escalate_ci_log_missing``)."""
         missing = [(check, job_id(check.get('link')), job['failed_step'])
@@ -1204,8 +1201,8 @@ class ActionsMixin:
         if not missing:
             return False
         now = self.clock()
-        since = min(self._ci_log_started(pr, check.get('run_id'), number, now)
-                    for check, number, _ in missing)
+        since = min(self._ci_log_started(pr, run, details, now)
+                    for run in dict.fromkeys(check.get('run_id') for check, _, _ in missing))
         waited, timeout = max(0, int(now - since)), self.cfg.ci.required_timeout_minutes
         names = ', '.join(str(check.get('name')) for check, _, _ in missing)
         if waited < timeout * 60:
@@ -1216,21 +1213,31 @@ class ActionsMixin:
         self._escalate_ci_log_missing(pr, details, missing, timeout)
         return True
 
-    def _ci_log_started(self, pr, run, job, now):
-        """Since when the ci finding of ``pr``'s head waits for the log of the failed job
-        ``job`` of run ``run`` (#1055): the ``ci_log_wait`` of the journal, written at its
-        first read without the log (``now``); in memory only, logged, without a journal that
-        records it."""
+    def _ci_log_started(self, pr, run, details, now):
+        """Since when the ci finding of ``pr``'s head waits for the log of a failed job of run
+        ``run`` (#1055), one of the checks ``details``: the ``ci_log_wait`` of the journal,
+        written at the first read without the log of this attempt of the run (``now``), with
+        its failed jobs; a re-run of the failed jobs replaces them with new ones, and so has a
+        wait of its own (``TurnJournal.record_ci_log_wait``). In memory only, logged, without a
+        journal that records it."""
+        of_run = [c for c in details if c.get('run_id') == run]
+        present = {job_id(c.get('link')) for c in of_run} - {None}
+        failed = failed_jobs(of_run)
         journal = getattr(self.ledger, 'journal', None)
         if journal is not None:
             try:
                 found = journal.record_ci_log_wait(self.cfg.repo, pr.number, pr.head_sha, run,
-                                                   job, now)
+                                                   failed, present, now)
                 return float(found.get('since') or now)
             except (JournalError, TypeError, ValueError) as exc:
-                self.log(f'  the wait for the log of the job {job} of run {run} is not '
-                         f'recorded in the journal, only in memory: {exc}')
-        return self._ci_log_since.setdefault((pr.number, pr.head_sha, job), now)
+                self.log(f'  the wait for the log of run {run} is not recorded in the journal, '
+                         f'only in memory: {exc}')
+        key = (pr.number, pr.head_sha, run)
+        since, jobs = self._ci_log_since.get(key, (None, ()))
+        if since is None or not set(jobs) <= present:
+            since, jobs = now, failed
+            self._ci_log_since[key] = (since, jobs)
+        return since
 
     def _escalate_ci_log_missing(self, pr, details, missing, timeout):
         """Escalate ``pr``, whose failed jobs ``missing`` (``(check, job, failed_step)``) still

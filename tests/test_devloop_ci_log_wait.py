@@ -19,10 +19,10 @@ from devloop.github import GitHubError
 from devloop.journal import TurnJournal
 from devloop.ledger import Ledger
 from devloop.supervision import CI_INFRASTRUCTURE
-from test_devloop import SHA1, raw_review
+from test_devloop import SHA1, fixed, raw_review
 from test_devloop_ci_infrastructure import RUN, InfraGH, check, ran
-from test_devloop_supervision import (AUTO, HUMAN, REVIEW, SUPER, Case, Identities, StepRunner,
-                                      SupWS)
+from test_devloop_supervision import (AUTO, HUMAN, REVIEW, SUPER, SUPERVISOR_LOGIN, Case,
+                                      Identities, StepRunner, SupWS)
 
 NOW = 1_795_000_000.0
 TIMEOUT = AUTO.ci.required_timeout_minutes * 60
@@ -32,6 +32,8 @@ LOG = '\n'.join(f'Unit Tests (Python 3.12)\tRun tests\t2026-12-11T10:00:0{i}.123
                                           'FAILED (failures=1)')))
 IN_PROGRESS = 'gh run view --job 1: run 42 is still in progress; logs will be available when ' \
               'it is complete'
+OPERATOR = 'brushtyler'  # a trusted user of the configuration of the tests
+FIX_REQUEST = f'Il log del passo fallito dice: {ERROR}'
 
 
 class LogGH(InfraGH):
@@ -189,12 +191,87 @@ class WaitTests(Case):
         self.assertEqual(len(self.escalations(100)), 1)
         self.assertEqual(len(self.waited()), 2)
 
+    def test_another_job_of_the_same_attempt_without_the_log_keeps_the_first_deadline(self):
+        # The operator's decision: the wait counts from the first read without the log for the
+        # same head and attempt of the run, in the journal and in memory alike.
+        for ledger in (None, Ledger(LogGH(), clock=lambda: self.now)):
+            with self.subTest(journal=ledger is not None):
+                d = self.make(ledger=ledger)
+                self.tick(d)
+                # At minute 29 the log of job 1 is there, but job 2 of the same run failed
+                # without its own.
+                self.now += TIMEOUT - 60
+                self.gh.details = [check(1), check(2, name='Lint')]
+                self.gh.logs = {(RUN, 1): LOG, (RUN, 2): ''}
+                self.tick(d)
+                self.assertEqual(self.escalations(100), [])
+                self.assertIn('Lint', self.waited()[-1])
+                self.now += 60
+                self.assertEqual(self.tick(d), [('ci_failed', 100)])
+                (record,) = self.escalations(100)
+                self.assertEqual((record['cause'], record['jobs']), (CI_LOG_MISSING, [1, 2]))
+                self.assertEqual(self.reviews(), [])
+
+    def escalated(self, cfg=AUTO):
+        """A dispatcher whose PR #100 escalated, the log of its failed step missing."""
+        d = self.make(cfg)
+        self.tick(d)
+        self.now += TIMEOUT
+        self.tick(d)
+        self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
+        self.runner.outputs = [dict(fixed(), responses=[])]
+        self.ws.commit_tree = lambda path, commit: 'e' * 40  # the ledger binds the tested tree
+        return d
+
+    def assert_fixed_with_the_log(self, d, by):
+        """The fix asked with the log by ``by`` is applied on the escalation, and the next tick
+        runs it with the log in its prompt, before any review."""
+        (decision,) = self.decisions(100)
+        self.assertEqual({k: decision[k] for k in ('command', 'by', 'outcome', 'reason')},
+                         {'command': 'fix', 'by': by, 'outcome': 'applied',
+                          'reason': FIX_REQUEST})
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        self.assertIn(ERROR, self.runner.calls[-1][3])
+        (fix,) = self.gh.records(100, 'fix')
+        self.assertEqual(fix['requests'], [{'comment': decision['comment'], 'by': by,
+                                            'request': FIX_REQUEST}])
+        self.assertEqual(self.reviews(), [])  # no round
+
+    def test_a_fix_with_the_log_of_the_supervisor_unblocks_it(self):
+        d = self.escalated()
+        self.assertEqual(self.gh.labels[100], {SUPER})
+        self.gh.command(100, '/devloop fix ' + FIX_REQUEST)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assert_fixed_with_the_log(d, SUPERVISOR_LOGIN)
+
+    def test_a_fix_with_the_log_of_a_trusted_user_unblocks_it_without_the_supervisor(self):
+        d = self.escalated(dataclasses.replace(AUTO, supervisor=None))
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        self.gh.command(100, '/devloop fix ' + FIX_REQUEST, login=OPERATOR)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assert_fixed_with_the_log(d, OPERATOR)
+
+    def test_a_fix_without_the_request_is_answered_as_not_in_its_form(self):
+        d = self.escalated()
+        self.gh.command(100, '/devloop fix')
+        self.assertEqual(self.tick(d), [('command_malformed', 100)])
+        self.assertEqual(self.decisions(100), [])
+        self.assertEqual(self.gh.labels[100], {SUPER})
+
+    def test_a_fix_of_anyone_else_is_ignored(self):
+        d = self.escalated()
+        self.gh.command(100, '/devloop fix ' + FIX_REQUEST, login='mallory')
+        self.assertEqual(self.tick(d), [])
+        self.assertEqual(self.decisions(100), [])
+        self.assertEqual(self.gh.labels[100], {SUPER})
+
     def test_the_wait_survives_a_restart(self):
         ledger = Ledger(LogGH(), clock=lambda: self.now)
         d = self.make(ledger=ledger)
         self.tick(d)
-        wait = ledger.journal.ci_log_wait(self.cfg.repo, 100, SHA1, 1)
-        self.assertEqual((wait['run'], wait['since']), (RUN, NOW))
+        wait = ledger.journal.ci_log_wait(self.cfg.repo, 100, SHA1, RUN)
+        self.assertEqual((wait['jobs'], wait['since']), ([1], NOW))
         # A new dispatcher with the same journal: the wait counts from the first read.
         self.now += TIMEOUT
         again = Dispatcher(self.cfg, self.gh, self.ws, self.runner, log=self.logs.append,
@@ -205,22 +282,33 @@ class WaitTests(Case):
 
 
 class JournalTests(unittest.TestCase):
-    def test_one_wait_per_repository_pr_head_and_job_that_survives_a_restart(self):
+    def test_one_wait_per_repository_pr_head_and_run_attempt_that_survives_a_restart(self):
         with tempfile.TemporaryDirectory() as state:
-            wait = TurnJournal(state).record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW)
-            self.assertEqual(wait['since'], NOW)
+            wait = TurnJournal(state).record_ci_log_wait('o/r', 100, SHA1, RUN, [1], {1, 2}, NOW)
+            self.assertEqual((wait['jobs'], wait['since']), ([1], NOW))
             again = TurnJournal(state)
-            self.assertEqual(again.record_ci_log_wait('o/r', 100, SHA1, RUN, 1, NOW + 60), wait)
-            for other in (('o/x', 100, SHA1, 1), ('o/r', 101, SHA1, 1),
-                          ('o/r', 100, 'b' * 40, 1), ('o/r', 100, SHA1, 2)):
+            # Another job of the same attempt fails later: the same wait.
+            self.assertEqual(again.record_ci_log_wait('o/r', 100, SHA1, RUN, [1, 2], {1, 2},
+                                                      NOW + 60), wait)
+            for other in (('o/x', 100, SHA1, RUN), ('o/r', 101, SHA1, RUN),
+                          ('o/r', 100, 'b' * 40, RUN), ('o/r', 100, SHA1, RUN + 1)):
                 with self.subTest(other=other):
                     self.assertIsNone(again.ci_log_wait(*other))
+
+    def test_a_rerun_of_the_failed_jobs_is_a_new_wait(self):
+        with tempfile.TemporaryDirectory() as state:
+            journal = TurnJournal(state)
+            journal.record_ci_log_wait('o/r', 100, SHA1, RUN, [1], {1, 2}, NOW)
+            # Job 1 re-run as job 3: a new attempt of the run, with a wait of its own.
+            wait = journal.record_ci_log_wait('o/r', 100, SHA1, RUN, [3], {2, 3}, NOW + 60)
+            self.assertEqual((wait['jobs'], wait['since']), ([3], NOW + 60))
+            self.assertEqual(journal.ci_log_wait('o/r', 100, SHA1, RUN), wait)
 
     def test_a_read_only_journal_records_nothing(self):
         with tempfile.TemporaryDirectory() as state:
             with self.assertRaises(GitHubError):
-                TurnJournal(state, read_only=True).record_ci_log_wait('o/r', 100, SHA1, RUN, 1,
-                                                                      NOW)
+                TurnJournal(state, read_only=True).record_ci_log_wait('o/r', 100, SHA1, RUN,
+                                                                      [1], {1}, NOW)
 
 
 class HelperTests(unittest.TestCase):

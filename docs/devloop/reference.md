@@ -1365,8 +1365,9 @@ the colour codes:
   `ci_failed` action ends without a finding, a round or a label changed, and the next tick reads
   the logs again, without holding the dispatcher. The wait lasts `[ci]
   required_timeout_minutes` (default 30) from the first read without the log of a failed job of
-  that head, recorded in the journal of the turns (`ci_log_wait`) so that a restart does not
-  start it again; a re-run of the failed jobs has new jobs, and a wait of its own. The tick log
+  that head and attempt of its run, recorded in the journal of the turns (`ci_log_wait`) so
+  that a restart does not start it again, nor another job of the same attempt that fails later
+  without its log; a re-run of the failed jobs has new jobs, and a wait of its own. The tick log
   says `the log of the failed step of <jobs> is not available yet: the ci finding waits for it`.
   After the wait the PR is escalated as `ci_infrastructure`, a technical failure of the CI
   ([CI failures without the log](guide.md#ci-failures-without-the-log-of-the-failed-step)).

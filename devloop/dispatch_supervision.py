@@ -41,7 +41,8 @@ from .review import INTEGRITY
 from .review import (FINDING_COMMAND, current_round, current_verdict, finding_commands,
                      finding_state, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED,
-                          CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS, DECIDE, DESIGN_LABEL,
+                          CI_INFRASTRUCTURE, CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS,
+                          DECIDE, DESIGN_LABEL,
                           FIX_UNBLOCK, RECHECK, control_plane_command, linked_runs,
                           red_on_base_unproven, run_linked,
                           ESCALATE, FINDING, GRANT_BUDGET, GRANT_ROUND, ISSUE_STEPS,
@@ -63,6 +64,10 @@ RELABELED = (GRANT_ROUND, DECIDE, ACCEPT_DEFAULTS, RETRY)
 # the control plane links, and the conclusions of a run that failed (#954, ``_red_on_base``).
 _LINKED_RUNS = 3
 _RED_RUN = ('failure', 'timed_out', 'startup_failure')
+# The cause, in the record of a ``ci_infrastructure`` escalation, of a CI failure whose failed
+# step had no log after the wait (#1055, ``_ci_log_wait``): a ``FIX_COMMAND`` with the log, of
+# the supervisor or of a trusted user, unblocks it too (``_log_fix``).
+CI_LOG_MISSING = 'ci_log_missing'
 
 
 # Hold and release a merge in ``auto`` mode (#172): the first line of a comment, after the
@@ -1439,7 +1444,13 @@ class SupervisionMixin:
         escalation to the operator are commands to apply (``_control_plane_unblock``), after a
         trusted user's still waiting; on an escalation to the supervisor, without the reason, or
         any other of its commands, its ``/devloop push``, ``workflow`` and ``commit`` included
-        (``control_plane_command``), is only answered with the reason."""
+        (``control_plane_command``), is only answered with the reason.
+
+        On the ``ci_infrastructure`` escalation of a CI failure without the log (#1055,
+        ``_log_missing``) a ``FIX_COMMAND`` of the supervisor's identity or of a trusted user is
+        a command too (``FIX_UNBLOCK``, applied by ``_log_fix``), with the rules above of who
+        may write a command on each escalation; on any other escalation it stays what it always
+        was, read only once the PR is back in review (``_fix_requests``)."""
         if operator:
             start, anchor = self._operator_anchor(comments)
             latest = anchor['record']
@@ -1459,6 +1470,7 @@ class SupervisionMixin:
         found = refused = supervised = unblock = None
         t, lb = self._texts(), self.cfg.labels
         plane = self._control_plane_login()
+        log_missing = self._log_missing(anchor)
         for comment in comments[start + 1:]:
             body = comment.get('body') or ''
             login = (comment.get('author') or {}).get('login')
@@ -1473,6 +1485,13 @@ class SupervisionMixin:
                 # resume`` (#954, ADR 0013, point 3.2), its fix and recheck (#976), or one out of
                 # its perimeter (#953, point 3.4), answered with the reason below, never applied.
                 parsed = control_plane_command(body)
+            if (parsed is None and log_missing and not carries_record(body)
+                    and self._may_hold(login)):
+                # A fix with the log, of the supervisor or of a trusted user, on the escalation
+                # of a CI failure without the log (#1055, ``_log_fix``); one without the request
+                # is answered as not in its form (#899, ``_malformed_commands``).
+                request = fix_command(body)
+                parsed = (FIX_UNBLOCK, request) if request else None
             if parsed is None:
                 continue
             ident = comment.get('id')
@@ -1566,6 +1585,40 @@ class SupervisionMixin:
                 continue
             found = item
         return found or supervised or unblock or refused
+
+    @staticmethod
+    def _log_missing(anchor):
+        """Whether ``anchor`` (``{kind, record}``, ``_supervisor_view``) is the dispatcher's
+        ``ci_infrastructure`` escalation of a CI failure whose failed step had no log after the
+        wait (#1055, ``cause`` ``ci_log_missing``)."""
+        record = anchor.get('record') or {}
+        return (anchor.get('kind') == 'notice' and record.get('event') == 'escalation'
+                and record.get('class') == CI_INFRASTRUCTURE
+                and record.get('cause') == CI_LOG_MISSING)
+
+    def _log_fix(self, target, number, labels, comments, command, trace, fresh, refuse):
+        """Apply the ``FIX_COMMAND`` with the log of the supervisor or of a trusted user on the
+        ``ci_infrastructure`` escalation of a CI failure without the log of PR ``target``
+        (#1055, the operator's decision on the issue: a technical unblock of that class), read
+        by ``_supervisor_view``, or answer with ``refuse(why)`` why it does not apply. As for the
+        fix of the app of the control plane (``_control_plane_unblock``), one fix asked with
+        ``FIX_COMMAND`` per head: the PR goes back to the label of its step (``agent:review`` or
+        ``agent:changes``), and the command, of an identity that may ask for a fix
+        (``_may_hold``), counts as any ``FIX_COMMAND`` (``_fix_requests``): the next tick runs
+        that fix, with the request in its prompt, before any review. The ``supervision`` record
+        concludes the escalation."""
+        t, lb = self._texts(), self.cfg.labels
+        head = (fresh or {}).get('headRefOid') or target.head_sha
+        if any(r.get('requests') and r.get('from') == head
+               for _, r in self._marker_entries(target, comments, 'fix')):
+            return refuse(t('control_plane_fix_ran', fix=FIX_UNBLOCK, head=head[:12]))
+        resume = command['anchor']['record'].get('resume')
+        resume = resume if resume in (lb.review, lb.changes) else lb.review
+        trace('applied', t('control_plane_fix_applied', where=self._where(True, capital=True),
+                           label=resume, head=head[:12]))
+        self.gh.edit_labels(number, add=[resume],
+                            remove=sorted(labels & (lb.operator() | {lb.needs_supervisor})))
+        return True
 
     def _to_operator(self, number, reason, cls, remove=(), retry=None, extra=None):
         """Hand an item in ``agent:needs-supervisor`` to the operator: a critical escalation of
@@ -1742,6 +1795,13 @@ class SupervisionMixin:
             # and caps.
             return self._control_plane_unblock(target, number, labels, comments, command, trace,
                                                fresh if is_pr else None)
+        if operator and is_pr and name == FIX_UNBLOCK:
+            # A trusted user's fix with the log on a CI failure without it (#1055).
+            held, how = self._operator_answer(command, labels, is_pr)
+            return self._log_fix(target, number, labels, comments, command, trace, fresh,
+                                 lambda why: trace('refused', t('not_applicable', why=why,
+                                                                how=t('spent', stays=held)
+                                                                + '\n\n' + how)))
         if operator and name == REREVIEW:
             # Only the supervisor's reaches here: a trusted user's is no command (#491).
             return self._operator_rereview(target, number, labels, fresh if is_pr else None,
@@ -1759,6 +1819,10 @@ class SupervisionMixin:
             return self._to_operator(number, t('to_operator_escalated', by=by, cls=cls,
                                                reason=reason),
                                      'supervisor_escalated', carried_remove, carry)
+        if is_pr and name == FIX_UNBLOCK:
+            # A fix with the log on a CI failure without it (#1055).
+            return self._log_fix(target, number, labels, comments, command, trace, fresh,
+                                 refused)
         if name == GRANT_ROUND:
             if not is_pr or cls != ROUND_GRANTABLE:
                 return refused(t('only_round_grantable', cls=ROUND_GRANTABLE))

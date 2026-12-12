@@ -2332,9 +2332,11 @@ cannot read it (#1055). A `ci` finding without those lines leaves the implemente
 diagnose, so the dispatcher never sends one: while the log of the failed step of a failed job
 is empty or cannot be read, the finding waits, and each tick reads the logs again, without
 holding the dispatcher, up to `[ci] required_timeout_minutes` (default 30) from the first read
-without them for that head and those jobs; the wait is in the journal of the turns and
-survives a restart. As soon as every failed job has its lines, the finding goes out as any
-other ([The CI finding](reference.md#the-ci-finding)).
+without them for that head and that attempt of the run, also when another job of the same
+attempt fails later without its log; a re-run of the failed jobs is a new attempt, with a wait
+of its own. The wait is in the journal of the turns and survives a restart. As soon as every
+failed job has its lines, the finding goes out as any other
+([The CI finding](reference.md#the-ci-finding)).
 
 When the log is still missing after the wait, the failure is a technical failure of the CI, not
 a decision of the operator: the PR gets a `ci_infrastructure` escalation, routed and unblocked
@@ -2349,8 +2351,13 @@ has `cause: ci_log_missing` and the failed jobs of the head:
 - **`/devloop retry`** gives the PR back its label: the next tick reads the logs again, and the
   finding goes out with its lines, or the PR escalates again, within the `MAX_RETRIES` of the
   head.
-- **`/devloop fix`** with the log, of the supervisor, of a trusted user or of the app of the
-  control plane where it is delegated, starts the correction with the lines it reports.
+- **`/devloop fix`** with the log starts the correction with the lines it reports: on this
+  escalation it is a command, of the supervisor on an escalation of its own, of a trusted user
+  on either, of the app of the control plane where it is delegated
+  ([its fix](#retry-of-the-control-plane)). The PR goes back to the label of its step, and the
+  next tick runs that fix, before any review and without a round; one fix asked with
+  `/devloop fix` per head, as always. Without the request it is answered as not in its form.
+  On any other escalation a `/devloop fix` stays what it always was.
 
 #### Granting a review round
 
