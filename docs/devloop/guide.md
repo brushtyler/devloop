@@ -2324,6 +2324,44 @@ be read it says so. The escalation records the head and the label the PR resumes
   escalation that records its step ([Commands on escalations to the
   operator](#commands-on-escalations-to-the-operator)).
 
+#### CI failures without the log of the failed step
+
+A job can fail while other jobs of its run are still in progress: GitHub gives the log of the
+failed job reliably only once the run is complete, and read before it comes back empty, or `gh`
+cannot read it (#1055). A `ci` finding without those lines leaves the implementer nothing to
+diagnose, so the dispatcher never sends one: while the log of the failed step of a failed job
+is empty or cannot be read, the finding waits, and each tick reads the logs again, without
+holding the dispatcher, up to `[ci] required_timeout_minutes` (default 30) from the first read
+without them for that head and that attempt of the run (the `run_attempt` GitHub gives the
+failed job), also when another job of the same attempt fails later without its log; a re-run
+from GitHub, of all the failed jobs or of only some of them, is a new attempt, with a wait of
+its own. A read of the job that cannot tell its attempt does not start the wait again, nor
+does the read that tells it later: the wait still counts from the first read without the log.
+The wait is in the journal of the turns and survives a restart. As soon as every
+failed job has its lines, the finding goes out as any other
+([The CI finding](reference.md#the-ci-finding)).
+
+When the log is still missing after the wait, the failure is a technical failure of the CI, not
+a decision of the operator: the PR gets a `ci_infrastructure` escalation, routed and unblocked
+as those of the [section above](#ci-failures-of-the-infrastructure), with the technical
+unblocks of that class and their caps (the operator's decision on the issue). It opens no `ci`
+finding and counts no round; its comment names each job without the log and why. Its record
+has `cause: ci_log_missing` and the failed jobs of the head:
+
+- **When the CI of the same head runs again** (a re-run from GitHub: the failed jobs are new
+  ones) the PR resumes by itself, as above; a CI that stays the same failure without the log
+  does not resume it.
+- **`/devloop retry`** gives the PR back its label: the next tick reads the logs again, and the
+  finding goes out with its lines, or the PR escalates again, within the `MAX_RETRIES` of the
+  head.
+- **`/devloop fix`** with the log starts the correction with the lines it reports: on this
+  escalation it is a command, of the supervisor on an escalation of its own, of a trusted user
+  on either, of the app of the control plane where it is delegated
+  ([its fix](#retry-of-the-control-plane)). The PR goes back to the label of its step, and the
+  next tick runs that fix, before any review and without a round; one fix asked with
+  `/devloop fix` per head, as always. Without the request it is answered as not in its form.
+  On any other escalation a `/devloop fix` stays what it always was.
+
 #### Granting a review round
 
 A delegation of the operator to the supervisor (#405, [ADR 0005](../adr/0005-deleghe-e-ruoli-degli-agent.md#round-di-review),

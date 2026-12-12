@@ -332,6 +332,25 @@ same head decides what the approval is worth:
   new review; failed, it joins the round as a `ci` finding, as above. The same holds at level 0.
   The intent of the dispatch is a `final_ci` event of the journal of the turns, written before
   the dispatch is sent and never sent again for the same repository, PR, workflow and head.
+- **Log of the failed step not available.** A CI failure becomes a `ci` finding only with the
+  lines of the failed step of each failed GitHub Actions job (#1055,
+  [The CI finding](reference.md#the-ci-finding)): while one of them is empty or cannot be read,
+  as GitHub gives it while the run still has jobs in progress, the finding waits and the
+  dispatcher reads the logs again at each tick, up to `[ci] required_timeout_minutes` from the
+  first read without them. That first read is a `ci_log_wait` event of the journal of the turns
+  (repository, PR, head, run, `attempt`, `job` and time), written once per repository, PR, head, run
+  and attempt, so that the wait survives a restart and does not start again when another job of
+  the same attempt fails later without its log. The `attempt` is the `run_attempt` of the
+  failed job, read with the API: a re-run from GitHub, of all the failed jobs or of some of
+  them, is a new attempt, whose first read without the log writes a new event. When it cannot
+  be read, the event of that job counts, else the latest event of the run, else a provisional
+  event with `attempt: null` is written for the job; once its attempt is read, the event of
+  that attempt is written with the time of the provisional one, so the wait does not start
+  again. After it, the PR is escalated as `ci_infrastructure`, with
+  `cause: ci_log_missing` and the ids of the failed jobs of the head (`jobs`) in the record.
+  On that escalation a `/devloop fix <request>` of the supervisor (on an escalation of its own)
+  or of a trusted user is a command: its `supervision` record, `applied`, gives the PR back
+  the label of its step, and the next tick runs that fix (#1055).
 
 A request for changes waits for the CI of its head in `agent:changes`, unless the head conflicts
 with the base (#392): GitHub runs no CI on it, so the fix starts at once, with the review's
@@ -776,7 +795,9 @@ the operator (`supervisor_escalated`, `supervisor_refused`) keeps them only for 
 escalation: the key of a `preflight_default` or `merged_issue` escalation only routes it.
 A `ci_infrastructure` escalation (#879) that resumed the PR by itself, because the CI of the
 same head ran again, has its comment edited: its record gets `resumed`, the state of that CI
-(`pending`, `pass` or `fail`), which concludes it. A record written after it that moves the PR
+(`pending`, `pass` or `fail`), which concludes it; one with `cause: ci_log_missing` (#1055)
+resumes it only when the CI is pending or passed, or failed with failed jobs other than its
+`jobs`, as after a re-run. A record written after it that moves the PR
 on concludes it too: a dispatcher `supervision` record `applied`, `accepted`, `decided` or
 `granted` (a `/devloop retry` applied, for one), or a `review`, `fix` or `sync` record. A
 concluded escalation no longer resumes the PR, so a label put back later on the same head is

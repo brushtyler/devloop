@@ -29,6 +29,7 @@ from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
 from .choice import check as check_choice
 from .agentchoice import in_effect, pr_changes
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
+from .dispatch_supervision import CI_LOG_MISSING
 from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format_conflicts,
                       _format_findings, _review_failure, _start_failure, _template,
                       _trusted_comments, _worktree_config_refused, _worktree_left, cited_runs,
@@ -40,6 +41,7 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
 from .generated import generated_record, render_generated
 from .github import GitHubError, GitHubUncertain, LogUnreadable, infrastructure_reason, job_id
 from .i18n import ENGLISH, ITALIAN, Catalog
+from .journal import JournalError, pick_ci_log_wait
 from .hoststep import format_step, render_step
 from .hoststep import latest as latest_host_step
 from .operatorstep import format_step as format_operator_step
@@ -108,6 +110,19 @@ TEXTS = Catalog(
         'infra_resumed_title': 'CI running again',
         'infra_resumed': ('The CI of `{head}` is no longer a failure of the infrastructure (now '
                           '`{state}`): the PR goes back to `{label}`, without a round granted.'),
+        'log_missing_text': ('The CI of `{head}` failed, but the log of the failed step of these '
+                             'jobs was still not available after {minutes} minutes of waiting '
+                             '(`[ci] required_timeout_minutes`), read again at each tick: devloop '
+                             'does not send the implementer a `ci` finding without the log. It is '
+                             'a technical failure of the CI, not a decision: no `ci` finding is '
+                             'opened and no review round is counted. A `/devloop fix` that '
+                             'reports the log, or a `/devloop retry`, which reads the log again, '
+                             'unblocks it; when the CI of this same head runs again (re-run '
+                             'from GitHub), the PR resumes by itself.\n\nJobs without the log:'
+                             '\n\n{jobs}'),
+        'log_missing_job': '- `{name}`: {why}',
+        'log_missing_empty': 'the log of its failed step has no lines',
+        'log_missing_unreadable': 'the log cannot be read ({reason})',
         'suite_promotion': ('promotion, fails: the approval, given before the CI was known, does '
                             'not bring the PR to the merge.'),
         'suite_review': 'review, fails: the review does not start.',
@@ -213,6 +228,18 @@ TEXTS = Catalog(
         'infra_resumed_title': 'CI di nuovo in esecuzione',
         'infra_resumed': ('La CI di `{head}` non è più un fallimento dell\'infrastruttura (ora '
                           '`{state}`): la PR torna in `{label}`, senza un round concesso.'),
+        'log_missing_text': ('La CI di `{head}` è fallita, ma il log del passo fallito di questi '
+                             'job non era ancora disponibile dopo {minutes} minuti di attesa '
+                             '(`[ci] required_timeout_minutes`), riletto a ogni tick: devloop non '
+                             'manda all\'implementer un finding `ci` senza log. È un guasto '
+                             'tecnico della CI, non una decisione: non si apre un finding `ci` e '
+                             'non si conta un round di review. La sblocca un `/devloop fix` che '
+                             'riporta il log, o un `/devloop retry`, che rilegge il log; quando '
+                             'la CI di questo stesso head torna a girare (rilancio da GitHub), la '
+                             'PR riprende da sola.\n\nJob senza log:\n\n{jobs}'),
+        'log_missing_job': '- `{name}`: {why}',
+        'log_missing_empty': 'il log del passo fallito non ha righe',
+        'log_missing_unreadable': 'il log non si legge ({reason})',
         'suite_promotion': ('promozione, fallisce: l\'approvazione, data prima che la CI fosse '
                             'nota, non porta la PR al merge.'),
         'suite_review': 'review, fallisce: la review non parte.',
@@ -299,6 +326,11 @@ REVIEW_RETRY_PAUSE = 5  # seconds before the second attempt
 # The push of a step's branch that fails for a transient error of the remote (#645) is tried once
 # more, after this pause in seconds.
 PUSH_RETRY_PAUSE = 10
+def failed_jobs(details):
+    """The ids of the failed GitHub Actions jobs among the checks ``details``
+    (``check_details``), sorted (#1055): a re-run of the failed jobs has new ones."""
+    return sorted({job_id(c.get('link')) for c in details
+                   if c.get('bucket') == 'fail' and c.get('run_id') is not None} - {None})
 
 
 # The steps whose push a retry repeats (#645), and what each publishes after it.
@@ -1007,6 +1039,9 @@ class ActionsMixin:
         if self._rerun_unrelated(pr, paths):
             return
         jobs = self._ci_jobs(details)
+        # No ci finding without the log of the failed step (#1055): it waits for it.
+        if self._ci_log_wait(pr, details, jobs):
+            return
         # One head, one round (#352, #359): a failure on the head of a round that asked for
         # changes, or approved, is a ci finding of that round, not a round of its own.
         joined = ci_joins_round(pr)
@@ -1147,6 +1182,115 @@ class ActionsMixin:
         self._escalate(pr.number, reason, remove=[lb.review, lb.changes, lb.ready_to_merge],
                        cls=CI_INFRASTRUCTURE, supervised=route, why=why, retry=retry)
 
+    def _ci_log_wait(self, pr, details, jobs):
+        """Whether the ci finding of ``pr``'s head waits for the log of a failed step (#1055,
+        the operator's decision on the issue): some failed GitHub Actions job of ``jobs``
+        (``_ci_jobs`` of the checks ``details``, in their order) has a failed step without
+        lines, its log empty or not readable, as GitHub gives it while the run still has jobs
+        in progress. The finding then does not go to the implementer: the action ends, and the
+        next tick reads the logs again, without holding the dispatcher. The wait counts from
+        the first read without the log on this head and attempt of the run of such a job (the
+        attempt the job ran in, ``_run_attempt``; ``_ci_log_started``, recorded in the journal,
+        across the restarts too), also when another job of the same attempt fails later without
+        the log, and lasts ``[ci] required_timeout_minutes``; after it the PR escalates
+        ``ci_infrastructure`` (``_escalate_ci_log_missing``). A re-run from GitHub, of all the
+        failed jobs or of some of them, is a new attempt of the run, with a wait of its own."""
+        missing = [(check, job_id(check.get('link')), job['failed_step'])
+                   for check, job in zip(details, jobs)
+                   if isinstance(job.get('failed_step'), dict)
+                   and not job['failed_step'].get('lines')]
+        if not missing:
+            return False
+        now = self.clock()
+        since = min(self._ci_log_started(pr, check.get('run_id'), self._run_attempt(check, job),
+                                         job, now)
+                    for check, job, _ in missing)
+        waited, timeout = max(0, int(now - since)), self.cfg.ci.required_timeout_minutes
+        names = ', '.join(str(check.get('name')) for check, _, _ in missing)
+        if waited < timeout * 60:
+            self.log(f'  the log of the failed step of {names} is not available yet: the ci '
+                     f'finding waits for it ({waited} s of [ci] required_timeout_minutes = '
+                     f'{timeout})')
+            return True
+        self._escalate_ci_log_missing(pr, details, missing, timeout)
+        return True
+
+    def _run_attempt(self, check, job):
+        """The attempt of the run of ``check`` that its failed job ``job`` ran in (#1055), as
+        ``job_details`` reads it: GitHub numbers the attempts of a run from 1, and a re-run, of
+        all its failed jobs or of some of them, is a new attempt, whose jobs are new ones. None
+        when it cannot be read (``_ci_log_started``)."""
+        try:
+            attempt = self.gh.job_details(job).get('run_attempt')
+        except (GitHubError, AttributeError) as exc:
+            self.log(f'  the attempt of run {check.get("run_id")} of the job '
+                     f'{check.get("name")} cannot be read: {exc}')
+            return None
+        return attempt if isinstance(attempt, int) and attempt >= 1 else None
+
+    def _ci_log_started(self, pr, run, attempt, job, now):
+        """Since when the ci finding of ``pr``'s head waits for the log of the failed job
+        ``job`` of attempt ``attempt`` of run ``run`` (#1055): the ``ci_log_wait`` of the
+        journal, written at the first read without the log of this attempt (``now``,
+        ``TurnJournal.record_ci_log_wait``). An attempt that cannot be read (None) counts as
+        the wait already recorded for the job, else as the latest one of the run, else as a
+        provisional wait of the job, which becomes that of its attempt, with its ``since``, once
+        the attempt is read (``pick_ci_log_wait``): a read that fails, and the one that succeeds
+        after it, do not start the wait again. In memory only, logged, without a journal that
+        records it."""
+        journal = getattr(self.ledger, 'journal', None)
+        if journal is not None:
+            try:
+                found = journal.record_ci_log_wait(self.cfg.repo, pr.number, pr.head_sha, run,
+                                                   attempt, now, job=job)
+                return float(found.get('since') or now)
+            except (JournalError, TypeError, ValueError) as exc:
+                self.log(f'  the wait for the log of run {run} is not recorded in the journal, '
+                         f'only in memory: {exc}')
+        waits = self._ci_log_since.setdefault((pr.number, pr.head_sha, run), [])
+        found, new = pick_ci_log_wait(waits, attempt, job, now)
+        if new is not None:
+            waits.append(new)
+            found = new
+        return float(found.get('since') or now)
+
+    def _escalate_ci_log_missing(self, pr, details, missing, timeout):
+        """Escalate ``pr``, whose failed jobs ``missing`` (``(check, job, failed_step)``) still
+        have no log of their failed step after ``timeout`` minutes (#1055, ``_ci_log_wait``):
+        no ci finding, no round. A technical failure of the CI, class ``ci_infrastructure``
+        (the operator's decision on the issue), routed as ``_escalate_ci_infrastructure`` does:
+        to the supervisor when the delegation applies, otherwise to the operator, with the
+        retry and the other technical unblocks of that class. Its record has ``cause``
+        ``ci_log_missing`` and the failed jobs of the head (``jobs``): the PR resumes by itself
+        only when the CI of the head runs again (``_ci_resumable``), not while it stays the
+        failure without the log."""
+        lb = self.cfg.labels
+        t = TEXTS.texts(self.cfg.language)
+        listed = []
+        for check, _, step in missing:
+            if 'unreadable' in step:
+                reason = ' '.join(str(step['unreadable']).split()).replace('`', "'")
+                why = t('log_missing_unreadable', reason=reason)
+            else:
+                why = t('log_missing_empty')
+            listed.append(t('log_missing_job', name=check.get('name'), why=why))
+        reason = t('log_missing_text', head=pr.head_sha[:12], minutes=timeout,
+                   jobs='\n'.join(listed))
+        cause = {'cause': CI_LOG_MISSING, 'jobs': failed_jobs(details)}
+        resume = self._round_resume(pr)
+        route, why = self._supervised(pr.number, CI_INFRASTRUCTURE, 'review', pr)
+        retry = None
+        if route is not None:
+            route = dict(route, resume=resume, **cause)
+        else:
+            retry = dict(self._retry_payload('review', pr), resume=resume, **cause)
+        self.log(f'  the log of the failed step of '
+                 + ', '.join(str(check.get('name')) for check, _, _ in missing)
+                 + f' is still not available after [ci] required_timeout_minutes = {timeout}: '
+                 'no ci finding, escalated ci_infrastructure')
+        self._escalate(pr.number, reason, remove=[lb.review, lb.changes, lb.ready_to_merge],
+                       cls=CI_INFRASTRUCTURE, supervised=route, why=why, retry=retry)
+
     def _ci_resumable(self, head, comments, operator):
         """``(escalation, state, comment)`` when the PR of ``comments``, in
         ``agent:needs-supervisor`` or, with ``operator``, in ``agent:needs-operator``, waits
@@ -1176,6 +1320,12 @@ class ActionsMixin:
         try:
             details = self.gh.check_details(head)
             state = summarize_checks(details)[0]
+            if record.get('cause') == CI_LOG_MISSING:
+                # The failure without the log (#1055) is still a failure of the code: the CI
+                # runs again only with other failed jobs, such as those of a re-run.
+                if state == 'fail' and failed_jobs(details) == record.get('jobs'):
+                    return None
+                return record, state, comment
             if state == 'fail' and self._infrastructure_checks(details) is None:
                 return record, state, comment
         except GitHubError as exc:

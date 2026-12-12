@@ -39,7 +39,8 @@ Where a method went, when it was not obvious:
   the final lines of ``scripts/run-tests.py`` read from the log of each job.
 - ``job_details`` and ``check_annotations`` (#879) are in ``CI``: a CI failure whose every
   failed job never started or ran no step is a ``ci_infrastructure`` escalation instead of a
-  round, with the annotations of those jobs.
+  round, with the annotations of those jobs. The ``ci`` finding that waits for the log of a
+  failed step (#1055) reads in ``job_details`` the attempt of the run of the job too.
 - ``workflow_run`` (#954) is in ``CI``: the grant-round of the app of the control plane on a
   ``round_limit`` reached on a failed CI applies only when a run its reason links is a failed
   run of the base branch whose commit fails every check that fails on the head of the PR.
@@ -286,7 +287,7 @@ class CI(Protocol):
 
     def job_details(self, job_id):
         """GitHub Actions job ``job_id`` as ``{id, status, conclusion, runner_id, runner_name,
-        steps}`` (#879); raises ``GitHubError`` when it cannot be read."""
+        steps, run_attempt}`` (#879, #1055); raises ``GitHubError`` when it cannot be read."""
 
     def check_annotations(self, check_id):
         """The annotations of check run ``check_id`` as ``{level, title, message}`` (#879);
