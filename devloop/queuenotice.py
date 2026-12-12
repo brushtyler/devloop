@@ -5,8 +5,10 @@ dispatcher, told with ``devloop notify`` and the envelope of the mailbox (``noti
   blocked by a label, an open prerequisite, a dependency cycle or a merged PR, and admitted) and
   no turn nor PR in progress (no action planned or running, no issue being worked on, no open
   PR), for ``[notify] queue_stopped_minutes`` (``config.QUEUE_STOPPED_MINUTES``, 2 hours). The
-  condition holds from the first tick that sees it, in ticks not farther apart than the
-  threshold: a loop stopped longer (a pause, a restart) starts the count again.
+  condition holds from the first tick that sees it, in ticks not farther apart than the longer
+  of the threshold and ``QueueNotices.gap`` (twice the wait of the loop between two ticks,
+  ``gap_for``): a loop stopped longer (a pause, a restart) starts the count again, while the
+  normal wait of the loop never does, however short the threshold.
 - **The cap of the authorizations of the supervisor** (``AUTHORIZATION_CAP``): a ready issue
   the supervisor opened and authorized, refused because its authorizations of the UTC day
   reached ``[delegations] max_authorizations_per_day``. It lasts until the authorizations of
@@ -40,6 +42,9 @@ QUEUE_STOPPED = 'queue-stopped'
 AUTHORIZATION_CAP = 'authorization-cap'
 # How many issues a notice names.
 SHOWN = 10
+# The wait of ``devloop run`` between two ticks without news (``runloop.IDLE_TIMEOUT``, its
+# default ``--idle-timeout``).
+IDLE_TIMEOUT = 900
 
 TEXTS = Catalog(
     en={
@@ -127,6 +132,18 @@ def listed(numbers):
     return ', '.join(f'#{n}' for n in numbers[:SHOWN]) + (f' (+{more})' if more > 0 else '')
 
 
+def gap_for(idle_timeout):
+    """The longest distance between two ticks of a loop that runs with ``idle_timeout``, the
+    seconds of its wait without news: twice that wait, the time of a tick included. Two ticks
+    farther apart mean a loop that stopped (a pause, a restart)."""
+    return 2 * idle_timeout
+
+
+# The distance between two ticks past which the stopped queue counts again, with the default
+# wait of the loop (#1051): 30 minutes.
+GAP_SECONDS = gap_for(IDLE_TIMEOUT)
+
+
 def startable(snapshot, cfg):
     """The numbers of the ready issues of ``snapshot`` that nothing blocks: admitted, without a
     label that holds them (``blocked_labels``, the operator's, ``agent:working``,
@@ -142,11 +159,15 @@ def startable(snapshot, cfg):
 class QueueNotices:
     """The two conditions of the queue of a project, with their state in ``state_dir`` (None:
     in memory only) and their notices through ``notifier`` (``notify.Notifier``, or None: only
-    the lines of ``log``). ``clock`` is the wall clock. Safe for the threads of the continuous
-    mode: a refusal of the cap comes from the worker of an implementation."""
+    the lines of ``log``). ``clock`` is the wall clock. ``gap``: the distance between two ticks
+    past which the loop counts as stopped and the stopped queue counts again, when longer than
+    its threshold (``gap_for`` of the wait of ``devloop run``). Safe for the threads of the
+    continuous mode: a refusal of the cap comes from the worker of an implementation."""
 
-    def __init__(self, state_dir, notifier=None, *, log=print, clock=time.time):
+    def __init__(self, state_dir, notifier=None, *, log=print, clock=time.time,
+                 gap=GAP_SECONDS):
         self.path = Path(state_dir) / STATE_FILE if state_dir is not None else None
+        self.gap = gap
         self.notifier = notifier
         self.log = log
         self.clock = clock
@@ -162,6 +183,9 @@ class QueueNotices:
         ready = startable(snapshot, cfg)
         busy = active or bool(snapshot.prs) or bool(snapshot.working_issues)
         threshold = cfg.notify.queue_stopped_minutes * 60
+        # Only a stop of the loop longer than the threshold starts the count again, never the
+        # normal wait of the loop between two ticks (#1051).
+        gap = max(threshold, self.gap)
         t = TEXTS.texts(cfg.language)
         with self._lock:
             st = self._load()[QUEUE_STOPPED]
@@ -181,7 +205,7 @@ class QueueNotices:
             else:
                 since, seen = st.get('since'), st.get('seen')
                 if (not isinstance(since, (int, float)) or not isinstance(seen, (int, float))
-                        or not 0 <= now - seen <= threshold):
+                        or not 0 <= now - seen <= gap):
                     since = now  # the first tick that sees it, or one after a gap
                 st['since'], st['seen'] = since, now
                 if st.get('open') or now - since < threshold:

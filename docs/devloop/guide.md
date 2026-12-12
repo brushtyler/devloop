@@ -3440,8 +3440,10 @@ other channels:
   left) or, for the cap, once the UTC day ends or the authorizations of the day are below the
   cap in force. A new episode on the UTC day the previous one began is a **reopening**.
 - **The stopped queue** counts from the first tick that sees it, in ticks not farther apart
-  than the threshold: after a longer stop of the loop (a pause, a restart) the count starts
-  again.
+  than the threshold or than twice the wait of the loop (`--idle-timeout`, 15 minutes by
+  default), whichever is longer: the normal wait between two ticks never starts the count
+  again, however short the threshold, while after a longer stop of the loop (a pause, a
+  restart) the count starts again.
 - **The daily limit of the cap** holds for the activations and the reopenings; the resolution
   is always sent, outside the limit. A reopening whose notice the limit suppresses is still a
   new episode, with a line in the log. The next UTC day the block, if it comes again, is told

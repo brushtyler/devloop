@@ -12,12 +12,15 @@ the state_dir across a restart; the thresholds of the overlay with their default
 import dataclasses
 import json
 import tempfile
+import types
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 import test_devloop_supervisor_authorization as auth_tests
-from devloop import config, notify, queuenotice
+from devloop import __main__ as main
+from devloop import config, notify, queuenotice, runloop
 from devloop.config import ConfigError, NotifyPolicy
 from devloop.planning import Snapshot
 from devloop.queuenotice import AUTHORIZATION_CAP, QUEUE_STOPPED, QueueNotices
@@ -190,6 +193,45 @@ class StoppedQueueTests(Base):
         self.assertEqual(self.notifier.sent, [])
         self.tick(after=60)
         self.assertEqual(len(self.notifier.sent), 1)
+
+    def test_a_threshold_shorter_than_the_wait_of_the_loop(self):
+        # 5 minutes, with the ticks of the loop 15 minutes apart (runloop.IDLE_TIMEOUT): the
+        # normal wait does not start the count again, the first tick past the threshold tells it.
+        self.cfg = dataclasses.replace(CFG, notify=NotifyPolicy(queue_stopped_minutes=5))
+        wait = runloop.IDLE_TIMEOUT
+        self.tick()
+        self.assertEqual(self.notifier.sent, [])
+        self.tick(after=wait)
+        self.assertEqual(self.events(QUEUE_STOPPED),
+                         [('activation', f'queue-stopped:-:{int(DAY)}')])
+        for _ in range(8):
+            self.tick(after=wait)
+        self.assertEqual(len(self.notifier.sent), 1)
+        # A stop of the loop longer than twice its wait starts the count again.
+        self.tick(active=True, after=60)
+        self.tick(after=60)
+        self.tick(after=queuenotice.GAP_SECONDS + 1)
+        self.assertEqual([e for e, _ in self.events(QUEUE_STOPPED)], ['activation', 'resolution'])
+        self.tick(after=wait)
+        self.assertEqual(self.events(QUEUE_STOPPED)[-1][0], 'reopening')
+
+    def test_the_gap_follows_the_wait_of_the_loop(self):
+        self.assertEqual(queuenotice.IDLE_TIMEOUT, runloop.IDLE_TIMEOUT)
+        self.assertEqual(queuenotice.GAP_SECONDS, 2 * runloop.IDLE_TIMEOUT)
+        # A loop with a longer --idle-timeout: its wait is not a stop either.
+        self.cfg = dataclasses.replace(CFG, notify=NotifyPolicy(queue_stopped_minutes=30))
+        self.notices.gap = queuenotice.gap_for(HOUR)
+        self.tick()
+        self.tick(after=HOUR)
+        self.assertEqual(len(self.notifier.sent), 1)
+
+    def test_run_gives_the_wait_of_the_loop_to_the_notices(self):
+        dispatcher = types.SimpleNamespace(queue_notices=self.notices, identities=None, gh=None)
+        with mock.patch.object(main.watch.Trust, 'from_config'), \
+                mock.patch.object(main.report, 'build', side_effect=RuntimeError('stop here')):
+            with self.assertRaises(RuntimeError):
+                main.run_loop(CFG, self.state, dispatcher, 1200)
+        self.assertEqual(self.notices.gap, 2400)
 
     def test_a_state_that_cannot_be_read_starts_again(self):
         (self.state / queuenotice.STATE_FILE).write_text('not json')
