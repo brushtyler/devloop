@@ -40,6 +40,8 @@ default instead of 5, and its ``max_merges_per_day_until``, none by default; the
 none by default, a key of the overlay only; the ``control_plane`` of #953, off by default,
 and its ``max_unblocks_per_pr`` and ``max_unblocks_per_day``, 3 and 10 by default, with their
 ``_until``, none by default; the ``notify.mailbox`` of #1050, none by default, a key of the
+overlay only; the ``notify.queue_stopped_minutes`` and
+``notify.authorization_cap_notices_per_day`` of #1051, 120 and 1 by default, keys of the
 overlay only). A change of the
 project's own
 values updates it the same way, saying so: the restrictions, the

@@ -45,6 +45,7 @@ from .ledger import Ledger
 from .markdown import dispatcher_header, publishable
 from .outbox import for_identities
 from .planning import plan, queue_lines
+from .queuenotice import QueueNotices
 from .stall import StallWatch
 from .tracking import TRACKING_ACTIVE, tracking_issues
 from .workspace import NO_BYTECODE, Workspace, WorkspaceError
@@ -585,6 +586,7 @@ def build(args):
                                            log=tick_log)
     gh = identities.github(DISPATCHER)
     ledger.gh = gh
+    notifier = notify.from_config(cfg, state, log=tick_log)
     dispatcher = Dispatcher(cfg, gh, ws, runner, log=tick_log, identities=identities,
                             activity=current, ledger=ledger,
                             merger=identities.merger(),
@@ -602,7 +604,11 @@ def build(args):
                             test_cost=testcost.History(state),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,
                                                       log=tick_log),
-                            notifier=notify.from_config(cfg, state, log=tick_log))
+                            notifier=notifier,
+                            # The notices of the queue (#1051): never from status or a dry
+                            # run.
+                            queue_notices=(None if read_only else
+                                           QueueNotices(state, notifier, log=tick_log)))
     # What the trace T1 (ADR 0006, K1) records of the start: the files this configuration came
     # from, as they were read.
     data = compose_sources(sources)

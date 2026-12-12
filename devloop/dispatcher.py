@@ -1296,7 +1296,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
-                 choice_start=None, agent_defaults=None):
+                 choice_start=None, agent_defaults=None, queue_notices=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
@@ -1317,6 +1317,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # The notices to the operator outside GitHub (#593, ``notify.Notifier``), or None: the
         # ping of each alert on ``[run].alert_issue`` (``_ping_alert``).
         self.notifier = notifier
+        # The notices of the queue (#1051, ``queuenotice.QueueNotices``), or None: the stopped
+        # queue at each tick (``_queue_notices``), the cap of the authorizations of the
+        # supervisor at its refusals (``_supervisor_authorization``).
+        self.queue_notices = queue_notices
         # The commit of the base branch whose red CI was last alerted (#459, ``MainAlerts``):
         # in ``state_dir`` from ``devloop``, in memory without it; and the one this process
         # last logged.
@@ -1817,7 +1821,34 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # agent:ready: it leaves it too, or the restart would be planned, and refused, again
         # at every tick until the next UTC day.
         self.gh.edit_labels(number, remove=[lb.ready, lb.working])
+        # The notice of the cap to the operator (#1051): one per UTC day, however many refusals.
+        self._queue_notice('cap_refused', number, cap, self.cfg)
         return False
+
+    def _queue_notice(self, method, *args):
+        """``method`` of ``queue_notices`` (#1051), when there is one: a notice never stops the
+        dispatcher, and its error is a line in the log."""
+        if self.queue_notices is None:
+            return
+        try:
+            getattr(self.queue_notices, method)(*args)
+        except Exception as exc:  # a notice never stops the tick
+            self.log(f'  queue notices: {method} failed ({type(exc).__name__}: {exc})')
+
+    def _queue_notices(self, snap, active):
+        """At each tick (#1051): the stopped queue, with the ``snap`` of the plan and whether an
+        action runs or starts (``active``), and the end of the cap of the authorizations of the
+        supervisor, with those of today in the journal (None without it)."""
+        if self.queue_notices is None:
+            return
+        self._queue_notice('queue', snap, self.cfg, active)
+        journal = getattr(self.ledger, 'journal', None)
+        try:
+            count = len(journal.authorizations()) if journal is not None else None
+        except JournalError:
+            count = None
+        self._queue_notice('cap_check', count,
+                           self.cfg.delegations.authorizations_cap(self.clock()), self.cfg)
 
     def _do_unauthorized(self, number):
         """The restart of issue ``number``, whose implementation waited for the base branch
@@ -2955,6 +2986,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if not dry_run and self.rest is not None:
             actions = self.rest.apply(actions, snap)
         prs = {pr.number: pr for pr in snap.prs}
+        if not dry_run:
+            self._queue_notices(snap, bool(actions))
         self.log(f'{"[dry-run] " if dry_run else ""}{pr_counts_line(snap, cfg)}')
         if dry_run:
             for line in queue_lines(snap):
@@ -3046,6 +3079,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if pending and self._restart_wait_over(running):
             return []
         started = admit(actions, issue_of, running, workers.free())
+        self._queue_notices(snap, bool(running) or bool(started))
         self.log(f'{pr_counts_line(snap, cfg)}; running: '
                  + (', '.join(f'{a.kind} #{a.number}' for a, _ in running) or 'none'))
         for action in started:
