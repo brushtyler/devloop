@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from devloop import agents, config, markdown, visual
 from devloop.dispatcher import Dispatcher
@@ -229,6 +230,13 @@ class SnapshotTests(unittest.TestCase):
                         encoding='utf-8')
         self.assertIsNone(visual.Snapshots(self.state).get(7, 'r1'))
 
+    def test_a_record_not_written_is_not_kept(self):
+        store = visual.Snapshots(self.state)
+        with mock.patch.object(visual.Snapshots, '_store', side_effect=OSError('disk full')):
+            self.assertFalse(store.put(7, 'r1', self.recorded))
+        self.assertIsNone(store.get(7, 'r1'))
+        self.assertFalse((self.state / visual.Snapshots.FILE).exists())
+
     def test_without_state_dir_in_memory(self):
         store = visual.Snapshots()
         self.assertTrue(store.put(7, 'r1', self.recorded))
@@ -439,6 +447,34 @@ class DispatcherTests(unittest.TestCase):
         d._do_implement(7)
         self.assertEqual(runner.seen[1]['01-home.png'], b'home-v1')
         self.assertEqual(json.loads((state / visual.Snapshots.FILE).read_text()), {})
+
+    def test_a_reference_not_written_in_state_dir_starts_no_turn(self):
+        # The snapshot cannot be written: no turn runs on a reference a restart would lose.
+        # After a restart, on a base with new images, the first turn that runs reads them and
+        # its reference is written; no turn ever saw the images of the first base.
+        state = self.tmp / 'state'
+        runner = SeeingRunner(implemented())
+        d = self.make(runner)
+        d.visual_snapshots = visual.Snapshots(state)
+        with mock.patch.object(visual.Snapshots, '_store', side_effect=OSError('disk full')):
+            d._do_implement(7)
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(self.gh.created, [])
+        self.assertFalse((state / visual.Snapshots.FILE).exists())
+        self.assertIsNone(d.visual_snapshots.get(7, d._issue_context(7)[0]['request']))
+        self.assertEqual(self.gh.labels[7], {'agent:needs-operator'})
+        notice = markdown.read_marker(self.gh.comments[-1][1], 'notice')
+        self.assertIn('visual-references.json', self.gh.comments[-1][1])
+        self.assertEqual(notice['class'], 'failure')
+        self.assertEqual(notice['step'], 'implement')
+        self.assertTrue(any('cannot be written in state_dir' in line for line in self.lines))
+        later = self.repo.commit(files={'home.png': b'home-v2', 'sub/list.png': b'list-v2'})
+        self.ws._head = later
+        d.visual_snapshots = visual.Snapshots(state)  # a new process
+        d._do_implement(7)
+        self.assertEqual(runner.seen, [{'01-home.png': b'home-v2', '02-list.png': b'list-v2'}])
+        (created,) = self.gh.created
+        self.assertEqual(markdown.read_marker(created['body'], 'pr')['visual']['base'], later)
 
     def test_a_new_text_of_the_issue_takes_a_new_reference(self):
         runner = SeeingRunner(timeout(), implemented())

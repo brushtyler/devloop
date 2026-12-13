@@ -206,6 +206,11 @@ TEXTS = Catalog(
                            'with references that may be wrong: correct the section "Viste '
                            'visive" of the issue or the index of the reference images '
                            '(`[visual_references]` of the overlay).'),
+        'visual_unsaved': ('The visual reference of the issue could not be written in '
+                           '`<state_dir>/visual-references.json`: no turn started, since a '
+                           'restart would lose it and a retry would read another one. Check '
+                           'that the state directory of devloop is writable and has free '
+                           'space, then run the step again.'),
     },
     it={
         'same_agent': PLANNING_TEXTS.tables[ITALIAN]['same_agent'],
@@ -330,6 +335,11 @@ TEXTS = Catalog(
                            'è partito con riferimenti forse sbagliati: va corretta la sezione '
                            '«Viste visive» dell\'issue o l\'indice delle immagini di riferimento '
                            '(`[visual_references]` dell\'overlay).'),
+        'visual_unsaved': ('Il riferimento visivo dell\'issue non si è potuto scrivere in '
+                           '`<state_dir>/visual-references.json`: nessun turno è partito, perché '
+                           'un riavvio lo perderebbe e un retry ne leggerebbe un altro. Va '
+                           'verificato che la directory di stato di devloop sia scrivibile e '
+                           'abbia spazio libero, poi il passo va eseguito di nuovo.'),
     })
 
 # The native review of an agent with an app is its review record (#325): a failed submission
@@ -869,8 +879,13 @@ class ActionsMixin:
                 self.log(f'  the visual reference of the earlier turns of #{number}: base '
                          f'{kept["base"][:12]}')
             elif not self.visual_snapshots.put(number, issue['request'], recorded):
-                self.log('  the visual reference is not written in state_dir: a restart loses '
-                         'it, and a retry then reads it from its own base')
+                # Without it a restart would lose the reference of a turn already run, and its
+                # retry would read another one from its own base: no turn starts (#1061).
+                self.log('  the visual reference cannot be written in state_dir: no turn')
+                self.ws.remove(name)
+                return self._escalate(number, TEXTS.texts(cfg.language)('visual_unsaved'),
+                                      remove=[lb.working],
+                                      retry=self._retry_payload('implement', key=key))
         criteria = acceptance_criteria(issue.get('body'))
         # The verified resolution of a unanimous conclave on this issue, if any (#142).
         decision, _, resolution = self._resolution_for(number, issue)

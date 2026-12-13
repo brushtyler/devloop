@@ -248,9 +248,10 @@ class Snapshots:
     a failure, a restart) gets the same index and images whatever the base of its new worktree
     and the overlay say then. Bound to the request of the issue (its text and its comments, the
     ``request`` of the key of the step): a new text takes a new record. In ``state_dir``
-    (``FILE``), so that a restart does not lose it; without ``state_dir``, and when the file
-    cannot be written, in this process only. A file that cannot be read counts as empty, and an
-    entry that is not valid as missing. Parallel actions share it under a lock."""
+    (``FILE``), so that a restart does not lose it; without ``state_dir``, in this process only.
+    A record that cannot be written in ``state_dir`` is not kept at all (:meth:`put`), and the
+    caller starts no turn with it. A file that cannot be read counts as empty, and an entry
+    that is not valid as missing. Parallel actions share it under a lock."""
 
     FILE = 'visual-references.json'
 
@@ -288,22 +289,23 @@ class Snapshots:
 
     def put(self, number, request, recorded):
         """Keep ``recorded`` for issue ``number`` with ``request``, in place of any record
-        before. False when it could not be written in ``state_dir``: kept in this process
-        only."""
+        before. False when it could not be written in ``state_dir``: then it is not kept, not
+        even in this process, so that no turn runs on a reference a restart would lose
+        (#1061)."""
         key, entry = str(number), {'request': request, 'record': recorded}
         with self._lock:
-            self._dropped.discard(key)
             if self._path is None:
+                self._dropped.discard(key)
                 self._memory[key] = entry
                 return True
+            self._memory.pop(key, None)
             try:
                 data = self._load()
                 data[key] = entry
                 self._store(data)
             except (OSError, TypeError, ValueError):
-                self._memory[key] = entry
                 return False
-            self._memory.pop(key, None)
+            self._dropped.discard(key)
             return True
 
     def drop(self, number):
