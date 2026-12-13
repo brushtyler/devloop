@@ -109,6 +109,18 @@ class SectionTests(unittest.TestCase):
         self.assertEqual(declared_views(body), ('home',))
         self.assertIsNone(declared_views('```\n## Viste visive\n- home\n```\n'))
 
+    def test_headings_in_blocks_indented_with_tabs_are_ignored(self):
+        # A tab reaches the next stop of four columns (CommonMark): an indented code block.
+        for indent in ('\t', ' \t', '   \t', '  \t ', '    '):
+            with self.subTest(indent=indent):
+                body = f'Example:\n\n{indent}## Viste visive\n{indent}- home\n'
+                self.assertIsNone(declared_views(body))
+                self.assertFalse(visual.has_section(body))
+                self.assertEqual(declared_views(f'{indent}## Viste visive\n\n## Viste visive\n'
+                                                '- list\n'), ('list',))
+        # Up to three spaces the heading counts.
+        self.assertEqual(declared_views('   ## Viste visive\n- home\n'), ('home',))
+
     def test_an_invalid_section_is_an_error(self):
         for body in ('## Viste visive\n\n',
                      '## Viste visive\n- home\n## Viste visive\n- list\n',
@@ -194,6 +206,37 @@ class IndexTests(unittest.TestCase):
             visual.resolve(self.repo.ws.commit_entry, self.repo.ws.commit_blob, recorded)
 
 
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.recorded = visual.record('a' * 40, REFERENCES, ('home',))
+
+    def test_kept_in_state_dir_bound_to_the_request(self):
+        self.assertTrue(visual.Snapshots(self.state).put(7, 'r1', self.recorded))
+        self.assertEqual(visual.Snapshots(self.state).get(7, 'r1'), self.recorded)
+        self.assertIsNone(visual.Snapshots(self.state).get(7, 'r2'))
+        self.assertIsNone(visual.Snapshots(self.state).get(8, 'r1'))
+        self.assertTrue(visual.Snapshots(self.state).drop(7))
+        self.assertIsNone(visual.Snapshots(self.state).get(7, 'r1'))
+
+    def test_an_unreadable_file_or_an_invalid_entry_counts_as_missing(self):
+        path = self.state / visual.Snapshots.FILE
+        path.write_text('{', encoding='utf-8')
+        self.assertIsNone(visual.Snapshots(self.state).get(7, 'r1'))
+        path.write_text(json.dumps({'7': {'request': 'r1', 'record': {'base': 'x'}}}),
+                        encoding='utf-8')
+        self.assertIsNone(visual.Snapshots(self.state).get(7, 'r1'))
+
+    def test_without_state_dir_in_memory(self):
+        store = visual.Snapshots()
+        self.assertTrue(store.put(7, 'r1', self.recorded))
+        self.assertEqual(store.get(7, 'r1'), self.recorded)
+        self.assertTrue(store.drop(7))
+        self.assertIsNone(store.get(7, 'r1'))
+
+
 def of_kind(kind):
     """The first agent of ``kind`` of the configuration."""
     return next(a for a in CFG.agents.values() if a.kind == kind)
@@ -267,6 +310,13 @@ class SeeingRunner(FakeRunner):
                          if found.is_dir() else None)
         self.attached.append(tuple(images))
         return super().run(agent, mode, prompt, schema_name, workdir, label)
+
+
+def timeout():
+    """The error of a turn stopped after the timeout of the runner."""
+    error = agents.AgentError('timed out')
+    error.timed_out = True
+    return error
 
 
 def with_kind(cfg, kind):
@@ -344,6 +394,62 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(self.ws.reads, 0)
         self.assertNotIn('Visual references', runner.calls[0][3])
         self.assertNotIn('visual', markdown.read_marker(self.gh.created[0]['body'], 'pr'))
+
+    def test_an_issue_with_the_section_in_a_tab_indented_block_reads_no_index(self):
+        runner = SeeingRunner(implemented())
+        self.make(runner, body='Example:\n\n\t## Viste visive\n\t- home\n')._do_implement(7)
+        self.assertEqual(self.ws.reads, 0)
+        self.assertNotIn('Visual references', runner.calls[0][3])
+        self.assertEqual(len(self.gh.created), 1)
+
+    def test_a_retry_before_the_pr_keeps_the_reference_of_the_first_turn(self):
+        # The first turn times out; the base gets new images and the overlay names another
+        # directory before the retry: the retry, from the new base, sees the images of the
+        # first turn, and the PR records its base.
+        runner = SeeingRunner(timeout(), implemented())
+        d = self.make(runner)
+        with self.assertRaises(agents.AgentError):
+            d._do_implement(7)
+        later = self.repo.commit(files={'home.png': b'home-v2', 'sub/list.png': b'list-v2'})
+        self.ws._head = later
+        d.cfg = dataclasses.replace(d.cfg, visual_references=config.VisualReferences(
+            'other', 'other/index.json'))
+        d._do_implement(7)
+        first = {'01-home.png': b'home-v1', '02-list.png': b'list-v1'}
+        self.assertEqual(runner.seen, [first, first])
+        (created,) = self.gh.created
+        self.assertEqual(markdown.read_marker(created['body'], 'pr')['visual']['base'],
+                         self.base)
+        self.assertTrue(any('earlier turns of #7' in line for line in self.lines))
+        # Once the PR is open, the marker holds the reference: the snapshot is gone.
+        self.assertIsNone(d.visual_snapshots.get(7, d._issue_context(7)[0]['request']))
+
+    def test_the_reference_of_a_retry_survives_a_restart(self):
+        state = self.tmp / 'state'
+        runner = SeeingRunner(timeout(), implemented())
+        d = self.make(runner)
+        d.visual_snapshots = visual.Snapshots(state)
+        with self.assertRaises(agents.AgentError):
+            d._do_implement(7)
+        kept = json.loads((state / visual.Snapshots.FILE).read_text())
+        self.assertEqual(kept['7']['record']['base'], self.base)
+        self.ws._head = self.repo.commit(files={'home.png': b'home-v2',
+                                                'sub/list.png': b'list-v2'})
+        d.visual_snapshots = visual.Snapshots(state)  # a new process
+        d._do_implement(7)
+        self.assertEqual(runner.seen[1]['01-home.png'], b'home-v1')
+        self.assertEqual(json.loads((state / visual.Snapshots.FILE).read_text()), {})
+
+    def test_a_new_text_of_the_issue_takes_a_new_reference(self):
+        runner = SeeingRunner(timeout(), implemented())
+        d = self.make(runner)
+        with self.assertRaises(agents.AgentError):
+            d._do_implement(7)
+        self.ws._head = self.repo.commit(files={'home.png': b'home-v2',
+                                                'sub/list.png': b'list-v2'})
+        self.gh.body = BODY.replace('- list\n', '')
+        d._do_implement(7)
+        self.assertEqual(runner.seen[1], {'01-home.png': b'home-v2'})
 
     def test_an_invalid_section_or_index_escalates_before_any_turn(self):
         for body, index in (('## Viste visive\n\n- home\n## Viste visive\n- list\n', INDEX),

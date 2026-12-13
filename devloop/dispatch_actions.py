@@ -801,9 +801,11 @@ class ActionsMixin:
             self.gh.edit_labels(number, add=[lb.working], remove=[lb.ready])
             return self._resume_push(pending)
         # The views of the section "Viste visive" (#1061), with [visual_references] only: a
-        # section that is not valid stops the issue before any turn.
-        views = None
-        if cfg.visual_references.enabled:
+        # section that is not valid stops the issue before any turn. A retry of an
+        # implementation that has no PR yet, on the same request, takes the record of its
+        # first turn instead, whatever the base and the overlay say now.
+        views, kept = None, self.visual_snapshots.get(number, issue['request'])
+        if kept is None and cfg.visual_references.enabled:
             try:
                 views = declared_views(issue.get('body'))
             except VisualError as exc:
@@ -849,11 +851,12 @@ class ActionsMixin:
         # from and the request its prompt gets.
         start = self.ws.head(path)
         key = self._issue_key('implement', start, issue['request'])
-        # The reference images of the views (#1061), of the commit the branch starts from: the
-        # PR records it, and its fixes read the same index and images.
+        # The reference images of the views (#1061), of the commit the branch of the first turn
+        # starts from: kept for the retries before the PR (``visual.Snapshots``), then
+        # recorded by the PR, and its fixes read the same index and images.
         visual, recorded = None, None
-        if views:
-            recorded = visual_record(start, cfg.visual_references, views)
+        if kept is not None or views:
+            recorded = kept or visual_record(start, cfg.visual_references, views)
             try:
                 visual = (resolve(self.ws.commit_entry, self.ws.commit_blob, recorded),
                           VISUAL_IMPLEMENT)
@@ -862,6 +865,12 @@ class ActionsMixin:
                 return self._escalate(number, TEXTS.texts(cfg.language)('visual_invalid',
                                                                         problem=exc),
                                       remove=[lb.working], cls='configuration')
+            if kept is not None:
+                self.log(f'  the visual reference of the earlier turns of #{number}: base '
+                         f'{kept["base"][:12]}')
+            elif not self.visual_snapshots.put(number, issue['request'], recorded):
+                self.log('  the visual reference is not written in state_dir: a restart loses '
+                         'it, and a retry then reads it from its own base')
         criteria = acceptance_criteria(issue.get('body'))
         # The verified resolution of a unanimous conclave on this issue, if any (#142).
         decision, _, resolution = self._resolution_for(number, issue)
@@ -1042,6 +1051,9 @@ class ActionsMixin:
         cfg, lb = self.cfg, self.cfg.labels
         pr_number, url = self._as(agent_key, IMPLEMENT).create_pr(
             base=cfg.base_branch, head=branch, title=request['title'], body=request['body'])
+        # The visual reference of the retries (#1061) is in the marker of the PR from now on.
+        if not self.visual_snapshots.drop(number):
+            self.log(f'  the visual reference of #{number} is not removed from state_dir')
         attempt = request.get('attempt')
         if attempt is not None:
             try:

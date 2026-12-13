@@ -7,10 +7,11 @@ and ``index``, ``config.VisualReferences``); off without the table. The index is
 it touches, one per item of a bullet list, in a single section "Viste visive"
 (:func:`declared_views`); devloop never infers them from the diff or from the text.
 
-The index and the images are read in the commit the branch of the implementation starts from,
-recorded in the PR marker (``visual``: :func:`record`) with the configured paths and the ids:
-implementation, its test retries and the fixes use that index and those images only, whatever a
-sync or a later change of the overlay does. A reference changed in a PR holds for the PRs after
+The index and the images are read in the commit the branch of the first turn of the
+implementation starts from, recorded with the configured paths and the ids (:func:`record`): in
+``state_dir`` until the PR is opened (:class:`Snapshots`), then in the PR marker (``visual``).
+Implementation, its retries (a new base, a restart, an overlay changed in between) and the fixes
+use that index and those images only, whatever a sync or a later change of the overlay does. A reference changed in a PR holds for the PRs after
 it, never for that one. A PR opened before #1061, without the record, gets no reference.
 
 The images of a turn are written in its worktree (:data:`TURN_DIR`), for that turn only, and
@@ -23,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -80,6 +82,22 @@ def _view_id(value):
             and not any(c.isspace() or c == '`' for c in value))
 
 
+def _indented_code(line):
+    """Whether ``line`` is indented as a Markdown code block: four columns or more before its
+    first character, a tab reaching the next stop of four columns (CommonMark)."""
+    column = 0
+    for char in line:
+        if char == ' ':
+            column += 1
+        elif char == '\t':
+            column += 4 - column % 4
+        else:
+            break
+        if column >= 4:
+            return True
+    return False
+
+
 def declared_views(body):
     """The ids of the section "Viste visive" of the issue ``body``, in order and without
     repeats, or None when it has no such section. Headings inside code blocks do not count.
@@ -98,7 +116,7 @@ def declared_views(body):
             if _closes(fenced, fence):
                 fence = None
             continue
-        heading = _HEADING.fullmatch(line.strip()) if not line.startswith('    ') else None
+        heading = _HEADING.fullmatch(line.strip()) if not _indented_code(line) else None
         if heading:
             depth = len(heading.group(1))
             if level is not None and depth > level:
@@ -222,6 +240,90 @@ def valid_record(value):
             and repository_path(value.get('directory')) and repository_path(value.get('index'))
             and isinstance(value.get('views'), list) and bool(value['views'])
             and all(_view_id(v) for v in value['views']))
+
+
+class Snapshots:
+    """The record (:func:`record`) of the implementation of each issue that has no PR yet, kept
+    from before its first turn until its PR is opened, so that a retry of it (after a timeout,
+    a failure, a restart) gets the same index and images whatever the base of its new worktree
+    and the overlay say then. Bound to the request of the issue (its text and its comments, the
+    ``request`` of the key of the step): a new text takes a new record. In ``state_dir``
+    (``FILE``), so that a restart does not lose it; without ``state_dir``, and when the file
+    cannot be written, in this process only. A file that cannot be read counts as empty, and an
+    entry that is not valid as missing. Parallel actions share it under a lock."""
+
+    FILE = 'visual-references.json'
+
+    def __init__(self, state_dir=None):
+        self._path = Path(state_dir) / self.FILE if state_dir is not None else None
+        self._memory = {}
+        self._dropped = set()  # dropped in this process, still in a file that was not written
+        self._lock = threading.Lock()
+
+    def _load(self):
+        if self._path is None:
+            return {}
+        try:
+            data = json.loads(self._path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {k: v for k, v in data.items() if k not in self._dropped}
+
+    def _store(self, data):
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._path.with_name(f'.{self._path.name}.{os.getpid()}.tmp')
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        os.replace(tmp, self._path)
+
+    def get(self, number, request):
+        """The record kept for issue ``number`` with ``request``, or None."""
+        with self._lock:
+            entry = self._memory.get(str(number)) or self._load().get(str(number))
+        if (not isinstance(entry, dict) or entry.get('request') != request
+                or not valid_record(entry.get('record'))):
+            return None
+        return entry['record']
+
+    def put(self, number, request, recorded):
+        """Keep ``recorded`` for issue ``number`` with ``request``, in place of any record
+        before. False when it could not be written in ``state_dir``: kept in this process
+        only."""
+        key, entry = str(number), {'request': request, 'record': recorded}
+        with self._lock:
+            self._dropped.discard(key)
+            if self._path is None:
+                self._memory[key] = entry
+                return True
+            try:
+                data = self._load()
+                data[key] = entry
+                self._store(data)
+            except (OSError, TypeError, ValueError):
+                self._memory[key] = entry
+                return False
+            self._memory.pop(key, None)
+            return True
+
+    def drop(self, number):
+        """Forget the record of issue ``number``. False when the file could not be written:
+        it is forgotten in this process only."""
+        key = str(number)
+        with self._lock:
+            self._memory.pop(key, None)
+            if self._path is None:
+                return True
+            data = self._load()
+            if key not in data:
+                return True
+            del data[key]
+            try:
+                self._store(data)
+            except OSError:
+                self._dropped.add(key)
+                return False
+            return True
 
 
 def resolve(entry, blob, recorded):

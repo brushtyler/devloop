@@ -48,6 +48,7 @@ from .planning import plan, queue_lines
 from .queuenotice import QueueNotices, gap_for
 from .stall import StallWatch
 from .tracking import TRACKING_ACTIVE, tracking_issues
+from .visual import Snapshots as VisualSnapshots
 from .workspace import NO_BYTECODE, Workspace, WorkspaceError
 from .workspace import clone as workspace_clone
 
@@ -599,6 +600,7 @@ def build(args):
                             advisory_failures=AdvisoryFailures(state),
                             main_alerts=MainAlerts(state),
                             pending_pushes=PendingPushes(state),
+                            visual_snapshots=VisualSnapshots(state),
                             choice_start=ChoiceStart(state),
                             agent_defaults=agentdefault.Store(state),
                             test_cost=testcost.History(state),

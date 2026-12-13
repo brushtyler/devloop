@@ -314,6 +314,7 @@ from .testcost import exceeded as cost_exceeded
 from .testcost import run_record as cost_run
 from .turnunit import TurnNotClosed
 from .visual import ATTACH, IMAGE_INPUT, clear, materialize, prompt_section
+from .visual import Snapshots as VisualSnapshots
 from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
@@ -1300,7 +1301,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None, queue_notices=None,
-                 operator_waits=None):
+                 operator_waits=None, visual_snapshots=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
@@ -1381,6 +1382,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # does not lose them; in memory without it.
         self.pending_pushes = (pending_pushes if pending_pushes is not None
                                else PendingPushes())
+        # The visual reference of each implementation without a PR yet (#1061,
+        # ``visual.Snapshots``), for its retries: in ``state_dir`` from ``devloop``, so that a
+        # restart does not lose it; in memory without it.
+        self.visual_snapshots = (visual_snapshots if visual_snapshots is not None
+                                 else VisualSnapshots())
         # The pin after a merge (#174, ``pin.AutoPin``), used only with ``[pin] auto = true``.
         self.pinner = pinner
         self.gh = gh

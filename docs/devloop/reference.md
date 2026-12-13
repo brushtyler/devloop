@@ -1773,12 +1773,16 @@ devloop neither reads nor checks the index, and the turns are as before. A secti
 repeated, empty, or holds anything but a bullet list of ids, or an id the index does not have,
 stops the issue before its implementer starts, with the same escalation.
 
-**The revision.** The index and the images are read in the commit the branch of the
-implementation starts from (the base before its first turn), never in the worktree. The PR
-marker records that commit with the two paths and the ids of the issue
-([protocol](protocol.md#pr-marker)): the test retries of the implementation and every fix of the
-PR (after a round or asked with `/devloop fix`) read the same index and images, whatever a sync
-or a later change of the overlay does. A reference changed in a PR holds for the PRs opened after
+**The revision.** The index and the images are read in the commit the branch of the first turn
+of the implementation starts from (the base before that turn), never in the worktree. Until the
+PR is opened devloop keeps that commit, with the two paths and the ids of the issue, in
+`<state_dir>/visual-references.json`, bound to the text of the issue and its comments; then the
+PR marker records it ([protocol](protocol.md#pr-marker)). The test retries of the
+implementation, its retries before the PR (after a timeout or another failure, with
+`/devloop retry` or `agent:ready` again, after a restart too, whatever the base of the new
+branch) and every fix of the PR (after a round or asked with `/devloop fix`) read the same index
+and images, whatever a sync or a later change of the overlay does; an issue whose text changed
+in between takes them again from the base of its new branch. A reference changed in a PR holds for the PRs opened after
 its merge, never for that PR. A PR opened before #1061, without the record, gets no reference:
 its fix runs as before, with a line in the log when the table is on and its issue has the
 section; devloop rebuilds no base from `main`.

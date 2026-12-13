@@ -390,7 +390,9 @@ records the [attempt](#attempt-identity) of the PR, which the journal must confi
 
 Since #1061 the marker of a PR whose issue declares views in its section "Viste visive", with
 `[visual_references]` on, also records `visual`, `{base, directory, index, views}`: the commit
-the branch started from, the paths of the table at that moment and the ids of the issue. Its
+the branch of the first turn of the implementation started from, the paths of the table at that
+moment and the ids of the issue, kept in `<state_dir>/visual-references.json` for the retries
+before the PR and removed from there once the PR is opened. Its
 fixes read the [visual references](reference.md#visual-references) there, whatever the overlay
 and the branch say later; a PR without it gets none.
 
