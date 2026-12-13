@@ -911,6 +911,10 @@ class Config:
     # The thresholds of the cost of the local tests (``[test_cost]``, #761), a fact of the
     # project: beyond one, an alert to the supervisor, never a stop.
     test_cost: Thresholds = Thresholds()
+    # The browsers of Playwright the agent user needs (``[playwright] browsers``, #1065), a fact
+    # of the project: none by default. devloop only checks their names; ops/host/check-host.sh
+    # checks them in the agent user's cache against the lockfile of the main branch.
+    playwright_browsers: tuple = ()
     # What the project adds to the integrity check of the diff (``[integrity]``, #820): test
     # paths, rules and thresholds. Nothing by default: the built-in rules alone.
     integrity: Integrity = Integrity()
@@ -1681,6 +1685,31 @@ def parse_prepare(table):
     if (inputs or outputs) and not command.strip():
         raise ConfigError('prepare: inputs and outputs need prepare.cmd')
     return Prepare(command=command.strip(), inputs=inputs, outputs=outputs)
+
+
+# The browsers of ``[playwright] browsers`` (#1065), as ``playwright install`` names those it puts
+# in the cache of the user: BROWSERS of ops/host/playwright-browsers.py, the same.
+PLAYWRIGHT_BROWSERS = ('chromium', 'firefox', 'webkit')
+
+
+def parse_playwright(table):
+    """``[playwright]`` (#1065), a fact of the project: ``browsers``, the browsers of Playwright
+    the agent user needs in its cache, each of ``PLAYWRIGHT_BROWSERS`` and at most once; none by
+    default. devloop does not install them: the step on the host does (ops/host/migrate.md), and
+    ops/host/check-host.sh checks them. Anything else stops devloop."""
+    if not isinstance(table, dict):
+        raise ConfigError('playwright: expected a table')
+    unknown = set(table) - {'browsers'}
+    if unknown:
+        raise ConfigError(f'playwright: unknown keys {sorted(unknown)}')
+    browsers = _str_list(table, 'browsers', 'playwright')
+    for name in browsers:
+        if name not in PLAYWRIGHT_BROWSERS:
+            raise ConfigError(f'playwright.browsers: {name!r} is not one of '
+                              f'{list(PLAYWRIGHT_BROWSERS)}')
+    if len(set(browsers)) != len(browsers):
+        raise ConfigError('playwright.browsers: a browser is listed twice')
+    return browsers
 
 
 def parse_test_cost(table):
@@ -2576,6 +2605,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
     ci_rerun = ci_rerun and bool(tests.ci_log_format) and bool(tests.selection)
     prepare = parse_prepare(data.get('prepare', {}))
     test_cost = parse_test_cost(data.get('test_cost', {}))
+    playwright_browsers = parse_playwright(data.get('playwright', {}))
     block_uncertain = (_require(data, 'block_uncertain_turns', bool, 'config')
                        if 'block_uncertain_turns' in data else Config.block_uncertain_turns)
     story_identity = (_require(data, 'story_identity', bool, 'config')
@@ -2645,7 +2675,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         apps=apps, app_key_dir=key_dir, agent_stall_action=stall_action,
         local_tests=local_tests, ci_rerun_unrelated=ci_rerun, reuse_local_tests=reuse_tests,
         tests=tests, prepare=prepare,
-        test_cost=test_cost, integrity=parse_integrity(data.get('integrity', {})),
+        test_cost=test_cost, playwright_browsers=playwright_browsers, integrity=parse_integrity(data.get('integrity', {})),
         block_uncertain_turns=block_uncertain, story_identity=story_identity,
         publication_outbox=outbox, attempt_identity=attempt_identity, budget=budget,
         merge=merge, supervisor=supervisor,
@@ -2789,6 +2819,7 @@ OVERLAY_KEYS = {
               'ci_log_format': None},
     'prepare': dict.fromkeys(PREPARE_KEYS),
     'test_cost': dict.fromkeys(TEST_COST_KEYS),
+    'playwright': {'browsers': None},
     'integrity': dict.fromkeys(INTEGRITY_KEYS),
     'prompts': _PROMPTS_KEYS,
     'delegations': dict.fromkeys(('retry_own_prs', 'rounds', 'budget', 'max_rounds_per_pr',
@@ -2906,6 +2937,8 @@ PROJECT_FACTS = {
     'prepare': dict.fromkeys(PREPARE_KEYS),
     # The thresholds of the cost of the local tests (#761): alerts to the supervisor only.
     'test_cost': dict.fromkeys(TEST_COST_KEYS),
+    # The browsers of Playwright of the agent user (#1065): checked by check-host.sh alone.
+    'playwright': {'browsers': None},
 }
 # Each restriction with its value when neither the installation nor the overlay sets it.
 PROJECT_RESTRICTIONS = {

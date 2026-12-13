@@ -603,7 +603,7 @@ names it (a key of the overlay is told so: `set it in the local overlay`):
 
 | Kind | Keys | How it composes |
 |---|---|---|
-| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]` and `[prompts]` merge key by key); the overlay replaces them in turn |
+| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), [`[playwright]`](#browsers-of-playwright), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]`, `[playwright]` and `[prompts]` merge key by key); the overlay replaces them in turn |
 | Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths`, [`[integrity]`](#integrity-check-of-the-diff) `test_paths`, `rules` and `thresholds` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
 
 Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode` and
@@ -1056,6 +1056,34 @@ that lies under one of them is admitted; anything else still discards the verdic
 changed, under `outputs` too, a new file git does not ignore, an ignored file elsewhere. The
 diff and the commit never hold what git ignores, so admitting it hides no change of the reviewed
 tree.
+
+### Browsers of Playwright
+
+`[prepare]` installs the dependencies of the lockfile, Playwright's among them, but not its
+browsers: Playwright downloads them apart (`playwright install`), and a turn has no network to do
+it (#1065). `[playwright] browsers` names the browsers the [agent user](#agent-user) needs, among
+`chromium`, `firefox` and `webkit`, each at most once, for example `browsers = ["chromium"]`. It
+is a fact of the project: it belongs in the [project file](#project-file), the overlay may replace
+it, and it is off by default (an empty list). Another name, a repeated one or another key of
+`[playwright]` stops devloop at startup. devloop does not install them and does not read them in
+a turn:
+
+- **the step on the host**, `ops/host/playwright-browsers.sh`, run as root with the procedure of
+  [ops/host/migrate.md](../../ops/host/migrate.md#i-browser-di-playwright-dellutente-degli-agent-1065),
+  installs them as the agent user, with the network of the host, in its cache of Playwright
+  (`~/.cache/ms-playwright` of its HOME, where a turn finds them), at the version of
+  `playwright-core` of the `package-lock.json` of the main branch: the one of
+  `refs/remotes/origin/<base_branch>` of devloop's clone, which devloop updates at each fetch,
+  read without network. It records that version and the directories of the browsers (their
+  revisions) in `~/.cache/devloop-playwright.json` of the agent user;
+- **`ops/host/check-host.sh`** checks them with the same reading of the lockfile. With the option
+  on, it is an error when that `package-lock.json` is missing, is not of npm's formats 1 to 3
+  (`lockfileVersion`), has no `playwright-core` or more than one version of it (never `latest`),
+  and when the browsers are absent, of another version than the lockfile's, or with a revision
+  missing or incomplete in the cache. When the lockfile changes version, check-host says so and the
+  step runs again.
+
+The agents keep no network: only the step on the host downloads.
 
 ### Cost of the local tests
 

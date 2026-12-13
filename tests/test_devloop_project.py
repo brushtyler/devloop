@@ -7,6 +7,7 @@ add. Its hash is in the version of the review policy, and every start and reload
 configuration in the journal (trace T1 of K1)."""
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -194,7 +195,10 @@ class SchemaTests(FilesCase):
         self.assertEqual(set(config.PROJECT_KEYS), {
             'test_cmd', 'local_tests', 'language', 'priority_labels', 'docs', 'protected_paths',
             'blocked_labels', 'review_policy', 'merge', 'tests', 'prompts', 'prepare',
-            'test_cost', 'integrity'})
+            'test_cost', 'playwright', 'integrity'})
+        # #1065: the browsers of Playwright of the agent user, a fact the overlay may replace.
+        self.assertEqual(config.PROJECT_KEYS['playwright'], {'browsers': None})
+        self.assertEqual(config.OVERLAY_KEYS['playwright'], config.PROJECT_KEYS['playwright'])
         # #820: what the project adds to the integrity check, a restriction: it only adds.
         self.assertEqual(config.PROJECT_KEYS['integrity'],
                          {'test_paths': None, 'rules': None, 'thresholds': None})
@@ -222,6 +226,39 @@ class SchemaTests(FilesCase):
                          {'sensitive_paths': None, 'sensitive_path_lists': None,
                           'zero': {'checks': None}})
         self.assertEqual(config.PROJECT_KEYS['merge'], {'operator_only_paths': None})
+
+
+class PlaywrightTests(FilesCase):
+    """``[playwright] browsers`` (#1065): off by default; the names of the browsers that
+    ops/host/check-host.sh verifies in the cache of the agent user."""
+
+    def test_it_is_off_by_default(self):
+        self.assertEqual(self.load().playwright_browsers, ())
+        self.assertEqual(self.load('').playwright_browsers, ())
+        self.assertNotIn('playwright', config.read_toml(DEFAULT_CONFIG))
+
+    def test_the_project_file_sets_it_and_the_overlay_replaces_it(self):
+        cfg = self.load('[playwright]\nbrowsers = ["chromium"]\n')
+        self.assertEqual(cfg.playwright_browsers, ('chromium',))
+        cfg = self.load('[playwright]\nbrowsers = ["chromium"]\n',
+                        overlay='[playwright]\nbrowsers = ["firefox", "webkit"]\n')
+        self.assertEqual(cfg.playwright_browsers, ('firefox', 'webkit'))
+
+    def test_a_wrong_value_stops_devloop(self):
+        for text, error in (('[playwright]\nbrowsers = ["chrome"]\n', "'chrome' is not one of"),
+                            ('[playwright]\nbrowsers = "chromium"\n', 'expected a list'),
+                            ('[playwright]\nbrowsers = ["chromium", "chromium"]\n', 'twice'),
+                            ('playwright = 1\n', 'must be a table'),
+                            ('[playwright]\nversion = "1.49.1"\n', "unknown key")):
+            with self.subTest(text=text), self.assertRaisesRegex(ConfigError, error):
+                self.load(text)
+
+    def test_the_names_are_those_of_the_step_on_the_host(self):
+        spec = importlib.util.spec_from_file_location(
+            'playwright_browsers', REPO / 'ops/host/playwright-browsers.py')
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        self.assertEqual(config.PLAYWRIGHT_BROWSERS, helper.BROWSERS)
 
 
 class PolicyTests(FilesCase):
