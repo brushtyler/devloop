@@ -4494,6 +4494,62 @@ prima, che rimettono il comando e le copie di prima (con `--replace-newer` per i
 una versione più alta), e il pin della versione di prima. Il passo 3 di prima riscrive anche
 `SUDOERS_FILE` senza la regola di `DEVLOOP_USER`.
 
+## Il riferimento visivo per implementer e fixer (#1061)
+
+Con #1061 l'overlay di un progetto può avere la tabella `[visual_references]`, spenta per default:
+la directory delle immagini di riferimento e l'indice JSON delle viste; un'issue elenca gli ID
+delle viste che tocca nella sezione «Viste visive», e l'implementer e il fixer ricevono le
+immagini del commit da cui nasce il branch
+([docs/devloop/reference.md](../../docs/devloop/reference.md#visual-references)). Senza la tabella
+il codice nuovo si comporta come prima: il pin non chiede di cambiare niente sull'host, e
+l'implementazione non attiva la tabella su nessun progetto.
+
+Il passo è la **verifica reale**, che i test della PR fanno solo con invocazioni simulate: un
+progetto dimostrativo e le CLI vere, **dopo il merge e il pin**. devloop mergia la PR di #1061
+come le altre, ma non fa il pin automatico di quel commit né dei successivi finché l'operatore
+non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 1.
+
+### Comandi
+
+Come root, `<progetto>` è `PROJECT` del progetto, o `_default` senza `PROJECT`:
+
+1. **il pin a mano**, per ogni progetto dell'host: `devloop --project <progetto> pin
+   origin/main`. Il pin a mano fa riprendere il pin automatico. Nessun overlay cambia;
+2. **il progetto dimostrativo**, solo se l'operatore ne indica uno: un repository di prova servito
+   dall'host, mai un progetto reale. Senza un'indicazione dell'operatore il passo finisce qui. Nel
+   suo `main` ci sono due immagini PNG in `design/reference/` e l'indice
+   `design/reference/index.json` nel formato della reference, con due viste;
+3. **la tabella**, nell'overlay del progetto dimostrativo (`config.local.toml` del suo
+   `state_dir`), dentro la manutenzione (`devloop --project <progetto> maintenance start
+   "Riferimento visivo (#1061)"`, poi `maintenance end`), con una copia di sicurezza in
+   `<lavoro>`:
+
+   ```toml
+   [visual_references]
+   directory = "design/reference"
+   index = "design/reference/index.json"
+   ```
+
+   Il loop riparte: con una tabella sbagliata devloop non parte, e `run.log` dice perché;
+4. **l'implementer claude**: un'issue di prova con la sezione «Viste visive» e un ID dell'indice,
+   con `agent:ready`. Il prompt del turno (`*-issue-<n>-implement-*.prompt.md` nei log dello
+   `state_dir`) ha la sezione `Visual references` con `.devloop-visual/01-<id>.png`;
+   `devloop --project <progetto> follow issue-<n>` mostra la lettura del file; la PR aperta ha
+   nel marker `visual` con il commit della base, e nella descrizione le differenze strutturali
+   rimaste. Dopo il turno `.devloop-visual/` non è nel commit della PR;
+5. **l'implementer codex**: lo stesso con un'altra issue di prova e `/devloop agent implementer`
+   verso l'agent codex; la trascrizione della sessione (`follow`) ha l'immagine allegata;
+6. **l'agent senza immagini**: lo stesso con l'agent agy; `run.log` ha la riga `the visual
+   reference is skipped`, e il turno finisce come senza la tabella;
+7. **la revisione fissata**: dopo aver cambiato su `main` l'immagine di una vista, un `/devloop fix`
+   sulla PR del passo 4 dà al fixer l'immagine di prima, quella del commit nel marker;
+8. **la fine della prova**: dentro la manutenzione, l'overlay del progetto dimostrativo torna dalla
+   copia di sicurezza, salvo un'altra indicazione dell'operatore.
+
+**Rollback**: prima si toglie `[visual_references]` da ogni overlay che l'ha (una copia di prima
+rifiuta la chiave e devloop non partirebbe), poi il pin della versione di prima.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

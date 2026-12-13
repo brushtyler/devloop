@@ -933,6 +933,37 @@ Its `agent:ready` on such an issue is its authorization, and devloop holds it to
 A trusted user's `agent:ready` needs none of this, nor counts. On the issues of trusted users and
 of the other devloop apps the supervisor's labels count as above, with no reason and no cap.
 
+### Visual references of an issue
+
+In a project with a visual specification, the operator may give the implementer and the fixer
+the reference images of its views (#1061): `[visual_references]` in the
+[local overlay](#local-config-as-an-overlay), with the directory of the images and the JSON index
+of the views, off by default ([reference](reference.md#visual-references), with the format of
+the index). An issue then lists the ids of the views it touches in a section of its own:
+
+```markdown
+## Viste visive
+
+- `home`
+- checkout
+```
+
+One section, titled "Viste visive" (any heading level, without case), with a bullet list of ids,
+one per item, each maybe between backticks; ids are compared with their case, and a repeated one
+counts once. A heading inside a code block does not count. devloop never infers the views from
+the diff or from the text: without the section the issue gets no reference, and with the table
+off the section is ignored. A section that is repeated, empty or of another form, or an id the
+index does not have, stops the issue before the implementer starts, with an escalation of class
+`configuration` that says why: the operator corrects the issue or the index and adds
+`agent:ready` again.
+
+The implementer and the fixer find the images of the views, as they are in the commit the branch
+started from, in their worktree, for their turn only; the PR keeps that commit, so its fixes get
+the same images even after a sync or a change of the references on `main`. The implementer lists
+in the description of the PR the structural differences that remain against the references, each
+with its reason. An agent whose CLI takes no images (agy) works without them, with a line in the
+log.
+
 ### Project direction
 
 The operator's strategic direction of a project (#604,

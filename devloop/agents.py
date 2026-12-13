@@ -537,8 +537,10 @@ def turn_effort(agent):
     return agy_effort(agent.kind, agent.model, agent.effort)
 
 
-def build_command(agent, mode, prompt, *, schema_file, out_file):
-    """Return ``(argv, stdin)`` for one headless agent turn in the current directory."""
+def build_command(agent, mode, prompt, *, schema_file, out_file, images=()):
+    """Return ``(argv, stdin)`` for one headless agent turn in the current directory.
+    ``images``: the paths of the reference images codex gets attached (``--image``, #1061);
+    the other CLIs get none here (``visual.IMAGE_INPUT``)."""
     if mode not in MODES:
         raise ValueError(mode)
     extra = list(agent.write_args if mode == 'write' else agent.review_args)
@@ -562,7 +564,8 @@ def build_command(agent, mode, prompt, *, schema_file, out_file):
         # the final message still comes from -o.
         argv = ['codex', 'exec', '--json', '-m', agent.model,
                 '-c', f'model_reasoning_effort="{agent.effort}"', '-s', 'workspace-write',
-                *review, '--output-schema', str(schema_file), '-o', str(out_file), *extra, '-']
+                *review, *(f'--image={image}' for image in images),
+                '--output-schema', str(schema_file), '-o', str(out_file), *extra, '-']
         return argv, prompt
     if agent.kind == 'agy':
         # No --effort (#763): agy's reasoning level is in the model name (``…-high``), and agy
@@ -1372,8 +1375,9 @@ class AgentRunner:
         return header(agent.display_name, self.version(agent), agent.model_label,
                       turn_effort(agent), bot=agent_bot(agent.key), version=devloop_version())
 
-    def run(self, agent, mode, prompt, schema_name, workdir, label):
-        """Run one turn in ``workdir`` and return its schema-valid output."""
+    def run(self, agent, mode, prompt, schema_name, workdir, label, images=()):
+        """Run one turn in ``workdir`` and return its schema-valid output. ``images``: the
+        reference images attached to a codex turn (#1061, ``build_command``)."""
         self.last_report = None
         self.last_command = None
         cancel = getattr(self._local, 'cancel', None)
@@ -1381,11 +1385,13 @@ class AgentRunner:
             raise TurnCancelled(f'{agent.key}: turn cancelled before it started')
         try:
             if self.agent_user is None:
-                result = self._started(agent, mode, prompt, schema_name, workdir, label)
+                result = self._started(agent, mode, prompt, schema_name, workdir, label,
+                                       images)
             else:
                 self._check_cli_state(agent)
                 try:
-                    result = self._started(agent, mode, prompt, schema_name, workdir, label)
+                    result = self._started(agent, mode, prompt, schema_name, workdir, label,
+                                           images)
                 finally:
                     with self._cli_idle:
                         self._running[agent.kind] -= 1
@@ -1502,7 +1508,7 @@ class AgentRunner:
                     'entry to the list with a PR (ops/host/migrate.md)')
             self._running[agent.kind] = running + 1
 
-    def _started(self, agent, mode, prompt, schema_name, workdir, label):
+    def _started(self, agent, mode, prompt, schema_name, workdir, label, images=()):
         self.log_dir.mkdir(parents=True, exist_ok=True)
         stem = self.log_dir / f'{time.strftime("%Y%m%dT%H%M%S")}-{label}-{agent.key}'
         logged = stem.with_suffix('.last.json')
@@ -1510,7 +1516,7 @@ class AgentRunner:
             self._check_agy_bin(agent)
         if self.agent_user is None:
             return self._turn(agent, mode, prompt, schema_name, workdir, stem, logged,
-                              schema_path(schema_name))
+                              schema_path(schema_name), images=images)
         # The agent user cannot read state_dir nor the pinned copy (#415): the schema and the
         # final message of codex pass through the shared directory. The schema is a new file
         # in a directory the agent user cannot write; the final message is written in a new
@@ -1545,7 +1551,7 @@ class AgentRunner:
 
         try:
             return self._turn(agent, mode, prompt, schema_name, workdir, stem,
-                              turn_dir / FINAL_MESSAGE, schema_file, collect)
+                              turn_dir / FINAL_MESSAGE, schema_file, collect, images=images)
         finally:
             try:
                 collect()  # the final message of a turn that was stopped, as evidence
@@ -1584,10 +1590,10 @@ class AgentRunner:
             pass
 
     def _turn(self, agent, mode, prompt, schema_name, workdir, stem, out_file, schema_file,
-              collect=None):
+              collect=None, images=()):
         prompt = turn_prompt(agent, mode, prompt)
         argv, stdin = build_command(agent, mode, prompt, schema_file=schema_file,
-                                    out_file=out_file)
+                                    out_file=out_file, images=images)
         cli = argv[0]
         # With the turn units of the host (ADR 0011, #742) the helper starts the turn: its argv
         # is made at each start (``launch``), with an id of its own.

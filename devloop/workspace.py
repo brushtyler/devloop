@@ -1649,6 +1649,24 @@ class Workspace:
             return out.stdout if out.returncode == 0 else None
         return text(fork), text(head)
 
+    def commit_entry(self, commit, path):
+        """``(mode, type)`` of the entry ``path`` of the tree of ``commit``, the entry itself
+        and never what a link leads to (mode ``120000``), or None when it has none: the
+        reference images (#1061)."""
+        out = self._git('ls-tree', '-z', '--full-tree', commit, '--', path)
+        for entry in out.split('\0'):
+            info, _, name = entry.partition('\t')
+            if name == path:
+                mode, kind = info.split()[:2]
+                return mode, kind
+        return None
+
+    def commit_blob(self, commit, path):
+        """The bytes of the file ``path`` of ``commit``, or None when git cannot read it: the
+        reference images and their index (#1061)."""
+        out = self._git_run('cat-file', 'blob', f'{commit}:{path}', check=False, binary=True)
+        return out.stdout if out.returncode == 0 else None
+
     def base_text(self, path):
         """The text of ``path`` on the base branch as last fetched, or None when it has no such
         file: the ADRs a citation of the integrity check names (#820)."""

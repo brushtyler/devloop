@@ -313,6 +313,7 @@ from .testcost import merge as merge_measures
 from .testcost import exceeded as cost_exceeded
 from .testcost import run_record as cost_run
 from .turnunit import TurnNotClosed
+from .visual import ATTACH, IMAGE_INPUT, clear, materialize, prompt_section
 from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
@@ -4697,9 +4698,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.log(f'  {candidate.key}: model {candidate.model} not forgotten: {error}')
 
     def _turn(self, models, mode, prompt, schema, path, label, allowed=None, where=None,
-              note=None, role=None, attempt=1, instructions=None):
+              note=None, role=None, attempt=1, instructions=None, visual=None):
         """Run one agent turn on the first of ``models`` (``Models``) that is available, and
         return its output and the agent configuration it ran with.
+
+        With ``visual``, ``(Reference, step)`` (#1061), each invocation gets the reference
+        images of the views of the issue (``_visual_images``).
 
         A model whose turn fails as unavailable (``ModelUnavailable``) leaves ``models``, so the
         action never tries it again, and the next one runs with the same prompt and worktree,
@@ -4798,8 +4802,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 self._prepare(path, where, attempt)
                 entry = self._open_turn(where, candidate, mode, label + suffix, role)
             try:
-                with keep_refusal(), self._base_instructions(path, instructions):
-                    output = self.runner.run(candidate, mode, text, schema, path, label + suffix)
+                with keep_refusal(), self._base_instructions(path, instructions), \
+                        self._visual_images(path, visual, candidate) as (section, images):
+                    output = self.runner.run(candidate, mode, text + section, schema, path,
+                                             label + suffix,
+                                             **({'images': images} if images else {}))
             except TurnCancelled as exc:
                 # No longer needed (#521): no other model runs, and the turn is not a failure.
                 self._close_turn(entry, 'cancelled', exc)
@@ -4888,6 +4895,37 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         raise error
 
     @contextmanager
+    def _visual_images(self, path, visual, candidate):
+        """Around one invocation of ``candidate`` in the worktree ``path`` with ``visual``,
+        ``(Reference, step)`` (#1061): ``(section, images)``, the section of its prompt and the
+        images to attach. The images are written in ``visual.TURN_DIR`` of the worktree before
+        it and removed after it, whatever its outcome, before anything is tested or committed;
+        not after a turn whose unit is not proven closed (``TurnNotClosed``): the worktree stays
+        as it is. A CLI that takes no images (``visual.IMAGE_INPUT``) gets neither, with a line
+        in the log, and runs as without the reference. ``('', ())`` without ``visual``."""
+        if visual is None:
+            yield '', ()
+            return
+        reference, step = visual
+        how = IMAGE_INPUT.get(candidate.kind)
+        if how is None:
+            self.log(f'  {candidate.key}: the visual reference is skipped: the CLI '
+                     f'{candidate.kind} takes no images; the turn runs without it')
+            yield '', ()
+            return
+        paths = materialize(reference, path)
+        unclosed = False
+        try:
+            yield (prompt_section(how, reference, paths, step),
+                   tuple(str(Path(path) / p) for p in paths) if how == ATTACH else ())
+        except TurnNotClosed:
+            unclosed = True
+            raise
+        finally:
+            if not unclosed:
+                clear(path)
+
+    @contextmanager
     def _base_instructions(self, path, instructions):
         """Around one invocation of a CLI in ``path`` with ``instructions``
         (``BaseInstructions``, #759): the instruction files of the agent CLIs, at any depth, as
@@ -4945,7 +4983,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         return missing
 
     def _write_turn(self, agent, prompt, schema, path, label, where=None, base_check=False,
-                    instructions=False):
+                    instructions=False, visual=None):
         """Run a writing agent, then the local tests (``_verify``); retry with the failures.
         With ``base_check`` (an implementation or a fix, #459) a failure whose failed tests all
         fail on the base commit of the branch too is not retried: the reason to escalate is then
@@ -4975,7 +5013,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         made that touch them are taken back, their changes left for the commit of the
         dispatcher. A turn that changed one of them, wrote a new one or removed one, did what a
         fix or a sync may not do: its reason to escalate is then an ``InstructionsChanged``,
-        after a blocked agent, and nothing of the turn is pushed."""
+        after a blocked agent, and nothing of the turn is pushed.
+
+        With ``visual``, ``(Reference, step)`` (an implementation or a fix, #1061), every
+        invocation gets the reference images of the views of the issue (``_visual_images``)."""
         models = Models(agent)
         failures = ''
         keep = schema in KEEPS_WORK
@@ -4991,7 +5032,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             try:
                 result, used = self._turn(models, 'write', text, schema, path,
                                           f'{label}-{attempt + 1}', where=where,
-                                          attempt=attempt + 1, instructions=own)
+                                          attempt=attempt + 1, instructions=own,
+                                          **({'visual': visual} if visual else {}))
             except AgentError as exc:
                 if keep and exc.timed_out:
                     self._keep_timed_out(exc, path, start, label)

@@ -1734,6 +1734,72 @@ A file that no key covers asks for nothing, and a diff without mapped files adds
 the fix and review prompts. The map adds no turn and changes no budget or round. It grows with
 later issues.
 
+### Visual references
+
+`[visual_references]` (#1061), of the [local overlay](guide.md#local-config-as-an-overlay) only
+and off by default, gives the implementer and the fixer the reference images of the views of a
+project with a visual specification (mockups, design images):
+
+```toml
+[visual_references]
+directory = "design/reference"           # the directory of the images
+index = "design/reference/index.json"    # the JSON index of the views
+```
+
+Both keys are paths relative to the root of the repository, without a leading `/`, a
+backslash, or an empty, `.` or `..` component, and go together: without the table the reference
+is off, and a table without one of them, or with another key, stops devloop at startup. devloop
+turns it on for no project by itself.
+
+**The index** is a JSON object with the list `views`; each view has a unique `id` (a word
+without spaces nor backticks), its `route`, its `image`, relative to `directory`, and its
+`viewport`, with `width` and `height` positive integers; other keys are ignored:
+
+```json
+{"views": [{"id": "home", "route": "/", "image": "home.png",
+            "viewport": {"width": 1280, "height": 720}}]}
+```
+
+The image is a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file. devloop checks the whole index,
+not only the views an issue names, and refuses it with a clear error (an escalation of class
+`configuration`, before any turn) when it is missing or not JSON, when a view lacks a field or
+has one of another form, when an id is repeated, when an image is missing, has `..` or is
+absolute (outside `directory`), or when any component of the path of the directory, of the
+index or of an image is a symbolic link.
+
+**The views of an issue** are those it lists in its section "Viste visive"
+([guide](guide.md#visual-references-of-an-issue)). Without the section, or with the table off,
+devloop neither reads nor checks the index, and the turns are as before. A section that is
+repeated, empty, or holds anything but a bullet list of ids, or an id the index does not have,
+stops the issue before its implementer starts, with the same escalation.
+
+**The revision.** The index and the images are read in the commit the branch of the
+implementation starts from (the base before its first turn), never in the worktree. The PR
+marker records that commit with the two paths and the ids of the issue
+([protocol](protocol.md#pr-marker)): the test retries of the implementation and every fix of the
+PR (after a round or asked with `/devloop fix`) read the same index and images, whatever a sync
+or a later change of the overlay does. A reference changed in a PR holds for the PRs opened after
+its merge, never for that PR. A PR opened before #1061, without the record, gets no reference:
+its fix runs as before, with a line in the log when the table is on and its issue has the
+section; devloop rebuilds no base from `main`.
+
+**The turns.** For each invocation of the CLI of an implement or fix turn devloop writes the
+images of the views in `.devloop-visual/` of the worktree (`01-home.png`, …, in the order of the
+issue) and removes the directory after it, whatever its outcome, before the local tests and the
+commit; a worktree that already has that path stops the turn. The prompt gets a section "Visual
+references" with each view, its route, its viewport and the path of its image, and asks to
+follow the structure of the references and to list, with their reasons, the structural
+differences that remain: the implementer in the description of the PR (`pr_body`), the fixer in
+its `summary`. How the agent looks at the images depends on its CLI:
+
+| CLI | Images |
+|---|---|
+| claude | It reads the files with its tool for files: they are in its working directory |
+| codex | Attached to the prompt, one `--image=<path>` each |
+| agy | None: the turn runs without the reference and its prompt has no section; the log of the dispatcher says so (`the visual reference is skipped`). The turn does not fail |
+
+devloop compares no pixels; the reviewers do not get the reference yet.
+
 ### Budget envelope
 
 `[budget]` (#365, ADR 0004, section 3.3 and P2-5a) books each turn of an agent, before its CLI
