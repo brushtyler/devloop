@@ -82,6 +82,11 @@ $ci_summary
    operator, and devloop may merge a change that is incomplete without it. A declaration where
    none is needed is only a non-blocking finding: it costs only the confirmation of the operator
    that devloop waits for before merging the PR.
+   An `operator_step` that describes a step possible only after the merge, such as the
+   installation, the activation or the real verification of the code of the PR on the host, is
+   a blocking finding: the merge waits for the confirmation of a step the operator cannot do
+   before it. Propose to move it to `host_step` (item 8), where such a step is in its place and
+   does not hold the merge.
 10. The section `Merge risk` of the description of the PR (its title in $language): its
     reversibility, its blast radius if it is wrong and how to notice it. Check it against the
     diff. A section that does not match the diff is a finding: a reversibility it declares that

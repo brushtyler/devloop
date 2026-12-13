@@ -1251,7 +1251,8 @@ Two checks of the prompt end in a `default_available` gap with its default (#823
   permissions in force, which the overlay may change: it judges from what the issue and the
   repository declare and certifies no allowlist. A part that only the host or a person can
   verify gets the default of #810: the tests of the PR cover the properties and the simulated
-  verdicts, and the real verification is a `host_step` or an `operator_step` the PR declares.
+  verdicts, and the real verification is a `host_step` the PR declares, a step on the host after
+  the merge, not an `operator_step`, whose confirmation the merge would wait for (#1064).
 
 **How to write the acceptance criteria.** devloop reads them from the first section whose
 heading is "Criteri di accettazione" or "Acceptance criteria", one criterion per item of a
@@ -1873,6 +1874,17 @@ operator, or a setting of the repository on GitHub. A missing declaration is a b
 a superfluous one only a non-blocking finding. An acceptance criterion that asks for an action
 of the operator is met by the declaration: its entry in the acceptance map is `not_covered`, with
 a reason that refers to it.
+
+`operator_step` is only for what must happen before the merge for the merge to be safe: the
+approval of a text of an ADR, a credential the CI uses, a decision. The installation, the
+activation and the real verification on the host of the code of the PR happen after the merge,
+from the main branch, so they are a [step on the host](#step-on-the-host) (`host_step`), which
+does not hold the merge: as an `operator_step` the PR would wait in `agent:needs-operator` for a
+confirmation that only the merge makes possible (#1064, decision of the operator on
+[#1064](https://github.com/brushtyler/devloop/issues/1064#issuecomment-7681114949)). The
+prompts of implementer and fixer say so, and the reviewer reports such an `operator_step` as a
+blocking finding, proposing to move it to `host_step`. The checks of devloop on the two
+declarations stay those of #762.
 
 devloop does not merge a PR whose declaration is not empty until the operator confirms it
 (decision of the operator on

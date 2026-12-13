@@ -1404,6 +1404,10 @@ notice of a change not published shows it: for `protected_paths` after the paths
 implementer or a fixer that stops as `blocked` after its reason. The reviewer
 receives it and checks that it is there when, and only when, the issue or the change needs such
 an action; a missing one is a blocking finding, a superfluous one only a non-blocking finding.
+It is only for what must happen before the merge for the merge to be safe (#1064): the
+installation, the activation and the real verification of the code of the PR on the host come
+after the merge and are a `host_step`; the reviewer reports such a step declared in
+`operator_step` as a blocking finding, proposing to move it to `host_step`.
 A criterion that asks for an action of the operator is met by the declaration: its entry is
 `not_covered`, with a reason that refers to it. devloop does not merge a PR whose latest
 declaration is not empty until a trusted user confirms it with `/devloop operator-step done`;

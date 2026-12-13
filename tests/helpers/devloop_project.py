@@ -874,6 +874,24 @@ _TITLE_FIX = """\
   request asks to change it. devloop applies it before publishing your changes and notes it in
   the comment of the fix. The current title is: $pr_title
 """
+# #1064: `operator_step` only for what must happen before the merge; the installation and the
+# real verification of the code on the host go in `host_step`, and the reviewer flags the
+# contrary.
+_BEFORE_THE_MERGE_STEP = """\
+  `operator_step` is only for what must happen before the merge for the merge to be safe: for
+  example the approval of a text of an ADR, a credential the CI uses, a decision. The
+  installation, the activation and the real verification of the code of the pull request on the
+  host happen after the merge, from the main branch: declare them in `host_step`, with its
+  reference, which does not hold the merge; never in `operator_step`, where the merge would wait
+  for the confirmation of a step that cannot be done before it.
+"""
+_AFTER_THE_MERGE_REVIEW = """\
+   An `operator_step` that describes a step possible only after the merge, such as the
+   installation, the activation or the real verification of the code of the PR on the host, is
+   a blocking finding: the merge waits for the confirmation of a step the operator cannot do
+   before it. Propose to move it to `host_step` (item 8), where such a step is in its place and
+   does not hold the merge.
+"""
 
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
@@ -903,6 +921,9 @@ SINCE_R4 = {
          'finish.\n', _NO_NETWORK_IMPLEMENT),
         # #1063: the delegated decisions of the assistant, after the comments.
         ('$issue_comments\n\n', '$delegated_decisions\n\n'),
+        # #1064: right after the declaration of #762.
+        ('  declaration is there when it is needed and empty otherwise.\n',
+         _BEFORE_THE_MERGE_STEP),
     ),
     'fix': (
         # #481
@@ -953,6 +974,9 @@ SINCE_R4 = {
         ('$operator_comments\n\n', '$round_grants\n\n'),
         # #1063: the delegated decisions of the assistant, after the operator's.
         ('$operator_decisions\n\n', '$delegated_decisions\n\n'),
+        # #1064: right after the declaration of #762, before the merge risk of #825.
+        ('  devloop does not merge the pull request until the operator confirms it.\n',
+         _BEFORE_THE_MERGE_STEP),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),
@@ -1029,6 +1053,8 @@ SINCE_R4 = {
         ('$operator_decisions\n\n', '$adr_decisions\n\n'),
         # #1063: the delegated decisions of the assistant, after those of #848.
         ('$readiness_decisions\n\n', '$delegated_decisions\n\n'),
+        # #1064: at the end of item 9, before the merge risk of #825 and the claims of #821.
+        ('   that devloop waits for before merging the PR.\n', _AFTER_THE_MERGE_REVIEW),
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -1098,6 +1124,14 @@ SINCE_R4 = {
                  'The label of the supervisor is not a decision'),
         # #1063: the delegated decisions of the assistant, after the operator's.
         ('$operator_decisions\n', '\n$delegated_decisions\n'),
+        # #1064: the real verification is a step on the host after the merge, never an
+        # `operator_step`.
+        Replaced('the real verification is a step on the host\n(`host_step`) or a step of the '
+                 'operator (`operator_step`) that the pull request declares.\n',
+                 'the real verification is a step on the host\nafter the merge (`host_step`) '
+                 'that the pull request declares, not a step of the operator\n'
+                 '(`operator_step`): the merge would wait for a confirmation that only the '
+                 'merge makes possible.\n'),
     ),
     'sync': (
         # #759

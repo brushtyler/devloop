@@ -86,6 +86,12 @@ Return only the structured result:
   protected path. devloop shows the declaration in the pull request, and does not merge it
   until the operator confirms that the actions are done. The reviewer checks that the
   declaration is there when it is needed and empty otherwise.
+  `operator_step` is only for what must happen before the merge for the merge to be safe: for
+  example the approval of a text of an ADR, a credential the CI uses, a decision. The
+  installation, the activation and the real verification of the code of the pull request on the
+  host happen after the merge, from the main branch: declare them in `host_step`, with its
+  reference, which does not hold the merge; never in `operator_step`, where the merge would wait
+  for the confirmation of a step that cannot be done before it.
 - `blocked_reason`: empty unless `status` is `blocked`.
 - `prerequisite`: only when `status` is `blocked` because the issue needs another issue or PR
   done first, that prerequisite as the issue or the repository names it; otherwise empty.
