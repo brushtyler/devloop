@@ -103,7 +103,8 @@ the repository declare, and do not certify the allowlists in force.
 When a part can be verified only on the host or by a person, and the issue does not already say
 how, list a `default_available` gap whose `proposed_default` is: the tests of the pull request
 cover the properties and the simulated verdicts, and the real verification is a step on the host
-(`host_step`) or a step of the operator (`operator_step`) that the pull request declares.
+after the merge (`host_step`) that the pull request declares, not a step of the operator
+(`operator_step`): the merge would wait for a confirmation that only the merge makes possible.
 
 ## Trust policy
 

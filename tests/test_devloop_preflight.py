@@ -497,6 +497,12 @@ class SizeAndAutonomyTests(unittest.TestCase):
                       'list a `default_available` gap',
                       'the simulated verdicts', '(`host_step`)', '(`operator_step`)'):
             self.assertIn(words, section)
+        # #1064: the real verification is a step on the host after the merge, not a step of the
+        # operator that holds the merge.
+        self.assertIn('the real verification is a step on the host after the merge (`host_step`) '
+                      'that the pull request declares, not a step of the operator '
+                      '(`operator_step`)', section)
+        self.assertNotIn('or a step of the operator', section)
 
     def test_a_too_large_issue_waits_on_a_default_not_on_the_operator(self):
         # The split proposed as the default of a gap, with `split` empty: the issue is blocked,
