@@ -434,7 +434,7 @@ class DelegationPolicy:
     - ``control_plane_decisions`` (#1063, ADR 0013, precision of point 2): the delegated
       decisions of the assistant, the ``/devloop decide <text>`` of the app of the control plane
       that ``[apps.control-plane]`` declares on an issue, reach the prompts of the readiness
-      check, of the implementer and of the reviewers in a section of their own
+      check, of the implementer, of its fixes and of the reviewers in a section of their own
       (``context.delegated_decisions``). They settle the gaps of kind ``operator_decision`` and
       ``default_available`` outside the trust policy only, never a decision reserved to the
       operator, and they are never a decision of the operator nor a ``/devloop approve``. A

@@ -170,4 +170,6 @@ $issue_body
 
 $operator_decisions
 
+$delegated_decisions
+
 $conclave

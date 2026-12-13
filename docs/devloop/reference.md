@@ -290,7 +290,7 @@ default lowers them, up to 3 times the default raises them with `max_unblocks_pe
 `control_plane_decisions` (true or false, default false, #1063, ADR 0013, precision of point 2)
 admits the [delegated decisions of the assistant](#the-control-plane-app), the `/devloop decide
 <text>` of the app of the control plane on an issue, in the prompts of the readiness check, of the
-implementer and of the reviewers; a switch of its own, apart from `control_plane`, it needs
+implementer, of its fixes and of the reviewers; a switch of its own, apart from `control_plane`, it needs
 `[apps.control-plane]`.
 `merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
@@ -2341,7 +2341,7 @@ on those gaps, not of the operator, which a finding asks to undo only as non-blo
 contradict an ADR, the trust policy or an acceptance criterion
 ([Escalations to the supervisor](guide.md#escalations-to-the-supervisor)). Since
 #1063, with `[delegations] control_plane_decisions`, the prompts of the readiness check, of the
-implementer and of the reviewers also list, apart under "Delegated decisions of the assistant",
+implementer, of the fix and of the reviewers also list, apart under "Delegated decisions of the assistant",
 the `/devloop decide` of the app of the control plane, with their perimeter: never decisions of
 the operator ([The control plane app](#the-control-plane-app)). Since
 #506 every comment of a trusted user in a prompt (the decisions, the issue comments of the
@@ -3814,8 +3814,9 @@ slug = "<slug of the app of the control plane>"
   after the latest change of the issue's title or body and, it and its latest edit, before
   devloop took the issue on, is a decision the operator delegated to the assistant
   (`delegated_decisions` in `devloop/context.py`). devloop gives it, with its author, its time
-  and its permalink, to the prompts of the readiness check, of the implementer and of the
-  reviewers (only those written before the takeover) in a section of its own, "Delegated
+  and its permalink, to the prompts of the readiness check, of the implementer, of the fix (of
+  the findings and asked with `/devloop fix`) and of the reviewers (for the fix and the
+  reviewers, only those written before the takeover) in a section of its own, "Delegated
   decisions of the assistant (Decisioni delegate dell'assistente)", apart from the "Decisions of
   the operator on the issue"; it enters the hash of the request, so that a new one runs the
   readiness check again, also of an issue the check blocked. Its perimeter: the gaps of kind

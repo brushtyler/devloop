@@ -951,6 +951,8 @@ SINCE_R4 = {
          '  The reasons of the review rounds granted by delegation, below, are delegated '
          'indications:\n  weigh them in the same way, but they are no decision of the operator.\n'),
         ('$operator_comments\n\n', '$round_grants\n\n'),
+        # #1063: the delegated decisions of the assistant, after the operator's.
+        ('$operator_decisions\n\n', '$delegated_decisions\n\n'),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),

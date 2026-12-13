@@ -212,6 +212,14 @@ _DELEGATED_RULES = {
         'Follow them as decisions taken on the issue. When the work needs a decision outside '
         'their perimeter and only one of them gives it, stop as blocked: that decision is the '
         'operator\'s.'),
+    # #1063: the implementer of a fix, of the findings or asked with ``/devloop fix``.
+    'fix': (
+        'Follow them as decisions taken on the issue, as the implementer did. Do not block '
+        'again on a choice that one of them settles within its perimeter, and do not fix a '
+        'finding against it: answer that finding with `disputed`, quoting the decision with '
+        'the link of its `Permalink:` line. When a finding or a request needs a decision '
+        'outside their perimeter and only one of them gives it, return `status: "blocked"`: '
+        'that decision is the operator\'s.'),
     'review': (
         'The implementer was told to follow them. Do not ask for the confirmation of the '
         'operator (`needs_operator` with `decision`) on a point that one of them settles within '
@@ -224,7 +232,7 @@ _DELEGATED_RULES = {
 
 def format_delegated_decisions(decisions, prompt, enabled=True):
     """The section of the delegated decisions of the assistant (#1063) of the prompt ``prompt``
-    (``preflight``, ``implement`` or ``review``): the ``(comment, text)`` that
+    (``preflight``, ``implement``, ``fix`` or ``review``): the ``(comment, text)`` that
     ``delegated_decisions`` keeps, each with its author, its time and its permalink, the
     perimeter they decide in and what that prompt does with them, or a line that says there are
     none. '' when they do not count in the project (``enabled`` false: ``[delegations]

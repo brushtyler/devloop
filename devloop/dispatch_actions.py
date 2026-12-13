@@ -2196,8 +2196,7 @@ class ActionsMixin:
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where)
 
-    @staticmethod
-    def _fix_operator_values(issue, pr, requests=(), answered=()):
+    def _fix_operator_values(self, issue, pr, requests=(), answered=()):
         """The decisions of the operator on the issue and the comments of trusted users since
         the latest verdict for a fix prompt (#786), with the selection of the review
         (``issue['decisions']``, ``pr.operator_comments``): the reason of a
@@ -2205,14 +2204,18 @@ class ActionsMixin:
         are left out, since ``requests`` already carries them, and so are those of the fixes
         asked with it that already ran (``answered``, #874), which the prompt gives apart. Apart
         too, the reasons of the rounds granted since that verdict by the supervisor or the
-        coordinator, from the dispatcher's records (``pr.round_grants``, #881)."""
+        coordinator, from the dispatcher's records (``pr.round_grants``, #881), and the
+        delegated decisions of the assistant with the selection of the review
+        (``issue['delegated_review']``, written before the takeover, #1063)."""
         asked = {r.get('comment') for r in (*requests, *(q for fix in answered
                                                          for q in fix['requests']))} - {None}
         comments = [c for c in pr.operator_comments if c.get('id') not in asked]
         return {'operator_decisions': format_operator_decisions(issue.get('decisions') or [],
                                                                 fix=True),
                 'operator_comments': format_operator_comments(comments, fix=True),
-                'round_grants': format_round_grants(pr.round_grants)}
+                'round_grants': format_round_grants(pr.round_grants),
+                'delegated_decisions': self._delegated_section(
+                    issue.get('delegated_review') or (), 'fix')}
 
     def _changed_implementer_refused(self, pr, key, remove):
         """Whether the implementer ``key`` of ``pr`` that a change chose (ADR 0012, P12-6) no

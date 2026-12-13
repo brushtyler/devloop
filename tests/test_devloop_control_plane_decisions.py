@@ -5,8 +5,10 @@
   author's, read by no prompt.
 - With both, the ``/devloop decide <text>`` of the app on an issue, written after the latest
   change of its text and before the takeover, reaches the prompts of the readiness check, of
-  the implementer and of the reviewers in a section of its own, apart from the decisions of the
-  operator: a new one runs the readiness check again, which may then close the gaps it settles.
+  the implementer, of its fixes and of the reviewers in a section of its own, apart from the
+  decisions of the operator: a new one runs the readiness check again, which may then close the
+  gaps it settles. Each prompt says what stays with the operator: the trust policy, ADRs,
+  spending and credentials.
 - They are never decisions of the operator: not among ``issue_decisions``, nothing for the trust
   policy, and the question to the operator that devloop writes for an ``uncovered`` change
   stays. On an escalation the reader of the commands does not refuse them: they are no command.
@@ -25,7 +27,7 @@ from devloop.context import (DELEGATED_HEAD, delegated_decisions, format_delegat
 from devloop.dispatcher import Dispatcher
 from devloop.planning import plan
 from helpers import devloop_project
-from test_devloop import CFG, FakeRunner, FakeWS, pr, raw_review
+from test_devloop import CFG, FakeRunner, FakeWS, finding, fixed, norm, pr, raw_review
 from test_devloop_control_plane_app import LOGIN, TABLE, with_app
 from test_devloop_control_plane_retry import ON, RETRY, UnblockCase
 from test_devloop_supervision import HUMAN
@@ -132,7 +134,7 @@ class DelegatedDecisionsTests(unittest.TestCase):
         self.assertEqual(format_delegated_decisions([], 'preflight'),
                          DELEGATED_HEAD + 'None: no `/devloop decide` of the app of the control '
                          'plane counts on the issue.')
-        for prompt in ('preflight', 'implement', 'review'):
+        for prompt in ('preflight', 'implement', 'fix', 'review'):
             with self.subTest(prompt=prompt):
                 text = format_delegated_decisions([(decision(), TEXT)], prompt)
                 self.assertTrue(text.startswith(DELEGATED_HEAD))
@@ -142,6 +144,49 @@ class DelegatedDecisionsTests(unittest.TestCase):
                 self.assertIn('outside the trust policy', flat)
                 self.assertIn('stay with the operator\'s `/devloop approve`', flat)
                 self.assertIn('They are not decisions of the operator', flat)
+
+    def test_what_stays_with_the_operator(self):
+        # Point 3 of the approved design: the trust policy, ADRs, spending and credentials stay
+        # with the operator's approve, in every prompt. Each exclusion is in the sentence of
+        # what they do not decide, and none in the one of their perimeter: dropping one, or
+        # moving it into the perimeter, fails.
+        reserved = ('`trust_policy` other than `none`', 'an ADR or its approval',
+                    'spending (budget, review rounds)', 'credentials and permissions',
+                    'every other decision that ADR 0001 or ADR 0002 reserve to the operator')
+        for prompt in ('preflight', 'implement', 'fix', 'review'):
+            text = ' '.join(format_delegated_decisions([(decision(), TEXT)], prompt).split())
+            perimeter = text[text.index('Their perimeter:'):text.index('Outside it')]
+            outside = text[text.index('Outside it they decide nothing:'):
+                           text.index("stay with the operator's `/devloop approve`.")]
+            self.assertIn('outside the trust policy', perimeter)
+            for words in reserved:
+                with self.subTest(prompt=prompt, reserved=words):
+                    self.assertIn(words, outside)
+                    self.assertNotIn(words, perimeter)
+            for words in ('ADR', 'budget', 'spending', 'credential', 'permission'):
+                with self.subTest(prompt=prompt, perimeter=words):
+                    self.assertNotIn(words, perimeter)
+
+    def test_out_of_the_perimeter_each_prompt_goes_to_the_operator(self):
+        # What each prompt does with a decision beyond its perimeter: never a choice of its own.
+        rules = {
+            'preflight': 'A gap outside its perimeter stays, whatever the decision says, and '
+                         '`trust_policy` `covered` never rests on one of them.',
+            'implement': 'When the work needs a decision outside their perimeter and only one '
+                         'of them gives it, stop as blocked: that decision is the operator\'s.',
+            'fix': 'When a finding or a request needs a decision outside their perimeter and '
+                   'only one of them gives it, return `status: "blocked"`: that decision is '
+                   'the operator\'s.',
+            'review': 'When one of them goes beyond its perimeter and the change relies on it, '
+                      'say so in `human_reason`, naming the decision and the part outside its '
+                      'perimeter: that point goes to the operator, with `needs_operator` and '
+                      '`operator_reason` `decision`.'}
+        for prompt, rule in rules.items():
+            with self.subTest(prompt=prompt):
+                text = ' '.join(format_delegated_decisions([(decision(), TEXT)], prompt).split())
+                self.assertIn(rule, text)
+                self.assertIn('they count for nothing under "Trust policy"', text)
+                self.assertIn('they are not a source `approve` of a `Citation:`', text)
 
 
 class PreflightTests(unittest.TestCase):
@@ -255,6 +300,52 @@ class ReviewTests(unittest.TestCase):
         prompt = self.prompt(on(CFG), [decision(at=LATER)])
         self.assertNotIn(TEXT, prompt)
         self.assertIn(f'{DELEGATED_HEAD}None', prompt)
+
+
+class FixTests(unittest.TestCase):
+    """The implementer of a fix gets them too, as the reviewers do: written before the
+    takeover, both for the fix of the findings and for the one asked with ``/devloop fix``."""
+
+    def prompt(self, cfg, thread, requested=False):
+        runner = FakeRunner(fixed())
+        d = Dispatcher(cfg, DecisionGH(thread), FakeWS(), runner, log=lambda m: None)
+        if requested:
+            p = pr(labels=['agent:review'])
+            p.fix_requests = [{'comment': 1, 'by': OPERATOR, 'request': 'Rinomina la chiave.'}]
+            d._do_requested_fix(p)
+        else:
+            d._do_fix(pr(labels=['agent:changes'],
+                         reviews=[norm(raw_review('request_changes', [finding()]))]))
+        (call,) = runner.calls
+        self.assertEqual(call[2], 'fix')
+        return call[3]
+
+    def test_the_fix_gets_them_with_the_delegation_only(self):
+        for requested in (False, True):
+            with self.subTest(requested=requested):
+                prompt = self.prompt(CFG, [decision()], requested)
+                self.assertNotIn(DELEGATED_HEAD, prompt)
+                self.assertNotIn(TEXT, prompt)
+                self.assertNotIn('$delegated_decisions', prompt)
+                prompt = self.prompt(on(CFG), [decision()], requested)
+                self.assertIn(f'{DECISIONS}\n\n{NONE}', prompt)
+                self.assertLess(prompt.index(DECISIONS), prompt.index(DELEGATED_HEAD))
+                section = prompt[prompt.index(DELEGATED_HEAD):]
+                self.assertIn(f'### Decision of {LOGIN}, {WRITTEN}\n\n{TEXT}', section)
+                flat = ' '.join(section.split())
+                self.assertIn('Follow them as decisions taken on the issue, as the implementer '
+                              'did. Do not block again on a choice that one of them settles '
+                              'within its perimeter', flat)
+                self.assertIn('an ADR or its approval', flat)
+                if requested:
+                    self.assertIn('Rinomina la chiave.', prompt)
+
+    def test_a_decision_after_the_takeover_does_not_reach_the_fix(self):
+        for requested in (False, True):
+            with self.subTest(requested=requested):
+                prompt = self.prompt(on(CFG), [decision(at=LATER)], requested)
+                self.assertNotIn(TEXT, prompt)
+                self.assertIn(f'{DELEGATED_HEAD}None', prompt)
 
 
 class EscalationTests(UnblockCase):

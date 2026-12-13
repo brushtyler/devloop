@@ -2915,8 +2915,9 @@ off by default and apart from `control_plane`, the app writes them on the issue 
 whose first line, after the attribution header, is `/devloop decide <text>`; the text is the
 rest of the comment. One written after the latest change of the issue's title or body, and
 before devloop takes the issue on, reaches the prompts of the readiness check, of the
-implementer and of the reviewers in a section of its own, "Delegated decisions of the assistant",
-apart from the decisions of the operator. A new one runs the readiness check again, also on an
+implementer, of its fixes (of the findings and asked with `/devloop fix`) and of the reviewers in
+a section of its own, "Delegated decisions of the assistant", apart from the decisions of the
+operator. A new one runs the readiness check again, also on an
 issue it blocked with `agent:needs-operator`, and the check no longer lists the gaps it settles:
 the issue resumes without the operator.
 
