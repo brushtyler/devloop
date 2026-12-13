@@ -411,6 +411,13 @@ enabled = false
 # caps common to every unblock of the app are 3 per issue or PR and 10 per UTC day:
 # max_unblocks_per_pr and max_unblocks_per_day lower them, or raise them with
 # max_unblocks_per_pr_until and max_unblocks_per_day_until under the same rule of the caps.
+# control_plane_decisions (issue #1063, ADR 0013, precision of point 2): with
+# [apps.control-plane], which it needs, the `/devloop decide <text>` of the app of the control
+# plane on an issue is a delegated decision of the assistant: it reaches the prompts of the
+# readiness check, of the implementer and of the reviewers in a section of its own, and settles
+# the gaps of kind operator_decision and default_available outside the trust policy only; the
+# trust policy, the ADRs, the spending and the credentials stay with the operator's
+# `/devloop approve`. A switch of its own, apart from control_plane.
 [delegations]
 rounds = false
 retry_own_prs = false
@@ -418,6 +425,7 @@ budget = false
 capacity = false
 merge = false
 control_plane = false
+control_plane_decisions = false
 # max_rounds_per_pr = 2
 # max_grants_per_day = 3
 # capacity_max_open_prs = 6

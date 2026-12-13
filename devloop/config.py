@@ -430,7 +430,15 @@ class DelegationPolicy:
       ``max_unblocks_per_day`` are the caps common to every unblock of the app, per issue or PR
       and per UTC day: they lower the caps of the code (``supervision.MAX_UNBLOCKS_PER_PR`` and
       ``MAX_UNBLOCKS_PER_DAY``), or raise them with an expiry, ``max_unblocks_per_pr_until`` and
-      ``max_unblocks_per_day_until``, under the rule of the caps (``unblocks_caps``)."""
+      ``max_unblocks_per_day_until``, under the rule of the caps (``unblocks_caps``).
+    - ``control_plane_decisions`` (#1063, ADR 0013, precision of point 2): the delegated
+      decisions of the assistant, the ``/devloop decide <text>`` of the app of the control plane
+      that ``[apps.control-plane]`` declares on an issue, reach the prompts of the readiness
+      check, of the implementer, of its fixes and of the reviewers in a section of their own
+      (``context.delegated_decisions``). They settle the gaps of kind ``operator_decision`` and
+      ``default_available`` outside the trust policy only, never a decision reserved to the
+      operator, and they are never a decision of the operator nor a ``/devloop approve``. A
+      switch of its own, apart from ``control_plane``."""
     retry_own_prs: bool = False
     rounds: bool = False
     budget: bool = False
@@ -451,6 +459,7 @@ class DelegationPolicy:
     max_unblocks_per_pr_until: float | None = None
     max_unblocks_per_day: int = MAX_UNBLOCKS_PER_DAY
     max_unblocks_per_day_until: float | None = None
+    control_plane_decisions: bool = False
 
     def merges_cap(self, now):
         """The daily cap of the delegated merges at ``now`` (#941): ``max_merges_per_day``, or
@@ -1817,8 +1826,8 @@ def parse_delegations(table, now=None):
     value above a cap is refused: the configuration and the overlay may only lower the caps
     (D4), and only lengthen the trust rule.
 
-    ``control_plane`` (#953) is true or false too (default false); it needs
-    ``[apps.control-plane]``.
+    ``control_plane`` (#953) and ``control_plane_decisions`` (#1063) are true or false too
+    (default false); each needs ``[apps.control-plane]``.
 
     The one exception is the rule of the caps of ADR 0013 (#941), for ``max_merges_per_day``,
     ``max_authorizations_per_day`` (#943), ``max_unblocks_per_pr`` and ``max_unblocks_per_day``
@@ -1835,7 +1844,8 @@ def parse_delegations(table, now=None):
     if unknown:
         raise ConfigError(f'delegations: unknown keys {sorted(unknown)}')
     values = {}
-    for key in ('retry_own_prs', 'rounds', 'budget', 'capacity', 'merge', 'control_plane'):
+    for key in ('retry_own_prs', 'rounds', 'budget', 'capacity', 'merge', 'control_plane',
+                'control_plane_decisions'):
         if key in table:
             if not isinstance(table[key], bool):
                 raise ConfigError(f'delegations.{key}: expected true or false')
@@ -2624,6 +2634,10 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         # The unblocks of the app of the control plane (#953) need the app itself.
         raise ConfigError('delegations.control_plane: needs [apps.control-plane], the app of '
                           'the control plane whose `/devloop retry` it admits')
+    if delegations.control_plane_decisions and 'control-plane' not in apps:
+        # The delegated decisions of the assistant (#1063) are comments of that app.
+        raise ConfigError('delegations.control_plane_decisions: needs [apps.control-plane], the '
+                          'app of the control plane whose `/devloop decide` it admits')
     merge = parse_merge(data.get('merge', {}), supervisor)
     return Config(
         repo=_require(data, 'repo', str, 'config'),
@@ -2798,7 +2812,8 @@ OVERLAY_KEYS = {
                                   'merge_trust_paths', 'max_authorizations_per_day',
                                   'max_authorizations_per_day_until', 'control_plane',
                                   'max_unblocks_per_pr', 'max_unblocks_per_pr_until',
-                                  'max_unblocks_per_day', 'max_unblocks_per_day_until')),
+                                  'max_unblocks_per_day', 'max_unblocks_per_day_until',
+                                  'control_plane_decisions')),
     # Every key of [budget] (#365) is checked by ``parse_budget``, a token cap with its message.
     'budget': {'*': None},
 }

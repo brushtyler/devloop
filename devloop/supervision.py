@@ -77,7 +77,9 @@ project linked in the reason as its evidence), within the caps common to its unb
 those classes or caps, is refused with the reason and the escalation stays the operator's.
 ``resume`` is the app's alone: it gives the item back the state its escalation recorded, chosen
 by devloop, never by the command. Without either key its commands are an untrusted author's,
-ignored.
+ignored. Its ``/devloop decide <text>`` on an issue, with ``[delegations]
+control_plane_decisions`` (#1063), is a delegated decision of the assistant that the prompts of
+the readiness check, of the implementer and of the reviewers read, never a command.
 
 The closure of findings on an ``open_findings`` escalation to the operator is the operator's
 (ADR 0013, point 1): ``/devloop finding <round/reviewer/ID> resolved|withdrawn <reason>`` of a
@@ -255,7 +257,10 @@ MAX_SUPERVISOR_AUTHORIZATIONS = 10
 # lower them, or raise them with ``max_unblocks_per_pr_until`` and
 # ``max_unblocks_per_day_until``. Every other command of the app is out of its perimeter, and
 # refused with the reason: push, merge, workflows, ``accept-defaults`` and ``decide`` on the
-# questions of the readiness check, commits.
+# questions of the readiness check, commits. With ``[delegations] control_plane_decisions``
+# (#1063, ADR 0013, precision of point 2), a switch of its own, its ``decide <text>`` on an issue
+# is instead a delegated decision of the assistant, which the prompts read
+# (``context.delegated_decisions``), never a command of an escalation.
 CONTROL_PLANE_CLASSES = (TOOL_FAILURE, SYNC_FAILED, PUSH_FAILED, CI_INFRASTRUCTURE, 'failure',
                          'inconsistent')
 # ``RETRY``, ``GRANT_ROUND`` and ``RESUME``, below, and ``CONTROL_PLANE_UNBLOCKS``.

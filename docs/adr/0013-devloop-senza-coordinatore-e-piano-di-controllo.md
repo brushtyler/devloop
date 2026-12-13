@@ -82,6 +82,13 @@ La direzione la traducono in priorità il supervisore, nel suo progetto, e il pi
 - **Permessi.** Scrittura: `issues`, `pull_requests`. Lettura, solo con un `--perm` esplicito: `actions`, `checks`, `statuses`, `contents` (necessario per i repository privati). Mai `contents` o `actions` in scrittura.
 - **Token.** Un suo script, come `scripts/supervisor-token.py`, non `scripts/agent-token.py`.
 - **Fiducia.** In `AGENTS.md` sta fra le app di ruolo fidate come provenienza, mai come richieste dell'operatore.
+- **Precisazione del 2026-12-13: le decisioni delegate dell'assistente** (#1063, [decisione dell'operatore](https://github.com/brushtyler/devloop/issues/1063#issuecomment-7680910459), una modifica della policy di fiducia approvata nei limiti di questi punti). L'operatore delega all'assistente, il piano di controllo, le decisioni che non sono di direzione, con un canale riconosciuto da devloop, distinto dal `/devloop approve` dell'operatore:
+  1. il comando è `/devloop decide <testo>` dell'app del piano di controllo su un'issue, attivo solo con la chiave `[delegations] control_plane_decisions` dell'overlay, spenta per default;
+  2. il testo della decisione arriva ai prompt del controllo di prontezza, dell'implementer e dei reviewer in una sezione propria, «Decisioni delegate dell'assistente»;
+  3. chiude le lacune `operator_decision` e `default_available` solo fuori dalla policy di fiducia; le lacune con `trust_policy` diverso da `none`, e fiducia, ADR, spese e credenziali, restano al `/devloop approve` dell'operatore;
+  4. un reviewer non può chiedere la conferma dell'operatore per una decisione delegata nel suo perimetro; può segnalare che la decisione esce dal perimetro, e in quel caso la questione torna all'operatore.
+
+  **Attuazione** ([guida](../devloop/guide.md#delegated-decisions-of-the-assistant)): vale con i limiti di tempo del `/devloop approve` ed entra nell'hash della richiesta, che ripete il controllo di prontezza; non è mai una decisione dell'operatore.
 
 ### 3. Gli sblocchi tecnici dell'app del piano di controllo
 

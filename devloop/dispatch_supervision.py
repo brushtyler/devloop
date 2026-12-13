@@ -1498,6 +1498,11 @@ class SupervisionMixin:
             if spent is not None and (not isinstance(ident, int) or ident <= spent):
                 continue
             command, reason = parsed
+            if command == DECIDE and login is not None and login == self._decision_login():
+                # A delegated decision of the assistant (#1063, ``[delegations]
+                # control_plane_decisions``): the prompts read it on the issue
+                # (``delegated_decisions``), and it is no command of an escalation.
+                continue
             if command == REREVIEW and (login in self.cfg.trusted_users
                                         and login != self._supervisor_login()):
                 # A trusted user's rereview is the request of a new review it always was
