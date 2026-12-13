@@ -455,6 +455,30 @@ class PromptTests(unittest.TestCase):
             self.assertIn('$operator_step',
                           (PROMPT_DIR / f'{name}.md').read_text(encoding='utf-8'))
 
+    def test_a_step_after_the_merge_is_a_host_step(self):
+        # #1064: installation and real verification on the host happen after the merge: as an
+        # `operator_step` they would hold the merge on a step that cannot be done before it.
+        for name in ('implement', 'fix'):
+            text = flat((PROMPT_DIR / f'{name}.md').read_text(encoding='utf-8'))
+            with self.subTest(prompt=name):
+                point = text[text.index('- `operator_step`:'):]
+                self.assertIn('`operator_step` is only for what must happen before the merge for '
+                              'the merge to be safe', point)
+                self.assertIn('the approval of a text of an ADR, a credential the CI uses, a '
+                              'decision', point)
+                self.assertIn('The installation, the activation and the real verification of '
+                              'the code of the pull request on the host happen after the merge',
+                              point)
+                self.assertIn('declare them in `host_step`', point)
+                self.assertIn('never in `operator_step`', point)
+        review = flat((PROMPT_DIR / 'review.md').read_text(encoding='utf-8'))
+        point = review[review.index('9. The declaration of the actions of the operator'):
+                       review.index('10. The section `Merge risk`')]
+        self.assertIn('An `operator_step` that describes a step possible only after the merge, '
+                      'such as the installation, the activation or the real verification of the '
+                      'code of the PR on the host, is a blocking finding', point)
+        self.assertIn('Propose to move it to `host_step` (item 8)', point)
+
     def test_the_review_criterion(self):
         review = flat((PROMPT_DIR / 'review.md').read_text(encoding='utf-8'))
         point = review[review.index('9. The declaration of the actions of the operator'):
