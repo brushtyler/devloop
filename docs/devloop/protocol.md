@@ -697,7 +697,12 @@ to the state its escalation recorded; so do its `/devloop recheck <reason>`, as 
 `recheck` (`applied`, `limit` or `refused`, counted with the retries of the readiness check),
 and its `/devloop fix <request>`, as the command `fix` with the request in `reason` (#976); any
 other command of the app on an escalation is `refused`, with
-the reason in the text, its `push`, `workflow` and `commit` too, recorded under those names. A new round asked by the supervisor with `/devloop rereview
+the reason in the text, its `push`, `workflow` and `commit` too, recorded under those names.
+With `[delegations] control_plane_decisions` (#1063) its `/devloop decide <text>` is a delegated
+decision of the assistant, no command: it leaves no `supervision` record, and enters instead
+the hash of the request of the issue, tagged apart from the decisions of the operator, so that
+a new one runs the readiness check again ([The control plane
+app](reference.md#the-control-plane-app)); without decisions the hash is the one of before. A new round asked by the supervisor with `/devloop rereview
 <reason>` (#491) records the round without a verdict it replaces (`round`) and the reviewers of
 its quorum that gave none (`reviewers`); `applied` and written after the latest review record of
 the PR, it voids that round as the `/devloop rereview` of a trusted user does: the next review
@@ -1399,6 +1404,10 @@ notice of a change not published shows it: for `protected_paths` after the paths
 implementer or a fixer that stops as `blocked` after its reason. The reviewer
 receives it and checks that it is there when, and only when, the issue or the change needs such
 an action; a missing one is a blocking finding, a superfluous one only a non-blocking finding.
+It is only for what must happen before the merge for the merge to be safe (#1064): the
+installation, the activation and the real verification of the code of the PR on the host come
+after the merge and are a `host_step`; the reviewer reports such a step declared in
+`operator_step` as a blocking finding, proposing to move it to `host_step`.
 A criterion that asks for an action of the operator is met by the declaration: its entry is
 `not_covered`, with a reason that refers to it. devloop does not merge a PR whose latest
 declaration is not empty until a trusted user confirms it with `/devloop operator-step done`;

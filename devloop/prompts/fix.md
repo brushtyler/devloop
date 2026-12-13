@@ -113,6 +113,12 @@ Return only the structured result:
   $language, of the actions the operator must do. Return the current declaration again when it
   still holds: a declaration whose text changes needs a new confirmation of the operator, and
   devloop does not merge the pull request until the operator confirms it.
+  `operator_step` is only for what must happen before the merge for the merge to be safe: for
+  example the approval of a text of an ADR, a credential the CI uses, a decision. The
+  installation, the activation and the real verification of the code of the pull request on the
+  host happen after the merge, from the main branch: declare them in `host_step`, with its
+  reference, which does not hold the merge; never in `operator_step`, where the merge would wait
+  for the confirmation of a step that cannot be done before it.
 - `merge_risk`: the section `Merge risk` of the description of the pull request, updated:
   empty, unless your changes alter it (the reversibility, the blast radius if it is wrong, or
   how to notice) or a finding asks to correct it. Then its three items, one sentence each, in
@@ -169,5 +175,7 @@ $docs
 $issue_body
 
 $operator_decisions
+
+$delegated_decisions
 
 $conclave

@@ -1255,7 +1255,8 @@ Two checks of the prompt end in a `default_available` gap with its default (#823
   permissions in force, which the overlay may change: it judges from what the issue and the
   repository declare and certifies no allowlist. A part that only the host or a person can
   verify gets the default of #810: the tests of the PR cover the properties and the simulated
-  verdicts, and the real verification is a `host_step` or an `operator_step` the PR declares.
+  verdicts, and the real verification is a `host_step` the PR declares, a step on the host after
+  the merge, not an `operator_step`, whose confirmation the merge would wait for (#1064).
 
 **How to write the acceptance criteria.** devloop reads them from the first section whose
 heading is "Criteri di accettazione" or "Acceptance criteria", one criterion per item of a
@@ -1877,6 +1878,17 @@ operator, or a setting of the repository on GitHub. A missing declaration is a b
 a superfluous one only a non-blocking finding. An acceptance criterion that asks for an action
 of the operator is met by the declaration: its entry in the acceptance map is `not_covered`, with
 a reason that refers to it.
+
+`operator_step` is only for what must happen before the merge for the merge to be safe: the
+approval of a text of an ADR, a credential the CI uses, a decision. The installation, the
+activation and the real verification on the host of the code of the PR happen after the merge,
+from the main branch, so they are a [step on the host](#step-on-the-host) (`host_step`), which
+does not hold the merge: as an `operator_step` the PR would wait in `agent:needs-operator` for a
+confirmation that only the merge makes possible (#1064, decision of the operator on
+[#1064](https://github.com/brushtyler/devloop/issues/1064#issuecomment-7681114949)). The
+prompts of implementer and fixer say so, and the reviewer reports such an `operator_step` as a
+blocking finding, proposing to move it to `host_step`. The checks of devloop on the two
+declarations stay those of #762.
 
 devloop does not merge a PR whose declaration is not empty until the operator confirms it
 (decision of the operator on
@@ -2910,6 +2922,30 @@ escalation stays with the operator (or the supervisor). Push, merge, workflows a
 outside its perimeter. A trusted user's
 command waiting on the same item wins over the app's.
 
+#### Delegated decisions of the assistant
+
+The operator delegates to the assistant, the [control plane](reference.md#the-control-plane-app),
+the decisions that are not of direction (#1063, ADR 0013, precision of point 2). With
+`[apps.control-plane]` and `[delegations] control_plane_decisions = true` in the overlay, both
+off by default and apart from `control_plane`, the app writes them on the issue as a comment
+whose first line, after the attribution header, is `/devloop decide <text>`; the text is the
+rest of the comment. One written after the latest change of the issue's title or body, and
+before devloop takes the issue on, reaches the prompts of the readiness check, of the
+implementer, of its fixes (of the findings and asked with `/devloop fix`) and of the reviewers in
+a section of its own, "Delegated decisions of the assistant", apart from the decisions of the
+operator. A new one runs the readiness check again, also on an
+issue it blocked with `agent:needs-operator`, and the check no longer lists the gaps it settles:
+the issue resumes without the operator.
+
+It settles the gaps of kind `operator_decision` and `default_available` only outside the trust
+policy. The trust policy, the ADRs, the spending, the credentials and the other decisions ADR
+0001 and ADR 0002 reserve to the operator stay with the operator's `/devloop approve`: the
+question devloop asks the operator on an `uncovered` change stays, and the app's `/devloop
+approve` is refused as any app's. A reviewer does not ask the operator to confirm a point a
+delegated decision settles within its perimeter; when the change relies on one that goes beyond
+it, the reviewer says so and that point goes to the operator (`needs_operator`, `decision`). On
+an escalation the app's `decide` is no command: devloop does not answer it.
+
 A turn left without an outcome, because devloop stopped while it ran, becomes `uncertain` in the
 [turn journal](protocol.md#turn-journal) and is never run again automatically. With
 `block_uncertain_turns = true` (off by default) it also refuses every new turn of the same issue
@@ -3732,7 +3768,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of a trusted user or of a devloop app; one a trusted user wrote in person (no attribution header) is an `operator comment` | `issue #N operator comment by brushtyler: first line` |
 | An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The roles' wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
 | Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments). The `coordinator comment` left with the coordinator role (#963) | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line` |
-| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume, grant-round, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954, #976) | `issue #N control-plane comment by <slug>[bot]: first line` |
+| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume, grant-round, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954, #976) and its [decide](#delegated-decisions-of-the-assistant) with `[delegations] control_plane_decisions` (#1063) | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
 
