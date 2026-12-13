@@ -23,7 +23,8 @@ SCRIPT = OPS / 'host/playwright-browsers.py'
 SPEC = importlib.util.spec_from_file_location('playwright_browsers', SCRIPT)
 helper = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(helper)
-# The git that the scripts use, the system's: without it the tests that read a lockfile skip.
+# The git that the scripts use, the system's: devloop requires it, so the tests that read a
+# lockfile always run.
 GIT = Path('/usr/bin/git')
 SECTION = "I browser di Playwright dell'utente degli agent (#1065)"
 
@@ -240,7 +241,6 @@ def clone_with_lockfile(clone, lockfile):
     (clone / 'package-lock.json').write_text(lock_v3('0.0.1'))
 
 
-@unittest.skipUnless(GIT.exists(), 'the scripts read the lockfile with /usr/bin/git')
 class CheckHostPlaywrightTests(CheckHostCase):
     """The step of check-host.sh, with the user of the tests as devloop's: the lockfile is read
     without sudo, so --dry-run too checks it."""
@@ -337,7 +337,6 @@ class CheckHostPlaywrightTests(CheckHostCase):
         self.assertNotIn(str(self.home), line)
 
 
-@unittest.skipUnless(GIT.exists(), 'the script reads the lockfile with /usr/bin/git')
 class InstallScriptTests(OpsTestCase):
     """playwright-browsers.sh --dry-run, with the user of the tests as devloop's and root as the
     agent user: the option and the lockfile are read, the commands as the agent user only
