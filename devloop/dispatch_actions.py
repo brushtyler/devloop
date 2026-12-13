@@ -812,7 +812,9 @@ class ActionsMixin:
                                                        issue['admitters']),
                                 comments=_trusted_comments(issue.get('comments') or [],
                                                            cfg.trusted_users)
-                                + issue['accepted'],
+                                + issue['accepted']
+                                # #1063: the delegated decisions the implementer gets.
+                                + [c for c, _ in issue.get('delegated') or ()],
                                 story_repo=self._story_root(number, issue['thread']))
         # The attempt (#384), before the first turn: a second active one is refused.
         attempt = self._take_attempt(number)
@@ -840,7 +842,10 @@ class ActionsMixin:
                              issue_body=issue.get('body') or '', issue_comments=comments,
                              acceptance_criteria=format_criteria(criteria),
                              test_cmd=cfg.test_cmd, language=cfg.language, docs=docs,
-                             conclave=resolution)
+                             conclave=resolution,
+                             # #1063: the delegated decisions of the assistant.
+                             delegated_decisions=self._delegated_section(
+                                 issue.get('delegated') or (), 'implement'))
         try:
             result, failure, used, tested, local = self._write_turn(
                 agent, prompt, 'implement', path, f'issue-{number}-implement',
@@ -1772,6 +1777,10 @@ class ActionsMixin:
                                f'{issue["title"]}\n\n{issue.get("body") or ""}', cfg.prompts,
                                cfg.base_branch, self.ws.base_text),
                            readiness_decisions=format_readiness_decisions(issue['accepted']),
+                           # #1063: the delegated decisions of the assistant, written before
+                           # the takeover.
+                           delegated_decisions=self._delegated_section(
+                               issue.get('delegated_review') or (), 'review'),
                            pr_body=without_attribution(pr.body),
                            acceptance_criteria=format_criteria(criteria),
                            acceptance_map=format_map(acceptance_map),

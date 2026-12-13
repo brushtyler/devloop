@@ -627,6 +627,10 @@ class PreflightMixin:
                            trust_policy=trust_policy_rule(),
                            operator_decisions=format_operator_decisions(
                                self._issue_decisions(comments, history)),
+                           # #1063: the delegated decisions of the assistant, apart from the
+                           # operator's.
+                           delegated_decisions=self._delegated_section(
+                               self._delegated_decisions(comments, history), 'preflight'),
                            # #883: who queued the issue, and whether that is the operator.
                            ready_label=format_ready_label(cfg.labels.ready,
                                                           self._ready_labeler(history)),

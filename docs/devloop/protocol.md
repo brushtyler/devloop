@@ -697,7 +697,12 @@ to the state its escalation recorded; so do its `/devloop recheck <reason>`, as 
 `recheck` (`applied`, `limit` or `refused`, counted with the retries of the readiness check),
 and its `/devloop fix <request>`, as the command `fix` with the request in `reason` (#976); any
 other command of the app on an escalation is `refused`, with
-the reason in the text, its `push`, `workflow` and `commit` too, recorded under those names. A new round asked by the supervisor with `/devloop rereview
+the reason in the text, its `push`, `workflow` and `commit` too, recorded under those names.
+With `[delegations] control_plane_decisions` (#1063) its `/devloop decide <text>` is a delegated
+decision of the assistant, no command: it leaves no `supervision` record, and enters instead
+the hash of the request of the issue, tagged apart from the decisions of the operator, so that
+a new one runs the readiness check again ([The control plane
+app](reference.md#the-control-plane-app)); without decisions the hash is the one of before. A new round asked by the supervisor with `/devloop rereview
 <reason>` (#491) records the round without a verdict it replaces (`round`) and the reviewers of
 its quorum that gave none (`reviewers`); `applied` and written after the latest review record of
 the PR, it voids that round as the `/devloop rereview` of a trusted user does: the next review

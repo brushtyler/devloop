@@ -901,6 +901,8 @@ SINCE_R4 = {
         # #880
         ('  working-tree changes and publishes them, with the attribution header, after you '
          'finish.\n', _NO_NETWORK_IMPLEMENT),
+        # #1063: the delegated decisions of the assistant, after the comments.
+        ('$issue_comments\n\n', '$delegated_decisions\n\n'),
     ),
     'fix': (
         # #481
@@ -1023,6 +1025,8 @@ SINCE_R4 = {
         # #942: the decisions of the ADRs the issue cites, read on the base, after the
         # operator's comments and before the delegated decisions of #848.
         ('$operator_decisions\n\n', '$adr_decisions\n\n'),
+        # #1063: the delegated decisions of the assistant, after those of #848.
+        ('$readiness_decisions\n\n', '$delegated_decisions\n\n'),
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -1090,6 +1094,8 @@ SINCE_R4 = {
         # #963: the coordinator's label left with the role (ADR 0013, step 5).
         Replaced('The label of the supervisor or of the coordinator is not a decision',
                  'The label of the supervisor is not a decision'),
+        # #1063: the delegated decisions of the assistant, after the operator's.
+        ('$operator_decisions\n', '\n$delegated_decisions\n'),
     ),
     'sync': (
         # #759

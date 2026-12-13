@@ -109,4 +109,6 @@ $issue_body
 
 $issue_comments
 
+$delegated_decisions
+
 $conclave

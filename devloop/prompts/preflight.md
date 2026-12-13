@@ -154,4 +154,6 @@ $issue_comments
 
 $operator_decisions
 
+$delegated_decisions
+
 $ready_label

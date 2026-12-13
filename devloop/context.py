@@ -21,7 +21,7 @@ from .planning import FIX_COMMAND
 from .ports import Tracker
 from .schema import blank
 from .review import CI, FINDING_COMMAND, INTEGRITY, finding_key, findings_only, owner_of
-from .supervision import ACCEPT_DEFAULTS, DECIDE
+from .supervision import ACCEPT_DEFAULTS, DECIDE, supervisor_command
 from .turnunit import TurnNotClosed
 from .workspace import PrepareFailed
 
@@ -132,25 +132,115 @@ def issue_decisions(comments, history, trusted_users, devloop_logins, working, t
     same second as a bound, does not count. A history read only in part (``complete`` not
     True, #483) admits none: the takeover or the latest change might be among the events not
     read. What a command approves is the agents' to judge."""
-    if history.get('complete') is not True:
+    within = _decision_window(history, working, taken)
+    if within is None:
         return []
+    return [c for c in operator_comments(comments, trusted_users)
+            if not _app(c['author']['login'], devloop_logins) and approve_command(c.get('body'))
+            and within(c)]
+
+
+def _decision_window(history, working, taken):
+    """The bounds of time of a comment that records a decision on an issue (``issue_decisions``,
+    ``delegated_decisions``): a test of a comment, true when it was written after the latest
+    change of the issue's text and, it and its latest change, before the takeover (the first
+    ``labeled`` event of ``working`` after that change), both its times known and neither in
+    the same second as a bound. None when no comment counts: a history read only in part, or
+    with ``taken`` (a review) one without such a takeover."""
+    if history.get('complete') is not True:
+        return None
     changed = text_changed_at(history)
     takeovers = sorted(at for label, _, at in history.get('labeled') or ()
                        if label == working and isinstance(at, str)
                        and (changed is None or at > changed))
     bound = takeovers[0] if takeovers else None
     if taken and bound is None:
+        return None
+
+    def within(c):
+        at, edited = c.get('created_at'), c.get('updated_at')
+        return ((isinstance(at, str) and bool(at)) and (isinstance(edited, str) and bool(edited))
+                and (changed is None or at > changed)
+                and (bound is None or max(at, edited) < bound))
+    return within
+
+
+def delegated_decisions(comments, history, login, working, taken=False):
+    """The delegated decisions of the assistant on an issue (#1063, ADR 0013, precision of point
+    2), oldest first, as ``(comment, text)``: the comments of ``login``, the app of the control
+    plane whose decisions count (``Dispatcher._decision_login``, None when they do not), whose
+    first line after the attribution header is ``/devloop decide <text>``
+    (``supervision.supervisor_command``: the text is the rest of the comment), with the bounds
+    of time of ``issue_decisions``: after the latest change of the issue's text and before
+    devloop took it on, the takeover needed with ``taken`` (a review), the comment's latest
+    change included, a history read in full. They are never decisions of the operator: they
+    are not among ``issue_decisions``, and a ``/devloop approve`` of the app is refused as any
+    app's (``refused_approvals``)."""
+    within = _decision_window(history, working, taken) if login else None
+    if within is None:
         return []
     found = []
-    for c in operator_comments(comments, trusted_users):
-        at, edited = c.get('created_at'), c.get('updated_at')
-        if (_app(c['author']['login'], devloop_logins) or not approve_command(c.get('body'))
-                or not (isinstance(at, str) and at) or not (isinstance(edited, str) and edited)
-                or (changed is not None and at <= changed)
-                or (bound is not None and max(at, edited) >= bound)):
+    for c in comments:
+        if (c.get('author') or {}).get('login') != login or not within(c):
             continue
-        found.append(c)
+        parsed = supervisor_command(c.get('body'))
+        if parsed is not None and parsed[0] == DECIDE and parsed[1]:
+            found.append((c, parsed[1]))
     return found
+
+
+# The section of the delegated decisions of the assistant (#1063), and what each prompt that
+# gets it is told of them: the readiness check (``preflight``), the implementer (``implement``)
+# and the reviewers (``review``).
+DELEGATED_HEAD = "## Delegated decisions of the assistant (Decisioni delegate dell'assistente)\n\n"
+_DELEGATED_PERIMETER = (
+    'Their perimeter: the gaps of kind `operator_decision` and `default_available` of the '
+    'readiness check, and the other choices of product or design of the issue, outside the '
+    'trust policy. Outside it they decide nothing: a part of the change that touches the trust '
+    'policy (a readiness check with `trust_policy` other than `none`), an ADR or its approval, '
+    'spending (budget, review rounds), credentials and permissions, and every other decision '
+    'that ADR 0001 or ADR 0002 reserve to the operator stay with the operator\'s '
+    f'`{APPROVE_COMMAND}`. They are not decisions of the operator: they are not among the '
+    '"Decisions of the operator on the issue", they count for nothing under "Trust policy", and '
+    'they are not a source `approve` of a `Citation:`.')
+_DELEGATED_RULES = {
+    'preflight': (
+        'A gap of kind `operator_decision` or `default_available` that one of them settles '
+        'within its perimeter is not a gap: do not list it. A gap outside its perimeter stays, '
+        'whatever the decision says, and `trust_policy` `covered` never rests on one of them.'),
+    'implement': (
+        'Follow them as decisions taken on the issue. When the work needs a decision outside '
+        'their perimeter and only one of them gives it, stop as blocked: that decision is the '
+        'operator\'s.'),
+    'review': (
+        'The implementer was told to follow them. Do not ask for the confirmation of the '
+        'operator (`needs_operator` with `decision`) on a point that one of them settles within '
+        'its perimeter, and do not ask, as a blocking finding, for what it settled otherwise. '
+        'When one of them goes beyond its perimeter and the change relies on it, say so in '
+        '`human_reason`, naming the decision and the part outside its perimeter: that point '
+        'goes to the operator, with `needs_operator` and `operator_reason` `decision`.'),
+}
+
+
+def format_delegated_decisions(decisions, prompt, enabled=True):
+    """The section of the delegated decisions of the assistant (#1063) of the prompt ``prompt``
+    (``preflight``, ``implement`` or ``review``): the ``(comment, text)`` that
+    ``delegated_decisions`` keeps, each with its author, its time and its permalink, the
+    perimeter they decide in and what that prompt does with them, or a line that says there are
+    none. '' when they do not count in the project (``enabled`` false: ``[delegations]
+    control_plane_decisions`` off), so that its prompts stay as they were."""
+    if not enabled:
+        return ''
+    if not decisions:
+        return DELEGATED_HEAD + (f'None: no `/devloop {DECIDE}` of the app of the control plane '
+                                 'counts on the issue.')
+    rendered = '\n\n'.join(f'### Decision of {c["author"]["login"]}, {c["created_at"]}\n\n'
+                           f'{_link_line(c)}{text}' for c, text in decisions)
+    return (DELEGATED_HEAD + f'The `/devloop {DECIDE}` the app of the control plane wrote on the '
+            'issue after the latest change of its title or body and before devloop took it on, '
+            'each followed by the text of the decision: decisions the operator delegated to the '
+            'assistant (ADR 0013, point 2). ' + _DELEGATED_PERIMETER + ' '
+            + _DELEGATED_RULES[prompt] + '\n\n' + rendered)
 
 
 # Why devloop refuses a ``/devloop approve`` (``refused_approvals``), in the project's

@@ -2906,6 +2906,29 @@ escalation stays with the operator (or the supervisor). Push, merge, workflows a
 outside its perimeter. A trusted user's
 command waiting on the same item wins over the app's.
 
+#### Delegated decisions of the assistant
+
+The operator delegates to the assistant, the [control plane](reference.md#the-control-plane-app),
+the decisions that are not of direction (#1063, ADR 0013, precision of point 2). With
+`[apps.control-plane]` and `[delegations] control_plane_decisions = true` in the overlay, both
+off by default and apart from `control_plane`, the app writes them on the issue as a comment
+whose first line, after the attribution header, is `/devloop decide <text>`; the text is the
+rest of the comment. One written after the latest change of the issue's title or body, and
+before devloop takes the issue on, reaches the prompts of the readiness check, of the
+implementer and of the reviewers in a section of its own, "Delegated decisions of the assistant",
+apart from the decisions of the operator. A new one runs the readiness check again, also on an
+issue it blocked with `agent:needs-operator`, and the check no longer lists the gaps it settles:
+the issue resumes without the operator.
+
+It settles the gaps of kind `operator_decision` and `default_available` only outside the trust
+policy. The trust policy, the ADRs, the spending, the credentials and the other decisions ADR
+0001 and ADR 0002 reserve to the operator stay with the operator's `/devloop approve`: the
+question devloop asks the operator on an `uncovered` change stays, and the app's `/devloop
+approve` is refused as any app's. A reviewer does not ask the operator to confirm a point a
+delegated decision settles within its perimeter; when the change relies on one that goes beyond
+it, the reviewer says so and that point goes to the operator (`needs_operator`, `decision`). On
+an escalation the app's `decide` is no command: devloop does not answer it.
+
 A turn left without an outcome, because devloop stopped while it ran, becomes `uncertain` in the
 [turn journal](protocol.md#turn-journal) and is never run again automatically. With
 `block_uncertain_turns = true` (off by default) it also refuses every new turn of the same issue
@@ -3728,7 +3751,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of a trusted user or of a devloop app; one a trusted user wrote in person (no attribution header) is an `operator comment` | `issue #N operator comment by brushtyler: first line` |
 | An `operator comment` that answers (#676): its first line, read as devloop reads commands (without leading spaces), is a `/devloop` command, or the issue or PR has `agent:needs-operator` (at the previous read or now; for one outside the open listings, closed or beyond their limit, the labels GitHub gives now). The roles' wake-up wakes on it, not on the other comments of the operator | `issue #N operator reply by brushtyler: /devloop approve` |
 | Comment of a role app (#682): the supervisor's role app, only with `[roles.supervisor]` as a table (without it the supervisor signs with its agent's app, and its comments are plain comments). The `coordinator comment` left with the coordinator role (#963) | `issue #N supervisor comment by brushtyler-devloop-supervisor[bot]: first line` |
-| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume, grant-round, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954, #976) | `issue #N control-plane comment by <slug>[bot]: first line` |
+| Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume, grant-round, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954, #976) and its [decide](#delegated-decisions-of-the-assistant) with `[delegations] control_plane_decisions` (#1063) | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
 
