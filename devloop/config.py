@@ -226,6 +226,14 @@ _NOTIFY_KEYS_OF = {'telegram': ('chat_id', 'token_file'), 'mailbox': ('mailbox',
 _MAILBOX_SCRIPT = re.compile(r'(/[A-Za-z0-9._-]+)+/host/mailbox\.sh')
 # The seconds within which the same notice, by key, is not sent again (#593).
 NOTIFY_INTERVAL = 900
+# The thresholds of the notices of the queue (#1051, decision of the operator on #1048): the
+# minutes of a stopped queue before its notice, and the notices of the cap of the authorizations
+# of the supervisor per UTC day.
+QUEUE_STOPPED_MINUTES = 120
+AUTHORIZATION_CAP_NOTICES = 1
+# The keys of ``[notify]`` that are thresholds of the notices of the queue (#1051): any backend,
+# or none, takes them.
+_QUEUE_THRESHOLDS = ('queue_stopped_minutes', 'authorization_cap_notices_per_day')
 # The hours beyond which a wait of the operator is told in the mailbox (#1052, ``waits``): an
 # escalation to the operator, and a step on the host that holds the auto-pin.
 ESCALATION_HOURS = 12
@@ -243,14 +251,20 @@ class NotifyPolicy:
     notice is only a line in the log. ``token_file`` is the absolute path of the file of the
     bot's token, never the token; ``interval`` the seconds within which the same notice, by key,
     is not sent again; ``mailbox`` (#1050), of the backend ``mailbox``, the absolute path of
-    ``host/mailbox.sh`` in the root copy of ``ops/`` of the supervisor. ``escalation_hours`` and
-    ``host_step_hours`` (#1052) are the hours beyond which an escalation to the operator, and a
-    step on the host that holds the auto-pin, are told in the mailbox (``waits``)."""
+    ``host/mailbox.sh`` in the root copy of ``ops/`` of the supervisor. The thresholds of the
+    notices of the queue (#1051, ``queuenotice``): ``queue_stopped_minutes``, the minutes of a
+    stopped queue before its notice, and ``authorization_cap_notices_per_day``, the notices of
+    the cap of the authorizations of the supervisor (activation and reopening) per UTC day.
+    ``escalation_hours`` and ``host_step_hours`` (#1052) are the hours beyond which an escalation
+    to the operator, and a step on the host that holds the auto-pin, are told in the mailbox
+    (``waits``)."""
     backend: str = ''
     chat_id: str = ''
     token_file: str = ''
     interval: int = NOTIFY_INTERVAL
     mailbox: str = ''
+    queue_stopped_minutes: int = QUEUE_STOPPED_MINUTES
+    authorization_cap_notices_per_day: int = AUTHORIZATION_CAP_NOTICES
     escalation_hours: int = ESCALATION_HOURS
     host_step_hours: int = HOST_STEP_HOURS
 
@@ -1424,24 +1438,33 @@ def parse_notify(table):
     seconds, at least 1, default ``NOTIFY_INTERVAL``); for ``telegram`` ``chat_id`` (the number
     of a chat, or the ``@name`` of a channel) and ``token_file`` (an absolute path), for
     ``mailbox`` (#1050) ``mailbox`` (the absolute path of ``host/mailbox.sh`` of the root copy of
-    ``ops/`` of the supervisor). A key of the other backend is refused. ``escalation_hours`` and
+    ``ops/`` of the supervisor). A key of the other backend is refused. An empty or absent table
+    is no channel. The thresholds of the notices of the queue (#1051), ``queue_stopped_minutes``
+    (default ``QUEUE_STOPPED_MINUTES``) and ``authorization_cap_notices_per_day`` (default
+    ``AUTHORIZATION_CAP_NOTICES``), whole numbers of at least 1, go with any backend, or alone:
+    without a backend they hold for the lines of the log. ``escalation_hours`` and
     ``host_step_hours`` (#1052), whole hours of at least 1, are the thresholds of the reminders of
-    the operator's waits (``waits``). An empty or absent table, or one with those thresholds
-    alone, is no channel."""
+    the operator's waits (``waits``). A table with those thresholds alone is no channel."""
     if not isinstance(table, dict):
         raise ConfigError('notify: expected a table')
     unknown = set(table) - {'backend', 'chat_id', 'token_file', 'interval', 'mailbox',
-                            *_NOTIFY_THRESHOLDS}
+                            *_QUEUE_THRESHOLDS, *_NOTIFY_THRESHOLDS}
     if unknown:
         raise ConfigError(f'notify: unknown keys {sorted(unknown)}')
-    hours = {}
+    thresholds = {}
+    for key in _QUEUE_THRESHOLDS:
+        if key in table:
+            number = table[key]
+            if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+                raise ConfigError(f'notify.{key}: expected a whole number, at least 1')
+            thresholds[key] = number
     for key, default in _NOTIFY_THRESHOLDS.items():
         value = table.get(key, default)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise ConfigError(f'notify.{key}: expected a whole number of hours, at least 1')
-        hours[key] = value
-    if not set(table) - set(_NOTIFY_THRESHOLDS):
-        return NotifyPolicy(**hours)
+        thresholds[key] = value
+    if not set(table) - {*_QUEUE_THRESHOLDS, *_NOTIFY_THRESHOLDS}:
+        return NotifyPolicy(**thresholds)
     backend = table.get('backend')
     if backend not in NOTIFY_BACKENDS:
         raise ConfigError(f'notify.backend: must be one of {NOTIFY_BACKENDS}')
@@ -1458,7 +1481,7 @@ def parse_notify(table):
                 or '/../' in script or '/./' in script):
             raise ConfigError('notify.mailbox: expected the absolute path of host/mailbox.sh in '
                               'the root copy of ops/ of the supervisor (SUPERVISOR_OPS_DIR)')
-        return NotifyPolicy(backend=backend, interval=interval, mailbox=script, **hours)
+        return NotifyPolicy(backend=backend, interval=interval, mailbox=script, **thresholds)
     chat = table.get('chat_id')
     if isinstance(chat, int) and not isinstance(chat, bool):
         chat = str(chat)
@@ -1470,7 +1493,7 @@ def parse_notify(table):
         raise ConfigError('notify.token_file: expected the absolute path of the file of the '
                           "bot's token, in the key_dir of devloop's user")
     return NotifyPolicy(backend=backend, chat_id=chat, token_file=token_file,
-                        interval=interval, **hours)
+                        interval=interval, **thresholds)
 
 
 def parse_operator_mentions(data):
@@ -2756,7 +2779,7 @@ OVERLAY_KEYS = {
     'direction': {'issue': None},
     'mailbox': {'operator_reader': None},
     'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval', 'mailbox',
-                             'escalation_hours', 'host_step_hours')),
+                             *_QUEUE_THRESHOLDS, 'escalation_hours', 'host_step_hours')),
     'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes', 'final_workflow')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
                          'interval_minutes')),
@@ -3238,7 +3261,7 @@ LIVE_TABLE_KEYS = {
     'pin': ('restart_max_wait_minutes',),
     'gc': tuple(f.name for f in dataclasses.fields(GCPolicy)),
     'report': ('interval',),
-    'notify': ('interval',),
+    'notify': ('interval', *_QUEUE_THRESHOLDS),
 }
 # What an action of the continuous mode keeps, to its end, of the configuration it started with
 # (#980): the operating limits of #980 only. The keys of #278, ``delegations`` among them, are
