@@ -24,7 +24,9 @@ and closes with its resolution, a distinct event. While nothing changes nothing 
 the age of the condition alone never repeats the notice. A reopening is a new episode in the
 state also when the daily limit suppresses its notice. The state is ``STATE_FILE`` in the
 state_dir, written at each change; one that cannot be read starts again, with a line in the
-log. Neither condition mentions anyone nor uses a channel other than ``[notify]``.
+log. Neither condition mentions anyone nor uses an external channel: the notices are sent only
+with ``[notify] backend = "mailbox"`` (``CHANNEL``); with another backend each event is a line
+of the log alone, as the reminders of ``waits`` (#1052).
 """
 
 import json
@@ -40,6 +42,8 @@ from .notify import ACTIVATION, REOPENING, RESOLUTION, Notice
 STATE_FILE = 'queue-notices.json'
 QUEUE_STOPPED = 'queue-stopped'
 AUTHORIZATION_CAP = 'authorization-cap'
+# The only backend of ``[notify]`` the notices are sent on (#1051: no external channel).
+CHANNEL = 'mailbox'
 # How many issues a notice names.
 SHOWN = 10
 # The wait of ``devloop run`` between two ticks without news (``runloop.IDLE_TIMEOUT``, its
@@ -304,8 +308,16 @@ class QueueNotices:
     # The state and the notices ---------------------------------------------------------------
     def _send(self, notice, text):
         self.log(f'queue notices: {notice.condition}:{notice.episode} ({notice.event})')
-        if self.notifier is not None:
-            self.notifier.notify(text, notice=notice)
+        if self.notifier is None:
+            return
+        policy = getattr(self.notifier, 'policy', None)
+        if policy is not None and policy.enabled() and policy.backend != CHANNEL:
+            # No external channel (#1051): the event is delivered as this line alone.
+            self.log(f'queue notices: {notice.condition}:{notice.episode} ({notice.event}): '
+                     f'only in the log, the backend {policy.backend} of [notify] is not the '
+                     f'{CHANNEL}')
+            return
+        self.notifier.notify(text, notice=notice)
 
     def _load(self):
         """The state, read once (under the lock)."""

@@ -363,6 +363,39 @@ class EnvelopeTests(Base):
         self.assertEqual(len(sent), 2)
         self.assertNotIn('@', ''.join(sent).replace('devloop-notice', ''))
 
+    def test_telegram_is_not_a_channel_of_the_notices(self):
+        """No external channel (#1051): with ``backend = "telegram"`` both conditions are lines
+        of the log alone, their activations and their resolutions."""
+        sent = []
+
+        class Telegram:
+            def __init__(self, policy):
+                pass
+
+            def send(self, text):
+                sent.append(text)
+
+        policy = NotifyPolicy(backend='telegram', chat_id='42', token_file='/k', interval=900)
+        self.assertTrue(policy.enabled())
+        notifier = notify.Notifier(policy, self.state, repo='o/r', log=self.lines.append,
+                                   clock=self.clock, channels={'telegram': Telegram})
+        notices = QueueNotices(self.state, notifier, log=self.lines.append, clock=self.clock)
+        for _ in range(3):
+            notices.queue(snapshot([ready(7)]), CFG, False)
+            self.clock.now += HOUR
+        notices.cap_refused(9, 10, CFG)
+        self.clock.now += 60
+        notices.queue(snapshot([ready(7)]), CFG, True)
+        notices.cap_check(10, 12, CFG)
+        self.assertEqual(sent, [])
+        logged = [line for line in self.lines if 'only in the log' in line]
+        for condition in (QUEUE_STOPPED, AUTHORIZATION_CAP):
+            for event in ('activation', 'resolution'):
+                self.assertTrue(any(f'{condition}:' in line and f'({event})' in line
+                                    and 'telegram' in line for line in logged), (condition,
+                                                                                  event, logged))
+        self.assertFalse(any(line.startswith('notify:') for line in self.lines), self.lines)
+
 
 class DispatcherTests(auth_tests.OwnCase):
     """The dispatcher tells the cap at its refusal, and checks both conditions at each tick."""

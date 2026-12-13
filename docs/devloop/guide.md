@@ -3425,10 +3425,11 @@ word of the operator, the table `[notify]` with `backend = "mailbox"` and `mailb
 ### The notices of the queue
 
 The dispatcher tells the operator two conditions of the queue by itself (#1051, [decision of
-the operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7627640636)), on
-the channel of `[notify]`, with the contract of the message of the
+the operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7627640636)), in
+the mailbox only (`[notify] backend = "mailbox"`), with the contract of the message of the
 [mailbox channel](#the-mailbox-channel); both of the class ordinary, without mentions nor
-other channels:
+external channels: with `telegram` each event is a line in the log of the loop alone, and
+without `[notify]` too.
 
 | Condition | When | Threshold (overlay, `[notify]`) | Unblocks by itself |
 |---|---|---|---|
