@@ -3203,7 +3203,9 @@ of the failed CI (`ci`), the comment of the grant warns that the round serves on
 commit or with a new run of the CI: a review of the same head would read the same failed CI and
 spend the round. So, after the grant, a fix that makes no commit (one that answers the `ci`
 finding as not applicable, for example a flaky test unrelated to the PR), with only `ci` findings
-open and the CI of the head still failed when the fix is recorded, does not go to review: the fix
+open and the CI of the head still failed when the fix is recorded (its checks, or with
+`[ci] final_workflow` the run of its final part, even with the checks passed), does not go to
+review: the fix
 record is published, no review starts, no round counts, and the `round_limit` escalation comes
 back at once, on the same head, with the reason «CI failed on the same head, no new commit: a new
 run of the failed jobs is needed, or a `/devloop fix` that changes the code» («CI fallita sullo

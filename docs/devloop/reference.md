@@ -1583,7 +1583,9 @@ each failed job (`GET /repos/<repo>/actions/jobs/<id>`) and its annotations
 its app already has; a job it cannot read leaves the failure to the rules above.
 
 A fix that makes no commit, when the only open blocking findings of the PR are `ci` findings and
-the CI of the head, read again once the fix is recorded, still fails, does not send the PR back to
+the CI of the head, read again once the fix is recorded, still fails (its checks, or with
+`[ci] final_workflow` the run of its final part, `_final_ci`, as the snapshot folds it into the
+checks), does not send the PR back to
 a review of the same head (#1088): that review would read the same failed CI and spend a round
 with nothing changed, a round granted with `/devloop grant-round` included. The fix record is
 published, no review starts and no round counts: the PR goes to `agent:needs-operator` with a

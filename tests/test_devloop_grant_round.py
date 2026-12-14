@@ -863,6 +863,38 @@ class CiUnchangedTests(GrantCase):
         self.assertEqual(len(self.gh.records(100, 'review')), 1)
         self.assertEqual([c[2] for c in self.runner.calls], ['fix'])
 
+    def test_a_failed_final_ci_with_the_checks_passed_escalates_again_without_a_round(self):
+        # [ci] final_workflow (#882): the checks of the head passed, its final run failed. The
+        # CI of the head is failed as the snapshot reads it, and the round is not spent.
+        (ci,) = review.open_findings([ci_round()])
+        unrelated = dict(fixed(), responses=[{'finding_id': ci['id'], 'action': 'not_applicable',
+                                              'note': 'flaky test, unrelated to the PR'}])
+        final = dataclasses.replace(OFF, ci=config.CIPolicy(final_workflow='final.yml'))
+        d = self.make(final, unrelated)
+        self.gh.ci, self.gh.details = 'pass', []
+        self.gh.dispatch_runs = {('final.yml', SHA1): [
+            {'id': 7, 'status': 'completed', 'conclusion': 'startup_failure',
+             'html_url': 'https://github.com/o/r/actions/runs/7'}]}
+        self.gh.labels[100] = {CHANGES}
+        self.at_limit(d, ci_round())
+        self.gh.say(100, TRUSTED, '/devloop grant-round ' + REASON)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'granted')
+        self.ws.commit_tree = lambda path, commit: 'e' * 40
+        p = self.snapshot_pr(d)
+        self.assertEqual((p.checks, p.final_ci), ('fail', 'fail'))
+        self.assertEqual(self.counted(d), 1)
+        self.ws.changes = False
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        record = self.escalations(100)[-1]
+        self.assertEqual({k: record[k] for k in ('class', 'head', 'resume')},
+                         {'class': 'round_limit', 'head': SHA1, 'resume': REVIEW})
+        self.assertIn(SAME_HEAD, self.body())
+        self.assertEqual(self.tick(d), [])
+        self.assertEqual(len(self.gh.records(100, 'review')), 1)
+        self.assertEqual([c[2] for c in self.runner.calls], ['fix'])
+
     def test_a_fix_without_a_commit_with_a_ci_no_longer_failed_goes_to_the_review(self):
         # A new run of the failed jobs passed during the fix: the PR goes on as before.
         d = self.granted(dict(fixed(), responses=[]))

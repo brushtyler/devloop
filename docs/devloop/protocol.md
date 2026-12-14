@@ -240,7 +240,8 @@ whose records carry `operator: true`: they count in the limit, not in the caps o
 
 **A fix without a commit on a failed CI** (#1088): a fix that makes no commit (nor a merge of the
 base), when the only open blocking findings are `ci` findings and the CI of the head, read again
-once the fix is recorded, still fails, opens no round: no review of the same head starts, which
+once the fix is recorded, still fails (its checks, or with `[ci] final_workflow` the run of its
+final part, as the snapshot reads them), opens no round: no review of the same head starts, which
 would only read the same failed CI, and the PR goes back to the operator with a `round_limit`
 escalation that records the head and `agent:review` as the label to resume from
 ([Granting a review round on an escalation to the operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)).

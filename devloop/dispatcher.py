@@ -5734,7 +5734,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         spend a round with nothing changed. No review starts and no round counts: the
         ``round_limit`` escalation comes back, to the operator, with why, the head and
         ``agent:review`` to resume from, as ``_do_round_limit``'s. Whether it escalated; a CI
-        that cannot be read escalates nothing, and the PR goes to review as before."""
+        that cannot be read escalates nothing, and the PR goes to review as before. The CI of
+        ``head`` is read as the snapshot reads it (``_fold_final_ci``): its checks and, with
+        ``[ci] final_workflow``, the run of its final part (``_final_ci``, #882), whose
+        failure makes the CI failed even with the checks passed."""
         if not only_ci(open_findings(pr.reviews, pr.closures)):
             return False
         try:
@@ -5742,6 +5745,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         except GitHubError as exc:
             self.log(f'  the CI of {head[:12]} cannot be read: {exc}')
             return False
+        if state != 'fail' and self.cfg.ci.final_workflow:
+            state = self._final_ci(pr.number, head)[0]
         if state != 'fail':
             return False
         lb = self.cfg.labels
