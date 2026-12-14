@@ -47,7 +47,7 @@ _ITEM = re.compile(r'( *(?:[-+*]|\d{1,9}[.)]))( +)(?=\S)')
 # An ATX heading, a thematic break, the underline of a setext heading, without the indentation.
 _ATX = re.compile(r'#{1,6}(?:[ \t].*)?')
 _BREAK = re.compile(r'([-*_])(?:[ \t]*\1){2,}[ \t]*')
-_SETEXT = re.compile(r'=+[ \t]*')
+_SETEXT = re.compile(r'(?:=+|-+)[ \t]*')
 # The characters of a path the issue names.
 _PATH = re.compile(r'[\w.@+\-/]+')
 
@@ -108,7 +108,9 @@ def _prose(body):
         expanded = line.expandtabs(4)
         content = expanded.lstrip(' ')
         indent = len(expanded) - len(content)
-        block = indent < inner and bool(_opens(fenced) or _block(content, paragraph))
+        # A setext underline is never lazy: in a list item it takes the column of its content.
+        underline = paragraph and indent >= (items[-1] if items else 0)
+        block = indent < inner and bool(_opens(fenced) or _block(content, underline))
         if block:
             while items and items[-1] > indent:
                 items.pop()

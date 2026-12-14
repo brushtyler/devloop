@@ -251,6 +251,8 @@ class NamedPathsTests(unittest.TestCase):
         for body in ('## Esempio\n    `apps/web/a.ts`\n', '---\n    `apps/web/a.ts`\n',
                      '* * *\n    `apps/web/a.ts`\n', '- - -\n    `apps/web/a.ts`\n',
                      'Titolo\n===\n    `apps/web/a.ts`\n', 'Titolo\n---\n    `apps/web/a.ts`\n',
+                     'Titolo\n-\n    `apps/web/a.ts`\n', 'Titolo\n--\n    `apps/web/a.ts`\n',
+                     'Titolo\n= \n    `apps/web/a.ts`\n', '- a\n  -\n      `apps/web/a.ts`\n',
                      '## H\n\t`apps/web/a.ts`\n', '```\nx\n```\n    `apps/web/a.ts`\n',
                      # The heading, the break and the fence end the list item, too.
                      '- item\n# H\n    `apps/web/a.ts`\n', '- item\n***\n    `apps/web/a.ts`\n',
@@ -262,7 +264,10 @@ class NamedPathsTests(unittest.TestCase):
         # A paragraph continues: no heading, no break.
         for body in ('#nohead\n    `apps/web/a.ts`\n', '===\n    `apps/web/a.ts`\n',
                      '## H\ntext\n    `apps/web/a.ts`\n', '- a\n  - b\n    `apps/web/a.ts`\n',
-                     '- # h\n  text\n      `apps/web/a.ts`\n'):
+                     '- # h\n  text\n      `apps/web/a.ts`\n',
+                     # An underline indented less than the content of the item is no
+                     # underline: a lazy line, or a new empty item.
+                     '- a\n===\n    `apps/web/a.ts`\n', '- a\n-\n    `apps/web/a.ts`\n'):
             with self.subTest(body=body):
                 self.assertEqual(conditional.named_paths('', body), ['apps/web/a.ts'])
 
@@ -462,7 +467,8 @@ class DispatcherTests(unittest.TestCase):
                          '  conditional instructions (frozen at the preflight): build '
                          '(path Makefile)')
         for body in ('Solo un esempio:\n\n    `apps/web/a.ts`\n',
-                     '## Esempio\n    `apps/web/a.ts`\n', '---\n    `apps/web/a.ts`\n'):
+                     '## Esempio\n    `apps/web/a.ts`\n', '---\n    `apps/web/a.ts`\n',
+                     'Titolo\n-\n    `apps/web/a.ts`\n', 'Titolo\n--\n    `apps/web/a.ts`\n'):
             prompts = self.run_both(with_groups(PCFG, FRONT), body=body)
             self.assertNotIn('STYLE.md', prompts['implement'] + prompts['preflight'])
             self.assertEqual(self.conditional_logs()[-1],
