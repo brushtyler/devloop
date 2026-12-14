@@ -224,11 +224,12 @@ class GitHub:
     def time_left(self, value):
         self._local.time_left = value
 
-    def _gh(self, *args, stdin=None, check=True, write=False):
+    def _gh(self, *args, stdin=None, check=True, write=False, binary=False):
         """Run `gh` with ``args``. ``write``: the call is a ``comment``, ``edit_comment``,
         ``submit_review``, ``create_pr`` or ``edit_pr_title`` (#880), whose timeout or uncertain
         failure raises ``GitHubUncertain`` (#364, #385), and whose `gh`, with ``lock_fd`` set, holds the
-        dispatcher lock open and runs under ``timeout`` (#397)."""
+        dispatcher lock open and runs under ``timeout`` (#397). ``binary`` (#1062): its stdout
+        is returned as bytes, and its stderr decoded."""
         kwargs = {}
         self._time_left(args)  # no token is minted once the time is spent
         if self._token is not None:
@@ -249,7 +250,7 @@ class GitHub:
             command = ['timeout', '-k', str(self.KILL_AFTER), str(max(1, math.ceil(timeout))),
                        *command]
         try:
-            done = self._run(command, input=stdin, capture_output=True, text=True,
+            done = self._run(command, input=stdin, capture_output=True, text=not binary,
                              timeout=timeout + self.WRAPPED_GRACE if held else timeout,
                              **kwargs)
         except subprocess.TimeoutExpired as exc:
@@ -261,6 +262,8 @@ class GitHub:
             # Stopped by its own timeout (124, 137 after SIGKILL), or killed: never an answer.
             raise GitHubUncertain(f'gh {" ".join(args[:3])}: timed out after '
                                   f'{max(1, math.ceil(timeout))}s (exit {done.returncode})')
+        if binary and isinstance(done.stderr, bytes):
+            done.stderr = done.stderr.decode('utf-8', 'replace')
         if check and done.returncode != 0:
             self._failed(args, done, write)
         return done
@@ -804,6 +807,33 @@ class GitHub:
                                 f'repos/{self.repo}/actions/workflows/{workflow}/runs'
                                 f'?head_sha={sha}&event=workflow_dispatch&per_page=100',
                                 '--jq', '.workflow_runs[] | {id, status, conclusion, html_url}')
+
+    def workflow_head_runs(self, workflow, sha):
+        """The runs of the workflow of file ``workflow`` on commit ``sha``, whatever their event
+        (#1062), as ``{id, head_sha, event, status, conclusion, run_attempt, created_at,
+        run_started_at}``."""
+        return self._json_lines('api', '--paginate',
+                                f'repos/{self.repo}/actions/workflows/{workflow}/runs'
+                                f'?head_sha={sha}&per_page=100',
+                                '--jq', '.workflow_runs[] | {id, head_sha, event, status, '
+                                        'conclusion, run_attempt, created_at, run_started_at}')
+
+    def run_artifacts(self, run_id):
+        """The artifacts of GitHub Actions run ``run_id`` (#1062), as ``{id, name,
+        size_in_bytes, expired, created_at, run_id, head_sha}``, the last two of the run that
+        uploaded each."""
+        return self._json_lines('api', '--paginate',
+                                f'repos/{self.repo}/actions/runs/{int(run_id)}/artifacts'
+                                '?per_page=100',
+                                '--jq', '.artifacts[] | {id, name, size_in_bytes, expired, '
+                                        'created_at, run_id: .workflow_run.id, '
+                                        'head_sha: .workflow_run.head_sha}')
+
+    def artifact_zip(self, artifact_id):
+        """The bytes of the zip archive of artifact ``artifact_id`` (#1062), never written to a
+        file by `gh`. Raises ``GitHubError`` when it cannot be read."""
+        return self._gh('api', f'repos/{self.repo}/actions/artifacts/{int(artifact_id)}/zip',
+                        binary=True).stdout
 
     def commit_date(self, sha):
         """The committer date of commit ``sha``, as GitHub reports it (#263), or None."""

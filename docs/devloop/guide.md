@@ -970,6 +970,19 @@ in the description of the PR the structural differences that remain against the 
 with its reason. An agent whose CLI takes no images (agy) works without them, with a line in the
 log.
 
+With `ci_workflow` and `ci_artifact` in the same table (#1062), the reviewers also compare each
+view with the screenshot of the head that the CI of the project took: the latest successful run
+of that workflow on the exact head of the PR, acquired again at every review, so after a fix or
+a sync too. The project takes the screenshots and uploads them with a `manifest.json` that
+names the commit photographed ([reference](reference.md#visual-comparison-of-the-reviewers),
+with the format of the manifest and an example of the job); devloop starts no application. A
+structural difference (a block, a filter, a button, a table or a layout missing or different)
+is a blocking finding of the reviewer, as any other; a difference of real content is not. When
+the screenshots or the references are missing, unreadable, of another commit or not ready yet
+because the CI is still running, the reviewer skips the comparison and devloop adds a
+non-blocking note to the review: nothing more is required for the promotion or the merge. A
+reviewer whose CLI takes no images (agy) skips it with a line in the log.
+
 ### Project direction
 
 The operator's strategic direction of a project (#604,

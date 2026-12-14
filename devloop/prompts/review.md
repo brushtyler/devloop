@@ -106,6 +106,14 @@ $ci_summary
     of the issue is never asked for. Check the line `Reuse` of the description of the PR
     (`Riuso` in Italian) against the diff: a duplication it does not declare, or a reason for
     it that does not hold, is a finding of this item.
+12. The visual comparison, only when a section "Visual comparison" ends this prompt: the issue
+    declares views in its section "Viste visive", and devloop gives you, for each, the
+    reference image and the screenshot of the head. A structural visual difference (a block,
+    a filter, a button, a table or a part of the layout missing or different in the head) is a
+    blocking finding, as the section says; a difference of real content is not one, and the
+    comparison is not pixel by pixel: the judgement is yours. When the section says the
+    comparison was skipped, or there is no such section, skip this item: a missing comparison
+    is never a finding of yours.
 
 The description of the PR, the coverage map and the declarations of the implementer (the
 sections below marked as the author's) are claims, not evidence: verify on the diff every

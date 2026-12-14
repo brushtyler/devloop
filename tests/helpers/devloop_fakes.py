@@ -403,6 +403,27 @@ class FakeGH:
             raise GitHubNotFound(f'run {run_id}: not found')
         return dict(self.actions_runs[run_id])
 
+    # The screenshots of the heads (#1062): the runs by ``(workflow, sha)``, the artifacts by
+    # run id and the archives by artifact id; none by default. ``screenshot_reads`` records
+    # every read.
+    head_runs = {}
+    artifacts = {}
+    archives = {}
+
+    def workflow_head_runs(self, workflow, sha):
+        self.screenshot_reads = getattr(self, 'screenshot_reads', []) + [('runs', workflow, sha)]
+        return [dict(r) for r in self.head_runs.get((workflow, sha), ())]
+
+    def run_artifacts(self, run_id):
+        self.screenshot_reads = getattr(self, 'screenshot_reads', []) + [('artifacts', run_id)]
+        return [dict(a) for a in self.artifacts.get(run_id, ())]
+
+    def artifact_zip(self, artifact_id):
+        self.screenshot_reads = getattr(self, 'screenshot_reads', []) + [('zip', artifact_id)]
+        if artifact_id not in self.archives:
+            raise GitHubNotFound(f'artifact {artifact_id}: not found')
+        return self.archives[artifact_id]
+
     # The committer date of every commit, and the checks the base branch requires (#263): an
     # old commit and none by default, so that a head without CI is not waited for.
     committed = '2026-01-01T00:00:00Z'
