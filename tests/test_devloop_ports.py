@@ -325,7 +325,8 @@ class UncertainOutcomeTests(unittest.TestCase):
         def server_error(cmd, **kwargs):
             return SimpleNamespace(returncode=1, stdout='', stderr='gh: Server Error (HTTP 502)')
         for run in (timed_out, server_error):
-            gh = GitHub('o/r', run=run)
+            # The read is repeated after the 502 first (#1081), without a real pause here.
+            gh = GitHub('o/r', run=run, sleep=lambda seconds: None)
             for call in (lambda: gh.pr_comments(7), lambda: gh.edit_labels(7, add=['x']),
                          lambda: gh.close_issue(7),
                          lambda: gh.merge_pr(7, 'a')):

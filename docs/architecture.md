@@ -142,7 +142,12 @@ under coreutils `timeout`, #397); it wraps the `comment`,
 `edit_comment`, `submit_review` and `create_pr` of the clients of `Identities.github` and is
 itself a `Backend`. Without it the dispatcher still handles an
 uncertain outcome as a failed write. The other writes and the reads report every failure as a
-`GitHubError`, as before.
+`GitHubError`, as before. A read alone (`_read_only`: a porcelain `list` or `view`, a `gh api`
+GET, a GraphQL query; never a call with `write`, nor a mutation without it) that fails for a
+transient error of the server (`_transient`: a 5xx answer, a connection refused or lost) is
+first made again after each pause of `GitHub.READ_RETRY_PAUSES` that the time left allows
+(#1081), each repetition recorded through `GitHub.log`, which `Identities` passes to every
+client; its last failure names the attempts made.
 
 The ports hold only the methods the dispatcher calls, with their current names and signatures,
 and return normalized data. `GitHub` (`devloop/github.py`) implements all three, and `Identities`

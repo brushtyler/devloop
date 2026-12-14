@@ -3073,7 +3073,19 @@ header is keyed on the exact push URL, so that no `http.<url>.extraHeader` in a 
 more specific, and `git -c` settings inherited through `GIT_CONFIG_PARAMETERS` are dropped. A
 push that fails for a transient error of GitHub (a 5xx answer, a connection lost) is tried once
 more, with a new token when a retry comes later; any other refusal is not
-([Transient errors of the push](guide.md#transient-errors-of-the-push), #645). An actor
+([Transient errors of the push](guide.md#transient-errors-of-the-push), #645). A read of
+GitHub with `gh` that fails for a transient error of the server (#1081: an answer 5xx, GitHub's
+"No server is currently available to service your request", a connection refused or lost before
+the answer) is made again after 5 seconds, and once more after 15 more
+(`GitHub.READ_RETRY_PAUSES`), only while the time left to the step is longer than the pause;
+the log (`run.log`) records each repetition, with the call, without token nor paths of the
+host, the error, the attempt and the pause. A read is a `gh issue|pr list|view`, `gh label
+list`, `gh run view`, a `gh api` GET (no `-X`, no field) or a GraphQL query: an answer 4xx, an
+object not found, a refusal of the plan and a timeout of the call are never repeated, and
+neither is any write, those with an uncertain outcome (`GitHubUncertain`, reconciled by the
+outbox) and the others (a merge, a label, a workflow dispatched) alike. When the last attempt
+fails too, the error and the escalation are those of a single failed read, and the message
+says how many attempts were made. An actor
 without an app uses the ambient `gh` login and its records must come from `trusted_users`, as
 before. With `publication_outbox` on (#385), `Identities.github` hands out each client with its
 `comment`, `edit_comment`, `submit_review` and `create_pr` through the

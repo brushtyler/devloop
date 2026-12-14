@@ -531,8 +531,9 @@ def build(args):
                 sys.exit(f'devloop {command}: run as the owner of {worktrees} '
                          f'(UID {owner}, current effective UID {uid})')
     try:
-        # Every `gh` of the dispatcher with a temporary directory of its own (#545).
-        identities = Identities.from_config(cfg, tmp_dir=state / GH_TMP_DIR)
+        # Every `gh` of the dispatcher with a temporary directory of its own (#545), and the
+        # repetitions of its reads in the log (#1081).
+        identities = Identities.from_config(cfg, tmp_dir=state / GH_TMP_DIR, log=log)
     except OSError as exc:
         raise ConfigError(f'GitHub App key: {exc}. Set $DEVLOOP_APP_KEY_DIR or remove the app '
                           'from [apps] to use the ambient gh login.') from exc
