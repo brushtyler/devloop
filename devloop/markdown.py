@@ -294,6 +294,8 @@ TEXTS = Catalog(
             'they are all closed. Whoever finds the dependency wrong removes it.'),
         'split': '### Proposed split',
         'no_gaps': 'The check indicated neither gaps nor a split.',
+        'references': ('### References for the implementer\n\nInformative, not gaps: the '
+                       'implementer gets them in its prompt.'),
         'trust_covered': ('**Trust policy:** touched, covered by a decision of the '
                           'operator.'),
         'recheck_command': 'The command `/devloop recheck`',
@@ -475,6 +477,8 @@ TEXTS = Catalog(
             'sono tutte chiuse. Chi trova la dipendenza sbagliata la rimuove.'),
         'split': '### Suddivisione proposta',
         'no_gaps': 'Il controllo non ha indicato lacune né una suddivisione.',
+        'references': ('### Riferimenti per l\'implementer\n\nInformativi, non lacune: '
+                       'l\'implementer li riceve nel suo prompt.'),
         'trust_covered': ('**Policy di fiducia:** toccata, coperta da una decisione '
                           'dell\'operatore.'),
         'recheck_command': 'Il comando `/devloop recheck`',
@@ -781,11 +785,14 @@ def _valid_preflight(p):
     ``ready``. ``refused`` (#483): the ids of the comments with a ``/devloop approve`` the
     check answered as refused, missing when it answered none. ``prerequisites`` (#672): the
     issues the dispatcher added as "blocked by" in place of the block, on a failed check only,
-    never with ``blocked``; missing when it added none."""
+    never with ``blocked``; missing when it added none. ``references`` (#1068): the references
+    the check cites for the implementer, missing when it cites none."""
     trust = p.get('trust_policy', 'none')
     added = p.get('prerequisites', [])
+    references = p.get('references', [])
     return (all(isinstance(p.get(k), str) for k in ('hash', 'agent', 'split'))
             and isinstance(added, list) and all(_is_int(n, 1) for n in added)
+            and isinstance(references, list) and all(isinstance(r, str) for r in references)
             and not (added and (p.get('ready') or p.get('blocked')))
             and _comment_ids(p.get('refused', [0]))
             and isinstance(p.get('base', ''), str)
@@ -1490,6 +1497,9 @@ def render_preflight(record, head, note='', refused=(), language=ENGLISH):
         parts += ['', t('prerequisites_resume',
                         issues=', '.join(f'#{n}' for n in added)) if added
                   else t('preflight_resume')]
+    if record.get('references'):
+        # #1068: what the check cites for the implementer, informative, never a gap.
+        parts += ['', t('references'), '', *(f'- {ref}' for ref in record['references'])]
     if record.get('trust_policy') == 'covered':
         # #472: the decision of the operator the check found for the trust policy, shown.
         reason = record.get('trust_policy_reason', '').strip()

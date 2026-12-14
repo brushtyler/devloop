@@ -36,8 +36,8 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
                       docs_diff_section, docs_map_section, docs_review_section, format_ci_summary,
                       format_adr_decisions, format_cited_logs,
                       format_fix_requests, format_operator_comments, format_operator_decisions,
-                      format_previous_rounds, format_readiness_decisions, format_round_grants,
-                      format_supervisor_notes, owner_assessments, prompt_values)
+                      format_preflight_references, format_previous_rounds,
+                      format_readiness_decisions, format_round_grants, format_supervisor_notes, owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
 from .github import GitHubError, GitHubUncertain, LogUnreadable, infrastructure_reason, job_id
 from .i18n import ENGLISH, ITALIAN, Catalog
@@ -792,7 +792,9 @@ class ActionsMixin:
         unauthorized = self._unauthorized_ready(number)
         if unauthorized:
             return self._stop_unauthorized(number, unauthorized)
-        if cfg.preflight and preflight_state(self._preflight_view(number, ()))[0] != 'ready':
+        # #1068: the positive check that admits the issue, whose references the implementer gets.
+        readiness = self._preflight_view(number, ()) if cfg.preflight else None
+        if readiness is not None and preflight_state(readiness)[0] != 'ready':
             # The text changed, or a new check was asked, after the snapshot.
             self.log('  the readiness check does not cover the current text; next tick')
             return
@@ -905,7 +907,10 @@ class ActionsMixin:
                              conclave=resolution,
                              # #1063: the delegated decisions of the assistant.
                              delegated_decisions=self._delegated_section(
-                                 issue.get('delegated') or (), 'implement'))
+                                 issue.get('delegated') or (), 'implement'),
+                             # #1068: what the readiness check cites for the implementer.
+                             preflight_references=format_preflight_references(
+                                 readiness and readiness['record']))
         try:
             result, failure, used, tested, local = self._write_turn(
                 agent, prompt, 'implement', path, f'issue-{number}-implement',

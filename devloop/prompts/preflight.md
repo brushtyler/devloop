@@ -106,6 +106,16 @@ cover the properties and the simulated verdicts, and the real verification is a 
 after the merge (`host_step`) that the pull request declares, not a step of the operator
 (`operator_step`): the merge would wait for a confirmation that only the merge makes possible.
 
+## References for the implementer
+
+When the issue touches an area for which the project declares a library, shared components or
+conventions in its rules (the instruction files, such as `AGENTS.md`, or a document they cite),
+cite them in `references`, each on one line with the file (`path` or `path:line`) and what it
+offers for the issue: devloop gives them to the implementer, so that it reuses them instead of
+writing a new copy. List also an existing component, helper or service of the repository that
+already does what the issue asks, when you find one. The references are informative: they are
+never a gap and do not change `ready`. Use `[]` when there is none.
+
 ## Trust policy
 
 The operator decides a change to the trust policy on the issue, before anyone implements it, not
@@ -144,8 +154,10 @@ question to the operator and your `trust_policy_reason`, so do not list that gap
   implementable in one run; otherwise `""`.
 - `trust_policy`: `none`, `covered` or `uncovered`, as above.
 - `trust_policy_reason`: the parts touched and the decision that covers them, or `""`.
+- `references`: the references for the implementer, as above, or `[]`.
 
-Write `description`, `proposed_default`, `split` and `trust_policy_reason` in $language.
+Write `description`, `proposed_default`, `split`, `trust_policy_reason` and `references` in
+$language.
 
 ## Issue #$issue_number: $issue_title
 

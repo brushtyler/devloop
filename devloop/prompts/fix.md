@@ -52,6 +52,13 @@ branch.
 - Mark the debug output you add while diagnosing with `TEMP-DEBUG`, and remove every such line
   before finishing: search for the marker.
 - Do not make unrelated changes, and do not rewrite parts the reviewer did not question.
+- Reuse what the project already has. Before writing new code, search the repository for
+  components, helper functions, services and styles that already do the same thing, and reuse
+  them, extending them when needed, instead of writing a new copy. Follow the library and the
+  conventions the project declares in its rules (the instruction files, such as `AGENTS.md`, or
+  a document they cite). When a pattern appears for the third time, or the specification of the
+  issue names it as a common element, extract it into a shared element, and move to it the
+  nearby occurrences too, within the scope of the issue and of the findings.
 - Before finishing, run the tests that cover what you changed{{?module_test_cmd:, one module at a time with
   `$module_test_cmd`}}{{?module_test_helpers:: this form works for every module,
   including those that import helpers from `$module_test_helpers`}}. Do not run the full suite (`$test_cmd`): it can outlast
@@ -81,7 +88,9 @@ branch.
 Return only the structured result:
 
 - `status`: `completed` or `blocked`.
-- `summary`: what you changed, in $language.
+- `summary`: what you changed, in $language. Include a line `**Reuse:**` (`**Riuso:**` in
+  Italian) that says what this fix reused, what it extracted into a shared element, and what it
+  duplicated and why; `none` for a part with nothing to say.
 - `commit_message`: subject line plus an optional body. Do not add trailers.
 - `responses`: one entry per open finding, with `finding_id` (its identifier as listed below,
   for example `2/codex/R2-1`), `action` (`fixed`, `disputed`

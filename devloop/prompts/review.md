@@ -95,6 +95,17 @@ $ci_summary
     out what the diff touches. A missing section is a finding too. devloop does not rewrite the
     description after a fix: the latest section a fix gave ("Merge risk updated by this fix",
     under "Previous rounds") replaces it, and you check that one against the diff.
+11. Duplication. Search the repository for what the change writes anew: components, helper
+    functions, services, styles, and the library and the conventions the project declares in its rules
+    (the instruction files, such as `AGENTS.md`, or a document they cite). A change that
+    reimplements something the project already has, which would serve as it is or with a small
+    extension, is a blocking finding: name in it the existing element, its file, and the move
+    (reuse it, or extend it). A pattern that the change repeats for the third time without
+    extracting it into a shared element is a non-blocking finding, unless the rules of the
+    project ask for the extraction: then it is blocking. A wide refactoring outside the scope
+    of the issue is never asked for. Check the line `Reuse` of the description of the PR
+    (`Riuso` in Italian) against the diff: a duplication it does not declare, or a reason for
+    it that does not hold, is a finding of this item.
 
 The description of the PR, the coverage map and the declarations of the implementer (the
 sections below marked as the author's) are claims, not evidence: verify on the diff every

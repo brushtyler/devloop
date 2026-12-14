@@ -1584,6 +1584,28 @@ replaces the section of the description; an output without the field (written be
 existed) keeps the section in force. The verdicts, the merge and the classes of escalation do
 not change.
 
+**The reuse** (#1068, decision of the operator on
+[#1068](https://github.com/brushtyler/devloop/issues/1068#issuecomment-7684136370)). The
+implement and fix prompts ask, before writing new code, to search the repository for components,
+helper functions, services and styles that already do the same thing and reuse them, extending
+them when needed; to follow the library and the conventions the project declares in its rules
+(its instruction files, such as `AGENTS.md`, or a document they cite); and to extract a pattern
+that appears for the third time, or that the specification names as a common element, into a
+shared element, moving the nearby occurrences to it, within the scope of the issue. The
+description of the PR has a line `**Reuse:**` (`**Riuso:**` in Italian), and so does the
+`summary` of each fix: what was reused, what extracted, what duplicated and why. The review
+prompt has an item 11 of "What to check", the duplication: a change that reimplements something
+the project already has, which would serve as it is or with a small extension, is a blocking
+finding, which names the existing element and the move; a pattern repeated for the third time
+and not extracted is a non-blocking finding, blocking only when the rules of the project ask for
+the extraction; the line `Reuse` of the description is checked against the diff. The readiness
+check cites in `references` the library, the components or the conventions the project declares
+for the area the issue touches ([guide](guide.md#readiness-check-before-implementation)): devloop gives them to the
+implementer in the section "References from the readiness check" of its prompt, after the
+acceptance criteria, and nothing when there are none or the check is off. The references are
+informative: never a gap, never part of `ready`. The schemas of the findings, the verdicts and
+the merge do not change.
+
 **An empty declaration written as quotes** (#893, decision of the operator on
 [#893](https://github.com/brushtyler/devloop/issues/893#issuecomment-7461117649)). A value of
 `host_step`, `operator_step` or `merge_risk` that a turn returns, or that a record already

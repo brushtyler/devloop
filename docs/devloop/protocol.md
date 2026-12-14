@@ -460,6 +460,16 @@ Since #672 each gap also records `prerequisite` and `blocked_by`, the missing pr
 waits for, and a failed outcome whose gaps all name one adds no label: see [Prerequisite
 blocks](#prerequisite-blocks).
 
+Since #1068 the marker also records `references`, the references the check cites for the
+implementer (the library, the components or the conventions the project declares for the area
+the issue touches), each on one line, and only when there is one: the field is missing otherwise,
+as in the records written before. They are informative: never a gap, never part of `ready` or of
+the hash. The comment shows them under "References for the implementer" ("Riferimenti per
+l'implementer" in Italian), they are redacted as the other texts of the record, a reused outcome
+keeps them, and the implementer gets those of the positive check that admits the issue in its
+prompt ([reference](reference.md#evidence-of-a-blocking-finding), "The reuse"). A record whose `references` is not a list of texts
+is not valid.
+
 The dispatcher removes only a block that belongs to the check. The check owns
 `agent:needs-operator` only if it added the label when the label was absent: its record keeps the
 number of earlier `labeled` events of the label, and the dispatcher must have written the only
