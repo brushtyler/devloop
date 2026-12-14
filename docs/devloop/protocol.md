@@ -395,7 +395,9 @@ moment and the ids of the issue, kept in `<state_dir>/visual-references.json` fo
 before the PR (written before the first turn, which does not start when the write fails) and
 removed from there once the PR is opened. Its
 fixes read the [visual references](reference.md#visual-references) there, whatever the overlay
-and the branch say later; a PR without it gets none.
+and the branch say later; a PR without it gets none. Since #1062 its reviewers read the same
+references there, beside the screenshots of the head from the CI, with `ci_workflow` and
+`ci_artifact` in the table ([visual comparison](reference.md#visual-comparison-of-the-reviewers)).
 
 Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) the marker of
 a new PR also records `implementer_choice`, `{source, scope}`: how the implementer was chosen at
@@ -1150,6 +1152,16 @@ included, keeps a PR at the round limit with the operator: the supervisor may no
 [grant it a round](guide.md#granting-a-review-round). The findings devloop writes itself, of a CI
 failure and of the acceptance map, carry `security: false`; the published review marks a
 security finding with *(security)* (*(sicurezza)* in Italian).
+
+**Visual comparison skipped** (#1062). When the
+[visual comparison](reference.md#visual-comparison-of-the-reviewers) of the head could not be
+given to the reviewers, for every view or for some of them, devloop adds to the non-blocking
+findings of each review of that action one of its own, `Visual comparison skipped`
+(`Confronto visivo saltato` in Italian), with `file` empty, `line` 0, `security: false` and the
+reason in `detail`; so it does to the review of a reviewer whose CLI failed with the images
+attached, and that ran again without them. It is a note: it opens no finding, sends nothing to the fix and changes no
+verdict. A structural visual difference the reviewer reports is a finding of the reviewer, blocking
+as any other, and follows the same cycle in the next rounds.
 
 **Evidence** (#481). A blocking finding also carries `evidence`, required by the schema of the
 blocking findings only: what shows the defect, so that the implementer can verify it. That is

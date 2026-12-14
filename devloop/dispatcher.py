@@ -316,6 +316,9 @@ from .testcost import run_record as cost_run
 from .turnunit import TurnNotClosed
 from .visual import ATTACH, IMAGE_INPUT, clear, materialize, prompt_section
 from .visual import Snapshots as VisualSnapshots
+from .visualci import REVIEW as VISUAL_REVIEW
+from .visualci import materialize as materialize_comparison
+from .visualci import prompt_section as comparison_section
 from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
@@ -4949,21 +4952,31 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         it and removed after it, whatever its outcome, before anything is tested or committed;
         not after a turn whose unit is not proven closed (``TurnNotClosed``): the worktree stays
         as it is. A CLI that takes no images (``visual.IMAGE_INPUT``) gets neither, with a line
-        in the log, and runs as without the reference. ``('', ())`` without ``visual``."""
+        in the log, and runs as without the reference. ``('', ())`` without ``visual``. For a
+        review (``visualci.REVIEW``, #1062) ``visual`` is ``(Comparison, step)``: each reference
+        is written beside the screenshot of the head, and attached before it."""
         if visual is None:
             yield '', ()
             return
         reference, step = visual
         how = IMAGE_INPUT.get(candidate.kind)
         if how is None:
-            self.log(f'  {candidate.key}: the visual reference is skipped: the CLI '
+            what = 'comparison' if step == VISUAL_REVIEW else 'reference'
+            self.log(f'  {candidate.key}: the visual {what} is skipped: the CLI '
                      f'{candidate.kind} takes no images; the turn runs without it')
             yield '', ()
             return
-        paths = materialize(reference, path)
+        # A reviewer (#1062) gets each reference with the screenshot of the head beside it.
+        if step == VISUAL_REVIEW:
+            pairs = materialize_comparison(reference, path)
+            section = comparison_section(how, reference, pairs)
+            paths = [p for pair in pairs for p in pair]
+        else:
+            paths = materialize(reference, path)
+            section = prompt_section(how, reference, paths, step)
         unclosed = False
         try:
-            yield (prompt_section(how, reference, paths, step),
+            yield (section,
                    tuple(str(Path(path) / p) for p in paths) if how == ATTACH else ())
         except TurnNotClosed:
             unclosed = True

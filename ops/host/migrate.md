@@ -4550,6 +4550,74 @@ Come root, `<progetto>` è `PROJECT` del progetto, o `_default` senza `PROJECT`:
 **Rollback**: prima si toglie `[visual_references]` da ogni overlay che l'ha (una copia di prima
 rifiuta la chiave e devloop non partirebbe), poi il pin della versione di prima.
 
+## Il confronto visivo del reviewer con le schermate della CI (#1062)
+
+Con #1062 la tabella `[visual_references]` dell'overlay può avere anche `ci_workflow` e
+`ci_artifact`, insieme e spente per default: il workflow del progetto che fotografa l'head di una
+PR e il nome dell'artefatto che carica, con le immagini e un `manifest.json`. Il reviewer riceve
+per ogni vista dell'issue l'immagine di riferimento e la schermata dell'head, dall'ultima
+esecuzione riuscita di quel workflow sull'head esatto
+([docs/devloop/reference.md](../../docs/devloop/reference.md#visual-comparison-of-the-reviewers),
+con il formato del manifest e un esempio di job). Senza le due chiavi il codice nuovo si comporta
+come prima: il pin non chiede di cambiare niente sull'host, e l'implementazione non attiva il
+confronto su nessun progetto.
+
+Il passo è la **verifica reale**, che i test della PR fanno solo con invocazioni e verdetti
+simulati: un progetto dimostrativo, gli artefatti veri della CI e le CLI vere, **dopo il merge e
+il pin**. devloop mergia la PR di #1062 come le altre, ma non fa il pin automatico di quel commit
+né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 1.
+
+### Comandi
+
+Come root, `<progetto>` è `PROJECT` del progetto, o `_default` senza `PROJECT`:
+
+1. **il pin a mano**, per ogni progetto dell'host: `devloop --project <progetto> pin
+   origin/main`. Il pin a mano fa riprendere il pin automatico. Nessun overlay cambia;
+2. **il progetto dimostrativo**, solo se l'operatore ne indica uno: lo stesso della verifica di
+   #1061 o un altro repository di prova servito dall'host, mai un progetto reale. Senza
+   un'indicazione dell'operatore il passo finisce qui. Nel suo `main` ci sono le immagini di
+   riferimento e l'indice della [sezione di #1061](#il-riferimento-visivo-per-implementer-e-fixer-1061),
+   e un workflow `screenshots.yml` come l'esempio della reference, che fa il checkout dell'head
+   della PR, fotografa ogni vista dell'indice alla sua viewport e carica l'artefatto
+   `screenshots` con `manifest.json`. Il workflow lo aggiunge l'operatore, come ogni file sotto
+   `.github/`;
+3. **le chiavi**, nell'overlay del progetto dimostrativo (`config.local.toml` del suo
+   `state_dir`), dentro la manutenzione (`devloop --project <progetto> maintenance start
+   "Confronto visivo (#1062)"`, poi `maintenance end`), con una copia di sicurezza in
+   `<lavoro>`:
+
+   ```toml
+   [visual_references]
+   directory = "design/reference"
+   index = "design/reference/index.json"
+   ci_workflow = "screenshots.yml"
+   ci_artifact = "screenshots"
+   ```
+
+   Il loop riparte: con una chiave sbagliata devloop non parte, e `run.log` dice perché;
+4. **il reviewer claude**: un'issue di prova con la sezione «Viste visive», con `agent:ready`;
+   quando la CI della PR è verde, il prompt della review (`*-pr-<n>-review*.prompt.md` nei log
+   dello `state_dir`) ha la sezione `Visual comparison` con
+   `.devloop-visual/01-<id>-reference.png` e `.devloop-visual/01-<id>-head.png`, e `run.log` la
+   riga `visual comparison of … views with the screenshots of run <id>`; `follow pr-<n>` mostra
+   la lettura dei file. Una difformità strutturale voluta (un pulsante tolto nella PR) dà un
+   rilievo bloccante `Visual structural difference: <id>`, che dopo il fix si chiude come gli
+   altri, sulle schermate del nuovo head;
+5. **il reviewer codex**: lo stesso con il reviewer codex; la trascrizione della sessione
+   (`follow`) ha le immagini allegate, il riferimento prima della schermata;
+6. **il reviewer senza immagini**: lo stesso con il reviewer agy; `run.log` ha la riga `the
+   visual comparison is skipped: the CLI agy takes no images`, e la review finisce come senza le
+   chiavi;
+7. **le schermate non disponibili**: una review che parte mentre la CI dell'head è ancora in
+   corso ha nella review la nota non bloccante `Confronto visivo saltato` («non ancora pronte»), e
+   `run.log` la riga `the visual comparison is skipped`; la PR va avanti come senza le chiavi;
+8. **la fine della prova**: dentro la manutenzione, l'overlay del progetto dimostrativo torna
+   dalla copia di sicurezza, salvo un'altra indicazione dell'operatore.
+
+**Rollback**: prima si tolgono `ci_workflow` e `ci_artifact` da ogni overlay che li ha (una copia
+di prima rifiuta le chiavi e devloop non partirebbe), poi il pin della versione di prima.
+
 ## I browser di Playwright dell'utente degli agent (#1065)
 
 Gli agent girano senza rete. Il passo di preparazione (`[prepare]`) installa le dipendenze del

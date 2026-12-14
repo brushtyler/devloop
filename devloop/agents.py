@@ -318,6 +318,9 @@ class ModelsUnavailable(AgentError):
                     else f'no model of `{key}` was available')
         super().__init__(f'{headline}; models tried:\n\n{listed}', log)
         self.tried = list(tried)
+        # Read by the review that reruns without the images of the visual comparison (#1062):
+        # a chain all unavailable is no refusal of the images.
+        self.last_failed = last_failed
 
 
 # The explicit error codes of a CLI's output (#443): ``INVALID_ARGUMENT (code 400)`` in the text

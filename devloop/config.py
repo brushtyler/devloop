@@ -296,13 +296,23 @@ class VisualReferences:
     the project, for the implementer and the fixer. ``directory``, the directory of the images,
     and ``index``, the JSON index of the views, both relative to the root of the repository and
     read in its base commit (``devloop/visual.py``). Off (both '') without the table, the
-    default."""
+    default. ``ci_workflow`` and ``ci_artifact`` (#1062), together or neither: the file name of
+    the workflow whose successful run on the head of a PR uploads the artifact of that name with
+    the screenshots of the head, for the reviewers (``devloop/visualci.py``); without them the
+    reviewers compare nothing."""
     directory: str = ''
     index: str = ''
+    ci_workflow: str = ''
+    ci_artifact: str = ''
 
     @property
     def enabled(self):
         return bool(self.directory)
+
+    @property
+    def screenshots(self):
+        """Whether the reviewers compare the screenshots of the head with the references."""
+        return self.enabled and bool(self.ci_workflow)
 
 
 @dataclass(frozen=True)
@@ -1583,15 +1593,34 @@ def repository_path(value):
             and all(part not in ('', '.', '..') for part in value.split('/')))
 
 
+# The name of an artifact of GitHub Actions, as ``[visual_references] ci_artifact`` names it
+# (#1062): what ``actions/upload-artifact`` accepts, without a path separator.
+_ARTIFACT_NAME = re.compile(r'[A-Za-z0-9_.-]{1,100}', re.ASCII)
+
+
 def parse_visual_references(table):
     """``[visual_references]`` (#1061): ``directory`` and ``index``, both required, each a
     path relative to the root of the repository (``repository_path``). Without the table the
-    reference is off; an incomplete one is refused."""
+    reference is off; an incomplete one is refused. ``ci_workflow`` and ``ci_artifact``
+    (#1062), optional but together: the file name of a workflow (as ``[ci] final_workflow``)
+    and the name of an artifact."""
     if not isinstance(table, dict):
         raise ConfigError('visual_references: expected a table')
-    unknown = set(table) - {'directory', 'index'}
+    unknown = set(table) - {'directory', 'index', 'ci_workflow', 'ci_artifact'}
     if unknown:
         raise ConfigError(f'visual_references: unknown keys {sorted(unknown)}')
+    if ('ci_workflow' in table) != ('ci_artifact' in table):
+        raise ConfigError('visual_references: ci_workflow and ci_artifact go together (leave '
+                          'both out to give the reviewers no screenshots)')
+    if 'ci_workflow' in table:
+        if (not isinstance(table['ci_workflow'], str)
+                or not _WORKFLOW_FILE.fullmatch(table['ci_workflow'])):
+            raise ConfigError('visual_references.ci_workflow: expected the file name of a '
+                              'workflow, such as "screenshots.yml", without a directory')
+        if (not isinstance(table['ci_artifact'], str)
+                or not _ARTIFACT_NAME.fullmatch(table['ci_artifact'])):
+            raise ConfigError('visual_references.ci_artifact: expected the name of an '
+                              'artifact: letters, digits, ".", "_" and "-", at most 100')
     values = {}
     for key in ('directory', 'index'):
         if key not in table:
@@ -1602,6 +1631,9 @@ def parse_visual_references(table):
             raise ConfigError(f'visual_references.{key}: expected a path relative to the root '
                               'of the repository, without empty, "." or ".." components')
         values[key] = table[key]
+    for key in ('ci_workflow', 'ci_artifact'):
+        if key in table:
+            values[key] = table[key]
     return VisualReferences(**values)
 
 
@@ -2872,7 +2904,7 @@ OVERLAY_KEYS = {
     'run': dict.fromkeys(('alert_issue', 'rest_dir', 'rest_wake_timeout')),
     'report': dict.fromkeys(('issue', 'interval')),
     'direction': {'issue': None},
-    'visual_references': dict.fromkeys(('directory', 'index')),
+    'visual_references': dict.fromkeys(('directory', 'index', 'ci_workflow', 'ci_artifact')),
     'mailbox': {'operator_reader': None},
     'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval', 'mailbox',
                              *_QUEUE_THRESHOLDS, 'escalation_hours', 'host_step_hours')),

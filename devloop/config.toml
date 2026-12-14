@@ -291,9 +291,14 @@ interval = 15
 # of the implementation starts from. An issue lists the ids of the views it touches in a section
 # "Viste visive"; the implementer and the fixer get their images. Off without the table; both
 # keys go together. Which project uses it is the operator's choice (local overlay only).
+# With ci_workflow and ci_artifact, together (issue #1062), the reviewers also compare the
+# screenshots of the head of the PR, from the artifact of the latest successful run of that
+# workflow on that exact head, with the references; without them they compare nothing.
 # [visual_references]
 # directory = "design/reference"
 # index = "design/reference/index.json"
+# ci_workflow = "screenshots.yml"
+# ci_artifact = "screenshots"
 
 # The reader user of to-operator/ of the mailbox between the roles (issue #955, ADR 0013, point
 # 8): besides root, this system user reads and archives its messages with ops/host/mailbox.sh

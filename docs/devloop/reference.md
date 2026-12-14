@@ -1805,7 +1805,13 @@ index = "design/reference/index.json"    # the JSON index of the views
 Both keys are paths relative to the root of the repository, without a leading `/`, a
 backslash, or an empty, `.` or `..` component, and go together: without the table the reference
 is off, and a table without one of them, or with another key, stops devloop at startup. devloop
-turns it on for no project by itself.
+turns it on for no project by itself. Two more keys, optional and together, give the reviewers
+the screenshots of the head (#1062,
+[visual comparison of the reviewers](#visual-comparison-of-the-reviewers)): `ci_workflow`, the
+file name of a workflow (`name.yml` or `name.yaml`, without a directory, as
+`[ci] final_workflow`), and `ci_artifact`, the name of the artifact it uploads (letters, digits,
+`.`, `_` and `-`, at most 100). One without the other, or a value of another form, stops devloop
+at startup.
 
 **The index** is a JSON object with the list `views`; each view has a unique `id` (a word
 without spaces nor backticks), its `route`, its `image`, relative to `directory`, and its
@@ -1860,7 +1866,112 @@ its `summary`. How the agent looks at the images depends on its CLI:
 | codex | Attached to the prompt, one `--image=<path>` each |
 | agy | None: the turn runs without the reference and its prompt has no section; the log of the dispatcher says so (`the visual reference is skipped`). The turn does not fail |
 
-devloop compares no pixels; the reviewers do not get the reference yet.
+devloop compares no pixels.
+
+### Visual comparison of the reviewers
+
+With `ci_workflow` and `ci_artifact` in `[visual_references]` (#1062), the reviewers of a PR whose
+marker records a visual reference compare, view by view, the reference image with the
+screenshot of the head that the CI of the project took. The project takes the screenshots, in
+its own CI: devloop only defines the contract below, never starts the application, and gives
+the agents no network access they did not have. devloop turns it on for no project by itself:
+
+```toml
+[visual_references]
+directory = "design/reference"
+index = "design/reference/index.json"
+ci_workflow = "screenshots.yml"      # the workflow that takes the screenshots
+ci_artifact = "screenshots"          # the artifact it uploads
+```
+
+**The run.** At every review devloop reads the runs of `ci_workflow` on the exact head of the PR
+(`head_sha`), whatever their event, and takes the latest one completed with success; a re-run
+counts at the time it started last. A run of another commit is never taken: after a fix or a
+sync the head changes, and the next review acquires the screenshots of the new head again.
+
+**The artifact** is the newest one named `ci_artifact` of that run and of that head, not
+expired, at most 50 MiB: a zip archive with `manifest.json` at its root, and the images. The
+manifest lists the screenshots; each has `sha`, the commit photographed, `view`, the id of the
+view in the index of the references, `viewport`, with `width` and `height` positive integers,
+and `path`, the image inside the archive (`.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`):
+
+```json
+{"screenshots": [
+  {"sha": "<the 40 hex of the head>", "view": "home",
+   "viewport": {"width": 1280, "height": 720}, "path": "home.png"}
+]}
+```
+
+`sha` must be the head of the PR: a `pull_request` run checks out the merge GitHub synthesises
+with the base by default, whose screenshots devloop refuses. The job checks out the head, and
+writes its commit in the manifest:
+
+```yaml
+name: Screenshots
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}  # the head, not the merge
+      # The project builds and starts its application, and takes one screenshot per view
+      # of its index, at its viewport, into shots/ (for example with Playwright).
+      - run: ./scripts/screenshots.sh shots
+      - name: The manifest
+        run: |
+          sha=$(git rev-parse HEAD)
+          jq -n --arg sha "$sha" '{screenshots: [
+            {sha: $sha, view: "home", viewport: {width: 1280, height: 720}, path: "home.png"}
+          ]}' > shots/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots/
+```
+
+**The extraction** is in memory, never with the names of the archive: an archive with an
+absolute path, a `..` component, a backslash or a symbolic link among its entries is refused
+whole, and so is one larger than 200 MiB once extracted (25 MiB a file) or whose data cannot be
+decompressed. The manifest is
+checked whole: a missing field, a view twice, an image missing or of another format, a `sha`
+other than the head make the whole artifact unusable. The images reach the disk only in
+`.devloop-visual/` of the copy of the reviewer, under names devloop gives them
+(`01-home-reference.png`, `01-home-head.png`, …), for that turn only.
+
+**The review.** For each view the issue declares, with a screenshot of the same viewport as its
+reference, the reviewer gets the reference image, read from the base recorded in the marker as
+the fixes read it, and the screenshot of the head, and its prompt a section "Visual comparison".
+A **structural visual difference** (a block, a filter, a button, a table or a part of the layout
+missing or different in the head) is a blocking finding, as any other, and follows the same
+cycle in the next rounds; a difference of real content (texts, numbers, data, pictures) is not
+one. The judgement is the reviewer's: devloop compares no pixels. How the reviewer looks at the
+images depends on its CLI, as for the implementer: claude reads the files; codex gets them
+attached, the reference of each view before its screenshot; agy gets none, its prompt has no
+section, and the log says so (`the visual comparison is skipped`): the review does not fail.
+
+**What cannot be compared** never fails the review nor holds the PR, and adds no requirement to
+the promotion or the merge. Without a successful run of the head (the CI still running included),
+without the artifact, with an archive or a manifest refused, with screenshots of another commit,
+or with references that cannot be read (a PR without the record whose issue declares views, or
+a recorded base git cannot read, included), the reviewer compares nothing; a view without a
+screenshot, with another viewport, or whose reference or screenshot is not a whole image of its
+format, is left out alone. devloop checks the structure of each image before any CLI gets it
+(the signature, and for PNG its chunks, their CRC, a header a decoder reads, and the zlib data
+of its pixels, which must hold exactly the scanlines the header declares, each with a known
+filter; for JPEG, GIF and WebP their header and end), since a CLI that cannot decode an attached
+image fails the turn; it is not a full decoder. So a review turn of a CLI that gets the images
+attached (codex) that fails by itself, neither stopped after the timeout nor with every model
+unavailable, runs once more without them, as a review without the comparison: the log says
+`it runs again without them`, and the note says that the CLI failed with the images attached;
+a second failure is the review's, as without the comparison. The prompt says what was skipped,
+the log of the dispatcher says why
+(`the visual comparison is skipped`), and devloop adds to the review a non-blocking note,
+`Visual comparison skipped` ([protocol](protocol.md#structured-review)). Without `ci_workflow`, or for an
+issue that declares no view, nothing changes.
 
 ### Budget envelope
 

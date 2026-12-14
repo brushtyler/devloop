@@ -308,6 +308,19 @@ class CI(Protocol):
         """GitHub Actions run ``run_id`` as ``{id, head_branch, head_sha, event, status,
         conclusion}`` (#954); raises ``GitHubError`` when it cannot be read."""
 
+    def workflow_head_runs(self, workflow, sha):
+        """The runs of the workflow of file ``workflow`` on commit ``sha``, whatever their event
+        (#1062), as ``{id, head_sha, event, status, conclusion, run_attempt, created_at,
+        run_started_at}``."""
+
+    def run_artifacts(self, run_id):
+        """The artifacts of run ``run_id`` (#1062) as ``{id, name, size_in_bytes, expired,
+        created_at, run_id, head_sha}``."""
+
+    def artifact_zip(self, artifact_id):
+        """The bytes of the zip archive of artifact ``artifact_id`` (#1062); raises
+        ``GitHubError`` when it cannot be read."""
+
     def commit_date(self, sha):
         """The committer date of commit ``sha`` as ``YYYY-MM-DDTHH:MM:SSZ``, or None (#263)."""
 
