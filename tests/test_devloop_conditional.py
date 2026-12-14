@@ -245,6 +245,27 @@ class NamedPathsTests(unittest.TestCase):
         self.assertEqual(conditional.named_paths('', 'x\n\n    ```\n`apps/web/a.ts`\n'),
                          ['apps/web/a.ts'])
 
+    def test_indented_code_blocks_after_a_heading_or_a_break_name_none(self):
+        # A heading, a thematic break, a setext underline and a fence end the paragraph
+        # without a blank line: an indented line right after them opens a block (CommonMark).
+        for body in ('## Esempio\n    `apps/web/a.ts`\n', '---\n    `apps/web/a.ts`\n',
+                     '* * *\n    `apps/web/a.ts`\n', '- - -\n    `apps/web/a.ts`\n',
+                     'Titolo\n===\n    `apps/web/a.ts`\n', 'Titolo\n---\n    `apps/web/a.ts`\n',
+                     '## H\n\t`apps/web/a.ts`\n', '```\nx\n```\n    `apps/web/a.ts`\n',
+                     # The heading, the break and the fence end the list item, too.
+                     '- item\n# H\n    `apps/web/a.ts`\n', '- item\n***\n    `apps/web/a.ts`\n',
+                     '- item\n```\nx\n```\n    `apps/web/a.ts`\n',
+                     # In the item the block takes four columns more than its content.
+                     '- # h\n      `apps/web/a.ts`\n', '- a\n  ## h\n      `apps/web/a.ts`\n'):
+            with self.subTest(body=body):
+                self.assertEqual(conditional.named_paths('', body), [])
+        # A paragraph continues: no heading, no break.
+        for body in ('#nohead\n    `apps/web/a.ts`\n', '===\n    `apps/web/a.ts`\n',
+                     '## H\ntext\n    `apps/web/a.ts`\n', '- a\n  - b\n    `apps/web/a.ts`\n',
+                     '- # h\n  text\n      `apps/web/a.ts`\n'):
+            with self.subTest(body=body):
+                self.assertEqual(conditional.named_paths('', body), ['apps/web/a.ts'])
+
     def test_the_condition_names_the_path(self):
         groups = config.parse_conditional([FRONT, dict(API, paths=['apps/api/**'])])
         self.assertEqual(conditional.select(groups, 'Touch `apps/web/` and `apps/web/a.ts`.',
@@ -440,9 +461,12 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(self.conditional_logs()[-1],
                          '  conditional instructions (frozen at the preflight): build '
                          '(path Makefile)')
-        prompts = self.run_both(with_groups(PCFG, FRONT),
-                                body='Solo un esempio:\n\n    `apps/web/a.ts`\n')
-        self.assertNotIn('STYLE.md', prompts['implement'] + prompts['preflight'])
+        for body in ('Solo un esempio:\n\n    `apps/web/a.ts`\n',
+                     '## Esempio\n    `apps/web/a.ts`\n', '---\n    `apps/web/a.ts`\n'):
+            prompts = self.run_both(with_groups(PCFG, FRONT), body=body)
+            self.assertNotIn('STYLE.md', prompts['implement'] + prompts['preflight'])
+            self.assertEqual(self.conditional_logs()[-1],
+                             '  conditional instructions (frozen at the preflight): none active')
 
     def test_paths_in_the_title_count_and_in_the_comments_do_not(self):
         cfg = with_groups(PCFG, FRONT)

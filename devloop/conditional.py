@@ -44,6 +44,10 @@ _SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:(?!\d)')
 _LINE = re.compile(r'(?::\d+(?:[-:]\d+)*|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$')
 # The marker of a list item, with its indentation, and the spaces before its content.
 _ITEM = re.compile(r'( *(?:[-+*]|\d{1,9}[.)]))( +)(?=\S)')
+# An ATX heading, a thematic break, the underline of a setext heading, without the indentation.
+_ATX = re.compile(r'#{1,6}(?:[ \t].*)?')
+_BREAK = re.compile(r'([-*_])(?:[ \t]*\1){2,}[ \t]*')
+_SETEXT = re.compile(r'=+[ \t]*')
 # The characters of a path the issue names.
 _PATH = re.compile(r'[\w.@+\-/]+')
 
@@ -82,9 +86,11 @@ def _target(match):
 def _prose(body):
     """The lines of ``body`` outside its code blocks, fenced or indented (CommonMark): a line
     indented four columns more than the content of the list item it is in, or four outside a
-    list, after a blank line or another line of the block. A list item ends at a line, after a
-    blank one, indented less than its content."""
-    fence, code, blank, items = None, False, True, []
+    list, that does not continue a paragraph: at the start, after a blank line, a heading, a
+    thematic break, a fence or another line of the block. A list item ends at a line, after a
+    blank one, indented less than its content, and at a heading, a thematic break or a fence
+    indented less than its content."""
+    fence, blank, paragraph, items = None, True, False, []
     for line in body.splitlines():
         fenced = _FENCE.match(line)
         if fence is not None:
@@ -92,24 +98,40 @@ def _prose(body):
                 fence, blank = None, True
             continue
         if not line.strip():
-            blank = True
+            blank, paragraph = True, False
             continue
         while blank and items and not _indented_code(line, items[-1]):
             items.pop()
-        if (code or blank) and _indented_code(line, (items[-1] if items else 0) + 4):
-            code, blank = True, False
+        blank, inner = False, (items[-1] if items else 0) + 4
+        if not paragraph and _indented_code(line, inner):
             continue
-        code, blank = False, False
+        expanded = line.expandtabs(4)
+        content = expanded.lstrip(' ')
+        indent = len(expanded) - len(content)
+        block = indent < inner and bool(_opens(fenced) or _block(content, paragraph))
+        if block:
+            while items and items[-1] > indent:
+                items.pop()
         if _opens(fenced):
-            fence = _opens(fenced)
+            fence, paragraph = _opens(fenced), False
             continue
-        item = _ITEM.match(line.expandtabs(4))
+        item = None if block else _ITEM.match(expanded)
         if item:
             while items and items[-1] > len(item.group(1)) - len(item.group(1).lstrip()):
                 items.pop()
             spaces = len(item.group(2))
             items.append(len(item.group(1)) + (spaces if spaces <= 4 else 1))
+            block = _block(expanded[item.end():], False)
+        paragraph = not block
         yield line
+
+
+def _block(content, paragraph):
+    """Whether ``content``, a line without its indentation, ends a paragraph and opens no
+    other: an ATX heading, a thematic break, or, after the lines of a ``paragraph``, the
+    underline of a setext heading."""
+    return bool(_ATX.fullmatch(content) or _BREAK.fullmatch(content)
+                or paragraph and _SETEXT.fullmatch(content))
 
 
 def named_paths(title, body):
