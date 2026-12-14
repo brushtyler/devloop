@@ -2299,8 +2299,12 @@ one wins; without one, the latest that does not apply is answered.
 - `/devloop retry` runs the failed step again, for `tool_failure`, `sync_failed`,
   `push_failed` (for this one, only the push: [Transient errors of the
   push](#transient-errors-of-the-push)) and `prerequisite` ([Missing
-  prerequisites](#missing-prerequisites)). A PR goes
-  back to the label of its step (`agent:review` for a review or a sync, `agent:changes` for a
+  prerequisites](#missing-prerequisites)). The steps a retry runs again are the readiness
+  check, the implementation, the review, the application of a review already recorded
+  (`apply_review`, #1082: the verdicts of the round are read again and applied, with no new
+  reviewer turn and no round counted, and the PR goes on to its promotion or merge), the fix
+  and the sync. A PR goes
+  back to the label of its step (`agent:review` for a review, an `apply_review` or a sync, `agent:changes` for a
   fix, `agent:review` for a [requested fix](#fix-requested-by-the-operator-or-the-supervisor)
   that started there, `agent:changes` for a sync that a fix in `agent:changes` started because
   its branch conflicted with `main`) and the next tick runs it; an issue's readiness check or implementation runs at once, and
@@ -2906,7 +2910,9 @@ no command applies, and the answer gives the manual steps. The commands valid th
 
 - `/devloop retry`, when that record is an escalation that records the step that failed and the
   key of its input. Every escalation of a failed agent, `gh` or git step (`tool_failure`,
-  `failure`, `untrusted`, `push_failed`) and of a sync with conflicts that failed (`sync_failed`,
+  `failure`, `untrusted`, `push_failed`), the application of a review already recorded
+  included (`apply_review`, #1082: a 503 of `gh` while the approval is applied, for one, whose
+  retry applies the recorded verdicts again with no new reviewer turn), and of a sync with conflicts that failed (`sync_failed`,
   `sync_sensitive`, `tool_failure`) records it, also when it goes to the operator; so do `supervisor_escalated` and `supervisor_refused`
   of a `tool_failure`, `sync_failed`, `push_failed`, `prerequisite`, `ci_infrastructure` or `budget_grantable` escalation, which keep the step of
   the supervisor's escalation. Their comment says that `/devloop retry` applies. An issue whose readiness check

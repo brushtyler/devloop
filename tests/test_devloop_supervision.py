@@ -200,6 +200,34 @@ class Case(unittest.TestCase):
     def tick(self, d):
         return [(a.kind, a.number) for a in d.tick()]
 
+    def fail_apply_review(self, d, failures=1):
+        """Bring PR #100 to an approval recorded while its CI was pending (#271), then make the
+        step that applies it, once the CI passed, fail ``failures`` times on a transient error
+        of ``gh`` (#1082): a ``failure`` escalation, critical, to the operator, that records
+        the step for a retry. The CI is set in both its reads, with a ledger and without."""
+        check = {'name': 'Unit Tests', 'run_id': 43, 'duration_s': None}
+        self.gh.ci, self.gh.details = 'pending', [dict(check, bucket='pending', conclusion='')]
+        self.assertEqual(self.tick(d), [('review', 100)])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.gh.ci, self.gh.details = 'pass', [dict(check, bucket='pass', conclusion='success')]
+        edit, left = self.gh.edit_labels, [failures]
+
+        def flaky(number, add=(), remove=()):
+            if 'agent:ready-to-merge' in add and left[0]:
+                left[0] -= 1
+                raise GitHubError('gh: HTTP 503 Service Unavailable')
+            return edit(number, add=add, remove=remove)
+
+        self.gh.edit_labels = flaky
+        self.assertEqual(self.tick(d), [('apply_review', 100)])
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        record = self.escalations(100)[-1]
+        self.assertEqual({k: record[k] for k in ('class', 'critical', 'to', 'step', 'resume')},
+                         {'class': 'failure', 'critical': True, 'to': 'operator',
+                          'step': 'apply_review', 'resume': REVIEW})
+        self.assertEqual(record['key'], {'step': 'apply_review', 'head': SHA1})
+        self.assertIn('`/devloop retry`', self.gh.threads[100][-1]['body'])
+
 
 class ClassTests(Case):
     def test_only_the_non_critical_classes_are_not_critical(self):
@@ -867,6 +895,55 @@ class OperatorCommandTests(Case):
         self.assertEqual(self.tick(d), [('supervise', 100)])
         self.assertEqual(self.gh.labels[100], {REVIEW})
         self.assertEqual(self.decisions(100)[-1]['outcome'], 'applied')
+
+    def test_a_retry_applies_again_a_review_whose_application_failed(self):
+        # #1082: the verdicts already recorded are applied again, with no new reviewer turn
+        # and no round counted; the PR goes on to its promotion.
+        d = self.make(STRICT, raw_review())
+        self.fail_apply_review(d)
+        self.gh.command(100, '/devloop retry', login='brushtyler')
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        decision = self.decisions(100)[-1]
+        self.assertEqual({k: decision[k] for k in ('command', 'by', 'outcome', 'attempt')},
+                         {'command': 'retry', 'by': 'brushtyler', 'outcome': 'applied',
+                          'attempt': 1})
+        self.assertEqual(decision['key'], {'step': 'apply_review', 'head': SHA1})
+        self.assertEqual(self.tick(d)[:1], [('apply_review', 100)])
+        self.assertIn('agent:ready-to-merge', self.gh.labels[100])
+        self.assertEqual(len(self.runner.calls), 1)  # no new reviewer turn
+        (review,) = self.gh.records(100, 'review')
+        self.assertEqual(review['round'], 1)
+
+    def test_the_third_retry_of_an_apply_review_is_refused(self):
+        d = self.make(STRICT, raw_review())
+        self.fail_apply_review(d, failures=3)
+        for attempt in (1, 2):
+            self.gh.command(100, '/devloop retry', login='brushtyler')
+            self.assertEqual(self.tick(d), [('supervise', 100)])
+            self.assertEqual(self.decisions(100)[-1]['attempt'], attempt)
+            self.assertEqual(self.tick(d), [('apply_review', 100)])
+            self.assertEqual(self.gh.labels[100], {HUMAN})
+        self.gh.command(100, '/devloop retry', login='brushtyler')
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'limit')
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        self.assertEqual(self.tick(d), [])  # not applied a fourth time
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_the_supervisors_retry_of_a_failed_apply_review_stays_refused(self):
+        # A critical escalation is the operator's: the supervisor's identity is not a trusted
+        # user, and its command on it is not applied.
+        d = self.make(AUTO, raw_review())
+        self.fail_apply_review(d)
+        self.gh.command(100, '/devloop retry')
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        (decision,) = self.decisions(100)
+        self.assertEqual((decision['command'], decision['by'], decision['outcome']),
+                         ('retry', SUPERVISOR_LOGIN, 'refused'))
+        self.assertEqual(self.tick(d), [])  # nothing applied, not even the recorded verdicts
+        self.assertEqual(len(self.runner.calls), 1)
 
     def test_the_operator_retries_after_the_supervisor_escalated(self):
         d = self.make(AUTO, crash(), raw_review())

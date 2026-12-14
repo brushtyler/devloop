@@ -4132,7 +4132,10 @@ slug = "<slug of the app of the control plane>"
   control_plane = true` in the overlay, both off by default: the app runs again the step of an
   escalation to the operator (`agent:needs-operator`) as a trusted user's retry does, with every
   check of it (the input that failed, at most 2 retries per input, an issue a merged PR resolved,
-  an issue blocked), and only when
+  an issue blocked), on the steps a retry runs again (`RETRY_STEPS` in
+  `devloop/supervision.py`: `preflight`, `implement`, `review`, `apply_review`, `fix`, `sync`;
+  the retry of `apply_review`, #1082, applies again the verdicts already recorded, with no new
+  reviewer turn and no round counted), and only when
   - the escalation is the dispatcher's and of a technical class, `CONTROL_PLANE_CLASSES` in
     `devloop/supervision.py`: `tool_failure`, `sync_failed`, `push_failed`,
     `ci_infrastructure`, `failure` and `inconsistent`; never a failed readiness check, a policy
