@@ -937,6 +937,18 @@ Its `agent:ready` on such an issue is its authorization, and devloop holds it to
 A trusted user's `agent:ready` needs none of this, nor counts. On the issues of trusted users and
 of the other devloop apps the supervisor's labels count as above, with no reason and no cap.
 
+### Instructions of the project and its web interface
+
+The agents read the documents of the project that `[prompts] instructions` (and
+`fix_instructions` for a fix or a sync) names, from their checkout
+([Project data in the prompts](reference.md#project-data-in-the-prompts)): the project's binding
+rules live there, in its repository. A project with a web interface writes its rules of
+interface starting from the [UI and UX guidelines](ui-guidelines.md) (#1077): modal or page,
+selection by the amount of data, the patterns users expect, accessibility, and how each rule is
+checked, by a test or by the reviewer, with the sources. That document is a reference: devloop
+does not read it and no prompt contains it; the turns get the project's rules, never the
+document.
+
 ### Visual references of an issue
 
 In a project with a visual specification, the operator may give the implementer and the fixer
