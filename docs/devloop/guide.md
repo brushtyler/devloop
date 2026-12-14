@@ -1222,7 +1222,13 @@ follows [`devloop/schemas/preflight.json`](../../devloop/schemas/preflight.json)
   the [trust policy](#changes-to-the-trust-policy), `none`, `covered` or `uncovered`, with the
   parts touched and the decision of the operator that covers them, or why none does. The check
   gets the rule of the review prompt, whole, and the comments that may record a decision of the
-  operator on the issue.
+  operator on the issue;
+- `references` (#1068): the library, the components or the conventions the project declares in
+  its rules for the area the issue touches, and an existing element that already does what the
+  issue asks, each on one line with its file, or `[]`. They are informative, never a gap: the
+  comment of the check lists them under "References for the implementer", and the implementer
+  gets them in its prompt, so that it reuses them
+  ([The reuse](reference.md#evidence-of-a-blocking-finding)).
 
 The prompt also says who added the latest `agent:ready`, and with which role (#883): only a
 trusted user's label is the operator's decision to queue the issue

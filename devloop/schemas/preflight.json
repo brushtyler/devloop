@@ -1,7 +1,8 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["ready", "gaps", "split", "trust_policy", "trust_policy_reason"],
+  "required": ["ready", "gaps", "split", "trust_policy", "trust_policy_reason",
+               "references"],
   "properties": {
     "ready": {"type": "boolean"},
     "gaps": {
@@ -25,6 +26,7 @@
     },
     "split": {"type": "string"},
     "trust_policy": {"type": "string", "enum": ["none", "covered", "uncovered"]},
-    "trust_policy_reason": {"type": "string"}
+    "trust_policy_reason": {"type": "string"},
+    "references": {"type": "array", "items": {"type": "string"}}
   }
 }

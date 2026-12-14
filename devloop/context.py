@@ -1065,6 +1065,23 @@ def format_readiness_decisions(accepted):
             'it contradicts.\n\n' + '\n\n'.join(parts))
 
 
+def format_preflight_references(record):
+    """The section of the implementer prompt with the references the readiness check
+    ``record`` cites for it (#1068): a library or a convention the project declares for the
+    area the issue touches, for one. Informative, never a decision; ``''`` without a record or
+    without references, as with the check off or a record written before #1068."""
+    references = (record or {}).get('references') or []
+    if not references:
+        return ''
+    listed = '\n'.join(f'- {_plain(ref)}' for ref in references)
+    return ('## References from the readiness check\n\n'
+            'The readiness check of the issue cites these references for you: the library, the '
+            'components or the conventions the project declares for the area the issue touches. '
+            'Read them before writing new code, and reuse what they offer. They are '
+            'information, not decisions: the issue and the rules of the project prevail.\n\n'
+            + listed)
+
+
 def _failure_text(exc):
     """``exc`` as the end of a sentence: a one-line message gets its full stop, one that ends
     with a list (``ModelsUnavailable``) a blank line."""

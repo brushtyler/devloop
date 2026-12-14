@@ -8,6 +8,14 @@ The working directory is a git worktree on a fresh branch from `$base_branch`.
 
 - Implement what the issue asks, and nothing else. Keep the change as small as the issue allows.
 - Add or update tests for the behaviour you change. Update user-facing docs when behaviour or limits change.
+- Reuse what the project already has. Before writing new code, search the repository for
+  components, helper functions, services and styles that already do the same thing, and reuse
+  them, extending them when needed, instead of writing a new copy. Follow the library and the
+  conventions the project declares in its rules (the instruction files, such as `AGENTS.md`, or
+  a document they cite) and the references of the readiness check below, when there are any.
+- When a pattern appears for the third time, or the specification of the issue names it as a
+  common element, extract it into a shared element, and move to it the nearby occurrences too,
+  within the scope of the issue: no wide refactoring outside it.
 - When the issue describes a bug, first write a test that reproduces it and run it: it must fail
   on the base, before your correction. Then correct the bug and run the same test: it must pass.
   Name that test in the `pr_body`, with the tests run, and say that it failed before the
@@ -49,6 +57,9 @@ Return only the structured result:
 - `commit_message`: subject line plus an optional body. Do not add trailers.
 - `pr_body`: the pull request description in Markdown, in $language: motivation, changes, tests run.
   Do not include the attribution header or a "Closes" line; the dispatcher adds both.
+  Include a line `**Reuse:**` (`**Riuso:**` in Italian) that says what you reused, what you
+  extracted into a shared element, and what you duplicated and why; `none` for a part with
+  nothing to say. The reviewer checks it against the diff.
   End it with the section `## Merge risk`, its title and its items in $language (`## Rischio
   del merge` in Italian), with these three items, one sentence each, without repeating the rest
   of the description:
@@ -106,6 +117,8 @@ The dispatcher found these acceptance criteria in the issue. The reviewer checks
 against them.
 
 $acceptance_criteria
+
+$preflight_references
 
 $docs
 

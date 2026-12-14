@@ -892,6 +892,56 @@ _AFTER_THE_MERGE_REVIEW = """\
    before it. Propose to move it to `host_step` (item 8), where such a step is in its place and
    does not hold the merge.
 """
+# #1068: reuse in the turns, the duplication in the review, the references of the readiness check.
+_REUSE_IMPLEMENT = """\
+- Reuse what the project already has. Before writing new code, search the repository for
+  components, helper functions, services and styles that already do the same thing, and reuse
+  them, extending them when needed, instead of writing a new copy. Follow the library and the
+  conventions the project declares in its rules (the instruction files, such as `AGENTS.md`, or
+  a document they cite) and the references of the readiness check below, when there are any.
+- When a pattern appears for the third time, or the specification of the issue names it as a
+  common element, extract it into a shared element, and move to it the nearby occurrences too,
+  within the scope of the issue: no wide refactoring outside it.
+"""
+_REUSE_LINE_IMPLEMENT = """\
+  Include a line `**Reuse:**` (`**Riuso:**` in Italian) that says what you reused, what you
+  extracted into a shared element, and what you duplicated and why; `none` for a part with
+  nothing to say. The reviewer checks it against the diff.
+"""
+_REUSE_FIX = """\
+- Reuse what the project already has. Before writing new code, search the repository for
+  components, helper functions, services and styles that already do the same thing, and reuse
+  them, extending them when needed, instead of writing a new copy. Follow the library and the
+  conventions the project declares in its rules (the instruction files, such as `AGENTS.md`, or
+  a document they cite). When a pattern appears for the third time, or the specification of the
+  issue names it as a common element, extract it into a shared element, and move to it the
+  nearby occurrences too, within the scope of the issue and of the findings.
+"""
+_DUPLICATION_REVIEW = """\
+11. Duplication. Search the repository for what the change writes anew: components, helper
+    functions, services, styles, and the library and the conventions the project declares in its rules
+    (the instruction files, such as `AGENTS.md`, or a document they cite). A change that
+    reimplements something the project already has, which would serve as it is or with a small
+    extension, is a blocking finding: name in it the existing element, its file, and the move
+    (reuse it, or extend it). A pattern that the change repeats for the third time without
+    extracting it into a shared element is a non-blocking finding, unless the rules of the
+    project ask for the extraction: then it is blocking. A wide refactoring outside the scope
+    of the issue is never asked for. Check the line `Reuse` of the description of the PR
+    (`Riuso` in Italian) against the diff: a duplication it does not declare, or a reason for
+    it that does not hold, is a finding of this item.
+"""
+_REFERENCES_PREFLIGHT = """\
+## References for the implementer
+
+When the issue touches an area for which the project declares a library, shared components or
+conventions in its rules (the instruction files, such as `AGENTS.md`, or a document they cite),
+cite them in `references`, each on one line with the file (`path` or `path:line`) and what it
+offers for the issue: devloop gives them to the implementer, so that it reuses them instead of
+writing a new copy. List also an existing component, helper or service of the repository that
+already does what the issue asks, when you find one. The references are informative: they are
+never a gap and do not change `ready`. Use `[]` when there is none.
+
+"""
 
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
@@ -924,6 +974,13 @@ SINCE_R4 = {
         # #1064: right after the declaration of #762.
         ('  declaration is there when it is needed and empty otherwise.\n',
          _BEFORE_THE_MERGE_STEP),
+        # #1068: the reuse, before the bug test of #822 and the merge risk of #825, inserted at
+        # the same anchors; the references of the readiness check after the criteria.
+        ('- Add or update tests for the behaviour you change. Update user-facing docs when '
+         'behaviour or limits change.\n', _REUSE_IMPLEMENT),
+        ('  Do not include the attribution header or a "Closes" line; the dispatcher adds both.\n',
+         _REUSE_LINE_IMPLEMENT),
+        ('$acceptance_criteria\n\n', '$preflight_references\n\n'),
     ),
     'fix': (
         # #481
@@ -977,6 +1034,14 @@ SINCE_R4 = {
         # #1064: right after the declaration of #762, before the merge risk of #825.
         ('  devloop does not merge the pull request until the operator confirms it.\n',
          _BEFORE_THE_MERGE_STEP),
+        # #1068: the reuse, and its line in the summary.
+        ('- Do not make unrelated changes, and do not rewrite parts the reviewer did not '
+         'question.\n', _REUSE_FIX),
+        Replaced('- `summary`: what you changed, in $language.\n',
+                 '- `summary`: what you changed, in $language. Include a line `**Reuse:**` '
+                 '(`**Riuso:**` in\n  Italian) that says what this fix reused, what it extracted '
+                 'into a shared element, and what it\n  duplicated and why; `none` for a part '
+                 'with nothing to say.\n'),
     ),
     'review': (
         ('   the next section.\n', _HOST_STEP_REVIEW),
@@ -1055,6 +1120,9 @@ SINCE_R4 = {
         ('$readiness_decisions\n\n', '$delegated_decisions\n\n'),
         # #1064: at the end of item 9, before the merge risk of #825 and the claims of #821.
         ('   that devloop waits for before merging the PR.\n', _AFTER_THE_MERGE_REVIEW),
+        # #1068: the duplication, after the merge risk of #825.
+        ('    under "Previous rounds") replaces it, and you check that one against the diff.\n',
+         _DUPLICATION_REVIEW),
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -1132,6 +1200,14 @@ SINCE_R4 = {
                  'that the pull request declares, not a step of the operator\n'
                  '(`operator_step`): the merge would wait for a confirmation that only the '
                  'merge makes possible.\n'),
+        # #1068: the references for the implementer, before the trust policy, and in the answer.
+        ('only the merge makes possible.\n\n', _REFERENCES_PREFLIGHT),
+        ('- `trust_policy_reason`: the parts touched and the decision that covers them, or '
+         '`""`.\n', '- `references`: the references for the implementer, as above, or `[]`.\n'),
+        Replaced('Write `description`, `proposed_default`, `split` and `trust_policy_reason` in '
+                 '$language.\n',
+                 'Write `description`, `proposed_default`, `split`, `trust_policy_reason` and '
+                 '`references` in\n$language.\n'),
     ),
     'sync': (
         # #759

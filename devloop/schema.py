@@ -27,11 +27,13 @@ class SchemaError(ValueError):
 # without ``operator_step`` (#762) no action of the operator. An implementation without
 # ``prerequisite`` and ``blocked_by`` (#672) names no missing prerequisite. A fix without
 # ``merge_risk`` (#825) keeps the section "Merge risk" in force, and one without ``title`` (#880)
-# the title of the pull request.
+# the title of the pull request. A readiness check without ``references`` (#1068) cites nothing
+# for the implementer.
 DEFAULTS = {'review': {'operator_reason': 'none'},
             'implement': {'host_step': '', 'operator_step': '', 'prerequisite': '',
                           'blocked_by': 0},
-            'fix': {'host_step': '', 'operator_step': '', 'merge_risk': '', 'title': ''}}
+            'fix': {'host_step': '', 'operator_step': '', 'merge_risk': '', 'title': ''},
+            'preflight': {'references': []}}
 
 
 # The fields of a turn that declare something only with a text (#893, decision of the operator):

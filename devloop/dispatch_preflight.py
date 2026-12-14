@@ -124,7 +124,8 @@ def normalize_preflight(raw, language=ENGLISH):
     ``uncovered``, #472) is a first gap of kind ``operator_decision``, which devloop writes
     itself: the question to the operator, in ``language`` (the project's, #632), with the
     agent's reason. The schema requires the two fields; an output without them (written before
-    #472) is read as before."""
+    #472) is read as before. ``references`` (#1068), the references the check cites for the
+    implementer, each on one line, is in the outcome only when there is one."""
     gaps = [dict(g, code_refs=list(g['code_refs']),
                  repository_dependent=g.get('repository_dependent') is True)
             for g in raw['gaps']]
@@ -139,7 +140,11 @@ def normalize_preflight(raw, language=ENGLISH):
                             'code_refs': [], 'proposed_default': '',
                             'repository_dependent': False})
     ready = bool(raw['ready']) and not gaps and not raw['split'].strip()
-    return {'ready': ready, 'gaps': gaps, 'split': raw['split'], **trust}
+    # #1068: the references for the implementer (a library the project declares for the area
+    # the issue touches, for one) are informative: never a gap, never part of ``ready``.
+    references = [' '.join(ref.split()) for ref in raw.get('references') or () if ref.strip()]
+    return {'ready': ready, 'gaps': gaps, 'split': raw['split'], **trust,
+            **({'references': references} if references else {})}
 
 
 def criteria_gate(outcome, body, decided=(), language=ENGLISH):
@@ -802,6 +807,6 @@ class PreflightMixin:
             return
         record = view['record']
         outcome = {k: record[k] for k in ('ready', 'gaps', 'split', 'base', 'trust_policy',
-                                          'trust_policy_reason') if k in record}
+                                          'trust_policy_reason', 'references') if k in record}
         self._publish_preflight(number, outcome, view['hash'], record['agent'],
                                 note=TEXTS.texts(self.cfg.language)('note_reused'))
