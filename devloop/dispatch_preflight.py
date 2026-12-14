@@ -12,6 +12,7 @@ from here, not re-exported by ``devloop/dispatcher.py``.
 from .acceptance import criteria_gap
 from .agents import AgentError
 from .apps import DISPATCHER, ISSUE_COMMENT
+from .conditional import Unsaved as ConditionalUnsaved
 from .context import (APPROVE_COMMAND, _render_issue_comments, _template, _worktree_left,
                       format_operator_decisions, prompt_values, trust_policy_rule)
 from .dispatch_actions import Models, ready_approval
@@ -620,26 +621,30 @@ class PreflightMixin:
         # with this one.
         refused = self._unanswered_approvals(comments, records)
         self._log_refused(number, refused)
-        prompt = _template('preflight', **prompt_values(cfg), repo=cfg.repo, base_branch=cfg.base_branch,
-                           issue_number=number, issue_title=history['title'],
-                           issue_body=history['body'],
-                           issue_comments=_render_issue_comments(
-                               comments, cfg.trusted_users,
-                               [read_marker(c['body'], 'supervision')
-                                for c in comments if self._accepted(c)]),
-                           # #472: the rule of the reviewers, and the comments that may record
-                           # a decision of the operator on the trust policy.
-                           trust_policy=trust_policy_rule(),
-                           operator_decisions=format_operator_decisions(
-                               self._issue_decisions(comments, history)),
-                           # #1063: the delegated decisions of the assistant, apart from the
-                           # operator's.
-                           delegated_decisions=self._delegated_section(
-                               self._delegated_decisions(comments, history), 'preflight'),
-                           # #883: who queued the issue, and whether that is the operator.
-                           ready_label=format_ready_label(cfg.labels.ready,
-                                                          self._ready_labeler(history)),
-                           language=cfg.language)
+        def prompt(conditional):
+            # #1074: ``conditional``, the fragments of the groups of conditional instructions
+            # active on the issue.
+            return _template('preflight', **prompt_values(cfg, conditional), repo=cfg.repo,
+                             base_branch=cfg.base_branch,
+                             issue_number=number, issue_title=history['title'],
+                             issue_body=history['body'],
+                             issue_comments=_render_issue_comments(
+                                 comments, cfg.trusted_users,
+                                 [read_marker(c['body'], 'supervision')
+                                  for c in comments if self._accepted(c)]),
+                             # #472: the rule of the reviewers, and the comments that may record
+                             # a decision of the operator on the trust policy.
+                             trust_policy=trust_policy_rule(),
+                             operator_decisions=format_operator_decisions(
+                                 self._issue_decisions(comments, history)),
+                             # #1063: the delegated decisions of the assistant, apart from the
+                             # operator's.
+                             delegated_decisions=self._delegated_section(
+                                 self._delegated_decisions(comments, history), 'preflight'),
+                             # #883: who queued the issue, and whether that is the operator.
+                             ready_label=format_ready_label(cfg.labels.ready,
+                                                            self._ready_labeler(history)),
+                             language=cfg.language)
         name = f'issue-{number}-preflight'
         path = self.ws.base_copy(name)
         keep = False
@@ -650,11 +655,16 @@ class PreflightMixin:
             key = self._issue_key('preflight', base, digest)
             # The chain of models of ``_turn`` (#148): an unavailable model leaves the turn to
             # the next one, with a note fit for the check; a denied permission is retried once,
-            # in the same checkout (#180, #319).
+            # in the same checkout (#180, #319). #1074: the groups of conditional instructions
+            # active on the issue, frozen here for its request; a selection that cannot be
+            # written starts no turn, and its escalation records the key, for a retry.
             try:
-                raw, used = self._turn(Models(agent), 'review', prompt, 'preflight', path, name,
-                                       where=(number, 'preflight'), note='preflight')
-            except AgentError as exc:
+                conditional = self._conditional_instructions(
+                    number, digest, history['body'],
+                    lambda: self.gh.issue(number).get('labels') or [], 'preflight')
+                raw, used = self._turn(Models(agent), 'review', prompt(conditional), 'preflight',
+                                       path, name, where=(number, 'preflight'), note='preflight')
+            except (AgentError, ConditionalUnsaved) as exc:
                 exc.key = key
                 raise
         except BaseException as exc:
