@@ -26,7 +26,7 @@ from urllib.parse import unquote
 
 from .acceptance import _FENCE, _closes, _opens
 from .pathglob import matches, reaches
-from .visual import has_section
+from .visual import _indented_code, has_section
 
 # The condition of a group active because the issue has the section "Viste visive".
 VISUAL = 'visual'
@@ -42,6 +42,8 @@ _DEFINITION = re.compile(r' {0,3}\[[^\]\n]+\]:\s*(?:<([^>\n]*)>|(\S+))')
 _SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:(?!\d)')
 # A reference of line at the end of a path: ``:12``, ``:12-30``, ``:12:5``, ``#L12-L30``.
 _LINE = re.compile(r'(?::\d+(?:[-:]\d+)*|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$')
+# The marker of a list item, with its indentation, and the spaces before its content.
+_ITEM = re.compile(r'( *(?:[-+*]|\d{1,9}[.)]))( +)(?=\S)')
 # The characters of a path the issue names.
 _PATH = re.compile(r'[\w.@+\-/]+')
 
@@ -50,8 +52,10 @@ def _path(text, link):
     """The repository path ``text`` names, normalized (without ``./`` and the reference of
     line, a directory ending in ``/``), or None: an absolute path, a segment ``.`` or ``..``, a
     character outside ``_PATH`` (a space, ``:``, ``~``, a backslash) or, outside a ``link``, a
-    name with neither ``/`` nor ``.``, which inline code holds as often as a path."""
+    name with neither ``/`` nor ``.``, which inline code holds as often as a path, unless it is
+    written after ``./`` (``./Makefile``)."""
     path = _LINE.sub('', text.strip())
+    explicit = path.startswith('./')
     while path.startswith('./'):
         path = path[2:]
     if not path or path.startswith('/') or not _PATH.fullmatch(path):
@@ -60,7 +64,7 @@ def _path(text, link):
     parts = path.rstrip('/').split('/')
     if any(part in ('', '.', '..') for part in parts):
         return None
-    if not link and not directory and len(parts) == 1 and '.' not in path:
+    if not link and not explicit and not directory and len(parts) == 1 and '.' not in path:
         return None
     return '/'.join(parts) + ('/' if directory else '')
 
@@ -75,23 +79,46 @@ def _target(match):
     return _path(unquote(target.split('#', 1)[0].split('?', 1)[0]), link=True)
 
 
+def _prose(body):
+    """The lines of ``body`` outside its code blocks, fenced or indented (CommonMark): a line
+    indented four columns more than the content of the list item it is in, or four outside a
+    list, after a blank line or another line of the block. A list item ends at a line, after a
+    blank one, indented less than its content."""
+    fence, code, blank, items = None, False, True, []
+    for line in body.splitlines():
+        fenced = _FENCE.match(line)
+        if fence is not None:
+            if _closes(fenced, fence):
+                fence, blank = None, True
+            continue
+        if not line.strip():
+            blank = True
+            continue
+        while blank and items and not _indented_code(line, items[-1]):
+            items.pop()
+        if (code or blank) and _indented_code(line, (items[-1] if items else 0) + 4):
+            code, blank = True, False
+            continue
+        code, blank = False, False
+        if _opens(fenced):
+            fence = _opens(fenced)
+            continue
+        item = _ITEM.match(line.expandtabs(4))
+        if item:
+            while items and items[-1] > len(item.group(1)) - len(item.group(1).lstrip()):
+                items.pop()
+            spaces = len(item.group(2))
+            items.append(len(item.group(1)) + (spaces if spaces <= 4 else 1))
+        yield line
+
+
 def named_paths(title, body):
     """The repository paths the issue names in its ``title`` and ``body``, in order and without
     repeats: in inline code and in the targets of local Markdown links, as they are written,
     whether they exist or not; a directory ends in ``/``. Code blocks, external URLs and
     absolute paths name none. The comments of the issue are never read here."""
     found = []
-    lines, fence = list((title or '').splitlines()), None
-    for line in (body or '').splitlines():
-        fenced = _FENCE.match(line)
-        if fence is None and _opens(fenced):
-            fence = _opens(fenced)
-        elif fence is not None:
-            if _closes(fenced, fence):
-                fence = None
-        else:
-            lines.append(line)
-    for line in lines:
+    for line in (title or '').splitlines() + list(_prose(body or '')):
         paths, rest, last = [], [], 0
         for code in _CODE.finditer(line):
             paths.append(_path(code.group(2), link=False))

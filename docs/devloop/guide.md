@@ -1009,7 +1009,7 @@ labels of the group (`labels`) or that name, in the title or the body, a path on
 matches (`paths = ["apps/web/**"]`, #1078), and the other issues do not see them at all. A path
 counts only when the issue writes it explicitly, in inline code (`` `apps/web/` ``) or as the
 target of a local link, even for a file that does not exist yet; a path in plain text, in a code
-block or in a comment of the issue does not count, nor an external URL or an absolute path. A
+block (fenced or indented) or in a comment of the issue does not count, nor an external URL or an absolute path. A
 directory named (ending in `/`) activates the globs of the paths under it. Use a group when a
 rule would be noise, or a waste of context, for most issues; keep in `instructions` what an
 agent must never miss.

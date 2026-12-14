@@ -725,10 +725,10 @@ content of inline code (`` `web/app.ts` ``) and the target of a local Markdown l
 a reference definition (`[the style](web/STYLE.md)`). A path counts whether it exists or not, so
 that an issue may name the files it creates. devloop removes a leading `./` and a reference of
 line (`web/app.ts:12`, `:12-30`, `:12:5`, `#L12-L30`; the anchor of a link). It does not read a
-path in a code block or in plain text, an external URL (`https://…`, `mailto:…`), an anchor of
-the page, an absolute path (`/…`), a path outside the repository (`..`), one with a space, `~`,
-`:` or a backslash, and, in inline code, a bare name with neither `/` nor `.` (`` `Makefile` ``,
-which a link still names). A path ending in `/` is a directory: it activates a glob that
+path in a code block, fenced or indented, or in plain text, an external URL (`https://…`,
+`mailto:…`), an anchor of the page, an absolute path (`/…`), a path outside the repository
+(`..`), one with a space, `~`, `:` or a backslash, and, in inline code, a bare name with neither
+`/` nor `.` (`` `Makefile` ``, which a link or `` `./Makefile` `` still names). A path ending in `/` is a directory: it activates a glob that
 matches it or a path under it, so `` `web/` `` and `` `web/src/` `` activate `web/**`, and
 `` `apps/` `` activates `apps/web/**`; a path without the final `/` is matched as it is
 (`` `web` `` still matches `web/**`, never `web/*.css`).

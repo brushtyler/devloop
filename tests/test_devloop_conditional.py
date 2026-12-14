@@ -222,6 +222,29 @@ class NamedPathsTests(unittest.TestCase):
         self.assertEqual(conditional.named_paths('', '[the file](Makefile) and `Makefile`'),
                          ['Makefile'])
 
+    def test_dot_slash_names_a_bare_file(self):
+        # An explicit relative path: `./` makes a bare name a path, in inline code too.
+        self.assertEqual(conditional.named_paths('', 'Modifica `./Makefile` e `./Makefile:3`.'),
+                         ['Makefile'])
+        self.assertEqual(conditional.named_paths('', '`./`, `make`'), [])
+
+    def test_indented_code_blocks_name_none(self):
+        body = ('Solo un esempio:\n\n    `apps/web/a.ts`\n    [b](apps/web/b.ts)\n\n'
+                '    `apps/web/c.ts`\ntext `apps/api/d.py`\n\n\t`apps/web/e.ts`\n')
+        self.assertEqual(conditional.named_paths('', body), ['apps/api/d.py'])
+        # An indented line that continues a paragraph is no block.
+        self.assertEqual(conditional.named_paths('', 'Change\n    `apps/web/a.ts`'),
+                         ['apps/web/a.ts'])
+        # In a list item the block takes four columns more than the content of the item.
+        body = ('- item\n\n    `apps/web/a.ts`\n\n      `apps/web/b.ts`\n'
+                '  - nested\n\n      `apps/web/c.ts`\n\n'
+                '1. other\n\n       `apps/web/d.ts`\n\n'
+                'after\n\n    `apps/web/e.ts`\n')
+        self.assertEqual(conditional.named_paths('', body), ['apps/web/a.ts', 'apps/web/c.ts'])
+        # A fence written in an indented block opens nothing.
+        self.assertEqual(conditional.named_paths('', 'x\n\n    ```\n`apps/web/a.ts`\n'),
+                         ['apps/web/a.ts'])
+
     def test_the_condition_names_the_path(self):
         groups = config.parse_conditional([FRONT, dict(API, paths=['apps/api/**'])])
         self.assertEqual(conditional.select(groups, 'Touch `apps/web/` and `apps/web/a.ts`.',
@@ -407,6 +430,19 @@ class DispatcherTests(unittest.TestCase):
         self.assertNotIn('STYLE.md', prompts['implement'] + prompts['preflight'])
         self.assertEqual(self.conditional_logs()[-1],
                          '  conditional instructions (frozen at the preflight): none active')
+
+    def test_dot_slash_counts_and_an_indented_code_block_does_not(self):
+        build = {'name': 'build', 'instructions': ['`BUILD-CONVENTIONS.md`'],
+                 'paths': ['Makefile']}
+        prompts = self.run_both(with_groups(PCFG, build), body='Modifica `./Makefile`.')
+        self.assertIn('`BUILD-CONVENTIONS.md`', prompts['preflight'])
+        self.assertIn('`BUILD-CONVENTIONS.md`', prompts['implement'])
+        self.assertEqual(self.conditional_logs()[-1],
+                         '  conditional instructions (frozen at the preflight): build '
+                         '(path Makefile)')
+        prompts = self.run_both(with_groups(PCFG, FRONT),
+                                body='Solo un esempio:\n\n    `apps/web/a.ts`\n')
+        self.assertNotIn('STYLE.md', prompts['implement'] + prompts['preflight'])
 
     def test_paths_in_the_title_count_and_in_the_comments_do_not(self):
         cfg = with_groups(PCFG, FRONT)

@@ -82,20 +82,21 @@ def _view_id(value):
             and not any(c.isspace() or c == '`' for c in value))
 
 
-def _indented_code(line):
-    """Whether ``line`` is indented as a Markdown code block: four columns or more before its
-    first character, a tab reaching the next stop of four columns (CommonMark)."""
+def _indented_code(line, columns=4):
+    """Whether ``line`` is indented as a Markdown code block: ``columns`` columns or more
+    before its first character, four outside a list, a tab reaching the next stop of four
+    columns (CommonMark)."""
     column = 0
     for char in line:
+        if column >= columns:
+            return True
         if char == ' ':
             column += 1
         elif char == '\t':
             column += 4 - column % 4
         else:
             break
-        if column >= 4:
-            return True
-    return False
+    return column >= columns
 
 
 def declared_views(body):
