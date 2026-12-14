@@ -11,8 +11,10 @@ on the host of ``ops/host/migrate.md``. Not part of the split of the tests of ``
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,7 +24,12 @@ from helpers.ops import ME, OPS, ROOT, CheckHostCase, OpsTestCase
 SCRIPT = OPS / 'host/playwright-browsers.py'
 SPEC = importlib.util.spec_from_file_location('playwright_browsers', SCRIPT)
 helper = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(helper)
+# No byte code beside it: test_ops_files reads every file under ops/ as text.
+_DONT_WRITE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+try:
+    SPEC.loader.exec_module(helper)
+finally:
+    sys.dont_write_bytecode = _DONT_WRITE
 # The git that the scripts use, the system's: devloop requires it, so the tests that read a
 # lockfile always run.
 GIT = Path('/usr/bin/git')
@@ -214,6 +221,62 @@ class CheckTests(unittest.TestCase):
             self.registry.write_text(text)
             with self.subTest(text=text):
                 self.assertEqual(self.verdicts(lock_v3('1.49.1'))[1][0], 'fail')
+
+    def test_a_registry_that_is_not_a_regular_file_is_not_followed(self):
+        """check-host.sh reads it as root from a directory the agent user writes: a link, a FIFO
+        or a file too large is an error, and nothing blocks or is followed."""
+        self.install('1.49.1')
+        good = self.registry.read_text()
+        target = self.tmp / 'elsewhere.json'
+        target.write_text(good)
+        self.registry.unlink()
+        self.registry.symlink_to(target)
+        out = self.verdicts(lock_v3('1.49.1'))
+        self.assertEqual(out[1][0], 'fail')
+        self.assertIn('il registro dei browser non si legge', out[1][1])
+        self.assertNotIn(str(self.tmp), out[1][1])
+        self.registry.unlink()
+        os.mkfifo(self.registry)
+        out = self.verdicts(lock_v3('1.49.1'))
+        self.assertEqual(out[1][0], 'fail')
+        self.assertIn('non è un file regolare', out[1][1])
+        self.registry.unlink()
+        self.registry.write_text(good + ' ' * helper.MAX_RECORD)
+        out = self.verdicts(lock_v3('1.49.1'))
+        self.assertEqual(out[1][0], 'fail')
+        self.assertIn(f'più di {helper.MAX_RECORD} byte', out[1][1])
+        # The registry is read again once it is a regular file.
+        self.registry.write_text(good)
+        self.assertEqual([v for v, _ in self.verdicts(lock_v3('1.49.1'))], ['ok', 'ok'])
+
+    def test_links_in_the_cache_are_not_followed(self):
+        self.install('1.49.1')
+        # The directory of the registry, a link.
+        real = self.tmp / 'real-cache'
+        (self.tmp / '.cache').rename(real)
+        (self.tmp / '.cache').symlink_to(real)
+        out = self.verdicts(lock_v3('1.49.1'))
+        self.assertEqual(out[1][0], 'fail')
+        self.assertIn('la sua directory è un link', out[1][1])
+        (self.tmp / '.cache').unlink()
+        real.rename(self.tmp / '.cache')
+        # The cache of Playwright, a link.
+        moved = self.tmp / 'ms-playwright'
+        self.cache.rename(moved)
+        self.cache.symlink_to(moved)
+        out = self.verdicts(lock_v3('1.49.1'))
+        self.assertEqual(out[1][0], 'fail')
+        self.assertIn('la cache di Playwright dell\'utente degli agent è un link', out[1][1])
+        self.cache.unlink()
+        moved.rename(self.cache)
+        # INSTALLATION_COMPLETE, a link.
+        complete = self.cache / 'chromium-1148' / helper.COMPLETE
+        complete.unlink()
+        complete.symlink_to(self.registry)
+        out = self.verdicts(lock_v3('1.49.1'))
+        self.assertEqual(out[1][0], 'fail')
+        self.assertIn('revisioni assenti o incomplete nella cache di Playwright: chromium-1148',
+                      out[1][1])
 
 
 def git(cwd, *args):

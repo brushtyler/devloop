@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -257,7 +258,12 @@ class PlaywrightTests(FilesCase):
         spec = importlib.util.spec_from_file_location(
             'playwright_browsers', REPO / 'ops/host/playwright-browsers.py')
         helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(helper)
+        # No byte code beside it: test_ops_files reads every file under ops/ as text.
+        dont_write, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(helper)
+        finally:
+            sys.dont_write_bytecode = dont_write
         self.assertEqual(config.PLAYWRIGHT_BROWSERS, helper.BROWSERS)
 
 

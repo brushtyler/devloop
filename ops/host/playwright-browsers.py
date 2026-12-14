@@ -23,6 +23,7 @@ li verifica. Entrambi usano questo modulo, che non scrive nulla e non usa la ret
 import json
 import os
 import re
+import stat
 import sys
 import tomllib
 
@@ -37,6 +38,8 @@ VERSION = re.compile(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', 
 LOCATION = re.compile(r'[A-Za-z0-9_.]+-[A-Za-z0-9_.]+', re.ASCII)
 # Il file che Playwright scrive in una directory della cache quando l'ha scaricata tutta.
 COMPLETE = 'INSTALLATION_COMPLETE'
+# Il registro che il passo scrive è di poche centinaia di byte: oltre questo limite non si legge.
+MAX_RECORD = 64 * 1024
 
 
 class Problem(Exception):
@@ -140,6 +143,32 @@ def record(cache, version, browsers, dry_run):
     return {'playwright_core': version, 'browsers': sorted(browsers), 'locations': locations}
 
 
+def read_record(path):
+    """I byte del registro ``path``. check-host.sh lo legge come root da ``$AGENT_HOME/.cache``,
+    che l'utente degli agent scrive: senza seguire un link, senza bloccarsi su una FIFO, solo da un
+    file regolare e solo fino a ``MAX_RECORD`` byte. ``Problem`` se non è un file regolare o è
+    troppo grande; ``OSError`` (``FileNotFoundError`` se manca) se non si apre."""
+    if os.path.islink(os.path.dirname(path) or '.'):
+        raise Problem('la sua directory è un link')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise Problem('non è un file regolare')
+        data = fh.read(MAX_RECORD + 1)
+    if len(data) > MAX_RECORD:
+        raise Problem(f'più di {MAX_RECORD} byte')
+    return data
+
+
+def _regular(path):
+    """``path`` è un file regolare, non un link."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def check(record_path, cache, browsers, raw):
     """Le verifiche, come coppie (esito, testo): ``ok`` o ``fail``."""
     out = []
@@ -152,12 +181,13 @@ def check(record_path, cache, browsers, raw):
     redo = ('eseguire il passo sull\'host, ops/host/playwright-browsers.sh (ops/host/migrate.md, '
             '«I browser di Playwright dell\'utente degli agent (#1065)»)')
     try:
-        with open(record_path, encoding='utf-8') as fh:
-            data = json.load(fh)
+        data = json.loads(read_record(record_path))
     except FileNotFoundError:
         return out + [('fail', f'nessun browser di Playwright installato dal passo per '
                                f'{", ".join(browsers)}: {redo}')]
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        return out + [('fail', f'il registro dei browser non si legge ({exc.strerror}): {redo}')]
+    except (Problem, ValueError) as exc:
         return out + [('fail', f'il registro dei browser non si legge ({exc}): {redo}')]
     if (not isinstance(data, dict) or not isinstance(data.get('playwright_core'), str)
             or not isinstance(data.get('browsers'), list)
@@ -170,10 +200,13 @@ def check(record_path, cache, browsers, raw):
     missing = [b for b in browsers if b not in data['browsers']]
     if missing:
         return out + [('fail', f'il passo non ha installato {", ".join(missing)}: {redo}')]
+    if os.path.islink(cache):
+        return out + [('fail', f'la cache di Playwright dell\'utente degli agent è un link: '
+                               f'{redo}')]
     broken = [n for n in data['locations']
               if not os.path.isdir(os.path.join(cache, n))
               or os.path.islink(os.path.join(cache, n))
-              or not os.path.isfile(os.path.join(cache, n, COMPLETE))]
+              or not _regular(os.path.join(cache, n, COMPLETE))]
     if broken:
         return out + [('fail', f'revisioni assenti o incomplete nella cache di Playwright: '
                                f'{", ".join(broken)}: {redo}')]
