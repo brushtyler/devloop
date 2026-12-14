@@ -43,6 +43,26 @@ FRONT_REVIEW = ('Read `AGENTS.md`, the README section "Developing devloop" and '
                 '`apps/web/STYLE.md`.')
 FRONT_FIX = 'Read `AGENTS.md` and `apps/web/STYLE.md` before changing anything.'
 SYNCED = {'status': 'completed', 'summary': 'Kept both sides.', 'blocked_reason': ''}
+# A document of a group with two verifiable rules (#1076), one of them in a list item, one not
+# marked, and a mark in a code block, which marks nothing.
+STYLE = """# Web
+
+- Every button has a label
+  that a screen reader reads.
+  Verifica: test
+- Colors come from the palette.
+
+Plain rule on
+two lines.
+Verification: `grep -r color`
+
+```text
+Not a rule.
+Verifica: test
+```
+"""
+CITED = ('apps/web/a.ts:12 adds `<button></button>`, with no label. '
+         'Citation: apps/web/STYLE.md "Every button has a label that a screen reader reads."')
 
 
 def with_groups(cfg, *groups):
@@ -355,6 +375,57 @@ class SelectionTests(unittest.TestCase):
                          'none active; added on the PR: front (path apps/web/a)')
         self.assertFalse(conditional.valid(dict(grown, added=[{'name': 'other',
                                                                'conditions': ['x']}])))
+
+
+class VerifiableRulesTests(unittest.TestCase):
+    """The convention of the verifiable rules of a group (#1076)."""
+
+    def test_the_rules_marked_verifiable(self):
+        self.assertEqual(conditional.verifiable_rules(STYLE),
+                         ['Every button has a label that a screen reader reads.',
+                          'Plain rule on two lines.'])
+
+    def test_a_mark_without_a_rule_above_or_without_its_how_marks_nothing(self):
+        self.assertEqual(conditional.verifiable_rules('Verifica: test\n'), [])
+        self.assertEqual(conditional.verifiable_rules('Rule.\n\nVerifica: test\n'), [])
+        self.assertEqual(conditional.verifiable_rules('## Rule\nVerifica: test\n'), [])
+        self.assertEqual(conditional.verifiable_rules('Rule.\nVerifica:\n'), [])
+        self.assertEqual(conditional.verifiable_rules(None), [])
+
+    def test_the_documents_of_a_group(self):
+        group = config.parse_conditional([dict(WEB, instructions=[
+            '`docs/web.md`', 'the section "UI" of `AGENTS.md`', '[the style](docs/web.md)',
+            '`docs/`'])])[0].as_dict()
+        self.assertEqual(conditional.documents(group), ['docs/web.md', 'AGENTS.md'])
+
+    def test_the_group_of_a_finding(self):
+        self.assertEqual(conditional.group_of('Group web: no label', ['api', 'web']), 'web')
+        self.assertIsNone(conditional.group_of('No label (group web)', ['web']))
+
+
+class DocsTests(unittest.TestCase):
+    """#1076, criterion 4: the reference describes the convention, the guide how to write the
+    rules, the protocol the classification."""
+
+    def text(self, path):
+        root = Path(__file__).resolve().parent.parent
+        return ' '.join((root / path).read_text(encoding='utf-8').split())
+
+    def test_the_reference_describes_the_convention(self):
+        text = self.text('docs/devloop/reference.md')
+        self.assertIn('##### Verifiable rules', text)
+        self.assertIn('`Verifica: <how>` or `Verification: <how>`', text)
+        self.assertIn('`Citation: <document> "<text of the rule>"`', text)
+        self.assertIn('`Group <name>:`', text)
+
+    def test_the_guide_explains_how_to_write_them(self):
+        text = self.text('docs/devloop/guide.md')
+        self.assertIn('A violation blocks the PR only for a rule you mark as **verifiable**', text)
+        self.assertIn('Verifica: test', text)
+        self.assertIn('(reference.md#verifiable-rules)', text)
+
+    def test_the_protocol_describes_the_demotion(self):
+        self.assertIn('`ungrounded_rule: true`', self.text('docs/devloop/protocol.md'))
 
 
 class SelectionsTests(unittest.TestCase):
@@ -823,6 +894,100 @@ class PRTests(unittest.TestCase):
             '  conditional instructions (frozen at the review): none active'] + [
             '  conditional instructions (frozen at the review): none active; added on the PR: '
             'api (label area:api)'] * 2)
+
+    def test_without_active_groups_the_review_has_no_item_of_a_group(self):
+        # #1076, criterion 1: a table whose groups the PR does not activate leaves the review
+        # prompt the same bytes as without the table, and item 12 the last of the list.
+        today = self.review(CFG, files=('apps/api/x.py',))
+        self.state = self.root / 'table'
+        self.assertEqual(self.review(with_groups(CFG, FRONT, API), files=('apps/api/x.py',)),
+                         today)
+        self.assertIn('is never a finding of yours.\n\nThe description of the PR', today)
+        self.assertNotIn('13. ', today)
+        self.assertNotIn('Group ', today)
+
+    def test_each_active_group_has_its_item_in_the_review(self):
+        # #1076, criterion 2: one active group, one item; two, two items, in the order of the
+        # table, after item 12.
+        one = self.review(with_groups(CFG, FRONT, API), files=('apps/web/a.ts',))
+        self.assertIn('is never a finding of yours.\n13. The rules of the group `front` of the '
+                      'conditional instructions, active on this PR: `apps/web/STYLE.md`.', one)
+        self.assertEqual(one.count('The rules of the group `'), 1)
+        self.assertIn('Start the title of every finding of this item with `Group front:`', one)
+        self.state = self.root / 'two'
+        two = self.review(with_groups(CFG, FRONT, API), files=('apps/web/a.ts',),
+                          labels=('agent:review', 'area:api'))
+        self.assertIn('is never a finding of yours.\n13. The rules of the group `front`', two)
+        self.assertIn('\n14. The rules of the group `api` of the conditional instructions, '
+                      'active on this PR: `docs/api.md`.', two)
+        self.assertEqual(two.count('The rules of the group `'), 2)
+        self.assertIn('Start the title of every finding of this item with `Group api:`', two)
+
+    def verdict(self, *blocking, base_texts=None):
+        """The review record of a reviewer that asks for changes with ``blocking`` on a PR
+        whose diff activates the group ``front``, whose document on the base branch is
+        ``STYLE`` (or ``base_texts``)."""
+        d = self.make(with_groups(CFG, FRONT), raw_review('request_changes', list(blocking)),
+                      files=('apps/web/a.ts',))
+        self.ws.base_texts = {'apps/web/STYLE.md': STYLE} if base_texts is None else base_texts
+        p = pr(labels=['agent:review'])
+        self.gh.labels[100] = set(p.labels)
+        d._do_review(p)
+        (record,) = [r for r in (read_marker(body, 'review') for n, body in self.gh.comments
+                                 if n == 100) if r]
+        return record
+
+    def test_a_violation_of_a_verifiable_rule_cited_is_blocking(self):
+        # #1076, criterion 3: file, line and the rule cited, literally, from a rule marked
+        # verifiable in a document of the group on the base branch.
+        record = self.verdict(finding('Group front: button without a label',
+                                      file='apps/web/a.ts', line=12, evidence=CITED))
+        self.assertEqual(record['verdict'], 'request_changes')
+        self.assertEqual([f['title'] for f in record['blocking_findings']],
+                         ['Group front: button without a label'])
+        self.assertEqual(record['non_blocking_findings'], [])
+        self.assertEqual(self.gh.labels[100], {'agent:changes'})
+
+    def test_a_violation_without_the_citations_or_of_a_rule_not_marked_is_not_blocking(self):
+        # #1076, criterion 3: without the rule cited, without the line, without the file, a
+        # rule the document does not mark, a rule of a document of no group, a document the
+        # base branch does not have: each one non-blocking, and nothing goes to the fix.
+        unmarked = 'Citation: apps/web/STYLE.md "Colors come from the palette."'
+        cases = {
+            'no citation': finding('Group front: x', file='apps/web/a.ts', line=12,
+                                   evidence='apps/web/a.ts:12 has <button></button>'),
+            'no line': finding('Group front: x', file='apps/web/a.ts', line=0, evidence=CITED),
+            'no file': finding('Group front: x', file='', line=12, evidence=CITED),
+            'not marked': finding('Group front: x', file='apps/web/a.ts', line=12,
+                                  evidence=unmarked),
+            'other document': finding('Group front: x', file='apps/web/a.ts', line=12,
+                                      evidence=CITED.replace('apps/web/STYLE.md',
+                                                             'docs/other.md')),
+        }
+        for case, raw in cases.items():
+            with self.subTest(case=case):
+                self.state = self.root / case
+                record = self.verdict(raw)
+                self.assertEqual(record['blocking_findings'], [])
+                (demoted,) = record['non_blocking_findings']
+                self.assertTrue(demoted['ungrounded_rule'])
+                self.assertEqual(record['verdict'], 'unproven')
+                self.assertIn('devloop ha registrato come non bloccanti 1 finding sulle regole '
+                              'di un gruppo', record['note'])
+                self.assertNotIn('agent:changes', self.gh.labels[100])
+                self.assertIn('*(bloccante senza una regola verificabile del gruppo citata: '
+                              'registrato come non bloccante)*', self.gh.comments[-1][1])
+        self.state = self.root / 'not on the base'
+        record = self.verdict(cases['no line'] | {'line': 12}, base_texts={})
+        self.assertEqual(record['blocking_findings'], [])
+
+    def test_only_the_findings_of_a_group_need_the_rule(self):
+        # A blocking finding of another item, and one of security, are as before.
+        record = self.verdict(finding('A bug', evidence='input 1 fails'),
+                              finding('Group front: token in the page', file='apps/web/a.ts',
+                                      line=3, security=True, evidence='the token is printed'))
+        self.assertEqual(len(record['blocking_findings']), 2)
+        self.assertEqual(record['non_blocking_findings'], [])
 
     def test_a_selection_not_written_starts_no_turn(self):
         # As for the issue (#1074, R1-1): the PR escalates with a retry of the step; after a

@@ -54,6 +54,8 @@ from .markdown import (dispatcher_header, marker_room, publishable, read_marker,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
 from .conditional import Unsaved as ConditionalUnsaved
+from .conditional import active_groups as active_conditional
+from .conditional import instructions as conditional_fragments
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
@@ -1844,9 +1846,13 @@ class ActionsMixin:
             self.log('  head moved since the snapshot; retrying next tick')
             return
         # #1075: the groups of conditional instructions of the issue and those the PR added.
-        conditional = self._pr_conditional(pr, issue, path, 'review', [cfg.labels.review])
-        if conditional is None:
+        selection = self._pr_conditional(pr, issue, path, 'review', [cfg.labels.review])
+        if selection is None:
             return
+        # #1076: an item of the review for each active group, and the verifiable rules of the
+        # documents of each, read on the base branch, that a blocking finding of it cites.
+        conditional, groups = conditional_fragments(selection), active_conditional(selection)
+        group_rules = self._group_rules(selection) if groups else None
         # The tests the integrity check took as renamed in place (#857): each review record of
         # the round names them, so that a reviewer can look at them.
         renamed = self._integrity_renames(receipt)
@@ -1872,7 +1878,7 @@ class ActionsMixin:
         decision, _, resolution = self._resolution_for(pr.issue, issue, pr, pr.head_sha)
         # Blind to the author (#389): no implementer key, no attribution header, no marker. The
         # key stays in the PR's marker and in the ledger, for the selection of the reviewers.
-        prompt = _template('review', **prompt_values(cfg, conditional), repo=cfg.repo,
+        prompt = _template('review', **prompt_values(cfg, conditional, groups), repo=cfg.repo,
                            base_branch=cfg.base_branch,
                            pr_number=pr.number, round=round_no, max_rounds=max_rounds,
                            ci=ci, ci_summary=ci_summary, test_cmd=cfg.test_cmd,
@@ -1986,7 +1992,8 @@ class ActionsMixin:
                                     ci=ci, reviewer=key, criteria=criteria,
                                     acceptance_map=acceptance_map,
                                     role=FINDINGS_ONLY if key in findings else None,
-                                    excluded=excluded, language=cfg.language)
+                                    excluded=excluded, language=cfg.language,
+                                    groups=group_rules)
 
         def approves(key, raw):
             # Whether the verdict of the first reviewer leaves the round open (#521), as the
@@ -2308,9 +2315,10 @@ class ActionsMixin:
             self.gh.edit_labels(pr.number, add=[lb.review], remove=[lb.changes])
             return
         # #1075: the groups of conditional instructions of the issue and those the PR added.
-        conditional = self._pr_conditional(pr, issue, path, 'fix', [lb.changes])
-        if conditional is None:
+        selection = self._pr_conditional(pr, issue, path, 'fix', [lb.changes])
+        if selection is None:
             return
+        conditional = conditional_fragments(selection)
         # The resolution of a unanimous conclave, bound to the head the fix starts from (#142).
         decision, _, resolution = self._resolution_for(pr.issue, issue, pr, head)
         start, merged = self._align_fix(pr, agent, path, remove=[lb.changes])
@@ -2347,12 +2355,12 @@ class ActionsMixin:
                           merged=merged, conclave=decision, where=where)
 
     def _pr_conditional(self, pr, issue, path, step, remove):
-        """The fragments of the conditional instructions of the turn of ``step`` on ``pr``
-        (``_pr_conditional_instructions``, #1075), or None when they cannot be written in
+        """The selection of the conditional instructions of the turn of ``step`` on ``pr``
+        (``_pr_conditional_selection``, #1075), or None when it cannot be written in
         ``state_dir``: then no turn starts, and the PR escalates, without the labels
         ``remove``, with a retry of ``step``."""
         try:
-            return self._pr_conditional_instructions(pr, issue, path, step)
+            return self._pr_conditional_selection(pr, issue, path, step)
         except ConditionalUnsaved:
             self._escalate(pr.number, TEXTS.texts(self.cfg.language)('conditional_unsaved'),
                            remove=remove, retry=self._retry_payload(step, pr))
@@ -2764,9 +2772,10 @@ class ActionsMixin:
             self.log('  head moved since the snapshot; retrying next tick')
             return
         # #1075: the groups of conditional instructions of the issue and those the PR added.
-        conditional = self._pr_conditional(pr, issue, path, 'fix', remove)
-        if conditional is None:
+        selection = self._pr_conditional(pr, issue, path, 'fix', remove)
+        if selection is None:
             return
+        conditional = conditional_fragments(selection)
         decision, _, resolution = self._resolution_for(pr.issue, issue, pr, pr.head_sha)
         start, merged = self._align_fix(pr, agent, path, remove=remove)
         if start is None:
@@ -2874,9 +2883,10 @@ class ActionsMixin:
             return
         # #1075: the groups of conditional instructions of the issue and those the PR added,
         # on the diff of the PR before the merge.
-        conditional = self._pr_conditional(pr, issue, path, 'sync', remove)
-        if conditional is None:
+        selection = self._pr_conditional(pr, issue, path, 'sync', remove)
+        if selection is None:
             return
+        conditional = conditional_fragments(selection)
         # Git wants a committer even to start the merge: the implementer's, as for the commit.
         files = self.ws.start_merge(path, author=self._git_auth(agent.key, IMPLEMENT))
         if files is None:

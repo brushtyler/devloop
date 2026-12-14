@@ -1026,6 +1026,29 @@ restart too. The log names the groups active in each turn and why (`path apps/we
 path), the ones the PR added apart (`added on the PR: …`). Keys, the syntax of the globs,
 example and limits are in the [reference](reference.md#conditional-instructions).
 
+The review has an item of its own for each group active on the PR (#1076): the reviewer checks
+the diff against the rules of the group, and names the group at the start of the title of each
+finding (`Group web: …`). A violation blocks the PR only for a rule you mark as **verifiable**,
+and only when the reviewer cites the file, the line and the rule; any other violation of the
+group is a non-blocking finding, a remark the implementer may follow or not. To mark a rule,
+write it in a document the group names (in inline code or as a link, as in `instructions`), and
+put right below it a line of its own that says how it is verified:
+
+```markdown
+- Every button has a label that a screen reader reads.
+  Verifica: test
+- Prefer short labels.
+```
+
+Here the first rule is verifiable and the second is not. Mark only the rules a reviewer can check
+on the diff without a judgement of taste: one that a test, a command or a reading of the changed
+lines settles (`Verifica: test`, `` Verifica: `grep -r 'color:' web/` ``). Keep each rule in a
+paragraph or a list item of its own, so that the mark is right below its last line, and keep its
+text stable: the reviewer quotes it, and devloop looks for the quotation in the document as the
+base branch has it, so that a PR cannot mark its own rules. A rule without the mark stays a
+recommendation. The convention and what devloop checks are in the
+[reference](reference.md#verifiable-rules).
+
 ### Project direction
 
 The operator's strategic direction of a project (#604,

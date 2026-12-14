@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .agents import (AgentError, CliStateRefused, ContentRefused, StartFailure,
                      WorktreeConfigRefused)
+from .conditional import GROUP_TITLE
 from .config import LEGACY_NEEDS_OPERATOR
 from .i18n import ENGLISH, Catalog
 from .markdown import carries_record, neutralize, read_marker, without_attribution
@@ -536,13 +537,15 @@ def _english_list(items):
     return ' and '.join(filter(None, (', '.join(items[:-1]), *items[-1:])))
 
 
-def prompt_values(cfg, conditional=()):
+def prompt_values(cfg, conditional=(), groups=()):
     """The values of the project's data in the prompts (``cfg.prompts``, ADR 0006, R4), each
     '' when the project does not give it: ``instructions`` and ``fix_instructions`` as an
     English list, ``instructions_items`` joined by commas, for a list the template goes on.
     ``conditional``: the fragments of the active groups of ``[[prompts.conditional]]`` (#1074),
     added after ``instructions``, and after ``fix_instructions`` for the fix and the sync
-    (#1075), without repeating one of them."""
+    (#1075), without repeating one of them. ``groups``: those active groups, for the review,
+    as ``conditional.active_groups`` gives them: ``conditional_review``, an item of the review
+    for each (``format_group_review``, #1076)."""
     facts = cfg.prompts
 
     def with_conditional(items):
@@ -552,10 +555,44 @@ def prompt_values(cfg, conditional=()):
     return {'instructions': _english_list(read),
             'instructions_items': ', '.join(read),
             'fix_instructions': _english_list(with_conditional(facts.fix_instructions)),
+            'conditional_review': format_group_review(groups),
             'module_test_cmd': facts.module_test_cmd,
             'module_test_helpers': facts.module_test_helpers,
             'adr_dir': facts.adr_dir, 'adr_decided': facts.adr_decided,
             'adr_open_value': facts.adr_open_value, 'adr_open_choice': facts.adr_open_choice}
+
+
+# The number of the first item of "What to check" of the review prompt that a group of
+# conditional instructions adds (#1076): after the last one of the template.
+FIRST_GROUP_ITEM = 13
+
+
+def format_group_review(groups):
+    """The items of "What to check" of the review prompt for the groups of
+    ``[[prompts.conditional]]`` active on the PR (#1076), ``groups`` as
+    ``conditional.active_groups`` gives them, one for each, numbered from
+    ``FIRST_GROUP_ITEM``; '' without any, so that the prompt is the one of before."""
+    items = []
+    for number, group in enumerate(groups, FIRST_GROUP_ITEM):
+        title = GROUP_TITLE.format(name=group['name'])
+        items.append(
+            f'{number}. The rules of the group `{group["name"]}` of the conditional '
+            'instructions, active on this PR: '
+            f'{_english_list(group["instructions"])}. Check the diff against '
+            'each of them. A rule is verifiable when its document marks it so, with a line '
+            '`Verifica: <how>` (or `Verification: <how>`) of its own right below the text of '
+            f'the rule. Start the title of every finding of this item with `{title}`. A '
+            'violation of a verifiable rule is a blocking finding when, and only when, it names '
+            'the `file` and the `line` of the diff that violate it and cites the rule in its '
+            '`evidence` as `Citation: <document> "<text of the rule>"`, the path of the '
+            'document and the text of the rule copied literally from it. Like any other '
+            'blocking finding it meets the requirements of evidence of "How to classify": the '
+            'rule cited does not replace the evidence in the diff. Every other violation of the '
+            'rules of the group, of a rule not marked verifiable or without those citations, is '
+            'a non-blocking finding. devloop records as non-blocking a blocking finding of this '
+            'item without a file or a line, or whose citation it does not find in a rule marked '
+            'verifiable of a document of the group as the base branch has it.')
+    return '\n'.join(items)
 
 
 def _template(name, **values):

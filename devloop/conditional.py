@@ -22,6 +22,10 @@ against every path the diff adds, changes or deletes) or the labels of the issue
 (``labels``) activate (``extend``), among the definitions frozen. No group goes during the life
 of the PR, even when a fix takes out the paths that activated it. The selection of the PR is
 kept in ``state_dir`` too, apart from that of the issue (``Selections.get_pr``).
+
+The review (#1076) has an item for each active group, whose findings start their title with
+``GROUP_TITLE``. A blocking one stays blocking only when it names its file and line and cites a
+rule that a document of the group marks as verifiable (``verifiable_rules``, ``grounded``).
 """
 
 import json
@@ -258,15 +262,91 @@ def extend(selection, files, labels):
     return dict(selection, added=selection.get('added', []) + added)
 
 
+def active_groups(selection):
+    """The definitions of the groups active in ``selection``, frozen or added on the PR, in
+    configuration order."""
+    active = _active(selection)
+    return [group for group in selection['groups'] if group['name'] in active]
+
+
 def instructions(selection):
     """The fragments of the active groups of ``selection``, frozen or added on the PR, in
     configuration order, without repeats."""
-    active = _active(selection)
     found = []
-    for group in selection['groups']:
-        if group['name'] in active:
-            found += [f for f in group['instructions'] if f not in found]
+    for group in active_groups(selection):
+        found += [f for f in group['instructions'] if f not in found]
     return tuple(found)
+
+
+def documents(group):
+    """The repository files the fragments of ``group`` name (``named_paths``: in inline code
+    or as the target of a local link), in order and without repeats: the documents where its
+    verifiable rules are (#1076). A directory names none."""
+    found = []
+    for fragment in group['instructions']:
+        found += [p for p in named_paths('', fragment) if not p.endswith('/') and p not in found]
+    return found
+
+
+# The mark of a verifiable rule (#1076): a line of its own, right below the text of the rule,
+# ``Verifica: <how>`` or ``Verification: <how>``.
+_VERIFY = re.compile(r'(?i)(?:verifica|verification)[ \t]*:[ \t]*\S.*')
+
+
+def verifiable_rules(text):
+    """The rules ``text``, a Markdown document, marks as verifiable (#1076), each with its
+    whitespace collapsed and without its list marker: the lines right above a line ``Verifica:
+    <how>`` (``_VERIFY``), back to a blank line, a heading or the line that opens the list item
+    they are in. A line in a fenced code block neither marks nor is a rule."""
+    rules, lines, fence = [], [], None
+    for line in (text or '').splitlines():
+        fenced = _FENCE.match(line)
+        if fence is not None:
+            if _closes(fenced, fence):
+                fence = None
+            continue
+        if _opens(fenced):
+            fence, lines = _opens(fenced), []
+            continue
+        expanded = line.expandtabs(4)
+        content = expanded.strip()
+        if not content or _ATX.fullmatch(content):
+            lines = []
+        elif _VERIFY.fullmatch(content):
+            if lines:
+                rules.append(' '.join(' '.join(lines).split()))
+            lines = []
+        else:
+            item = _ITEM.match(expanded)
+            lines = [expanded[item.end():]] if item else lines + [content]
+    return rules
+
+
+# The prefix of the title of a finding of the item of a group in the review prompt (#1076).
+GROUP_TITLE = 'Group {name}:'
+
+
+def group_of(title, names):
+    """The name among ``names`` whose prefix (``GROUP_TITLE``) starts ``title``, or None."""
+    for name in names:
+        if (title or '').strip().startswith(GROUP_TITLE.format(name=name)):
+            return name
+    return None
+
+
+def grounded(finding, rules, citation):
+    """Whether ``finding``, a blocking finding of a group, holds as blocking (#1076): it names
+    its ``file`` and a ``line``, and the ``citation`` of its ``evidence`` (``(source, path,
+    quote)`` as ``integrity.parse_citation`` reads ``Citation: <document> "<text>"``, or None)
+    names a document of the group, a key of ``rules`` ``{path: [rule, ...]}``, and a text that
+    is literally in one of the verifiable rules of that document."""
+    line = finding.get('line')
+    if not (finding.get('file') or '').strip() or not isinstance(line, int) or line <= 0:
+        return False
+    if citation is None:
+        return False
+    _, path, quote = citation
+    return any(quote in rule for rule in rules.get(path, ()))
 
 
 def _listed(active):

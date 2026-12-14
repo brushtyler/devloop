@@ -318,10 +318,13 @@ from .visual import ATTACH, IMAGE_INPUT, clear, materialize, prompt_section
 from .visual import Snapshots as VisualSnapshots
 from .conditional import Selections as ConditionalSelections
 from .conditional import Unsaved as ConditionalUnsaved
+from .conditional import active_groups as active_conditional
 from .conditional import describe as describe_conditional
+from .conditional import documents as group_documents
 from .conditional import extend as extend_conditional
 from .conditional import freeze as freeze_conditional
 from .conditional import instructions as conditional_fragments
+from .conditional import verifiable_rules
 from .visualci import REVIEW as VISUAL_REVIEW
 from .visualci import materialize as materialize_comparison
 from .visualci import prompt_section as comparison_section
@@ -3687,11 +3690,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.log(f'  conditional instructions (frozen at the {selection["step"]}): '
                      f'{describe_conditional(selection)}')
 
-    def _pr_conditional_instructions(self, pr, issue, path, step):
-        """The fragments of the groups of ``[[prompts.conditional]]`` active on PR ``pr`` of
-        ``issue`` (``_issue_context``) for its turn of ``step`` (``review``, ``fix`` or
-        ``sync``, #1075), whose worktree is ``path``. The selection of the PR, or, at its first
-        turn, the one frozen for the request of the issue, or, without one, the one made now
+    def _pr_conditional_selection(self, pr, issue, path, step):
+        """The selection of the groups of ``[[prompts.conditional]]`` on PR ``pr`` of ``issue``
+        (``_issue_context``) for its turn of ``step`` (``review``, ``fix`` or ``sync``, #1075),
+        whose worktree is ``path``: its fragments (``conditional.instructions``) and, for the
+        review, its active groups (``conditional.active_groups``, #1076). The selection of the
+        PR, or, at its first turn, the one frozen for the request of the issue, or, without one,
+        the one made now
         as ``_conditional_instructions`` makes it; to it are added, among its frozen
         definitions, the groups that the diff of the PR (its paths, with those it deletes) or
         the labels of the issue and of the PR activate (``conditional.extend``). No group
@@ -3711,7 +3716,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 label_names(issue.get('labels') or []) if groups else (), step,
                 title=issue.get('title'))
         if not selection['groups']:
-            return ()
+            return selection
         labels = label_names(issue.get('labels') or []) | label_names(pr.labels or ())
         grown = extend_conditional(selection, self.ws.changed_files(path), labels)
         changed, selection = changed or grown is not selection, grown
@@ -3723,7 +3728,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 'restart would lose them. Check that the state directory of devloop is '
                 'writable and has free space, then run the step again')
         self._log_conditional(selection)
-        return conditional_fragments(selection)
+        return selection
+
+    def _group_rules(self, selection):
+        """The verifiable rules of the groups active in ``selection`` (#1076), ``{name: {path:
+        [rule, ...]}}``, as ``conditional.verifiable_rules`` reads them in the documents each
+        group names (``conditional.documents``) on the base branch, never in the PR: a document
+        the base does not have gives none."""
+        return {group['name']: {path: verifiable_rules(self.ws.base_text(path))
+                                for path in group_documents(group)}
+                for group in active_conditional(selection)}
 
     # Ledger (#133) -----------------------------------------------------------
     def _resume_publications(self):

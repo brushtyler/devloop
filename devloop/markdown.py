@@ -168,6 +168,8 @@ TEXTS = Catalog(
         'status_withdrawn': 'withdrawn',
         'security': ' *(security)*',
         'without_evidence': ' *(blocking without evidence: recorded as non-blocking)*',
+        'ungrounded_rule': (' *(blocking without a verifiable rule of the group cited: recorded '
+                            'as non-blocking)*'),
         'evidence': '*Evidence:*',
         'suggested_fix': '*Suggested fix:*',
         'review_title': '## Automatic review, round {round}/{max_rounds}',
@@ -349,6 +351,8 @@ TEXTS = Catalog(
         'status_withdrawn': 'ritirato',
         'security': ' *(sicurezza)*',
         'without_evidence': ' *(bloccante senza evidenza: registrato come non bloccante)*',
+        'ungrounded_rule': (' *(bloccante senza una regola verificabile del gruppo citata: '
+                            'registrato come non bloccante)*'),
         'evidence': '*Evidenza:*',
         'suggested_fix': '*Correzione suggerita:*',
         'review_title': '## Review automatica, round {round}/{max_rounds}',
@@ -1151,6 +1155,9 @@ def _findings(t, findings):
         # A blocking finding without evidence, recorded as non-blocking (#481).
         if f.get('without_evidence') is True:
             tag += t('without_evidence')
+        # One of the rules of a group without a verifiable rule cited (#1076).
+        if f.get('ungrounded_rule') is True:
+            tag += t('ungrounded_rule')
         lines.append(f'- **{f.get("key") or f["id"]}**{_location(f)}: {f["title"]}{tag}')
         if f['detail']:
             lines.append(f'  {f["detail"]}'.replace('\n', '\n  '))
