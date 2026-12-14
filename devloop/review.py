@@ -481,6 +481,12 @@ def open_findings(reviews, closures=()):
     return finding_state(reviews, closures).open
 
 
+def only_ci(findings):
+    """Whether the blocking ``findings`` (``open_findings``) are all of the CI, and there is at
+    least one (#1088): only a new commit or a new run of the CI can close them."""
+    return bool(findings) and all(f['owner'] == CI for f in findings)
+
+
 def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, reviewer,
                      criteria=(), acceptance_map=None, role=None, excluded=(),
                      language=ENGLISH, groups=None):

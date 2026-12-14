@@ -1582,6 +1582,21 @@ each failed job (`GET /repos/<repo>/actions/jobs/<id>`) and its annotations
 (`GET /repos/<repo>/check-runs/<id>/annotations`), with the `actions: read` and `checks: read`
 its app already has; a job it cannot read leaves the failure to the rules above.
 
+A fix that makes no commit, when the only open blocking findings of the PR are `ci` findings and
+the CI of the head, read again once the fix is recorded, still fails, does not send the PR back to
+a review of the same head (#1088): that review would read the same failed CI and spend a round
+with nothing changed, a round granted with `/devloop grant-round` included. The fix record is
+published, no review starts and no round counts: the PR goes to `agent:needs-operator` with a
+`round_limit` escalation that says so («CI failed on the same head, no new commit: a new run of
+the failed jobs is needed, or a `/devloop fix` that changes the code»), with the head and
+`agent:review` to resume from, and the tick log says `fix without a commit and only ci findings
+open, CI of <head> still failed: no review of the same head, no round`. A fix with a new commit,
+or a merge of the base, goes to review as before, and so does one with other findings open or a
+CI no longer failed (a new run passed or is running). The re-run of the failed jobs before the
+round is not automatic here: it stays the operator's, from GitHub, as the re-run above stays
+bound to its own conditions ([Granting a review round on an escalation to the
+operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)).
+
 ### The CI finding
 
 A CI failure that becomes a round, or joins one, is a `ci` finding of the dispatcher, whose

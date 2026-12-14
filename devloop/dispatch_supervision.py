@@ -39,7 +39,7 @@ from .policy import ZERO_LEVEL, profile_of
 from .agentchoice import pr_changes, pr_implementers, replaced_profiles
 from .review import INTEGRITY
 from .review import (FINDING_COMMAND, current_round, current_verdict, finding_commands,
-                     finding_state, owner_of)
+                     finding_state, only_ci, open_findings, owner_of)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CAPACITY, CAPACITY_REFUSED,
                           CI_INFRASTRUCTURE, CONTROL_PLANE_CLASSES, CONTROL_PLANE_COMMANDS,
                           DECIDE, DESIGN_LABEL,
@@ -504,6 +504,13 @@ TEXTS = Catalog(
                                    'supervisor\'s delegation; rounds granted to this PR on an '
                                    'escalation to the operator: {granted}. The PR goes back to '
                                    '`{resume}`.'),
+        # A grant-round on a PR whose open findings are only of the CI (#1088).
+        'grant_ci_only': ('**Warning:** the only open blocking findings of this PR are those of '
+                          'the failed CI. The round serves only with a new commit or with a new '
+                          'run of the CI: a review of the same head would read the same failed '
+                          'CI. If the fix makes no commit and the CI of the head is still '
+                          'failed, no review starts, the round is not spent and the '
+                          '`round_limit` escalation comes back.'),
         # The gaps of a readiness check (#182, #258).
         'defaults_refusal': ('The defaults of the readiness check cannot be accepted by the '
                              'supervisor'),
@@ -938,6 +945,12 @@ TEXTS = Catalog(
                                    'della delega del supervisore; round concessi a questa PR su '
                                    'un\'escalation all\'operatore: {granted}. La PR torna in '
                                    '`{resume}`.'),
+        'grant_ci_only': ('**Attenzione:** i soli finding bloccanti aperti di questa PR sono '
+                          'quelli della CI fallita. Il round serve solo con un commit nuovo o '
+                          'con una nuova esecuzione della CI: una review dello stesso head '
+                          'leggerebbe la stessa CI fallita. Se la correzione non fa commit e la '
+                          'CI del head è ancora fallita, la review non parte, il round non si '
+                          'spende e l\'escalation `round_limit` torna.'),
         'defaults_refusal': ('I default del controllo di prontezza non possono essere accettati '
                              'dal supervisore'),
         'defaults_what': 'i default si riferiscono',
@@ -2103,6 +2116,14 @@ class SupervisionMixin:
         return {'head': pr.head_sha, 'resume': self._round_resume(pr),
                 'granted': delegated}, ''
 
+    def _ci_only_warning(self, pr):
+        """The warning of a ``grant-round`` granted to ``pr`` when its open blocking findings
+        are only of the CI (``only_ci``, #1088): the round serves only with a new commit or a
+        new run of the CI. '' otherwise."""
+        if not only_ci(open_findings(pr.reviews, pr.closures)):
+            return ''
+        return '\n\n' + self._texts()('grant_ci_only')
+
     def _grant_round(self, target, number, fresh, labels, comments, command, escalation, trace):
         """Apply ``/devloop grant-round <reason>`` on PR ``number`` in a ``round_grantable``
         escalation (#405, ADR 0005, P5-1): one more review round for this PR only, never a
@@ -2161,6 +2182,7 @@ class SupervisionMixin:
         trace('granted', t('round_granted', limit=limit, max=self.cfg.max_review_rounds,
                            total=total, granted=granted, cap=rules.max_rounds_per_pr,
                            daily=daily, daily_cap=rules.max_grants_per_day, resume=resume)
+              + self._ci_only_warning(pr)
               + f'\n\n{t("causes_title")}\n\n' + quoted(command['reason']),
               **figures)
         self.ledger.event(number, 'delegation_grant', delegation='rounds', by=by,
@@ -3241,6 +3263,8 @@ class SupervisionMixin:
         trace('granted', t('operator_round_granted', limit=limit,
                            max=self.cfg.max_review_rounds, total=total, granted=granted,
                            resume=resume)
+              # The snapshot does not read the thread of a PR held by the operator.
+              + self._ci_only_warning(self._fresh_pr(target, labels, fresh or {}, comments))
               + f'\n\n{t("reason_title")}\n\n' + quoted(command['reason']),
               **figures)
         self.ledger.event(number, 'delegation_grant', delegation=OPERATOR_ROUNDS, by=by,

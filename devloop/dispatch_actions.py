@@ -2536,7 +2536,9 @@ class ActionsMixin:
         """Publish the outcome of a fix ``turn`` (``_write_turn``'s result) in worktree
         ``path``: escalate a blocked agent or failing tests (removing ``remove``), otherwise
         commit and push the changes made since commit ``since``, record the fix of round
-        ``round_no`` (with ``extra`` fields in its marker) and send the PR back to review.
+        ``round_no`` (with ``extra`` fields in its marker) and send the PR back to review; a fix
+        that changed nothing, with only ci findings open and the CI of the head still failed,
+        escalates ``round_limit`` again instead (``_ci_unchanged``, #1088).
         ``merged``: the merge of the base the dispatcher made before the turn (``_align_fix``),
         pushed with the fix even when the agent changed nothing. ``conclave``: the comment of
         the conclave decision whose resolution the turn had (#142), recorded with the fix or the
@@ -2594,7 +2596,12 @@ class ActionsMixin:
                                     conclave, where, generated, previous)
 
         if not (changes or merged):
-            return self._publish_fix_record(pr.number, name, agent.key, record(self.ws.head(path)))
+            head = self.ws.head(path)
+            self._publish_fix_record(pr.number, name, agent.key, record(head))
+            # Only ci findings open and the CI of the same head still failed (#1088): the
+            # round_limit escalation comes back, without a review of the same head.
+            self._ci_unchanged(pr, head)
+            return None
         auth = self._git_auth(agent.key, IMPLEMENT)
         if changes:
             before = self.ws.head(path)
