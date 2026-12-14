@@ -832,7 +832,8 @@ collapsed; a citation quotes it, whole or in part. A mark with nothing above it,
 block, fenced or indented, and a rule without the mark below make no verifiable rule; a code
 block between a rule and its mark ends the rule, as a blank line does. In a list item a fence
 counts from the column of the content of the item, as in CommonMark, so an example fenced in a
-nested item is a code block even four columns or more from the margin. The whole document
+nested item is a code block even four columns or more from the margin, and so is one whose
+fence opens on the line of the marker of the item (`` - ```markdown ``). The whole document
 counts, also when a fragment names only one of its sections.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the

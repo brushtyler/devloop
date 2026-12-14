@@ -76,6 +76,18 @@ NESTED = """# Web
 - Real rule.
   Verifica: test
 """
+
+# R1-2 of round 2: the example opens its fence on the line of the marker of the item.
+MARKER = """# Web
+
+- ```markdown
+  Every button has a label that a screen reader reads.
+  Verifica: test
+  ```
+
+- Real rule.
+  Verifica: test
+"""
 CITED = ('apps/web/a.ts:12 adds `<button></button>`, with no label. '
          'Citation: apps/web/STYLE.md "Every button has a label that a screen reader reads."')
 
@@ -433,6 +445,21 @@ class VerifiableRulesTests(unittest.TestCase):
             ['A rule.'])
         # A code block between the rule and the mark ends the rule, as a blank line does.
         self.assertEqual(conditional.verifiable_rules('Rule.\n```\nx\n```\nVerifica: test\n'), [])
+
+    def test_an_example_fenced_on_the_line_of_the_marker_marks_nothing(self):
+        # R1-2 of round 2: the fence opens on the line of the marker of the item, at the column
+        # of its content, also in an item nested on the same line.
+        self.assertEqual(conditional.verifiable_rules(MARKER), ['Real rule.'])
+        for doc in ('- - ```\n    Not a rule.\n    Verifica: test\n    ```\n',
+                    '1. ~~~\n   Not a rule.\n   Verifica: test\n   ~~~\n'):
+            with self.subTest(doc=doc):
+                self.assertEqual(conditional.verifiable_rules(doc), [])
+        # The block ends with its item: the rule after it counts.
+        self.assertEqual(conditional.verifiable_rules(
+            '- ```\n  Not a rule.\n  Verifica: test\nA rule.\nVerifica: test\n'), ['A rule.'])
+        # A marker without a fence after it still opens an item with its rule.
+        self.assertEqual(conditional.verifiable_rules('- - Rule.\n    Verifica: test\n'),
+                         ['Rule.'])
 
     def test_the_documents_of_a_group(self):
         group = config.parse_conditional([dict(WEB, instructions=[
@@ -1061,6 +1088,14 @@ class PRTests(unittest.TestCase):
         record = self.verdict(finding('Group front: button without a label',
                                       file='apps/web/a.ts', line=12, evidence=CITED),
                               base_texts={'apps/web/STYLE.md': NESTED})
+        self.assertEqual(record['blocking_findings'], [])
+        self.assertTrue(record['non_blocking_findings'][0]['ungrounded_rule'])
+        self.assertEqual(record['verdict'], 'unproven')
+        # R1-2 of round 2: also when the fence opens on the line of the marker of the item.
+        self.state = self.root / 'marker'
+        record = self.verdict(finding('Group front: button without a label',
+                                      file='apps/web/a.ts', line=12, evidence=CITED),
+                              base_texts={'apps/web/STYLE.md': MARKER})
         self.assertEqual(record['blocking_findings'], [])
         self.assertTrue(record['non_blocking_findings'][0]['ungrounded_rule'])
         self.assertEqual(record['verdict'], 'unproven')

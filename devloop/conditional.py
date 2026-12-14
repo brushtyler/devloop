@@ -106,8 +106,10 @@ def _lines(body):
     four columns more than the content of the list item it is in, or four outside a list, and
     does not continue a paragraph: at the start, after a blank line, a heading, a thematic
     break, a fence or another line of the block. A fence opens and closes up to three columns
-    past the content of the list item it is in (#1076), and its block ends with the item: at a
-    line, not blank, indented less than that content. A list item ends at a line, after a blank
+    past the content of the list item it is in (#1076), also on the line of the marker of the
+    item, after it and after the markers of the items nested on that line, and its block ends
+    with the item: at a line, not blank, indented less than that content. A list item ends at a
+    line, after a blank
     one, indented less than its content, and at a heading, a thematic break or a fence
     indented less than its content."""
     fence, column, blank, paragraph, items = None, 0, True, False, []
@@ -145,13 +147,23 @@ def _lines(body):
             fence, column, paragraph = _opens(fenced), container, False
             yield line, False
             continue
-        item = None if block else _ITEM.match(expanded)
-        if item:
-            while items and items[-1] > len(item.group(1)) - len(item.group(1).lstrip()):
+        start, item = 0, None if block else _ITEM.match(expanded)
+        while item:
+            while items and items[-1] > start + len(item.group(1)) - len(item.group(1).lstrip()):
                 items.pop()
             spaces = len(item.group(2))
-            items.append(len(item.group(1)) + (spaces if spaces <= 4 else 1))
-            block = _block(expanded[item.end():], False)
+            start += len(item.group(1)) + (spaces if spaces <= 4 else 1)
+            items.append(start)
+            rest = expanded[start:]
+            block = _block(rest, False)
+            # The content of the item may open a fence or another item on the same line.
+            item = None if block or spaces > 4 else _ITEM.match(rest)
+            if not item and not block and spaces <= 4 and _opens(_FENCE.match(rest)):
+                fence, column = _opens(_FENCE.match(rest)), start
+        if fence is not None:
+            paragraph = False
+            yield line, False
+            continue
         paragraph = not block
         yield line, True
 
@@ -312,7 +324,7 @@ _VERIFY = re.compile(r'(?i)(?:verifica|verification)[ \t]*:[ \t]*\S.*')
 
 def verifiable_rules(text):
     """The rules ``text``, a Markdown document, marks as verifiable (#1076), each with its
-    whitespace collapsed and without its list marker: the lines right above a line ``Verifica:
+    whitespace collapsed and without its list markers: the lines right above a line ``Verifica:
     <how>`` (``_VERIFY``), back to a blank line, a heading or the line that opens the list item
     they are in. A line in a code block, fenced or indented, also in a list item (``_lines``),
     neither marks nor is a rule, and ends the rule above it, as a blank line does."""
@@ -327,8 +339,11 @@ def verifiable_rules(text):
                 rules.append(' '.join(' '.join(lines).split()))
             lines = []
         else:
-            item = _ITEM.match(expanded)
-            lines = [expanded[item.end():]] if item else lines + [content]
+            item, rest, opens = _ITEM.match(expanded), expanded, False
+            while item:
+                rest, opens = rest[item.end():], True
+                item = _ITEM.match(rest)
+            lines = [rest] if opens else lines + [content]
     return rules
 
 
