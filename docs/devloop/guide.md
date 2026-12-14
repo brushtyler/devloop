@@ -5692,10 +5692,13 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   `agent:needs-operator` until a trusted user adds `agent:ready` again. Issue text is still model
   input: do not label untrusted content.
 - **Failures escalate immediately.** A timeout or a transient error of an agent, `gh` or `git`
-  goes to `agent:needs-operator` rather than being retried. The only exception is an unavailable
+  goes to `agent:needs-operator` rather than being retried. The exceptions are an unavailable
   model (quota exhausted, rate limit, or a model the CLI no longer knows, such as one agy
   retired, #763) of an agent with [fallback models](reference.md#fallback-models), which runs
-  the turn again on the next one. The uncommitted work of an implementation or a fix that timed out is saved, never
+  the turn again on the next one, the push of a branch ([Transient errors of the
+  push](#transient-errors-of-the-push), #645) and a read of GitHub with `gh` that fails for a
+  transient error of the server, repeated twice within the time of the step
+  ([reference](reference.md#github-identities), #1081). The uncommitted work of an implementation or a fix that timed out is saved, never
   committed, and given back to the retry of the same step
   ([Failed agent turns](protocol.md#failed-agent-turns)).
 - **Single host.** One dispatcher runs at a time. With `max_parallel_actions = 1` (the
