@@ -238,6 +238,15 @@ rounds a trusted user grants with the same command on a `round_limit` escalation
 (#553, [Granting a review round on an escalation to the operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)),
 whose records carry `operator: true`: they count in the limit, not in the caps of the delegation.
 
+**A fix without a commit on a failed CI** (#1088): a fix that makes no commit (nor a merge of the
+base), when the only open blocking findings are `ci` findings and the CI of the head, read again
+once the fix is recorded, still fails (its checks, or with `[ci] final_workflow` the run of its
+final part, as the snapshot reads them), opens no round: no review of the same head starts, which
+would only read the same failed CI, and the PR goes back to the operator with a `round_limit`
+escalation that records the head and `agent:review` as the label to resume from
+([Granting a review round on an escalation to the operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)).
+A round granted before it is not spent.
+
 **Review after a `/devloop fix` on an approved head** (#536): the review round that answers a
 [`/devloop fix`](guide.md#fix-requested-by-the-operator-or-the-supervisor) of a user in
 `trusted_users` does not count against `max_review_rounds`, and starts also at the limit, when the

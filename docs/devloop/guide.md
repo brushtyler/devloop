@@ -2554,7 +2554,10 @@ journal, a `supervision` record with outcome `granted` and a ledger `event`
 `delegation_grant` with the caps, the value granted and what remains (see
 [Supervision trace](protocol.md#supervision-trace)). A third round on the same PR goes back to the
 operator as `round_limit`. The supervisor never approves: the judgement of the code stays with
-the reviewers.
+the reviewers. When the only open blocking findings of the PR are those of the CI, the comment of
+the grant warns, as the operator's does, that the round serves only with a new commit or a new
+run of the CI (#1088, [Granting a review round on an escalation to the
+operator](#granting-a-review-round-on-an-escalation-to-the-operator)).
 
 **Revocation.** `rounds = false` revokes the delegation. `devloop run` reads `[delegations]` again
 before every tick, as it does `max_review_rounds`: from the next tick a round limit goes to the
@@ -3194,6 +3197,29 @@ a ledger `event` `delegation_grant` with the same figures (see
 [Supervision trace](protocol.md#supervision-trace)). The PR goes back to `agent:review` or
 `agent:changes`, where it was, and the operator labels go. Another round needs another command,
 at the next round limit.
+
+**A failed CI on the same head** (#1088). When the only open blocking findings of the PR are those
+of the failed CI (`ci`), the comment of the grant warns that the round serves only with a new
+commit or with a new run of the CI: a review of the same head would read the same failed CI and
+spend the round. So, after the grant, a fix that makes no commit (one that answers the `ci`
+finding as not applicable, for example a flaky test unrelated to the PR), with only `ci` findings
+open and the CI of the head still failed when the fix is recorded (its checks, or with
+`[ci] final_workflow` the run of its final part, even with the checks passed), does not go to
+review: the fix
+record is published, no review starts, no round counts, and the `round_limit` escalation comes
+back at once, on the same head, with the reason «CI failed on the same head, no new commit: a new
+run of the failed jobs is needed, or a `/devloop fix` that changes the code» («CI fallita sullo
+stesso head, nessun commit nuovo: serve una nuova esecuzione dei job falliti oppure un `/devloop
+fix` che cambi il codice» in Italian). The round granted is not spent: re-run the failed jobs from
+GitHub, or write a `/devloop fix <request>` that changes the code, then give the PR back
+`agent:review` (the escalation records it as the label to resume from), and the next tick closes
+the `ci` finding of a CI that passed, or runs the requested fix before any review. A fix with a new
+commit, or with a merge of the base, goes to review and its round counts, as before. The rule
+holds for every fix that meets these conditions, not only for the one after a grant: the
+escalation is then `round_limit` too, and says how many rounds counted of the PR's limit.
+devloop does not re-run the failed jobs by itself here: the automatic re-run of
+[CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr) keeps its
+own conditions.
 
 The supervisor's identity cannot use the command there, as any command on an escalation to the
 operator, and neither can the coordinator's since its perimeter was removed (#964).

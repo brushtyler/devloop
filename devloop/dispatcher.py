@@ -303,7 +303,7 @@ from .ports import Backend, Tracker, summarize_checks
 from .schema import without_blank_declarations
 from .review import (CI, FINDING_COMMAND, INTEGRITY, OPERATOR, UNPROVEN, current_round,
                      finding_commands,
-                     finding_key, flow_verdict, open_findings, owner_of, round_verdict,
+                     finding_key, flow_verdict, only_ci, open_findings, owner_of, round_verdict,
                      trust_policy_parts)
 from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CI_RESUME, DECIDE,
                           PREPARE_FAILED, PREREQUISITE_DROPPED, PUSH_FAILED, RETRY,
@@ -617,6 +617,14 @@ TEXTS = Catalog(
                         'failed CI) does not start without a decision {who}. A failed CI on the '
                         'head of a review round that approved or requested changes enters that '
                         'round and does not open a new one.'),
+        'ci_unchanged': ('CI failed on the same head, no new commit: a new run of the failed '
+                         'jobs is needed, or a `/devloop fix` that changes the code. The fix '
+                         'on `{head}` made no commit and the only open blocking findings are '
+                         'those of the CI: a review of the same head would read the same failed '
+                         'CI and spend a round with nothing changed, so it does not start and '
+                         'no round counts (#1088). After the new run of the failed jobs, or '
+                         'with a `/devloop fix <request>` written on the PR, which runs before '
+                         'the review, give the PR back `agent:review`.'),
         'trust_intro': ('- the PR touches the trust policy: the review and the merge of the '
                         'operator are needed. Parts touched declared by the reviewers:'),
         'trust_no_parts': 'the reviewer did not name them.',
@@ -887,7 +895,16 @@ TEXTS = Catalog(
                         'CI fallita) non parte senza una decisione {who}. Una CI fallita sul head '
                         'di un round di review che ha approvato o chiesto modifiche entra in quel '
                         'round e non ne apre uno nuovo.'),
-        'trust_intro': ('- la PR tocca la policy di fiducia: servono la review e il merge '
+        'ci_unchanged': ('CI fallita sullo stesso head, nessun commit nuovo: serve una nuova '
+                         'esecuzione dei job falliti oppure un `/devloop fix` che cambi il '
+                         'codice. La correzione su `{head}` non ha fatto commit e i soli finding '
+                         'bloccanti aperti sono quelli della CI: una review dello stesso head '
+                         'leggerebbe la stessa CI fallita e spenderebbe un round senza che nulla '
+                         'cambi, quindi non parte e nessun round si conta (#1088). Dopo la nuova '
+                         'esecuzione dei job falliti, o con un `/devloop fix <richiesta>` scritto '
+                         'sulla PR, che gira prima della review, rimettere la PR in '
+                         '`agent:review`.'),
+        'trust_intro':('- la PR tocca la policy di fiducia: servono la review e il merge '
                         'dell\'operatore. Parti toccate dichiarate dai reviewer:'),
         'trust_no_parts': 'il reviewer non le ha indicate.',
     })
@@ -5709,6 +5726,42 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             cls=ROUND_GRANTABLE if route else 'round_limit', supervised=route, why=why,
             # The head and the label to resume, for a trusted user's grant-round (#553).
             extra=None if route else {'head': pr.head_sha, 'resume': self._round_resume(pr)})
+
+    def _ci_unchanged(self, pr, head):
+        """Escalate ``pr`` after a fix that made no commit on ``head`` (``_publish_fix``) when
+        its open blocking findings are only of the CI (``only_ci``) and the CI of ``head``, read
+        now, still fails (#1088): a review of the same head would read the same failed CI and
+        spend a round with nothing changed. No review starts and no round counts: the
+        ``round_limit`` escalation comes back, to the operator, with why, the head and
+        ``agent:review`` to resume from, as ``_do_round_limit``'s. Whether it escalated; a CI
+        that cannot be read escalates nothing, and the PR goes to review as before. The CI of
+        ``head`` is read as the snapshot reads it (``_fold_final_ci``): its checks and, with
+        ``[ci] final_workflow``, the run of its final part (``_final_ci``, #882), whose
+        failure makes the CI failed even with the checks passed."""
+        if not only_ci(open_findings(pr.reviews, pr.closures)):
+            return False
+        try:
+            state = self.gh.checks(head)[0]
+        except GitHubError as exc:
+            self.log(f'  the CI of {head[:12]} cannot be read: {exc}')
+            return False
+        if state != 'fail' and self.cfg.ci.final_workflow:
+            state = self._final_ci(pr.number, head)[0]
+        if state != 'fail':
+            return False
+        lb = self.cfg.labels
+        limit = self.cfg.max_review_rounds + pr.granted_rounds
+        t = TEXTS.texts(self.cfg.language)
+        self.log(f'  fix without a commit and only ci findings open, CI of {head[:12]} still '
+                 'failed: no review of the same head, no round')
+        self._escalate(pr.number, round_limit_reason(
+            t('ci_unchanged', head=head[:12]), pr.reviews, pr.fixes, pr.syncs, limit,
+            pr.granted_rounds, trusted=self.cfg.trusted_users,
+            cap=self.cfg.max_requested_fix_rounds, closures=pr.closures,
+            language=self.cfg.language),
+            remove=[lb.review, lb.changes, lb.ready_to_merge], cls='round_limit',
+            extra={'head': head, 'resume': lb.review})
+        return True
 
     def _do_apply_review(self, pr):
         """Apply the round already recorded. An approval given while the CI was not known

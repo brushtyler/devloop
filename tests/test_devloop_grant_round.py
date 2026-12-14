@@ -20,7 +20,8 @@ from devloop import acceptance, config, markdown, review, schema, supervision
 from devloop.config import ConfigError, DelegationPolicy, parse_delegations
 from devloop.journal import TurnJournal
 from devloop.ledger import Ledger
-from devloop.planning import Snapshot, findings_decreasing, last_counted_ci, plan
+from devloop.planning import (Snapshot, counted_rounds, findings_decreasing, last_counted_ci,
+                              plan, waiver)
 from helpers import devloop_project
 from test_devloop import CFG, FIX_PROFILE, SHA1, SHA2, finding, fixed, norm, pr, raw_review
 from test_devloop_supervision import (AUTO, HUMAN, REVIEW, SUPER, SUPERVISOR_LOGIN, Case, crash)
@@ -779,6 +780,157 @@ class DocsTests(unittest.TestCase):
             encoding='utf-8').split())
         self.assertIn('`round_limit` escalation (#553', reference)
         self.assertNotIn('MAX_COORDINATOR_OPERATOR_ROUNDS', reference)
+
+
+FAILED = [{'name': 'Unit Tests', 'bucket': 'fail', 'conclusion': 'failure', 'run_id': 43,
+           'link': 'https://github.com/o/r/actions/runs/43/job/9', 'duration_s': 5}]
+SAME_HEAD = ('CI fallita sullo stesso head, nessun commit nuovo: serve una nuova esecuzione dei '
+             'job falliti oppure un `/devloop fix` che cambi il codice')
+WARNING = ('Il round serve solo con un commit nuovo o con una nuova esecuzione della CI')
+
+
+class CiUnchangedTests(GrantCase):
+    """A round granted on a ``round_limit`` whose open findings are only of the CI (#1088): a
+    fix that makes no commit does not spend it on a review of the same head."""
+
+    def granted(self, *outputs):
+        """PR #100 in agent:changes at its limit with only the ci finding of a failed CI, then
+        a trusted user's grant-round."""
+        d = self.make(OFF, *outputs)
+        self.gh.ci, self.gh.details = 'fail', [dict(c) for c in FAILED]
+        self.gh.labels[100] = {CHANGES}
+        record = self.at_limit(d, ci_round())
+        self.assertEqual((record['class'], record['resume']), ('round_limit', CHANGES))
+        self.gh.say(100, TRUSTED, '/devloop grant-round ' + REASON)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'granted')
+        self.assertEqual(self.gh.labels[100], {CHANGES})
+        # The ledger binds the local tests to the tree of the commit of the fix.
+        self.ws.commit_tree = lambda path, commit: 'e' * 40
+        return d
+
+    def counted(self, d):
+        p = self.snapshot_pr(d)
+        return counted_rounds(p.reviews, **waiver(d.cfg, p.fixes, p.closures))
+
+    def trace(self):
+        return [c['body'] for c in self.gh.threads[100]
+                if markdown.read_marker(c['body'], 'supervision')][-1]
+
+    def test_the_grant_warns_that_the_round_needs_a_new_commit_or_ci_run(self):
+        self.granted()
+        self.assertIn(WARNING, self.trace())
+
+    def test_the_grant_does_not_warn_with_other_findings_open(self):
+        d = self.make(OFF)
+        self.at_limit(d, norm(raw_review('request_changes', [finding()])))
+        self.gh.say(100, TRUSTED, '/devloop grant-round ' + REASON)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'granted')
+        self.assertNotIn(WARNING, self.trace())
+
+    def test_the_supervisors_grant_warns_too(self):
+        d = self.make(ON)
+        self.assertEqual(self.at_limit(d, ci_round())['class'], 'round_grantable')
+        self.gh.command(100, '/devloop grant-round ' + REASON)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'granted')
+        self.assertIn(WARNING, self.trace())
+
+    def test_a_fix_without_a_commit_escalates_again_without_a_round(self):
+        (ci,) = review.open_findings([ci_round()])
+        unrelated = dict(fixed(), responses=[{'finding_id': ci['id'], 'action': 'not_applicable',
+                                              'note': 'flaky test, unrelated to the PR'}])
+        d = self.granted(unrelated)
+        self.assertEqual(self.counted(d), 1)
+        self.ws.changes = False
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        # The fix is recorded, the review does not start and the round is not counted: the
+        # round_limit escalation comes back, with the reason, on the same head.
+        self.assertEqual(len(self.gh.records(100, 'fix')), 1)
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        record = self.escalations(100)[-1]
+        self.assertEqual(len(self.escalations(100)), 2)
+        self.assertEqual({k: record[k] for k in ('class', 'to', 'head', 'resume')},
+                         {'class': 'round_limit', 'to': 'operator', 'head': SHA1,
+                          'resume': REVIEW})
+        self.assertIn(SAME_HEAD, self.body())
+        # The granted round is still there: one round counted of the two the PR has.
+        self.assertIn('Round contati sul limite (1 di 2,', self.body())
+        self.assertIn('/devloop grant-round <motivo>', self.body())
+        # Nothing runs on the PR, and no round is recorded, until the operator decides.
+        self.assertEqual(self.tick(d), [])
+        self.assertEqual(len(self.gh.records(100, 'review')), 1)
+        self.assertEqual([c[2] for c in self.runner.calls], ['fix'])
+
+    def test_a_failed_final_ci_with_the_checks_passed_escalates_again_without_a_round(self):
+        # [ci] final_workflow (#882): the checks of the head passed, its final run failed. The
+        # CI of the head is failed as the snapshot reads it, and the round is not spent.
+        (ci,) = review.open_findings([ci_round()])
+        unrelated = dict(fixed(), responses=[{'finding_id': ci['id'], 'action': 'not_applicable',
+                                              'note': 'flaky test, unrelated to the PR'}])
+        final = dataclasses.replace(OFF, ci=config.CIPolicy(final_workflow='final.yml'))
+        d = self.make(final, unrelated)
+        self.gh.ci, self.gh.details = 'pass', []
+        self.gh.dispatch_runs = {('final.yml', SHA1): [
+            {'id': 7, 'status': 'completed', 'conclusion': 'startup_failure',
+             'html_url': 'https://github.com/o/r/actions/runs/7'}]}
+        self.gh.labels[100] = {CHANGES}
+        self.at_limit(d, ci_round())
+        self.gh.say(100, TRUSTED, '/devloop grant-round ' + REASON)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'granted')
+        self.ws.commit_tree = lambda path, commit: 'e' * 40
+        p = self.snapshot_pr(d)
+        self.assertEqual((p.checks, p.final_ci), ('fail', 'fail'))
+        self.assertEqual(self.counted(d), 1)
+        self.ws.changes = False
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        self.assertEqual(self.gh.labels[100], {HUMAN})
+        record = self.escalations(100)[-1]
+        self.assertEqual({k: record[k] for k in ('class', 'head', 'resume')},
+                         {'class': 'round_limit', 'head': SHA1, 'resume': REVIEW})
+        self.assertIn(SAME_HEAD, self.body())
+        self.assertEqual(self.tick(d), [])
+        self.assertEqual(len(self.gh.records(100, 'review')), 1)
+        self.assertEqual([c[2] for c in self.runner.calls], ['fix'])
+
+    def test_a_fix_without_a_commit_with_a_ci_no_longer_failed_goes_to_the_review(self):
+        # A new run of the failed jobs passed during the fix: the PR goes on as before.
+        d = self.granted(dict(fixed(), responses=[]))
+        self.ws.changes = False
+        self.gh.ci = 'pass'
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(len(self.escalations(100)), 1)
+
+    def test_a_fix_without_a_commit_with_other_findings_open_goes_to_the_review(self):
+        d = self.make(OFF, dict(fixed(), responses=[]))
+        self.gh.ci, self.gh.details = 'fail', [dict(c) for c in FAILED]
+        self.gh.labels[100] = {CHANGES}
+        self.record(norm(raw_review('request_changes', [finding()])))
+        self.ws.commit_tree = lambda path, commit: 'e' * 40
+        self.ws.changes = False
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(self.escalations(100), [])
+
+    def test_a_fix_with_a_new_commit_goes_to_the_review_as_today(self):
+        d = self.granted(fixed(), raw_review('approve', []))
+        self.assertTrue(self.ws.changes)
+        self.assertEqual(self.tick(d), [('fix', 100)])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(len(self.escalations(100)), 1)
+        self.assertNotIn(SAME_HEAD, self.gh.threads[100][-1]['body'])
+        # The new head reaches the PR and its CI runs: the review starts, and its round counts.
+        prs = self.gh.open_prs
+        self.gh.head = SHA2
+        self.gh.open_prs = lambda: [dict(p, headRefOid=SHA2) for p in prs()]
+        self.gh.ci, self.gh.details = 'pending', []
+        self.assertEqual(self.tick(d), [('review', 100)])
+        self.assertEqual([c[2] for c in self.runner.calls], ['fix', 'review'])
+        self.assertEqual(self.gh.records(100, 'review')[-1]['round'], 2)
+        self.assertEqual(self.counted(d), 2)
 
 
 if __name__ == '__main__':
