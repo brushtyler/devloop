@@ -19,6 +19,8 @@ from .integrity import Rule as IntegrityRule
 from .integrity import Threshold as IntegrityThreshold
 from .localtests import CI_LOG_FORMATS, SELECTIONS, Prepare, Tests
 from .localtests import MODES as LOCAL_TESTS_MODES
+from .pathglob import GlobError
+from .pathglob import check as check_glob
 from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL,
                      ReviewPolicy, model_name, split_model)
 from .testcost import KEYS as TEST_COST_KEYS
@@ -657,9 +659,8 @@ class PromptFacts:
 
 
 PROMPT_ADR_KEYS = ('dir', 'decided', 'open_value', 'open_choice')
-# The keys of a group of ``[[prompts.conditional]]`` (#1074). ``paths`` is not among them yet
-# (#1078): a group with it stops devloop at startup, as any other unknown key.
-CONDITIONAL_KEYS = ('name', 'instructions', 'visual', 'labels')
+# The keys of a group of ``[[prompts.conditional]]`` (#1074, ``paths`` #1078).
+CONDITIONAL_KEYS = ('name', 'instructions', 'visual', 'labels', 'paths')
 
 
 @dataclass(frozen=True)
@@ -667,16 +668,18 @@ class ConditionalGroup:
     """A group of ``[[prompts.conditional]]`` (#1074): fragments to read, as those of
     ``[prompts] instructions``, that the turns of preflight and implement of an issue get only
     when one of its conditions holds. ``visual``: the issue has the section "Viste visive";
-    ``labels``: the issue has one of these labels."""
+    ``labels``: the issue has one of these labels; ``paths`` (#1078): the issue names a path
+    one of these globs (``pathglob``) matches."""
     name: str
     instructions: tuple
     visual: bool = False
     labels: tuple = ()
+    paths: tuple = ()
 
     def as_dict(self):
         """The group as a JSON object, as ``conditional.Selections`` freezes it."""
         return {'name': self.name, 'instructions': list(self.instructions),
-                'visual': self.visual, 'labels': list(self.labels)}
+                'visual': self.visual, 'labels': list(self.labels), 'paths': list(self.paths)}
 
 
 @dataclass(frozen=True)
@@ -2346,9 +2349,9 @@ def parse_prompts(table, merge):
 
 def parse_conditional(items):
     """``[[prompts.conditional]]`` (#1074): the groups of conditional instructions, each with a
-    unique ``name``, its ``instructions`` and at least one condition (``visual = true`` or
-    ``labels``). A key outside ``CONDITIONAL_KEYS``, ``paths`` included until #1078, stops
-    devloop."""
+    unique ``name``, its ``instructions`` and at least one condition (``visual = true``,
+    ``labels`` or ``paths``). A key outside ``CONDITIONAL_KEYS``, or a glob of ``paths`` that
+    ``pathglob.check`` refuses, stops devloop."""
     if not isinstance(items, list):
         raise ConfigError('prompts.conditional: expected an array of tables '
                           '([[prompts.conditional]])')
@@ -2376,9 +2379,18 @@ def parse_conditional(items):
         if not isinstance(labels, list):
             raise ConfigError(f'{where}.labels: expected a list of strings')
         labels = tuple(_prompt_text(label, f'{where}.labels') for label in labels)
-        if not visual and not labels:
-            raise ConfigError(f'{where}: no condition: give visual = true or labels')
-        groups.append(ConditionalGroup(name, fragments, visual, labels))
+        paths = item.get('paths', [])
+        if not isinstance(paths, list):
+            raise ConfigError(f'{where}.paths: expected a list of globs')
+        paths = tuple(_prompt_text(glob, f'{where}.paths') for glob in paths)
+        for glob in paths:
+            try:
+                check_glob(glob)
+            except GlobError as exc:
+                raise ConfigError(f'{where}.paths: {exc}') from None
+        if not visual and not labels and not paths:
+            raise ConfigError(f'{where}: no condition: give visual = true, labels or paths')
+        groups.append(ConditionalGroup(name, fragments, visual, labels, paths))
     return tuple(groups)
 
 

@@ -694,12 +694,13 @@ Without the table the prompts are those of before, byte for byte. Each group has
 | `instructions` | The fragments to read, not empty, each as a value of `[prompts] instructions` |
 | `visual` | `true`: the group is active when the issue has the section "Viste visive" ([guide](guide.md#visual-references-of-an-issue)), well formed or not, with `[visual_references]` on or off; `false` by default |
 | `labels` | The group is active when the issue has one of these labels |
+| `paths` | Globs of repository paths (#1078): the group is active when the title or the body of the issue names a path one of them matches |
 
-One condition that holds is enough. A group needs at least one (`visual = true` or a label). A
-key that is not among these four, `paths` included (the condition on the paths comes with
-#1078), a second group with the same name, a group without a condition or a value of another type
-stops devloop at startup, as any other value of `[prompts]` that is not valid. An example for a
-project with a web interface:
+One condition that holds is enough. A group needs at least one (`visual = true`, a label or a
+glob). A key that is not among these five, a glob that is not valid (below), a second group with
+the same name, a group without a condition or a value of another type stops devloop at startup,
+as any other value of `[prompts]` that is not valid. An example for a project with a web
+interface:
 
 ```toml
 [[prompts.conditional]]
@@ -707,10 +708,33 @@ name = "web"
 instructions = ['`web/STYLE.md`', 'the section "Interfaccia web" of `AGENTS.md`']
 visual = true
 labels = ["area:web"]
+paths = ["web/**", "**/*.css"]
 ```
 
-An issue with the section "Viste visive" or the label `area:web` gets, in the turns of preflight
-and implement, ``Read `AGENTS.md`, the README section "Developing devloop", `web/STYLE.md` and the
+**The globs of `paths`** are relative POSIX paths, their segments separated by `/`, matched
+with case: `*` matches any run of characters and `?` one character, both within a segment (never
+a `/`); `[...]` is a class of characters, `[!...]` its complement; `**` as a whole segment
+crosses zero or more directories, so `web/**` matches `web` itself and every path under it, and
+`**/*.css` every `.css` file. devloop refuses at startup an empty glob, an absolute one (`/web`),
+one with a backslash, an empty segment (`web//a`, or a final `/`: write `web/**`), a segment `.`
+or `..`, `**` within a segment (`web**`, `**.css`) and a class whose `[` is not closed.
+
+**The paths an issue names** are read in its title and its body as authorized (the text of the
+request, as the turns get it), never in its comments, and only where they are explicit: the
+content of inline code (`` `web/app.ts` ``) and the target of a local Markdown link, an image or
+a reference definition (`[the style](web/STYLE.md)`). A path counts whether it exists or not, so
+that an issue may name the files it creates. devloop removes a leading `./` and a reference of
+line (`web/app.ts:12`, `:12-30`, `:12:5`, `#L12-L30`; the anchor of a link). It does not read a
+path in a code block or in plain text, an external URL (`https://…`, `mailto:…`), an anchor of
+the page, an absolute path (`/…`), a path outside the repository (`..`), one with a space, `~`,
+`:` or a backslash, and, in inline code, a bare name with neither `/` nor `.` (`` `Makefile` ``,
+which a link still names). A path ending in `/` is a directory: it activates a glob that
+matches it or a path under it, so `` `web/` `` and `` `web/src/` `` activate `web/**`, and
+`` `apps/` `` activates `apps/web/**`; a path without the final `/` is matched as it is
+(`` `web` `` still matches `web/**`, never `web/*.css`).
+
+An issue with the section "Viste visive", the label `area:web` or a path such as `` `web/` `` in
+its body gets, in the turns of preflight and implement, ``Read `AGENTS.md`, the README section "Developing devloop", `web/STYLE.md` and the
 section "Interfaccia web" of `AGENTS.md` ``: the fragments of the active groups follow those of
 `instructions`, in the order of the table, without repeating one already listed. An issue that
 meets no condition gets the sentence of `instructions` alone: a group that is not active leaves
@@ -731,8 +755,8 @@ state directory is writable.
 
 **The log.** Each turn of preflight and implement whose selection has groups writes in the log of
 the dispatcher the groups active and the condition of each, as `conditional instructions (frozen
-at the preflight): web (visual, label area:web)`, or `none active`. A selection frozen without
-the table writes nothing.
+at the preflight): web (visual, label area:web, path web/)`, or `none active`: one `path` for
+each path named that activates the group. A selection frozen without the table writes nothing.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the
 value `name` is not empty, nothing when it is; a span alone on its line takes the line with it.

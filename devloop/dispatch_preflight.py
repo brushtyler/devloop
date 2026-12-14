@@ -660,7 +660,7 @@ class PreflightMixin:
             # written starts no turn, and its escalation records the key, for a retry.
             try:
                 conditional = self._conditional_instructions(
-                    number, digest, history['body'],
+                    number, digest, history['title'], history['body'],
                     lambda: self.gh.issue(number).get('labels') or [], 'preflight')
                 raw, used = self._turn(Models(agent), 'review', prompt(conditional), 'preflight',
                                        path, name, where=(number, 'preflight'), note='preflight')

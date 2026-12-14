@@ -915,7 +915,8 @@ class ActionsMixin:
         # turn: a restart would lose it, and a retry could get other groups.
         try:
             conditional = self._conditional_instructions(
-                number, issue['request'], issue.get('body'), lambda: issue.get('labels') or [],
+                number, issue['request'], issue.get('title'), issue.get('body'),
+                lambda: issue.get('labels') or [],
                 'implement')
         except ConditionalUnsaved:
             self.ws.remove(name)

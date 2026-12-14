@@ -3653,11 +3653,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                              [read_marker(c['body'], 'supervision')
                                               for c in accepted])
 
-    def _conditional_instructions(self, number, request, body, labels, step):
+    def _conditional_instructions(self, number, request, title, body, labels, step):
         """The fragments of the groups of ``[[prompts.conditional]]`` active on issue
         ``number`` (#1074), for its turn of ``step`` (``preflight`` or ``implement``): those of
         the selection frozen for ``request``, or, without one, of the selection made now on
-        ``body`` and the label names ``labels()`` and frozen. Without the table the selection
+        the authorized ``title`` and ``body`` (the paths they name, #1078; never the comments)
+        and the label names ``labels()``, and frozen. Without the table the selection
         frozen is empty, without reading the labels, so that a table added later reaches only a
         new request. The log of the turn names the active groups and the condition of each; a
         selection frozen without groups logs nothing. ``ConditionalUnsaved`` when the selection
@@ -3666,7 +3667,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if selection is None:
             groups = self.cfg.prompts.conditional
             selection = freeze_conditional(groups, body,
-                                           label_names(labels()) if groups else (), step)
+                                           label_names(labels()) if groups else (), step,
+                                           title=title)
             if not self.conditional_selections.put(number, request, selection):
                 self.log('  the conditional instructions cannot be written in state_dir: no turn')
                 raise ConditionalUnsaved(
