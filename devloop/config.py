@@ -653,8 +653,9 @@ class PromptFacts:
     adr_decided: str = ''
     adr_open_value: str = ''
     adr_open_choice: str = ''
-    # ``[[prompts.conditional]]`` (#1074): the groups of instructions a turn of preflight and
-    # implement gets only when the issue meets one of their conditions (``ConditionalGroup``).
+    # ``[[prompts.conditional]]`` (#1074): the groups of instructions a turn of preflight,
+    # implement, review, fix or sync (#1075) gets only when the issue, or its PR, meets one of
+    # their conditions (``ConditionalGroup``).
     conditional: tuple = ()
 
 

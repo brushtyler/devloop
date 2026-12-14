@@ -541,13 +541,17 @@ def prompt_values(cfg, conditional=()):
     '' when the project does not give it: ``instructions`` and ``fix_instructions`` as an
     English list, ``instructions_items`` joined by commas, for a list the template goes on.
     ``conditional``: the fragments of the active groups of ``[[prompts.conditional]]`` (#1074),
-    added after ``instructions`` without repeating one of them."""
+    added after ``instructions``, and after ``fix_instructions`` for the fix and the sync
+    (#1075), without repeating one of them."""
     facts = cfg.prompts
-    read = list(facts.instructions)
-    read += [f for f in conditional if f not in read]
+
+    def with_conditional(items):
+        items = list(items)
+        return items + [f for f in conditional if f not in items]
+    read = with_conditional(facts.instructions)
     return {'instructions': _english_list(read),
             'instructions_items': ', '.join(read),
-            'fix_instructions': _english_list(facts.fix_instructions),
+            'fix_instructions': _english_list(with_conditional(facts.fix_instructions)),
             'module_test_cmd': facts.module_test_cmd,
             'module_test_helpers': facts.module_test_helpers,
             'adr_dir': facts.adr_dir, 'adr_decided': facts.adr_decided,

@@ -319,6 +319,7 @@ from .visual import Snapshots as VisualSnapshots
 from .conditional import Selections as ConditionalSelections
 from .conditional import Unsaved as ConditionalUnsaved
 from .conditional import describe as describe_conditional
+from .conditional import extend as extend_conditional
 from .conditional import freeze as freeze_conditional
 from .conditional import instructions as conditional_fragments
 from .visualci import REVIEW as VISUAL_REVIEW
@@ -3676,9 +3677,52 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     f'`<state_dir>/{ConditionalSelections.FILE}`: no turn started, since a '
                     'restart would lose them. Check that the state directory of devloop is '
                     'writable and has free space, then run the step again')
+        self._log_conditional(selection)
+        return conditional_fragments(selection)
+
+    def _log_conditional(self, selection):
+        """The line of the log of a turn with the groups of ``selection``: the frozen ones and
+        those added on the PR, with their conditions; nothing for a selection without groups."""
         if selection['groups']:
             self.log(f'  conditional instructions (frozen at the {selection["step"]}): '
                      f'{describe_conditional(selection)}')
+
+    def _pr_conditional_instructions(self, pr, issue, path, step):
+        """The fragments of the groups of ``[[prompts.conditional]]`` active on PR ``pr`` of
+        ``issue`` (``_issue_context``) for its turn of ``step`` (``review``, ``fix`` or
+        ``sync``, #1075), whose worktree is ``path``. The selection of the PR, or, at its first
+        turn, the one frozen for the request of the issue, or, without one, the one made now
+        as ``_conditional_instructions`` makes it; to it are added, among its frozen
+        definitions, the groups that the diff of the PR (its paths, with those it deletes) or
+        the labels of the issue and of the PR activate (``conditional.extend``). No group
+        goes, and the selection is kept in ``state_dir`` when it is new or grows. A selection
+        without groups, as without the table, is neither kept nor logged, and the diff is not
+        read: nothing could ever be added to it. ``ConditionalUnsaved`` when the selection
+        cannot be written in ``state_dir``: no turn starts with it."""
+        store = self.conditional_selections
+        selection = store.get_pr(pr.number)
+        changed = selection is None
+        if selection is None:
+            selection = store.get(pr.issue, issue.get('request'))
+        if selection is None:
+            groups = self.cfg.prompts.conditional
+            selection = freeze_conditional(
+                groups, issue.get('body'),
+                label_names(issue.get('labels') or []) if groups else (), step,
+                title=issue.get('title'))
+        if not selection['groups']:
+            return ()
+        labels = label_names(issue.get('labels') or []) | label_names(pr.labels or ())
+        grown = extend_conditional(selection, self.ws.changed_files(path), labels)
+        changed, selection = changed or grown is not selection, grown
+        if changed and not store.put_pr(pr.number, selection):
+            self.log('  the conditional instructions cannot be written in state_dir: no turn')
+            raise ConditionalUnsaved(
+                f'the conditional instructions of PR #{pr.number} could not be written in '
+                f'`<state_dir>/{ConditionalSelections.FILE}`: no turn started, since a '
+                'restart would lose them. Check that the state directory of devloop is '
+                'writable and has free space, then run the step again')
+        self._log_conditional(selection)
         return conditional_fragments(selection)
 
     # Ledger (#133) -----------------------------------------------------------

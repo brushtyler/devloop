@@ -15,6 +15,13 @@ then; a new request takes a new selection. A request without the table freezes a
 selection, so that a table added later reaches only a new request. They are kept in
 ``state_dir`` (``Selections``), so that a restart does not lose them: a selection that cannot be
 written there starts no turn (``Unsaved``).
+
+The turns on the PR of the issue, review, fix and sync (#1075), get the groups frozen for the
+issue, and add to them, cumulatively, the groups that the diff of the PR (``paths``, matched
+against every path the diff adds, changes or deletes) or the labels of the issue and of the PR
+(``labels``) activate (``extend``), among the definitions frozen. No group goes during the life
+of the PR, even when a fix takes out the paths that activated it. The selection of the PR is
+kept in ``state_dir`` too, apart from that of the issue (``Selections.get_pr``).
 """
 
 import json
@@ -204,11 +211,13 @@ def freeze(groups, body, labels, step, title=''):
 
 
 def valid(selection):
-    """Whether ``selection`` has the form ``freeze`` gives it."""
+    """Whether ``selection`` has the form ``freeze`` gives it, maybe with the groups added on
+    the PR (``extend``)."""
     if not isinstance(selection, dict) or not isinstance(selection.get('step'), str):
         return False
     groups, active = selection.get('groups'), selection.get('active')
-    if not isinstance(groups, list) or not isinstance(active, list):
+    added = selection.get('added', [])
+    if not all(isinstance(value, list) for value in (groups, active, added)):
         return False
     names = set()
     for group in groups:
@@ -219,13 +228,40 @@ def valid(selection):
         names.add(group['name'])
     return all(isinstance(a, dict) and a.get('name') in names
                and isinstance(a.get('conditions'), list) and a['conditions']
-               and all(isinstance(c, str) for c in a['conditions']) for a in active)
+               and all(isinstance(c, str) for c in a['conditions']) for a in active + added)
+
+
+def _active(selection):
+    """The names of the groups active in ``selection``: frozen or added on the PR."""
+    return {a['name'] for a in selection['active'] + selection.get('added', [])}
+
+
+def extend(selection, files, labels):
+    """``selection`` with the groups of its frozen definitions that are not active yet and
+    that the paths ``files`` of the diff of a PR (``paths``) or the label names ``labels`` of
+    the issue and of the PR (``labels``) activate, added after those added before, as
+    ``{name, conditions}``: ``label <name>`` and ``path <file>``, one for each file of the diff
+    that a glob of the group matches. A group already active stays as it is, and none goes:
+    the same ``selection`` when nothing is added."""
+    active, added = _active(selection), []
+    for group in selection['groups']:
+        if group['name'] in active:
+            continue
+        globs = group.get('paths') or ()
+        conditions = [f'label {label}' for label in group.get('labels') or () if label in labels]
+        conditions += [f'path {path}' for path in files
+                       if any(matches(glob, path) for glob in globs)]
+        if conditions:
+            added.append({'name': group['name'], 'conditions': conditions})
+    if not added:
+        return selection
+    return dict(selection, added=selection.get('added', []) + added)
 
 
 def instructions(selection):
-    """The fragments of the active groups of ``selection``, in configuration order, without
-    repeats."""
-    active = {a['name'] for a in selection['active']}
+    """The fragments of the active groups of ``selection``, frozen or added on the PR, in
+    configuration order, without repeats."""
+    active = _active(selection)
     found = []
     for group in selection['groups']:
         if group['name'] in active:
@@ -233,17 +269,23 @@ def instructions(selection):
     return tuple(found)
 
 
+def _listed(active):
+    """``name (condition, …)`` of each group of ``active``."""
+    return ', '.join(f'{a["name"]} ({", ".join(a["conditions"])})' for a in active)
+
+
 def describe(selection):
     """The line of the log of a turn with the active groups of ``selection`` and the condition
-    that activated each one."""
-    if not selection['active']:
-        return 'none active'
-    return ', '.join(f'{a["name"]} ({", ".join(a["conditions"])})'
-                     for a in selection['active'])
+    that activated each one: the frozen ones, then those added on the PR (``extend``)."""
+    text = _listed(selection['active']) or 'none active'
+    if selection.get('added'):
+        text += f'; added on the PR: {_listed(selection["added"])}'
+    return text
 
 
 class Selections:
-    """The frozen selection (``freeze``) of each issue, bound to its request. In ``state_dir``
+    """The frozen selection (``freeze``) of each issue, bound to its request, and that of each
+    PR, with the groups added on it (``get_pr``, #1075). In ``state_dir``
     (``FILE``), so that a restart does not lose it; without ``state_dir``, in this process only.
     A selection that cannot be written in ``state_dir`` is not kept at all (``put`` returns
     False), and the caller starts no turn with it. A file that cannot be read counts as empty,
@@ -271,20 +313,38 @@ class Selections:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
         os.replace(tmp, self._path)
 
+    def _get(self, key):
+        """The valid entry of ``key``, or None."""
+        with self._lock:
+            entry = self._memory.get(key) or self._load().get(key)
+        if not isinstance(entry, dict) or not valid(entry.get('selection')):
+            return None
+        return entry
+
     def get(self, number, request):
         """The selection frozen for issue ``number`` with ``request``, or None."""
-        with self._lock:
-            entry = self._memory.get(str(number)) or self._load().get(str(number))
-        if (not isinstance(entry, dict) or entry.get('request') != request
-                or not valid(entry.get('selection'))):
+        entry = self._get(str(number))
+        if entry is None or entry.get('request') != request:
             return None
         return entry['selection']
+
+    def get_pr(self, number):
+        """The selection of PR ``number`` (#1075): the one frozen for its issue, with the
+        groups added on the PR (``extend``), or None."""
+        entry = self._get(f'pr-{number}')
+        return None if entry is None else entry['selection']
 
     def put(self, number, request, selection):
         """Freeze ``selection`` for issue ``number`` with ``request``, in place of any before.
         False when it could not be written in ``state_dir``: then it is not kept, not even in
         this process, so that no turn runs on a selection a restart would lose."""
-        key, entry = str(number), {'request': request, 'selection': selection}
+        return self._put(str(number), {'request': request, 'selection': selection})
+
+    def put_pr(self, number, selection):
+        """Keep ``selection`` for PR ``number``, in place of any before, as ``put`` does."""
+        return self._put(f'pr-{number}', {'selection': selection})
+
+    def _put(self, key, entry):
         with self._lock:
             if self._path is None:
                 self._memory[key] = entry

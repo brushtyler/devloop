@@ -665,7 +665,7 @@ decisions reserved to the operator) stay in the templates. Each key is optional:
 | Key | What the prompts do with it |
 |---|---|
 | `instructions` | What the agents read before an implement, preflight, review, advisory review or conclave turn: a list of Markdown fragments, joined as an English list (`` ['`AGENTS.md`', 'the README section "Developing devloop"'] `` gives ``Read `AGENTS.md` and the README section "Developing devloop" ``). devloop does not check that a section it names exists: the text goes in the prompt as it is |
-| `[[prompts.conditional]]` | Groups of fragments that the turns of preflight and implement read only when the issue meets their condition ([conditional instructions](#conditional-instructions)) |
+| `[[prompts.conditional]]` | Groups of fragments that the turns of preflight, implement, review, fix and sync read only when the issue, or its PR, meets their condition ([conditional instructions](#conditional-instructions)) |
 | `fix_instructions` | The same, before a fix or a sync |
 | `module_test_cmd` | The command that runs one test module, written with a placeholder name for the module (this repository's: `python3 -m unittest discover -s tests -p 'test_name.py'`): implement, fix and sync ask to run the pertinent modules one at a time with it, and never the full suite (`test_cmd`) |
 | `module_test_helpers` | The directory of the helpers the test modules import, which that command still lets them import (needs `module_test_cmd`) |
@@ -741,7 +741,10 @@ section "Interfaccia web" of `AGENTS.md` ``: the fragments of the active groups 
 `instructions`, in the order of the table, without repeating one already listed. An issue that
 meets no condition gets the sentence of `instructions` alone: a group that is not active leaves
 no trace in the prompt, neither an empty sentence nor the names of its documents. The turns on
-the PR (review, fix, sync, advisory review) and the conclave do not get the groups yet (#1075).
+the PR get them too (below, #1075): the review after `instructions`, the fix and the sync after
+`fix_instructions` (``Read `AGENTS.md` and `web/STYLE.md` before changing anything.``, or the
+sentence of the fragments alone when `fix_instructions` is missing). The advisory review and the
+conclave do not get them.
 
 **The freeze.** The definitions of the groups and the groups active are chosen at the first
 preflight of the request of the issue (its text and its trusted comments, the hash that binds the
@@ -755,10 +758,32 @@ restart would lose the selection, and a later turn of the same request could get
 The step escalates to the operator, with a line in the log, and a retry runs it again once the
 state directory is writable.
 
-**The log.** Each turn of preflight and implement whose selection has groups writes in the log of
-the dispatcher the groups active and the condition of each, as `conditional instructions (frozen
-at the preflight): web (visual, label area:web, path web/)`, or `none active`: one `path` for
-each path named that activates the group. A selection frozen without the table writes nothing.
+**On the PR.** The turns of review, fix (the ordinary one and the one asked with `/devloop fix`)
+and sync of the PR of the issue (#1075) get the groups frozen for its request, with their
+definitions, and add to them, cumulatively, the groups among those definitions that the PR
+activates: by its diff, when a glob of `paths` matches a path the PR adds, changes or deletes
+with respect to the base branch (as `git diff --name-only` lists it), or by a label of
+`labels` that the issue or the PR has when the turn starts. No group goes during the life of the
+PR: one that a fix leaves without the paths that activated it stays, and so does one whose label
+goes. The selection of the PR is kept in `<state_dir>/conditional-instructions.json` too, under
+`pr-<number>` and apart from that of the issue, at its first turn and whenever a group is added,
+so that it survives a restart; from then on the PR keeps it, whatever the request of the issue
+or the table say. When the issue has no selection for its request (a PR opened before #1075, or
+a request changed since the implementation), the first turn on the PR freezes one on the issue
+as the implement would, and the log names that turn (`frozen at the review`). A selection without groups (a request frozen without the table) is
+neither kept nor logged, and the diff is not read for it: the prompts of the turns on the PR
+are those of before, byte for byte. When the file cannot be written no turn starts: the PR
+escalates to the operator, as for the issue, and a retry runs the step again. The visual
+condition (`visual`) counts only on the issue, at the freeze: the PR does not change it.
+
+**The log.** Each turn of preflight, implement, review, fix and sync whose selection has groups
+writes in the log of the dispatcher the groups active and the condition of each, as
+`conditional instructions (frozen at the preflight): web (visual, label area:web, path web/)`,
+or `none active`: one `path` for each path named that activates the group. On the PR the groups
+added follow those frozen, as `conditional instructions (frozen at the implement): none active;
+added on the PR: web (label area:web, path web/app.ts)`, with one `path` for each path of the
+diff that activates the group when it is added. A selection frozen without the table writes
+nothing.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the
 value `name` is not empty, nothing when it is; a span alone on its line takes the line with it.
