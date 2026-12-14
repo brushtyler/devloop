@@ -72,6 +72,11 @@ from .review import TEXTS as REVIEW_TEXTS
 from .supervision import (CI_INFRASTRUCTURE, ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED,
                           TOOL_FAILURE)
 from .turnunit import TurnNotClosed
+from .visual import FIX as VISUAL_FIX
+from .visual import IMPLEMENT as VISUAL_IMPLEMENT
+from .visual import MARKER_FIELD as VISUAL_FIELD
+from .visual import VisualError, declared_views, has_section, resolve, valid_record
+from .visual import record as visual_record
 from .workspace import PrepareFailed, TransientPushError, WorkspaceError, instruction_file
 
 
@@ -197,6 +202,15 @@ TEXTS = Catalog(
                                 '(`host_step`, `operator_step`): the sections "Step on the host" '
                                 'and "Operator steps" of the description and its marker may still '
                                 'show the earlier ones. The record of the fix holds.'),
+        'visual_invalid': ('The visual reference cannot be used: {problem}. No turn started '
+                           'with references that may be wrong: correct the section "Viste '
+                           'visive" of the issue or the index of the reference images '
+                           '(`[visual_references]` of the overlay).'),
+        'visual_unsaved': ('The visual reference of the issue could not be written in '
+                           '`<state_dir>/visual-references.json`: no turn started, since a '
+                           'restart would lose it and a retry would read another one. Check '
+                           'that the state directory of devloop is writable and has free '
+                           'space, then run the step again.'),
     },
     it={
         'same_agent': PLANNING_TEXTS.tables[ITALIAN]['same_agent'],
@@ -317,6 +331,15 @@ TEXTS = Catalog(
                                 '«Azioni dell\'operatore» della descrizione e il suo marker '
                                 'possono mostrare ancora quelle precedenti. Vale il registro del '
                                 'fix.'),
+        'visual_invalid': ('Il riferimento visivo non è utilizzabile: {problem}. Nessun turno '
+                           'è partito con riferimenti forse sbagliati: va corretta la sezione '
+                           '«Viste visive» dell\'issue o l\'indice delle immagini di riferimento '
+                           '(`[visual_references]` dell\'overlay).'),
+        'visual_unsaved': ('Il riferimento visivo dell\'issue non si è potuto scrivere in '
+                           '`<state_dir>/visual-references.json`: nessun turno è partito, perché '
+                           'un riavvio lo perderebbe e un retry ne leggerebbe un altro. Va '
+                           'verificato che la directory di stato di devloop sia scrivibile e '
+                           'abbia spazio libero, poi il passo va eseguito di nuovo.'),
     })
 
 # The native review of an agent with an app is its review record (#325): a failed submission
@@ -787,6 +810,18 @@ class ActionsMixin:
             # commit of the turn already done, pushed again, without a new turn.
             self.gh.edit_labels(number, add=[lb.working], remove=[lb.ready])
             return self._resume_push(pending)
+        # The views of the section "Viste visive" (#1061), with [visual_references] only: a
+        # section that is not valid stops the issue before any turn. A retry of an
+        # implementation that has no PR yet, on the same request, takes the record of its
+        # first turn instead, whatever the base and the overlay say now.
+        views, kept = None, self.visual_snapshots.get(number, issue['request'])
+        if kept is None and cfg.visual_references.enabled:
+            try:
+                views = declared_views(issue.get('body'))
+            except VisualError as exc:
+                return self._escalate(number, TEXTS.texts(cfg.language)('visual_invalid',
+                                                                        problem=exc),
+                                      remove=[lb.ready], cls='configuration')
         # The implementer is chosen at the takeover (ADR 0005, D7, #407) and recorded in the
         # request and in the PR marker: a choice made later does not change it. The
         # constraints of the choice (ADR 0012, section 3.7), the readiness check's included, are
@@ -828,6 +863,31 @@ class ActionsMixin:
         # from and the request its prompt gets.
         start = self.ws.head(path)
         key = self._issue_key('implement', start, issue['request'])
+        # The reference images of the views (#1061), of the commit the branch of the first turn
+        # starts from: kept for the retries before the PR (``visual.Snapshots``), then
+        # recorded by the PR, and its fixes read the same index and images.
+        visual, recorded = None, None
+        if kept is not None or views:
+            recorded = kept or visual_record(start, cfg.visual_references, views)
+            try:
+                visual = (resolve(self.ws.commit_entry, self.ws.commit_blob, recorded),
+                          VISUAL_IMPLEMENT)
+            except VisualError as exc:
+                self.ws.remove(name)
+                return self._escalate(number, TEXTS.texts(cfg.language)('visual_invalid',
+                                                                        problem=exc),
+                                      remove=[lb.working], cls='configuration')
+            if kept is not None:
+                self.log(f'  the visual reference of the earlier turns of #{number}: base '
+                         f'{kept["base"][:12]}')
+            elif not self.visual_snapshots.put(number, issue['request'], recorded):
+                # Without it a restart would lose the reference of a turn already run, and its
+                # retry would read another one from its own base: no turn starts (#1061).
+                self.log('  the visual reference cannot be written in state_dir: no turn')
+                self.ws.remove(name)
+                return self._escalate(number, TEXTS.texts(cfg.language)('visual_unsaved'),
+                                      remove=[lb.working],
+                                      retry=self._retry_payload('implement', key=key))
         criteria = acceptance_criteria(issue.get('body'))
         # The verified resolution of a unanimous conclave on this issue, if any (#142).
         decision, _, resolution = self._resolution_for(number, issue)
@@ -849,7 +909,8 @@ class ActionsMixin:
         try:
             result, failure, used, tested, local = self._write_turn(
                 agent, prompt, 'implement', path, f'issue-{number}-implement',
-                where=(number, 'implement'), base_check=True)
+                where=(number, 'implement'), base_check=True,
+                **({'visual': visual} if visual else {}))
         except (AgentError, BudgetRefused) as exc:
             # A turn the budget refused (#411) keeps its input too: the escalation that the
             # supervisor may answer with an extension is bound to it, as a retry is.
@@ -900,7 +961,7 @@ class ActionsMixin:
             {'conclave': decision, 'checked': [branch_base],
              'operator_step': result.get('operator_step') or '',
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
-                                    generated, chosen_from)},
+                                    generated, chosen_from, visual=recorded)},
             replace=True)
         # Nothing produced with a vetoed resolution is published (#142): checked again before
         # a second attempt of the push, and before the push a retry repeats (#645).
@@ -940,12 +1001,13 @@ class ActionsMixin:
         return True, ''
 
     def _pr_request(self, number, agent, used, result, local, decision, attempt, generated,
-                    chosen_from=''):
+                    chosen_from='', visual=None):
         """The PR of the implementation of issue ``number``, with the marker and the body of its
         turn: ``{title, body, attempt}`` (``attempt``: the id of the attempt to bind the PR to,
         or None), all JSON, for ``_publish_pr`` after the push. ``chosen_from``: the source of
         the choice of the implementer at the takeover (``implementer_decision``), recorded with
-        its scope in the marker for ``devloop status`` (ADR 0012, P12-1)."""
+        its scope in the marker for ``devloop status`` (ADR 0012, P12-1). ``visual``: the
+        record of the visual reference of the turn (#1061), which the fixes read."""
         cfg = self.cfg
         # The marker keeps the map the reviewer checks until a fix replaces it (#134). Its
         # reviewer is the first of the pool that is not the implementer's agent (#407); with the
@@ -975,6 +1037,8 @@ class ActionsMixin:
             meta[REVIEWER_CHOICE_FIELD] = reviewers
         if decision is not None:
             meta['conclave'] = decision  # the resolution its prompt had (#142)
+        if visual is not None:
+            meta[VISUAL_FIELD] = visual  # the base, paths and views of its reference (#1061)
         if attempt is not None:
             meta['attempt'] = attempt_marker(attempt)  # the PR of this attempt (#384)
         # The step on the host the PR declares (#462): its merge holds the auto-pin.
@@ -1007,6 +1071,9 @@ class ActionsMixin:
         cfg, lb = self.cfg, self.cfg.labels
         pr_number, url = self._as(agent_key, IMPLEMENT).create_pr(
             base=cfg.base_branch, head=branch, title=request['title'], body=request['body'])
+        # The visual reference of the retries (#1061) is in the marker of the PR from now on.
+        if not self.visual_snapshots.drop(number):
+            self.log(f'  the visual reference of #{number} is not removed from state_dir')
         attempt = request.get('attempt')
         if attempt is not None:
             try:
@@ -2153,6 +2220,11 @@ class ActionsMixin:
             return
         agent = cfg.agent(key)
         issue, _ = self._issue_context(pr.issue)
+        try:
+            visual = self._pr_visual(pr, issue)
+        except VisualError as exc:
+            return self._escalate(pr.number, t('visual_invalid', problem=exc),
+                                  remove=[lb.changes], cls='configuration')
         name = f'pr-{pr.number}'
         path = self.ws.existing_branch(name, pr.head_ref)
         head = self.ws.head(path)
@@ -2191,10 +2263,30 @@ class ActionsMixin:
         # The instruction files of the base, not those of the PR (#759).
         result, failure, used, tested, local = self._write_turn(
             agent, prompt, 'fix', path, f'pr-{pr.number}-fix-r{latest["round"]}', where=where,
-            base_check=True, instructions=True)
+            base_check=True, instructions=True, **({'visual': visual} if visual else {}))
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where)
+
+    def _pr_visual(self, pr, issue):
+        """``(Reference, step)`` of the visual reference of PR ``pr`` for its fixes (#1061), or
+        None without one: the record of its marker (``visual.MARKER_FIELD``), read in the commit
+        it names, whatever the overlay says now. A PR without the record whose issue has the
+        section "Viste visive" while ``[visual_references]`` is on (opened before #1061), or
+        with a record not valid, gets none, with a line in the log: no base is rebuilt from the
+        base branch of now. Raises VisualError when the recorded index or images cannot be
+        used."""
+        recorded = pr.meta.get(VISUAL_FIELD)
+        if recorded is None:
+            if self.cfg.visual_references.enabled and has_section(issue.get('body')):
+                self.log(f'  PR #{pr.number} records no visual reference (opened before '
+                         '#1061): the fix runs without it')
+            return None
+        if not valid_record(recorded):
+            self.log(f'  PR #{pr.number}: the visual reference of its marker is not valid: '
+                     'the fix runs without it')
+            return None
+        return resolve(self.ws.commit_entry, self.ws.commit_blob, recorded), VISUAL_FIX
 
     def _fix_operator_values(self, issue, pr, requests=(), answered=()):
         """The decisions of the operator on the issue and the comments of trusted users since
@@ -2500,6 +2592,12 @@ class ActionsMixin:
         findings = (open_findings(pr.reviews, pr.closures) if lb.changes in pr.labels else [])
         round_no = last_round(pr.reviews)
         issue, _ = self._issue_context(pr.issue)
+        try:
+            visual = self._pr_visual(pr, issue)
+        except VisualError as exc:
+            return self._escalate(pr.number, TEXTS.texts(cfg.language)('visual_invalid',
+                                                                       problem=exc),
+                                  remove=remove, cls='configuration')
         name = f'pr-{pr.number}'
         path = self.ws.existing_branch(name, pr.head_ref)
         if self.ws.head(path) != pr.head_sha:
@@ -2535,7 +2633,8 @@ class ActionsMixin:
                                                          pr.answered_requests))
         where = self._fix_where(pr.number, round_no)
         turn = self._write_turn(agent, prompt, 'fix', path, f'pr-{pr.number}-fix-request',
-                                where=where, base_check=True, instructions=True)
+                                where=where, base_check=True, instructions=True,
+                                **({'visual': visual} if visual else {}))
         self._publish_fix(pr, agent, name, path, turn, since=start, round_no=round_no,
                           remove=remove, extra={'requests': requests, 'from': pr.head_sha},
                           merged=merged, conclave=decision, where=where)

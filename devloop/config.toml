@@ -286,6 +286,15 @@ interval = 15
 # [direction]
 # issue = 123
 
+# The reference images of the views (issue #1061): the directory of the images and the JSON
+# index of the views, both relative to the root of the repository, read in the commit the branch
+# of the implementation starts from. An issue lists the ids of the views it touches in a section
+# "Viste visive"; the implementer and the fixer get their images. Off without the table; both
+# keys go together. Which project uses it is the operator's choice (local overlay only).
+# [visual_references]
+# directory = "design/reference"
+# index = "design/reference/index.json"
+
 # The reader user of to-operator/ of the mailbox between the roles (issue #955, ADR 0013, point
 # 8): besides root, this system user reads and archives its messages with ops/host/mailbox.sh
 # (list, show, done), and nothing else. setup-supervisor.sh publishes it in the mailbox and gives

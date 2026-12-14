@@ -388,6 +388,15 @@ ends with a hidden marker that records the issue, implementer and reviewer: text
 above it, but the marker must stay the last line. With `attempt_identity` on (#384) it also
 records the [attempt](#attempt-identity) of the PR, which the journal must confirm.
 
+Since #1061 the marker of a PR whose issue declares views in its section "Viste visive", with
+`[visual_references]` on, also records `visual`, `{base, directory, index, views}`: the commit
+the branch of the first turn of the implementation started from, the paths of the table at that
+moment and the ids of the issue, kept in `<state_dir>/visual-references.json` for the retries
+before the PR (written before the first turn, which does not start when the write fails) and
+removed from there once the PR is opened. Its
+fixes read the [visual references](reference.md#visual-references) there, whatever the overlay
+and the branch say later; a PR without it gets none.
+
 Since P12-1 of [ADR 0012](../adr/0012-scelta-degli-agent-per-ruolo.md#38-il-piano) the marker of
 a new PR also records `implementer_choice`, `{source, scope}`: how the implementer was chosen at
 the takeover (`source`: `command` or `label` for the [`agent-choice` record](#agent-choice-records)

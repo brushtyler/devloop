@@ -291,6 +291,21 @@ class DirectionPolicy:
 
 
 @dataclass(frozen=True)
+class VisualReferences:
+    """``[visual_references]`` (#1061), of the overlay: the reference images of the views of
+    the project, for the implementer and the fixer. ``directory``, the directory of the images,
+    and ``index``, the JSON index of the views, both relative to the root of the repository and
+    read in its base commit (``devloop/visual.py``). Off (both '') without the table, the
+    default."""
+    directory: str = ''
+    index: str = ''
+
+    @property
+    def enabled(self):
+        return bool(self.directory)
+
+
+@dataclass(frozen=True)
 class MailboxPolicy:
     """``[mailbox]`` (#955, ADR 0013, point 8): ``operator_reader``, the system user that, besides
     root, reads and archives (``done``) the messages of ``to-operator/`` of the mailbox between
@@ -981,6 +996,9 @@ class Config:
     report: ReportPolicy = field(default_factory=ReportPolicy)
     # The operator's direction (#604).
     direction: DirectionPolicy = field(default_factory=DirectionPolicy)
+    # The reference images of the views for the implementer and the fixer (#1061), of the
+    # overlay; off by default.
+    visual_references: VisualReferences = field(default_factory=VisualReferences)
     # The reader user of to-operator/ of the mailbox (#955), of the overlay.
     mailbox: MailboxPolicy = field(default_factory=MailboxPolicy)
     # The channel of the notices to the operator outside GitHub (#593), of the overlay.
@@ -1554,6 +1572,37 @@ def parse_direction(table):
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ConfigError('direction.issue: expected the number of an issue')
     return DirectionPolicy(issue=value)
+
+
+def repository_path(value):
+    """Whether ``value`` is a path relative to the root of a repository, in the form git
+    names it: not empty, not absolute, without backslashes, empty, ``.`` or ``..``
+    components."""
+    return (isinstance(value, str) and bool(value) and not value.startswith('/')
+            and '\\' not in value and '\0' not in value
+            and all(part not in ('', '.', '..') for part in value.split('/')))
+
+
+def parse_visual_references(table):
+    """``[visual_references]`` (#1061): ``directory`` and ``index``, both required, each a
+    path relative to the root of the repository (``repository_path``). Without the table the
+    reference is off; an incomplete one is refused."""
+    if not isinstance(table, dict):
+        raise ConfigError('visual_references: expected a table')
+    unknown = set(table) - {'directory', 'index'}
+    if unknown:
+        raise ConfigError(f'visual_references: unknown keys {sorted(unknown)}')
+    values = {}
+    for key in ('directory', 'index'):
+        if key not in table:
+            raise ConfigError(f'visual_references.{key}: missing; the table needs both '
+                              'directory and index (leave the whole table out to turn the '
+                              'visual reference off)')
+        if not repository_path(table[key]):
+            raise ConfigError(f'visual_references.{key}: expected a path relative to the root '
+                              'of the repository, without empty, "." or ".." components')
+        values[key] = table[key]
+    return VisualReferences(**values)
 
 
 # The name of a system user, as useradd accepts it by default (NAME_REGEX of adduser.conf).
@@ -2698,6 +2747,8 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         run=parse_run(data.get('run', {})),
         report=report,
         direction=parse_direction(data.get('direction', {})),
+        visual_references=(parse_visual_references(data['visual_references'])
+                           if 'visual_references' in data else VisualReferences()),
         mailbox=parse_mailbox(data.get('mailbox', {})),
         notify=parse_notify(data.get('notify', {})),
         operator_mentions=parse_operator_mentions(data),
@@ -2821,6 +2872,7 @@ OVERLAY_KEYS = {
     'run': dict.fromkeys(('alert_issue', 'rest_dir', 'rest_wake_timeout')),
     'report': dict.fromkeys(('issue', 'interval')),
     'direction': {'issue': None},
+    'visual_references': dict.fromkeys(('directory', 'index')),
     'mailbox': {'operator_reader': None},
     'notify': dict.fromkeys(('backend', 'chat_id', 'token_file', 'interval', 'mailbox',
                              *_QUEUE_THRESHOLDS, 'escalation_hours', 'host_step_hours')),
