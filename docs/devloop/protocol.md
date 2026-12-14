@@ -1197,8 +1197,9 @@ document, one the fragments of the group name, marks as
 [verifiable](reference.md#verifiable-rules) on the base branch. devloop records any other among the non-blocking findings, with
 `ungrounded_rule: true`, the `note` of the record names it, and the published review marks it
 *(blocking without a verifiable rule of the group cited: recorded as non-blocking)*: it opens no
-finding and does not send the PR to the fix. A finding with `security: true` stays blocking, as
-for the evidence. devloop then enforces consistency:
+finding and does not send the PR to the fix. So is a finding of the item with `security: true`,
+unlike one without evidence: a defect of security goes under the other items. devloop then
+enforces consistency:
 
 - `approve` with a blocking finding, or with one of the reviewer's own earlier findings
   unresolved, becomes `request_changes` (another owner's open finding does not change it: the

@@ -591,7 +591,8 @@ def format_group_review(groups):
             'rules of the group, of a rule not marked verifiable or without those citations, is '
             'a non-blocking finding. devloop records as non-blocking a blocking finding of this '
             'item without a file or a line, or whose citation it does not find in a rule marked '
-            'verifiable of a document of the group as the base branch has it.')
+            'verifiable of a document of the group as the base branch has it, also one with '
+            '`security: true`: report a defect of security under the items above, not here.')
     return '\n'.join(items)
 
 

@@ -61,6 +61,21 @@ Not a rule.
 Verifica: test
 ```
 """
+# A document whose only marked rule is in an example fenced in a nested list item (#1076, R1-2
+# of round 1), four columns from the margin: no rule.
+NESTED = """# Web
+
+- Examples:
+  - Rule format:
+
+    ```markdown
+    Every button has a label that a screen reader reads.
+    Verifica: test
+    ```
+
+- Real rule.
+  Verifica: test
+"""
 CITED = ('apps/web/a.ts:12 adds `<button></button>`, with no label. '
          'Citation: apps/web/STYLE.md "Every button has a label that a screen reader reads."')
 
@@ -303,6 +318,22 @@ class NamedPathsTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(conditional.named_paths('', body), ['apps/web/a.ts'])
 
+    def test_a_fence_in_a_list_item_counts_from_its_content(self):
+        # #1076, R1-2 of round 1: a fence opens and closes up to three columns past the content
+        # of the item it is in, also four or more from the margin, and its block ends with the
+        # item.
+        for body in ('- a\n  - b\n\n    ```\n    `apps/web/a.ts`\n    ```\n',
+                     '1. a\n\n   ~~~~\n   `apps/web/a.ts`\n   ~~~~\n',
+                     '- a\n  - b\n    ```\n    `apps/web/a.ts`\n      ```\n'):
+            with self.subTest(body=body):
+                self.assertEqual(conditional.named_paths('', body), [])
+        self.assertEqual(conditional.named_paths(
+            '', '- a\n  - b\n\n    ```\n    `apps/web/a.ts`\n    ```\n\n  `apps/web/b.ts`\n'),
+            ['apps/web/b.ts'])
+        # A line indented less than the content of the item ends the item and the block.
+        self.assertEqual(conditional.named_paths('', '- a\n  ```\n  `x.md`\nafter `y.md`\n'),
+                         ['y.md'])
+
     def test_the_condition_names_the_path(self):
         groups = config.parse_conditional([FRONT, dict(API, paths=['apps/api/**'])])
         self.assertEqual(conditional.select(groups, 'Touch `apps/web/` and `apps/web/a.ts`.',
@@ -392,6 +423,17 @@ class VerifiableRulesTests(unittest.TestCase):
         self.assertEqual(conditional.verifiable_rules('Rule.\nVerifica:\n'), [])
         self.assertEqual(conditional.verifiable_rules(None), [])
 
+    def test_an_example_fenced_in_a_list_item_marks_nothing(self):
+        # R1-2 of round 1: the fence is four columns from the margin, but at the column of the
+        # content of the nested item: a code block of that item.
+        self.assertEqual(conditional.verifiable_rules(NESTED), ['Real rule.'])
+        # The block ends with its item: the rule after it counts.
+        self.assertEqual(conditional.verifiable_rules(
+            '- Example:\n  ```\n  Not a rule.\n  Verifica: test\nA rule.\nVerifica: test\n'),
+            ['A rule.'])
+        # A code block between the rule and the mark ends the rule, as a blank line does.
+        self.assertEqual(conditional.verifiable_rules('Rule.\n```\nx\n```\nVerifica: test\n'), [])
+
     def test_the_documents_of_a_group(self):
         group = config.parse_conditional([dict(WEB, instructions=[
             '`docs/web.md`', 'the section "UI" of `AGENTS.md`', '[the style](docs/web.md)',
@@ -401,6 +443,15 @@ class VerifiableRulesTests(unittest.TestCase):
     def test_the_group_of_a_finding(self):
         self.assertEqual(conditional.group_of('Group web: no label', ['api', 'web']), 'web')
         self.assertIsNone(conditional.group_of('No label (group web)', ['web']))
+
+    def test_the_longest_name_wins(self):
+        # R1-3 of round 1: a name may hold a colon, so ``Group web:`` starts the title of a
+        # finding of ``web:a11y`` too.
+        for names in (['web', 'web:a11y'], ['web:a11y', 'web']):
+            with self.subTest(names=names):
+                self.assertEqual(conditional.group_of('Group web:a11y: no label', names),
+                                 'web:a11y')
+                self.assertEqual(conditional.group_of('Group web: no label', names), 'web')
 
 
 class DocsTests(unittest.TestCase):
@@ -923,11 +974,11 @@ class PRTests(unittest.TestCase):
         self.assertEqual(two.count('The rules of the group `'), 2)
         self.assertIn('Start the title of every finding of this item with `Group api:`', two)
 
-    def verdict(self, *blocking, base_texts=None):
+    def verdict(self, *blocking, base_texts=None, groups=(FRONT,)):
         """The review record of a reviewer that asks for changes with ``blocking`` on a PR
-        whose diff activates the group ``front``, whose document on the base branch is
-        ``STYLE`` (or ``base_texts``)."""
-        d = self.make(with_groups(CFG, FRONT), raw_review('request_changes', list(blocking)),
+        whose diff activates the group ``front`` (or ``groups``), whose document on the base
+        branch is ``STYLE`` (or ``base_texts``)."""
+        d = self.make(with_groups(CFG, *groups), raw_review('request_changes', list(blocking)),
                       files=('apps/web/a.ts',))
         self.ws.base_texts = {'apps/web/STYLE.md': STYLE} if base_texts is None else base_texts
         p = pr(labels=['agent:review'])
@@ -982,12 +1033,57 @@ class PRTests(unittest.TestCase):
         self.assertEqual(record['blocking_findings'], [])
 
     def test_only_the_findings_of_a_group_need_the_rule(self):
-        # A blocking finding of another item, and one of security, are as before.
+        # A blocking finding of another item, also one of security, is as before.
         record = self.verdict(finding('A bug', evidence='input 1 fails'),
-                              finding('Group front: token in the page', file='apps/web/a.ts',
-                                      line=3, security=True, evidence='the token is printed'))
+                              finding('Token in the page', file='apps/web/a.ts', line=3,
+                                      security=True, evidence=''))
         self.assertEqual(len(record['blocking_findings']), 2)
         self.assertEqual(record['non_blocking_findings'], [])
+
+    def test_a_finding_of_a_group_of_security_needs_the_rule_too(self):
+        # R1-1 of round 1: the operator's decision on #1076 makes a violation of the rules of
+        # a group blocking only with both conditions; ``security`` does not exempt it.
+        uncited = finding('Group front: convention flagged as security', file='apps/web/a.ts',
+                          line=12, security=True,
+                          evidence='The change violates an unmarked convention.')
+        record = self.verdict(uncited)
+        self.assertEqual(record['blocking_findings'], [])
+        (demoted,) = record['non_blocking_findings']
+        self.assertTrue(demoted['ungrounded_rule'])
+        self.assertEqual(record['verdict'], 'unproven')
+        self.state = self.root / 'cited'
+        record = self.verdict(dict(uncited, evidence=CITED))
+        self.assertEqual(len(record['blocking_findings']), 1)
+        self.assertEqual(record['verdict'], 'request_changes')
+
+    def test_a_rule_of_an_example_fenced_in_a_list_item_is_not_blocking(self):
+        # R1-2 of round 1: the text of the example, cited, is no verifiable rule.
+        record = self.verdict(finding('Group front: button without a label',
+                                      file='apps/web/a.ts', line=12, evidence=CITED),
+                              base_texts={'apps/web/STYLE.md': NESTED})
+        self.assertEqual(record['blocking_findings'], [])
+        self.assertTrue(record['non_blocking_findings'][0]['ungrounded_rule'])
+        self.assertEqual(record['verdict'], 'unproven')
+
+    def test_a_finding_belongs_to_the_group_of_the_longest_name(self):
+        # R1-3 of round 1: with ``web`` and ``web:a11y`` active, in this order, the finding of
+        # ``web:a11y`` that cites a rule of its own document stays blocking, and one of ``web``
+        # that cites it does not.
+        web = {'name': 'web', 'instructions': ['`apps/web/OTHER.md`'], 'paths': ['apps/web/**']}
+        a11y = {'name': 'web:a11y', 'instructions': ['`apps/web/STYLE.md`'],
+                'paths': ['apps/web/**']}
+        texts = {'apps/web/STYLE.md': STYLE, 'apps/web/OTHER.md': '# Other\n'}
+        record = self.verdict(finding('Group web:a11y: missing label', file='apps/web/a.ts',
+                                      line=12, evidence=CITED),
+                              base_texts=texts, groups=(web, a11y))
+        self.assertEqual([f['title'] for f in record['blocking_findings']],
+                         ['Group web:a11y: missing label'])
+        self.assertEqual(record['verdict'], 'request_changes')
+        self.state = self.root / 'web'
+        record = self.verdict(finding('Group web: missing label', file='apps/web/a.ts', line=12,
+                                      evidence=CITED), base_texts=texts, groups=(web, a11y))
+        self.assertEqual(record['blocking_findings'], [])
+        self.assertEqual(record['verdict'], 'unproven')
 
     def test_a_selection_not_written_starts_no_turn(self):
         # As for the issue (#1074, R1-1): the PR escalates with a retry of the step; after a

@@ -26,7 +26,7 @@ verdict machine-actionable:
 * a blocking finding of the rules of a group of conditional instructions active on the PR
   (#1076) names its file and line and cites a rule that a document of the group marks as
   verifiable; otherwise it is recorded as non-blocking (``ungrounded_rule``), as one without
-  evidence is.
+  evidence is, also when it is of security.
 
 Every blocking finding has an owner and an identity, ``round/reviewer/ID`` (``2/codex/R2-1``),
 recorded in the marker. Only its owner closes it, in a later review. A finding of the reviewer
@@ -305,9 +305,11 @@ def proven(finding):
 def _ungrounded(finding, groups):
     """Whether ``finding``, a blocking finding of a reviewer with its evidence, is one of the
     rules of a group of ``groups`` (``normalize_review``, #1076) that does not hold as blocking:
-    its title names the group (``group_of``) and ``grounded`` fails. A finding of security
-    stays blocking, as one without evidence does (#481)."""
-    if not groups or finding.get('security') is True:
+    its title names the group (``group_of``) and ``grounded`` fails. Also one of security: the
+    operator's decision on #1076 makes a violation of the rules of a group blocking only with
+    the rule verifiable and cited; a defect of security goes under the other items, whose rules
+    are those of before (#481)."""
+    if not groups:
         return False
     name = group_of(finding.get('title'), groups)
     return name is not None and not grounded(finding, groups[name],
@@ -506,7 +508,7 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
     ``groups``: the verifiable rules of the groups of conditional instructions active on the PR
     (#1076), ``{name: {path: [rule, ...]}}`` as ``conditional.verifiable_rules`` reads them in
     the documents of each group on the base branch. A blocking finding of the reviewer whose
-    title names one of them (``conditional.GROUP_TITLE``), and not of security, stays blocking
+    title names one of them (``conditional.GROUP_TITLE``), even one of security, stays blocking
     only when it names its file and line and its ``evidence`` cites one of those rules
     (``conditional.grounded``); otherwise it is recorded among the non-blocking ones with
     ``ungrounded_rule``, the note says so, and a ``request_changes`` left with nothing to fix

@@ -805,9 +805,13 @@ Like any other blocking finding it states the evidence of the defect in the diff
 violation of the rules of a group is a non-blocking finding: devloop records as non-blocking a
 blocking finding of the item without the file or the line, without the citation, or whose text
 it does not find in a verifiable rule of the cited document as the base branch has it (never as
-the PR has it), and the note of the review says so. A finding with `security: true` stays
-blocking, as for the evidence. A finding whose title does not start with `Group <name>:` of an
-active group follows the ordinary rules.
+the PR has it), and the note of the review says so. The same holds for a finding of the item
+with `security: true`, unlike a finding without evidence (#481): the decision makes a violation
+of the rules of a group blocking only on both conditions, and the item asks the reviewer to
+report a defect of security under the other items. A finding whose title does not start with
+`Group <name>:` of an active group follows the ordinary rules; when the names of two active
+groups start the same way (`web` and `web:a11y`), the title belongs to the longest name it
+starts with.
 
 ##### Verifiable rules
 
@@ -824,8 +828,11 @@ is verifiable when a line of its own right below its text says how it is verifie
 
 The rule is the text of the lines right above the mark, back to a blank line, a heading or the
 line that opens the list item they are in, without the list marker and with the whitespace
-collapsed; a citation quotes it, whole or in part. A mark with nothing above it, one in a fenced
-code block, and a rule without the mark below make no verifiable rule. The whole document
+collapsed; a citation quotes it, whole or in part. A mark with nothing above it, one in a code
+block, fenced or indented, and a rule without the mark below make no verifiable rule; a code
+block between a rule and its mark ends the rule, as a blank line does. In a list item a fence
+counts from the column of the content of the item, as in CommonMark, so an example fenced in a
+nested item is a code block even four columns or more from the margin. The whole document
 counts, also when a fragment names only one of its sections.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the

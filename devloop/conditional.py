@@ -95,30 +95,46 @@ def _target(match):
 
 
 def _prose(body):
-    """The lines of ``body`` outside its code blocks, fenced or indented (CommonMark): a line
-    indented four columns more than the content of the list item it is in, or four outside a
-    list, that does not continue a paragraph: at the start, after a blank line, a heading, a
-    thematic break, a fence or another line of the block. A list item ends at a line, after a
-    blank one, indented less than its content, and at a heading, a thematic break or a fence
+    """The lines of ``body`` outside its code blocks, fenced or indented (CommonMark), as
+    ``_lines`` tells them apart."""
+    return (line for line, prose in _lines(body) if prose)
+
+
+def _lines(body):
+    """Each line of ``body`` with whether it is prose, outside its code blocks, fenced or
+    indented (CommonMark); a blank line is not. A line is indented code when it is indented
+    four columns more than the content of the list item it is in, or four outside a list, and
+    does not continue a paragraph: at the start, after a blank line, a heading, a thematic
+    break, a fence or another line of the block. A fence opens and closes up to three columns
+    past the content of the list item it is in (#1076), and its block ends with the item: at a
+    line, not blank, indented less than that content. A list item ends at a line, after a blank
+    one, indented less than its content, and at a heading, a thematic break or a fence
     indented less than its content."""
-    fence, blank, paragraph, items = None, True, False, []
+    fence, column, blank, paragraph, items = None, 0, True, False, []
     for line in body.splitlines():
-        fenced = _FENCE.match(line)
-        if fence is not None:
-            if _closes(fenced, fence):
+        expanded = line.expandtabs(4)
+        content = expanded.lstrip(' ')
+        indent = len(expanded) - len(content)
+        if fence is not None and not (line.strip() and indent < column):
+            if _closes(_FENCE.match(expanded[column:]), fence):
                 fence, blank = None, True
+            yield line, False
             continue
+        if fence is not None:
+            fence, blank = None, True
         if not line.strip():
             blank, paragraph = True, False
+            yield line, False
             continue
         while blank and items and not _indented_code(line, items[-1]):
             items.pop()
         blank, inner = False, (items[-1] if items else 0) + 4
         if not paragraph and _indented_code(line, inner):
+            yield line, False
             continue
-        expanded = line.expandtabs(4)
-        content = expanded.lstrip(' ')
-        indent = len(expanded) - len(content)
+        # The content of the list item the line is in: a fence counts from there.
+        container = max([c for c in items if c <= indent], default=0)
+        fenced = _FENCE.match(expanded[container:])
         # A setext underline is never lazy: in a list item it takes the column of its content.
         underline = paragraph and indent >= (items[-1] if items else 0)
         block = indent < inner and bool(_opens(fenced) or _block(content, underline))
@@ -126,7 +142,8 @@ def _prose(body):
             while items and items[-1] > indent:
                 items.pop()
         if _opens(fenced):
-            fence, paragraph = _opens(fenced), False
+            fence, column, paragraph = _opens(fenced), container, False
+            yield line, False
             continue
         item = None if block else _ITEM.match(expanded)
         if item:
@@ -136,7 +153,7 @@ def _prose(body):
             items.append(len(item.group(1)) + (spaces if spaces <= 4 else 1))
             block = _block(expanded[item.end():], False)
         paragraph = not block
-        yield line
+        yield line, True
 
 
 def _block(content, paragraph):
@@ -297,19 +314,12 @@ def verifiable_rules(text):
     """The rules ``text``, a Markdown document, marks as verifiable (#1076), each with its
     whitespace collapsed and without its list marker: the lines right above a line ``Verifica:
     <how>`` (``_VERIFY``), back to a blank line, a heading or the line that opens the list item
-    they are in. A line in a fenced code block neither marks nor is a rule."""
-    rules, lines, fence = [], [], None
-    for line in (text or '').splitlines():
-        fenced = _FENCE.match(line)
-        if fence is not None:
-            if _closes(fenced, fence):
-                fence = None
-            continue
-        if _opens(fenced):
-            fence, lines = _opens(fenced), []
-            continue
+    they are in. A line in a code block, fenced or indented, also in a list item (``_lines``),
+    neither marks nor is a rule, and ends the rule above it, as a blank line does."""
+    rules, lines = [], []
+    for line, prose in _lines(text or ''):
         expanded = line.expandtabs(4)
-        content = expanded.strip()
+        content = expanded.strip() if prose else ''
         if not content or _ATX.fullmatch(content):
             lines = []
         elif _VERIFY.fullmatch(content):
@@ -327,11 +337,12 @@ GROUP_TITLE = 'Group {name}:'
 
 
 def group_of(title, names):
-    """The name among ``names`` whose prefix (``GROUP_TITLE``) starts ``title``, or None."""
-    for name in names:
-        if (title or '').strip().startswith(GROUP_TITLE.format(name=name)):
-            return name
-    return None
+    """The name among ``names`` whose prefix (``GROUP_TITLE``) starts ``title``, or None. A
+    name may hold a colon, so the prefix of one can start that of another (``web`` and
+    ``web:a11y``): the longest prefix that starts ``title`` wins."""
+    title = (title or '').strip()
+    found = [name for name in names if title.startswith(GROUP_TITLE.format(name=name))]
+    return max(found, key=len, default=None)
 
 
 def grounded(finding, rules, citation):
