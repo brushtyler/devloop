@@ -1843,6 +1843,10 @@ class ActionsMixin:
         if self.ws.head(path) != pr.head_sha:
             self.log('  head moved since the snapshot; retrying next tick')
             return
+        # #1075: the groups of conditional instructions of the issue and those the PR added.
+        conditional = self._pr_conditional(pr, issue, path, 'review', [cfg.labels.review])
+        if conditional is None:
+            return
         # The tests the integrity check took as renamed in place (#857): each review record of
         # the round names them, so that a reviewer can look at them.
         renamed = self._integrity_renames(receipt)
@@ -1868,7 +1872,8 @@ class ActionsMixin:
         decision, _, resolution = self._resolution_for(pr.issue, issue, pr, pr.head_sha)
         # Blind to the author (#389): no implementer key, no attribution header, no marker. The
         # key stays in the PR's marker and in the ledger, for the selection of the reviewers.
-        prompt = _template('review', **prompt_values(cfg), repo=cfg.repo, base_branch=cfg.base_branch,
+        prompt = _template('review', **prompt_values(cfg, conditional), repo=cfg.repo,
+                           base_branch=cfg.base_branch,
                            pr_number=pr.number, round=round_no, max_rounds=max_rounds,
                            ci=ci, ci_summary=ci_summary, test_cmd=cfg.test_cmd,
                            issue_number=pr.issue, issue_title=issue['title'],
@@ -2302,6 +2307,10 @@ class ActionsMixin:
             self.log('  branch changed after the review; sending it back to review')
             self.gh.edit_labels(pr.number, add=[lb.review], remove=[lb.changes])
             return
+        # #1075: the groups of conditional instructions of the issue and those the PR added.
+        conditional = self._pr_conditional(pr, issue, path, 'fix', [lb.changes])
+        if conditional is None:
+            return
         # The resolution of a unanimous conclave, bound to the head the fix starts from (#142).
         decision, _, resolution = self._resolution_for(pr.issue, issue, pr, head)
         start, merged = self._align_fix(pr, agent, path, remove=[lb.changes])
@@ -2311,7 +2320,8 @@ class ActionsMixin:
 
         def prompt(attempt):
             # The documents mapped to the diff each attempt starts from (#203).
-            return _template('fix', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
+            return _template('fix', **prompt_values(cfg, conditional), repo=cfg.repo,
+                             pr_number=pr.number,
                              pr_title=pr.title, issue_number=pr.issue,
                              issue_title=issue['title'], issue_body=issue.get('body') or '',
                              findings=_format_findings(findings,
@@ -2335,6 +2345,18 @@ class ActionsMixin:
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where)
+
+    def _pr_conditional(self, pr, issue, path, step, remove):
+        """The fragments of the conditional instructions of the turn of ``step`` on ``pr``
+        (``_pr_conditional_instructions``, #1075), or None when they cannot be written in
+        ``state_dir``: then no turn starts, and the PR escalates, without the labels
+        ``remove``, with a retry of ``step``."""
+        try:
+            return self._pr_conditional_instructions(pr, issue, path, step)
+        except ConditionalUnsaved:
+            self._escalate(pr.number, TEXTS.texts(self.cfg.language)('conditional_unsaved'),
+                           remove=remove, retry=self._retry_payload(step, pr))
+            return None
 
     def _pr_visual(self, pr, issue):
         """``(Reference, step)`` of the visual reference of PR ``pr`` for its fixes (#1061), or
@@ -2741,6 +2763,10 @@ class ActionsMixin:
         if self.ws.head(path) != pr.head_sha:
             self.log('  head moved since the snapshot; retrying next tick')
             return
+        # #1075: the groups of conditional instructions of the issue and those the PR added.
+        conditional = self._pr_conditional(pr, issue, path, 'fix', remove)
+        if conditional is None:
+            return
         decision, _, resolution = self._resolution_for(pr.issue, issue, pr, pr.head_sha)
         start, merged = self._align_fix(pr, agent, path, remove=remove)
         if start is None:
@@ -2750,7 +2776,8 @@ class ActionsMixin:
         logs = self._cited_logs(requests)
 
         def prompt(attempt):
-            return _template('fix', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
+            return _template('fix', **prompt_values(cfg, conditional), repo=cfg.repo,
+                             pr_number=pr.number,
                              pr_title=pr.title, issue_number=pr.issue,
                              issue_title=issue['title'], issue_body=issue.get('body') or '',
                              findings=_format_findings(findings,
@@ -2845,6 +2872,11 @@ class ActionsMixin:
         if self.ws.head(path) != pr.head_sha:
             self.log('  head moved since the snapshot; retrying next tick')
             return
+        # #1075: the groups of conditional instructions of the issue and those the PR added,
+        # on the diff of the PR before the merge.
+        conditional = self._pr_conditional(pr, issue, path, 'sync', remove)
+        if conditional is None:
+            return
         # Git wants a committer even to start the merge: the implementer's, as for the commit.
         files = self.ws.start_merge(path, author=self._git_auth(agent.key, IMPLEMENT))
         if files is None:
@@ -2884,7 +2916,8 @@ class ActionsMixin:
                 return fail(t('sync_instructions',
                               files=', '.join(f'`{f}`' for f in instructed)),
                             cls='sync_sensitive')
-            prompt = _template('sync', **prompt_values(cfg), repo=cfg.repo, pr_number=pr.number,
+            prompt = _template('sync', **prompt_values(cfg, conditional), repo=cfg.repo,
+                               pr_number=pr.number,
                                issue_number=pr.issue,
                                issue_title=issue['title'], issue_body=issue.get('body') or '',
                                base_branch=cfg.base_branch, conflicts=listed,

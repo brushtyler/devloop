@@ -4,7 +4,9 @@
 issue meets one of their conditions: ``visual`` (the section "Viste visive"), ``labels`` or
 ``paths`` (globs of the paths the title and the body of the issue name). The selection is frozen
 at the first preflight of a request, or at its first implement when the preflight is off, and
-survives a restart.
+survives a restart. The turns on the PR, review, fix and sync (#1075), get the frozen groups and
+add, cumulatively, those that the diff of the PR or the labels of the issue and of the PR
+activate.
 """
 
 import dataclasses
@@ -20,7 +22,9 @@ from devloop.context import prompt_values
 from devloop.dispatcher import Dispatcher
 from devloop.markdown import read_marker
 from helpers import devloop_project
-from test_devloop import CFG, FakeRunner, FakeWS, implemented
+from helpers.devloop_fakes import FakeGH
+from test_devloop import (CFG, FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
+                          raw_review)
 from test_devloop_preflight import PCFG, READY, IssueGH, checked
 
 WEB = {'name': 'web', 'instructions': ['`docs/web.md`', 'the section "UI" of `AGENTS.md`'],
@@ -31,6 +35,14 @@ VISUAL_BODY = 'Do the thing.\n\n## Viste visive\n\n- home\n'
 # The sentences of the instructions of this repository's project file, in the two prompts.
 BASE_IMPLEMENT = 'Read `AGENTS.md` and the README section "Developing devloop" before changing'
 BASE_PREFLIGHT = 'Read `AGENTS.md`, the README section "Developing devloop" and the code'
+# And in the prompts of the turns on the PR (#1075): ``instructions`` in the review,
+# ``fix_instructions`` in the fix and the sync.
+BASE_REVIEW = 'Read `AGENTS.md` and the README section "Developing devloop".'
+BASE_FIX = 'Read `AGENTS.md` before changing anything.'
+FRONT_REVIEW = ('Read `AGENTS.md`, the README section "Developing devloop" and '
+                '`apps/web/STYLE.md`.')
+FRONT_FIX = 'Read `AGENTS.md` and `apps/web/STYLE.md` before changing anything.'
+SYNCED = {'status': 'completed', 'summary': 'Kept both sides.', 'blocked_reason': ''}
 
 
 def with_groups(cfg, *groups):
@@ -315,7 +327,34 @@ class SelectionTests(unittest.TestCase):
         values = prompt_values(CFG, ('`docs/web.md`', '`AGENTS.md`'))
         self.assertEqual(values['instructions'], '`AGENTS.md`, the README section "Developing '
                                                  'devloop" and `docs/web.md`')
+        # #1075: and after those of the fix and the sync.
+        self.assertEqual(values['fix_instructions'], '`AGENTS.md` and `docs/web.md`')
         self.assertEqual(prompt_values(CFG, ()), prompt_values(CFG))
+
+    def test_extend_adds_the_groups_the_diff_and_the_labels_activate(self):
+        # #1075: among the frozen definitions, cumulatively; an active group stays as it is.
+        frozen = conditional.freeze(config.parse_conditional([WEB, API, FRONT]), VISUAL_BODY,
+                                    (), 'preflight')
+        self.assertIs(conditional.extend(frozen, ['apps/api/x.py'], {'bug'}), frozen)
+        grown = conditional.extend(frozen, ['apps/web/a.ts', 'x.py', 'apps/web/b/c.css'],
+                                   {'area:api'})
+        self.assertEqual(grown['active'], frozen['active'])
+        self.assertEqual(grown['added'], [
+            {'name': 'api', 'conditions': ['label area:api']},
+            {'name': 'front', 'conditions': ['path apps/web/a.ts', 'path apps/web/b/c.css']}])
+        self.assertIs(conditional.extend(grown, ['apps/web/d.ts'], {'area:api'}), grown)
+        self.assertTrue(conditional.valid(grown))
+        self.assertEqual(conditional.instructions(grown),
+                         ('`docs/web.md`', 'the section "UI" of `AGENTS.md`', '`docs/api.md`',
+                          '`apps/web/STYLE.md`'))
+        self.assertEqual(conditional.describe(grown),
+                         'web (visual); added on the PR: api (label area:api), front '
+                         '(path apps/web/a.ts, path apps/web/b/c.css)')
+        empty = conditional.freeze(config.parse_conditional([FRONT]), '', (), 'implement')
+        self.assertEqual(conditional.describe(conditional.extend(empty, ['apps/web/a'], ())),
+                         'none active; added on the PR: front (path apps/web/a)')
+        self.assertFalse(conditional.valid(dict(grown, added=[{'name': 'other',
+                                                               'conditions': ['x']}])))
 
 
 class SelectionsTests(unittest.TestCase):
@@ -354,6 +393,21 @@ class SelectionsTests(unittest.TestCase):
         store = conditional.Selections()
         self.assertTrue(store.put(7, 'r1', self.frozen))
         self.assertEqual(store.get(7, 'r1'), self.frozen)
+        self.assertTrue(store.put_pr(100, self.frozen))
+        self.assertEqual(store.get_pr(100), self.frozen)
+
+    def test_the_selection_of_a_pr_is_kept_apart_from_that_of_its_issue(self):
+        # #1075: in the same file, under a key of its own, without a request.
+        grown = dict(self.frozen, added=[{'name': 'web', 'conditions': ['path a']}])
+        self.assertTrue(conditional.Selections(self.state).put(7, 'r1', self.frozen))
+        self.assertTrue(conditional.Selections(self.state).put_pr(7, grown))
+        again = conditional.Selections(self.state)  # a new process
+        self.assertEqual(again.get(7, 'r1'), self.frozen)
+        self.assertEqual(again.get_pr(7), grown)
+        self.assertIsNone(again.get_pr(8))
+        with mock.patch.object(conditional.Selections, '_store', side_effect=OSError('full')):
+            self.assertFalse(again.put_pr(8, grown))
+        self.assertIsNone(again.get_pr(8))
 
 
 class DispatcherTests(unittest.TestCase):
@@ -603,6 +657,188 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(self.conditional_logs(),
                          ['  conditional instructions (frozen at the implement): front '
                           '(path apps/web/header.ts)'])
+
+
+class PullGH(FakeGH):
+    """Issue #7 of ``FakeGH``, with the body ``body`` and the labels ``issue_labels``."""
+    body = 'Do the thing.'
+    issue_labels = ()
+
+    def issue(self, number):
+        return dict(super().issue(number), body=self.body,
+                    labels=[{'name': name} for name in self.issue_labels])
+
+    def issue_history(self, number):
+        return dict(super().issue_history(number), body=self.body)
+
+
+class PRTests(unittest.TestCase):
+    """The review, the fix, the requested fix and the sync of PR #100 of issue #7 (#1075). Each
+    turn runs in a new process of devloop on the same ``state_dir``, as after a restart."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state, self.runs, self.logs = self.root / 'state', 0, []
+
+    def make(self, cfg, *outputs, files=('x.py',), issue_labels=(), body='Do the thing.'):
+        self.gh, self.ws = PullGH(), FakeWS(files=files)
+        self.gh.issue_labels, self.gh.body = issue_labels, body
+        self.runner = FakeRunner(*outputs)
+        return Dispatcher(cfg, self.gh, self.ws, self.runner, log=self.logs.append,
+                          conditional_selections=conditional.Selections(self.state))
+
+    def conditional_logs(self):
+        return [line for line in self.logs if 'conditional instructions' in line]
+
+    def kept(self):
+        return json.loads((self.state / conditional.Selections.FILE).read_text())
+
+    def review(self, cfg, files=('x.py',), labels=('agent:review',)):
+        d = self.make(cfg, raw_review(), files=files)
+        p = pr(labels=labels)
+        self.gh.labels[100] = set(p.labels)
+        d._do_review(p)
+        return self.runner.calls[-1][3] if self.runner.calls else None
+
+    def fix(self, cfg, files=('x.py',), requests=(), issue_labels=()):
+        d = self.make(cfg, fixed(), files=files, issue_labels=issue_labels)
+        p = pr(labels=['agent:changes'], reviews=[norm(raw_review('request_changes',
+                                                                  [finding()]))])
+        p.fix_requests = list(requests)
+        self.gh.labels[100] = set(p.labels)
+        d._do_fix(p)
+        return self.runner.calls[-1][3]
+
+    def sync(self, cfg, files=('x.py',)):
+        d = self.make(cfg, SYNCED, files=files)
+        p = pr(merge='conflict')
+        self.gh.labels[100] = set(p.labels)
+        d._do_sync(p)
+        return self.runner.calls[-1][3]
+
+    def turns(self, cfg, files):
+        """The prompts of a review, a fix, a requested fix and a sync of a PR whose diff has
+        ``files``, each on a ``state_dir`` of its own: a selection kept by an earlier turn
+        would hold."""
+        prompts = {}
+        for step, run in (('review', self.review), ('fix', self.fix),
+                          ('requested', lambda c, files: self.fix(c, files, requests=[
+                              {'comment': 1, 'by': 'brushtyler', 'request': 'Rinomina x.'}])),
+                          ('sync', self.sync)):
+            self.runs += 1
+            self.state = self.root / f'run{self.runs}'
+            prompts[step] = run(cfg, files)
+        return prompts
+
+    def test_without_the_table_the_prompts_are_those_of_today(self):
+        # Criterion 1: the sentences of the instructions are those of the project file alone,
+        # nothing is logged nor kept; a table whose groups the PR does not activate leaves the
+        # prompts the same bytes.
+        files = ('apps/api/x.py',)
+        today = self.turns(CFG, files)
+        self.assertIn(BASE_REVIEW, today['review'])
+        for step in ('fix', 'requested', 'sync'):
+            self.assertIn(BASE_FIX, today[step])
+        self.assertIn('Rinomina x.', today['requested'])
+        self.assertEqual(self.conditional_logs(), [])
+        self.assertFalse(any((self.root / f'run{n}' / conditional.Selections.FILE).exists()
+                             for n in range(1, self.runs + 1)))
+        self.assertEqual(self.turns(with_groups(CFG, FRONT, API), files), today)
+        self.assertEqual(self.conditional_logs(),
+                         ['  conditional instructions (frozen at the review): none active',
+                          '  conditional instructions (frozen at the fix): none active',
+                          '  conditional instructions (frozen at the fix): none active',
+                          '  conditional instructions (frozen at the sync): none active'])
+
+    def test_paths_give_the_group_to_a_pr_that_touches_the_directory_only(self):
+        # Criterion 2: a PR that touches only apps/api/ has no fragments, one that touches
+        # apps/web/ has them in the review, the fix, the requested fix and the sync.
+        cfg = with_groups(CFG, FRONT)
+        for prompt in self.turns(cfg, ('apps/api/x.py',)).values():
+            self.assertNotIn('STYLE.md', prompt)
+        web = self.turns(cfg, ('apps/api/x.py', 'apps/web/a.ts'))
+        self.assertIn(FRONT_REVIEW, web['review'])
+        for step in ('fix', 'requested', 'sync'):
+            self.assertIn(FRONT_FIX, web[step])
+        # Criterion 5: the log of each turn names the group, its condition, and that the PR
+        # added it.
+        self.assertEqual(self.conditional_logs()[-4:], [
+            '  conditional instructions (frozen at the review): none active; added on the PR: '
+            'front (path apps/web/a.ts)'] + [
+            '  conditional instructions (frozen at the fix): none active; added on the PR: '
+            'front (path apps/web/a.ts)'] * 2 + [
+            '  conditional instructions (frozen at the sync): none active; added on the PR: '
+            'front (path apps/web/a.ts)'])
+
+    def test_a_group_the_diff_activated_stays_after_a_fix_that_takes_its_paths_out(self):
+        # Criteria 3 and 4: each turn in a new process; the fix leaves no path of apps/web/ in
+        # the diff, and the group stays for the fix and the next review.
+        cfg = with_groups(CFG, FRONT)
+        self.assertIn(FRONT_REVIEW, self.review(cfg, files=('apps/web/a.ts',)))
+        self.assertEqual(self.kept()['pr-100']['selection']['added'],
+                         [{'name': 'front', 'conditions': ['path apps/web/a.ts']}])
+        self.assertIn(FRONT_FIX, self.fix(cfg, files=('apps/api/x.py',)))
+        self.assertIn(FRONT_REVIEW, self.review(cfg, files=('apps/api/x.py',)))
+        self.assertIn(FRONT_FIX, self.sync(cfg, files=('apps/api/x.py',)))
+        self.assertEqual(set(self.conditional_logs()[1:]), {
+            '  conditional instructions (frozen at the review): none active; added on the PR: '
+            'front (path apps/web/a.ts)'})
+        self.assertEqual(self.kept()['pr-100']['selection']['added'],
+                         [{'name': 'front', 'conditions': ['path apps/web/a.ts']}])
+
+    def test_the_groups_frozen_for_the_issue_reach_the_turns_on_the_pr(self):
+        # Behaviour 1: the groups frozen at the implement, with their definitions, whatever
+        # the table says later; criterion 5: the log tells the frozen from the added ones.
+        d = self.make(with_groups(CFG, WEB, FRONT), implemented(), raw_review(), fixed(),
+                      body=VISUAL_BODY, files=('apps/web/a.ts',))
+        d._do_implement(7)
+        d.cfg = with_groups(CFG, dict(WEB, instructions=['`docs/other.md`']))
+        d.conditional_selections = conditional.Selections(self.state)  # a new process
+        d.ws = FakeWS(files=('apps/web/a.ts',))  # the PR worktree, at the head of the PR
+        p = pr()
+        self.gh.labels[100] = set(p.labels)
+        d._do_review(p)
+        review = self.runner.calls[-1][3]
+        self.assertIn('Read `AGENTS.md`, the README section "Developing devloop", '
+                      '`docs/web.md`, the section "UI" of `AGENTS.md` and `apps/web/STYLE.md`.',
+                      review)
+        self.assertNotIn('docs/other.md', review)
+        self.assertEqual(self.conditional_logs(), [
+            '  conditional instructions (frozen at the implement): web (visual)',
+            '  conditional instructions (frozen at the implement): web (visual); added on the '
+            'PR: front (path apps/web/a.ts)'])
+
+    def test_the_labels_of_the_issue_and_of_the_pr_add_their_groups(self):
+        # A label the issue gets after the selection was frozen, or one the PR has.
+        cfg = with_groups(CFG, API)
+        self.assertNotIn('docs/api.md', self.review(cfg))
+        self.assertIn('Read `AGENTS.md` and `docs/api.md` before changing anything.',
+                      self.fix(cfg, issue_labels=('area:api',)))
+        self.state = self.root / 'pr-label'
+        self.assertIn('Developing devloop" and `docs/api.md`.',
+                      self.review(cfg, labels=('agent:review', 'area:api')))
+        self.assertEqual(self.conditional_logs(), [
+            '  conditional instructions (frozen at the review): none active'] + [
+            '  conditional instructions (frozen at the review): none active; added on the PR: '
+            'api (label area:api)'] * 2)
+
+    def test_a_selection_not_written_starts_no_turn(self):
+        # As for the issue (#1074, R1-1): the PR escalates with a retry of the step; after a
+        # restart, on a writable state_dir, the turn runs with the group.
+        cfg = with_groups(CFG, FRONT)
+        with mock.patch.object(conditional.Selections, '_store', side_effect=OSError('full')):
+            self.assertIsNone(self.review(cfg, files=('apps/web/a.ts',)))
+        self.assertFalse((self.state / conditional.Selections.FILE).exists())
+        self.assertIn('  the conditional instructions cannot be written in state_dir: no turn',
+                      self.logs)
+        escalation = self.gh.comments[-1][1]
+        self.assertIn('conditional-instructions.json', escalation)
+        notice = read_marker(escalation, 'notice')
+        self.assertEqual((notice['step'], notice['key']['step']), ('review', 'review'))
+        self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
+        self.assertIn(FRONT_REVIEW, self.review(cfg, files=('apps/web/a.ts',)))
 
 
 if __name__ == '__main__':

@@ -475,8 +475,9 @@ is not valid.
 Since #1074 the hash of the request also binds the groups of
 [conditional instructions](reference.md#conditional-instructions) the check got: they are frozen
 at the first check of a request, in `<state_dir>/conditional-instructions.json` and not in the
-marker, and the implementation of the same request gets the same groups. The record does not
-change: a new request takes a new selection.
+marker, and the implementation of the same request gets the same groups, as do the turns on its
+PR, which may add others (#1075). The record does not change: a new request takes a new
+selection.
 
 The dispatcher removes only a block that belongs to the check. The check owns
 `agent:needs-operator` only if it added the label when the label was absent: its record keeps the
