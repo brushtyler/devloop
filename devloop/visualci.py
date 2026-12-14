@@ -28,9 +28,9 @@ only (:func:`materialize`).
 What cannot be compared (no run, a run still in progress, an artifact missing, invalid or whose
 data does not decompress, a manifest of another commit, a view without a screenshot or with
 another viewport, references that cannot be read, an image that is not whole in its format,
-:func:`_image_problem`) never fails the review nor holds the PR: the reviewer compares what it
-can, and devloop adds to its review a non-blocking note (:func:`note`) that says what it
-skipped and why.
+:func:`_image_problem`, or that the CLI of the reviewer refuses once attached) never fails the
+review nor holds the PR: the reviewer compares what it can, and devloop adds to its review a
+non-blocking note (:func:`note`) that says what it skipped and why.
 """
 
 import io
@@ -251,12 +251,61 @@ _FORMATS = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.gif': 'GIF', '.web
 _PNG = b'\x89PNG\r\n\x1a\n'
 
 
+# The channels of each colour type of PNG, and the bit depths it admits.
+_PNG_COLOURS = {0: (1, (1, 2, 4, 8, 16)), 2: (3, (8, 16)), 3: (1, (1, 2, 4, 8)),
+                4: (2, (8, 16)), 6: (4, (8, 16))}
+# The seven passes of Adam7, an interlaced PNG: ``(x0, y0, dx, dy)``.
+_ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2),
+          (0, 1, 1, 2))
+# The most bytes the pixels of an image may take once decompressed: more is no screenshot.
+MAX_PIXELS = 512 * 1024 * 1024
+
+
+def _scanlines(header):
+    """The size of each scanline, its filter byte included, of the PNG of ``header``, the body
+    of its ``IHDR``, in the order of its data; None for a header no decoder reads."""
+    width, height, depth, colour, method, filtering, interlace = struct.unpack('>IIBBBBB',
+                                                                               header)
+    channels, depths = _PNG_COLOURS.get(colour, (0, ()))
+    if (0 in (width, height) or depth not in depths or method or filtering
+            or interlace not in (0, 1)):
+        return None
+    passes = _ADAM7 if interlace else ((0, 0, 1, 1),)
+    sizes = []
+    for x0, y0, dx, dy in passes:
+        columns = (width - x0 + dx - 1) // dx if width > x0 else 0
+        rows = (height - y0 + dy - 1) // dy if height > y0 else 0
+        if columns and rows:
+            sizes.append((rows, 1 + (columns * channels * depth + 7) // 8))
+    if sum(rows * size for rows, size in sizes) > MAX_PIXELS:
+        return None
+    return (size for rows, size in sizes for _ in range(rows))
+
+
 def _png(data):
     """Whether ``data`` is a whole PNG: its signature, its chunks each with its CRC, ``IHDR``
-    first with a size, ``IDAT`` whose zlib stream decompresses to its end, ``IEND`` last."""
+    first with a size, a bit depth and a colour type a decoder reads, ``PLTE`` before the
+    pixels of a palette image, ``IDAT`` whose zlib stream decompresses to its end into
+    exactly the scanlines ``IHDR`` declares, each with a known filter, ``IEND`` last."""
     if not data.startswith(_PNG):
         return False
     at, kinds, stream = len(_PNG), [], zlib.decompressobj()
+    # The scanlines still to come, the bytes left of the current one, a palette image.
+    lines, left, palette = None, 0, False
+
+    def pixels(chunk):
+        nonlocal left
+        at = 0
+        while at < len(chunk):
+            if not left:
+                size = next(lines, None)
+                if size is None or chunk[at] > 4:  # more than the pixels, an unknown filter
+                    return False
+                left = size
+            taken = min(left, len(chunk) - at)
+            left, at = left - taken, at + taken
+        return True
+
     while at + 12 <= len(data):
         length, kind = struct.unpack('>I4s', data[at:at + 8])
         body = data[at + 8:at + 8 + length]
@@ -264,27 +313,38 @@ def _png(data):
                 '>I', zlib.crc32(kind + body)):
             return False
         kinds.append(kind)
-        if kind == b'IHDR' and (length != 13 or 0 in struct.unpack('>II', body[:8])):
-            return False
+        if kind == b'IHDR':
+            if length != 13 or len(kinds) != 1:
+                return False
+            lines, palette = _scanlines(body), body[9] == 3
+            if lines is None:
+                return False
         if kind == b'IDAT':
+            if lines is None or (palette and b'PLTE' not in kinds):
+                return False
             try:  # in bounded steps: the size of the pixels is not that of the file
                 chunk = stream.decompress(body, 1 << 20)
+                if not pixels(chunk):
+                    return False
                 while stream.unconsumed_tail and chunk:
                     chunk = stream.decompress(stream.unconsumed_tail, 1 << 20)
+                    if not pixels(chunk):
+                        return False
             except zlib.error:
                 return False
         at += 12 + length
         if kind == b'IEND':
             break
     return (kinds[:1] == [b'IHDR'] and kinds[-1:] == [b'IEND'] and b'IDAT' in kinds
-            and stream.eof)
+            and stream.eof and not left and lines is not None and next(lines, None) is None)
 
 
 def _image_problem(data, suffix):
     """Why ``data``, an image of type ``suffix`` (one of ``visual.IMAGE_TYPES``), cannot be
     given to a reviewer's CLI, which would refuse it and fail the turn: '' when it has the
-    structure of its format whole. Not a full decoder: what a CLI could still refuse is a
-    failure of the turn as any other."""
+    structure of its format whole, for a PNG its pixels too (``_png``). Not a full decoder:
+    a turn whose CLI still refuses an image it got attached runs again without them
+    (``ActionsMixin._without_images``)."""
     kind = _FORMATS[suffix]
     if kind == 'PNG':
         whole = _png(data)

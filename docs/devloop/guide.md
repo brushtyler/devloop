@@ -981,7 +981,9 @@ is a blocking finding of the reviewer, as any other; a difference of real conten
 the screenshots or the references are missing, unreadable, of another commit or not ready yet
 because the CI is still running, the reviewer skips the comparison and devloop adds a
 non-blocking note to the review: nothing more is required for the promotion or the merge. A
-reviewer whose CLI takes no images (agy) skips it with a line in the log.
+reviewer whose CLI takes no images (agy) skips it with a line in the log. A codex reviewer whose
+turn fails with the images attached (a CLI refusing an image it cannot decode) runs once more
+without them, with the same note.
 
 ### Project direction
 

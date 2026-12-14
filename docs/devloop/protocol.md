@@ -1158,7 +1158,8 @@ security finding with *(security)* (*(sicurezza)* in Italian).
 given to the reviewers, for every view or for some of them, devloop adds to the non-blocking
 findings of each review of that action one of its own, `Visual comparison skipped`
 (`Confronto visivo saltato` in Italian), with `file` empty, `line` 0, `security: false` and the
-reason in `detail`. It is a note: it opens no finding, sends nothing to the fix and changes no
+reason in `detail`; so it does to the review of a reviewer whose CLI failed with the images
+attached, and that ran again without them. It is a note: it opens no finding, sends nothing to the fix and changes no
 verdict. A structural visual difference the reviewer reports is a finding of the reviewer, blocking
 as any other, and follows the same cycle in the next rounds.
 

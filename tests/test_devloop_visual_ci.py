@@ -20,7 +20,7 @@ from devloop.visualci import Unavailable
 
 from helpers import devloop_project
 from test_devloop import CFG, SHA2, finding, norm, pr, raw_review
-from test_devloop_visual import REFERENCES, IssueGH, Repo, SeeingRunner, VisualWS
+from test_devloop_visual import REFERENCES, IssueGH, Repo, SeeingRunner, VisualWS, timeout
 
 HEAD = 'a' * 40  # the head of PR #100 in the fakes
 MERGE = 'c' * 40  # the merge GitHub synthesises for a pull_request run
@@ -32,11 +32,14 @@ def _chunk(kind, body):
     return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
 
 
-def png(tag=''):
-    """A valid PNG of one pixel, told apart from the others by ``tag`` in a text chunk."""
-    return (b'\x89PNG\r\n\x1a\n' + _chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
-            + _chunk(b'tEXt', b'Comment\0' + tag.encode()) + _chunk(b'IDAT', zlib.compress(
-                b'\0\x10\x20\x30')) + _chunk(b'IEND', b''))
+def png(tag='', pixels=b'\0\x10\x20\x30', size=(1, 1), colour=2, depth=8, interlace=0,
+        before=b''):
+    """A PNG, by default a valid one of one RGB pixel, told apart from the others by ``tag``
+    in a text chunk: ``pixels`` the data of its scanlines, ``before`` chunks before them."""
+    return (b'\x89PNG\r\n\x1a\n' + _chunk(b'IHDR', struct.pack('>IIBBBBB', *size, depth, colour,
+                                                                0, 0, interlace))
+            + _chunk(b'tEXt', b'Comment\0' + tag.encode()) + before
+            + _chunk(b'IDAT', zlib.compress(pixels)) + _chunk(b'IEND', b''))
 
 
 # The reference images of the base, as valid images.
@@ -51,25 +54,34 @@ BROKEN = {
                                                                      0))
                  + _chunk(b'IDAT', b'\x07\xff\xff not zlib') + _chunk(b'IEND', b'')),
     'jpeg named png': b'\xff\xd8\xff\xe0' + b'\0' * 16 + b'\xff\xd9',
+    # Whole chunks, each with its CRC, whose zlib stream holds no pixel, or too few.
+    'no pixels': png('home', pixels=b''),
+    'short pixels': png('home', pixels=b'\0\x10\x20'),
 }
 
 
 def decodes(data):
-    """The PNG decoder of the simulated CLI, written apart from devloop's check: the
-    signature, then the zlib data of the IDAT chunks inflated whole."""
+    """The PNG decoder of the simulated CLI, written apart from devloop's check, for the
+    non-interlaced 8-bit RGB images of these tests: the signature, then the zlib data of the
+    IDAT chunks inflated whole into the bytes of each scanline, a filter byte and 3 bytes for
+    each pixel of the width that IHDR gives."""
     if not data.startswith(b'\x89PNG\r\n\x1a\n') or not data.endswith(_chunk(b'IEND', b'')):
         return False
-    at, idat = 8, b''
+    at, idat, header = 8, b'', None
     while at < len(data):
         (length,) = struct.unpack('>I', data[at:at + 4])
         if data[at + 4:at + 8] == b'IDAT':
             idat += data[at + 8:at + 8 + length]
+        if data[at + 4:at + 8] == b'IHDR':
+            header = struct.unpack('>IIBBBBB', data[at + 8:at + 8 + length])
         at += 12 + length
+    if header is None or header[2:] != (8, 2, 0, 0, 0):
+        return False
     try:
-        zlib.decompress(idat)
+        pixels = zlib.decompress(idat)
     except zlib.error:
         return False
-    return True
+    return len(pixels) == header[1] * (1 + 3 * header[0])
 
 
 class DecodingRunner(SeeingRunner):
@@ -351,6 +363,37 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(visualci._image_problem(valid['.jpg'], '.jpeg'), '')
         self.assertIn('not a valid GIF', visualci._image_problem(png('x'), '.gif'))
 
+    def test_the_pixels_of_a_png_are_those_its_header_declares(self):
+        # 3x3 grey, interlaced: the scanlines of the passes of Adam7 that hold pixels.
+        adam7 = b''.join(b'\x02' + b'\x7f' * (n - 1) for n in (2, 2, 3, 2, 2, 4))
+        palette = _chunk(b'PLTE', b'\0\0\0')
+        valid = {
+            '2x2 rgb': png(pixels=b'\0' * 7 + b'\x01' + b'\0' * 6, size=(2, 2)),
+            '2x1 grey 1 bit': png(pixels=b'\0\x80', size=(2, 1), colour=0, depth=1),
+            '1x1 rgba 16 bit': png(pixels=b'\0' + b'\x10' * 8, colour=6, depth=16),
+            'palette': png(pixels=b'\0\0', colour=3, before=palette),
+            'interlaced': png(pixels=adam7, size=(3, 3), colour=0, interlace=1),
+        }
+        for name, data in valid.items():
+            with self.subTest(name):
+                self.assertEqual(visualci._image_problem(data, '.png'), '')
+        invalid = {
+            'no pixels': BROKEN['no pixels'],
+            'too few': BROKEN['short pixels'],
+            'too many': png(pixels=b'\0\x10\x20\x30\x40'),
+            'unknown filter': png(pixels=b'\x05\x10\x20\x30'),
+            'interlaced read as not': png(pixels=adam7, size=(3, 3), colour=0),
+            'palette without PLTE': png(pixels=b'\0\0', colour=3),
+            'rgb of 4 bits': png(pixels=b'\0\0', depth=4),
+            'unknown colour': png(pixels=b'\0\0', colour=5),
+            'unknown interlace': png(interlace=2),
+            'larger than a screenshot': png(size=(100000, 100000), colour=6),
+        }
+        for name, data in invalid.items():
+            with self.subTest(name):
+                self.assertEqual(visualci._image_problem(data, '.png'),
+                                 f'not a valid PNG image ({len(data)} bytes)')
+
 
 class AdapterTests(unittest.TestCase):
     def make(self, out=b'', rc=0, err=''):
@@ -541,7 +584,7 @@ class ReviewTests(unittest.TestCase):
             runner.run(CFG.agent(CFG.reviewers[0]), 'review', 'p', 'review', self.tmp, 'l',
                        images=(str(bad),))
         # Screenshots that do not decode: the review runs without the comparison.
-        for name in ('text', 'empty', 'truncated', 'not zlib'):
+        for name in ('text', 'empty', 'truncated', 'not zlib', 'no pixels', 'short pixels'):
             with self.subTest(screenshots=name):
                 self.lines.clear()
                 runner = DecodingRunner(raw_review())
@@ -563,6 +606,46 @@ class ReviewTests(unittest.TestCase):
         (note,) = self.record()['non_blocking_findings']
         self.assertIn('`list`: its reference image is not a valid PNG image', note['detail'])
         self.assertEqual(self.record()['verdict'], 'approve')
+
+    def test_images_the_cli_refuses_after_the_check_rerun_the_review_without_them(self):
+        # An image devloop's check passes but the simulated codex CLI refuses all the same:
+        # the turn runs again without the images, and the review has devloop's note.
+        refused = agents.AgentError('Failed to decode attached image: unsupported')
+        runner = SeeingRunner(refused, raw_review())
+        self.make(runner, kind='codex')._do_review(self.pr())
+        turn = self.tmp / 'wt' / 'pr-100-review' / visual.TURN_DIR
+        self.assertEqual(runner.attached, [tuple(str(turn / n) for n in (
+            '01-home-reference.png', '01-home-head.png', '02-list-reference.png',
+            '02-list-head.png')), ()])
+        self.assertEqual(runner.seen[1], None)
+        self.assertIn('## Visual comparison', runner.calls[0][3])
+        self.assertIn('devloop could not give you their comparison', runner.calls[1][3])
+        self.assertNotIn('screenshot of the head `', runner.calls[1][3])
+        (note,) = self.record()['non_blocking_findings']
+        self.assertIn('the CLI codex of the reviewer failed with the images attached',
+                      note['detail'])
+        self.assertEqual(self.record()['verdict'], 'approve')
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        self.assertTrue(any('Failed to decode attached image' in line
+                            and 'runs again without them' in line for line in self.lines))
+        self.assertFalse(turn.exists())
+
+    def test_a_reviewer_refusing_images_twice_or_failing_otherwise_fails_as_before(self):
+        cases = {
+            # The second turn, without images, fails too: its failure is the review's.
+            'twice': ('codex', [agents.AgentError('refused'), agents.AgentError('again')],
+                      'again', 2),
+            # A timeout is no refusal of the images: nothing runs again.
+            'timeout': ('codex', [timeout()], 'timed out', 1),
+            # A CLI that reads the images with its tool does not refuse them as attachments.
+            'claude': ('claude', [agents.AgentError('broken')], 'broken', 1),
+        }
+        for name, (kind, outputs, error, calls) in cases.items():
+            with self.subTest(name):
+                runner = SeeingRunner(*outputs)
+                with self.assertRaisesRegex(agents.AgentError, error):
+                    self.make(runner, kind=kind)._do_review(self.pr())
+                self.assertEqual(len(runner.calls), calls)
 
     def test_corrupted_compressed_data_is_a_non_blocking_note(self):
         # A valid central directory over a DEFLATE stream that does not decompress.

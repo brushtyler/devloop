@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 from .acceptance import acceptance_criteria, format_criteria, format_map, latest_map, render_map
-from .agents import AgentError, TurnCancelled
+from .agents import AgentError, ModelsUnavailable, NoOutput, PermissionDenied, TurnCancelled
 from .apps import DISPATCHER, IMPLEMENT, PR_COMMENT, RERUN, REVIEW
 from .budget import BudgetRefused
 from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
@@ -72,6 +72,7 @@ from .review import TEXTS as REVIEW_TEXTS
 from .supervision import (CI_INFRASTRUCTURE, ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED,
                           TOOL_FAILURE)
 from .turnunit import TurnNotClosed
+from .visual import ATTACH, IMAGE_INPUT
 from .visual import FIX as VISUAL_FIX
 from .visual import IMPLEMENT as VISUAL_IMPLEMENT
 from .visual import MARKER_FIELD as VISUAL_FIELD
@@ -1877,6 +1878,9 @@ class ActionsMixin:
             prompt += skipped_section(skipped)
         skip_note = (visual_note(skipped, pr.head_sha, cfg.language,
                                  partial=comparison is not None) if skipped else None)
+        # The note of each reviewer whose CLI failed with the images attached, and that ran
+        # again without them (``_without_images``).
+        refused_notes = {}
         level2 = receipt['level'] > 1
         by_provider = cfg.review_policy.provider_quorum
         # The findings-only reviewer's profile never counts among the quorum's (#416).
@@ -1942,9 +1946,10 @@ class ActionsMixin:
             return allowed_findings(key) if key in findings else allowed_reviewer(key)
 
         def normalized(key, raw):
-            if (skip_note is not None and isinstance(raw, dict)
+            note = refused_notes.get(key, skip_note)
+            if (note is not None and isinstance(raw, dict)
                     and isinstance(raw.get('non_blocking_findings'), list)):
-                raw = dict(raw, non_blocking_findings=raw['non_blocking_findings'] + [skip_note])
+                raw = dict(raw, non_blocking_findings=raw['non_blocking_findings'] + [note])
             return normalize_review(raw, previous_open=previous_open, round_no=round_no,
                                     max_rounds=max_rounds, head_sha=pr.head_sha,
                                     ci=ci, reviewer=key, criteria=criteria,
@@ -1974,14 +1979,30 @@ class ActionsMixin:
                 # Every turn of the round goes to the round's register (#325).
                 with (self._cancellable(stop) if stop is not None and key != first
                       else nullcontext()):
-                    # The instruction files of the base, not those of the PR (#759).
-                    result = self._turn(Models(cfg.agent(key)), 'review',
-                                        prompt + FINDINGS_ONLY_NOTE if extra else prompt,
-                                        'review', copy, f'pr-{pr.number}-review',
-                                        admitted(key), where=(pr.number, 'review', round_no),
-                                        instructions=BaseInstructions(), **extra,
-                                        **({'visual': (comparison, VISUAL_REVIEW)}
-                                           if comparison is not None else {}))
+                    text = prompt + FINDINGS_ONLY_NOTE if extra else prompt
+
+                    def turn(text, label, **visual_):
+                        # The instruction files of the base, not those of the PR (#759).
+                        return self._turn(Models(cfg.agent(key)), 'review', text, 'review',
+                                          copy, label, admitted(key),
+                                          where=(pr.number, 'review', round_no),
+                                          instructions=BaseInstructions(), **extra, **visual_)
+
+                    label = f'pr-{pr.number}-review'
+                    if comparison is None:
+                        result = turn(text, label)
+                    else:
+                        try:
+                            result = turn(text, label, visual=(comparison, VISUAL_REVIEW))
+                        except AgentError as exc:
+                            reason = self._without_images(cfg.agent(key), exc)
+                            if reason is None:
+                                raise
+                            refused_notes[key] = visual_note(
+                                '; '.join(filter(None, (reason, skipped))), pr.head_sha,
+                                cfg.language)
+                            result = turn(text + skipped_section(reason),
+                                          f'{label}-without-images')
                 if stop is not None and key == first and not approves(key, result[0]):
                     self.log(f'  {key} did not approve: the other reviewers of the round are '
                              'cancelled (second_reviewer = "parallel_cancel")')
@@ -2357,6 +2378,27 @@ class ActionsMixin:
                 return comparison, partial
         self.log(f'  PR #{pr.number}: the visual comparison is skipped: {reason}')
         return None, reason
+
+    def _without_images(self, agent, exc):
+        """The reason of the note when the review turn of ``agent`` that failed with ``exc``
+        runs again without the images of the visual comparison (#1062), or None when it does
+        not. devloop checks the structure of the images (``visualci._image_problem``), not
+        all that a CLI may refuse in them: a CLI that gets them attached (``visual.ATTACH``,
+        codex) fails its turn on an image it cannot decode, and its error has no form devloop
+        can tell from the others. So such a turn that failed by itself runs once more without
+        them, its comparison skipped with a non-blocking note. Not a turn stopped after the
+        timeout, cancelled, whose models were all unavailable, of a CLI that reads the images
+        with its tool or takes none, or that left configuration of the CLIs in its copy (the
+        copy is evidence): those fail as without the comparison."""
+        if (IMAGE_INPUT.get(agent.kind) != ATTACH or exc.timed_out or _worktree_left(exc)
+                or isinstance(exc, (TurnCancelled, NoOutput, PermissionDenied))
+                or (isinstance(exc, ModelsUnavailable) and not exc.last_failed)):
+            return None
+        self.log(f'  {agent.key}: the review failed with the images of the visual comparison '
+                 f'attached ({str(exc).splitlines()[0][:200] if str(exc) else "no message"}); '
+                 'it runs again without them')
+        return (f'the CLI {agent.kind} of the reviewer failed with the images attached, maybe '
+                'refusing one it cannot decode: the review ran again without them')
 
     def _fix_operator_values(self, issue, pr, requests=(), answered=()):
         """The decisions of the operator on the issue and the comments of trusted users since

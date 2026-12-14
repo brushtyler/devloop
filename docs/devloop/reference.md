@@ -1960,9 +1960,15 @@ or with references that cannot be read (a PR without the record whose issue decl
 a recorded base git cannot read, included), the reviewer compares nothing; a view without a
 screenshot, with another viewport, or whose reference or screenshot is not a whole image of its
 format, is left out alone. devloop checks the structure of each image before any CLI gets it
-(the signature, and for PNG its chunks, their CRC and the zlib data of its pixels; for JPEG, GIF
-and WebP their header and end), since a CLI that cannot decode an attached image fails the
-turn; it is not a full decoder. The prompt says what was skipped, the log of the dispatcher says why
+(the signature, and for PNG its chunks, their CRC, a header a decoder reads, and the zlib data
+of its pixels, which must hold exactly the scanlines the header declares, each with a known
+filter; for JPEG, GIF and WebP their header and end), since a CLI that cannot decode an attached
+image fails the turn; it is not a full decoder. So a review turn of a CLI that gets the images
+attached (codex) that fails by itself, neither stopped after the timeout nor with every model
+unavailable, runs once more without them, as a review without the comparison: the log says
+`it runs again without them`, and the note says that the CLI failed with the images attached;
+a second failure is the review's, as without the comparison. The prompt says what was skipped,
+the log of the dispatcher says why
 (`the visual comparison is skipped`), and devloop adds to the review a non-blocking note,
 `Visual comparison skipped` ([protocol](protocol.md#structured-review)). Without `ci_workflow`, or for an
 issue that declares no view, nothing changes.
