@@ -317,6 +317,7 @@ from .turnunit import TurnNotClosed
 from .visual import ATTACH, IMAGE_INPUT, clear, materialize, prompt_section
 from .visual import Snapshots as VisualSnapshots
 from .conditional import Selections as ConditionalSelections
+from .conditional import Unsaved as ConditionalUnsaved
 from .conditional import describe as describe_conditional
 from .conditional import freeze as freeze_conditional
 from .conditional import instructions as conditional_fragments
@@ -3421,9 +3422,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._ping_alert(issue)
 
     def _run_action(self, action, prs):
-        """Run one action; a failure of an agent, ``gh``, git or trust, or a turn unit not
-        proven closed (ADR 0011, a critical ``failure``), escalates its issue or PR and is
-        returned. Any other exception propagates."""
+        """Run one action; a failure of an agent, ``gh``, git or trust, a turn unit not
+        proven closed (ADR 0011, a critical ``failure``) or conditional instructions that cannot
+        be written in ``state_dir`` (#1074), escalates its issue or PR and is returned. Any
+        other exception propagates."""
         handler = getattr(self, f'_do_{action.kind}')
         # Recorded for `devloop status` while it runs, removed afterwards even on error.
         running = (self.activity.action(action.kind, action.number) if self.activity
@@ -3432,7 +3434,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             try:
                 handler(prs.get(action.number) or action.number)
             except (AgentError, GitHubError, WorkspaceError, UntrustedChange,
-                    TurnNotClosed) as exc:
+                    TurnNotClosed, ConditionalUnsaved) as exc:
                 self.log(f'  failed: {exc}')
                 self._escalate_failure(action, prs.get(action.number), exc)
                 return exc
@@ -3655,20 +3657,26 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """The fragments of the groups of ``[[prompts.conditional]]`` active on issue
         ``number`` (#1074), for its turn of ``step`` (``preflight`` or ``implement``): those of
         the selection frozen for ``request``, or, without one, of the selection made now on
-        ``body`` and the label names ``labels()`` and frozen. The log of the turn names the
-        active groups and the condition of each. Without the table and without a selection
-        frozen, nothing: no label is read and nothing is logged."""
+        ``body`` and the label names ``labels()`` and frozen. Without the table the selection
+        frozen is empty, without reading the labels, so that a table added later reaches only a
+        new request. The log of the turn names the active groups and the condition of each; a
+        selection frozen without groups logs nothing. ``ConditionalUnsaved`` when the selection
+        cannot be written in ``state_dir``: no turn starts with it."""
         selection = self.conditional_selections.get(number, request)
         if selection is None:
             groups = self.cfg.prompts.conditional
-            if not groups:
-                return ()
-            selection = freeze_conditional(groups, body, label_names(labels()), step)
+            selection = freeze_conditional(groups, body,
+                                           label_names(labels()) if groups else (), step)
             if not self.conditional_selections.put(number, request, selection):
-                self.log('  the conditional instructions cannot be written in state_dir: '
-                         'frozen in this process only')
-        self.log(f'  conditional instructions (frozen at the {selection["step"]}): '
-                 f'{describe_conditional(selection)}')
+                self.log('  the conditional instructions cannot be written in state_dir: no turn')
+                raise ConditionalUnsaved(
+                    f'the conditional instructions of issue #{number} could not be written in '
+                    f'`<state_dir>/{ConditionalSelections.FILE}`: no turn started, since a '
+                    'restart would lose them. Check that the state directory of devloop is '
+                    'writable and has free space, then run the step again')
+        if selection['groups']:
+            self.log(f'  conditional instructions (frozen at the {selection["step"]}): '
+                     f'{describe_conditional(selection)}')
         return conditional_fragments(selection)
 
     # Ledger (#133) -----------------------------------------------------------

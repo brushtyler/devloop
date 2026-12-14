@@ -9,8 +9,10 @@ The definitions of the groups and the groups active at the start are frozen at t
 preflight of an issue, or at its first implement when the preflight is off, bound to the request
 of the issue (its text and its comments, the ``request`` of the key of the step): the later
 turns on the same request get the same groups, whatever the labels and the configuration say
-then; a new request takes a new selection. They are kept in ``state_dir`` (``Selections``), so
-that a restart does not lose them.
+then; a new request takes a new selection. A request without the table freezes an empty
+selection, so that a table added later reaches only a new request. They are kept in
+``state_dir`` (``Selections``), so that a restart does not lose them: a selection that cannot be
+written there starts no turn (``Unsaved``).
 """
 
 import json
@@ -22,6 +24,12 @@ from .visual import has_section
 
 # The condition of a group active because the issue has the section "Viste visive".
 VISUAL = 'visual'
+
+
+class Unsaved(RuntimeError):
+    """The selection of an issue could not be written in ``state_dir``: no turn starts with it,
+    since a restart would lose it and a later turn of the same request could get other
+    groups."""
 
 
 def select(groups, body, labels):
@@ -92,9 +100,9 @@ def describe(selection):
 class Selections:
     """The frozen selection (``freeze``) of each issue, bound to its request. In ``state_dir``
     (``FILE``), so that a restart does not lose it; without ``state_dir``, in this process only.
-    A selection that cannot be written in ``state_dir`` is kept in this process (``put`` returns
-    False). A file that cannot be read counts as empty, and an entry that is not valid as
-    missing. Parallel actions share it under a lock."""
+    A selection that cannot be written in ``state_dir`` is not kept at all (``put`` returns
+    False), and the caller starts no turn with it. A file that cannot be read counts as empty,
+    and an entry that is not valid as missing. Parallel actions share it under a lock."""
 
     FILE = 'conditional-instructions.json'
 
@@ -129,8 +137,8 @@ class Selections:
 
     def put(self, number, request, selection):
         """Freeze ``selection`` for issue ``number`` with ``request``, in place of any before.
-        False when it could not be written in ``state_dir``: then it is kept in this process
-        only."""
+        False when it could not be written in ``state_dir``: then it is not kept, not even in
+        this process, so that no turn runs on a selection a restart would lose."""
         key, entry = str(number), {'request': request, 'selection': selection}
         with self._lock:
             if self._path is None:
@@ -141,7 +149,5 @@ class Selections:
                 data[key] = entry
                 self._store(data)
             except (OSError, TypeError, ValueError):
-                self._memory[key] = entry
                 return False
-            self._memory.pop(key, None)
             return True

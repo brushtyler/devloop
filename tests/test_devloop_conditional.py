@@ -17,6 +17,7 @@ from unittest import mock
 from devloop import conditional, config
 from devloop.context import prompt_values
 from devloop.dispatcher import Dispatcher
+from devloop.markdown import read_marker
 from helpers import devloop_project
 from test_devloop import CFG, FakeRunner, FakeWS, implemented
 from test_devloop_preflight import PCFG, READY, IssueGH, checked
@@ -163,12 +164,18 @@ class SelectionsTests(unittest.TestCase):
             encoding='utf-8')
         self.assertIsNone(conditional.Selections(self.state).get(7, 'r1'))
 
-    def test_a_selection_not_written_is_kept_in_this_process(self):
+    def test_a_selection_not_written_is_not_kept(self):
+        # Not even in this process: no turn runs on a selection a restart would lose.
         store = conditional.Selections(self.state)
         with mock.patch.object(conditional.Selections, '_store', side_effect=OSError('full')):
             self.assertFalse(store.put(7, 'r1', self.frozen))
-        self.assertEqual(store.get(7, 'r1'), self.frozen)
+        self.assertIsNone(store.get(7, 'r1'))
         self.assertIsNone(conditional.Selections(self.state).get(7, 'r1'))
+
+    def test_without_state_dir_in_this_process(self):
+        store = conditional.Selections()
+        self.assertTrue(store.put(7, 'r1', self.frozen))
+        self.assertEqual(store.get(7, 'r1'), self.frozen)
 
 
 class DispatcherTests(unittest.TestCase):
@@ -207,14 +214,16 @@ class DispatcherTests(unittest.TestCase):
 
     def test_without_the_table_the_prompts_are_those_of_today(self):
         # Criterion 1: the sentences of the instructions are those of the project file alone,
-        # nothing is read, frozen or logged; a table whose groups are not active leaves the
-        # prompts the same bytes.
+        # nothing is logged, and the selection frozen is empty; a table whose groups are not
+        # active leaves the prompts the same bytes.
         before = self.run_both(PCFG, body=VISUAL_BODY, labels=(READY, 'area:api'))
         self.assertIn(BASE_IMPLEMENT, before['implement'])
         self.assertIn(BASE_PREFLIGHT, before['preflight'])
         self.assertNotIn('docs/web.md', before['implement'] + before['preflight'])
         self.assertEqual(self.conditional_logs(), [])
-        self.assertFalse((self.state / conditional.Selections.FILE).exists())
+        kept = json.loads((self.state / conditional.Selections.FILE).read_text())
+        self.assertEqual(kept['7']['selection'], {'step': 'preflight', 'groups': [],
+                                                  'active': []})
         today = self.run_both(PCFG)
         inactive = self.run_both(with_groups(PCFG, WEB, API))
         self.assertEqual(inactive, today)
@@ -266,6 +275,65 @@ class DispatcherTests(unittest.TestCase):
         implement = self.prompts()['implement']
         self.assertIn('`docs/api.md` before changing', implement)
         self.assertNotIn('docs/other.md', implement)
+
+    def test_a_table_added_after_the_preflight_reaches_only_a_new_request(self):
+        # The preflight ran without the table: its empty selection is frozen, and the table
+        # added before the implement, after a restart, does not reach the same request.
+        d = self.make(checked(True), implemented(), checked(True), labels=(READY, 'area:api'))
+        d.tick()
+        d.cfg = with_groups(PCFG, API)
+        d.conditional_selections = conditional.Selections(self.state)  # a new process
+        d.tick()
+        self.assertNotIn('docs/api.md', self.prompts()['implement'])
+        self.assertEqual(self.conditional_logs(), [])
+        # A new request takes the table.
+        self.gh.body = 'Do the thing, again.'
+        d._do_preflight(7)
+        self.assertIn('`docs/api.md` and the code', self.runner.calls[-1][3])
+        self.assertEqual(self.conditional_logs(),
+                         ['  conditional instructions (frozen at the preflight): api '
+                          '(label area:api)'])
+
+    def test_a_selection_not_written_starts_no_preflight(self):
+        # R1-1: the check does not run on a selection a restart would lose; its escalation
+        # records the key, for a retry. After a restart, on a writable state_dir, the check of
+        # the same request freezes and runs.
+        d = self.make(checked(True), cfg=with_groups(PCFG, API), labels=(READY, 'area:api'))
+        with mock.patch.object(conditional.Selections, '_store', side_effect=OSError('full')):
+            d.tick()
+        self.assertEqual(self.runner.calls, [])
+        self.assertFalse((self.state / conditional.Selections.FILE).exists())
+        self.assertIn('  the conditional instructions cannot be written in state_dir: no turn',
+                      self.logs)
+        escalation = self.gh.comments[-1][1]
+        self.assertIn('conditional-instructions.json', escalation)
+        notice = read_marker(escalation, 'notice')
+        self.assertEqual((notice['step'], notice['key']['step']), ('preflight', 'preflight'))
+        self.assertIn('agent:needs-operator', self.gh.labels[7])
+        self.assertEqual(self.ws.removed, ['issue-7-preflight'])
+        d.conditional_selections = conditional.Selections(self.state)  # a new process
+        d._do_preflight(7)
+        self.assertIn('`docs/api.md` and the code', self.prompts()['preflight'])
+
+    def test_a_selection_not_written_starts_no_implement(self):
+        # R1-1: without the preflight, the implement does not run on a selection a restart
+        # would lose; after a restart, it freezes the groups of the request and runs.
+        d = self.make(implemented(), cfg=with_groups(CFG, API), labels=(READY, 'area:api'))
+        with mock.patch.object(conditional.Selections, '_store', side_effect=OSError('full')):
+            d._do_implement(7)
+        self.assertEqual(self.runner.calls, [])
+        self.assertFalse((self.state / conditional.Selections.FILE).exists())
+        self.assertIn('  the conditional instructions cannot be written in state_dir: no turn',
+                      self.logs)
+        escalation = self.gh.comments[-1][1]
+        self.assertIn('conditional-instructions.json', escalation)
+        notice = read_marker(escalation, 'notice')
+        self.assertEqual((notice['class'], notice['step']), ('failure', 'implement'))
+        self.assertEqual(self.gh.labels[7], {'agent:needs-operator', 'area:api'})
+        self.assertIn('issue-7', self.ws.removed)
+        d.conditional_selections = conditional.Selections(self.state)  # a new process
+        d._do_implement(7)
+        self.assertIn('`docs/api.md` before changing', self.prompts()['implement'])
 
     def test_a_new_request_takes_a_new_selection(self):
         d = self.make(checked(True), checked(True), cfg=with_groups(PCFG, WEB),

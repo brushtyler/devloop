@@ -1011,7 +1011,8 @@ agent must never miss.
 
 The groups of an issue are chosen at its first readiness check, or at its first implementation
 when the check is off, and stay the same for that request, after a restart too: a label added
-or removed later does not change them, a new text of the issue chooses them again. The log names
+or removed later, or a table added or changed later, does not change them; a new text of the
+issue chooses them again. The log names
 the groups active in each turn and why. The turns on the PR do not get them yet (#1075). Keys,
 example and limits are in the [reference](reference.md#conditional-instructions).
 

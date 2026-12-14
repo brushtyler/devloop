@@ -704,13 +704,13 @@ project with a web interface:
 ```toml
 [[prompts.conditional]]
 name = "web"
-instructions = ['`docs/ui.md`', 'the section "Interfaccia web" of `AGENTS.md`']
+instructions = ['`web/STYLE.md`', 'the section "Interfaccia web" of `AGENTS.md`']
 visual = true
 labels = ["area:web"]
 ```
 
 An issue with the section "Viste visive" or the label `area:web` gets, in the turns of preflight
-and implement, ``Read `AGENTS.md`, the README section "Developing devloop", `docs/ui.md` and the
+and implement, ``Read `AGENTS.md`, the README section "Developing devloop", `web/STYLE.md` and the
 section "Interfaccia web" of `AGENTS.md` ``: the fragments of the active groups follow those of
 `instructions`, in the order of the table, without repeating one already listed. An issue that
 meets no condition gets the sentence of `instructions` alone: a group that is not active leaves
@@ -722,13 +722,17 @@ preflight of the request of the issue (its text and its trusted comments, the ha
 readiness check), or at its first implement when the preflight is off, and kept in
 `<state_dir>/conditional-instructions.json`: the implement after the preflight and every retry
 of the same request get the same groups, after a restart too, whatever the labels or the table
-say then. A new request (a new text, a new trusted comment) takes a new selection. When the file
-cannot be written the selection holds in the running process only, with a line in the log.
+say then. A request whose first turn ran without the table freezes an empty selection, without
+reading the labels: a table added later reaches only a new request. A new request (a new text, a
+new trusted comment) takes a new selection. When the file cannot be written no turn starts: a
+restart would lose the selection, and a later turn of the same request could get other groups.
+The step escalates to the operator, with a line in the log, and a retry runs it again once the
+state directory is writable.
 
-**The log.** Each turn of preflight and implement with a selection writes in the log of the
-dispatcher the groups active and the condition of each, as `conditional instructions (frozen at
-the preflight): web (visual, label area:web)`, or `none active`. Without the table and without a
-selection frozen nothing is written, and no label is read.
+**The log.** Each turn of preflight and implement whose selection has groups writes in the log of
+the dispatcher the groups active and the condition of each, as `conditional instructions (frozen
+at the preflight): web (visual, label area:web)`, or `none active`. A selection frozen without
+the table writes nothing.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the
 value `name` is not empty, nothing when it is; a span alone on its line takes the line with it.
