@@ -2340,7 +2340,8 @@ class ActionsMixin:
                                       f'{MAX_ARTIFACT} bytes')
                 comparison = compare(reference, read_artifact(data, head), head, run['id'],
                                      refs.ci_workflow)
-            except VisualError as exc:
+            except (VisualError, WorkspaceError) as exc:
+                # WorkspaceError: git cannot read the recorded base (a commit missing here).
                 reason = f'the reference images cannot be read: {exc}'
             except Unavailable as exc:
                 reason = str(exc)

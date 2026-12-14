@@ -5,13 +5,15 @@ import dataclasses
 import io
 import json
 import stat
+import struct
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
-from devloop import config, markdown, policy, visual, visualci
+from devloop import agents, config, markdown, policy, visual, visualci
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHub, GitHubError
 from devloop.visualci import Unavailable
@@ -26,22 +28,90 @@ WORKFLOW, ARTIFACT = 'screenshots.yml', 'screenshots'
 SCREENSHOTS = dataclasses.replace(REFERENCES, ci_workflow=WORKFLOW, ci_artifact=ARTIFACT)
 
 
+def _chunk(kind, body):
+    return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+
+
+def png(tag=''):
+    """A valid PNG of one pixel, told apart from the others by ``tag`` in a text chunk."""
+    return (b'\x89PNG\r\n\x1a\n' + _chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+            + _chunk(b'tEXt', b'Comment\0' + tag.encode()) + _chunk(b'IDAT', zlib.compress(
+                b'\0\x10\x20\x30')) + _chunk(b'IEND', b''))
+
+
+# The reference images of the base, as valid images.
+REFERENCE_FILES = {'home.png': png('home-v1'), 'sub/list.png': png('list-v1')}
+# Images that no CLI decodes: each with a PNG name.
+BROKEN = {
+    'empty': b'',
+    'text': b'home-head',
+    'truncated': png('home')[:-20],
+    'bad crc': png('home')[:41] + b'X' + png('home')[42:],  # a byte of the text chunk
+    'not zlib': (b'\x89PNG\r\n\x1a\n' + _chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0,
+                                                                     0))
+                 + _chunk(b'IDAT', b'\x07\xff\xff not zlib') + _chunk(b'IEND', b'')),
+    'jpeg named png': b'\xff\xd8\xff\xe0' + b'\0' * 16 + b'\xff\xd9',
+}
+
+
+def decodes(data):
+    """The PNG decoder of the simulated CLI, written apart from devloop's check: the
+    signature, then the zlib data of the IDAT chunks inflated whole."""
+    if not data.startswith(b'\x89PNG\r\n\x1a\n') or not data.endswith(_chunk(b'IEND', b'')):
+        return False
+    at, idat = 8, b''
+    while at < len(data):
+        (length,) = struct.unpack('>I', data[at:at + 4])
+        if data[at + 4:at + 8] == b'IDAT':
+            idat += data[at + 8:at + 8 + length]
+        at += 12 + length
+    try:
+        zlib.decompress(idat)
+    except zlib.error:
+        return False
+    return True
+
+
+class DecodingRunner(SeeingRunner):
+    """A SeeingRunner whose simulated codex CLI refuses an attached image it cannot decode, as
+    the real one does: the turn fails with an AgentError."""
+
+    def run(self, agent, mode, prompt, schema_name, workdir, label, images=()):
+        for image in images:
+            if not decodes(Path(image).read_bytes()):
+                self.seen.append(None)
+                self.attached.append(tuple(images))
+                raise agents.AgentError('Failed to decode attached image: invalid PNG')
+        return super().run(agent, mode, prompt, schema_name, workdir, label, images)
+
+
 def manifest(head=HEAD, views=(('home', 1280, 720, 'shots/home.png'),
                                ('list', 390, 844, 'shots/list.png'))):
     return {'screenshots': [{'sha': head, 'view': v, 'viewport': {'width': w, 'height': h},
                              'path': p} for v, w, h, p in views]}
 
 
-def archive(manifest_=None, files=None, links=(), extra=()):
+def corrupted(data, name):
+    """The zip archive ``data`` with the first bytes of the payload of entry ``name`` replaced
+    by an invalid DEFLATE block: its directory stays valid."""
+    info = zipfile.ZipFile(io.BytesIO(data)).getinfo(name)
+    start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+    return data[:start] + b'\x07\xff\xff' + data[start + 3:]
+
+
+def archive(manifest_=None, files=None, links=(), extra=(), deflated=False):
     """A zip archive of screenshots: ``manifest.json`` (a dict, a text, or None for none), the
-    ``files``, entries that are symbolic links and ``extra`` entries by raw name."""
+    ``files``, entries that are symbolic links and ``extra`` entries by raw name; compressed
+    with DEFLATE when ``deflated``."""
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w') as z:
+    with zipfile.ZipFile(buffer, 'w',
+                         zipfile.ZIP_DEFLATED if deflated else zipfile.ZIP_STORED) as z:
         if manifest_ is not None:
             z.writestr(visualci.MANIFEST, manifest_ if isinstance(manifest_, str)
                        else json.dumps(manifest_))
         for name, data in (files if files is not None else
-                           {'shots/home.png': b'home-head', 'shots/list.png': b'list-head'}
+                           {'shots/home.png': png('home-head'),
+                            'shots/list.png': png('list-head')}
                            ).items():
             z.writestr(name, data)
         for name, target in links:
@@ -139,7 +209,7 @@ class ManifestTests(unittest.TestCase):
         shots = visualci.read_artifact(archive(manifest()), HEAD)
         self.assertEqual(sorted(shots), ['home', 'list'])
         self.assertEqual((shots['list'].width, shots['list'].height, shots['list'].data),
-                         (390, 844, b'list-head'))
+                         (390, 844, png('list-head')))
         self.assertEqual(shots['home'].suffix, '.png')
 
     def test_the_screenshots_of_another_commit_are_refused(self):
@@ -204,7 +274,7 @@ class ConfinementTests(unittest.TestCase):
     def test_the_images_reach_the_disk_only_in_the_directory_of_the_turn(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo(Path(tmp) / 'repo')
-            base = repo.commit()
+            base = repo.commit(REFERENCE_FILES)
             reference = visual.resolve(repo.ws.commit_entry, repo.ws.commit_blob,
                                        visual.record(base, REFERENCES, ['home', 'list']))
             comparison = visualci.compare(reference, visualci.read_artifact(
@@ -219,7 +289,7 @@ class ConfinementTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in copy.rglob('*')), [
                 '.devloop-visual', '01-home-head.png', '01-home-reference.png',
                 '02-list-head.png', '02-list-reference.png'])
-            self.assertEqual((copy / paths[1][1]).read_bytes(), b'list-head')
+            self.assertEqual((copy / paths[1][1]).read_bytes(), png('list-head'))
 
 
 class CompareTests(unittest.TestCase):
@@ -227,9 +297,13 @@ class CompareTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         repo = Repo(Path(tmp.name) / 'repo')
-        self.reference = visual.resolve(repo.ws.commit_entry, repo.ws.commit_blob,
-                                        visual.record(repo.commit(), REFERENCES,
-                                                      ['home', 'list']))
+        self.repo = repo
+        self.reference = self.resolved(REFERENCE_FILES)
+
+    def resolved(self, files):
+        return visual.resolve(self.repo.ws.commit_entry, self.repo.ws.commit_blob,
+                              visual.record(self.repo.commit(files), REFERENCES,
+                                            ['home', 'list']))
 
     def test_views_without_a_screenshot_or_with_another_viewport_are_left_out(self):
         shots = visualci.read_artifact(archive(manifest(views=(
@@ -243,6 +317,39 @@ class CompareTests(unittest.TestCase):
         self.assertEqual([view.id for view, _, _ in comparison.pairs], ['home'])
         self.assertIn('`list`: the artifact has no screenshot',
                       visualci.skipped_reason(comparison))
+
+    def test_images_that_do_not_decode_are_left_out(self):
+        for name, data in BROKEN.items():
+            with self.subTest(screenshot=name):
+                shots = visualci.read_artifact(archive(manifest(), files={
+                    'shots/home.png': data, 'shots/list.png': png('list-head')}), HEAD)
+                comparison = visualci.compare(self.reference, shots, HEAD, 7, WORKFLOW)
+                self.assertEqual([view.id for view, _, _ in comparison.pairs], ['list'])
+                self.assertIn('`home`: its screenshot is not a valid PNG image',
+                              visualci.skipped_reason(comparison))
+            with self.subTest(reference=name):
+                reference = self.resolved({'home.png': png('home-v1'), 'sub/list.png': data})
+                shots = visualci.read_artifact(archive(manifest()), HEAD)
+                comparison = visualci.compare(reference, shots, HEAD, 7, WORKFLOW)
+                self.assertEqual([view.id for view, _, _ in comparison.pairs], ['home'])
+                self.assertIn('`list`: its reference image is not a valid PNG image',
+                              visualci.skipped_reason(comparison))
+        shots = visualci.read_artifact(archive(manifest(), files={
+            'shots/home.png': b'', 'shots/list.png': b'list'}), HEAD)
+        with self.assertRaisesRegex(Unavailable, 'not a valid PNG image'):
+            visualci.compare(self.reference, shots, HEAD, 7, WORKFLOW)
+
+    def test_the_structure_of_each_format(self):
+        webp = b'RIFF' + struct.pack('<I', 14) + b'WEBPVP8L' + b'\0' * 6
+        valid = {'.png': png('x'), '.jpg': b'\xff\xd8\xff\xe0' + b'\0' * 16 + b'\xff\xd9',
+                 '.gif': b'GIF89a\x01\x00\x01\x00' + b'\0' * 10 + b';', '.webp': webp}
+        for suffix, data in valid.items():
+            with self.subTest(suffix):
+                self.assertEqual(visualci._image_problem(data, suffix), '')
+                self.assertRegex(visualci._image_problem(data[:len(data) // 2], suffix),
+                                 'not a valid')
+        self.assertEqual(visualci._image_problem(valid['.jpg'], '.jpeg'), '')
+        self.assertIn('not a valid GIF', visualci._image_problem(png('x'), '.gif'))
 
 
 class AdapterTests(unittest.TestCase):
@@ -306,7 +413,7 @@ class ReviewTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.repo = Repo(self.tmp / 'repo')
-        self.base = self.repo.commit()
+        self.base = self.repo.commit(REFERENCE_FILES)
         self.lines = []
 
     def make(self, runner, kind='claude', refs=SCREENSHOTS, head=HEAD, ci=True):
@@ -323,8 +430,8 @@ class ReviewTests(unittest.TestCase):
         self.gh.head_runs = {**self.gh.head_runs, (WORKFLOW, head): [run(run_id, head)]}
         self.gh.artifacts = {**self.gh.artifacts, run_id: [artifact(artifact_id, run_id, head)]}
         self.gh.archives = {**self.gh.archives, artifact_id: data if data is not None else archive(
-            manifest(head=head), files={'shots/home.png': f'home-{head[:1]}'.encode(),
-                                        'shots/list.png': f'list-{head[:1]}'.encode()})}
+            manifest(head=head), files={'shots/home.png': png(f'home-{head[:1]}'),
+                                        'shots/list.png': png(f'list-{head[:1]}')})}
 
     def pr(self, head=HEAD, recorded=True, **kw):
         p = pr(head=head, **kw)
@@ -343,8 +450,8 @@ class ReviewTests(unittest.TestCase):
         runner = SeeingRunner(raw_review())
         self.make(runner)._do_review(self.pr())
         self.assertEqual(runner.seen, [{
-            '01-home-reference.png': b'home-v1', '01-home-head.png': b'home-a',
-            '02-list-reference.png': b'list-v1', '02-list-head.png': b'list-a'}])
+            '01-home-reference.png': png('home-v1'), '01-home-head.png': png('home-a'),
+            '02-list-reference.png': png('list-v1'), '02-list-head.png': png('list-a')}])
         self.assertEqual(runner.attached, [()])
         prompt = runner.calls[0][3]
         self.assertIn('## Visual comparison', prompt)
@@ -425,6 +532,54 @@ class ReviewTests(unittest.TestCase):
                 d._do_review(self.pr())
                 self.assert_skipped(runner, why)
 
+    def test_images_the_cli_cannot_decode_never_reach_it(self):
+        # The simulated codex CLI refuses an image it cannot decode, failing the turn.
+        runner = DecodingRunner(raw_review())
+        with self.assertRaisesRegex(agents.AgentError, 'Failed to decode'):
+            bad = self.tmp / 'bad.png'
+            bad.write_bytes(BROKEN['text'])
+            runner.run(CFG.agent(CFG.reviewers[0]), 'review', 'p', 'review', self.tmp, 'l',
+                       images=(str(bad),))
+        # Screenshots that do not decode: the review runs without the comparison.
+        for name in ('text', 'empty', 'truncated', 'not zlib'):
+            with self.subTest(screenshots=name):
+                self.lines.clear()
+                runner = DecodingRunner(raw_review())
+                d = self.make(runner, kind='codex')
+                self.gh.archives = {70: archive(manifest(), files={
+                    'shots/home.png': BROKEN[name], 'shots/list.png': BROKEN[name]})}
+                d._do_review(self.pr())
+                self.assertEqual(runner.attached, [()])
+                self.assert_skipped(runner, 'its screenshot is not a valid PNG image')
+        # A reference that does not decode: only the other view is compared.
+        self.lines.clear()
+        self.base = self.repo.commit({'home.png': png('home-v1'),
+                                      'sub/list.png': BROKEN['truncated']})
+        runner = DecodingRunner(raw_review())
+        self.make(runner, kind='codex')._do_review(self.pr())
+        turn = self.tmp / 'wt' / 'pr-100-review' / visual.TURN_DIR
+        self.assertEqual(runner.attached, [tuple(str(turn / n) for n in (
+            '01-home-reference.png', '01-home-head.png'))])
+        (note,) = self.record()['non_blocking_findings']
+        self.assertIn('`list`: its reference image is not a valid PNG image', note['detail'])
+        self.assertEqual(self.record()['verdict'], 'approve')
+
+    def test_corrupted_compressed_data_is_a_non_blocking_note(self):
+        # A valid central directory over a DEFLATE stream that does not decompress.
+        runner = SeeingRunner(raw_review())
+        d = self.make(runner)
+        self.gh.archives = {70: corrupted(archive(manifest(), deflated=True), 'shots/home.png')}
+        d._do_review(self.pr())
+        self.assert_skipped(runner, 'cannot be extracted')
+
+    def test_a_base_missing_from_the_repository_is_a_non_blocking_note(self):
+        runner = SeeingRunner(raw_review())
+        d = self.make(runner)
+        p = self.pr()
+        p.meta['visual'] = dict(p.meta['visual'], base='d' * 40)
+        d._do_review(p)
+        self.assert_skipped(runner, 'reference images cannot be read')
+
     def test_unreadable_or_missing_references_are_a_non_blocking_note(self):
         runner = SeeingRunner(raw_review())
         d = self.make(runner)
@@ -495,7 +650,7 @@ class ReviewTests(unittest.TestCase):
             {'round': 1, 'head_sha': SHA2, 'responses': [], 'profile': fixer}]))
         self.assertEqual(self.gh.screenshot_reads, [('runs', WORKFLOW, SHA2), ('artifacts', 8),
                                                     ('zip', 80)])
-        self.assertEqual(runner.seen[1]['02-list-head.png'], b'list-b')
+        self.assertEqual(runner.seen[1]['02-list-head.png'], png('list-b'))
         prompt = runner.calls[1][3]
         self.assertIn('Visual structural difference: list', prompt)  # among the previous
         self.assertIn(f'screenshot of the head `{SHA2[:12]}`', prompt)

@@ -25,9 +25,10 @@ one larger than :data:`MAX_TOTAL` once extracted. The images reach the disk only
 ``visual.TURN_DIR`` of the copy of the reviewer, under names devloop gives them, for that turn
 only (:func:`materialize`).
 
-What cannot be compared (no run, a run still in progress, an artifact missing or invalid, a
-manifest of another commit, a view without a screenshot or with another viewport, references
-that cannot be read) never fails the review nor holds the PR: the reviewer compares what it
+What cannot be compared (no run, a run still in progress, an artifact missing, invalid or whose
+data does not decompress, a manifest of another commit, a view without a screenshot or with
+another viewport, references that cannot be read, an image that is not whole in its format,
+:func:`_image_problem`) never fails the review nor holds the PR: the reviewer compares what it
 can, and devloop adds to its review a non-blocking note (:func:`note`) that says what it
 skipped and why.
 """
@@ -36,13 +37,20 @@ import io
 import json
 import re
 import stat
+import struct
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .config import repository_path
 from .i18n import Catalog
 from .visual import IMAGE_TYPES, READ, TURN_DIR, VisualError, _view_id
+
+try:
+    import lzma
+except ImportError:  # a Python built without it: zipfile cannot read LZMA entries either
+    lzma = None
 
 # The step of the reviewers' turns, beside ``visual.IMPLEMENT`` and ``visual.FIX``.
 REVIEW = 'review'
@@ -56,6 +64,11 @@ MAX_FILE = 25 * 1024 * 1024
 
 _COMMIT = re.compile(r'[0-9a-f]{40}([0-9a-f]{24})?')
 _SAFE = re.compile(r'[^A-Za-z0-9._-]')
+# What reading a damaged archive raises: zipfile itself, and its decompressors (zlib, bz2
+# with OSError and EOFError, lzma), an unsupported method too (NotImplementedError).
+_EXTRACTION_ERRORS = (zipfile.BadZipFile, OSError, ValueError, RuntimeError, EOFError,
+                      NotImplementedError, zlib.error,
+                      *((lzma.LZMAError,) if lzma is not None else ()))
 
 TEXTS = Catalog(
     en={
@@ -160,7 +173,7 @@ def _members(data):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         infos = archive.infolist()
-    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+    except _EXTRACTION_ERRORS as exc:
         raise Unavailable(f'the artifact is not a zip archive: {exc}') from None
     total, files = 0, {}
     for info in infos:
@@ -179,7 +192,7 @@ def _members(data):
         files[name] = info
     try:
         return {name: archive.read(info) for name, info in files.items()}
-    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError) as exc:
+    except _EXTRACTION_ERRORS as exc:
         raise Unavailable(f'the artifact cannot be extracted: {exc}') from None
 
 
@@ -234,10 +247,65 @@ def read_artifact(data, head):
     return shots
 
 
+_FORMATS = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.gif': 'GIF', '.webp': 'WebP'}
+_PNG = b'\x89PNG\r\n\x1a\n'
+
+
+def _png(data):
+    """Whether ``data`` is a whole PNG: its signature, its chunks each with its CRC, ``IHDR``
+    first with a size, ``IDAT`` whose zlib stream decompresses to its end, ``IEND`` last."""
+    if not data.startswith(_PNG):
+        return False
+    at, kinds, stream = len(_PNG), [], zlib.decompressobj()
+    while at + 12 <= len(data):
+        length, kind = struct.unpack('>I4s', data[at:at + 8])
+        body = data[at + 8:at + 8 + length]
+        if len(body) != length or data[at + 8 + length:at + 12 + length] != struct.pack(
+                '>I', zlib.crc32(kind + body)):
+            return False
+        kinds.append(kind)
+        if kind == b'IHDR' and (length != 13 or 0 in struct.unpack('>II', body[:8])):
+            return False
+        if kind == b'IDAT':
+            try:  # in bounded steps: the size of the pixels is not that of the file
+                chunk = stream.decompress(body, 1 << 20)
+                while stream.unconsumed_tail and chunk:
+                    chunk = stream.decompress(stream.unconsumed_tail, 1 << 20)
+            except zlib.error:
+                return False
+        at += 12 + length
+        if kind == b'IEND':
+            break
+    return (kinds[:1] == [b'IHDR'] and kinds[-1:] == [b'IEND'] and b'IDAT' in kinds
+            and stream.eof)
+
+
+def _image_problem(data, suffix):
+    """Why ``data``, an image of type ``suffix`` (one of ``visual.IMAGE_TYPES``), cannot be
+    given to a reviewer's CLI, which would refuse it and fail the turn: '' when it has the
+    structure of its format whole. Not a full decoder: what a CLI could still refuse is a
+    failure of the turn as any other."""
+    kind = _FORMATS[suffix]
+    if kind == 'PNG':
+        whole = _png(data)
+    elif kind == 'JPEG':
+        whole = data.startswith(b'\xff\xd8\xff') and data.rfind(b'\xff\xd9') > 2
+    elif kind == 'GIF':
+        whole = (data[:6] in (b'GIF87a', b'GIF89a') and len(data) > 13
+                 and 0 not in struct.unpack('<HH', data[6:10])
+                 and data.rstrip(b'\0').endswith(b';'))
+    else:
+        whole = (len(data) >= 16 and data[:4] == b'RIFF' and data[8:12] == b'WEBP'
+                 and 12 <= struct.unpack('<I', data[4:8])[0] <= len(data) - 8
+                 and data[12:16] in (b'VP8 ', b'VP8L', b'VP8X'))
+    return '' if whole else f'not a valid {kind} image ({len(data)} bytes)'
+
+
 def compare(reference, shots, head, run, workflow):
     """The ``Comparison`` of ``reference`` (``visual.Reference``) with ``shots``
     (:func:`read_artifact`): a pair for each view of the reference whose screenshot has its
-    viewport, the others skipped with their reason. Raises Unavailable when no view is left."""
+    viewport, and whose two images have the structure of their format (``_image_problem``),
+    the others skipped with their reason. Raises Unavailable when no view is left."""
     pairs, skipped = [], []
     for view, data in reference.views:
         shot = shots.get(view.id)
@@ -246,6 +314,10 @@ def compare(reference, shots, head, run, workflow):
         elif (shot.width, shot.height) != (view.width, view.height):
             skipped.append((view.id, f'its screenshot is {shot.width}x{shot.height}, its '
                                      f'reference {view.width}x{view.height}'))
+        elif problem := _image_problem(data, PurePosixPath(view.image).suffix.lower()):
+            skipped.append((view.id, f'its reference image is {problem}'))
+        elif problem := _image_problem(shot.data, shot.suffix):
+            skipped.append((view.id, f'its screenshot is {problem}'))
         else:
             pairs.append((view, data, shot))
     if not pairs:

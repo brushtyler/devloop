@@ -1935,7 +1935,8 @@ jobs:
 
 **The extraction** is in memory, never with the names of the archive: an archive with an
 absolute path, a `..` component, a backslash or a symbolic link among its entries is refused
-whole, and so is one larger than 200 MiB once extracted (25 MiB a file). The manifest is
+whole, and so is one larger than 200 MiB once extracted (25 MiB a file) or whose data cannot be
+decompressed. The manifest is
 checked whole: a missing field, a view twice, an image missing or of another format, a `sha`
 other than the head make the whole artifact unusable. The images reach the disk only in
 `.devloop-visual/` of the copy of the reviewer, under names devloop gives them
@@ -1955,9 +1956,13 @@ section, and the log says so (`the visual comparison is skipped`): the review do
 **What cannot be compared** never fails the review nor holds the PR, and adds no requirement to
 the promotion or the merge. Without a successful run of the head (the CI still running included),
 without the artifact, with an archive or a manifest refused, with screenshots of another commit,
-or with references that cannot be read (a PR without the record whose issue declares views
-included), the reviewer compares nothing; a view without a screenshot, or with another viewport,
-is left out alone. The prompt says what was skipped, the log of the dispatcher says why
+or with references that cannot be read (a PR without the record whose issue declares views, or
+a recorded base git cannot read, included), the reviewer compares nothing; a view without a
+screenshot, with another viewport, or whose reference or screenshot is not a whole image of its
+format, is left out alone. devloop checks the structure of each image before any CLI gets it
+(the signature, and for PNG its chunks, their CRC and the zlib data of its pixels; for JPEG, GIF
+and WebP their header and end), since a CLI that cannot decode an attached image fails the
+turn; it is not a full decoder. The prompt says what was skipped, the log of the dispatcher says why
 (`the visual comparison is skipped`), and devloop adds to the review a non-blocking note,
 `Visual comparison skipped` ([protocol](protocol.md#structured-review)). Without `ci_workflow`, or for an
 issue that declares no view, nothing changes.
