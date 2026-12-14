@@ -651,9 +651,32 @@ class PromptFacts:
     adr_decided: str = ''
     adr_open_value: str = ''
     adr_open_choice: str = ''
+    # ``[[prompts.conditional]]`` (#1074): the groups of instructions a turn of preflight and
+    # implement gets only when the issue meets one of their conditions (``ConditionalGroup``).
+    conditional: tuple = ()
 
 
 PROMPT_ADR_KEYS = ('dir', 'decided', 'open_value', 'open_choice')
+# The keys of a group of ``[[prompts.conditional]]`` (#1074). ``paths`` is not among them yet
+# (#1078): a group with it stops devloop at startup, as any other unknown key.
+CONDITIONAL_KEYS = ('name', 'instructions', 'visual', 'labels')
+
+
+@dataclass(frozen=True)
+class ConditionalGroup:
+    """A group of ``[[prompts.conditional]]`` (#1074): fragments to read, as those of
+    ``[prompts] instructions``, that the turns of preflight and implement of an issue get only
+    when one of its conditions holds. ``visual``: the issue has the section "Viste visive";
+    ``labels``: the issue has one of these labels."""
+    name: str
+    instructions: tuple
+    visual: bool = False
+    labels: tuple = ()
+
+    def as_dict(self):
+        """The group as a JSON object, as ``conditional.Selections`` freezes it."""
+        return {'name': self.name, 'instructions': list(self.instructions),
+                'visual': self.visual, 'labels': list(self.labels)}
 
 
 @dataclass(frozen=True)
@@ -2275,7 +2298,8 @@ def parse_prompts(table, merge):
     preflight takes its decisions as settled because only the operator merges them there."""
     if not isinstance(table, dict):
         raise ConfigError('prompts: expected a table')
-    keys = {'instructions', 'fix_instructions', 'module_test_cmd', 'module_test_helpers', 'adr'}
+    keys = {'instructions', 'fix_instructions', 'module_test_cmd', 'module_test_helpers', 'adr',
+            'conditional'}
     unknown = set(table) - keys
     if unknown:
         raise ConfigError(f'prompts: unknown keys {sorted(unknown)}')
@@ -2315,7 +2339,47 @@ def parse_prompts(table, merge):
             raise ConfigError(f'prompts.adr.dir: {directory!r} is under the configuration of the '
                               'agent CLIs, which the worktrees of devloop leave out (advisory '
                               'GHSA-3xpr-v9h8-27jh): the preflight would not find its ADRs')
+    if 'conditional' in table:
+        values['conditional'] = parse_conditional(table['conditional'])
     return PromptFacts(**values)
+
+
+def parse_conditional(items):
+    """``[[prompts.conditional]]`` (#1074): the groups of conditional instructions, each with a
+    unique ``name``, its ``instructions`` and at least one condition (``visual = true`` or
+    ``labels``). A key outside ``CONDITIONAL_KEYS``, ``paths`` included until #1078, stops
+    devloop."""
+    if not isinstance(items, list):
+        raise ConfigError('prompts.conditional: expected an array of tables '
+                          '([[prompts.conditional]])')
+    groups, names = [], set()
+    for i, item in enumerate(items):
+        where = f'prompts.conditional[{i}]'
+        if not isinstance(item, dict):
+            raise ConfigError(f'{where}: expected a table')
+        unknown = set(item) - set(CONDITIONAL_KEYS)
+        if unknown:
+            raise ConfigError(f'{where}: unknown keys {sorted(unknown)}')
+        name = _prompt_text(item.get('name'), f'{where}.name')
+        where = f'prompts.conditional {name!r}'
+        if name in names:
+            raise ConfigError(f'{where}: a second group with the same name')
+        names.add(name)
+        fragments = item.get('instructions')
+        if not isinstance(fragments, list) or not fragments:
+            raise ConfigError(f'{where}.instructions: expected a non-empty list of strings')
+        fragments = tuple(_prompt_text(f, f'{where}.instructions') for f in fragments)
+        visual = item.get('visual', False)
+        if not isinstance(visual, bool):
+            raise ConfigError(f'{where}.visual: expected true or false')
+        labels = item.get('labels', [])
+        if not isinstance(labels, list):
+            raise ConfigError(f'{where}.labels: expected a list of strings')
+        labels = tuple(_prompt_text(label, f'{where}.labels') for label in labels)
+        if not visual and not labels:
+            raise ConfigError(f'{where}: no condition: give visual = true or labels')
+        groups.append(ConditionalGroup(name, fragments, visual, labels))
+    return tuple(groups)
 
 
 # The roles without keys of their own that run read-only, as a review, and so take a reviewer
@@ -2871,7 +2935,7 @@ _AGENT_KEYS = dict.fromkeys(('kind', 'display_name', 'model', 'model_label', 'ef
                              'refusal_patterns', 'fallback_memory_seconds', 'denied_cooldown_hours',
                              'write_commands', 'review_commands', 'app', 'provider'))
 _PROMPTS_KEYS = {**dict.fromkeys(('instructions', 'fix_instructions', 'module_test_cmd',
-                                  'module_test_helpers')),
+                                  'module_test_helpers', 'conditional')),
                  'adr': dict.fromkeys(PROMPT_ADR_KEYS)}
 OVERLAY_KEYS = {
     **dict.fromkeys(('repo', 'repo_aliases', 'base_branch', 'branch_prefix', 'state_dir',

@@ -620,7 +620,13 @@ class PreflightMixin:
         # with this one.
         refused = self._unanswered_approvals(comments, records)
         self._log_refused(number, refused)
-        prompt = _template('preflight', **prompt_values(cfg), repo=cfg.repo, base_branch=cfg.base_branch,
+        # #1074: the groups of conditional instructions active on the issue, frozen here for
+        # its request.
+        conditional = self._conditional_instructions(
+            number, digest, history['body'],
+            lambda: self.gh.issue(number).get('labels') or [], 'preflight')
+        prompt = _template('preflight', **prompt_values(cfg, conditional), repo=cfg.repo,
+                           base_branch=cfg.base_branch,
                            issue_number=number, issue_title=history['title'],
                            issue_body=history['body'],
                            issue_comments=_render_issue_comments(

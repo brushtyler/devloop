@@ -536,13 +536,17 @@ def _english_list(items):
     return ' and '.join(filter(None, (', '.join(items[:-1]), *items[-1:])))
 
 
-def prompt_values(cfg):
+def prompt_values(cfg, conditional=()):
     """The values of the project's data in the prompts (``cfg.prompts``, ADR 0006, R4), each
     '' when the project does not give it: ``instructions`` and ``fix_instructions`` as an
-    English list, ``instructions_items`` joined by commas, for a list the template goes on."""
+    English list, ``instructions_items`` joined by commas, for a list the template goes on.
+    ``conditional``: the fragments of the active groups of ``[[prompts.conditional]]`` (#1074),
+    added after ``instructions`` without repeating one of them."""
     facts = cfg.prompts
-    return {'instructions': _english_list(facts.instructions),
-            'instructions_items': ', '.join(facts.instructions),
+    read = list(facts.instructions)
+    read += [f for f in conditional if f not in read]
+    return {'instructions': _english_list(read),
+            'instructions_items': ', '.join(read),
             'fix_instructions': _english_list(facts.fix_instructions),
             'module_test_cmd': facts.module_test_cmd,
             'module_test_helpers': facts.module_test_helpers,

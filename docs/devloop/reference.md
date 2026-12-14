@@ -665,6 +665,7 @@ decisions reserved to the operator) stay in the templates. Each key is optional:
 | Key | What the prompts do with it |
 |---|---|
 | `instructions` | What the agents read before an implement, preflight, review, advisory review or conclave turn: a list of Markdown fragments, joined as an English list (`` ['`AGENTS.md`', 'the README section "Developing devloop"'] `` gives ``Read `AGENTS.md` and the README section "Developing devloop" ``). devloop does not check that a section it names exists: the text goes in the prompt as it is |
+| `[[prompts.conditional]]` | Groups of fragments that the turns of preflight and implement read only when the issue meets their condition ([conditional instructions](#conditional-instructions)) |
 | `fix_instructions` | The same, before a fix or a sync |
 | `module_test_cmd` | The command that runs one test module, written with a placeholder name for the module (this repository's: `python3 -m unittest discover -s tests -p 'test_name.py'`): implement, fix and sync ask to run the pertinent modules one at a time with it, and never the full suite (`test_cmd`) |
 | `module_test_helpers` | The directory of the helpers the test modules import, which that command still lets them import (needs `module_test_cmd`) |
@@ -679,6 +680,55 @@ incomplete `[prompts.adr]` or a `dir` outside `operator_only_paths` stops devloo
 `prompts.adr.dir` is also refused under the reserved CLI configuration paths.
 A value is put in the prompt as it is, never read as a template. The installation's
 `devloop/config.toml` has no `[prompts]`.
+
+#### Conditional instructions
+
+`[[prompts.conditional]]` (#1074, a fact of the project file or of the overlay, which replaces the
+whole list) declares groups of instructions that a turn gets only when the issue needs them, so
+that the rules of one part of the project (a web interface, an API) do not reach every turn.
+Without the table the prompts are those of before, byte for byte. Each group has:
+
+| Key | Meaning |
+|---|---|
+| `name` | The name of the group, unique, shown in the log |
+| `instructions` | The fragments to read, not empty, each as a value of `[prompts] instructions` |
+| `visual` | `true`: the group is active when the issue has the section "Viste visive" ([guide](guide.md#visual-references-of-an-issue)), well formed or not, with `[visual_references]` on or off; `false` by default |
+| `labels` | The group is active when the issue has one of these labels |
+
+One condition that holds is enough. A group needs at least one (`visual = true` or a label). A
+key that is not among these four, `paths` included (the condition on the paths comes with
+#1078), a second group with the same name, a group without a condition or a value of another type
+stops devloop at startup, as any other value of `[prompts]` that is not valid. An example for a
+project with a web interface:
+
+```toml
+[[prompts.conditional]]
+name = "web"
+instructions = ['`docs/ui.md`', 'the section "Interfaccia web" of `AGENTS.md`']
+visual = true
+labels = ["area:web"]
+```
+
+An issue with the section "Viste visive" or the label `area:web` gets, in the turns of preflight
+and implement, ``Read `AGENTS.md`, the README section "Developing devloop", `docs/ui.md` and the
+section "Interfaccia web" of `AGENTS.md` ``: the fragments of the active groups follow those of
+`instructions`, in the order of the table, without repeating one already listed. An issue that
+meets no condition gets the sentence of `instructions` alone: a group that is not active leaves
+no trace in the prompt, neither an empty sentence nor the names of its documents. The turns on
+the PR (review, fix, sync, advisory review) and the conclave do not get the groups yet (#1075).
+
+**The freeze.** The definitions of the groups and the groups active are chosen at the first
+preflight of the request of the issue (its text and its trusted comments, the hash that binds the
+readiness check), or at its first implement when the preflight is off, and kept in
+`<state_dir>/conditional-instructions.json`: the implement after the preflight and every retry
+of the same request get the same groups, after a restart too, whatever the labels or the table
+say then. A new request (a new text, a new trusted comment) takes a new selection. When the file
+cannot be written the selection holds in the running process only, with a line in the log.
+
+**The log.** Each turn of preflight and implement with a selection writes in the log of the
+dispatcher the groups active and the condition of each, as `conditional instructions (frozen at
+the preflight): web (visual, label area:web)`, or `none active`. Without the table and without a
+selection frozen nothing is written, and no label is read.
 
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the
 value `name` is not empty, nothing when it is; a span alone on its line takes the line with it.

@@ -898,13 +898,19 @@ class ActionsMixin:
         criteria = acceptance_criteria(issue.get('body'))
         # The verified resolution of a unanimous conclave on this issue, if any (#142).
         decision, _, resolution = self._resolution_for(number, issue)
+        # #1074: the groups of conditional instructions frozen at the readiness check of this
+        # request, or frozen here without one.
+        conditional = self._conditional_instructions(
+            number, issue['request'], issue.get('body'), lambda: issue.get('labels') or [],
+            'implement')
 
         def prompt(attempt):
             # #203: the first attempt has no diff yet and gets the whole map; a later one the
             # documents mapped to the diff it left.
             docs = (docs_map_section(self._mapped_entries(path)) if attempt == 0
                     else docs_diff_section(self._mapped_docs(path)))
-            return _template('implement', **prompt_values(cfg), repo=cfg.repo, base_branch=cfg.base_branch,
+            return _template('implement', **prompt_values(cfg, conditional), repo=cfg.repo,
+                             base_branch=cfg.base_branch,
                              issue_number=number, issue_title=issue['title'],
                              issue_body=issue.get('body') or '', issue_comments=comments,
                              acceptance_criteria=format_criteria(criteria),

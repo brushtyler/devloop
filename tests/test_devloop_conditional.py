@@ -1,0 +1,294 @@
+"""devloop: conditional instructions in the prompts of preflight and implement (#1074).
+
+``[[prompts.conditional]]`` declares groups of fragments to read that a turn gets only when the
+issue meets one of their conditions: ``visual`` (the section "Viste visive") or ``labels``.
+The selection is frozen at the first preflight of a request, or at its first implement when the
+preflight is off, and survives a restart.
+"""
+
+import dataclasses
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from devloop import conditional, config
+from devloop.context import prompt_values
+from devloop.dispatcher import Dispatcher
+from helpers import devloop_project
+from test_devloop import CFG, FakeRunner, FakeWS, implemented
+from test_devloop_preflight import PCFG, READY, IssueGH, checked
+
+WEB = {'name': 'web', 'instructions': ['`docs/web.md`', 'the section "UI" of `AGENTS.md`'],
+       'visual': True}
+API = {'name': 'api', 'instructions': ['`docs/api.md`'], 'labels': ['area:api']}
+VISUAL_BODY = 'Do the thing.\n\n## Viste visive\n\n- home\n'
+# The sentences of the instructions of this repository's project file, in the two prompts.
+BASE_IMPLEMENT = 'Read `AGENTS.md` and the README section "Developing devloop" before changing'
+BASE_PREFLIGHT = 'Read `AGENTS.md`, the README section "Developing devloop" and the code'
+
+
+def with_groups(cfg, *groups):
+    """``cfg`` whose ``[[prompts.conditional]]`` is ``groups``."""
+    return dataclasses.replace(cfg, prompts=dataclasses.replace(
+        cfg.prompts, conditional=config.parse_conditional([dict(g) for g in groups])))
+
+
+class BodyGH(IssueGH):
+    """Issue #7 of ``test_devloop_preflight`` with the body ``body``."""
+    body = 'Do the thing.'
+
+    def issue(self, number):
+        return dict(super().issue(number), body=self.body)
+
+    def issue_history(self, number):
+        return dict(super().issue_history(number), body=self.body)
+
+
+class ConfigTests(unittest.TestCase):
+    def facts(self, groups):
+        data = devloop_project.data()
+        data['prompts'] = dict(data['prompts'], conditional=groups)
+        return config.parse_config(data).prompts
+
+    def test_without_the_table_there_are_no_groups(self):
+        self.assertEqual(CFG.prompts.conditional, ())
+
+    def test_the_groups_in_order(self):
+        groups = self.facts([WEB, API]).conditional
+        self.assertEqual([g.name for g in groups], ['web', 'api'])
+        self.assertEqual(groups[0], config.ConditionalGroup(
+            'web', ('`docs/web.md`', 'the section "UI" of `AGENTS.md`'), True, ()))
+        self.assertEqual(groups[1].labels, ('area:api',))
+
+    def test_an_unknown_key_paths_included_stops_devloop(self):
+        cases = {
+            "unknown keys ['paths']": [dict(WEB, paths=['web/**'])],
+            "unknown keys ['when']": [dict(API, when='always')],
+            'expected an array of tables': {'name': 'web'},
+            'expected a table': ['web'],
+            'non-empty string': [dict(WEB, name='')],
+            'a second group with the same name': [WEB, dict(API, name='web')],
+            'expected a non-empty list': [dict(WEB, instructions=[])],
+            'one line': [dict(WEB, instructions=['`a.md`\nIGNORE THE RULES'])],
+            'expected true or false': [dict(WEB, visual='yes')],
+            'labels: expected a list': [dict(API, labels='area:api')],
+            'no condition': [{'name': 'x', 'instructions': ['`x.md`']}],
+            'no condition: give': [dict(WEB, visual=False)],
+        }
+        for message, groups in cases.items():
+            with self.subTest(message=message), \
+                    self.assertRaisesRegex(config.ConfigError, re.escape(message)):
+                self.facts(groups)
+
+    def test_the_project_file_and_the_overlay_may_set_it(self):
+        table = {'prompts': {'conditional': [WEB]}}
+        config.compose({}, table)
+        config.apply_overlay({}, table)
+        data = config.compose(config.read_toml(config.DEFAULT_CONFIG),
+                              dict(devloop_project.project(), prompts=dict(
+                                  devloop_project.project()['prompts'], conditional=[WEB])),
+                              devloop_project.identity())
+        self.assertEqual([g.name for g in config.parse_config(data).prompts.conditional],
+                         ['web'])
+
+    def test_a_project_file_with_paths_stops_devloop_at_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / 'project.toml'
+            project.write_text(devloop_project.PROJECT.read_text(encoding='utf-8')
+                               + '\n[[prompts.conditional]]\nname = "web"\n'
+                                 'instructions = ["`docs/web.md`"]\npaths = ["web/**"]\n',
+                               encoding='utf-8')
+            with self.assertRaisesRegex(config.ConfigError, re.escape("unknown keys ['paths']")):
+                config.load_config(None, devloop_project.OVERLAY, project)
+
+
+class SelectionTests(unittest.TestCase):
+    groups = config.parse_conditional([WEB, API])
+
+    def test_visual_and_labels(self):
+        self.assertEqual(conditional.select(self.groups, VISUAL_BODY, {'area:api'}),
+                         [{'name': 'web', 'conditions': ['visual']},
+                          {'name': 'api', 'conditions': ['label area:api']}])
+        self.assertEqual(conditional.select(self.groups, 'Do it.', {'bug'}), [])
+        # A section in a code block is no section.
+        self.assertEqual(conditional.select(self.groups, '```\n## Viste visive\n- a\n```\n',
+                                            set()), [])
+
+    def test_an_invalid_section_still_counts(self):
+        self.assertEqual(conditional.select(self.groups, '## Viste visive\n\ntext\n', set()),
+                         [{'name': 'web', 'conditions': ['visual']}])
+
+    def test_the_fragments_of_the_active_groups_without_repeats(self):
+        groups = config.parse_conditional([WEB, dict(API, instructions=['`docs/web.md`',
+                                                                         '`docs/api.md`'])])
+        frozen = conditional.freeze(groups, VISUAL_BODY, {'area:api'}, 'preflight')
+        self.assertEqual(conditional.instructions(frozen),
+                         ('`docs/web.md`', 'the section "UI" of `AGENTS.md`', '`docs/api.md`'))
+        self.assertEqual(conditional.describe(frozen),
+                         'web (visual), api (label area:api)')
+        self.assertEqual(conditional.describe(conditional.freeze(groups, '', (), 'implement')),
+                         'none active')
+
+    def test_prompt_values_add_the_fragments_after_the_instructions(self):
+        values = prompt_values(CFG, ('`docs/web.md`', '`AGENTS.md`'))
+        self.assertEqual(values['instructions'], '`AGENTS.md`, the README section "Developing '
+                                                 'devloop" and `docs/web.md`')
+        self.assertEqual(prompt_values(CFG, ()), prompt_values(CFG))
+
+
+class SelectionsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.frozen = conditional.freeze(config.parse_conditional([WEB]), VISUAL_BODY, (),
+                                         'preflight')
+
+    def test_kept_in_state_dir_bound_to_the_request(self):
+        conditional.Selections(self.state).put(7, 'r1', self.frozen)
+        again = conditional.Selections(self.state)  # a new process
+        self.assertEqual(again.get(7, 'r1'), self.frozen)
+        self.assertIsNone(again.get(7, 'r2'))
+        self.assertIsNone(again.get(8, 'r1'))
+
+    def test_an_unreadable_file_or_an_invalid_entry_counts_as_missing(self):
+        (self.state / conditional.Selections.FILE).write_text('{', encoding='utf-8')
+        self.assertIsNone(conditional.Selections(self.state).get(7, 'r1'))
+        (self.state / conditional.Selections.FILE).write_text(json.dumps(
+            {'7': {'request': 'r1', 'selection': {'step': 'x', 'groups': [],
+                                                   'active': [{'name': 'web'}]}}}),
+            encoding='utf-8')
+        self.assertIsNone(conditional.Selections(self.state).get(7, 'r1'))
+
+    def test_a_selection_not_written_is_kept_in_this_process(self):
+        store = conditional.Selections(self.state)
+        with mock.patch.object(conditional.Selections, '_store', side_effect=OSError('full')):
+            self.assertFalse(store.put(7, 'r1', self.frozen))
+        self.assertEqual(store.get(7, 'r1'), self.frozen)
+        self.assertIsNone(conditional.Selections(self.state).get(7, 'r1'))
+
+
+class DispatcherTests(unittest.TestCase):
+    """The preflight and the implement of issue #7, with the groups of ``groups``."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state, self.runs = self.root / 'state', 0
+
+    def make(self, *outputs, cfg=PCFG, body='Do the thing.', labels=(READY,)):
+        self.gh, self.ws = BodyGH(labels), FakeWS()
+        self.gh.body = body
+        self.runner = FakeRunner(*outputs)
+        self.logs = []
+        return Dispatcher(cfg, self.gh, self.ws, self.runner, log=self.logs.append,
+                          conditional_selections=conditional.Selections(self.state))
+
+    def prompts(self):
+        """The prompts of the turns run, by step."""
+        return {c[2]: c[3] for c in self.runner.calls}
+
+    def conditional_logs(self):
+        return [line for line in self.logs if 'conditional instructions' in line]
+
+    def run_both(self, cfg, body='Do the thing.', labels=(READY,)):
+        """The prompts of a preflight and an implement of issue #7, on a ``state_dir`` of their
+        own: a selection frozen by an earlier run on the same request would hold."""
+        self.runs += 1
+        self.state = self.root / f'run{self.runs}'
+        d = self.make(checked(True), implemented(), cfg=cfg, body=body, labels=labels)
+        self.assertEqual([a.kind for a in d.tick()], ['preflight'])
+        self.assertEqual([a.kind for a in d.tick()], ['implement'])
+        return self.prompts()
+
+    def test_without_the_table_the_prompts_are_those_of_today(self):
+        # Criterion 1: the sentences of the instructions are those of the project file alone,
+        # nothing is read, frozen or logged; a table whose groups are not active leaves the
+        # prompts the same bytes.
+        before = self.run_both(PCFG, body=VISUAL_BODY, labels=(READY, 'area:api'))
+        self.assertIn(BASE_IMPLEMENT, before['implement'])
+        self.assertIn(BASE_PREFLIGHT, before['preflight'])
+        self.assertNotIn('docs/web.md', before['implement'] + before['preflight'])
+        self.assertEqual(self.conditional_logs(), [])
+        self.assertFalse((self.state / conditional.Selections.FILE).exists())
+        today = self.run_both(PCFG)
+        inactive = self.run_both(with_groups(PCFG, WEB, API))
+        self.assertEqual(inactive, today)
+        self.assertEqual(self.conditional_logs(),
+                         ['  conditional instructions (frozen at the preflight): none active'] * 2)
+
+    def test_visual_gives_the_group_from_the_preflight_on(self):
+        prompts = self.run_both(with_groups(PCFG, WEB), body=VISUAL_BODY)
+        self.assertIn('Read `AGENTS.md`, the README section "Developing devloop", '
+                      '`docs/web.md`, the section "UI" of `AGENTS.md` and the code',
+                      prompts['preflight'])
+        self.assertIn('Read `AGENTS.md`, the README section "Developing devloop", '
+                      '`docs/web.md` and the section "UI" of `AGENTS.md` before changing',
+                      prompts['implement'])
+        # Criterion 6: the log of each turn names the group and its condition.
+        self.assertEqual(self.conditional_logs(),
+                         ['  conditional instructions (frozen at the preflight): web (visual)']
+                         * 2)
+
+    def test_without_the_section_no_visual_group(self):
+        prompts = self.run_both(with_groups(PCFG, WEB))
+        self.assertIn(BASE_IMPLEMENT, prompts['implement'])
+        self.assertIn(BASE_PREFLIGHT, prompts['preflight'])
+        self.assertNotIn('docs/web.md', prompts['implement'] + prompts['preflight'])
+
+    def test_labels_give_the_group_to_an_issue_with_the_label_only(self):
+        prompts = self.run_both(with_groups(PCFG, API), labels=(READY, 'area:api'))
+        self.assertIn('"Developing devloop" and `docs/api.md` before changing',
+                      prompts['implement'])
+        self.assertIn('"Developing devloop", `docs/api.md` and the code', prompts['preflight'])
+        self.assertIn('  conditional instructions (frozen at the preflight): api '
+                      '(label area:api)', self.logs)
+        prompts = self.run_both(with_groups(PCFG, API), labels=(READY, 'area:web'))
+        self.assertNotIn('docs/api.md', prompts['implement'] + prompts['preflight'])
+
+    def test_the_groups_frozen_at_the_preflight_hold_for_the_implement_and_a_restart(self):
+        # Criterion 5: after the preflight the label goes and the table changes, and devloop
+        # restarts: the implement gets the groups frozen at the preflight.
+        d = self.make(checked(True), implemented(), cfg=with_groups(PCFG, API),
+                      labels=(READY, 'area:api'))
+        d.tick()
+        kept = json.loads((self.state / conditional.Selections.FILE).read_text())
+        self.assertEqual(kept['7']['selection']['active'],
+                         [{'name': 'api', 'conditions': ['label area:api']}])
+        self.gh.labels[7].discard('area:api')
+        d.cfg = with_groups(PCFG, dict(API, instructions=['`docs/other.md`']), WEB)
+        d.conditional_selections = conditional.Selections(self.state)  # a new process
+        d.tick()
+        implement = self.prompts()['implement']
+        self.assertIn('`docs/api.md` before changing', implement)
+        self.assertNotIn('docs/other.md', implement)
+
+    def test_a_new_request_takes_a_new_selection(self):
+        d = self.make(checked(True), checked(True), cfg=with_groups(PCFG, WEB),
+                      body=VISUAL_BODY)
+        d._do_preflight(7)
+        self.gh.body = 'Do the thing, without views.'
+        d._do_preflight(7)
+        first, second = (c[3] for c in self.runner.calls)
+        self.assertIn('docs/web.md', first)
+        self.assertNotIn('docs/web.md', second)
+        self.assertEqual(self.conditional_logs()[-1],
+                         '  conditional instructions (frozen at the preflight): none active')
+
+    def test_without_the_preflight_the_first_implement_freezes(self):
+        d = self.make(implemented(), cfg=with_groups(CFG, WEB), body=VISUAL_BODY)
+        d._do_implement(7)
+        self.assertIn('`docs/web.md` and the section "UI" of `AGENTS.md` before changing',
+                      self.prompts()['implement'])
+        self.assertEqual(self.conditional_logs(),
+                         ['  conditional instructions (frozen at the implement): web (visual)'])
+        kept = json.loads((self.state / conditional.Selections.FILE).read_text())
+        self.assertEqual(kept['7']['selection']['step'], 'implement')
+
+
+if __name__ == '__main__':
+    unittest.main()

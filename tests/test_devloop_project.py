@@ -221,6 +221,8 @@ class SchemaTests(FilesCase):
         self.assertEqual(config.PROJECT_KEYS['prompts'], {
             'instructions': None, 'fix_instructions': None, 'module_test_cmd': None,
             'module_test_helpers': None,
+            # #1074: the groups of conditional instructions, validated by ``parse_conditional``.
+            'conditional': None,
             'adr': {'dir': None, 'decided': None, 'open_value': None, 'open_choice': None}})
         self.assertEqual(config.OVERLAY_KEYS['prompts'], config.PROJECT_KEYS['prompts'])
         self.assertEqual(config.PROJECT_KEYS['review_policy'],
