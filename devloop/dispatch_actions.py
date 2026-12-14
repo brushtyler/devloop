@@ -847,7 +847,9 @@ class ActionsMixin:
                                                        issue['admitters']),
                                 comments=_trusted_comments(issue.get('comments') or [],
                                                            cfg.trusted_users)
-                                + issue['accepted'],
+                                + issue['accepted']
+                                # #1063: the delegated decisions the implementer gets.
+                                + [c for c, _ in issue.get('delegated') or ()],
                                 story_repo=self._story_root(number, issue['thread']))
         # The attempt (#384), before the first turn: a second active one is refused.
         attempt = self._take_attempt(number)
@@ -900,7 +902,10 @@ class ActionsMixin:
                              issue_body=issue.get('body') or '', issue_comments=comments,
                              acceptance_criteria=format_criteria(criteria),
                              test_cmd=cfg.test_cmd, language=cfg.language, docs=docs,
-                             conclave=resolution)
+                             conclave=resolution,
+                             # #1063: the delegated decisions of the assistant.
+                             delegated_decisions=self._delegated_section(
+                                 issue.get('delegated') or (), 'implement'))
         try:
             result, failure, used, tested, local = self._write_turn(
                 agent, prompt, 'implement', path, f'issue-{number}-implement',
@@ -1839,6 +1844,10 @@ class ActionsMixin:
                                f'{issue["title"]}\n\n{issue.get("body") or ""}', cfg.prompts,
                                cfg.base_branch, self.ws.base_text),
                            readiness_decisions=format_readiness_decisions(issue['accepted']),
+                           # #1063: the delegated decisions of the assistant, written before
+                           # the takeover.
+                           delegated_decisions=self._delegated_section(
+                               issue.get('delegated_review') or (), 'review'),
                            pr_body=without_attribution(pr.body),
                            acceptance_criteria=format_criteria(criteria),
                            acceptance_map=format_map(acceptance_map),
@@ -2279,8 +2288,7 @@ class ActionsMixin:
             return None
         return resolve(self.ws.commit_entry, self.ws.commit_blob, recorded), VISUAL_FIX
 
-    @staticmethod
-    def _fix_operator_values(issue, pr, requests=(), answered=()):
+    def _fix_operator_values(self, issue, pr, requests=(), answered=()):
         """The decisions of the operator on the issue and the comments of trusted users since
         the latest verdict for a fix prompt (#786), with the selection of the review
         (``issue['decisions']``, ``pr.operator_comments``): the reason of a
@@ -2288,14 +2296,18 @@ class ActionsMixin:
         are left out, since ``requests`` already carries them, and so are those of the fixes
         asked with it that already ran (``answered``, #874), which the prompt gives apart. Apart
         too, the reasons of the rounds granted since that verdict by the supervisor or the
-        coordinator, from the dispatcher's records (``pr.round_grants``, #881)."""
+        coordinator, from the dispatcher's records (``pr.round_grants``, #881), and the
+        delegated decisions of the assistant with the selection of the review
+        (``issue['delegated_review']``, written before the takeover, #1063)."""
         asked = {r.get('comment') for r in (*requests, *(q for fix in answered
                                                          for q in fix['requests']))} - {None}
         comments = [c for c in pr.operator_comments if c.get('id') not in asked]
         return {'operator_decisions': format_operator_decisions(issue.get('decisions') or [],
                                                                 fix=True),
                 'operator_comments': format_operator_comments(comments, fix=True),
-                'round_grants': format_round_grants(pr.round_grants)}
+                'round_grants': format_round_grants(pr.round_grants),
+                'delegated_decisions': self._delegated_section(
+                    issue.get('delegated_review') or (), 'fix')}
 
     def _changed_implementer_refused(self, pr, key, remove):
         """Whether the implementer ``key`` of ``pr`` that a change chose (ADR 0012, P12-6) no

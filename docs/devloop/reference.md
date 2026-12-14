@@ -287,15 +287,21 @@ one of a technical cause that devloop verifies; it needs `[apps.control-plane]`.
 app, per issue or PR and per project per UTC day, under the same rule of the caps: from 0 to the
 default lowers them, up to 3 times the default raises them with `max_unblocks_per_pr_until` or
 `max_unblocks_per_day_until`, its expiry, at most 7 days ahead, in the local overlay only.
+`control_plane_decisions` (true or false, default false, #1063, ADR 0013, precision of point 2)
+admits the [delegated decisions of the assistant](#the-control-plane-app), the `/devloop decide
+<text>` of the app of the control plane on an issue, in the prompts of the readiness check, of the
+implementer, of its fixes and of the reviewers; a switch of its own, apart from `control_plane`, it needs
+`[apps.control-plane]`.
 `merge_trust_paths` (a list of paths, files or directories ending in `/`,
 default empty) may only add to the trust rule of the code, `TRUST_RULE_PATHS` in
 `devloop/supervision.py`, whose paths a delegated merge touches only for a PR faithful to a
 decision of the operator (#944, ADR 0013, point 1b), and never in the files of the delegations
 (`DELEGATION_PATHS` and `devloop/supervision.py`). A value that is not a
 whole number from 0 (from 1 for the `capacity_` keys) to its cap, a `rounds`, `retry_own_prs`,
-`budget`, `capacity`, `merge` or `control_plane` that is not a boolean, a `merge_trust_paths`
-that is not a list of paths, `capacity` on without `[report] issue`, `merge` on without
-`review_policy.advisory_reviewer`, `control_plane` on without `[apps.control-plane]`, a raise of
+`budget`, `capacity`, `merge`, `control_plane` or `control_plane_decisions` that is not a
+boolean, a `merge_trust_paths` that is not a list of paths, `capacity` on without `[report]
+issue`, `merge` on without `review_policy.advisory_reviewer`, `control_plane` or
+`control_plane_decisions` on without `[apps.control-plane]`, a raise of
 `max_merges_per_day`, `max_authorizations_per_day`, `max_unblocks_per_pr` or
 `max_unblocks_per_day` that breaks the rule of the caps, or an unknown key, stops devloop at startup; at a reload of the running loop the previous
 configuration stays.
@@ -2406,6 +2412,10 @@ the dispatcher's records of `/devloop decide` and `/devloop accept-defaults`: de
 on those gaps, not of the operator, which a finding asks to undo only as non-blocking unless they
 contradict an ADR, the trust policy or an acceptance criterion
 ([Escalations to the supervisor](guide.md#escalations-to-the-supervisor)). Since
+#1063, with `[delegations] control_plane_decisions`, the prompts of the readiness check, of the
+implementer, of the fix and of the reviewers also list, apart under "Delegated decisions of the assistant",
+the `/devloop decide` of the app of the control plane, with their perimeter: never decisions of
+the operator ([The control plane app](#the-control-plane-app)). Since
 #506 every comment of a trusted user in a prompt (the decisions, the issue comments of the
 readiness check and of the implementer, the comments of the operator to the reviewers and to
 the fix, the requests of `/devloop fix`) comes with a `Permalink:` line, the `html_url` GitHub gives it: the
@@ -3869,6 +3879,33 @@ slug = "<slug of the app of the control plane>"
   `supervision` record and the escalation stays the operator's; on an escalation to the
   supervisor too. Push, merge, workflows and commits are outside its perimeter: its manifest
   grants neither `contents` nor `actions` in writing.
+- **Delegated decisions of the assistant** (#1063, ADR 0013, precision of point 2), with the
+  table and `[delegations] control_plane_decisions = true` in the overlay, both off by default,
+  whatever `control_plane` says: a comment of the app on an issue whose first line after the
+  attribution header is `/devloop decide <text>` (the text is the rest of the comment), written
+  after the latest change of the issue's title or body and, it and its latest edit, before
+  devloop took the issue on, is a decision the operator delegated to the assistant
+  (`delegated_decisions` in `devloop/context.py`). devloop gives it, with its author, its time
+  and its permalink, to the prompts of the readiness check, of the implementer, of the fix (of
+  the findings and asked with `/devloop fix`) and of the reviewers (for the fix and the
+  reviewers, only those written before the takeover) in a section of its own, "Delegated
+  decisions of the assistant (Decisioni delegate dell'assistente)", apart from the "Decisions of
+  the operator on the issue"; it enters the hash of the request, so that a new one runs the
+  readiness check again, also of an issue the check blocked. Its perimeter: the gaps of kind
+  `operator_decision` and `default_available` and the other choices of product or design of
+  the issue, outside the trust policy. Outside it the decision settles nothing: a change that
+  touches the trust policy, an ADR or its approval, spending, credentials and permissions, and
+  every other decision ADR 0001 or ADR 0002 reserve to the operator stay with the operator's
+  `/devloop approve`; the question to the operator that devloop writes for an `uncovered`
+  change, and the gap of an issue of the supervisor that touches the trust policy, stay as
+  they are. It is never a decision of the operator: not among the decisions of the operator,
+  nothing for `trust_policy` `covered`, not a source `approve` of a `Citation:`, and a
+  `/devloop approve` of the app is refused as any app's. A reviewer does not ask for the
+  confirmation of the operator on a point a delegated decision settles within its perimeter;
+  one that goes beyond it goes to the operator, with `needs_operator` and `operator_reason`
+  `decision`. On an escalation its `decide` is no command and is not answered. Without the key
+  the prompts have no such section, and the app's `decide` is ignored, or refused as out of its
+  perimeter with `control_plane` on, as above.
 - devloop never reads the app's key and never writes with it: `python3 -m devloop apps` does not
   list it, and `devloop token` and `scripts/agent-token.py` refuse it (`unknown actor`). The
   control plane mints its tokens with `scripts/control-plane-token.py`, as the supervisor does

@@ -919,6 +919,8 @@ SINCE_R4 = {
         # #880
         ('  working-tree changes and publishes them, with the attribution header, after you '
          'finish.\n', _NO_NETWORK_IMPLEMENT),
+        # #1063: the delegated decisions of the assistant, after the comments.
+        ('$issue_comments\n\n', '$delegated_decisions\n\n'),
         # #1064: right after the declaration of #762.
         ('  declaration is there when it is needed and empty otherwise.\n',
          _BEFORE_THE_MERGE_STEP),
@@ -970,6 +972,8 @@ SINCE_R4 = {
          '  The reasons of the review rounds granted by delegation, below, are delegated '
          'indications:\n  weigh them in the same way, but they are no decision of the operator.\n'),
         ('$operator_comments\n\n', '$round_grants\n\n'),
+        # #1063: the delegated decisions of the assistant, after the operator's.
+        ('$operator_decisions\n\n', '$delegated_decisions\n\n'),
         # #1064: right after the declaration of #762, before the merge risk of #825.
         ('  devloop does not merge the pull request until the operator confirms it.\n',
          _BEFORE_THE_MERGE_STEP),
@@ -1047,6 +1051,8 @@ SINCE_R4 = {
         # #942: the decisions of the ADRs the issue cites, read on the base, after the
         # operator's comments and before the delegated decisions of #848.
         ('$operator_decisions\n\n', '$adr_decisions\n\n'),
+        # #1063: the delegated decisions of the assistant, after those of #848.
+        ('$readiness_decisions\n\n', '$delegated_decisions\n\n'),
         # #1064: at the end of item 9, before the merge risk of #825 and the claims of #821.
         ('   that devloop waits for before merging the PR.\n', _AFTER_THE_MERGE_REVIEW),
     ),
@@ -1116,6 +1122,8 @@ SINCE_R4 = {
         # #963: the coordinator's label left with the role (ADR 0013, step 5).
         Replaced('The label of the supervisor or of the coordinator is not a decision',
                  'The label of the supervisor is not a decision'),
+        # #1063: the delegated decisions of the assistant, after the operator's.
+        ('$operator_decisions\n', '\n$delegated_decisions\n'),
         # #1064: the real verification is a step on the host after the merge, never an
         # `operator_step`.
         Replaced('the real verification is a step on the host\n(`host_step`) or a step of the '

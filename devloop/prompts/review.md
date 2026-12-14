@@ -317,6 +317,8 @@ $adr_decisions
 
 $readiness_decisions
 
+$delegated_decisions
+
 ## Pull request description (the author's claims, to verify)
 
 $pr_body

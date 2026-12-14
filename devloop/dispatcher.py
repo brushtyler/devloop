@@ -247,7 +247,8 @@ from .config import ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigErro
 from .context import (_cli_state_refused, _content_refused, _describe_bases, _failure_text,
                       label_styles,
                       _open_findings_reason, _worktree_config_refused, _worktree_refusal,
-                      _render_issue_comments, both_labels_warning, issue_decisions,
+                      _render_issue_comments, both_labels_warning, delegated_decisions,
+                      format_delegated_decisions, issue_decisions,
                       label_transition, refused_approvals, transition_labels)
 from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approval, rerun_of
 from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
@@ -1200,7 +1201,7 @@ def control_command(body):
 
 
 def preflight_hash(title, body, comments, trusted_users, automatic, accepted=None,
-                   decisions=()):
+                   decisions=(), delegated=()):
     """The hash that binds a readiness check to the issue text: title, body and the comments of
     trusted users, without devloop's own records (``automatic(comment)``) and without
     ``/devloop`` commands (a supervisor command after the attribution header too, #182). Any
@@ -1212,7 +1213,11 @@ def preflight_hash(title, body, comments, trusted_users, automatic, accepted=Non
     so its text is not among the others. Their validity depends on the history of the text,
     not only on the text: a change of the title or body, undone later, leaves the text as it was
     but drops them, and with them the hash, so the check that relied on them runs again. Without
-    such comments the hash is the one of before #472."""
+    such comments the hash is the one of before #472.
+
+    ``delegated``: the comments of the delegated decisions of the assistant
+    (``delegated_decisions``, #1063), the same way and apart from ``decisions``: a new one runs
+    the check again, which reads it; without them the hash is the one of before #1063."""
     accepted = accepted or (lambda comment: False)
     kept = [[(c.get('author') or {}).get('login'), c.get('body') or ''] for c in comments
             if accepted(c) or ((c.get('author') or {}).get('login') in trusted_users
@@ -1222,6 +1227,10 @@ def preflight_hash(title, body, comments, trusted_users, automatic, accepted=Non
     if decisions:
         request.append([[c['author']['login'], c['created_at'], c.get('body') or '']
                         for c in decisions])
+    if delegated:
+        # Tagged, so that it never reads as the decisions of the operator.
+        request.append(['delegated', [[c['author']['login'], c['created_at'],
+                                       c.get('body') or ''] for c in delegated]])
     data = json.dumps(request, ensure_ascii=False, separators=(',', ':'))
     return hashlib.sha256(data.encode('utf-8')).hexdigest()
 
@@ -1648,12 +1657,37 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         point 3): the app of ``[apps.control-plane]``, known by its slug, only with
         ``[delegations] control_plane`` on; None otherwise, and its commands are an untrusted
         author's. A user of ``trusted_users`` is never it."""
+        return self._plane_login(self.cfg.delegations.control_plane)
+
+    def _decision_login(self):
+        """The login of the app of the control plane whose delegated decisions count (#1063,
+        ADR 0013, precision of point 2): the app of ``[apps.control-plane]``, known by its slug,
+        only with ``[delegations] control_plane_decisions`` on, whatever ``control_plane``
+        says; None otherwise, and its ``/devloop decide`` is an untrusted author's. A user of
+        ``trusted_users`` is never it."""
+        return self._plane_login(self.cfg.delegations.control_plane_decisions)
+
+    def _plane_login(self, delegated):
+        """The login of the app of ``[apps.control-plane]`` when the delegation ``delegated``
+        is on and the app is no user of ``trusted_users``, else None."""
         cfg = self.cfg
         app = cfg.apps.get(CONTROL_PLANE)
-        if app is None or not cfg.delegations.control_plane:
+        if app is None or not delegated:
             return None
         login = app_login(app.slug)
         return None if login in cfg.trusted_users else login
+
+    def _delegated_decisions(self, comments, history, taken=False):
+        """``delegated_decisions`` of an issue (#1063): the ``/devloop decide`` of the app of
+        the control plane (``_decision_login``), none when they do not count."""
+        return delegated_decisions(comments, history, self._decision_login(),
+                                   self.cfg.labels.working, taken=taken)
+
+    def _delegated_section(self, decisions, prompt):
+        """``format_delegated_decisions`` of ``decisions`` for ``prompt`` (#1063): '' when the
+        delegated decisions do not count in the project."""
+        return format_delegated_decisions(decisions, prompt,
+                                          enabled=self._decision_login() is not None)
 
     def _devloop_logins(self):
         """The logins of devloop's apps whose issues count as devloop's (#178, #182): the
@@ -1911,7 +1945,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         holds is not reused."""
         return preflight_hash(history['title'], history['body'], comments,
                               self.cfg.trusted_users, self._automatic, self._accepted,
-                              decisions=self._issue_decisions(comments, history))
+                              decisions=self._issue_decisions(comments, history),
+                              delegated=[c for c, _ in
+                                         self._delegated_decisions(comments, history)])
 
     def _devloop_author(self, login):
         """Whether an issue opened by ``login`` may have its escalations decided by the
@@ -3589,10 +3625,15 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # implement turn's retries. ``thread``: the comments as read here, where the conclave
         # records and the vetoes of the issue are (#142). ``decisions``: the comments that may
         # record a decision of the operator for the reviewers (#472), written before the takeover.
+        # ``delegated``: the delegated decisions of the assistant (#1063) as ``(comment, text)``,
+        # as the readiness check reads them, for the implementer, which runs at the takeover;
+        # ``delegated_review``: those written before the takeover, for the reviewers.
         issue = dict(self.gh.issue(number), title=history['title'], body=history['body'],
                      labeled=history['labeled'], admitters=self._admitters(history['author']),
                      accepted=accepted, request=self._request_hash(history, listed),
-                     thread=listed, decisions=self._issue_decisions(listed, history, taken=True))
+                     thread=listed, decisions=self._issue_decisions(listed, history, taken=True),
+                     delegated=self._delegated_decisions(listed, history),
+                     delegated_review=self._delegated_decisions(listed, history, taken=True))
         return issue, _render_issue_comments(issue.get('comments') or [], self.cfg.trusted_users,
                                              [read_marker(c['body'], 'supervision')
                                               for c in accepted])
