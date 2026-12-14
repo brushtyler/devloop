@@ -429,12 +429,13 @@ class AdapterTests(unittest.TestCase):
             gh.artifact_zip(3)
 
 
-def with_reviewer(cfg, kind):
-    """``cfg`` whose reviewers, whichever the round chooses, are of ``kind``, and whose
-    implementer is of another kind, so that they stay independent of it."""
+def with_reviewer(cfg, kind, fallbacks=()):
+    """``cfg`` whose reviewers, whichever the round chooses, are of ``kind``, with the
+    ``fallbacks`` models, and whose implementer is of another kind, so that they stay
+    independent of it."""
     agents_ = dict(cfg.agents)
     for key in cfg.reviewers:
-        agents_[key] = dataclasses.replace(agents_[key], kind=kind)
+        agents_[key] = dataclasses.replace(agents_[key], kind=kind, fallback_models=fallbacks)
     agents_[cfg.implementer] = dataclasses.replace(
         agents_[cfg.implementer], kind='agy' if kind != 'agy' else 'codex')
     return dataclasses.replace(cfg, agents=agents_)
@@ -459,8 +460,8 @@ class ReviewTests(unittest.TestCase):
         self.base = self.repo.commit(REFERENCE_FILES)
         self.lines = []
 
-    def make(self, runner, kind='claude', refs=SCREENSHOTS, head=HEAD, ci=True):
-        cfg = with_reviewer(dataclasses.replace(CFG, visual_references=refs), kind)
+    def make(self, runner, kind='claude', refs=SCREENSHOTS, head=HEAD, ci=True, fallbacks=()):
+        cfg = with_reviewer(dataclasses.replace(CFG, visual_references=refs), kind, fallbacks)
         self.gh = IssueGH()
         self.ws = ReviewWS(self.repo, self.tmp / 'wt', head)
         (self.tmp / 'wt').mkdir(exist_ok=True)
@@ -629,6 +630,36 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(any('Failed to decode attached image' in line
                             and 'runs again without them' in line for line in self.lines))
         self.assertFalse(turn.exists())
+
+    def test_images_the_fallback_model_refuses_rerun_the_review_without_them(self):
+        # The model of the reviewer is unavailable, its fallback refuses the images: the
+        # failure lists both models (ModelsUnavailable with last_failed), and the review runs
+        # again without the images.
+        fallbacks = (config.FallbackModel('other-model', 'Other', 'high'),)
+        refused = agents.AgentError('Failed to decode attached image: unsupported')
+        runner = SeeingRunner(agents.ModelUnavailable('quota', None, 'quota'), refused,
+                              raw_review())
+        self.make(runner, kind='codex', fallbacks=fallbacks)._do_review(self.pr())
+        turn = self.tmp / 'wt' / 'pr-100-review' / visual.TURN_DIR
+        images = tuple(str(turn / n) for n in ('01-home-reference.png', '01-home-head.png',
+                                               '02-list-reference.png', '02-list-head.png'))
+        self.assertEqual(runner.attached, [images, images, ()])
+        self.assertIn('devloop could not give you their comparison', runner.calls[2][3])
+        (note,) = self.record()['non_blocking_findings']
+        self.assertIn('the CLI codex of the reviewer failed with the images attached',
+                      note['detail'])
+        self.assertEqual(self.record()['verdict'], 'approve')
+        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        self.assertTrue(any('runs again without them' in line for line in self.lines))
+        # Every model of the chain unavailable: no refusal of the images, nothing runs again.
+        self.lines.clear()
+        runner = SeeingRunner(agents.ModelUnavailable('quota', None, 'quota'),
+                              agents.ModelUnavailable('quota', None, 'quota'), raw_review())
+        with self.assertRaisesRegex(agents.ModelsUnavailable, 'no model of') as caught:
+            self.make(runner, kind='codex', fallbacks=fallbacks)._do_review(self.pr())
+        self.assertFalse(caught.exception.last_failed)
+        self.assertEqual(runner.attached, [images, images])
+        self.assertFalse(any('runs again without them' in line for line in self.lines))
 
     def test_a_reviewer_refusing_images_twice_or_failing_otherwise_fails_as_before(self):
         cases = {
