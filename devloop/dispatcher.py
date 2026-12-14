@@ -316,6 +316,11 @@ from .testcost import run_record as cost_run
 from .turnunit import TurnNotClosed
 from .visual import ATTACH, IMAGE_INPUT, clear, materialize, prompt_section
 from .visual import Snapshots as VisualSnapshots
+from .conditional import Selections as ConditionalSelections
+from .conditional import Unsaved as ConditionalUnsaved
+from .conditional import describe as describe_conditional
+from .conditional import freeze as freeze_conditional
+from .conditional import instructions as conditional_fragments
 from .visualci import REVIEW as VISUAL_REVIEW
 from .visualci import materialize as materialize_comparison
 from .visualci import prompt_section as comparison_section
@@ -1313,7 +1318,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None, queue_notices=None,
-                 operator_waits=None, visual_snapshots=None):
+                 operator_waits=None, visual_snapshots=None, conditional_selections=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
@@ -1399,6 +1404,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # restart does not lose it; in memory without it.
         self.visual_snapshots = (visual_snapshots if visual_snapshots is not None
                                  else VisualSnapshots())
+        # The conditional instructions frozen for each issue (#1074,
+        # ``conditional.Selections``): in ``state_dir`` from ``devloop``, so that a restart does
+        # not lose them; in memory without it.
+        self.conditional_selections = (conditional_selections
+                                       if conditional_selections is not None
+                                       else ConditionalSelections())
         # The pin after a merge (#174, ``pin.AutoPin``), used only with ``[pin] auto = true``.
         self.pinner = pinner
         self.gh = gh
@@ -3411,9 +3422,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._ping_alert(issue)
 
     def _run_action(self, action, prs):
-        """Run one action; a failure of an agent, ``gh``, git or trust, or a turn unit not
-        proven closed (ADR 0011, a critical ``failure``), escalates its issue or PR and is
-        returned. Any other exception propagates."""
+        """Run one action; a failure of an agent, ``gh``, git or trust, a turn unit not
+        proven closed (ADR 0011, a critical ``failure``) or conditional instructions that cannot
+        be written in ``state_dir`` (#1074), escalates its issue or PR and is returned. Any
+        other exception propagates."""
         handler = getattr(self, f'_do_{action.kind}')
         # Recorded for `devloop status` while it runs, removed afterwards even on error.
         running = (self.activity.action(action.kind, action.number) if self.activity
@@ -3422,7 +3434,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             try:
                 handler(prs.get(action.number) or action.number)
             except (AgentError, GitHubError, WorkspaceError, UntrustedChange,
-                    TurnNotClosed) as exc:
+                    TurnNotClosed, ConditionalUnsaved) as exc:
                 self.log(f'  failed: {exc}')
                 self._escalate_failure(action, prs.get(action.number), exc)
                 return exc
@@ -3640,6 +3652,32 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         return issue, _render_issue_comments(issue.get('comments') or [], self.cfg.trusted_users,
                                              [read_marker(c['body'], 'supervision')
                                               for c in accepted])
+
+    def _conditional_instructions(self, number, request, body, labels, step):
+        """The fragments of the groups of ``[[prompts.conditional]]`` active on issue
+        ``number`` (#1074), for its turn of ``step`` (``preflight`` or ``implement``): those of
+        the selection frozen for ``request``, or, without one, of the selection made now on
+        ``body`` and the label names ``labels()`` and frozen. Without the table the selection
+        frozen is empty, without reading the labels, so that a table added later reaches only a
+        new request. The log of the turn names the active groups and the condition of each; a
+        selection frozen without groups logs nothing. ``ConditionalUnsaved`` when the selection
+        cannot be written in ``state_dir``: no turn starts with it."""
+        selection = self.conditional_selections.get(number, request)
+        if selection is None:
+            groups = self.cfg.prompts.conditional
+            selection = freeze_conditional(groups, body,
+                                           label_names(labels()) if groups else (), step)
+            if not self.conditional_selections.put(number, request, selection):
+                self.log('  the conditional instructions cannot be written in state_dir: no turn')
+                raise ConditionalUnsaved(
+                    f'the conditional instructions of issue #{number} could not be written in '
+                    f'`<state_dir>/{ConditionalSelections.FILE}`: no turn started, since a '
+                    'restart would lose them. Check that the state directory of devloop is '
+                    'writable and has free space, then run the step again')
+        if selection['groups']:
+            self.log(f'  conditional instructions (frozen at the {selection["step"]}): '
+                     f'{describe_conditional(selection)}')
+        return conditional_fragments(selection)
 
     # Ledger (#133) -----------------------------------------------------------
     def _resume_publications(self):

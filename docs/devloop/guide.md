@@ -997,6 +997,25 @@ reviewer whose CLI takes no images (agy) skips it with a line in the log. A code
 turn fails with the images attached (a CLI refusing an image it cannot decode) runs once more
 without them, with the same note.
 
+### Instructions for one part of the project
+
+`[prompts] instructions` in the project file lists what every agent reads before every turn on an
+issue or a PR, whatever the work: put there the rules that hold for any change, such as
+`AGENTS.md` and the guide of development. A rule that matters only when the work touches one part
+of the project, such as the conventions of the web interface or of a public API, goes in a group
+of `[[prompts.conditional]]` instead (#1074): its fragments reach the turns of preflight and
+implement only of the issues that have the section "Viste visive" (`visual = true`) or one of the
+labels of the group (`labels`), and the other issues do not see them at all. Use a group when a
+rule would be noise, or a waste of context, for most issues; keep in `instructions` what an
+agent must never miss.
+
+The groups of an issue are chosen at its first readiness check, or at its first implementation
+when the check is off, and stay the same for that request, after a restart too: a label added
+or removed later, or a table added or changed later, does not change them; a new text of the
+issue chooses them again. The log names
+the groups active in each turn and why. The turns on the PR do not get them yet (#1075). Keys,
+example and limits are in the [reference](reference.md#conditional-instructions).
+
 ### Project direction
 
 The operator's strategic direction of a project (#604,

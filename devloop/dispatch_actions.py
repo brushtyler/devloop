@@ -53,6 +53,7 @@ from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, selec
 from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
+from .conditional import Unsaved as ConditionalUnsaved
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
@@ -216,6 +217,11 @@ TEXTS = Catalog(
                            'restart would lose it and a retry would read another one. Check '
                            'that the state directory of devloop is writable and has free '
                            'space, then run the step again.'),
+        'conditional_unsaved': ('The conditional instructions of the issue could not be written '
+                                'in `<state_dir>/conditional-instructions.json`: no turn '
+                                'started, since a restart would lose them and a retry could get '
+                                'other groups. Check that the state directory of devloop is '
+                                'writable and has free space, then run the step again.'),
     },
     it={
         'same_agent': PLANNING_TEXTS.tables[ITALIAN]['same_agent'],
@@ -345,6 +351,12 @@ TEXTS = Catalog(
                            'un riavvio lo perderebbe e un retry ne leggerebbe un altro. Va '
                            'verificato che la directory di stato di devloop sia scrivibile e '
                            'abbia spazio libero, poi il passo va eseguito di nuovo.'),
+        'conditional_unsaved': ('Le istruzioni condizionali dell\'issue non si sono potute '
+                                'scrivere in `<state_dir>/conditional-instructions.json`: nessun '
+                                'turno è partito, perché un riavvio le perderebbe e un retry '
+                                'potrebbe ricevere altri gruppi. Va verificato che la directory '
+                                'di stato di devloop sia scrivibile e abbia spazio libero, poi '
+                                'il passo va eseguito di nuovo.'),
     })
 
 # The native review of an agent with an app is its review record (#325): a failed submission
@@ -898,13 +910,26 @@ class ActionsMixin:
         criteria = acceptance_criteria(issue.get('body'))
         # The verified resolution of a unanimous conclave on this issue, if any (#142).
         decision, _, resolution = self._resolution_for(number, issue)
+        # #1074: the groups of conditional instructions frozen at the readiness check of this
+        # request, or frozen here without one. A selection that cannot be written starts no
+        # turn: a restart would lose it, and a retry could get other groups.
+        try:
+            conditional = self._conditional_instructions(
+                number, issue['request'], issue.get('body'), lambda: issue.get('labels') or [],
+                'implement')
+        except ConditionalUnsaved:
+            self.ws.remove(name)
+            return self._escalate(number, TEXTS.texts(cfg.language)('conditional_unsaved'),
+                                  remove=[lb.working],
+                                  retry=self._retry_payload('implement', key=key))
 
         def prompt(attempt):
             # #203: the first attempt has no diff yet and gets the whole map; a later one the
             # documents mapped to the diff it left.
             docs = (docs_map_section(self._mapped_entries(path)) if attempt == 0
                     else docs_diff_section(self._mapped_docs(path)))
-            return _template('implement', **prompt_values(cfg), repo=cfg.repo, base_branch=cfg.base_branch,
+            return _template('implement', **prompt_values(cfg, conditional), repo=cfg.repo,
+                             base_branch=cfg.base_branch,
                              issue_number=number, issue_title=issue['title'],
                              issue_body=issue.get('body') or '', issue_comments=comments,
                              acceptance_criteria=format_criteria(criteria),
