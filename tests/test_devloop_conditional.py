@@ -1,9 +1,10 @@
-"""devloop: conditional instructions in the prompts of preflight and implement (#1074).
+"""devloop: conditional instructions in the prompts of preflight and implement (#1074, #1078).
 
 ``[[prompts.conditional]]`` declares groups of fragments to read that a turn gets only when the
-issue meets one of their conditions: ``visual`` (the section "Viste visive") or ``labels``.
-The selection is frozen at the first preflight of a request, or at its first implement when the
-preflight is off, and survives a restart.
+issue meets one of their conditions: ``visual`` (the section "Viste visive"), ``labels`` or
+``paths`` (globs of the paths the title and the body of the issue name). The selection is frozen
+at the first preflight of a request, or at its first implement when the preflight is off, and
+survives a restart.
 """
 
 import dataclasses
@@ -14,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from devloop import conditional, config
+from devloop import conditional, config, pathglob
 from devloop.context import prompt_values
 from devloop.dispatcher import Dispatcher
 from devloop.markdown import read_marker
@@ -25,6 +26,7 @@ from test_devloop_preflight import PCFG, READY, IssueGH, checked
 WEB = {'name': 'web', 'instructions': ['`docs/web.md`', 'the section "UI" of `AGENTS.md`'],
        'visual': True}
 API = {'name': 'api', 'instructions': ['`docs/api.md`'], 'labels': ['area:api']}
+FRONT = {'name': 'front', 'instructions': ['`apps/web/STYLE.md`'], 'paths': ['apps/web/**']}
 VISUAL_BODY = 'Do the thing.\n\n## Viste visive\n\n- home\n'
 # The sentences of the instructions of this repository's project file, in the two prompts.
 BASE_IMPLEMENT = 'Read `AGENTS.md` and the README section "Developing devloop" before changing'
@@ -38,14 +40,15 @@ def with_groups(cfg, *groups):
 
 
 class BodyGH(IssueGH):
-    """Issue #7 of ``test_devloop_preflight`` with the body ``body``."""
+    """Issue #7 of ``test_devloop_preflight`` with the body ``body`` and the title ``title``."""
     body = 'Do the thing.'
+    title = 'Issue 7'
 
     def issue(self, number):
         return dict(super().issue(number), body=self.body)
 
     def issue_history(self, number):
-        return dict(super().issue_history(number), body=self.body)
+        return dict(super().issue_history(number), body=self.body, title=self.title)
 
 
 class ConfigTests(unittest.TestCase):
@@ -64,9 +67,38 @@ class ConfigTests(unittest.TestCase):
             'web', ('`docs/web.md`', 'the section "UI" of `AGENTS.md`'), True, ()))
         self.assertEqual(groups[1].labels, ('area:api',))
 
-    def test_an_unknown_key_paths_included_stops_devloop(self):
+    def test_paths_is_a_condition(self):
+        groups = self.facts([FRONT, dict(WEB, paths=['**/*.css', 'docs/[a-c]?.md'])]).conditional
+        self.assertEqual(groups[0], config.ConditionalGroup(
+            'front', ('`apps/web/STYLE.md`',), False, (), ('apps/web/**',)))
+        self.assertEqual(groups[1].paths, ('**/*.css', 'docs/[a-c]?.md'))
+        self.assertEqual(groups[0].as_dict()['paths'], ['apps/web/**'])
+
+    def test_an_invalid_glob_stops_devloop(self):
+        # Criterion 2: the globs refused by the decision on #1073, point 2.
         cases = {
-            "unknown keys ['paths']": [dict(WEB, paths=['web/**'])],
+            'not closed': 'apps/[web/**',
+            'is absolute': '/apps/web/**',
+            "has the segment '.'": 'apps/./web',
+            "has the segment '..'": '../web/**',
+            'has a backslash': 'apps\\web\\**',
+            'within the segment': 'apps/web**',
+            'within the segment ': '**.css',
+            'an empty segment': 'apps/web/',
+            'an empty segment ': 'apps//web',
+        }
+        for message, glob in cases.items():
+            with self.subTest(glob=glob), \
+                    self.assertRaisesRegex(config.ConfigError, re.escape(message.strip())):
+                self.facts([dict(FRONT, paths=[glob])])
+        for message, paths in {'paths: expected a list': 'apps/**',
+                               'non-empty string': ['']}.items():
+            with self.subTest(paths=paths), \
+                    self.assertRaisesRegex(config.ConfigError, re.escape(message)):
+                self.facts([dict(FRONT, paths=paths)])
+
+    def test_an_unknown_key_stops_devloop(self):
+        cases = {
             "unknown keys ['when']": [dict(API, when='always')],
             'expected an array of tables': {'name': 'web'},
             'expected a table': ['web'],
@@ -95,15 +127,161 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual([g.name for g in config.parse_config(data).prompts.conditional],
                          ['web'])
 
-    def test_a_project_file_with_paths_stops_devloop_at_startup(self):
+    def test_a_project_file_with_an_invalid_glob_stops_devloop_at_startup(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / 'project.toml'
-            project.write_text(devloop_project.PROJECT.read_text(encoding='utf-8')
-                               + '\n[[prompts.conditional]]\nname = "web"\n'
-                                 'instructions = ["`docs/web.md`"]\npaths = ["web/**"]\n',
-                               encoding='utf-8')
-            with self.assertRaisesRegex(config.ConfigError, re.escape("unknown keys ['paths']")):
+            text = devloop_project.PROJECT.read_text(encoding='utf-8')
+            group = ('\n[[prompts.conditional]]\nname = "web"\n'
+                     'instructions = ["`docs/web.md`"]\npaths = ["{}"]\n')
+            project.write_text(text + group.format('web/**'), encoding='utf-8')
+            self.assertEqual(config.load_config(None, devloop_project.OVERLAY, project)
+                             .prompts.conditional[0].paths, ('web/**',))
+            project.write_text(text + group.format('web/[ab'), encoding='utf-8')
+            with self.assertRaisesRegex(config.ConfigError,
+                                        re.escape("prompts.conditional 'web'.paths: 'web/[ab' "
+                                                  'has a class "[" that is not closed')):
                 config.load_config(None, devloop_project.OVERLAY, project)
+
+
+class PathGlobTests(unittest.TestCase):
+    def test_the_syntax(self):
+        cases = [
+            ('apps/web/**', 'apps/web', True),
+            ('apps/web/**', 'apps/web/a.css', True),
+            ('apps/web/**', 'apps/web/src/a/b.ts', True),
+            ('apps/web/**', 'apps/webapp/a.css', False),
+            ('apps/web/**', 'apps/api/a.py', False),
+            ('**/*.css', 'a.css', True),
+            ('**/*.css', 'apps/web/a.css', True),
+            ('**/*.css', 'apps/web/a.cssx', False),
+            ('apps/*/a.py', 'apps/web/a.py', True),
+            ('apps/*/a.py', 'apps/web/src/a.py', False),
+            ('apps/**/a.py', 'apps/a.py', True),
+            ('docs/?.md', 'docs/a.md', True),
+            ('docs/?.md', 'docs/ab.md', False),
+            ('docs/[ab].md', 'docs/b.md', True),
+            ('docs/[!ab].md', 'docs/b.md', False),
+            ('docs/[!ab].md', 'docs/c.md', True),
+            ('docs/[]].md', 'docs/].md', True),
+            ('Docs/*.md', 'docs/a.md', False),
+        ]
+        for glob, path, expected in cases:
+            with self.subTest(glob=glob, path=path):
+                self.assertIs(pathglob.matches(glob, path), expected)
+
+    def test_a_directory_reaches_the_globs_of_the_paths_under_it(self):
+        cases = [
+            ('apps/web/**', 'apps/web', True),
+            ('apps/web/**', 'apps/web/src', True),
+            ('apps/web/**', 'apps', True),
+            ('apps/web/**', 'apps/api', False),
+            ('apps/*/src/**', 'apps/web', True),
+            ('**/*.css', 'anything/at/all', True),
+            ('apps/web/a.css', 'apps/web/a.css', True),
+            ('apps/web/a.css', 'apps/api', False),
+        ]
+        for glob, directory, expected in cases:
+            with self.subTest(glob=glob, directory=directory):
+                self.assertIs(pathglob.reaches(glob, directory), expected)
+
+
+class NamedPathsTests(unittest.TestCase):
+    """Criterion 3: the paths the title and the body of the issue name."""
+
+    def test_inline_code_and_local_links(self):
+        body = ('Change `apps/web/` and [the style](apps/web/STYLE.md), with '
+                '[a note](<docs/a note.md>), ![a picture](docs/img/home.png "Home") and '
+                '``config.py``.\n\n[ref]: docs/ref.md\n')
+        self.assertEqual(conditional.named_paths('Fix `apps/api/x.py`', body),
+                         ['apps/api/x.py', 'apps/web/', 'config.py', 'apps/web/STYLE.md',
+                          'docs/img/home.png', 'docs/ref.md'])
+
+    def test_paths_that_do_not_exist_and_directories(self):
+        self.assertEqual(conditional.named_paths('', 'New `apps/new/thing.ts` in `apps/new/`, '
+                                                     'and `.github/`.'),
+                         ['apps/new/thing.ts', 'apps/new/', '.github/'])
+
+    def test_dot_slash_and_line_references_are_normalized(self):
+        body = ('`./apps/web/a.ts:12`, `apps/web/b.ts:3-9`, `apps/web/c.ts:4:2`, '
+                '[d](./apps/web/d.ts#L10-L20), `apps/web/e.ts#L5`, [f](apps/web/f.md#usage), '
+                '`./`, `././apps/web/`')
+        self.assertEqual(conditional.named_paths('', body),
+                         ['apps/web/a.ts', 'apps/web/b.ts', 'apps/web/c.ts', 'apps/web/e.ts',
+                          'apps/web/', 'apps/web/d.ts', 'apps/web/f.md'])
+
+    def test_external_urls_absolute_paths_and_other_text_name_none(self):
+        body = ('[site](https://example.com/apps/web/), <https://example.com/x>, '
+                '`https://example.com/apps/web/a.css`, [mail](mailto:a@b.c), '
+                '[top](#apps), [abs](/apps/web/a.css), `/etc/apps/web/`, `~/apps/web/`, '
+                '`../apps/web/`, `apps/../web/`, `C:\\apps\\web`, `make test`, `visual`, '
+                'apps/web/a.css outside code, [api](//example.com/apps/)\n\n'
+                '```\napps/web/\n`apps/web/in-a-block.css`\n```\n')
+        self.assertEqual(conditional.named_paths('Fix apps/web/', body), [])
+
+    def test_a_link_names_a_bare_file(self):
+        self.assertEqual(conditional.named_paths('', '[the file](Makefile) and `Makefile`'),
+                         ['Makefile'])
+
+    def test_dot_slash_names_a_bare_file(self):
+        # An explicit relative path: `./` makes a bare name a path, in inline code too.
+        self.assertEqual(conditional.named_paths('', 'Modifica `./Makefile` e `./Makefile:3`.'),
+                         ['Makefile'])
+        self.assertEqual(conditional.named_paths('', '`./`, `make`'), [])
+
+    def test_indented_code_blocks_name_none(self):
+        body = ('Solo un esempio:\n\n    `apps/web/a.ts`\n    [b](apps/web/b.ts)\n\n'
+                '    `apps/web/c.ts`\ntext `apps/api/d.py`\n\n\t`apps/web/e.ts`\n')
+        self.assertEqual(conditional.named_paths('', body), ['apps/api/d.py'])
+        # An indented line that continues a paragraph is no block.
+        self.assertEqual(conditional.named_paths('', 'Change\n    `apps/web/a.ts`'),
+                         ['apps/web/a.ts'])
+        # In a list item the block takes four columns more than the content of the item.
+        body = ('- item\n\n    `apps/web/a.ts`\n\n      `apps/web/b.ts`\n'
+                '  - nested\n\n      `apps/web/c.ts`\n\n'
+                '1. other\n\n       `apps/web/d.ts`\n\n'
+                'after\n\n    `apps/web/e.ts`\n')
+        self.assertEqual(conditional.named_paths('', body), ['apps/web/a.ts', 'apps/web/c.ts'])
+        # A fence written in an indented block opens nothing.
+        self.assertEqual(conditional.named_paths('', 'x\n\n    ```\n`apps/web/a.ts`\n'),
+                         ['apps/web/a.ts'])
+
+    def test_indented_code_blocks_after_a_heading_or_a_break_name_none(self):
+        # A heading, a thematic break, a setext underline and a fence end the paragraph
+        # without a blank line: an indented line right after them opens a block (CommonMark).
+        for body in ('## Esempio\n    `apps/web/a.ts`\n', '---\n    `apps/web/a.ts`\n',
+                     '* * *\n    `apps/web/a.ts`\n', '- - -\n    `apps/web/a.ts`\n',
+                     'Titolo\n===\n    `apps/web/a.ts`\n', 'Titolo\n---\n    `apps/web/a.ts`\n',
+                     'Titolo\n-\n    `apps/web/a.ts`\n', 'Titolo\n--\n    `apps/web/a.ts`\n',
+                     'Titolo\n= \n    `apps/web/a.ts`\n', '- a\n  -\n      `apps/web/a.ts`\n',
+                     '## H\n\t`apps/web/a.ts`\n', '```\nx\n```\n    `apps/web/a.ts`\n',
+                     # The heading, the break and the fence end the list item, too.
+                     '- item\n# H\n    `apps/web/a.ts`\n', '- item\n***\n    `apps/web/a.ts`\n',
+                     '- item\n```\nx\n```\n    `apps/web/a.ts`\n',
+                     # In the item the block takes four columns more than its content.
+                     '- # h\n      `apps/web/a.ts`\n', '- a\n  ## h\n      `apps/web/a.ts`\n'):
+            with self.subTest(body=body):
+                self.assertEqual(conditional.named_paths('', body), [])
+        # A paragraph continues: no heading, no break.
+        for body in ('#nohead\n    `apps/web/a.ts`\n', '===\n    `apps/web/a.ts`\n',
+                     '## H\ntext\n    `apps/web/a.ts`\n', '- a\n  - b\n    `apps/web/a.ts`\n',
+                     '- # h\n  text\n      `apps/web/a.ts`\n',
+                     # An underline indented less than the content of the item is no
+                     # underline: a lazy line, or a new empty item.
+                     '- a\n===\n    `apps/web/a.ts`\n', '- a\n-\n    `apps/web/a.ts`\n'):
+            with self.subTest(body=body):
+                self.assertEqual(conditional.named_paths('', body), ['apps/web/a.ts'])
+
+    def test_the_condition_names_the_path(self):
+        groups = config.parse_conditional([FRONT, dict(API, paths=['apps/api/**'])])
+        self.assertEqual(conditional.select(groups, 'Touch `apps/web/` and `apps/web/a.ts`.',
+                                            set()),
+                         [{'name': 'front', 'conditions': ['path apps/web/',
+                                                           'path apps/web/a.ts']}])
+        self.assertEqual(conditional.select(groups, 'Only `apps/api/`.', {'area:api'}),
+                         [{'name': 'api', 'conditions': ['label area:api', 'path apps/api/']}])
+        self.assertEqual(conditional.select(groups, '', set(), title='Fix `apps/web/a.ts`'),
+                         [{'name': 'front', 'conditions': ['path apps/web/a.ts']}])
+        self.assertEqual(conditional.select(groups, 'Move `apps/web.md`.', set()), [])
 
 
 class SelectionTests(unittest.TestCase):
@@ -259,6 +437,66 @@ class DispatcherTests(unittest.TestCase):
         prompts = self.run_both(with_groups(PCFG, API), labels=(READY, 'area:web'))
         self.assertNotIn('docs/api.md', prompts['implement'] + prompts['preflight'])
 
+    def test_paths_give_the_group_to_an_issue_that_names_the_directory_only(self):
+        # #1078, criteria 1 and 5: an issue that names `apps/web/` gets the fragments in the
+        # preflight and in the implement, and the log names the path; one that names only
+        # `apps/api/` does not.
+        cfg = with_groups(PCFG, FRONT)
+        prompts = self.run_both(cfg, body='Fix the header in `apps/web/`.')
+        self.assertIn('"Developing devloop", `apps/web/STYLE.md` and the code',
+                      prompts['preflight'])
+        self.assertIn('"Developing devloop" and `apps/web/STYLE.md` before changing',
+                      prompts['implement'])
+        self.assertEqual(self.conditional_logs(),
+                         ['  conditional instructions (frozen at the preflight): front '
+                          '(path apps/web/)'] * 2)
+        kept = json.loads((self.state / conditional.Selections.FILE).read_text())
+        self.assertEqual(kept['7']['selection']['groups'][0]['paths'], ['apps/web/**'])
+        prompts = self.run_both(cfg, body='Fix the handler in [the API](apps/api/).')
+        self.assertNotIn('STYLE.md', prompts['implement'] + prompts['preflight'])
+        self.assertEqual(self.conditional_logs()[-1],
+                         '  conditional instructions (frozen at the preflight): none active')
+
+    def test_dot_slash_counts_and_an_indented_code_block_does_not(self):
+        build = {'name': 'build', 'instructions': ['`BUILD-CONVENTIONS.md`'],
+                 'paths': ['Makefile']}
+        prompts = self.run_both(with_groups(PCFG, build), body='Modifica `./Makefile`.')
+        self.assertIn('`BUILD-CONVENTIONS.md`', prompts['preflight'])
+        self.assertIn('`BUILD-CONVENTIONS.md`', prompts['implement'])
+        self.assertEqual(self.conditional_logs()[-1],
+                         '  conditional instructions (frozen at the preflight): build '
+                         '(path Makefile)')
+        for body in ('Solo un esempio:\n\n    `apps/web/a.ts`\n',
+                     '## Esempio\n    `apps/web/a.ts`\n', '---\n    `apps/web/a.ts`\n',
+                     'Titolo\n-\n    `apps/web/a.ts`\n', 'Titolo\n--\n    `apps/web/a.ts`\n'):
+            prompts = self.run_both(with_groups(PCFG, FRONT), body=body)
+            self.assertNotIn('STYLE.md', prompts['implement'] + prompts['preflight'])
+            self.assertEqual(self.conditional_logs()[-1],
+                             '  conditional instructions (frozen at the preflight): none active')
+
+    def test_paths_in_the_title_count_and_in_the_comments_do_not(self):
+        cfg = with_groups(PCFG, FRONT)
+        self.runs += 1
+        self.state = self.root / f'run{self.runs}'
+        d = self.make(checked(True), cfg=cfg)
+        self.gh.say('Look at `apps/web/a.ts` too.')
+        d.tick()
+        self.assertNotIn('STYLE.md', self.prompts()['preflight'])
+        self.assertIn('apps/web/a.ts', self.prompts()['preflight'])  # the comment is there
+        self.state = self.root / 'titled'
+        d = self.make(checked(True), cfg=cfg)
+        self.gh.title = 'Fix `apps/web/header.ts`'
+        d.tick()
+        self.assertIn('`apps/web/STYLE.md` and the code', self.prompts()['preflight'])
+
+    def test_without_paths_named_the_prompts_are_those_of_today(self):
+        # Criterion 4: a group with paths that the issue does not name, or a group without
+        # paths, leaves the prompts the same bytes as without the table.
+        body = 'Fix `apps/api/x.py`, see [docs](docs/devloop/guide.md).'
+        today = self.run_both(PCFG, body=body)
+        self.assertEqual(self.run_both(with_groups(PCFG, FRONT), body=body), today)
+        self.assertEqual(self.run_both(with_groups(PCFG, API), body=body), today)
+
     def test_the_groups_frozen_at_the_preflight_hold_for_the_implement_and_a_restart(self):
         # Criterion 5: after the preflight the label goes and the table changes, and devloop
         # restarts: the implement gets the groups frozen at the preflight.
@@ -356,6 +594,15 @@ class DispatcherTests(unittest.TestCase):
                          ['  conditional instructions (frozen at the implement): web (visual)'])
         kept = json.loads((self.state / conditional.Selections.FILE).read_text())
         self.assertEqual(kept['7']['selection']['step'], 'implement')
+
+    def test_without_the_preflight_the_first_implement_reads_the_paths_of_the_title(self):
+        d = self.make(implemented(), cfg=with_groups(CFG, FRONT))
+        self.gh.title = 'Fix [the header](./apps/web/header.ts#L3)'
+        d._do_implement(7)
+        self.assertIn('`apps/web/STYLE.md` before changing', self.prompts()['implement'])
+        self.assertEqual(self.conditional_logs(),
+                         ['  conditional instructions (frozen at the implement): front '
+                          '(path apps/web/header.ts)'])
 
 
 if __name__ == '__main__':

@@ -1004,8 +1004,13 @@ issue or a PR, whatever the work: put there the rules that hold for any change, 
 `AGENTS.md` and the guide of development. A rule that matters only when the work touches one part
 of the project, such as the conventions of the web interface or of a public API, goes in a group
 of `[[prompts.conditional]]` instead (#1074): its fragments reach the turns of preflight and
-implement only of the issues that have the section "Viste visive" (`visual = true`) or one of the
-labels of the group (`labels`), and the other issues do not see them at all. Use a group when a
+implement only of the issues that have the section "Viste visive" (`visual = true`), one of the
+labels of the group (`labels`) or that name, in the title or the body, a path one of its globs
+matches (`paths = ["apps/web/**"]`, #1078), and the other issues do not see them at all. A path
+counts only when the issue writes it explicitly, in inline code (`` `apps/web/` ``) or as the
+target of a local link, even for a file that does not exist yet; a path in plain text, in a code
+block (fenced or indented) or in a comment of the issue does not count, nor an external URL or an absolute path. A
+directory named (ending in `/`) activates the globs of the paths under it. Use a group when a
 rule would be noise, or a waste of context, for most issues; keep in `instructions` what an
 agent must never miss.
 
@@ -1013,8 +1018,9 @@ The groups of an issue are chosen at its first readiness check, or at its first 
 when the check is off, and stay the same for that request, after a restart too: a label added
 or removed later, or a table added or changed later, does not change them; a new text of the
 issue chooses them again. The log names
-the groups active in each turn and why. The turns on the PR do not get them yet (#1075). Keys,
-example and limits are in the [reference](reference.md#conditional-instructions).
+the groups active in each turn and why (`path apps/web/` for a path). The turns on the PR do not
+get them yet (#1075). Keys, the syntax of the globs, example and limits are in the
+[reference](reference.md#conditional-instructions).
 
 ### Project direction
 

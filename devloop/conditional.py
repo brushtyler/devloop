@@ -1,9 +1,11 @@
-"""Conditional instructions (#1073, #1074): the groups of ``[[prompts.conditional]]``.
+"""Conditional instructions (#1073, #1074, #1078): the groups of ``[[prompts.conditional]]``.
 
 A group adds its fragments to read to the sentence of the instructions of the turns of preflight
 and implement of an issue only when one of its conditions holds on the issue: ``visual``, the
 issue has the section "Viste visive" (``visual.has_section``); ``labels``, the issue has one of
-the labels. A group that is not active leaves no trace in the prompt.
+the labels; ``paths``, the title or the body of the issue names a path that one of the globs
+(``pathglob``) matches, or a directory with a path under it that one matches
+(``named_paths``). A group that is not active leaves no trace in the prompt.
 
 The definitions of the groups and the groups active at the start are frozen at the first
 preflight of an issue, or at its first implement when the preflight is off, bound to the request
@@ -17,13 +19,150 @@ written there starts no turn (``Unsaved``).
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
+from urllib.parse import unquote
 
-from .visual import has_section
+from .acceptance import _FENCE, _closes, _opens
+from .pathglob import matches, reaches
+from .visual import _indented_code, has_section
 
 # The condition of a group active because the issue has the section "Viste visive".
 VISUAL = 'visual'
+
+# Inline code: a run of backticks, the code, a run of as many (CommonMark), on one line.
+_CODE = re.compile(r'(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)')
+# The target of an inline link or image, maybe between angle brackets, maybe with a title.
+_LINK = re.compile(r'!?\[[^\]\n]*\]\(\s*(?:<([^>\n]*)>|([^\s()]+))'
+                   r'(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'|\([^)\n]*\)))?\s*\)')
+# The target of a link reference definition.
+_DEFINITION = re.compile(r' {0,3}\[[^\]\n]+\]:\s*(?:<([^>\n]*)>|(\S+))')
+# The scheme of a URL (``https:``, ``mailto:``), not a reference of line (``a.md:12``).
+_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:(?!\d)')
+# A reference of line at the end of a path: ``:12``, ``:12-30``, ``:12:5``, ``#L12-L30``.
+_LINE = re.compile(r'(?::\d+(?:[-:]\d+)*|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$')
+# The marker of a list item, with its indentation, and the spaces before its content.
+_ITEM = re.compile(r'( *(?:[-+*]|\d{1,9}[.)]))( +)(?=\S)')
+# An ATX heading, a thematic break, the underline of a setext heading, without the indentation.
+_ATX = re.compile(r'#{1,6}(?:[ \t].*)?')
+_BREAK = re.compile(r'([-*_])(?:[ \t]*\1){2,}[ \t]*')
+_SETEXT = re.compile(r'(?:=+|-+)[ \t]*')
+# The characters of a path the issue names.
+_PATH = re.compile(r'[\w.@+\-/]+')
+
+
+def _path(text, link):
+    """The repository path ``text`` names, normalized (without ``./`` and the reference of
+    line, a directory ending in ``/``), or None: an absolute path, a segment ``.`` or ``..``, a
+    character outside ``_PATH`` (a space, ``:``, ``~``, a backslash) or, outside a ``link``, a
+    name with neither ``/`` nor ``.``, which inline code holds as often as a path, unless it is
+    written after ``./`` (``./Makefile``)."""
+    path = _LINE.sub('', text.strip())
+    explicit = path.startswith('./')
+    while path.startswith('./'):
+        path = path[2:]
+    if not path or path.startswith('/') or not _PATH.fullmatch(path):
+        return None
+    directory = path.endswith('/')
+    parts = path.rstrip('/').split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        return None
+    if not link and not explicit and not directory and len(parts) == 1 and '.' not in path:
+        return None
+    return '/'.join(parts) + ('/' if directory else '')
+
+
+def _target(match):
+    """The repository path of the target of the link ``match``, or None: an external URL, an
+    anchor of the page, an absolute path."""
+    target = (match.group(1) if match.group(1) is not None else match.group(2)).strip()
+    if not target or _SCHEME.match(target) or target.startswith(('/', '#')):
+        return None
+    target = _LINE.sub('', target)
+    return _path(unquote(target.split('#', 1)[0].split('?', 1)[0]), link=True)
+
+
+def _prose(body):
+    """The lines of ``body`` outside its code blocks, fenced or indented (CommonMark): a line
+    indented four columns more than the content of the list item it is in, or four outside a
+    list, that does not continue a paragraph: at the start, after a blank line, a heading, a
+    thematic break, a fence or another line of the block. A list item ends at a line, after a
+    blank one, indented less than its content, and at a heading, a thematic break or a fence
+    indented less than its content."""
+    fence, blank, paragraph, items = None, True, False, []
+    for line in body.splitlines():
+        fenced = _FENCE.match(line)
+        if fence is not None:
+            if _closes(fenced, fence):
+                fence, blank = None, True
+            continue
+        if not line.strip():
+            blank, paragraph = True, False
+            continue
+        while blank and items and not _indented_code(line, items[-1]):
+            items.pop()
+        blank, inner = False, (items[-1] if items else 0) + 4
+        if not paragraph and _indented_code(line, inner):
+            continue
+        expanded = line.expandtabs(4)
+        content = expanded.lstrip(' ')
+        indent = len(expanded) - len(content)
+        # A setext underline is never lazy: in a list item it takes the column of its content.
+        underline = paragraph and indent >= (items[-1] if items else 0)
+        block = indent < inner and bool(_opens(fenced) or _block(content, underline))
+        if block:
+            while items and items[-1] > indent:
+                items.pop()
+        if _opens(fenced):
+            fence, paragraph = _opens(fenced), False
+            continue
+        item = None if block else _ITEM.match(expanded)
+        if item:
+            while items and items[-1] > len(item.group(1)) - len(item.group(1).lstrip()):
+                items.pop()
+            spaces = len(item.group(2))
+            items.append(len(item.group(1)) + (spaces if spaces <= 4 else 1))
+            block = _block(expanded[item.end():], False)
+        paragraph = not block
+        yield line
+
+
+def _block(content, paragraph):
+    """Whether ``content``, a line without its indentation, ends a paragraph and opens no
+    other: an ATX heading, a thematic break, or, after the lines of a ``paragraph``, the
+    underline of a setext heading."""
+    return bool(_ATX.fullmatch(content) or _BREAK.fullmatch(content)
+                or paragraph and _SETEXT.fullmatch(content))
+
+
+def named_paths(title, body):
+    """The repository paths the issue names in its ``title`` and ``body``, in order and without
+    repeats: in inline code and in the targets of local Markdown links, as they are written,
+    whether they exist or not; a directory ends in ``/``. Code blocks, external URLs and
+    absolute paths name none. The comments of the issue are never read here."""
+    found = []
+    for line in (title or '').splitlines() + list(_prose(body or '')):
+        paths, rest, last = [], [], 0
+        for code in _CODE.finditer(line):
+            paths.append(_path(code.group(2), link=False))
+            rest.append(line[last:code.start()])
+            last = code.end()
+        text = ' '.join(rest + [line[last:]])
+        paths += [_target(link) for link in _LINK.finditer(text)]
+        definition = _DEFINITION.match(text)
+        if definition:
+            paths.append(_target(definition))
+        found += [p for p in dict.fromkeys(paths) if p and p not in found]
+    return found
+
+
+def _activates(globs, path):
+    """Whether one of ``globs`` matches the named ``path``, or, for a directory, a path under
+    it."""
+    if path.endswith('/'):
+        return any(reaches(glob, path[:-1]) for glob in globs)
+    return any(matches(glob, path) for glob in globs)
 
 
 class Unsaved(RuntimeError):
@@ -32,11 +171,12 @@ class Unsaved(RuntimeError):
     groups."""
 
 
-def select(groups, body, labels):
-    """The groups of ``groups`` (``config.ConditionalGroup``) active on an issue with ``body``
-    and the label names ``labels``, in configuration order, as ``{name, conditions}``: each
-    condition that holds, ``visual`` or ``label <name>``."""
-    visual = None
+def select(groups, body, labels, title=''):
+    """The groups of ``groups`` (``config.ConditionalGroup``) active on an issue with ``body``,
+    the label names ``labels`` and ``title``, in configuration order, as ``{name,
+    conditions}``: each condition that holds, ``visual``, ``label <name>`` or ``path <path>``,
+    one for each path named that activates the group."""
+    visual = named = None
     active = []
     for group in groups:
         conditions = []
@@ -46,16 +186,21 @@ def select(groups, body, labels):
             if visual:
                 conditions.append(VISUAL)
         conditions += [f'label {label}' for label in group.labels if label in labels]
+        if group.paths:
+            if named is None:
+                named = named_paths(title, body)
+            conditions += [f'path {path}' for path in named if _activates(group.paths, path)]
         if conditions:
             active.append({'name': group.name, 'conditions': conditions})
     return active
 
 
-def freeze(groups, body, labels, step):
-    """The selection of ``groups`` on an issue with ``body`` and ``labels``, made at ``step``
-    (``preflight`` or ``implement``): the definitions of every group and the active ones."""
+def freeze(groups, body, labels, step, title=''):
+    """The selection of ``groups`` on an issue with ``body``, ``labels`` and ``title``, made at
+    ``step`` (``preflight`` or ``implement``): the definitions of every group and the active
+    ones."""
     return {'step': step, 'groups': [g.as_dict() for g in groups],
-            'active': select(groups, body, labels)}
+            'active': select(groups, body, labels, title)}
 
 
 def valid(selection):
