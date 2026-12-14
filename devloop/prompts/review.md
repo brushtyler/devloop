@@ -114,6 +114,7 @@ $ci_summary
     comparison is not pixel by pixel: the judgement is yours. When the section says the
     comparison was skipped, or there is no such section, skip this item: a missing comparison
     is never a finding of yours.
+{{?conditional_review:$conditional_review}}
 
 The description of the PR, the coverage map and the declarations of the implementer (the
 sections below marked as the author's) are claims, not evidence: verify on the diff every

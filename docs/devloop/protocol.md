@@ -1186,12 +1186,26 @@ each review's assessments of the earlier findings and its findings demoted for l
 ("Blocking findings without evidence"); the fix prompt shows, under each open finding, the
 latest assessment of its owner (`Latest assessment by its owner`), with the new evidence that
 answers a dispute. The findings devloop writes itself, of a CI failure and of the acceptance
-map, stay blocking as before. devloop then enforces consistency:
+map, stay blocking as before.
+
+**The rules of a group** (#1076). The review prompt has an item for each group of
+[conditional instructions](reference.md#conditional-instructions) active on the PR, and the
+reviewer starts the title of each finding of that item with `Group <name>:`. A blocking one
+stays blocking only when it names its `file` and a `line` greater than 0, and its `evidence`
+cites the rule as `Citation: <document> "<text>"`, the text found literally in a rule that the
+document, one the fragments of the group name, marks as
+[verifiable](reference.md#verifiable-rules) on the base branch. devloop records any other among the non-blocking findings, with
+`ungrounded_rule: true`, the `note` of the record names it, and the published review marks it
+*(blocking without a verifiable rule of the group cited: recorded as non-blocking)*: it opens no
+finding and does not send the PR to the fix. So is a finding of the item with `security: true`,
+unlike one without evidence: a defect of security goes under the other items. devloop then
+enforces consistency:
 
 - `approve` with a blocking finding, or with one of the reviewer's own earlier findings
   unresolved, becomes `request_changes` (another owner's open finding does not change it: the
   dispatcher checks it before promoting);
-- `request_changes` whose only blocking findings were demoted for lack of evidence (#481), with
+- `request_changes` whose only blocking findings were demoted for lack of evidence (#481), or
+  of a verifiable rule of a group cited (#1076), with
   none of the reviewer's own earlier findings left unresolved, becomes `unproven` (another
   owner's open finding does not keep the request for changes: the dispatcher checks it before
   promoting). `unproven` is a neutral verdict that devloop writes, never the reviewer: it does

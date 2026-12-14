@@ -22,7 +22,11 @@ verdict machine-actionable:
   as non-blocking (``without_evidence``) and does not send the PR to the fix, unless it is one of
   security, which stays blocking: in doubt, devloop fails closed. A ``request_changes`` left with
   nothing to fix by that alone becomes ``unproven``, a neutral verdict: it does not send the PR
-  to the fix, but it is no approval, neither for the quorum nor for clearing a ``trust_policy``.
+  to the fix, but it is no approval, neither for the quorum nor for clearing a ``trust_policy``;
+* a blocking finding of the rules of a group of conditional instructions active on the PR
+  (#1076) names its file and line and cites a rule that a document of the group marks as
+  verifiable; otherwise it is recorded as non-blocking (``ungrounded_rule``), as one without
+  evidence is, also when it is of security.
 
 Every blocking finding has an owner and an identity, ``round/reviewer/ID`` (``2/codex/R2-1``),
 recorded in the marker. Only its owner closes it, in a later review. A finding of the reviewer
@@ -46,9 +50,11 @@ import json
 import re
 
 from .acceptance import acceptance_findings
+from .conditional import group_of, grounded
 from .i18n import ENGLISH, Catalog
 from .integrity import TEXTS as INTEGRITY_TEXTS
 from .integrity import finding_of as integrity_finding
+from .integrity import parse_citation
 from .policy import receipt_of
 from .schema import load_schema, validate, with_defaults
 
@@ -62,6 +68,11 @@ TEXTS = Catalog(
                     'acceptance criteria.'),
         'unproven': ('devloop recorded as non-blocking {count} findings that the reviewer gave '
                      'as blocking without evidence ({ids}): they do not send the PR to the fix.'),
+        'ungrounded': ('devloop recorded as non-blocking {count} findings of the rules of a '
+                       'group of conditional instructions that the reviewer gave as blocking '
+                       'without a file and a line, or without citing a rule that a document of '
+                       'the group marks as verifiable ({ids}): they do not send the PR to the '
+                       'fix.'),
         'not_assessed': 'Not assessed by the reviewer.',
         'missing_previous': ('The reviewer did not assess every previous finding: the missing '
                              'ones stay open.'),
@@ -72,6 +83,11 @@ TEXTS = Catalog(
         'to_unproven': ('Verdict corrected from request_changes to unproven: no blocking finding '
                         'has evidence. It does not send the PR to the fix, but it is not an '
                         'approval: it does not count for the quorum.'),
+        'to_unproven_rule': ('Verdict corrected from request_changes to unproven: no blocking '
+                             'finding is left once those without evidence, and those of a group '
+                             'without a verifiable rule cited, are recorded as non-blocking. It '
+                             'does not send the PR to the fix, but it is not an approval: it '
+                             'does not count for the quorum.'),
         'no_findings_reason': 'The reviewer asked for changes without naming blocking findings.',
         'inconsistent': 'Inconsistent verdict: request_changes without blocking findings.',
         'no_trust_parts': 'The reviewer did not name the parts of the trust policy touched.',
@@ -118,6 +134,11 @@ TEXTS = Catalog(
         'unproven': ('devloop ha registrato come non bloccanti {count} finding che il reviewer '
                      'indicava come bloccanti senza evidenza ({ids}): non mandano la PR in '
                      'correzione.'),
+        'ungrounded': ('devloop ha registrato come non bloccanti {count} finding sulle regole di '
+                       'un gruppo di istruzioni condizionali che il reviewer indicava come '
+                       'bloccanti senza file e riga, o senza citare una regola che un documento '
+                       'del gruppo marca come verificabile ({ids}): non mandano la PR in '
+                       'correzione.'),
         'not_assessed': 'Non valutato dal reviewer.',
         'missing_previous': ('Il reviewer non ha valutato tutti i finding precedenti: quelli '
                              'mancanti restano aperti.'),
@@ -128,6 +149,11 @@ TEXTS = Catalog(
         'to_unproven': ('Verdetto corretto da request_changes a unproven: nessun finding '
                         'bloccante ha un\'evidenza. Non manda la PR in correzione, ma non è '
                         'un\'approvazione: non conta per il quorum.'),
+        'to_unproven_rule': ('Verdetto corretto da request_changes a unproven: non resta nessun '
+                             'finding bloccante una volta registrati come non bloccanti quelli '
+                             'senza evidenza e quelli di un gruppo senza una regola verificabile '
+                             'citata. Non manda la PR in correzione, ma non è un\'approvazione: '
+                             'non conta per il quorum.'),
         'no_findings_reason': ('Il reviewer ha chiesto modifiche senza indicare finding '
                                'bloccanti.'),
         'inconsistent': 'Verdetto incoerente: request_changes senza finding bloccanti.',
@@ -274,6 +300,20 @@ def proven(finding):
     ``evidence``, or it is one of security, which stays blocking even without one."""
     evidence = finding.get('evidence')
     return finding.get('security') is True or (isinstance(evidence, str) and bool(evidence.strip()))
+
+
+def _ungrounded(finding, groups):
+    """Whether ``finding``, a blocking finding of a reviewer with its evidence, is one of the
+    rules of a group of ``groups`` (``normalize_review``, #1076) that does not hold as blocking:
+    its title names the group (``group_of``) and ``grounded`` fails. Also one of security: the
+    operator's decision on #1076 makes a violation of the rules of a group blocking only with
+    the rule verifiable and cited; a defect of security goes under the other items, whose rules
+    are those of before (#481)."""
+    if not groups:
+        return False
+    name = group_of(finding.get('title'), groups)
+    return name is not None and not grounded(finding, groups[name],
+                                             parse_citation(finding.get('evidence')))
 
 
 def _keys(review):
@@ -443,7 +483,7 @@ def open_findings(reviews, closures=()):
 
 def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, reviewer,
                      criteria=(), acceptance_map=None, role=None, excluded=(),
-                     language=ENGLISH):
+                     language=ENGLISH, groups=None):
     """Validate ``raw`` against the review schema and return a review record.
 
     ``previous_open`` comes from :func:`open_findings`. The reviewer may name a finding by its
@@ -465,6 +505,15 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
     finding does not send the PR to the fix, and the reviewer, who never approved, gives no
     approval either.
 
+    ``groups``: the verifiable rules of the groups of conditional instructions active on the PR
+    (#1076), ``{name: {path: [rule, ...]}}`` as ``conditional.verifiable_rules`` reads them in
+    the documents of each group on the base branch. A blocking finding of the reviewer whose
+    title names one of them (``conditional.GROUP_TITLE``), even one of security, stays blocking
+    only when it names its file and line and its ``evidence`` cites one of those rules
+    (``conditional.grounded``); otherwise it is recorded among the non-blocking ones with
+    ``ungrounded_rule``, the note says so, and a ``request_changes`` left with nothing to fix
+    becomes ``UNPROVEN``, as for one without evidence.
+
     ``role`` ``FINDINGS_ONLY`` (#416) records a findings-only review: its verdict acts only
     through its findings (``flow_verdict``). For a reviewer of the quorum, a findings-only
     finding it leaves ``unresolved`` counts as one of its own: it cannot approve. So does a
@@ -483,14 +532,19 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
     if derived:
         notes.append(t('derived', count=len(derived)))
     unproven = [dict(f, without_evidence=True) for f in raw['blocking_findings'] if not proven(f)]
+    proved = [f for f in raw['blocking_findings'] if proven(f)]
+    ungrounded = [dict(f, ungrounded_rule=True) for f in proved if _ungrounded(f, groups)]
     blocking = [dict(f, key=finding_key(round_no, reviewer, f['id']))
-                for f in _with_ids([f for f in raw['blocking_findings'] if proven(f)] + derived,
+                for f in _with_ids([f for f in proved if not _ungrounded(f, groups)] + derived,
                                    round_no, 1)]
-    non_blocking = _with_ids(unproven + raw['non_blocking_findings'], round_no,
+    non_blocking = _with_ids(unproven + ungrounded + raw['non_blocking_findings'], round_no,
                              len(blocking) + 1)
     if unproven:
         notes.append(t('unproven', count=len(unproven),
                        ids=', '.join(f['id'] for f in non_blocking[:len(unproven)])))
+    if ungrounded:
+        notes.append(t('ungrounded', count=len(ungrounded), ids=', '.join(
+            f['id'] for f in non_blocking[len(unproven):len(unproven) + len(ungrounded)])))
     ids = [f['id'] for f in previous_open]
     by_ref = {f['id']: f for f in previous_open if ids.count(f['id']) == 1}
     by_ref.update({f['key']: f for f in previous_open})
@@ -537,9 +591,10 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
         notes.append(t('to_changes'))
     # Another owner's open finding is not the reviewer's to fix (#111): it does not keep the
     # request for changes alive once its own blocking findings were demoted.
-    elif verdict == 'request_changes' and unproven and not (blocking or own_unresolved):
+    elif (verdict == 'request_changes' and (unproven or ungrounded)
+          and not (blocking or own_unresolved)):
         verdict = UNPROVEN
-        notes.append(t('to_unproven'))
+        notes.append(t('to_unproven_rule' if ungrounded else 'to_unproven'))
     elif verdict == 'request_changes' and not (blocking or unresolved):
         verdict = 'needs_operator'
         human_reason = human_reason or t('no_findings_reason')

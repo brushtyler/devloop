@@ -22,6 +22,10 @@ against every path the diff adds, changes or deletes) or the labels of the issue
 (``labels``) activate (``extend``), among the definitions frozen. No group goes during the life
 of the PR, even when a fix takes out the paths that activated it. The selection of the PR is
 kept in ``state_dir`` too, apart from that of the issue (``Selections.get_pr``).
+
+The review (#1076) has an item for each active group, whose findings start their title with
+``GROUP_TITLE``. A blocking one stays blocking only when it names its file and line and cites a
+rule that a document of the group marks as verifiable (``verifiable_rules``, ``grounded``).
 """
 
 import json
@@ -91,30 +95,48 @@ def _target(match):
 
 
 def _prose(body):
-    """The lines of ``body`` outside its code blocks, fenced or indented (CommonMark): a line
-    indented four columns more than the content of the list item it is in, or four outside a
-    list, that does not continue a paragraph: at the start, after a blank line, a heading, a
-    thematic break, a fence or another line of the block. A list item ends at a line, after a
-    blank one, indented less than its content, and at a heading, a thematic break or a fence
+    """The lines of ``body`` outside its code blocks, fenced or indented (CommonMark), as
+    ``_lines`` tells them apart."""
+    return (line for line, prose in _lines(body) if prose)
+
+
+def _lines(body):
+    """Each line of ``body`` with whether it is prose, outside its code blocks, fenced or
+    indented (CommonMark); a blank line is not. A line is indented code when it is indented
+    four columns more than the content of the list item it is in, or four outside a list, and
+    does not continue a paragraph: at the start, after a blank line, a heading, a thematic
+    break, a fence or another line of the block. A fence opens and closes up to three columns
+    past the content of the list item it is in (#1076), also on the line of the marker of the
+    item, after it and after the markers of the items nested on that line, and its block ends
+    with the item: at a line, not blank, indented less than that content. A list item ends at a
+    line, after a blank
+    one, indented less than its content, and at a heading, a thematic break or a fence
     indented less than its content."""
-    fence, blank, paragraph, items = None, True, False, []
+    fence, column, blank, paragraph, items = None, 0, True, False, []
     for line in body.splitlines():
-        fenced = _FENCE.match(line)
-        if fence is not None:
-            if _closes(fenced, fence):
+        expanded = line.expandtabs(4)
+        content = expanded.lstrip(' ')
+        indent = len(expanded) - len(content)
+        if fence is not None and not (line.strip() and indent < column):
+            if _closes(_FENCE.match(expanded[column:]), fence):
                 fence, blank = None, True
+            yield line, False
             continue
+        if fence is not None:
+            fence, blank = None, True
         if not line.strip():
             blank, paragraph = True, False
+            yield line, False
             continue
         while blank and items and not _indented_code(line, items[-1]):
             items.pop()
         blank, inner = False, (items[-1] if items else 0) + 4
         if not paragraph and _indented_code(line, inner):
+            yield line, False
             continue
-        expanded = line.expandtabs(4)
-        content = expanded.lstrip(' ')
-        indent = len(expanded) - len(content)
+        # The content of the list item the line is in: a fence counts from there.
+        container = max([c for c in items if c <= indent], default=0)
+        fenced = _FENCE.match(expanded[container:])
         # A setext underline is never lazy: in a list item it takes the column of its content.
         underline = paragraph and indent >= (items[-1] if items else 0)
         block = indent < inner and bool(_opens(fenced) or _block(content, underline))
@@ -122,17 +144,28 @@ def _prose(body):
             while items and items[-1] > indent:
                 items.pop()
         if _opens(fenced):
-            fence, paragraph = _opens(fenced), False
+            fence, column, paragraph = _opens(fenced), container, False
+            yield line, False
             continue
-        item = None if block else _ITEM.match(expanded)
-        if item:
-            while items and items[-1] > len(item.group(1)) - len(item.group(1).lstrip()):
+        start, item = 0, None if block else _ITEM.match(expanded)
+        while item:
+            while items and items[-1] > start + len(item.group(1)) - len(item.group(1).lstrip()):
                 items.pop()
             spaces = len(item.group(2))
-            items.append(len(item.group(1)) + (spaces if spaces <= 4 else 1))
-            block = _block(expanded[item.end():], False)
+            start += len(item.group(1)) + (spaces if spaces <= 4 else 1)
+            items.append(start)
+            rest = expanded[start:]
+            block = _block(rest, False)
+            # The content of the item may open a fence or another item on the same line.
+            item = None if block or spaces > 4 else _ITEM.match(rest)
+            if not item and not block and spaces <= 4 and _opens(_FENCE.match(rest)):
+                fence, column = _opens(_FENCE.match(rest)), start
+        if fence is not None:
+            paragraph = False
+            yield line, False
+            continue
         paragraph = not block
-        yield line
+        yield line, True
 
 
 def _block(content, paragraph):
@@ -258,15 +291,88 @@ def extend(selection, files, labels):
     return dict(selection, added=selection.get('added', []) + added)
 
 
+def active_groups(selection):
+    """The definitions of the groups active in ``selection``, frozen or added on the PR, in
+    configuration order."""
+    active = _active(selection)
+    return [group for group in selection['groups'] if group['name'] in active]
+
+
 def instructions(selection):
     """The fragments of the active groups of ``selection``, frozen or added on the PR, in
     configuration order, without repeats."""
-    active = _active(selection)
     found = []
-    for group in selection['groups']:
-        if group['name'] in active:
-            found += [f for f in group['instructions'] if f not in found]
+    for group in active_groups(selection):
+        found += [f for f in group['instructions'] if f not in found]
     return tuple(found)
+
+
+def documents(group):
+    """The repository files the fragments of ``group`` name (``named_paths``: in inline code
+    or as the target of a local link), in order and without repeats: the documents where its
+    verifiable rules are (#1076). A directory names none."""
+    found = []
+    for fragment in group['instructions']:
+        found += [p for p in named_paths('', fragment) if not p.endswith('/') and p not in found]
+    return found
+
+
+# The mark of a verifiable rule (#1076): a line of its own, right below the text of the rule,
+# ``Verifica: <how>`` or ``Verification: <how>``.
+_VERIFY = re.compile(r'(?i)(?:verifica|verification)[ \t]*:[ \t]*\S.*')
+
+
+def verifiable_rules(text):
+    """The rules ``text``, a Markdown document, marks as verifiable (#1076), each with its
+    whitespace collapsed and without its list markers: the lines right above a line ``Verifica:
+    <how>`` (``_VERIFY``), back to a blank line, a heading or the line that opens the list item
+    they are in. A line in a code block, fenced or indented, also in a list item (``_lines``),
+    neither marks nor is a rule, and ends the rule above it, as a blank line does."""
+    rules, lines = [], []
+    for line, prose in _lines(text or ''):
+        expanded = line.expandtabs(4)
+        content = expanded.strip() if prose else ''
+        if not content or _ATX.fullmatch(content):
+            lines = []
+        elif _VERIFY.fullmatch(content):
+            if lines:
+                rules.append(' '.join(' '.join(lines).split()))
+            lines = []
+        else:
+            item, rest, opens = _ITEM.match(expanded), expanded, False
+            while item:
+                rest, opens = rest[item.end():], True
+                item = _ITEM.match(rest)
+            lines = [rest] if opens else lines + [content]
+    return rules
+
+
+# The prefix of the title of a finding of the item of a group in the review prompt (#1076).
+GROUP_TITLE = 'Group {name}:'
+
+
+def group_of(title, names):
+    """The name among ``names`` whose prefix (``GROUP_TITLE``) starts ``title``, or None. A
+    name may hold a colon, so the prefix of one can start that of another (``web`` and
+    ``web:a11y``): the longest prefix that starts ``title`` wins."""
+    title = (title or '').strip()
+    found = [name for name in names if title.startswith(GROUP_TITLE.format(name=name))]
+    return max(found, key=len, default=None)
+
+
+def grounded(finding, rules, citation):
+    """Whether ``finding``, a blocking finding of a group, holds as blocking (#1076): it names
+    its ``file`` and a ``line``, and the ``citation`` of its ``evidence`` (``(source, path,
+    quote)`` as ``integrity.parse_citation`` reads ``Citation: <document> "<text>"``, or None)
+    names a document of the group, a key of ``rules`` ``{path: [rule, ...]}``, and a text that
+    is literally in one of the verifiable rules of that document."""
+    line = finding.get('line')
+    if not (finding.get('file') or '').strip() or not isinstance(line, int) or line <= 0:
+        return False
+    if citation is None:
+        return False
+    _, path, quote = citation
+    return any(quote in rule for rule in rules.get(path, ()))
 
 
 def _listed(active):

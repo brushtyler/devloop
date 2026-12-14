@@ -33,7 +33,8 @@ NAMES = ('advisory', 'conclave_proposal', 'conclave_vote', 'fix', 'implement', '
          'review', 'sync')
 # The placeholders of the project's data, filled by ``prompt_values``.
 DATA = ('instructions', 'instructions_items', 'fix_instructions', 'module_test_cmd',
-        'module_test_helpers', 'adr_dir', 'adr_decided', 'adr_open_value', 'adr_open_choice')
+        'module_test_helpers', 'adr_dir', 'adr_decided', 'adr_open_value', 'adr_open_choice',
+        'conditional_review')
 
 
 def placeholders(text):

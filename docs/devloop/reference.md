@@ -785,6 +785,57 @@ added on the PR: web (label area:web, path web/app.ts)`, with one `path` for eac
 diff that activates the group when it is added. A selection frozen without the table writes
 nothing.
 
+**The review of a group** (#1076). The review prompt has, after the items of "What to check",
+an item for each group active on the PR, frozen or added, in the order of the table: item 13 for
+the first, 14 for the second, and so on. The item names the group and its fragments, and asks
+the reviewer to check the diff against its rules and to start the title of each finding of the
+item with `Group <name>:` (`Group web: button without a label`). Without groups active there is
+no such item, and the review prompt is the one of before, byte for byte. A blocking finding of
+the item is blocking only when both these hold (the operator's decision on
+[#1076](https://github.com/brushtyler/devloop/issues/1076#issuecomment-7701916858)):
+
+- the rule is marked verifiable in a document of the group, with the convention below;
+- the finding cites the file and the line that violate the rule (`file` and `line`, greater
+  than 0) and the rule, in its `evidence`, as `Citation: <document> "<text of the rule>"`, the
+  form of the citations of the integrity check: the path of the document, ending in `.md`, and
+  at least 10 characters of the text of the rule, copied literally.
+
+Like any other blocking finding it states the evidence of the defect in the diff
+([protocol](protocol.md#structured-review)): the rule cited does not replace it. Any other
+violation of the rules of a group is a non-blocking finding: devloop records as non-blocking a
+blocking finding of the item without the file or the line, without the citation, or whose text
+it does not find in a verifiable rule of the cited document as the base branch has it (never as
+the PR has it), and the note of the review says so. The same holds for a finding of the item
+with `security: true`, unlike a finding without evidence (#481): the decision makes a violation
+of the rules of a group blocking only on both conditions, and the item asks the reviewer to
+report a defect of security under the other items. A finding whose title does not start with
+`Group <name>:` of an active group follows the ordinary rules; when the names of two active
+groups start the same way (`web` and `web:a11y`), the title belongs to the longest name it
+starts with.
+
+##### Verifiable rules
+
+The documents of a group are the repository files its fragments name, in inline code or as the
+target of a local link (`` `web/STYLE.md` ``, and `AGENTS.md` for `` the section "UI" of
+`AGENTS.md` ``), as for the paths an issue names; a directory names none. In a document, a rule
+is verifiable when a line of its own right below its text says how it is verified, `Verifica:
+<how>` or `Verification: <how>`, with something after the colon:
+
+```markdown
+- Every button has a label that a screen reader reads.
+  Verifica: test
+```
+
+The rule is the text of the lines right above the mark, back to a blank line, a heading or the
+line that opens the list item they are in, without the list marker and with the whitespace
+collapsed; a citation quotes it, whole or in part. A mark with nothing above it, one in a code
+block, fenced or indented, and a rule without the mark below make no verifiable rule; a code
+block between a rule and its mark ends the rule, as a blank line does. In a list item a fence
+counts from the column of the content of the item, as in CommonMark, so an example fenced in a
+nested item is a code block even four columns or more from the margin, and so is one whose
+fence opens on the line of the marker of the item (`` - ```markdown ``). The whole document
+counts, also when a fragment names only one of its sections.
+
 In a template a sentence of the project is an optional span, `{{?name:text}}`: `text` when the
 value `name` is not empty, nothing when it is; a span alone on its line takes the line with it.
 A span whose value the dispatcher did not give is an error, never a sentence dropped in silence.
