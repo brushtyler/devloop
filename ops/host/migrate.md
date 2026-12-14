@@ -4550,6 +4550,119 @@ Come root, `<progetto>` è `PROJECT` del progetto, o `_default` senza `PROJECT`:
 **Rollback**: prima si toglie `[visual_references]` da ogni overlay che l'ha (una copia di prima
 rifiuta la chiave e devloop non partirebbe), poi il pin della versione di prima.
 
+## I browser di Playwright dell'utente degli agent (#1065)
+
+Gli agent girano senza rete. Il passo di preparazione (`[prepare]`) installa le dipendenze del
+lockfile, Playwright compreso, ma non i suoi browser, che Playwright scarica a parte (`playwright
+install`): un turno non può aprire un browser headless (un'immagine, una schermata, uno spec e2e
+in locale). Con #1065:
+
+- **`[playwright] browsers`**, un fatto del progetto, spento per default: i browser che servono
+  all'utente degli agent, fra `chromium`, `firefox` e `webkit`
+  ([docs/devloop/reference.md](../../docs/devloop/reference.md#browsers-of-playwright));
+- **`ops/host/playwright-browsers.sh`** li installa come `AGENT_USER`, con la rete dell'host, nella
+  sua cache di Playwright (`~/.cache/ms-playwright` della sua HOME, dove li trova un turno), alla
+  versione di `playwright-core` del `package-lock.json` del ramo principale: quello di
+  `refs/remotes/origin/<DEFAULT_BRANCH>` del clone di devloop, che devloop aggiorna a ogni fetch,
+  letto come `DEVLOOP_USER` senza rete. Mai `latest`: il lockfile deve avere una sola versione
+  esatta di `playwright-core` (formati di npm da 1 a 3). Esegue `npx --yes
+  playwright@<versione> install <browser>`, poi lo stesso comando con `--dry-run`, che nomina le
+  directory della cache (le revisioni) di quella versione, e le scrive con la versione nel
+  registro `~/.cache/devloop-playwright.json` dell'utente degli agent. Con l'opzione spenta non fa
+  nulla;
+- **`check-host.sh`**, nel passo *Browser di Playwright*, con l'opzione accesa dà un `ERRORE` se
+  quel `package-lock.json` manca, non ha un formato supportato, non ha `playwright-core` o ne ha
+  versioni diverse, e se i browser mancano, sono di un'altra versione del lockfile o hanno una
+  revisione assente o incompleta nella cache. **Quando il lockfile cambia versione** `check-host.sh`
+  lo segnala (`i browser sono di playwright-core <vecchia>, il lockfile chiede <nuova>`) e il passo
+  si ripete. La versione la leggono entrambi con `ops/host/playwright-browsers.py`.
+
+La rete degli agent resta spenta: scarica solo il passo sull'host. Nessun sudoers, nessuna ACL,
+nessuna copia di root nuova (`check-host.sh` non ha copie di root); la chiave è del file del
+progetto, che cambia solo l'operatore, e il codice fissato di prima la rifiuta: si scrive **dopo**
+il pin ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)), e si toglie
+prima del pin di una copia di prima. Serve `npx` (Node.js) nel `AGENT_PATH` dell'utente degli
+agent, come per il `[prepare] cmd` di un progetto npm. devloop mergia la PR di #1065 come le altre,
+ma non fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a
+mano: qui è il passo 2.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1065), **per ogni progetto dell'host**,
+con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `PROJECT`, o
+`_default` senza `PROJECT`; `<STATE_DIR>`, `<AGENT_USER>`, `<AGENT_HOME>` e `<AGENT_PATH>` sono i
+valori dei parametri del progetto:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "I browser di Playwright
+   dell'utente degli agent (#1065)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico. Un progetto senza l'opzione si ferma qui e
+   salta al passo 7, dopo la verifica del passo 5, che dice `[playwright] browsers è spenta`;
+
+3. **la chiave, solo se l'operatore l'ha indicata** per questo progetto, con i browser che ha
+   indicato. Senza un'indicazione dell'operatore si salta al passo 5. Nel file del progetto dello
+   `state_dir` (`<STATE_DIR>/project.toml`), una copia di sicurezza in `<lavoro>`, poi la tabella:
+
+   ```toml
+   [playwright]
+   browsers = ["chromium"]
+   ```
+
+4. **l'installazione**, prima con `--dry-run`, che legge la chiave e il lockfile e stampa la
+   versione (`ok: playwright-core <versione>`) e i due comandi `npx --yes
+   playwright@<versione> install` come `AGENT_USER`, senza eseguirli. Se si ferma (il lockfile
+   manca, ha più versioni di `playwright-core` o un formato non supportato), non si forza: ci si
+   ferma e si chiede all'operatore, che corregge il lockfile del progetto o la chiave:
+
+   ```bash
+   sudo bash <checkout>/ops/host/playwright-browsers.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/playwright-browsers.sh --params <parametri>
+   ```
+
+   Senza `--dry-run` scarica i browser e scrive il registro, poi finisce con la verifica di
+   `check-host.sh` (righe `ok`);
+
+5. **la verifica**: nessun `ERRORE` di `check-host.sh`, e nel passo *Browser di Playwright* le
+   righe `ok: package-lock.json del ramo principale: playwright-core <versione>` e `ok: <browser>
+   di playwright-core <versione> nella cache di Playwright (<directory>)`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+6. **la prova di avvio headless**, come l'utente degli agent, con il suo `AGENT_PATH` e senza
+   scaricare nulla (`npm_config_offline=true`: il pacchetto viene dalla cache di npm del passo 4):
+   una schermata di una pagina vuota, nella sua cache, poi tolta. `npx` esce con 0 e il file c'è:
+
+   ```bash
+   sudo -u <AGENT_USER> -H -- env PATH=<AGENT_PATH> npm_config_offline=true \
+       npx --yes playwright@<versione> screenshot --browser chromium about:blank \
+       <AGENT_HOME>/.cache/devloop-playwright-prova.png
+   sudo -u <AGENT_USER> -H -- rm <AGENT_HOME>/.cache/devloop-playwright-prova.png
+   ```
+
+   Se il browser non parte per una libreria di sistema mancante (`Host system is missing
+   dependencies`), installarla (`npx playwright@<versione> install-deps chromium`, come root, con
+   apt) cambia i pacchetti dell'host: ci si ferma e si chiede all'operatore;
+
+7. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`; con una
+   chiave sbagliata devloop non parte, e `run.log` dice perché).
+
+**Quando `check-host.sh` segnala un'altra versione** (un aggiornamento di Playwright nel lockfile
+del ramo principale) o un browser assente, il passo si ripete: i passi 1, 4, 5, 6 e 7, senza il
+pin e senza la chiave. Le directory della versione di prima possono restare nella cache: il
+registro nomina solo quelle della versione nuova, e solo quelle `check-host.sh` verifica.
+
+**Rollback**: prima la chiave, tolta dal file del progetto o rimessa dalla copia di sicurezza (una
+copia di prima non conosce `[playwright]` e devloop non partirebbe), poi il pin della versione di
+prima. I browser e il registro nella cache dell'utente degli agent non hanno effetto senza la
+chiave: restano, o si tolgono come `AGENT_USER` (`sudo -u <AGENT_USER> -H -- rm -rf
+<AGENT_HOME>/.cache/ms-playwright <AGENT_HOME>/.cache/devloop-playwright.json`).
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

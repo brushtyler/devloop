@@ -60,6 +60,10 @@ in each worktree before its first turn or test, a reviewer's copy included, and 
 of `[prepare] inputs` (its lock files) changes, as the tests run and with a cache of the
 project; a failure escalates `prepare_failed` to the operator (see
 [Preparing the worktree](reference.md#preparing-the-worktree)). Without `[prepare]` nothing runs.
+The browsers of Playwright are not dependencies of the lockfile: a project whose turns need one
+names it in `[playwright] browsers` (#1065, off by default), a step on the host installs it for
+the agent user at the version of the lockfile of the main branch, and `check-host.sh` reports
+one absent or of another version (see [Browsers of Playwright](reference.md#browsers-of-playwright)).
 
 The review prompt does not say who wrote the change (#389): no implementer key or model, no
 attribution header or marker in the issue, the PR description and the comments it carries, and

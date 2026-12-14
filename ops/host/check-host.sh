@@ -27,7 +27,8 @@
 # dell'utente degli agent (i segnaposto di root dei file della shell e di avvio, solo le voci
 # delle liste) e che non possa usare cron né at, senza lavori in coda né linger (ADR 0011, D6 e
 # D7, #792), e il /tmp condiviso (avvisi: un tmpfs occupato oltre la soglia, le directory
-# dell'utente degli agent non modificate da giorni, #787). Con più progetti sullo stesso host si esegue una volta
+# dell'utente degli agent non modificate da giorni, #787), e con [playwright] browsers i browser
+# di Playwright dell'utente degli agent alla versione del lockfile del ramo principale (#1065). Con più progetti sullo stesso host si esegue una volta
 # per progetto, con i suoi parametri (--params). Per un progetto con SOURCE_REPO, un avviso se il
 # checkout da cui gira non è al tag SOURCE_REF: le copie di root di ops/ si confrontano con
 # quelle del checkout (#687).
@@ -1347,6 +1348,45 @@ if [ -d "$(host_path "$SHARED_TMP")" ]; then
         for entry in "${tmp_old[@]}"; do
             warn "$(shared_tmp_shown "$entry") è una directory di $AGENT_USER non modificata da più di $SHARED_TMP_MAX_DAYS giorni: un residuo dei turni o dei loro test; le cache (${AGENT_TMP_CACHES[*]}) le toglie clean-agent-tmp.sh a loop fermo, il resto l'operatore ($CLEAN_AGENT_TMP)"
         done
+    fi
+fi
+
+# I browser di Playwright dell'utente degli agent (#1065), con [playwright] browsers del file del
+# progetto o dell'overlay; spenta (il default), nulla da verificare. Altrimenti è un errore se il
+# package-lock.json di origin/DEFAULT_BRANCH del clone di devloop (letto come DEVLOOP_USER, senza
+# rete) manca, non ha un formato di npm da 1 a 3, non ha playwright-core o ne ha versioni diverse,
+# e se la cache di Playwright di AGENT_HOME non ha, per quella versione, i browser chiesti con le
+# loro revisioni complete, secondo il registro che playwright-browsers.sh vi scrive: un browser
+# assente, o di un'altra versione quando il lockfile cambia, si installa ripetendo quel passo. Le
+# verifiche sono di ops/host/playwright-browsers.py, lo stesso dell'installazione.
+step "Browser di Playwright di $AGENT_USER ([playwright] browsers, #1065)"
+PLAYWRIGHT_HELPER=$OPS_DIR/host/playwright-browsers.py
+if ! pw_browsers=$(python3 -I -B "$PLAYWRIGHT_HELPER" option "$STATE_PATH/project.toml" \
+        "$STATE_PATH/config.local.toml" 2>&1); then
+    fail "[playwright] browsers non si legge: $pw_browsers"
+elif [ -z "$pw_browsers" ]; then
+    say "  [playwright] browsers è spenta (il default): nessun browser da verificare"
+else
+    read -ra pw_wanted <<<"$pw_browsers"
+    pw_lock=(env GIT_OPTIONAL_LOCKS=0 /usr/bin/git -C "$DEVLOOP_CLONE" cat-file blob
+             "refs/remotes/origin/$DEFAULT_BRANCH:package-lock.json")
+    [ "$(id -un)" = "$DEVLOOP_USER" ] || pw_lock=(sudo -u "$DEVLOOP_USER" -H -- "${pw_lock[@]}")
+    if [ "$DRY_RUN" = 1 ] && [ "${pw_lock[0]}" = sudo ]; then
+        run "${pw_lock[@]}"
+        say "  (--dry-run) il confronto di ${pw_wanted[*]} con il lockfile si fa senza --dry-run"
+    elif ! pw_lockfile=$("${pw_lock[@]}" 2>/dev/null); then
+        fail "package-lock.json non si legge da origin/$DEFAULT_BRANCH di $DEVLOOP_CLONE: con [playwright] browsers il lockfile del ramo principale è richiesto"
+    elif ! pw_verdicts=$(printf '%s\n' "$pw_lockfile" | python3 -I -B "$PLAYWRIGHT_HELPER" check \
+            "$AGENT_HOME/.cache/devloop-playwright.json" "$AGENT_HOME/.cache/ms-playwright" \
+            "${pw_wanted[@]}" 2>&1); then
+        fail "i browser di Playwright non si verificano: $pw_verdicts"
+    else
+        while IFS=$'\t' read -r pw_verdict pw_text; do
+            case $pw_verdict in
+                ok) ok "$pw_text" ;;
+                *) fail "$pw_text" ;;
+            esac
+        done <<<"$pw_verdicts"
     fi
 fi
 
