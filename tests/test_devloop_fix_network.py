@@ -267,7 +267,8 @@ class AdapterTitleTests(unittest.TestCase):
     """``GitHub.edit_pr_title`` tells a refusal from an outcome it does not know (#880)."""
 
     def edit(self, run):
-        GitHub(REPO, run=run).edit_pr_title(100, title=NEW_TITLE)
+        # A read back that fails with a 5xx is repeated (#1081), without a real pause here.
+        GitHub(REPO, run=run, sleep=lambda seconds: None).edit_pr_title(100, title=NEW_TITLE)
 
     def test_a_title_applied_and_then_the_answer_lost_is_applied(self):
         for end in ('timeout', 'gh: Server Error (HTTP 502)'):

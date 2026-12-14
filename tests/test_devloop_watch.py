@@ -1963,8 +1963,9 @@ class GitHubReadsTest(unittest.TestCase):
                 ('gh: Server Error (HTTP 502)', GitHubError),
                 ('error connecting to api.github.com', GitHubError)):
             with self.subTest(stderr=stderr):
+                # A 502 is repeated first (#1081), without a real pause here.
                 gh = GitHub('o/r', run=lambda args, **kw: SimpleNamespace(
-                    returncode=1, stdout='', stderr=stderr))
+                    returncode=1, stdout='', stderr=stderr), sleep=lambda seconds: None)
                 with self.assertRaises(GitHubError) as raised:
                     gh.pr_state(9)
                 self.assertIs(type(raised.exception), error)

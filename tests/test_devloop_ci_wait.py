@@ -937,7 +937,7 @@ class AdapterTests(unittest.TestCase):
         def run(argv, **kw):
             code, stdout, stderr = outputs.pop(0)
             return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
-        return GitHub('o/r', run=run)
+        return GitHub('o/r', run=run, sleep=lambda seconds: None)
 
     def test_the_403_of_the_plan_is_told_from_the_other_errors(self):
         # #884: the plan refuses both sources of a private repository on the free plan.
@@ -950,16 +950,17 @@ class AdapterTests(unittest.TestCase):
         gh = self.answers([(1, '', f'gh: {PLAN}\n'), (0, json.dumps({'contexts': None}), '')])
         with self.assertRaises(GitHubPlanUnavailable):
             gh.required_checks('main')
-        # A 403 of the permissions, a 5xx: errors, not the plan, and never swallowed.
-        for stderr in ('gh: Resource not accessible by integration (HTTP 403)\n',
-                       'gh: Server Error (HTTP 502)\n',
-                       f'gh: {PLAN[:-len(" (HTTP 403)")]} (HTTP 404)\n'):
+        # A 403 of the permissions, a 5xx: errors, not the plan, and never swallowed. A 5xx
+        # fails at each of the three attempts of a read (#1081).
+        for stderr, attempts in (('gh: Resource not accessible by integration (HTTP 403)\n', 1),
+                                 ('gh: Server Error (HTTP 502)\n', 3),
+                                 (f'gh: {PLAN[:-len(" (HTTP 403)")]} (HTTP 404)\n', 1)):
             with self.subTest(stderr=stderr):
-                gh = self.answers([(1, '', stderr)])
+                gh = self.answers([(1, '', stderr)] * attempts)
                 with self.assertRaises(GitHubError) as caught:
                     gh.required_checks('main')
                 self.assertNotIsInstance(caught.exception, GitHubPlanUnavailable)
-        gh = self.answers([(0, '', ''), (1, '', 'gh: Server Error (HTTP 500)\n')])
+        gh = self.answers([(0, '', '')] + [(1, '', 'gh: Server Error (HTTP 500)\n')] * 3)
         with self.assertRaises(GitHubError) as caught:
             gh.required_checks('main')
         self.assertNotIsInstance(caught.exception, GitHubPlanUnavailable)

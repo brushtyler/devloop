@@ -14,7 +14,9 @@ import math
 import os
 import re
 import subprocess
+import sys
 import threading
+import time
 from datetime import datetime
 from urllib.parse import quote
 
@@ -83,6 +85,17 @@ _NOT_SENT = re.compile(r'\bdial tcp\b|\berror connecting to\b|\bTLS handshake\b'
 _FORBIDDEN = re.compile(r'\(HTTP 403\)')
 _PLAN = re.compile(r'Upgrade to GitHub Pro or make this repository public to enable this '
                    r'feature')
+# A transient error of GitHub for a read (#1081), when `gh` reports no HTTP status: GitHub's
+# "No server is currently available to service your request", or a connection refused or lost
+# before the answer. A timeout of the call is not one: it already spent the time of the step.
+_TRANSIENT = re.compile(r'No server is currently available to service your request'
+                        r'|\bconnection refused\b|\bconnection reset\b|\bunexpected EOF\b'
+                        r'|\bbroken pipe\b', re.IGNORECASE)
+# The porcelain commands of `gh` that only read (#1081): any other one may write.
+_PORCELAIN_READS = {('issue', 'list'), ('issue', 'view'), ('pr', 'list'), ('pr', 'view'),
+                    ('label', 'list'), ('run', 'view')}
+# The options of `gh api` that send fields: without ``-X`` they make the request a POST.
+_API_FIELDS = {'-f', '-F', '--field', '--raw-field', '--input'}
 # The exit codes of coreutils ``timeout`` once it stopped its command (#397): 124 after SIGTERM,
 # 137 (128 + 9) after SIGKILL.
 _TIMED_OUT = (124, 137)
@@ -137,6 +150,47 @@ def _uncertain(stderr):
     return not _NOT_SENT.search(stderr)
 
 
+def _transient(stderr):
+    """Whether a read that `gh` reported as failed with ``stderr`` failed for a transient error
+    of GitHub (#1081): an answer 5xx, or ``_TRANSIENT`` without an HTTP status. Never an
+    object that does not exist, nor any other answer 4xx."""
+    if _NOT_FOUND.search(stderr):
+        return False
+    status = _HTTP_STATUS.search(stderr)
+    if status:
+        return 500 <= int(status.group(1)) <= 599
+    return bool(_TRANSIENT.search(stderr))
+
+
+def _read_only(args):
+    """Whether the `gh` with ``args`` only reads (#1081): a porcelain command of
+    ``_PORCELAIN_READS``, a ``gh api`` GET (no ``-X``, no field) or a GraphQL query. Any other
+    call may write, ``write=False`` or not (a merge, a label, a workflow dispatched)."""
+    if tuple(args[:2]) in _PORCELAIN_READS:
+        return True
+    if not args or args[0] != 'api' or any(a in ('-X', '--method') or a.startswith('--method=')
+                                           for a in args):
+        return False
+    endpoint = next((a for a in args[1:] if not a.startswith('-')), None)
+    if endpoint == 'graphql':
+        queries = [value for flag, value in zip(args, args[1:])
+                   if flag in ('-f', '--raw-field', '-F', '--field')
+                   and value.startswith('query=')]
+        return bool(queries) and all(not q[len('query='):].lstrip().startswith('mutation')
+                                     for q in queries)
+    return not any(a in _API_FIELDS for a in args)
+
+
+def _log_stderr(line):
+    print(line, file=sys.stderr, flush=True)
+
+
+def _without_host_details(text):
+    """``redact.without_host_details`` of ``text``, for the log of a repeated read (#1081)."""
+    from .redact import without_host_details  # redact imports this module
+    return without_host_details(text)
+
+
 def _login(who):
     return (who or {}).get('login')
 
@@ -186,11 +240,19 @@ class GitHub:
     # would leave its `gh` running, and holding the lock, with no limit.
     KILL_AFTER = 5
     WRAPPED_GRACE = KILL_AFTER + 10
+    # The pauses, in seconds, before each repetition of a read that failed for a transient error
+    # of GitHub (#1081): one repetition for each, within the time left (``time_left``).
+    READ_RETRY_PAUSES = (5, 15)
 
-    def __init__(self, repo, run=subprocess.run, token=None, time_left=None, tmp_dir=None):
+    def __init__(self, repo, run=subprocess.run, token=None, time_left=None, tmp_dir=None,
+                 log=None, sleep=time.sleep):
         self.repo = repo
         self._run = run
         self._token = token
+        # Where the repetitions of the reads are recorded (#1081): devloop's log (``run.log``),
+        # or stderr.
+        self.log = log or _log_stderr
+        self._sleep = sleep
         # The temporary directory of each `gh` (``TMPDIR``, #545), created with mode 700 at the
         # first call, or None for the system's: `gh` keeps there the cache of the logs it
         # downloads (``gh-cli-cache``), which in a ``/tmp`` shared with other users may be
@@ -229,7 +291,43 @@ class GitHub:
         ``submit_review``, ``create_pr`` or ``edit_pr_title`` (#880), whose timeout or uncertain
         failure raises ``GitHubUncertain`` (#364, #385), and whose `gh`, with ``lock_fd`` set, holds the
         dispatcher lock open and runs under ``timeout`` (#397). ``binary`` (#1062): its stdout
-        is returned as bytes, and its stderr decoded."""
+        is returned as bytes, and its stderr decoded.
+
+        A call that only reads (``_read_only``, never with ``write``) and fails for a transient
+        error of GitHub (``_transient``: a 5xx answer, a connection refused or lost) is made
+        again after each pause of ``READ_RETRY_PAUSES`` (#1081), only while the time left is
+        longer than the pause; ``log`` records each repetition. Once they are over the failure
+        is the one of a single attempt, with the number of attempts made."""
+        reads = not write and _read_only(args)
+        attempt = 1
+        while True:
+            done = self._attempt(args, stdin, write, binary)
+            if done.returncode == 0 or not reads or not _transient(done.stderr or ''):
+                break
+            if attempt > len(self.READ_RETRY_PAUSES):
+                break
+            pause = self.READ_RETRY_PAUSES[attempt - 1]
+            left = self.time_left() if self.time_left is not None else None
+            # The call and its error without the details of the host; never the token, which
+            # is in the environment.
+            call = _without_host_details(' '.join(args[:3]))
+            reason = _without_host_details(' '.join((done.stderr or '').split())[:300]
+                                           or f'exit {done.returncode}')
+            if left is not None and left <= pause:
+                self.log(f'gh {call}: attempt {attempt} failed with a transient error of GitHub '
+                         f'({reason}); not repeated: {max(0, int(left))}s left, the pause is '
+                         f'{pause}s')
+                break
+            self.log(f'gh {call}: attempt {attempt} failed with a transient error of GitHub '
+                     f'({reason}); attempt {attempt + 1} in {pause}s')
+            self._sleep(pause)
+            attempt += 1
+        if check and done.returncode != 0:
+            self._failed(args, done, write, attempts=attempt)
+        return done
+
+    def _attempt(self, args, stdin, write, binary):
+        """One run of the `gh` of ``_gh``, its result whatever its exit code."""
         kwargs = {}
         self._time_left(args)  # no token is minted once the time is spent
         if self._token is not None:
@@ -264,13 +362,12 @@ class GitHub:
                                   f'{max(1, math.ceil(timeout))}s (exit {done.returncode})')
         if binary and isinstance(done.stderr, bytes):
             done.stderr = done.stderr.decode('utf-8', 'replace')
-        if check and done.returncode != 0:
-            self._failed(args, done, write)
         return done
 
     @staticmethod
-    def _failed(args, done, write=False):
-        """Raise the error of the `gh` with ``args`` that failed with ``done``."""
+    def _failed(args, done, write=False, attempts=1):
+        """Raise the error of the `gh` with ``args`` that failed with ``done``, at the last of
+        ``attempts`` (#1081: named when more than one)."""
         stderr = done.stderr or ''
         if _NOT_FOUND.search(stderr):
             error = GitHubNotFound
@@ -280,7 +377,8 @@ class GitHub:
             error = GitHubPlanUnavailable
         else:
             error = GitHubError
-        raise error(f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}')
+        tried = f' ({attempts} attempts)' if attempts > 1 else ''
+        raise error(f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}{tried}')
 
     def _tmp(self, args):
         """``tmp_dir``, created if missing, with mode 700 (#545)."""
