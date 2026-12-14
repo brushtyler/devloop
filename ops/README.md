@@ -541,9 +541,14 @@ ops/
     check-host.sh            verifica utenti, permessi (700/600), chiavi, ACL, sudoers, casella,
                              utente degli agent, che l'overlay non dichiari il coordinatore
                              ritirato, servizio, CLI e `devloop apps`; --read-only senza CLI
-                             né scritture; avvisa per il /tmp condiviso (#787)
+                             né scritture; avvisa per il /tmp condiviso (#787); con [playwright]
+                             browsers, i browser di Playwright dell'utente degli agent (#1065)
     clean-agent-tmp.sh       toglie da /tmp le cache jest_* e *-compile-cache* dell'utente degli
                              agent, in manutenzione e a loop fermo (#787)
+    playwright-browsers.sh   installa per l'utente degli agent i browser di [playwright] browsers
+                             alla versione di playwright-core del lockfile del ramo principale
+                             (#1065); playwright-browsers.py, la versione e le verifiche, comuni a
+                             check-host.sh
     start-role.sh            avvia in tmux la sessione del supervisore o dell'agent dell'host,
                              con il suo utente, CLI, modello e runbook
     migrate.md               cosa copiare dalla macchina vecchia e cosa ricreare, e la

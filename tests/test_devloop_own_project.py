@@ -44,7 +44,7 @@ overlay only; the ``notify.queue_stopped_minutes`` and
 ``notify.authorization_cap_notices_per_day`` of #1051, 120 and 1 by default, keys of the
 overlay only; the ``notify.escalation_hours`` and ``notify.host_step_hours`` of #1052, 12 and
 24 by default, keys of the overlay only; the ``control_plane_decisions`` of #1063, off by
-default). A change of the
+default; the ``playwright.browsers`` of #1065, none by default). A change of the
 project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
