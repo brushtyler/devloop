@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from devloop import config
+from devloop import config, supervision
 from devloop.dispatcher import Dispatcher
 from devloop.workspace import Workspace
 
@@ -310,6 +310,26 @@ class DocumentationTests(unittest.TestCase):
                        'checks its shape only', 'omitted from the list'):
             self.assertIn(phrase, section)
         self.assertIn('documentation map](#documentation-map)', text)
+
+    def test_guide_and_reference_list_the_retry_of_apply_review(self):
+        # #1082: a retry runs again the application of a review already recorded, reusing its
+        # verdicts with no new reviewer turn and no round counted.
+        def read(name):
+            text = (REPO / 'docs/devloop' / name).read_text(encoding='utf-8')
+            return ' '.join(text.split())
+
+        reuse = 'with no new reviewer turn and no round counted'
+        guide = read('guide.md')
+        bullet = guide[guide.index('- `/devloop retry` runs the failed step again'):]
+        bullet = bullet[:bullet.index(' - `/devloop ')]
+        self.assertIn('the application of a review already recorded (`apply_review`, #1082: the '
+                      f'verdicts of the round are read again and applied, {reuse}', bullet)
+        self.assertIn('`agent:review` for a review, an `apply_review` or a sync', bullet)
+        reference = read('reference.md')
+        steps = ', '.join(f'`{step}`' for step in supervision.RETRY_STEPS)
+        self.assertIn(f'(`RETRY_STEPS` in `devloop/supervision.py`: {steps};', reference)
+        self.assertIn('the retry of `apply_review`, #1082, applies again the verdicts already '
+                      f'recorded, {reuse})', reference)
 
 
 class Adr0007Tests(unittest.TestCase):

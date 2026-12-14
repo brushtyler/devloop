@@ -172,8 +172,10 @@ PREREQUISITE_DROPPED = 'prerequisite_dropped'
 # repository's code with the network, so its failure is the operator's.
 PREPARE_FAILED = 'prepare_failed'
 
-# The steps a ``retry`` can run again, and the PR label each one resumes from.
-RETRY_STEPS = ('preflight', 'implement', 'review', 'fix', 'sync')
+# The steps a ``retry`` can run again, and the PR label each one resumes from. ``apply_review``
+# (#1082) applies again the verdicts of a round already recorded, from ``agent:review``: no new
+# reviewer turn, no round counted.
+RETRY_STEPS = ('preflight', 'implement', 'review', 'apply_review', 'fix', 'sync')
 ISSUE_STEPS = ('preflight', 'implement')
 # The fields of a retry key that do not bind a retry of its step (#475): an implementation starts
 # again from the current base, with the work its timed-out turn saved reapplied, so a base branch

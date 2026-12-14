@@ -121,6 +121,23 @@ class RetryTests(UnblockCase):
         self.assertNotIn(('supervise', 100), self.tick(d))
         self.assertEqual(len(self.unblocks(d)), 1)
 
+    def test_its_retry_applies_again_a_review_whose_application_failed(self):
+        # #1082: a 503 of gh while the recorded approval was applied. The retry applies the
+        # verdicts already recorded, with no new reviewer turn, and the PR is promoted.
+        d = self.make(ON, raw_review())
+        self.fail_apply_review(d)
+        self.gh.command(100, RETRY, login=LOGIN)
+        self.assertEqual(self.tick(d), [('supervise', 100)])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        (decision,) = self.decisions(100)
+        self.assertEqual({k: decision[k] for k in ('command', 'by', 'outcome')},
+                         {'command': 'retry', 'by': LOGIN, 'outcome': 'applied'})
+        self.assertEqual(len(self.unblocks(d)), 1)
+        self.assertEqual(self.tick(d)[:1], [('apply_review', 100)])
+        self.assertIn('agent:ready-to-merge', self.gh.labels[100])
+        self.assertEqual(len(self.runner.calls), 1)  # no new reviewer turn
+        self.assertEqual([r['round'] for r in self.gh.records(100, 'review')], [1])
+
     def test_every_technical_class_is_retried(self):
         for cls in supervision.CONTROL_PLANE_CLASSES:
             with self.subTest(cls=cls):

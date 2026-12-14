@@ -822,7 +822,9 @@ that runs the issue's step plans its own `prerequisite_dropped` instead.
 
 **Escalation.** The `notice` marker of an escalation to the operator records, as one to the
 supervisor does, the step that failed, the key of its input and, for a PR, the label a retry
-resumes from, when the step is one a retry runs again (#321). A supervisor's escalation handed to
+resumes from, when the step is one a retry runs again (#321; `RETRY_STEPS`: `preflight`,
+`implement`, `review`, `apply_review` since #1082, resuming from `agent:review`, `fix` and
+`sync`). A supervisor's escalation handed to
 the operator (`supervisor_escalated`, `supervisor_refused`) keeps them only for `tool_failure`,
 `sync_failed`, `push_failed` (#645), `prerequisite` (#672), `ci_infrastructure` (#879) and `budget_grantable` (#411), whose step the operator may retry as on a `budget`
 escalation: the key of a `preflight_default` or `merged_issue` escalation only routes it.

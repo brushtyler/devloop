@@ -75,7 +75,7 @@ CI_LOG_MISSING = 'ci_log_missing'
 HOLD_COMMAND = '/devloop hold'
 RELEASE_COMMAND = '/devloop release'
 # The label a PR resumes from when the supervisor retries a step that failed on it (#182).
-RESUME_STEP = {'review': 'review', 'fix': 'changes', 'sync': 'review'}
+RESUME_STEP = {'review': 'review', 'apply_review': 'review', 'fix': 'changes', 'sync': 'review'}
 # The texts of the escalations and of the answers to the commands (#633), in the project's
 # ``language`` (``i18n``); English for a language without translation. Commands, labels, classes,
 # keys and the fields of the ``supervision`` records are never translated, and no text here is
