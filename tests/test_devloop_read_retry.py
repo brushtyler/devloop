@@ -1,9 +1,11 @@
 """The reads of GitHub repeated after a transient error of the server (#1081)."""
 
+import subprocess
 import unittest
 from types import SimpleNamespace
 
-from devloop.github import GitHub, GitHubError, GitHubNotFound, GitHubUncertain
+import doc_contracts as docs
+from devloop.github import GitHub, GitHubError, GitHubNotFound, GitHubUncertain, LogUnreadable
 
 UNAVAILABLE = ('gh: No server is currently available to service your request. Sorry about '
                'that. Please try resubmitting your request and contact us if the problem '
@@ -21,7 +23,10 @@ class ReadRetryTest(unittest.TestCase):
 
         def run(argv, **kw):
             self.calls.append(argv)
-            rc, out, err = answers[min(len(self.calls), len(answers)) - 1]
+            answer = answers[min(len(self.calls), len(answers)) - 1]
+            if isinstance(answer, BaseException):
+                raise answer
+            rc, out, err = answer
             return SimpleNamespace(returncode=rc, stdout=out, stderr=err)
         gh = GitHub('o/r', run=run, time_left=time_left)
         gh.log, gh._sleep = self.logged.append, self.slept.append
@@ -60,6 +65,45 @@ class ReadRetryTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 3)
         self.assertEqual(self.slept, [5, 15])
         self.assertEqual(len(self.logged), 2)
+
+    def test_a_repetition_that_times_out_names_the_attempts(self):
+        gh = self.make([(1, '', UNAVAILABLE), subprocess.TimeoutExpired(['gh'], 300)])
+        with self.assertRaises(GitHubError) as raised:
+            gh.pr_comments(7)
+        self.assertIs(type(raised.exception), GitHubError)
+        self.assertIn('timed out after 300s', str(raised.exception))
+        self.assertIn('(2 attempts)', str(raised.exception))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.slept, [5])
+
+    def test_the_failed_log_names_the_attempts(self):
+        # failed_log builds its own error from a `gh` run with check=False.
+        gh = self.make([(1, '', 'gh: Service Unavailable (HTTP 503)')])
+        with self.assertRaises(LogUnreadable) as raised:
+            gh.failed_log(42)
+        self.assertIn('HTTP 503', str(raised.exception))
+        self.assertIn('(3 attempts)', str(raised.exception))
+        self.assertEqual((len(self.calls), self.slept), (3, [5, 15]))
+
+    def test_the_failed_log_of_a_single_attempt_names_none(self):
+        gh = self.make([(1, '', 'gh: Not Found (HTTP 404)')])
+        with self.assertRaises(LogUnreadable) as raised:
+            gh.failed_log(42)
+        self.assertNotIn('attempts', str(raised.exception))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_the_rule_is_in_the_reference(self):
+        section = docs.plan_section('docs/devloop/reference.md', 'GitHub identities',
+                                    root=docs.ROOT)
+        # Beside the rule of the push (#645), with its pauses, its bounds and its log.
+        docs.assert_documented(self, section, [
+            'Transient errors of the push', 'A read of GitHub with `gh` that fails for a '
+            'transient error of the server', 'No server is currently available to service '
+            'your request', 'after 5 seconds, and once more after 15 more',
+            'only while the time left to the step is longer than the pause',
+            'records each repetition', 'an answer 4xx, an object not found, a refusal of the '
+            'plan and a timeout of the call are never repeated', 'neither is any write',
+            'says how many attempts were made'], issues=(645, 1081))
 
     def test_the_transient_errors(self):
         for stderr in ('HTTP 500: Internal Server Error', 'HTTP 502: Bad Gateway',

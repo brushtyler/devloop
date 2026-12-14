@@ -181,6 +181,11 @@ def _read_only(args):
     return not any(a in _API_FIELDS for a in args)
 
 
+def _attempts(attempts):
+    """The note of the attempts a read made before its error (#1081), empty for one."""
+    return f' ({attempts} attempts)' if attempts > 1 else ''
+
+
 def _log_stderr(line):
     print(line, file=sys.stderr, flush=True)
 
@@ -297,11 +302,20 @@ class GitHub:
         error of GitHub (``_transient``: a 5xx answer, a connection refused or lost) is made
         again after each pause of ``READ_RETRY_PAUSES`` (#1081), only while the time left is
         longer than the pause; ``log`` records each repetition. Once they are over the failure
-        is the one of a single attempt, with the number of attempts made."""
+        is the one of a single attempt, with the number of attempts made: in the error raised,
+        a repetition's timeout included, and in ``done.attempts`` for the callers that build
+        their own (``check=False``)."""
         reads = not write and _read_only(args)
         attempt = 1
         while True:
-            done = self._attempt(args, stdin, write, binary)
+            try:
+                done = self._attempt(args, stdin, write, binary)
+            except GitHubError as exc:
+                if attempt == 1:
+                    raise
+                # A repetition that times out, or finds no time left: its own error, with the
+                # attempts made.
+                raise type(exc)(f'{exc}{_attempts(attempt)}') from exc
             if done.returncode == 0 or not reads or not _transient(done.stderr or ''):
                 break
             if attempt > len(self.READ_RETRY_PAUSES):
@@ -322,6 +336,9 @@ class GitHub:
                      f'({reason}); attempt {attempt + 1} in {pause}s')
             self._sleep(pause)
             attempt += 1
+        if attempt > 1:
+            # For the callers that build their own error (``check=False``, ``failed_log``).
+            done.attempts = attempt
         if check and done.returncode != 0:
             self._failed(args, done, write, attempts=attempt)
         return done
@@ -377,8 +394,7 @@ class GitHub:
             error = GitHubPlanUnavailable
         else:
             error = GitHubError
-        tried = f' ({attempts} attempts)' if attempts > 1 else ''
-        raise error(f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}{tried}')
+        raise error(f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}{_attempts(attempts)}')
 
     def _tmp(self, args):
         """``tmp_dir``, created if missing, with mode 700 (#545)."""
@@ -854,7 +870,8 @@ class GitHub:
         done = self._gh('run', 'view', *target, '-R', self.repo, '--log-failed', check=False)
         if done.returncode != 0:
             reason = ' '.join((done.stderr or '').split())[:300] or f'exit {done.returncode}'
-            raise LogUnreadable(f'gh run view {" ".join(target)}: {reason}')
+            raise LogUnreadable(f'gh run view {" ".join(target)}: {reason}'
+                                f'{_attempts(getattr(done, "attempts", 1))}')
         lines = done.stdout.splitlines()
         return '\n'.join(lines if max_lines is None else lines[-max_lines:])
 
