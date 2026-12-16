@@ -88,6 +88,15 @@ provider with `claude`
   (or `the reviewer pool (…) does not have enough: …` with `provider_quorum = true` or at level 2).
   devloop neither reviews nor promotes the PR.
 
+**Backup implementer for a single issue (when the default hits its quota):** if the default
+implementer (`claude-implementer`) runs out of quota and `agy-implementer` is configured (with
+Gemini), a trusted user can comment `/devloop agent implementer agy <reason>` on a single issue
+before takeover. In that example Gemini implements the issue while Codex (`codex-reviewer`) runs
+`preflight` and the level 1 review. Level 2 still requires its own quorum of two distinct reviewers
+independent of every author (as in the table above). For the full rules, including scope, labels,
+and runtime defaults, see
+[Choose who works on an issue or a PR](guide.md#choose-who-works-on-an-issue-or-a-pr).
+
 The examples use `PROJECT=widget`, from which the scripts derive every name:
 
 | What | Value |
