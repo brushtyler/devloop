@@ -1,10 +1,12 @@
-"""The UI and UX guidelines for the projects with a web interface (issue #1077)."""
+"""The UI and UX guidelines for the projects with a web interface (issues #1077, #1096)."""
 
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
 import doc_contracts as docs
+from devloop import conditional, config
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDELINES = 'docs/devloop/ui-guidelines.md'
@@ -25,6 +27,12 @@ def text(name):
 def raw_section(heading):
     """The raw lines of a section of the guidelines, up to the next section."""
     return text(GUIDELINES).split(f'\n## {heading}\n', 1)[1].split('\n## ', 1)[0]
+
+
+def fenced_blocks(heading, language):
+    """The fenced code blocks tagged ``language`` in ``heading``."""
+    pattern = rf'^```{re.escape(language)}\n(.*?)\n```$'
+    return re.findall(pattern, raw_section(heading), flags=re.M | re.S)
 
 
 CHECK = re.compile(r'\*Check: (?:test|review)\b')
@@ -199,8 +207,66 @@ class UiGuidelinesTests(unittest.TestCase):
                                   'Instructions of the project and its web interface', root=ROOT)
         docs.assert_documented(self, guide, ['`[prompts] instructions`',
                                              '(ui-guidelines.md)',
-                                             'devloop does not read it'], issues=[1077])
+                                             'devloop does not read it',
+                                             '[[prompts.conditional]]',
+                                             '(#instructions-for-one-part-of-the-project)',
+                                             'Verification: <how>',
+                                             '(reference.md#verifiable-rules)'], issues=[1077])
         self.assertIn('(devloop/ui-guidelines.md)', text('docs/devloop.md'))
+
+    def test_anchored_popover_and_accessibility_rules(self):
+        # #1096: anchored popover for searchable selection fields in sections 3 and 5.
+        selection = docs.plan_section(GUIDELINES, SECTIONS[2], root=ROOT)
+        docs.assert_documented(self, selection, [
+            'Anchored popover for searchable selection fields',
+            'popover anchored to the field, out of the layout flow',
+            'keeps the height and position of the row, the page and the modal stable',
+            'height bounded to the available space and scrolls internally',
+            'table with overflow or near the edges of a modal or the screen',
+            'offers "Create", any inline creation form expands only after that action'])
+        a11y = docs.plan_section(GUIDELINES, SECTIONS[4], root=ROOT)
+        docs.assert_documented(self, a11y, [
+            'role="listbox"', 'role="option"',
+            'keeping search, status announcements and combobox/listbox semantics intact',
+            'Keyboard navigation and selection (arrows, Enter), closing with Esc, and focus '
+            'management',
+            'Usability on narrow screens (320 px, WCAG 1.4.10)',
+            'offers "Create", any inline creation form expands only after that action'])
+
+    def test_repeatable_checklist_and_mockup_criterion(self):
+        # #1096: repeatable checklist with many results (page + modal) and HTML mockup criterion.
+        verification = docs.plan_section(GUIDELINES, SECTIONS[5], root=ROOT)
+        docs.assert_documented(self, verification, [
+            'Repeatable checklist for searchable selection fields (many results)',
+            'adjacent rows and surrounding content remain in the same position',
+            'scrolls internally',
+            'Repeat the same check inside a modal dialog',
+            'HTML mockups and reaching implementers and reviewers',
+            'visual and flow reference while applying the project\'s agreed UI/UX rules for '
+            'interaction details',
+            '[[prompts.conditional]]',
+            'Verification: <how>'])
+
+    def test_documented_conditional_example_is_parsed_by_devloop(self):
+        # #1096: the documented [[prompts.conditional]] snippet and Verification: <how> example
+        # are valid inputs for devloop's conditional instructions and verifiable_rules parser.
+        toml_blocks = fenced_blocks(SECTIONS[5], 'toml')
+        self.assertEqual(len(toml_blocks), 1)
+        groups = config.parse_conditional(tomllib.loads(toml_blocks[0])['prompts']['conditional'])
+        self.assertEqual(len(groups), 1)
+        docs_list = conditional.documents(groups[0].as_dict())
+        self.assertEqual(docs_list, ['web/UI.md'])
+
+        md_blocks = fenced_blocks(SECTIONS[5], 'markdown')
+        self.assertEqual(len(md_blocks), 1)
+        rules = conditional.verifiable_rules(md_blocks[0])
+        self.assertEqual(len(rules), 2)
+        self.assertIn('anchored popover', rules[0])
+        self.assertIn('HTML mockup', rules[1])
+        self.assertTrue(conditional.grounded(
+            {'file': 'web/Select.tsx', 'line': 42},
+            {docs_list[0]: rules},
+            ('rule', docs_list[0], 'HTML mockup, use it as the visual and flow reference')))
 
     def test_no_prompt_and_no_code_reads_it(self):
         for directory in ('devloop', 'core', 'scripts', 'ops'):

@@ -10,11 +10,13 @@ the turns: devloop does not read it and no prompt contains it.
 - **Who it is for:** the operator, the assistant and, through the rules each project writes in
   its own documents, the implementers and the reviewers.
 - **How it is used:** the binding rules of a project live in its repository, in the documents its
-  `[prompts] instructions` names ([guide](guide.md#instructions-of-the-project-and-its-web-interface)).
+  `[prompts] instructions` or `[[prompts.conditional]]` groups name
+  ([guide](guide.md#instructions-of-the-project-and-its-web-interface),
+  [instructions for one part of the project](guide.md#instructions-for-one-part-of-the-project)).
   This document is the reference they are drawn from, and the place for the sources and the
-  alternatives. The turns get the project's rules, never this document; #1073 will bring them
-  into a turn only when the work touches the interface. sicur-gest is the first project that
-  applies it.
+  alternatives. The turns get the project's rules, never this document; `[[prompts.conditional]]`
+  (#1073) brings them into a turn only when the work touches the interface. sicur-gest is the first
+  project that applies it.
 - **Underlying criterion:** Jakob's law. Users spend most of their time on other sites and expect
   yours to work the same way: before inventing a behaviour, use the standard one.
 - **Thresholds are indications:** where a source gives a number it is reported, but the decision
@@ -82,13 +84,22 @@ are few today. *Check: review.*
 | --- | --- | --- | --- |
 | Single choice, few entries | radio buttons, all visible | USWDS: fewer than 7 | review |
 | Single choice, intermediate number of entries | select | USWDS: about 7 to 15; GOV.UK: the select is the last resort | review |
-| Single choice, many entries or growing data | filterable box (combobox) with a search on the server | USWDS: over 15; HDS: from 8; SAP Fiori: 13 to 200 | review; test for the keyboard ([Accessibility](#5-accessibility)) |
+| Single choice, many entries or growing data | filterable box (combobox) with a search on the server | USWDS: over 15; HDS: from 8; SAP Fiori: 13 to 200 | review; test for the popover and the keyboard ([Accessibility](#5-accessibility)) |
 | Multiple choice, few entries | visible checkboxes | GOV.UK, USWDS: about 10 or fewer | review |
 | Multiple choice, medium number of entries | search with the chosen entries as chips | common practice | review |
 | Multiple choice, the chosen and the available must both be seen | dual list with a filter | PatternFly: from 20 | review |
 | Large or open sets | table on a page with search, filters, pagination, "select all" and a bulk action bar | Carbon | review |
 
 - Never an unbounded list of checkboxes inside a modal (Atlassian). *Check: review.*
+- **Anchored popover for searchable selection fields:**
+  - a searchable selection field opens its options in a popover anchored to the field, out of the
+    layout flow (APG, combobox; Primer, SelectPanel). Opening, filtering and closing the popup
+    keeps the height and position of the row, the page and the modal stable. The list has a height
+    bounded to the available space and scrolls internally, even inside a table with overflow or
+    near the edges of a modal or the screen. *Check: test (end-to-end).*
+  - if the flow offers "Create", any inline creation form expands only after that action (common
+    practice; see [Modal, page, inline, side panel](#2-modal-page-inline-side-panel)). *Check: test
+    (end-to-end), review.*
 - **Pagination:**
   - in management tables, pagination on the server (NN/g advises against infinite scrolling when
     users search or compare). *Check: review.*
@@ -165,14 +176,22 @@ name).*
 - "Cancel" has `formnovalidate`.
 - `closedby` is not supported by Safari (MDN).
 
-**Filterable box (APG, combobox).** *Check: test (end-to-end for the keyboard, axe for the ARIA
-attributes).*
+**Filterable box (APG, combobox).** *Check: test (end-to-end for the keyboard, focus, popover
+and narrow viewports; axe for the ARIA attributes).*
 
 - `role="combobox"`, `aria-expanded`, `aria-controls`, `aria-activedescendant`,
-  `aria-autocomplete="list"`. The focus stays on the field.
-- It is used with the arrows, Enter and Esc.
+  `aria-autocomplete="list"`, with the options rendered in an anchored popover as
+  `role="listbox"` and `role="option"`, keeping search, status announcements and
+  combobox/listbox semantics intact. The focus stays on the field.
+- Keyboard navigation and selection (arrows, Enter), closing with Esc, and focus management
+  (focus stays on the field while moving through options and remains consistent when the popup
+  closes).
+- Usability on narrow screens (320 px, WCAG 1.4.10): the anchored popover stays within the
+  available space and scrolls internally without horizontal scrolling.
 - It is single choice: for multiple choice use a listbox with `aria-multiselectable`.
 - The number of results is announced as a status message.
+- If the flow offers "Create", any inline creation form expands only after that action, without
+  breaking focus management or the combobox state.
 
 **WCAG 2.2 AA criteria to watch:**
 
@@ -200,10 +219,58 @@ What can be checked automatically goes in the project's CI; the reviewer judges 
 | --- | --- | --- |
 | `@axe-core/playwright` | a scan with modals and menus open, tags `wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa` | names, ARIA, labels, contrast, targets; about 57% of the issues (Deque) |
 | `eslint-plugin-jsx-a11y`, configuration `strict` | lint, with the components of the library mapped | labels, interactive elements, `autoFocus`; custom rules against the click on the backdrop in the modals with a form |
-| end-to-end tests written by hand | they check that: a click outside the modal leaves it open; Esc on a modified form asks for confirmation; leaving the page warns; the focus enters, stays and returns; the modal does not scroll at 1366×768; the filterable box works with the keyboard; at 320 px there is no horizontal scrolling | the rules that can be checked |
-| review | the project's rules, mockups, Nielsen's heuristics | the choice of the container, the thresholds against the real data, texts, hierarchy |
+| end-to-end tests written by hand | they check that: a click outside the modal leaves it open; Esc on a modified form asks for confirmation; leaving the page warns; the focus enters, stays and returns; the modal does not scroll at 1366×768; the filterable box opens in an anchored popover without shifting surrounding content and works with the keyboard; at 320 px there is no horizontal scrolling | the rules that can be checked |
+| review | the project's rules, HTML mockups (as visual and flow references, applying agreed UI/UX interaction rules), Nielsen's heuristics | the choice of the container, the thresholds against the real data, texts, hierarchy, interaction details |
 
 The check with a screen reader is done by hand on the main views, before a release.
+
+**Repeatable checklist for searchable selection fields (many results).** Run this check in an
+end-to-end test and verify it in review whenever a searchable selection component is added or
+changed:
+
+- Open a searchable selection field populated with many results (enough to require scrolling) and
+  filter the list.
+- Check that adjacent rows and surrounding content remain in the same position (unchanged row
+  height and layout coordinates) while the popup opens, filters, scrolls internally and closes,
+  even inside a table with overflow or near the edges of the screen.
+- Verify keyboard navigation and selection (arrows, Enter), closing with Esc, focus management,
+  combobox/listbox semantics and status announcements, usability at 320 px, and—if "Create" is
+  offered—that any inline creation form expands only after that action.
+- Repeat the same check inside a modal dialog.
+
+**HTML mockups and reaching implementers and reviewers.** When a project provides an HTML mockup,
+use it as the visual and flow reference while applying the project's agreed UI/UX rules for
+interaction details (for example, keeping searchable selection options in an anchored popover even
+if a static mockup renders them inline).
+
+Because this guide is not read by devloop and never enters a prompt, a project makes this criterion
+and its UI rules reach both implementers and reviewers by placing them in its own UI instructions
+document, named by a `[[prompts.conditional]]` group
+([guide](guide.md#instructions-for-one-part-of-the-project),
+[reference](reference.md#conditional-instructions)), and marking each verifiable rule with
+`Verification: <how>` (or `Verifica: <how>`, [Verifiable rules](reference.md#verifiable-rules)):
+
+```toml
+[[prompts.conditional]]
+name = "web"
+instructions = ['`web/UI.md`']
+visual = true
+labels = ["area:web"]
+paths = ["web/**"]
+```
+
+In `web/UI.md`, each rule marked with `Verification: <how>` becomes a verifiable rule that
+implementers follow and reviewers can cite as a blocking finding:
+
+```markdown
+- A searchable selection field opens its options in an anchored popover out of the layout flow,
+  with bounded height and internal scrolling, keeping adjacent rows, page and modal positions
+  stable when opened, filtered, scrolled or closed.
+  Verification: end-to-end test with many results on a page and inside a modal
+- When the project provides an HTML mockup, use it as the visual and flow reference while applying
+  the agreed UI/UX interaction rules (including anchored popovers for searchable selection fields).
+  Verification: review against the mockup and the project UI rules, plus end-to-end test for interactive behaviour
+```
 
 ## 7. Skills, activation per task and cost
 

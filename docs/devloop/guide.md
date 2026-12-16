@@ -947,7 +947,11 @@ interface starting from the [UI and UX guidelines](ui-guidelines.md) (#1077): mo
 selection by the amount of data, the patterns users expect, accessibility, and how each rule is
 checked, by a test or by the reviewer, with the sources. That document is a reference: devloop
 does not read it and no prompt contains it; the turns get the project's rules, never the
-document.
+document. To pass those UI rules (including the HTML mockup criterion and verifiable checks) to
+implementers and reviewers only when work touches the interface, list the project's UI document in
+a `[[prompts.conditional]]` group
+([Instructions for one part of the project](#instructions-for-one-part-of-the-project)) and mark
+each verifiable rule with `Verification: <how>` ([reference](reference.md#verifiable-rules)).
 
 ### Visual references of an issue
 
