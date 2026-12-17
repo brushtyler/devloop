@@ -2583,6 +2583,58 @@ ops_role_stopped() {
     printf '%s %s\n' "$at" "$who"
 }
 
+# ops_role_session ROLE: la sessione tmux del ruolo per questo progetto (#629, #1101):
+# devloop-<ruolo>-<progetto> con PROJECT, devloop-<ruolo> senza.
+ops_role_session() {
+    printf 'devloop-%s%s\n' "$1" "${PROJECT:+-$PROJECT}"
+}
+
+# ops_lock_held FILE: il lock esclusivo su FILE è tenuto (da role-wait.sh con flock): un lock
+# condiviso non si ottiene (#684, #1101). Apre FILE in sola lettura, senza crearlo.
+ops_lock_held() {
+    local fd held=1
+    { exec {fd}<"$1"; } 2>/dev/null || return 1
+    flock -n -s "$fd" || held=0
+    exec {fd}<&-
+    [ "$held" = 0 ]
+}
+
+# ops_wait_state ROLE: l'attesa normale dichiarata da ROLE (#1101), da
+# COORDINATION_DIR/heartbeat/ROLE.wait ("<inizio> <modo>"): stampa "<inizio> <modo>"; nulla, e 1,
+# se non c'è o non è valida.
+ops_wait_state() {
+    local at='' mode=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.wait" ] || return 1
+    read -r at mode <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.wait" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [[ $mode =~ ^(wait|tmux)$ ]] || return 1
+    printf '%s %s\n' "$at" "$mode"
+}
+
+# ops_delivery_failed ROLE: l'ultimo fallimento della consegna della sveglia di ROLE (#1101), da
+# COORDINATION_DIR/heartbeat/ROLE.delivery-failed ("<ora> <motivo>"): stampa "<ora> <motivo>";
+# nulla, e 1, se non c'è o non è valido.
+ops_delivery_failed() {
+    local at='' why=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-failed" ] || return 1
+    read -r at why <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-failed" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ -n "$why" ] || return 1
+    printf '%s %s\n' "$at" "$why"
+}
+
+# ops_roles_closing: i ruoli spenti (ops_roles_off) o in chiusura (ruoli-in-chiusura di
+# `pause --roles-off`, #748, #1101): un file regolare di root, solo durante la pausa.
+ops_roles_closing() {
+    local file=$COORDINATION_DIR/$COORDINATION_REST/$REST_ROLES_OFF owner='' kind=''
+    local at='' word='' roles=''
+    ops_pause_start >/dev/null || return 1
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    read -r owner kind < <(stat -c '%u %F' -- "$file" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] && [ "$kind" = 'regular file' ] || return 1
+    read -r at word roles <"$file" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [[ $word =~ ^ruoli-(spenti|in-chiusura)$ ]] || return 1
+    printf '%s %s\n' "$at" "$word"
+}
+
 # ops_maintenance_text "<inizio> <scadenza> <sezioni>": la manutenzione a parole, per le righe
 # dei ruoli e del watchdog.
 ops_maintenance_text() {

@@ -1,0 +1,914 @@
+"""Post-turn wake delivery for the Codex supervisor (#1101).
+
+When Codex ends a turn in tmux it does not automatically start a new turn when a background shell
+exits, and a lost wait after a valid first heartbeat previously went unnoticed for two periods.
+``ops/host/role-wait.sh --deliver tmux`` arms a detached, project-scoped waiter that holds a wait
+lock, coalesces close events, respects pause/maintenance/stop/rest, and delivers wakes to the
+project's tmux session (refusing to send keys while the pane is busy or on an approval/trust
+dialog), restoring its cursor and recording ``heartbeat/supervisor.delivery-failed`` on failure so
+``ops/host/role-watchdog.sh`` and ``ops/host/check-host.sh`` report it immediately.
+``ops/host/start-role.sh --verify-delivery`` distinguishes open session, live wait and confirmed
+delivery.
+
+Not part of the split of the tests of ``ops/`` (#977, ``NOT_SPLIT`` of
+``tests/test_ops_inventory.py``): its tests are new.
+"""
+import datetime
+import fcntl
+import os
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import time
+import unittest
+from pathlib import Path
+
+from devloop import events
+from helpers.ops import (BASH, FAKE_AGENT, FAKE_DEVLOOP, FAKE_SENTINEL, FAKE_SUPERVISOR,
+                         FAKE_WATCHDOG, GROUP, ME, OPS, ROOT, CheckHostCase, OpsTestCase,
+                         host_maintenance, operator_pause, operator_stop, roles_off)
+import test_ops_migrate_guides
+
+ROOT_STEPS = test_ops_migrate_guides.RootStepsGuideTests()
+
+
+def _lock_held(path):
+    """Whether the exclusive flock on ``path`` is currently held."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _install_fake_tmux(bin_dir, state_dir):
+    """A fake ``tmux`` backed by files under ``state_dir``:
+    - ``<session>.meta``: ``<dead> <session_id> <created>`` (present iff session is open);
+    - ``<session>.mode``: ``0`` or ``1`` (``pane_in_mode``, default ``0``);
+    - ``<session>.pane``: pane contents returned by ``capture-pane``;
+    - ``<session>.keys``: lines recorded by ``send-keys`` (``LITERAL:<text>`` / ``KEY:<key>``);
+    - ``<session>.fail``: if present, ``send-keys`` exits 1.
+    """
+    q = shlex.quote(str(state_dir))
+    script = f'''#!/usr/bin/env bash
+dir={q}
+cmd=$1
+shift
+target=''
+fmt=''
+literal=0
+case "$cmd" in
+    has-session)
+        while [ $# -gt 0 ]; do
+            case "$1" in -t) target=${{2#=}}; target=${{target%:}}; shift 2 ;; *) shift ;; esac
+        done
+        [ -f "$dir/$target.meta" ]
+        exit $?
+        ;;
+    display-message)
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -p) shift ;;
+                -t) target=${{2#=}}; target=${{target%:}}; shift 2 ;;
+                *) fmt=$1; shift ;;
+            esac
+        done
+        [ -f "$dir/$target.meta" ] || exit 1
+        read -r dead sid created <"$dir/$target.meta"
+        mode=$(cat "$dir/$target.mode" 2>/dev/null || echo 0)
+        case "$fmt" in
+            '#{{pane_dead}} #{{session_id}} #{{session_created}}')
+                printf '%s %s %s\\n' "$dead" "$sid" "$created" ;;
+            '#{{pane_in_mode}}')
+                printf '%s\\n' "$mode" ;;
+            *)
+                exit 2 ;;
+        esac
+        exit 0
+        ;;
+    capture-pane)
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -p) shift ;;
+                -t) target=${{2#=}}; target=${{target%:}}; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        [ -f "$dir/$target.meta" ] || exit 1
+        cat "$dir/$target.pane" 2>/dev/null || true
+        exit 0
+        ;;
+    send-keys)
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -t) target=${{2#=}}; target=${{target%:}}; shift 2 ;;
+                -l) literal=1; shift ;;
+                --) shift; break ;;
+                *) break ;;
+            esac
+        done
+        [ -f "$dir/$target.meta" ] || exit 1
+        [ ! -f "$dir/$target.fail" ] || exit 1
+        if [ "$literal" = 1 ]; then
+            printf 'LITERAL:%s\\n' "$1" >> "$dir/$target.keys"
+        else
+            printf 'KEY:%s\\n' "$*" >> "$dir/$target.keys"
+        fi
+        exit 0
+        ;;
+esac
+exit 2
+'''
+    path = bin_dir / 'tmux'
+    path.write_text(script)
+    path.chmod(0o755)
+
+
+@unittest.skipIf(BASH is None, 'bash is not installed')
+class CodexWakeDeliveryTests(OpsTestCase):
+    """Post-turn wake delivery for Codex supervisors via ``role-wait.sh --deliver tmux``,
+    including coalescing, rest-to-active transitions, project isolation, busy/closed sessions,
+    lost-wait detection, and recovery."""
+
+    STAMP = '12:34 '
+
+    def setUp(self):
+        super().setUp()
+        self.fake_host('classic sudo', users=(FAKE_DEVLOOP, FAKE_SUPERVISOR, FAKE_AGENT))
+        for name in ('mkdir', 'chmod'):
+            (self.bin / name).unlink(missing_ok=True)
+        self.tmux_dir = self.tmp / 'tmux-state'
+        self.tmux_dir.mkdir()
+        _install_fake_tmux(self.bin, self.tmux_dir)
+        self.service_state = self.tmp / 'service'
+        self.service_state.write_text('active\n')
+        self.shim('systemctl', f'''case "$1" in
+is-active)
+    state=$(cat {shlex.quote(str(self.service_state))}); echo "$state"
+    [ "$state" = active ] ;;
+*) exit 2 ;;
+esac''')
+        self.role_home = self.home / 'supervisor'
+        self.role_home.mkdir(parents=True, exist_ok=True)
+        self.projects = {}
+        self.addCleanup(self._kill_all_waiters)
+
+    def _kill_all_waiters(self):
+        root = self.role_home / '.local/state/devloop-supervisor-wait'
+        if not root.exists():
+            return
+        for meta in root.rglob('wait.meta'):
+            try:
+                pid = int(meta.read_text().split()[0])
+                os.kill(pid, signal.SIGKILL)
+            except (OSError, ValueError, IndexError):
+                pass
+
+    def make_project(self, name):
+        state = self.tmp / f'state-{name}'
+        state.mkdir(parents=True, exist_ok=True)
+        (state / 'config.local.toml').write_text('[run]\nalert_issue = 76\n')
+        now = datetime.datetime(2026, 11, 26, 12, 34, 56, tzinfo=datetime.timezone.utc)
+        stream = events.Stream(state, now=lambda: now)
+        stream.open()
+        stream.roles(events.ROLE_NAMES)
+        (state / 'events/alive').write_text(f'{int(time.time())}\n')
+        coord = self.tmp / f'coordination-{name}'
+        for sub in ('heartbeat', 'rest', 'to-supervisor/done', 'to-operator/done'):
+            (coord / sub).mkdir(parents=True, exist_ok=True)
+        wstate = self.tmp / f'watchdog-{name}'
+        wstate.mkdir(parents=True, exist_ok=True)
+        sstate = self.tmp / f'sentinel-{name}'
+        sstate.mkdir(parents=True, exist_ok=True)
+        def write_params(tag, sup, wd, sent):
+            p = self.params(
+                PROJECT=name, REPO=f'brushtyler/{name}',
+                DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=sup, AGENT_USER=FAKE_AGENT,
+                WATCHDOG_USER=wd, SENTINEL_USER=sent,
+                COORDINATION_DIR=str(coord), STATE_DIR=str(state),
+                SUPERVISOR_KEY_DIR=str(self.tmp / f'keys-{name}'),
+            )
+            dest = self.tmp / f'params-{name}-{tag}.env'
+            shutil.move(p, dest)
+            return dest
+
+        params_wait = write_params('wait', ME, FAKE_WATCHDOG, FAKE_SENTINEL)
+        params_watchdog = write_params('wd', FAKE_SUPERVISOR, ME, FAKE_SENTINEL)
+        params_sentinel = write_params('sent', FAKE_SUPERVISOR, FAKE_WATCHDOG, ME)
+        # Prime cursor at end of stream.
+        cursor = self.role_home / f'.local/state/devloop-supervisor-wait/{name}/events.cursor'
+        cursor.parent.mkdir(parents=True, exist_ok=True)
+        identity = (stream.dir / 'id').read_text().strip()
+        cursor.write_text(f'{identity} {stream._seq} 0 0\n')
+        session = f'devloop-supervisor-{name}'
+        self.open_session(session)
+        info = {
+            'name': name, 'state': state, 'stream': stream, 'coord': coord,
+            'wstate': wstate, 'sstate': sstate,
+            'params': params_wait, 'params_wd': params_watchdog, 'params_sent': params_sentinel,
+            'session': session,
+            'mine': self.role_home / f'.local/state/devloop-supervisor-wait/{name}',
+        }
+        self.projects[name] = info
+        return info
+
+    def open_session(self, session, sid='$1', created=None, pane='> \n? for shortcuts\n'):
+        created = created if created is not None else str(int(time.time()))
+        (self.tmux_dir / f'{session}.meta').write_text(f'0 {sid} {created}\n')
+        (self.tmux_dir / f'{session}.mode').write_text('0\n')
+        (self.tmux_dir / f'{session}.pane').write_text(pane)
+
+    def close_session(self, session):
+        (self.tmux_dir / f'{session}.meta').unlink(missing_ok=True)
+
+    def set_pane(self, session, text, mode=0):
+        (self.tmux_dir / f'{session}.pane').write_text(text)
+        (self.tmux_dir / f'{session}.mode').write_text(f'{mode}\n')
+
+    def sent_keys(self, session):
+        path = self.tmux_dir / f'{session}.keys'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def clear_keys(self, session):
+        (self.tmux_dir / f'{session}.keys').unlink(missing_ok=True)
+
+    def run_wait(self, proj, *args, role_session=None):
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   OPS_TEST_CALLS=str(self.calls), HOME=str(self.role_home), LC_ALL='C.UTF-8')
+        env.pop('DEVLOOP_ROLE_SESSION', None)
+        if role_session is not None:
+            env['DEVLOOP_ROLE_SESSION'] = role_session
+        return subprocess.run(
+            [BASH, str(OPS / 'host/role-wait.sh'), '--role', 'supervisor',
+             '--params', str(proj['params']), *args],
+            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60,
+        )
+
+    def run_watchdog(self, proj):
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   OPS_TEST_CALLS=str(self.calls), STATE_DIRECTORY=str(proj['wstate']),
+                   LC_ALL='C.UTF-8')
+        return subprocess.run(
+            [BASH, str(OPS / 'host/role-watchdog.sh'), '--params', str(proj['params_wd'])],
+            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60,
+        )
+
+    def run_sentinel_once(self, proj):
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   OPS_TEST_CALLS=str(self.calls), STATE_DIRECTORY=str(proj['sstate']),
+                   LC_ALL='C.UTF-8')
+        return subprocess.run(
+            [BASH, str(OPS / 'host/role-sentinel.sh'), '--params', str(proj['params_sent']), '--once'],
+            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60,
+        )
+
+    def until(self, condition, what, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(f'not within {seconds}s: {what}')
+            time.sleep(0.1)
+
+    def test_codex_post_turn_event_and_mailbox_delivery_and_rearm(self):
+        """Reproduces #1101: Codex arms the wait, ends its turn, then receives a dispatcher
+        event, re-arms, and receives a second event and a mailbox message after later turns."""
+        proj = self.make_project('alpha')
+        session = proj['session']
+        beat_lock = proj['coord'] / 'heartbeat/supervisor.lock'
+        beat_wait = proj['coord'] / 'heartbeat/supervisor.wait'
+        delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+
+        # Turn 1 ends: Codex arms the wait with --deliver tmux and receives immediate confirmation.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'attesa: armata per la sessione {session}', done.stdout)
+        self.assertTrue(_lock_held(beat_lock))
+        self.assertTrue(beat_wait.exists())
+        self.assertFalse(delivered.exists())
+        self.assertEqual(self.sent_keys(session), [])
+
+        # After turn 1 ended, a dispatcher event arrives: delivered to tmux.
+        proj['stream'].append(['issue #42 labels +agent:needs-supervisor'])
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'first event delivered to tmux')
+        keys = self.sent_keys(session)
+        self.assertTrue(keys[0].startswith(f'LITERAL:[devloop-wake progetto=alpha]'), keys)
+        self.assertIn('issue #42 labels +agent:needs-supervisor', keys[0])
+        self.assertEqual(keys[1], 'KEY:Enter')
+        self.assertIn('evento: 12:34 issue #42 labels +agent:needs-supervisor',
+                      (proj['mine'] / 'last-wake.txt').read_text())
+        self.until(lambda: delivered.exists() and not beat_wait.exists(), 'delivered recorded')
+        self.assertTrue(delivery_ok.exists())
+        self.assertFalse(_lock_held(beat_lock))
+
+        # Turn 2: Codex acts on Event 1 and re-arms the wait.
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(delivered.exists())
+        self.assertTrue(_lock_held(beat_lock))
+
+        # After turn 2 ended, a second event arrives and is delivered too.
+        proj['stream'].append(['PR #77 review changes_requested'])
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'second event delivered to tmux')
+        self.assertIn('PR #77 review changes_requested', self.sent_keys(session)[0])
+        self.assertEqual(self.sent_keys(session)[1], 'KEY:Enter')
+
+        # Turn 3: Codex re-arms, then a mailbox message arrives and is delivered.
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        msg = proj['coord'] / 'to-supervisor/20261216T100000Z-abc123.txt'
+        msg.write_text('Da: root, progetto brushtyler/alpha\n\ncontrollare escalation\n')
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'mailbox message delivered to tmux')
+        self.assertIn('casella: 1 messaggi', self.sent_keys(session)[0])
+        self.assertIn(msg.name, (proj['mine'] / 'last-wake.txt').read_text())
+        # Mailbox message is not consumed by role-wait.sh.
+        self.assertTrue(msg.exists())
+
+    def test_pending_events_at_arm_time_return_synchronously_without_detaching(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        beat_lock = proj['coord'] / 'heartbeat/supervisor.lock'
+        delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
+
+        # Pending stream event at normal arm time: returned immediately, no detached waiter.
+        proj['stream'].append(['PR #10 CI fail @deadbeef'])
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('evento: 12:34 PR #10 CI fail @deadbeef', done.stdout)
+        self.assertEqual(self.sent_keys(session), [])
+        self.assertTrue(delivered.exists())
+        self.assertFalse(_lock_held(beat_lock))
+
+        # Pending mailbox message when trying to enter --rest: returns immediately, does not rest.
+        msg = proj['coord'] / 'to-supervisor/20261216T100100Z-def456.txt'
+        msg.write_text('pendente\n')
+        done = self.run_wait(proj, '--deliver', 'tmux', '--rest', '--coalesce', '0',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f'casella: 1 messaggi in {msg.parent}: {msg.name}', done.stdout)
+        self.assertFalse((proj['coord'] / 'rest/supervisor').exists())
+        self.assertEqual(self.sent_keys(session), [])
+
+    def test_rest_to_active_transition_and_quiet_period(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        rest_state = proj['coord'] / 'rest/supervisor'
+        rest_lock = proj['coord'] / 'rest/supervisor.lock'
+        beat = proj['coord'] / 'heartbeat/supervisor'
+        beat_lock = proj['coord'] / 'heartbeat/supervisor.lock'
+
+        # Prime sentinel cursor at end of stream.
+        self.assertEqual(self.run_sentinel_once(proj).returncode, 0)
+
+        # Enter rest with --deliver tmux: holds rest lock, writes no heartbeat, sends no turns.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--rest', '--coalesce', '0',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(rest_state.exists())
+        self.assertTrue(_lock_held(rest_lock))
+        self.assertFalse(beat.exists())
+
+        # Quiet period: sentinel runs with no new work -> zero model turns delivered.
+        self.assertEqual(self.run_sentinel_once(proj).returncode, 0)
+        time.sleep(1.2)
+        self.assertEqual(self.sent_keys(session), [])
+        self.assertTrue(_lock_held(rest_lock))
+
+        # Active work arrives: stream event + hold file -> sentinel wakes -> waiter delivers to tmux.
+        proj['stream'].append(['issue #99 labels +agent:ready'])
+        (proj['state'] / 'events/hold').write_text(f'{int(time.time())} supervisor issue #99\n')
+        sent = self.run_sentinel_once(proj)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertIn('sveglio il supervisor:', sent.stdout)
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'sentinel wake delivered to tmux')
+        self.assertIn('sentinella:', self.sent_keys(session)[0])
+        self.assertEqual(self.sent_keys(session)[1], 'KEY:Enter')
+        # Rest state remains until supervisor re-arms without --rest.
+        self.assertTrue(rest_state.exists())
+
+        # Supervisor transitions from rest to active work: launches normal wait without --rest.
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(rest_state.exists())
+        self.assertTrue(beat.exists())
+        self.assertIn('evento: 12:34 issue #99 labels +agent:ready', done.stdout)
+
+        # After handling issue #99, supervisor re-arms normal active wait.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(_lock_held(beat_lock))
+
+    def test_coalesces_close_events_into_a_single_delivery(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '2', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        # Publish two events and a mailbox message within the 2s coalesce window.
+        proj['stream'].append(['PR #11 CI pass @1111111'])
+        time.sleep(0.4)
+        proj['stream'].append(['PR #11 review approved'])
+        msg = proj['coord'] / 'to-supervisor/20261216T110000Z-coal.txt'
+        msg.write_text('nota\n')
+
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'coalesced wake delivered')
+        time.sleep(0.5)
+        keys = self.sent_keys(session)
+        # Exactly ONE delivery (1 LITERAL + 1 Enter), containing all coalesced items.
+        self.assertEqual(len(keys), 2, keys)
+        wake_text = (proj['mine'] / 'last-wake.txt').read_text()
+        self.assertIn('PR #11 CI pass @1111111', wake_text)
+        self.assertIn('PR #11 review approved', wake_text)
+        self.assertIn('casella: 1 messaggi', wake_text)
+
+    def test_two_projects_same_user_isolated_sessions_cursors_and_deliveries(self):
+        alpha = self.make_project('alpha')
+        beta = self.make_project('beta')
+
+        # Wrong DEVLOOP_ROLE_SESSION for another project is refused.
+        refused = self.run_wait(alpha, '--deliver', 'tmux', role_session=beta['session'])
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('isolamento fra progetti', refused.stderr)
+
+        # Arm both projects sharing the same system user.
+        self.assertEqual(
+            self.run_wait(alpha, '--deliver', 'tmux', '--coalesce', '0',
+                          role_session=alpha['session']).returncode, 0)
+        self.assertEqual(
+            self.run_wait(beta, '--deliver', 'tmux', '--coalesce', '0',
+                          role_session=beta['session']).returncode, 0)
+
+        # Event in alpha wakes ONLY alpha, never beta.
+        alpha['stream'].append(['issue #501 labels +agent:needs-supervisor'])
+        self.until(lambda: len(self.sent_keys(alpha['session'])) >= 2, 'alpha delivered')
+        time.sleep(1.2)
+        self.assertEqual(self.sent_keys(beta['session']), [])
+        self.assertTrue(_lock_held(beta['coord'] / 'heartbeat/supervisor.lock'))
+
+        # Mailbox message in beta wakes ONLY beta, never alpha.
+        self.clear_keys(alpha['session'])
+        (beta['coord'] / 'to-supervisor/20261216T120000Z-beta.txt').write_text('solo beta\n')
+        self.until(lambda: len(self.sent_keys(beta['session'])) >= 2, 'beta delivered')
+        self.assertIn('casella: 1 messaggi', self.sent_keys(beta['session'])[0])
+        self.assertEqual(self.sent_keys(alpha['session']), [])
+
+    def test_closed_session_records_delivery_failure_preserves_cursor_and_recovers(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        # Close session unexpectedly and publish an event.
+        self.close_session(session)
+        proj['stream'].append(['issue #88 labels +agent:needs-supervisor'])
+        self.until(lambda: failed_marker.exists(), 'delivery failure recorded on closed session')
+        self.assertIn('sessione-chiusa', failed_marker.read_text())
+        self.assertEqual(self.sent_keys(session), [])
+
+        # Watchdog immediately alerts operator and leaves message in to-supervisor/.
+        wd = self.run_watchdog(proj)
+        self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+        self.assertIn('consegna della sveglia', wd.stdout)
+        self.assertIn("avviso all'operatore:", wd.stdout)
+        op_msgs = [p for p in (proj['coord'] / 'to-operator').iterdir()
+                   if p.is_file() and not p.name.startswith('.')]
+        self.assertEqual(len(op_msgs), 1)
+
+        # Recovery: reopen session and re-arm -> failure marker cleared, preserved event delivered!
+        self.open_session(session, sid='$2', created=str(int(time.time()) + 1))
+        # Clear watchdog's message in to-supervisor/ so we see the preserved stream event directly.
+        for p in (proj['coord'] / 'to-supervisor').iterdir():
+            if p.is_file():
+                p.unlink()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(failed_marker.exists())
+        self.assertIn('evento: 12:34 issue #88 labels +agent:needs-supervisor', done.stdout)
+
+        # Re-arm cleanly -> watchdog clears anomaly.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        wd = self.run_watchdog(proj)
+        self.assertIn('il supervisore non è più fermo né in anomalia', wd.stdout)
+
+    def test_busy_session_waits_for_idle_and_never_sends_enter_into_approval_dialog(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+
+        # Case 1: briefly busy (active turn) -> waits, coalesces, then delivers once idle.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.set_pane(session, 'Working (12s • Esc to interrupt)\n')
+        proj['stream'].append(['PR #21 CI pass @aaaaaaa'])
+        time.sleep(1.5)
+        # Must NOT have sent keys while busy!
+        self.assertEqual(self.sent_keys(session), [])
+        # Second event arrives while still busy; then pane becomes idle.
+        proj['stream'].append(['PR #21 review approved'])
+        self.set_pane(session, '› \n? for shortcuts\n')
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'delivered after session idle')
+        wake_text = (proj['mine'] / 'last-wake.txt').read_text()
+        self.assertIn('PR #21 CI pass @aaaaaaa', wake_text)
+        self.assertIn('PR #21 review approved', wake_text)
+
+        # Case 2: stuck on interactive approval dialog beyond --delivery-timeout -> NEVER sends
+        # keys/Enter, preserves cursor, records delivery-failed, watchdog alerts.
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '2', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.set_pane(session, 'Would you like to run the following command?\n'
+                               'Press enter to confirm or esc to cancel\n')
+        proj['stream'].append(['issue #22 labels +agent:needs-supervisor'])
+        self.until(lambda: failed_marker.exists(), 'delivery failure on stuck approval dialog')
+        self.assertEqual(self.sent_keys(session), [])
+        self.assertIn('sessione-occupata:domanda-interattiva', failed_marker.read_text())
+        wd = self.run_watchdog(proj)
+        self.assertIn('sessione-occupata:domanda-interattiva', wd.stdout)
+        self.assertIn("avviso all'operatore:", wd.stdout)
+
+        # Recovery after dialog dismissed: preserved event is returned on re-arm!
+        self.set_pane(session, '› \n? for shortcuts\n')
+        for p in (proj['coord'] / 'to-supervisor').iterdir():
+            if p.is_file():
+                p.unlink()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('issue #22 labels +agent:needs-supervisor', done.stdout)
+
+    def test_lost_wait_after_valid_heartbeat_detected_immediately_by_watchdog(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        beat_lock = proj['coord'] / 'heartbeat/supervisor.lock'
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', '--period', '3600',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(_lock_held(beat_lock))
+
+        # Healthy while wait is alive.
+        wd = self.run_watchdog(proj)
+        self.assertIn('supervisore ok', wd.stdout)
+        self.assertNotIn("avviso all'operatore:", wd.stdout)
+
+        # Kill the detached role-wait process (simulating loss of wait after valid heartbeat!).
+        pid = int((proj['mine'] / 'wait.meta').read_text().split()[0])
+        os.kill(pid, signal.SIGKILL)
+        self.until(lambda: not _lock_held(beat_lock), 'wait lock released after kill')
+
+        # Even though heartbeat is < 10s old (period=3600s), watchdog detects lost wait at once!
+        wd = self.run_watchdog(proj)
+        self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+        self.assertIn("l'attesa", wd.stdout)
+        self.assertIn("non è viva", wd.stdout)
+        self.assertIn("avviso all'operatore:", wd.stdout)
+
+        # Recovery: re-arm clears anomaly.
+        for p in (proj['coord'] / 'to-supervisor').iterdir():
+            if p.is_file():
+                p.unlink()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', '--period', '3600',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        wd = self.run_watchdog(proj)
+        self.assertIn('il supervisore non è più fermo né in anomalia', wd.stdout)
+
+    def test_respects_pause_maintenance_stop_and_roles_off(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        rest_dir = proj['coord'] / 'rest'
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+
+        # 1. Pause started while normal wait is active -> enters pause without waking on events,
+        # then delivers ripresa: when pause ends.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        pause = operator_pause(self, rest_dir, int(time.time()))
+        self.until(lambda: (rest_dir / 'supervisor').exists()
+                   and 'pausa' in (rest_dir / 'supervisor').read_text(), 'wait entered pause')
+        proj['stream'].append(['PR #33 CI pass @bbbbbbb'])
+        time.sleep(1.5)
+        self.assertEqual(self.sent_keys(session), [])
+        pause.unlink()
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'resume delivered')
+        self.assertIn('ripresa:', self.sent_keys(session)[0])
+
+        # Drain the pending stream event and re-arm for maintenance test.
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertIn('PR #33 CI pass @bbbbbbb', done.stdout)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        # 2. Maintenance starts -> delivers manutenzione: iniziata, then re-armed waits in
+        # maintenance (no wake on stopped service or stream), then delivers manutenzione: finita.
+        maint = host_maintenance(self, rest_dir, int(time.time()) + 1, '-', 'Test (#1101)')
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'maintenance start delivered')
+        self.assertIn('manutenzione: iniziata', self.sent_keys(session)[0])
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('modalità manutenzione', done.stdout)
+        self.service_state.write_text('inactive\n')
+        proj['stream'].append(['PR #34 CI pass @ccccccc'])
+        time.sleep(1.5)
+        self.assertEqual(self.sent_keys(session), [])
+        maint.unlink()
+        self.service_state.write_text('active\n')
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'maintenance end delivered')
+        self.assertIn('manutenzione: finita', self.sent_keys(session)[0])
+
+        # Drain event, re-arm, then operator stop + session close -> clean exit, no failure!
+        self.clear_keys(session)
+        self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        operator_stop(self, rest_dir, 'supervisor', int(time.time()))
+        self.close_session(session)
+        self.until(lambda: not _lock_held(proj['coord'] / 'heartbeat/supervisor.lock'),
+                   'wait exited cleanly on operator stop')
+        self.assertFalse(failed_marker.exists())
+
+        # Same with pause --roles-off: clean exit, no delivery failure.
+        (rest_dir / 'supervisor.stopped').unlink()
+        self.open_session(session, sid='$3', created=str(int(time.time()) + 2))
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        pause = operator_pause(self, rest_dir, int(time.time()))
+        roles_off(self, rest_dir, int(time.time()), roles='supervisor')
+        self.close_session(session)
+        self.until(lambda: not _lock_held(proj['coord'] / 'heartbeat/supervisor.lock')
+                   and not _lock_held(rest_dir / 'supervisor.lock'),
+                   'wait exited cleanly on roles-off')
+        self.assertFalse(failed_marker.exists())
+        pause.unlink()
+
+
+@unittest.skipIf(BASH is None, 'bash is not installed')
+class CheckHostAndStartRoleDeliveryTests(CheckHostCase):
+    """``check-host.sh`` and ``start-role.sh --verify-delivery`` distinguish open session, live
+    wait and successful/failed delivery (#1101)."""
+
+    def sessions_section(self):
+        params = self.params(DEVLOOP_USER=ME, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT)
+        done = self.run_script('host/check-host.sh', '--read-only', '--params', str(params))
+        out = done.stdout
+        return out[out.index('==> Sessioni dei ruoli'):out.index('==> Esito')]
+
+    def test_check_host_distinguishes_open_session_live_wait_and_delivery(self):
+        self.sessions.write_text('devloop-supervisor\n')
+        now = int(time.time())
+        beat = self.box / 'heartbeat/supervisor'
+        wait_state = self.box / 'heartbeat/supervisor.wait'
+        wait_lock = self.box / 'heartbeat/supervisor.lock'
+        deliv_ok = self.box / 'heartbeat/supervisor.delivery-ok'
+        deliv_fail = self.box / 'heartbeat/supervisor.delivery-failed'
+
+        beat.write_text(f'{now - 30} 3600\n')
+        wait_state.write_text(f'{now - 30} tmux\n')
+        wait_lock.write_text('')
+
+        # Session open + fresh heartbeat, but lock NOT held -> warns wait not alive.
+        sec = self.sessions_section()
+        self.assertIn('ATTENZIONE:', sec)
+        self.assertIn("non è viva", sec)
+
+        # Lock held -> ok, attesa viva; with delivery-ok -> also reports last successful delivery.
+        with wait_lock.open('r') as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                sec = self.sessions_section()
+                self.assertIn('ok: sessione devloop-supervisor aperta', sec)
+                self.assertIn('attesa viva (tmux)', sec)
+                self.assertNotIn('ATTENZIONE:', sec)
+
+                deliv_ok.write_text(f'{now - 10}\n')
+                sec = self.sessions_section()
+                self.assertIn('ultima consegna riuscita', sec)
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+        # Delivery failure -> immediate warning even with fresh heartbeat.
+        wait_state.unlink()
+        deliv_fail.write_text(f'{now - 5} sessione-chiusa\n')
+        sec = self.sessions_section()
+        self.assertIn('ATTENZIONE:', sec)
+        self.assertIn('non è riuscita (sessione-chiusa)', sec)
+
+
+@unittest.skipIf(BASH is None, 'bash is not installed')
+class StartRoleVerifyDeliveryTests(OpsTestCase):
+    """``ops/host/start-role.sh`` for Codex and ``--verify-delivery``: distinguishes closed
+    session, open session without live wait, delivery failure, and confirmed delivery (#1101)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake_host('classic sudo', users=(FAKE_SUPERVISOR,))
+        self.checkout = self.tmp / 'checkout'
+        for name in ('ops/lib.sh', 'ops/host/start-role.sh', 'devloop/config.toml',
+                     'docs/devloop/roles/supervisor.md', 'docs/devloop/roles/host.md'):
+            (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, self.checkout / name)
+        self.state = self.tmp / 'state'
+        self.state.mkdir()
+        (self.state / 'config.local.toml').write_text(
+            '[roles.supervisor]\nname = "codex-supervisor"\nkind = "codex"\n'
+            'provider = "openai"\nmodel = "gpt-6.2-sol"\n')
+        self.clone = self.home / 'supervisor/devloop'
+        self.clone.mkdir(parents=True)
+        self.box = self.tmp / 'coordination'
+        for sub in ('heartbeat', 'rest', 'to-supervisor/done'):
+            (self.box / sub).mkdir(parents=True)
+        self.params_file = self.params(
+            SUPERVISOR_USER=FAKE_SUPERVISOR, SUPERVISOR_CLONE=str(self.clone),
+            STATE_DIR=str(self.state), COORDINATION_DIR=str(self.box))
+        self.shim('sudo', '''[ "$1" = -u ] || exit 97
+user=$2; shift 2
+[ "$1" = -H ] && shift
+[ "$1" = -- ] && shift
+OPS_TEST_AS=$user exec "$@"''')
+        self.shim('tmux', '''case $1 in
+has-session)
+    grep -qxF -- "${3#=}" "$OPS_TEST_CALLS.sessions" 2>/dev/null && exit 0
+    exit 1 ;;
+capture-pane)
+    cat "$OPS_TEST_CALLS.pane" 2>/dev/null || true
+    exit 0 ;;
+new-session)
+    shift
+    while [ $# -gt 0 ]; do
+        case $1 in -d) shift ;; -s) session=$2; shift 2 ;; -c) dir=$2; shift 2 ;; *) break ;; esac
+    done
+    echo "$session" >> "$OPS_TEST_CALLS.sessions"
+    cd "$dir" && "$@" >> "$OPS_TEST_CALLS.pane" 2>&1 &
+    exit 0 ;;
+esac
+exit 2''')
+        # Simulated Codex CLI controlled by OPS_TEST_SCENARIO:
+        # - beat_only: writes heartbeat without holding wait lock;
+        # - alive_no_answer: writes heartbeat + holds lock, never answers probe;
+        # - alive_fail_delivery: holds lock, writes delivery-failed once probe arrives;
+        # - full_delivery: holds lock, watches to-supervisor/ for probe, archives it to done/,
+        #   writes fresh heartbeat + re-holds lock!
+        fake_codex = self.home / 'supervisor/.local/bin/codex'
+        fake_codex.parent.mkdir(parents=True)
+        fake_codex.write_text('''#!/usr/bin/env bash
+printf '%s\\0' "$@" > "$PWD/codex-args"
+box=$OPS_TEST_BOX
+beat=$box/heartbeat/supervisor
+lock=$box/heartbeat/supervisor.lock
+waitf=$box/heartbeat/supervisor.wait
+now=$(date +%s)
+case "$OPS_TEST_SCENARIO" in
+    beat_only)
+        printf '%s 3600\\n' "$now" > "$beat"
+        printf 'Codex ended turn without wait.\\n'
+        ;;
+    alive_no_answer)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '%s 3600\\n' "$now" > "$beat"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        sleep 15
+        ;;
+    alive_fail_delivery)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '%s 3600\\n' "$now" > "$beat"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        for _ in $(seq 1 50); do
+            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
+            if [ -n "$msg" ]; then
+                printf '%s sessione-occupata:turno-attivo\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-failed"
+                rm -f "$waitf"
+                exit 1
+            fi
+            sleep 0.1
+        done
+        ;;
+    full_delivery)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '%s 3600\\n' "$now" > "$beat"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        for _ in $(seq 1 50); do
+            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
+            if [ -n "$msg" ]; then
+                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
+                mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
+                sleep 0.2
+                rm -f "$box/heartbeat/supervisor.delivered"
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s 3600\\n' "$(date +%s)" > "$tmp"
+                mv -f "$tmp" "$beat"
+                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-ok"
+                sleep 10
+                exit 0
+            fi
+            sleep 0.1
+        done
+        ;;
+esac
+''')
+        fake_codex.chmod(0o755)
+        self.addCleanup(self._cleanup_children)
+
+    def _cleanup_children(self):
+        pass
+
+    def run_start(self, scenario, *extra):
+        Path(f'{self.calls}.sessions').unlink(missing_ok=True)
+        Path(f'{self.calls}.pane').unlink(missing_ok=True)
+        for p in (self.box / 'heartbeat').iterdir():
+            p.unlink()
+        for p in (self.box / 'to-supervisor').iterdir():
+            if p.is_file():
+                p.unlink()
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
+                   OPS_ARCH='aarch64', LC_ALL='C.UTF-8', OPS_TEST_BOX=str(self.box),
+                   OPS_TEST_SCENARIO=scenario)
+        return subprocess.run(
+            [BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
+             str(self.params_file), *extra, 'supervisor'],
+            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+
+    def test_start_role_codex_prompt_and_verify_delivery_verdicts(self):
+        # 1. Full delivery succeeds and Codex gets --deliver tmux + sandbox/approval flags.
+        done = self.run_start('full_delivery', '--startup-timeout', '8', '--verify-delivery')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('Sessione avviata: sessione devloop-supervisor aperta, attesa viva, '
+                      'consegna riuscita.', done.stdout)
+        args = (self.clone / 'codex-args').read_text().split('\0')[:-1]
+        self.assertEqual(args[:6], ['--model', 'gpt-6.2-sol', '--sandbox', 'workspace-write',
+                                    '--ask-for-approval', 'on-request'])
+        self.assertIn('role-wait.sh --role supervisor --deliver tmux', args[-1])
+
+        # 2. Session open + heartbeat written, but wait NOT alive -> fails distinguishing them.
+        done = self.run_start('beat_only', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('attesa', done.stderr)
+        self.assertIn('non è viva', done.stderr)
+
+        # 3. Session open + wait alive, but delivery fails -> fails reporting delivery failure.
+        done = self.run_start('alive_fail_delivery', '--startup-timeout', '6', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('consegna della sveglia non è riuscita', done.stderr)
+        self.assertIn('sessione-occupata:turno-attivo', done.stderr)
+
+        # 4. Session open + wait alive, but probe unanswered -> fails and removes unread probe.
+        done = self.run_start('alive_no_answer', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('verifica della consegna', done.stderr)
+        unread = [p for p in (self.box / 'to-supervisor').iterdir()
+                  if p.is_file() and not p.name.startswith('.')]
+        self.assertEqual(unread, [])
+
+
+class CodexWakeDocsTests(unittest.TestCase):
+    """The migration guide (#1101) and supervisor runbook document the Codex wake delivery and
+    the post-merge real-Codex host verification step."""
+
+    def test_migration_guide_and_runbook_cover_codex_wake_and_host_step(self):
+        step = ROOT_STEPS.section('## Risveglio del supervisore Codex dopo la fine del turno (#1101)')
+        commands = ROOT_STEPS.commands(step, inline=False)
+        self.assertIn('sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run',
+                      commands)
+        self.assertIn('sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>',
+                      commands)
+        self.assertIn('sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps',
+                      commands)
+        flat = ' '.join(step.split())
+        for phrase in ('host/role-wait.sh', 'host/role-watchdog.sh', 'host/start-role.sh',
+                       '--deliver tmux', '--verify-delivery', 'il pin a mano', '**Rollback**',
+                       'Codex'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
+
+        runbook = ' '.join((ROOT / 'docs/devloop/roles/supervisor.md').read_text().split())
+        for phrase in ('--deliver tmux', 'last-wake.txt', 'delivery-failed', 'heartbeat/supervisor.lock'):
+            with self.subTest(runbook_phrase=phrase):
+                self.assertIn(phrase, runbook)
+
+
+# Do not let unittest re-run the imported classes from the split modules.
+del test_ops_migrate_guides
+
+
+if __name__ == '__main__':
+    unittest.main()

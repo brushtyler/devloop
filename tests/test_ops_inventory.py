@@ -16,9 +16,11 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 INVENTORY = TESTS / 'fixtures' / 'ops-tests-inventory.txt'
 # The modules named test_ops_*.py that are not part of the split: test_ops_notify_mailbox.py has
-# the new tests of ops/ of #1050, test_ops_playwright.py those of #1065, none of tests/test_ops.py.
-NOT_SPLIT = frozenset({'test_ops_apply_params.py', 'test_ops_inventory.py',
-                       'test_ops_notify_mailbox.py', 'test_ops_playwright.py'})
+# the new tests of ops/ of #1050, test_ops_playwright.py those of #1065, test_ops_codex_wake.py
+# those of #1101, none of tests/test_ops.py.
+NOT_SPLIT = frozenset({'test_ops_apply_params.py', 'test_ops_codex_wake.py',
+                       'test_ops_inventory.py', 'test_ops_notify_mailbox.py',
+                       'test_ops_playwright.py'})
 
 
 def split_modules():
