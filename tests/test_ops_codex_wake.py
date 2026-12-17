@@ -132,7 +132,6 @@ exit 2
     path.chmod(0o755)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class CodexWakeDeliveryTests(OpsTestCase):
     """Post-turn wake delivery for Codex supervisors via ``role-wait.sh --deliver tmux``,
     including coalescing, rest-to-active transitions, project isolation, busy/closed sessions,
@@ -167,10 +166,15 @@ esac''')
             return
         for meta in root.rglob('wait.meta'):
             try:
-                pid = int(meta.read_text().split()[0])
-                os.kill(pid, signal.SIGKILL)
-            except (OSError, ValueError, IndexError):
-                pass
+                parts = meta.read_text().split()
+            except FileNotFoundError:
+                continue
+            if not parts or not parts[0].isdigit():
+                continue
+            try:
+                os.kill(int(parts[0]), signal.SIGKILL)
+            except ProcessLookupError:
+                continue
 
     def make_project(self, name):
         state = self.tmp / f'state-{name}'
@@ -658,7 +662,6 @@ esac''')
         pause.unlink()
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class CheckHostAndStartRoleDeliveryTests(CheckHostCase):
     """``check-host.sh`` and ``start-role.sh --verify-delivery`` distinguish open session, live
     wait and successful/failed delivery (#1101)."""
@@ -710,7 +713,6 @@ class CheckHostAndStartRoleDeliveryTests(CheckHostCase):
         self.assertIn('non è riuscita (sessione-chiusa)', sec)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class StartRoleVerifyDeliveryTests(OpsTestCase):
     """``ops/host/start-role.sh`` for Codex and ``--verify-delivery``: distinguishes closed
     session, open session without live wait, delivery failure, and confirmed delivery (#1101)."""
