@@ -281,6 +281,18 @@ esac''')
                 self.fail(f'not within {seconds}s: {what}')
             time.sleep(0.1)
 
+    def locks_released(self, proj):
+        """Whether both normal wait and rest/maintenance locks for ``proj`` are released."""
+        return (not _lock_held(proj['coord'] / 'heartbeat/supervisor.lock')
+                and not _lock_held(proj['coord'] / 'rest/supervisor.lock'))
+
+    def wait_delivered(self, proj, what):
+        """Wait until tmux keys are sent and the detached waiter has released its locks."""
+        self.until(
+            lambda: len(self.sent_keys(proj['session'])) >= 2 and self.locks_released(proj),
+            what,
+        )
+
     def test_codex_post_turn_event_and_mailbox_delivery_and_rearm(self):
         """Reproduces #1101: Codex arms the wait, ends its turn, then receives a dispatcher
         event, re-arms, and receives a second event and a mailbox message after later turns."""
@@ -302,7 +314,7 @@ esac''')
 
         # After turn 1 ended, a dispatcher event arrives: delivered to tmux.
         proj['stream'].append(['issue #42 labels +agent:needs-supervisor'])
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'first event delivered to tmux')
+        self.wait_delivered(proj, 'first event delivered to tmux')
         keys = self.sent_keys(session)
         self.assertTrue(keys[0].startswith(f'LITERAL:[devloop-wake progetto=alpha]'), keys)
         self.assertIn('issue #42 labels +agent:needs-supervisor', keys[0])
@@ -322,7 +334,7 @@ esac''')
 
         # After turn 2 ended, a second event arrives and is delivered too.
         proj['stream'].append(['PR #77 review changes_requested'])
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'second event delivered to tmux')
+        self.wait_delivered(proj, 'second event delivered to tmux')
         self.assertIn('PR #77 review changes_requested', self.sent_keys(session)[0])
         self.assertEqual(self.sent_keys(session)[1], 'KEY:Enter')
 
@@ -333,7 +345,7 @@ esac''')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         msg = proj['coord'] / 'to-supervisor/20261216T100000Z-startup-probe-abc123.txt'
         msg.write_text('Da: root, progetto brushtyler/alpha\n\ncontrollare escalation\n')
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'mailbox message delivered to tmux')
+        self.wait_delivered(proj, 'mailbox message delivered to tmux')
         self.assertIn('casella: 1 messaggi', self.sent_keys(session)[0])
         self.assertIn(msg.name, (proj['mine'] / 'last-wake.txt').read_text())
         self.until(lambda: delivery_ok.exists() and f'probe={msg.name}' in delivery_ok.read_text(),
@@ -400,7 +412,7 @@ esac''')
         sent = self.run_sentinel_once(proj)
         self.assertEqual(sent.returncode, 0, sent.stderr)
         self.assertIn('sveglio il supervisor:', sent.stdout)
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'sentinel wake delivered to tmux')
+        self.wait_delivered(proj, 'sentinel wake delivered to tmux')
         self.assertIn('sentinella:', self.sent_keys(session)[0])
         self.assertEqual(self.sent_keys(session)[1], 'KEY:Enter')
         # Rest state remains until supervisor re-arms without --rest.
@@ -432,7 +444,7 @@ esac''')
         msg = proj['coord'] / 'to-supervisor/20261216T110000Z-coal.txt'
         msg.write_text('nota\n')
 
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'coalesced wake delivered')
+        self.wait_delivered(proj, 'coalesced wake delivered')
         time.sleep(0.5)
         keys = self.sent_keys(session)
         # Exactly ONE delivery (1 LITERAL + 1 Enter), containing all coalesced items.
@@ -461,7 +473,7 @@ esac''')
 
         # Event in alpha wakes ONLY alpha, never beta.
         alpha['stream'].append(['issue #501 labels +agent:needs-supervisor'])
-        self.until(lambda: len(self.sent_keys(alpha['session'])) >= 2, 'alpha delivered')
+        self.wait_delivered(alpha, 'alpha delivered')
         time.sleep(1.2)
         self.assertEqual(self.sent_keys(beta['session']), [])
         self.assertTrue(_lock_held(beta['coord'] / 'heartbeat/supervisor.lock'))
@@ -469,7 +481,7 @@ esac''')
         # Mailbox message in beta wakes ONLY beta, never alpha.
         self.clear_keys(alpha['session'])
         (beta['coord'] / 'to-supervisor/20261216T120000Z-beta.txt').write_text('solo beta\n')
-        self.until(lambda: len(self.sent_keys(beta['session'])) >= 2, 'beta delivered')
+        self.wait_delivered(beta, 'beta delivered')
         self.assertIn('casella: 1 messaggi', self.sent_keys(beta['session'])[0])
         self.assertEqual(self.sent_keys(alpha['session']), [])
 
@@ -484,7 +496,8 @@ esac''')
         # Close session unexpectedly and publish an event.
         self.close_session(session)
         proj['stream'].append(['issue #88 labels +agent:needs-supervisor'])
-        self.until(lambda: failed_marker.exists(), 'delivery failure recorded on closed session')
+        self.until(lambda: failed_marker.exists() and self.locks_released(proj),
+                   'delivery failure recorded on closed session')
         self.assertIn('sessione-chiusa', failed_marker.read_text())
         self.assertEqual(self.sent_keys(session), [])
 
@@ -531,7 +544,7 @@ esac''')
         # Second event arrives while still busy; then pane becomes idle.
         proj['stream'].append(['PR #21 review approved'])
         self.set_pane(session, '› \n? for shortcuts\n')
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'delivered after session idle')
+        self.wait_delivered(proj, 'delivered after session idle')
         wake_text = (proj['mine'] / 'last-wake.txt').read_text()
         self.assertIn('PR #21 CI pass @aaaaaaa', wake_text)
         self.assertIn('PR #21 review approved', wake_text)
@@ -545,7 +558,8 @@ esac''')
         self.set_pane(session, 'Would you like to run the following command?\n'
                                'Press enter to confirm or esc to cancel\n')
         proj['stream'].append(['issue #22 labels +agent:needs-supervisor'])
-        self.until(lambda: failed_marker.exists(), 'delivery failure on stuck approval dialog')
+        self.until(lambda: failed_marker.exists() and self.locks_released(proj),
+                   'delivery failure on stuck approval dialog')
         self.assertEqual(self.sent_keys(session), [])
         self.assertIn('sessione-occupata:domanda-interattiva', failed_marker.read_text())
         wd = self.run_watchdog(proj)
@@ -614,12 +628,13 @@ esac''')
         time.sleep(1.5)
         self.assertEqual(self.sent_keys(session), [])
         pause.unlink()
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'resume delivered')
+        self.wait_delivered(proj, 'resume delivered')
         self.assertIn('ripresa:', self.sent_keys(session)[0])
 
         # Drain PR #33 before testing busy-delivery pause transition.
         self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('PR #33 CI pass @bbbbbbb', done.stdout)
 
         # 1b. Pause started while pane is busy in deliver_to_tmux -> preserves cursor, enters
@@ -642,7 +657,7 @@ esac''')
         time.sleep(0.5)
         self.assertEqual(self.sent_keys(session), [])
         pause.unlink()
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'resume delivered after busy pause')
+        self.wait_delivered(proj, 'resume delivered after busy pause')
         self.assertIn('ripresa:', self.sent_keys(session)[0])
         self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
@@ -657,7 +672,7 @@ esac''')
         # 2. Maintenance starts -> delivers manutenzione: iniziata, then re-armed waits in
         # maintenance (no wake on stopped service or stream), then delivers manutenzione: finita.
         maint = host_maintenance(self, rest_dir, int(time.time()) + 1, '-', 'Test (#1101)')
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'maintenance start delivered')
+        self.wait_delivered(proj, 'maintenance start delivered')
         self.assertIn('manutenzione: iniziata', self.sent_keys(session)[0])
         self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
@@ -669,18 +684,18 @@ esac''')
         self.assertEqual(self.sent_keys(session), [])
         maint.unlink()
         self.service_state.write_text('active\n')
-        self.until(lambda: len(self.sent_keys(session)) >= 2, 'maintenance end delivered')
+        self.wait_delivered(proj, 'maintenance end delivered')
         self.assertIn('manutenzione: finita', self.sent_keys(session)[0])
 
         # Drain event, re-arm, then operator stop + session close -> clean exit, no failure!
         self.clear_keys(session)
-        self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        drain = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(drain.returncode, 0, drain.stderr)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         operator_stop(self, rest_dir, 'supervisor', int(time.time()))
         self.close_session(session)
-        self.until(lambda: not _lock_held(proj['coord'] / 'heartbeat/supervisor.lock'),
-                   'wait exited cleanly on operator stop')
+        self.until(lambda: self.locks_released(proj), 'wait exited cleanly on operator stop')
         self.assertFalse(failed_marker.exists())
 
         # Same with pause --roles-off: clean exit, no delivery failure.
@@ -691,9 +706,7 @@ esac''')
         pause = operator_pause(self, rest_dir, int(time.time()))
         roles_off(self, rest_dir, int(time.time()), roles='supervisor')
         self.close_session(session)
-        self.until(lambda: not _lock_held(proj['coord'] / 'heartbeat/supervisor.lock')
-                   and not _lock_held(rest_dir / 'supervisor.lock'),
-                   'wait exited cleanly on roles-off')
+        self.until(lambda: self.locks_released(proj), 'wait exited cleanly on roles-off')
         self.assertFalse(failed_marker.exists())
         pause.unlink()
 
@@ -715,8 +728,7 @@ esac''')
 
         # Maintenance starts during coalescing: delivers manutenzione: iniziata and restores cursor.
         maint = host_maintenance(self, rest_dir, int(time.time()) + 1, '-', 'Coalesce (#1101)')
-        self.until(lambda: len(self.sent_keys(session)) >= 2,
-                   'maintenance start delivered during coalesce')
+        self.wait_delivered(proj, 'maintenance start delivered during coalesce')
         self.assertIn('manutenzione: iniziata', (proj['mine'] / 'last-wake.txt').read_text())
         self.assertFalse(failed_marker.exists())
 
