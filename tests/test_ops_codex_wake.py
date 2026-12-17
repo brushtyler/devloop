@@ -326,15 +326,19 @@ esac''')
         self.assertIn('PR #77 review changes_requested', self.sent_keys(session)[0])
         self.assertEqual(self.sent_keys(session)[1], 'KEY:Enter')
 
-        # Turn 3: Codex re-arms, then a mailbox message arrives and is delivered.
+        # Turn 3: Codex re-arms, then a startup-probe mailbox message arrives and is delivered;
+        # delivery-ok records both the tmux mode and the correlated probe filename.
         self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        msg = proj['coord'] / 'to-supervisor/20261216T100000Z-abc123.txt'
+        msg = proj['coord'] / 'to-supervisor/20261216T100000Z-startup-probe-abc123.txt'
         msg.write_text('Da: root, progetto brushtyler/alpha\n\ncontrollare escalation\n')
         self.until(lambda: len(self.sent_keys(session)) >= 2, 'mailbox message delivered to tmux')
         self.assertIn('casella: 1 messaggi', self.sent_keys(session)[0])
         self.assertIn(msg.name, (proj['mine'] / 'last-wake.txt').read_text())
+        self.until(lambda: delivery_ok.exists() and f'probe={msg.name}' in delivery_ok.read_text(),
+                   'delivery-ok records correlated probe tag')
+        self.assertIn(f' tmux probe={msg.name}', delivery_ok.read_text())
         # Mailbox message is not consumed by role-wait.sh.
         self.assertTrue(msg.exists())
 
@@ -353,14 +357,16 @@ esac''')
         self.assertTrue(delivered.exists())
         self.assertFalse(_lock_held(beat_lock))
 
-        # Pending mailbox message when trying to enter --rest: returns immediately, does not rest.
-        msg = proj['coord'] / 'to-supervisor/20261216T100100Z-def456.txt'
+        # Pending startup-probe mailbox message when trying to enter --rest: returns immediately,
+        # does not rest, and does NOT record delivery-ok (no post-turn delivery occurred).
+        msg = proj['coord'] / 'to-supervisor/20261216T100100Z-startup-probe-def456.txt'
         msg.write_text('pendente\n')
         done = self.run_wait(proj, '--deliver', 'tmux', '--rest', '--coalesce', '0',
                              role_session=session)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(f'casella: 1 messaggi in {msg.parent}: {msg.name}', done.stdout)
         self.assertFalse((proj['coord'] / 'rest/supervisor').exists())
+        self.assertFalse((proj['coord'] / 'heartbeat/supervisor.delivery-ok').exists())
         self.assertEqual(self.sent_keys(session), [])
 
     def test_rest_to_active_transition_and_quiet_period(self):
@@ -611,10 +617,40 @@ esac''')
         self.until(lambda: len(self.sent_keys(session)) >= 2, 'resume delivered')
         self.assertIn('ripresa:', self.sent_keys(session)[0])
 
-        # Drain the pending stream event and re-arm for maintenance test.
+        # Drain PR #33 before testing busy-delivery pause transition.
         self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
         self.assertIn('PR #33 CI pass @bbbbbbb', done.stdout)
+
+        # 1b. Pause started while pane is busy in deliver_to_tmux -> preserves cursor, enters
+        # pause without sending ordinary wake when pane becomes idle, then recovers event on resume.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.set_pane(session, 'Working (12s • Esc to interrupt)\n')
+        cursor_path = proj['mine'] / 'events.cursor'
+        before_cursor = cursor_path.read_text()
+        proj['stream'].append(['issue #222 labels +agent:needs-supervisor'])
+        self.until(lambda: cursor_path.read_text() != before_cursor,
+                   'busy waiter read issue #222 before pause')
+        pause = operator_pause(self, rest_dir, int(time.time()))
+        self.set_pane(session, '› \n? for shortcuts\n')
+        self.until(lambda: (rest_dir / 'supervisor').exists()
+                   and 'pausa' in (rest_dir / 'supervisor').read_text()
+                   and _lock_held(rest_dir / 'supervisor.lock'),
+                   'busy delivery yielded to pause')
+        time.sleep(0.5)
+        self.assertEqual(self.sent_keys(session), [])
+        pause.unlink()
+        self.until(lambda: len(self.sent_keys(session)) >= 2, 'resume delivered after busy pause')
+        self.assertIn('ripresa:', self.sent_keys(session)[0])
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('issue #222 labels +agent:needs-supervisor', done.stdout)
+
+        # Re-arm for maintenance test.
+        self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
@@ -660,6 +696,41 @@ esac''')
                    'wait exited cleanly on roles-off')
         self.assertFalse(failed_marker.exists())
         pause.unlink()
+
+    def test_maintenance_during_coalesce_preserves_already_read_events(self):
+        proj = self.make_project('alpha')
+        session = proj['session']
+        rest_dir = proj['coord'] / 'rest'
+        cursor_path = proj['mine'] / 'events.cursor'
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '6', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        before_cursor = cursor_path.read_text()
+
+        # Publish event and wait until the waiter advances the cursor and enters coalescing.
+        proj['stream'].append(['issue #333 labels +agent:needs-supervisor'])
+        self.until(lambda: cursor_path.read_text() != before_cursor,
+                   'waiter advanced cursor into coalesce window')
+
+        # Maintenance starts during coalescing: delivers manutenzione: iniziata and restores cursor.
+        maint = host_maintenance(self, rest_dir, int(time.time()) + 1, '-', 'Coalesce (#1101)')
+        self.until(lambda: len(self.sent_keys(session)) >= 2,
+                   'maintenance start delivered during coalesce')
+        self.assertIn('manutenzione: iniziata', (proj['mine'] / 'last-wake.txt').read_text())
+        self.assertFalse(failed_marker.exists())
+
+        # End maintenance -> re-arm gets manutenzione: finita -> next re-arm recovers #333!
+        self.clear_keys(session)
+        maint.unlink()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('manutenzione: finita', done.stdout)
+
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('issue #333 labels +agent:needs-supervisor', done.stdout)
+        self.assertFalse(failed_marker.exists())
 
 
 class CheckHostAndStartRoleDeliveryTests(CheckHostCase):
@@ -747,6 +818,14 @@ OPS_TEST_AS=$user exec "$@"''')
 has-session)
     grep -qxF -- "${3#=}" "$OPS_TEST_CALLS.sessions" 2>/dev/null && exit 0
     exit 1 ;;
+display-message)
+    while [ $# -gt 0 ]; do
+        case $1 in -p) shift ;; -t) shift 2 ;; *) fmt=$1; shift ;; esac
+    done
+    case "$fmt" in
+        '#{pane_in_mode}') echo 0; exit 0 ;;
+    esac
+    exit 2 ;;
 capture-pane)
     cat "$OPS_TEST_CALLS.pane" 2>/dev/null || true
     exit 0 ;;
@@ -757,6 +836,7 @@ new-session)
     done
     echo "$session" >> "$OPS_TEST_CALLS.sessions"
     cd "$dir" && "$@" >> "$OPS_TEST_CALLS.pane" 2>&1 &
+    echo $! >> "$OPS_TEST_CALLS.pids"
     exit 0 ;;
 esac
 exit 2''')
@@ -764,8 +844,11 @@ exit 2''')
         # - beat_only: writes heartbeat without holding wait lock;
         # - alive_no_answer: writes heartbeat + holds lock, never answers probe;
         # - alive_fail_delivery: holds lock, writes delivery-failed once probe arrives;
-        # - full_delivery: holds lock, watches to-supervisor/ for probe, archives it to done/,
-        #   writes fresh heartbeat + re-holds lock!
+        # - initial_turn_busy: holds lock, keeps pane busy on the initial turn;
+        # - handled_without_delivery: archives probe + updates heartbeat without recording delivery;
+        # - unrelated_delivery: records delivery-ok without matching probe tag, archives probe;
+        # - full_delivery: finishes busy initial turn, verifies probe arrives only after turn end,
+        #   records correlated tmux delivery-ok + delivered, archives probe, re-arms with fresh beat.
         fake_codex = self.home / 'supervisor/.local/bin/codex'
         fake_codex.parent.mkdir(parents=True)
         fake_codex.write_text('''#!/usr/bin/env bash
@@ -774,6 +857,7 @@ box=$OPS_TEST_BOX
 beat=$box/heartbeat/supervisor
 lock=$box/heartbeat/supervisor.lock
 waitf=$box/heartbeat/supervisor.wait
+pane=$OPS_TEST_CALLS.pane
 now=$(date +%s)
 case "$OPS_TEST_SCENARIO" in
     beat_only)
@@ -783,6 +867,14 @@ case "$OPS_TEST_SCENARIO" in
     alive_no_answer)
         exec 9>>"$lock"
         flock -n 9 || exit 1
+        printf '%s 3600\\n' "$now" > "$beat"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        sleep 15
+        ;;
+    initial_turn_busy)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf 'Working (15s • Esc to interrupt)\\n' > "$pane"
         printf '%s 3600\\n' "$now" > "$beat"
         printf '%s tmux\\n' "$now" > "$waitf"
         sleep 15
@@ -802,7 +894,7 @@ case "$OPS_TEST_SCENARIO" in
             sleep 0.1
         done
         ;;
-    full_delivery)
+    handled_without_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
         printf '%s 3600\\n' "$now" > "$beat"
@@ -810,14 +902,65 @@ case "$OPS_TEST_SCENARIO" in
         for _ in $(seq 1 50); do
             msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
             if [ -n "$msg" ]; then
-                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
                 mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
+                sleep 0.2
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s 3600\\n' "$(date +%s)" > "$tmp"
+                mv -f "$tmp" "$beat"
+                sleep 10
+                exit 0
+            fi
+            sleep 0.1
+        done
+        ;;
+    unrelated_delivery)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '%s 3600\\n' "$now" > "$beat"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        for _ in $(seq 1 50); do
+            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
+            if [ -n "$msg" ]; then
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s tmux\\n' "$(date +%s)" > "$tmp"
+                mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
+                mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
+                sleep 0.2
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s 3600\\n' "$(date +%s)" > "$tmp"
+                mv -f "$tmp" "$beat"
+                sleep 10
+                exit 0
+            fi
+            sleep 0.1
+        done
+        ;;
+    full_delivery)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf 'Working (1s • Esc to interrupt)\\n' > "$pane"
+        printf '%s 3600\\n' "$now" > "$beat"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        sleep 0.5
+        if [ -n "$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)" ]; then
+            printf 'probe-dropped-during-initial-turn\\n' > "$PWD/probe-early"
+            exit 1
+        fi
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        for _ in $(seq 1 50); do
+            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
+            if [ -n "$msg" ]; then
+                name=$(basename "$msg")
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s tmux probe=%s\\n' "$(date +%s)" "$name" > "$tmp"
+                mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
+                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
+                mv "$msg" "$box/to-supervisor/done/$name"
                 sleep 0.2
                 rm -f "$box/heartbeat/supervisor.delivered"
                 tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
                 printf '%s 3600\\n' "$(date +%s)" > "$tmp"
                 mv -f "$tmp" "$beat"
-                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-ok"
                 sleep 10
                 exit 0
             fi
@@ -830,11 +973,22 @@ esac
         self.addCleanup(self._cleanup_children)
 
     def _cleanup_children(self):
-        pass
+        pids_file = Path(f'{self.calls}.pids')
+        if not pids_file.exists():
+            return
+        for raw in pids_file.read_text().splitlines():
+            if raw.strip().isdigit():
+                try:
+                    os.kill(int(raw.strip()), signal.SIGKILL)
+                except ProcessLookupError:
+                    continue
+        pids_file.unlink(missing_ok=True)
 
     def run_start(self, scenario, *extra):
+        self._cleanup_children()
         Path(f'{self.calls}.sessions').unlink(missing_ok=True)
         Path(f'{self.calls}.pane').unlink(missing_ok=True)
+        (self.clone / 'probe-early').unlink(missing_ok=True)
         for p in (self.box / 'heartbeat').iterdir():
             p.unlink()
         for p in (self.box / 'to-supervisor').iterdir():
@@ -850,9 +1004,11 @@ esac
             capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
 
     def test_start_role_codex_prompt_and_verify_delivery_verdicts(self):
-        # 1. Full delivery succeeds and Codex gets --deliver tmux + sandbox/approval flags.
+        # 1. Full delivery succeeds only after initial turn ends and with correlated tmux delivery;
+        # Codex gets --deliver tmux + sandbox/approval flags.
         done = self.run_start('full_delivery', '--startup-timeout', '8', '--verify-delivery')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse((self.clone / 'probe-early').exists())
         self.assertIn('Sessione avviata: sessione devloop-supervisor aperta, attesa viva, '
                       'consegna riuscita.', done.stdout)
         args = (self.clone / 'codex-args').read_text().split('\0')[:-1]
@@ -877,6 +1033,28 @@ esac
         done = self.run_start('alive_no_answer', '--startup-timeout', '2', '--verify-delivery')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn('verifica della consegna', done.stderr)
+        unread = [p for p in (self.box / 'to-supervisor').iterdir()
+                  if p.is_file() and not p.name.startswith('.')]
+        self.assertEqual(unread, [])
+
+        # 5. Probe archived and heartbeat refreshed WITHOUT any delivery recorded -> MUST fail!
+        done = self.run_start('handled_without_delivery', '--startup-timeout', '2',
+                              '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('senza alcuna consegna registrata', done.stderr)
+
+        # 6. Unrelated delivery-ok (not correlated to the probe) -> MUST fail!
+        done = self.run_start('unrelated_delivery', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('senza alcuna consegna registrata', done.stderr)
+
+        # 7. Initial turn never finishes (pane stays busy) -> fails without dropping a probe.
+        done = self.run_start('initial_turn_busy', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('il turno iniziale è ancora occupato (turno-attivo)', done.stderr)
         unread = [p for p in (self.box / 'to-supervisor').iterdir()
                   if p.is_file() and not p.name.startswith('.')]
         self.assertEqual(unread, [])

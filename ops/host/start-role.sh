@@ -518,21 +518,48 @@ startup_failed() {
 }
 
 # verify_post_turn_delivery: con --verify-delivery (#1101), dopo che sessione aperta e attesa
-# viva sono confermate, invia una sonda nella casella del supervisore e attende consegna,
+# viva sono confermate, attende la fine del turno iniziale (pannello libero con lock dell'attesa
+# ancora vivo), invia una sonda nella casella del supervisore e attende un'evidenza di consegna
+# correlata alla sonda (heartbeat/ROLE.delivery-ok con probe=<nome> dopo la pubblicazione),
 # archiviazione del messaggio e riarmo dell'attesa con lock vivo.
 verify_post_turn_delivery() {
-    local inbox=$COORDINATION_DIR/to-$ROLE tmp probe probe_at beat_before rest_before
-    local d_fail='' d_at='' d_why='' at='' period='' id
+    local inbox=$COORDINATION_DIR/to-$ROLE tmp probe probe_name probe_at
+    local beat_before rest_before delivery_ok_before
+    local d_fail='' d_why='' d_ok='' ok_at='' ok_mode='' ok_tag='' busy=''
+    local at='' period='' id saw_delivery=0 delivered_at=0 probe_gone=0
     [ -d "$inbox" ] && [ -w "$inbox" ] \
         || startup_failed "sessione $SESSION aperta e attesa viva, ma la casella del $ROLE non è scrivibile per la verifica della consegna."
+    # Attende la fine del turno iniziale (pannello libero con lock dell'attesa ancora vivo) prima
+    # di pubblicare la sonda, così la sonda non può essere presa in carico nel turno iniziale.
+    while :; do
+        if ! "${AS_ROLE[@]}" tmux has-session -t "=$SESSION" >/dev/null 2>&1; then
+            die "la sessione $SESSION si è chiusa prima della verifica della consegna del $ROLE"
+        fi
+        if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$STARTED" ]; then
+            startup_failed "sessione $SESSION aperta e attesa avviata, ma la consegna della sveglia non è riuscita (${d_fail#* })."
+        fi
+        if ! busy=$(ops_pane_busy_reason "$SESSION" "${AS_ROLE[@]}"); then
+            if ops_lock_held "$BEAT_FILE.lock" || ops_lock_held "$REST_FILE.lock"; then
+                break
+            fi
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                startup_failed "sessione $SESSION aperta e turno iniziale terminato, ma l'attesa del $ROLE non è viva entro ${STARTUP_TIMEOUT}s."
+            fi
+        elif [ "$(date +%s)" -ge "$DEADLINE" ]; then
+            startup_failed "sessione $SESSION aperta e attesa viva, ma il turno iniziale è ancora occupato ($busy) entro ${STARTUP_TIMEOUT}s."
+        fi
+        sleep 0.2
+    done
     beat_before=$(signal_id "$BEAT_FILE")
     rest_before=$(signal_id "$REST_FILE")
+    delivery_ok_before=$(signal_id "$BEAT_FILE.delivery-ok")
     probe_at=$(date +%s)
     tmp=$(mktemp "$inbox/.tmp-probe-XXXXXX") \
         || startup_failed "sessione $SESSION aperta e attesa viva, ma non scrivo la sonda di verifica della consegna."
-    probe="$inbox/$(date -u +%Y%m%dT%H%M%SZ)-startup-probe-${tmp##*.tmp-probe-}.txt"
+    probe_name="$(date -u +%Y%m%dT%H%M%SZ)-startup-probe-${tmp##*.tmp-probe-}.txt"
+    probe="$inbox/$probe_name"
     if ! { printf 'Da: root (verifica avvio start-role.sh), progetto %s\n\nVerifica consegna sveglia dopo la fine del turno (#1101): archivia questo messaggio con mailbox.sh done %s e riarma role-wait.sh.\n' \
-        "$REPO" "$(basename "$probe")" >"$tmp" \
+        "$REPO" "$probe_name" >"$tmp" \
         && chmod 640 "$tmp" && mv -f "$tmp" "$probe"; }; then
         rm -f "$tmp"
         startup_failed "sessione $SESSION aperta e attesa viva, ma non pubblico la sonda di verifica della consegna."
@@ -544,29 +571,47 @@ verify_post_turn_delivery() {
             die "la sessione $SESSION si è chiusa durante la verifica della consegna del $ROLE"
         fi
         if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$probe_at" ]; then
-            d_at=${d_fail%% *}
             d_why=${d_fail#* }
             rm -f "$probe" 2>/dev/null || true
             startup_failed "sessione $SESSION aperta e attesa avviata, ma la consegna della sveglia non è riuscita ($d_why)."
         fi
-        if [ ! -e "$probe" ] && [ ! -f "$BEAT_FILE.delivered" ]; then
+        if [ "$saw_delivery" = 0 ]; then
+            id=$(signal_id "$BEAT_FILE.delivery-ok")
+            if [ -n "$id" ] && [ "$id" != "$delivery_ok_before" ] \
+                && d_ok=$(ops_delivery_ok "$ROLE"); then
+                read -r ok_at ok_mode ok_tag _ <<<"$d_ok"
+                if [ "$ok_at" -ge "$probe_at" ] && [ "$ok_tag" = "probe=$probe_name" ]; then
+                    if { [ "$CLI" = codex ] && [ "$ok_mode" = tmux ]; } \
+                        || { [ "$CLI" != codex ] && [[ $ok_mode =~ ^(stdout|tmux)$ ]]; }; then
+                        saw_delivery=1
+                        delivered_at=$ok_at
+                    fi
+                fi
+            fi
+        fi
+        if [ "$saw_delivery" = 1 ] && [ ! -e "$probe" ] && [ ! -f "$BEAT_FILE.delivered" ]; then
             id=$(signal_id "$BEAT_FILE")
             if [ -n "$id" ] && [ "$id" != "$beat_before" ] && [ -f "$BEAT_FILE" ] \
                 && read -r at period <"$BEAT_FILE" 2>/dev/null \
-                && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$probe_at" ] \
+                && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$delivered_at" ] \
                 && ops_lock_held "$BEAT_FILE.lock"; then
                 return 0
             fi
             id=$(signal_id "$REST_FILE")
             if [ -n "$id" ] && [ "$id" != "$rest_before" ] \
-                && at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$probe_at" ] \
+                && at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$delivered_at" ] \
                 && ops_lock_held "$REST_FILE.lock"; then
                 return 0
             fi
         fi
         if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+            probe_gone=0
+            [ -e "$probe" ] || probe_gone=1
             rm -f "$probe" 2>/dev/null || true
-            if [ -f "$BEAT_FILE.delivered" ]; then
+            if [ "$saw_delivery" = 0 ] && [ "$probe_gone" = 1 ]; then
+                startup_failed "sessione $SESSION aperta e attesa viva, ma la sonda è stata rimossa senza alcuna consegna registrata della sveglia (nessun risveglio post-turno dimostrato)."
+            fi
+            if [ "$saw_delivery" = 1 ] || [ -f "$BEAT_FILE.delivered" ]; then
                 startup_failed "sessione $SESSION aperta e attesa viva, ma la verifica della consegna non è stata confermata entro ${STARTUP_TIMEOUT}s (sveglia consegnata ma non riarmata)."
             fi
             startup_failed "sessione $SESSION aperta e attesa viva, ma la verifica della consegna non è riuscita entro ${STARTUP_TIMEOUT}s (sonda non gestita)."

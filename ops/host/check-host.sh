@@ -2283,7 +2283,7 @@ role_stopped_since() {
 }
 check_role_session() {
     local role=$1 user=$2 session open at='' period='' age d_fail='' d_at='' d_why=''
-    local w_state='' w_mode='' deliv_at='' ok_at='' extra=''
+    local w_state='' w_mode='' deliv_at='' ok_info='' ok_at='' extra=''
     local beat=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1
     local enter
     session=$(ops_role_session "$role")
@@ -2338,8 +2338,8 @@ check_role_session() {
                 fi
                 extra=", attesa viva ($w_mode)"
             fi
-            if [ -f "$beat.delivery-ok" ] && read -r ok_at _ <"$beat.delivery-ok" 2>/dev/null \
-                && [[ $ok_at =~ ^[0-9]{1,12}$ ]]; then
+            if ok_info=$(ops_delivery_ok "$role"); then
+                ok_at=${ok_info%% *}
                 extra="$extra, ultima consegna riuscita alle $(date -u -d "@$ok_at" +%Y-%m-%dT%H:%M:%SZ)"
             fi
             ok "sessione $session aperta, battito di $((age / 60)) minuti fa$extra"

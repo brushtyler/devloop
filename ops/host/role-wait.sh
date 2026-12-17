@@ -210,6 +210,7 @@ fi
 
 DETACHED=0
 READY_SENT=0
+WAITED=0
 [ -z "$DETACHED_READY" ] || DETACHED=1
 if [ "$DETACHED" = 1 ]; then
     trap '' HUP
@@ -314,8 +315,33 @@ delivered() {
     printf 'role-wait: non registro la sveglia consegnata %s: il watchdog dei ruoli non vedrà un %s che non risponde (setup-supervisor.sh)\n' \
         "$DELIVERED" "$ROLE_NAME" >&2
 }
+delivery_probe_tag() {
+    local payload=$1 f='' name=''
+    if [[ $payload =~ ([0-9]{8}T[0-9]{6}Z-startup-probe-[A-Za-z0-9_-]+\.txt) ]]; then
+        printf 'probe=%s\n' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    case $payload in
+        *'casella: '*)
+            for f in "$BOX"/*-startup-probe-*.txt; do
+                [ -f "$f" ] || continue
+                name=$(basename "$f")
+                if [[ $name =~ ^[0-9]{8}T[0-9]{6}Z-startup-probe-[A-Za-z0-9_-]+\.txt$ ]]; then
+                    printf 'probe=%s\n' "$name"
+                    return 0
+                fi
+            done
+            ;;
+    esac
+    return 1
+}
 record_delivery_ok() {
-    write_heartbeat_file "$DELIVERY_OK" "$(date +%s)" 2>/dev/null || true
+    local mode=${1:-tmux} payload=${2:-} tag='' body
+    body="$(date +%s) $mode"
+    if tag=$(delivery_probe_tag "$payload"); then
+        body="$body $tag"
+    fi
+    write_heartbeat_file "$DELIVERY_OK" "$body" 2>/dev/null || true
 }
 record_delivery_failed() {
     local why=$1
@@ -677,7 +703,7 @@ snapshot_state() {
         SNAP_MAINT=''
     fi
 }
-restore_state() {
+restore_event_state() {
     if [ "$SNAP_CURSOR_SET" = 1 ]; then
         save "$CURSOR" "$SNAP_CURSOR"$'\n'
     else
@@ -688,6 +714,9 @@ restore_state() {
     else
         rm -f "$SERVICE_SEEN" 2>/dev/null || true
     fi
+}
+restore_state() {
+    restore_event_state
     if [ "$SNAP_MAINT_SET" = 1 ]; then
         save "$MAINT_SEEN" "$SNAP_MAINT"$'\n'
     else
@@ -729,30 +758,10 @@ check_detached_session() {
     exit 1
 }
 
-# pane_busy_reason: stampa il motivo se il pannello tmux della sessione non è pronto a ricevere
-# una sveglia (copy-mode, domanda interattiva/approvazione, turno attivo) e torna 0; 1 se pronto.
+# pane_busy_reason: delega a ops_pane_busy_reason di ops/lib.sh per la sessione del progetto.
 # Non invia mai tasti o Invio in una finestra di approvazione o di fiducia (#1101).
 pane_busy_reason() {
-    local in_mode='' pane='' tail='' lower=''
-    in_mode=$(tmux display-message -p -t "=$TARGET_SESSION:" '#{pane_in_mode}' 2>/dev/null) \
-        || { printf 'tmux'; return 0; }
-    if [ "$in_mode" != 0 ]; then
-        printf 'copy-mode'
-        return 0
-    fi
-    pane=$(tmux capture-pane -p -t "=$TARGET_SESSION:" 2>/dev/null) \
-        || { printf 'tmux'; return 0; }
-    tail=$(printf '%s\n' "$pane" | awk 'NF { buf[n++] = $0 } END { s = n > 12 ? n - 12 : 0; for (i = s; i < n; i++) print buf[i] }')
-    lower=${tail,,}
-    if [[ $lower =~ (quick\ safety\ check|one\ you\ trust|trust\ this\ folder|trust\ the\ files|do\ you\ trust|would\ you\ like\ to\ run|press\ enter\ to\ confirm|allow\ once|approve\ this|yes,\ proceed|no,\ exit) ]]; then
-        printf 'domanda-interattiva'
-        return 0
-    fi
-    if [[ $lower =~ (esc\ to\ interrupt|ctrl\+c\ to\ interrupt|working\ \(|thinking\.\.\.|thinking…|running\ command) ]]; then
-        printf 'turno-attivo'
-        return 0
-    fi
-    return 1
+    ops_pane_busy_reason "$TARGET_SESSION"
 }
 
 format_tmux_prompt() {
@@ -785,11 +794,14 @@ split_events() {
         esac
     done <<<"$1"
 }
-collect_more_normal_events() {
+collect_inbox_only() {
     local EVENTS=''
     inbox_events
     [ -z "$EVENTS" ] || ACCUM_INBOX=$EVENTS
-    EVENTS=''
+}
+collect_more_normal_events() {
+    local EVENTS=''
+    collect_inbox_only
     stream_events
     [ -z "$EVENTS" ] || ACCUM_OTHER+=$EVENTS
     EVENTS=''
@@ -797,27 +809,83 @@ collect_more_normal_events() {
     [ -z "$EVENTS" ] || ACCUM_OTHER+=$EVENTS
 }
 
-# deliver_to_tmux TESTO [COLLECT_NORMAL]: consegna TESTO alla sessione tmux del progetto (#1101).
-# Se la sessione è occupata aspetta fino a DELIVERY_TIMEOUT secondi (accorpando eventuali nuovi
-# eventi normali); se chiusa o ancora occupata al termine, ripristina lo stato del cursore,
-# registra heartbeat/supervisor.delivery-failed ed esce con 1.
+# maintenance_active_or_pending: vero (0) se la manutenzione è attiva o ha un cambio ancora da
+# consegnare (cioè maintenance_check consegnerà un cambio o entrerà in maintenance_wait), senza
+# modificare stato né consegnare nulla (#1101).
+maintenance_active_or_pending() {
+    local seen_start='' seen_phase='' seen_expiry=''
+    if ops_maintenance >/dev/null; then
+        return 0
+    fi
+    [ -f "$MAINT_SEEN" ] && read -r seen_start seen_phase seen_expiry <"$MAINT_SEEN" 2>/dev/null
+    [ -n "$seen_start" ] && [ "$seen_phase" != finita ]
+}
+
+# check_delivery_interrupts TIPO: ricontrolla sessione, stop dell'operatore, manutenzione e pausa
+# durante l'accorpamento, l'attesa del pannello libero e immediatamente prima dell'invio tmux
+# (#1101). TIPO è normal, period, rest, pause_wake o maintenance. Torna 0 se la consegna può
+# proseguire, 1 se lo stato è stato ripristinato perché la manutenzione è scomparsa fra i due
+# controlli.
+check_delivery_interrupts() {
+    local kind=$1 cur=''
+    cur=$(session_identity) || cur=''
+    if [ -z "$cur" ] || [ "$cur" != "$TARGET_SESSION_ID" ]; then
+        restore_state
+        if operator_stopped_now; then
+            release_wait_lock
+            exit 0
+        fi
+        record_delivery_failed 'sessione-chiusa'
+        release_wait_lock
+        exit 1
+    fi
+    if operator_stopped_now; then
+        restore_state
+        release_wait_lock
+        exit 0
+    fi
+    if [ "$kind" != maintenance ] && maintenance_active_or_pending; then
+        restore_event_state
+        if maintenance_check; then
+            maintenance_wait
+        fi
+        return 1
+    fi
+    if ops_pause_start >/dev/null; then
+        case $kind in
+            normal)
+                if [ -z "$ACCUM_INBOX" ]; then
+                    restore_state
+                    rest_wait
+                elif [ -n "$ACCUM_OTHER" ]; then
+                    restore_event_state
+                    ACCUM_OTHER=''
+                fi
+                ;;
+            period | rest)
+                restore_state
+                rest_wait
+                ;;
+        esac
+    fi
+    return 0
+}
+
+# deliver_to_tmux TESTO [TIPO]: consegna TESTO alla sessione tmux del progetto (#1101).
+# Se la sessione è occupata aspetta fino a DELIVERY_TIMEOUT secondi (ricontrollando gli stati
+# operativi e accorpando eventuali nuovi eventi normali); ricontrolla gli stati operativi e il
+# pannello anche immediatamente prima dell'invio. Se chiusa o ancora occupata al termine,
+# ripristina lo stato del cursore, registra heartbeat/supervisor.delivery-failed ed esce con 1.
 deliver_to_tmux() {
-    local payload=$1 collect_normal=${2:-0} deadline cur busy prompt tmp
-    if [ "$collect_normal" = 1 ]; then
+    local payload=$1 kind=${2:-maintenance} deadline busy prompt tmp prev_payload
+    if [ "$kind" = normal ]; then
         split_events "$payload"
     fi
     deadline=$((SECONDS + DELIVERY_TIMEOUT))
     while :; do
-        cur=$(session_identity) || cur=''
-        if [ -z "$cur" ] || [ "$cur" != "$TARGET_SESSION_ID" ]; then
-            restore_state
-            if operator_stopped_now; then
-                release_wait_lock
-                exit 0
-            fi
-            record_delivery_failed 'sessione-chiusa'
-            release_wait_lock
-            exit 1
+        check_delivery_interrupts "$kind" || return 0
+        if [ "$kind" = normal ]; then
+            payload="${ACCUM_INBOX}${ACCUM_OTHER}"
         fi
         if busy=$(pane_busy_reason); then
             if [ "$SECONDS" -ge "$deadline" ]; then
@@ -827,37 +895,51 @@ deliver_to_tmux() {
                 exit 1
             fi
             sleep "$POLL"
-            if [ "$collect_normal" = 1 ]; then
-                collect_more_normal_events
+            check_delivery_interrupts "$kind" || return 0
+            if [ "$kind" = normal ]; then
+                if ops_pause_start >/dev/null; then
+                    collect_inbox_only
+                else
+                    collect_more_normal_events
+                fi
                 payload="${ACCUM_INBOX}${ACCUM_OTHER}"
             fi
             continue
         fi
-        break
+        prev_payload=$payload
+        prompt=$(format_tmux_prompt "$payload")
+        check_delivery_interrupts "$kind" || return 0
+        if [ "$kind" = normal ]; then
+            payload="${ACCUM_INBOX}${ACCUM_OTHER}"
+            [ "$payload" = "$prev_payload" ] || prompt=$(format_tmux_prompt "$payload")
+        fi
+        if busy=$(pane_busy_reason); then
+            continue
+        fi
+        tmp=$(mktemp "$MINE/.last-wake-XXXXXX" 2>/dev/null)
+        if [ -n "$tmp" ]; then
+            chmod 600 "$tmp" 2>/dev/null || true
+            printf '%s' "$payload" >"$tmp" && mv -f "$tmp" "$LAST_WAKE" || rm -f "$tmp"
+        fi
+        if tmux send-keys -t "=$TARGET_SESSION:" -l -- "$prompt" 2>/dev/null \
+            && sleep 0.2 \
+            && tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null; then
+            record_delivery_ok tmux "$payload"
+            woke
+        fi
+        restore_state
+        record_delivery_failed 'errore-tmux'
+        release_wait_lock
+        exit 1
     done
-    tmp=$(mktemp "$MINE/.last-wake-XXXXXX" 2>/dev/null)
-    if [ -n "$tmp" ]; then
-        chmod 600 "$tmp" 2>/dev/null || true
-        printf '%s' "$payload" >"$tmp" && mv -f "$tmp" "$LAST_WAKE" || rm -f "$tmp"
-    fi
-    prompt=$(format_tmux_prompt "$payload")
-    if tmux send-keys -t "=$TARGET_SESSION:" -l -- "$prompt" 2>/dev/null \
-        && sleep 0.2 \
-        && tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null; then
-        record_delivery_ok
-        woke
-    fi
-    restore_state
-    record_delivery_failed 'errore-tmux'
-    release_wait_lock
-    exit 1
 }
 
-# emit_wake TESTO [COLLECT_NORMAL]: consegna una sveglia secondo la modalità attiva (stdout,
-# consegna sincrona al genitore prima del segnale ready, o consegna tmux).
+# emit_wake TESTO [TIPO]: consegna una sveglia secondo la modalità attiva (stdout, consegna
+# sincrona al genitore prima del segnale ready, o consegna tmux).
 emit_wake() {
-    local text=$1 collect_normal=${2:-0} evfile
+    local text=$1 kind=${2:-maintenance} evfile
     if [ "$DELIVER" = stdout ]; then
+        [ "$WAITED" = 0 ] || record_delivery_ok stdout "$text"
         printf '%s' "$text"
         woke
     fi
@@ -874,7 +956,7 @@ emit_wake() {
         signal_ready "events $evfile"
         exit 0
     fi
-    deliver_to_tmux "$text" "$collect_normal"
+    deliver_to_tmux "$text" "$kind"
 }
 
 # rest_state MOTIVO: lo stato del ruolo, "<START> <MOTIVO>", atomico.
@@ -906,16 +988,20 @@ pause_signal() {
 # dopo lo vede la sentinella; ciò che c'è già è un risveglio qualunque. In pausa conta solo la
 # casella: il flusso resta al cursore del ruolo.
 rest_wait() {
-    local motive=riposo wake paused=0 pause_seen=0 next_session=0
+    local motive=riposo wake wake_kind paused=0 pause_seen=0 next_session=0 reentered=0
     release_wait_lock
     [ -d "$REST_DIR" ] && [ -w "$REST_DIR" ] \
         || fail_wait "non scrivo in $REST_DIR: setup-$ROLE.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\"); senza, la sveglia normale"
     # Il lock prima di tutto: un'altra attesa a riposo del ruolo che lo tiene resta com'è.
-    LOCK=$REST_STATE.lock
-    exec {LOCK_FD}>>"$LOCK" || fail_wait "non apro il lock $LOCK"
-    chmod 664 "$LOCK" 2>/dev/null
-    flock -n "$LOCK_FD" \
-        || fail_wait "il lock $LOCK è già tenuto: un'altra attesa a riposo del $ROLE_NAME è in corso"
+    if [ -z "${LOCK_FD:-}" ]; then
+        LOCK=$REST_STATE.lock
+        exec {LOCK_FD}>>"$LOCK" || fail_wait "non apro il lock $LOCK"
+        chmod 664 "$LOCK" 2>/dev/null
+        flock -n "$LOCK_FD" \
+            || fail_wait "il lock $LOCK è già tenuto: un'altra attesa a riposo del $ROLE_NAME è in corso"
+    else
+        reentered=1
+    fi
     if [ "$DETACHED" = 1 ]; then
         save "$WAIT_META" "$$ $TARGET_SESSION_ID"$'\n'
     fi
@@ -923,6 +1009,7 @@ rest_wait() {
     FIRST_START=$START
     if ops_pause_start >/dev/null; then
         motive=pausa paused=1 pause_seen=1
+        [ "$reentered" = 0 ] || START=$((START + 1))
     fi
     rest_state "$motive"
     EVENTS=''
@@ -931,11 +1018,16 @@ rest_wait() {
     if [ -n "$EVENTS" ]; then
         end_rest
         beat_or_warn
-        emit_wake "$EVENTS" 0
+        if [ "$paused" = 1 ]; then
+            emit_wake "$EVENTS" pause_wake
+        else
+            emit_wake "$EVENTS" rest
+        fi
     fi
     if [ "$DETACHED" = 1 ]; then
         signal_ready "ok pid=$$, modalità $motive"
     fi
+    WAITED=1
     SECONDS=0
     while :; do
         if [ "$SECONDS" -ge "$next_session" ]; then
@@ -966,11 +1058,11 @@ rest_wait() {
             if [ "$pause_seen" = 1 ]; then
                 end_rest
                 beat_or_warn
-                emit_wake "ripresa: l'operatore ha tolto la pausa: il $ROLE_NAME riprende, con la sveglia normale"$'\n' 0
+                emit_wake "ripresa: l'operatore ha tolto la pausa: il $ROLE_NAME riprende, con la sveglia normale"$'\n' rest
             fi
         fi
         if ! [ -e "$REST_STATE" ]; then
-            emit_wake "riposo: lo stato $REST_STATE è stato tolto: il $ROLE_NAME riprende"$'\n' 0
+            emit_wake "riposo: lo stato $REST_STATE è stato tolto: il $ROLE_NAME riprende"$'\n' rest
         fi
         wake=$(ops_rest_wake "$ROLE")
         if [ -n "$wake" ] && { [ "${wake%% *}" -ge "$START" ] \
@@ -981,12 +1073,16 @@ rest_wait() {
                 end_rest
                 beat_or_warn
             fi
-            emit_wake "sentinella: ${wake#* }"$'\n' 0
+            wake_kind=rest
+            case ${wake#* } in
+                'casella: '* | 'allarme: '*) wake_kind=pause_wake ;;
+            esac
+            emit_wake "sentinella: ${wake#* }"$'\n' "$wake_kind"
         fi
         # Il limite del riposo, solo fuori dalla pausa: in pausa svegliano il ruolo solo i
         # messaggi, gli allarmi della sentinella e la fine della pausa.
         if [ "$paused" = 0 ] && [ "$SECONDS" -ge "$REST_MAX_WAIT" ]; then
-            emit_wake "riposo: nessun segnale della sentinella in ${REST_MAX_WAIT}s, il controllo giornaliero è mancato: il controllo periodico"$'\n' 0
+            emit_wake "riposo: nessun segnale della sentinella in ${REST_MAX_WAIT}s, il controllo giornaliero è mancato: il controllo periodico"$'\n' rest
         fi
         sleep "$POLL"
     done
@@ -999,7 +1095,7 @@ maintenance_exit() {
     save "$MAINT_SEEN" "$2 $1 ${4:--}"$'\n'
     end_rest
     beat_or_warn
-    emit_wake "manutenzione: $3"$'\n' 0
+    emit_wake "manutenzione: $3"$'\n' maintenance
 }
 
 # maintenance_check: esce, con maintenance_exit, su un cambio della manutenzione che il ruolo non
@@ -1060,11 +1156,12 @@ maintenance_wait() {
     if [ -n "$EVENTS" ]; then
         end_rest
         beat_or_warn
-        emit_wake "$EVENTS" 0
+        emit_wake "$EVENTS" maintenance
     fi
     if [ "$DETACHED" = 1 ]; then
         signal_ready "ok pid=$$, modalità manutenzione"
     fi
+    WAITED=1
     SECONDS=0
     while :; do
         if [ "$SECONDS" -ge "$next_session" ]; then
@@ -1077,7 +1174,7 @@ maintenance_wait() {
         if [ -n "$EVENTS" ]; then
             end_rest
             beat_or_warn
-            emit_wake "$EVENTS" 0
+            emit_wake "$EVENTS" maintenance
         fi
         maintenance_check || maintenance_exit finita "$START" "finita: il $ROLE_NAME riprende, con la sveglia normale"
         sleep "$POLL"
@@ -1182,7 +1279,7 @@ if [ "$DETACHED" = 1 ]; then
     local_events
     stream_events
     if [ -n "$EVENTS" ]; then
-        emit_wake "$EVENTS" 0
+        emit_wake "$EVENTS" normal
     fi
     signal_ready "ok pid=$$, modalità normale"
 fi
@@ -1220,24 +1317,31 @@ while :; do
     if [ -n "$EVENTS" ]; then
         if [ "$DELIVER" = tmux ] && [ "$COALESCE" -gt 0 ]; then
             split_events "$EVENTS"
+            coalesce_aborted=0
             for ((c = 0; c < COALESCE; c++)); do
                 sleep "$POLL"
-                check_detached_session
-                if maintenance_check; then
-                    maintenance_wait
+                if ! check_delivery_interrupts normal; then
+                    coalesce_aborted=1
+                    break
                 fi
-                collect_more_normal_events
-                if [ -z "$ACCUM_INBOX" ] && ops_pause_start >/dev/null; then
-                    restore_state
-                    rest_wait
+                if ops_pause_start >/dev/null; then
+                    collect_inbox_only
+                else
+                    collect_more_normal_events
+                fi
+                if ! check_delivery_interrupts normal; then
+                    coalesce_aborted=1
+                    break
                 fi
             done
+            [ "$coalesce_aborted" = 0 ] || continue
             EVENTS="${ACCUM_INBOX}${ACCUM_OTHER}"
         fi
-        emit_wake "$EVENTS" 1
+        emit_wake "$EVENTS" normal
     fi
     if [ "$SECONDS" -ge "$PERIOD" ]; then
-        emit_wake "periodo: ${PERIOD}s senza eventi del $ROLE_NAME: il controllo periodico"$'\n' 0
+        emit_wake "periodo: ${PERIOD}s senza eventi del $ROLE_NAME: il controllo periodico"$'\n' period
     fi
+    WAITED=1
     sleep "$POLL"
 done
